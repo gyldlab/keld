@@ -352,7 +352,7 @@
         "crates/keld-cli/tests/support/rust_source_scan.rs",
         "tools/llms_docs.rs"
       ],
-      "sha256": "9403a3736a40c191bdc49dbe0f038e54b8f26ab85594a09adc0494ed214bdf1e"
+      "sha256": "b84dafac2481a8c381c042ed5e29eaefa9a0f81062aea69cbe8a3028c41d21bc"
     },
     "bun-readers": {
       "patterns": [
@@ -415,7 +415,7 @@
     "patterns": [
       "crates/*"
     ],
-    "membership_sha256": "028aa226cbbcb61a9336bdc053f2a1fa3bdf4db86db3c1378d84e930858a1e7b",
+    "membership_sha256": "2be6641510a8ca40f42afdac8c8517df61b6b136a0dff50e66737ef817b86f27",
     "contract": "Broad census binds path membership only: new/removed crate paths fail closed. Existing crate-content edits select Rust through the crates/* input edge. A new cross-tree read in an existing source must register that reader and its input edge in the same change; exact-reader content digests then guard future drift."
   },
   "rust_package_inputs": {
