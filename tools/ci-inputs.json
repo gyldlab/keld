@@ -352,7 +352,7 @@
         "crates/keld-cli/tests/support/rust_source_scan.rs",
         "tools/llms_docs.rs"
       ],
-      "sha256": "b84dafac2481a8c381c042ed5e29eaefa9a0f81062aea69cbe8a3028c41d21bc"
+      "sha256": "df304f11f94d4c3ac6850f63792b6c8a9df147c74fa1329cad275b1b64669ca2"
     },
     "bun-readers": {
       "patterns": [
