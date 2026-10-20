@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use super::super::super::process_group::{GroupIdentity, observe_group_identity};
 use super::super::test_support::NativeChildOwner;
-use super::{GUARDIAN_SHUTDOWN_DEADLINE, assert_guardian_cleanup_bounded_observing};
+use super::{
+    GUARDIAN_SHUTDOWN_DEADLINE, TIMEOUT_PROOF_MAGIC, assert_guardian_cleanup_bounded_observing,
+};
 
 const SOCKET_ENV: &str = "KELD_TEST_REJECTED_JOIN_SOCKET";
 const NONCE_ENV: &str = "KELD_TEST_REJECTED_JOIN_NONCE";
@@ -115,11 +117,7 @@ fn native_owner_role() {
         .expect("confirm joined worker");
 }
 
-fn receive_exact_arrival(
-    peer: &mut UnixStream,
-    expected: &[u8],
-    deadline: Instant,
-) -> Option<Instant> {
+fn receive_exact(peer: &mut UnixStream, expected: &[u8], deadline: Instant) -> bool {
     let mut collected = Vec::with_capacity(expected.len());
     while collected.len() < expected.len() && Instant::now() < deadline {
         let mut byte = [0_u8; 1];
@@ -127,19 +125,40 @@ fn receive_exact_arrival(
             Ok(1) => {
                 collected.push(byte[0]);
                 if !expected.starts_with(&collected) {
-                    return None;
+                    return false;
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::yield_now(),
-            Ok(0) | Err(_) => return None,
+            Ok(0) | Err(_) => return false,
             Ok(_) => unreachable!("one byte native witness"),
         }
     }
-    (collected == expected).then(Instant::now)
+    collected == expected
 }
 
-fn receive_exact(peer: &mut UnixStream, expected: &[u8], deadline: Instant) -> bool {
-    receive_exact_arrival(peer, expected, deadline).is_some()
+// Read the helper's fixed producer-side timing receipt without using the
+// supervisor's read time as evidence. No variable-sized/untrusted framing.
+fn receive_timeout_proof(peer: &mut UnixStream, deadline: Instant) -> Option<(u64, u64)> {
+    if !receive_exact(peer, &TIMEOUT_PROOF_MAGIC, deadline) {
+        return None;
+    }
+    let mut fields = [0_u8; 16];
+    for byte in &mut fields {
+        loop {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            match peer.read(std::slice::from_mut(byte)) {
+                Ok(1) => break,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::yield_now(),
+                Ok(0) | Err(_) => return None,
+                Ok(_) => unreachable!("one-byte native watchdog receipt"),
+            }
+        }
+    }
+    let requested = u64::from_be_bytes(fields[..8].try_into().ok()?);
+    let elapsed = u64::from_be_bytes(fields[8..].try_into().ok()?);
+    Some((requested, elapsed))
 }
 
 fn spawn_exact_native_pair(locator: &Path) -> (OwnedNativePair, GroupIdentity, String) {
@@ -231,21 +250,21 @@ fn native_timeout_receipt_precedes_owned_worker_join() {
         "real Rust worker must enter blocked socket read"
     );
 
-    // First clock: observe the actual TIMEOUT *as soon as it arrives*, not
-    // after sleeping/spinning to the original deadline. Otherwise an illegal
-    // one-second timeout could queue an early receipt and falsely pass at 7s.
+    // First clock is measured inside the authenticated helper, on both sides
+    // of the actual recv_timeout call. A delayed supervisor cannot turn an
+    // early buffered TIMEOUT into a valid seven-second witness.
     let original_timeout = started + GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(2);
+    // Force the adversarial schedule that incorrectly GREENed the old oracle:
+    // an early receipt can sit buffered until AFTER the original deadline.
+    while Instant::now() < original_timeout + Duration::from_millis(200) {
+        thread::yield_now();
+    }
     // Second clock: test-only native observation/cleanup AFTER original
     // expiration. Never report this as an end-to-end seven-second success.
-    let timeout_arrival = receive_exact_arrival(
-        &mut peer,
-        b"TIMEOUT\n",
-        original_timeout + Duration::from_secs(2),
-    );
+    let timeout_proof = receive_timeout_proof(&mut peer, Instant::now() + Duration::from_secs(2));
     let evidence_deadline = Instant::now() + Duration::from_secs(2);
     let mut actual_signal = None;
-    while timeout_arrival.is_some() && actual_signal.is_none() && Instant::now() < evidence_deadline
-    {
+    while timeout_proof.is_some() && actual_signal.is_none() && Instant::now() < evidence_deadline {
         actual_signal = owner
             .guardian
             .try_wait()
@@ -274,12 +293,17 @@ fn native_timeout_receipt_precedes_owned_worker_join() {
         }
     };
     assert!(
-        timeout_arrival.is_some(),
+        timeout_proof.is_some(),
         "original seven-second timeout receipt missing before join"
     );
     assert!(
-        timeout_arrival.is_some_and(|arrival| arrival >= original_timeout),
-        "original timeout receipt arrived EARLY, before the five-plus-two-second watchdog elapsed"
+        timeout_proof.is_some_and(|(requested, elapsed)| {
+            let expected =
+                u64::try_from((GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(2)).as_micros())
+                    .expect("original native watchdog budget fits u64");
+            requested == expected && elapsed >= expected
+        }),
+        "helper's actual recv_timeout budget or producer-side elapsed time was SHORTER than seven seconds: {timeout_proof:?}"
     );
     assert!(
         joined && helper_exited,

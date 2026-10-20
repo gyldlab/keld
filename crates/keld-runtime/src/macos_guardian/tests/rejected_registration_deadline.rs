@@ -27,6 +27,10 @@ use self::witness::await_denial_witness;
 mod cleanup_authority;
 mod external_timeout_join;
 
+// The authenticated native helper emits this fixed receipt before rescue and
+// before joining its worker. Budget and elapsed microseconds are big-endian.
+const TIMEOUT_PROOF_MAGIC: [u8; 4] = *b"TMO1";
+
 const FORGED_GROUP_ENV: &str = "KELD_TEST_KGR1_FOREIGN_GROUP";
 const FORGED_GROUP_ROLE: &str =
     "macos_guardian::tests::rejected_registration_deadline::forged_kgr1_guardian_role";
@@ -292,12 +296,31 @@ where
     let owner = thread::spawn(move || {
         let _ = tx.send(operation());
     });
-    let completed = rx.recv_timeout(GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(2));
+    let watchdog_budget = GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(2);
+    let watchdog_started = Instant::now();
+    let completed = rx.recv_timeout(watchdog_budget);
+    let watchdog_elapsed = watchdog_started.elapsed();
     // The owner thread may have reaped the original Child and released its
     // PID just before this timeout; only its earlier kernel birth is trusted.
     let rescue_error = if completed.is_err() {
         if let Some(peer) = timeout_receipt.as_mut() {
-            let _ = peer.write_all(b"TIMEOUT\n");
+            // The receiving supervisor may be descheduled for arbitrary time.
+            // Report producer-side elapsed time AND the duration passed to
+            // recv_timeout, so a buffered one-second timeout cannot pass as
+            // seven seconds after the supervisor resumes reading.
+            let mut proof = [0_u8; 20];
+            proof[..4].copy_from_slice(&TIMEOUT_PROOF_MAGIC);
+            proof[4..12].copy_from_slice(
+                &u64::try_from(watchdog_budget.as_micros())
+                    .unwrap_or(u64::MAX)
+                    .to_be_bytes(),
+            );
+            proof[12..20].copy_from_slice(
+                &u64::try_from(watchdog_elapsed.as_micros())
+                    .unwrap_or(u64::MAX)
+                    .to_be_bytes(),
+            );
+            let _ = peer.write_all(&proof);
         }
         rescue_wedged_guardian(guardian_birth).err()
     } else {
