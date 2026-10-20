@@ -763,15 +763,67 @@ mod pending_guardian_custodian_tests {
     use std::process::Command;
     use std::time::Duration;
 
+    // Native mutant cleanup stays with the exact process-owned Child handle
+    // already transferred to the custodian. The saved PID is only a lookup
+    // key; never use it to mint signal authority or call kill(pid, ...).
+    struct PendingNativeChildRescue(u32);
+
+    impl Drop for PendingNativeChildRescue {
+        fn drop(&mut self) {
+            let Some(owner) = PENDING_GUARDIAN_CUSTODIAN.get() else {
+                return;
+            };
+            let original = {
+                let children = lock_pending(&owner.children);
+                children
+                    .iter()
+                    .find(|entry| {
+                        lock_pending(entry).as_ref().is_some_and(|child| {
+                            child.group.is_none() && child.child.id() == self.0
+                        })
+                    })
+                    .cloned()
+            };
+            let Some(original) = original else {
+                return; // the custodian has already reaped and released it
+            };
+            let mut guard = lock_pending(&original);
+            let Some(original) = guard.as_mut() else {
+                return;
+            };
+            if !matches!(original.child.try_wait(), Ok(None)) {
+                return;
+            }
+            // This is the very same Child minted by Command::spawn, now
+            // retained inside the custodian. No sampled PID is signaled.
+            original
+                .child
+                .kill()
+                .expect("test rescue kills its original retained Child");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match original.child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if Instant::now() < deadline => std::thread::yield_now(),
+                    other => panic!("test rescue cannot reap its original Child: {other:?}"),
+                }
+            }
+        }
+    }
+
     #[test]
     fn denied_direct_child_kill_keeps_owned_custody_and_bounds_return() {
         let mut command = Command::new("/bin/sleep");
-        command.arg("2").process_group(0);
+        // The child must remain alive beyond BOTH the oracle's two-second
+        // wait and the original five-second cleanup clock. A natural exit
+        // can never pass this test when the custodian's kill is removed.
+        command.arg("30").process_group(0);
         let child = command
             .spawn()
             .expect("native uncooperative owned Guardian");
         let original = observe_group_identity(child.id())
             .expect("real kernel birth of original directly owned child");
+        let _rescue = PendingNativeChildRescue(original.pid);
         let begun = Instant::now();
         let expired = begun
             .checked_sub(Duration::from_millis(1))
