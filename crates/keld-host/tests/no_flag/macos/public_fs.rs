@@ -198,7 +198,11 @@ fn wait_public_host_with_phase(
             }
             if let Some(receipt) = post_reply_receipt.as_deref_mut() {
                 receipt.poll(receipt_deadline);
-                last_live_post_reply_stage = receipt.stage();
+                last_live_post_reply_stage = match receipt.stage() {
+                    "bun_body_verified" => "native_post_quit_ack_written",
+                    "invalid_bun_receipt" => "invalid_post_quit_ack",
+                    _ => "no_post_quit_ack",
+                };
             }
             if let Some(witness) = pointer_exits.as_deref_mut() {
                 witness.poll(receipt_deadline);
