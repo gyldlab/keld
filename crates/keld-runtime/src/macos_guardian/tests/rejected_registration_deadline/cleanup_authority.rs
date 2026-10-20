@@ -227,7 +227,7 @@ mod owned_retirement_prototype {
     use super::super::super::test_support::{NativeChildOwner, long_running_command};
     use super::GUARDIAN_SHUTDOWN_DEADLINE;
 
-    enum OwnedDisposition {
+    pub(super) enum OwnedDisposition {
         Reaped {
             status: ExitStatus,
             first: RuntimeError,
@@ -241,14 +241,14 @@ mod owned_retirement_prototype {
     // enduring custodian and an explicit late-retirement handshake before using
     // such an API in production.
     #[must_use = "transfer the original Child to a durable custodian or synchronously reap it"]
-    struct OwnedPending {
+    pub(super) struct OwnedPending {
         child: Option<Child>,
-        first: RuntimeError,
-        kill_error: RuntimeError,
+        pub(super) first: RuntimeError,
+        pub(super) kill_error: RuntimeError,
     }
 
     impl OwnedPending {
-        fn transfer_child(&mut self) -> Child {
+        pub(super) fn transfer_child(&mut self) -> Child {
             self.child
                 .take()
                 .expect("exact original Child is still owned")
@@ -271,7 +271,7 @@ mod owned_retirement_prototype {
     // This proof uses a native Child, with the denial seam injected explicitly.
     // It demonstrates the API's ownership obligation but does NOT prove Darwin
     // itself returned EPERM to a shipping Child::kill invocation.
-    fn attempt_owned_rejection(
+    pub(super) fn attempt_owned_rejection(
         mut child: Child,
         first: RuntimeError,
         deadline: Instant,
@@ -374,3 +374,9 @@ mod owned_retirement_prototype {
         assert_eq!(status.signal(), Some(9));
     }
 }
+
+// A separate native process exists before the Host launches. That process
+// spawns, owns and ultimately waits its own Guardian Child. The Host is an
+// independent subprocess: killing it cannot destroy the Guardian's wait owner.
+// This test-only external custodian is not connected to #834's shipping spawn.
+mod external_custodian;

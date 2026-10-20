@@ -422,7 +422,7 @@
     "patterns": [
       "crates/*"
     ],
-    "membership_sha256": "adc696f51be048bab768963e912c3a14da34c3a977f57cab927c26f3b959e486",
+    "membership_sha256": "b5dd64f5ec38959b0b5211cc900a0ac52b864bf01c07804f0672653f6b2f7f23",
     "contract": "Broad census binds path membership only: new/removed crate paths fail closed. Existing crate-content edits select Rust through the crates/* input edge. A new cross-tree read in an existing source must register that reader and its input edge in the same change; exact-reader content digests then guard future drift."
   },
   "rust_package_inputs": {
