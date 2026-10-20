@@ -210,3 +210,167 @@ fn rejected_registration_borrowed_native_child_is_killed_and_reaped_before_retur
         "shipping cleanup returned with the original kernel group leader still alive"
     );
 }
+
+mod owned_retirement_prototype {
+    //! Native ownership proof for a possible Core-owned rejection disposition.
+    //!
+    //! This is deliberately a test-only API sketch. The shipping rejection API
+    //! still returns `RuntimeError` and cannot transfer an unreaped `Child` to Core.
+    //! No test in this file qualifies that shipping boundary as bounded on EPERM.
+
+    use std::io;
+    use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+    use std::process::{Child, ExitStatus};
+    use std::time::Instant;
+
+    use super::super::super::super::{RuntimeError, lifecycle_error};
+    use super::super::super::test_support::{NativeChildOwner, long_running_command};
+    use super::GUARDIAN_SHUTDOWN_DEADLINE;
+
+    enum OwnedDisposition {
+        Reaped {
+            status: ExitStatus,
+            first: RuntimeError,
+        },
+        Pending(OwnedPending),
+    }
+
+    // One future Core owner must retain this exact Child and its typed original
+    // error. Drop deliberately waits rather than silently abandoning a live Child;
+    // after a permanent kill denial this may block forever. Core must arrange an
+    // enduring custodian and an explicit late-retirement handshake before using
+    // such an API in production.
+    #[must_use = "transfer the original Child to a durable custodian or synchronously reap it"]
+    struct OwnedPending {
+        child: Option<Child>,
+        first: RuntimeError,
+        kill_error: RuntimeError,
+    }
+
+    impl OwnedPending {
+        fn transfer_child(&mut self) -> Child {
+            self.child
+                .take()
+                .expect("exact original Child is still owned")
+        }
+    }
+
+    impl Drop for OwnedPending {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.child.take() {
+                if matches!(child.try_wait(), Ok(None)) {
+                    let _ = child.kill();
+                }
+                // Bounded Drop is impossible under permanent EPERM. Here the
+                // destructor must never detach the last original-parent waiter.
+                let _ = child.wait();
+            }
+        }
+    }
+
+    // This proof uses a native Child, with the denial seam injected explicitly.
+    // It demonstrates the API's ownership obligation but does NOT prove Darwin
+    // itself returned EPERM to a shipping Child::kill invocation.
+    fn attempt_owned_rejection(
+        mut child: Child,
+        first: RuntimeError,
+        deadline: Instant,
+        kill: impl FnOnce(&mut Child) -> io::Result<()>,
+    ) -> OwnedDisposition {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return OwnedDisposition::Reaped { status, first },
+                Ok(None) if Instant::now() < deadline => std::thread::yield_now(),
+                Ok(None) | Err(_) => {
+                    let kill_error = match kill(&mut child) {
+                        Ok(()) => lifecycle_error(
+                            "macOS guardian rejected-registration pending native reap",
+                            io::Error::new(
+                                io::ErrorKind::WouldBlock,
+                                "original child still needs parent wait",
+                            ),
+                        ),
+                        Err(source) => lifecycle_error(
+                            "macOS guardian rejected-registration process kill",
+                            source,
+                        ),
+                    };
+                    // Neither a failed kill nor a successful signal is proof that
+                    // wait() completed. The owned Child remains in the disposition.
+                    return OwnedDisposition::Pending(OwnedPending {
+                        child: Some(child),
+                        first,
+                        kill_error,
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_denied_kill_preserves_exact_original_parent_wait_authority() {
+        let mut command = long_running_command();
+        command.process_group(0);
+        let mut owner =
+            NativeChildOwner::new(command.spawn().expect("spawn original native child"));
+        let original_id = owner.id();
+        let first = lifecycle_error(
+            "macOS guardian registration admission",
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "original registration deadline elapsed",
+            ),
+        );
+        let began = Instant::now();
+        let result = attempt_owned_rejection(
+            owner.take(),
+            first,
+            began + GUARDIAN_SHUTDOWN_DEADLINE,
+            |_child| Err(io::Error::from_raw_os_error(nix::libc::EPERM)),
+        );
+        let elapsed = began.elapsed();
+        let mut pending = match result {
+            OwnedDisposition::Reaped { status, first } => {
+                panic!("denied native child cannot be marked reaped: {status}, first={first}")
+            }
+            OwnedDisposition::Pending(pending) => pending,
+        };
+        assert!(
+            matches!(&pending.first, RuntimeError::Lifecycle {
+                phase: "macOS guardian registration admission", source,
+            } if source.kind() == io::ErrorKind::TimedOut),
+            "first typed registration error must remain the primary error"
+        );
+        assert!(
+            matches!(&pending.kill_error, RuntimeError::Lifecycle {
+                phase: "macOS guardian rejected-registration process kill", source,
+            } if source.raw_os_error() == Some(nix::libc::EPERM)),
+            "simulated kernel denial must remain separately attributable"
+        );
+        assert!(
+            elapsed >= GUARDIAN_SHUTDOWN_DEADLINE
+                && elapsed <= GUARDIAN_SHUTDOWN_DEADLINE + std::time::Duration::from_secs(2),
+            "owned return must preserve the original five-second budget: {elapsed:?}"
+        );
+
+        // The host test remains the original process parent. Moving the exact
+        // Child into a new durable owner is an ownership transfer, not PID adoption.
+        let mut exact_owner = NativeChildOwner::new(pending.transfer_child());
+        assert_eq!(exact_owner.id(), original_id);
+        assert!(
+            exact_owner
+                .try_wait()
+                .expect("kernel liveness of original Child")
+                .is_none(),
+            "a denied kill must not be mistaken for a completed reap"
+        );
+        drop(pending);
+        exact_owner
+            .kill()
+            .expect("clean up using retained original Child");
+        let status = exact_owner
+            .wait()
+            .expect("original parent reaps original Child");
+        assert_eq!(status.signal(), Some(9));
+    }
+}
