@@ -169,11 +169,13 @@ fn wait_public_host_with_phase(
     observer: &Observation,
     observation_succeeded: bool,
     mut body_receipt: Option<&mut QuitBodyReceipt>,
+    mut post_reply_receipt: Option<&mut QuitBodyReceipt>,
     mut guardian_exit: Option<&mut GuardianExitWitness>,
     mut pointer_exits: Option<&mut pointer_quit_causal::PointerKernelExits>,
 ) -> Output {
     let mut last_live_http_quit_stage = 0_u8;
     let mut last_live_bun_body_stage = "not_armed";
+    let mut last_live_post_reply_stage = "not_armed";
     let mut last_live_guardian_stage = "not_armed";
     let mut last_live_pointer_exits = ["not_armed"; 4];
     // Conservative bound begins BEFORE the original Host wait begins; nothing
@@ -194,6 +196,10 @@ fn wait_public_host_with_phase(
                     last_live_guardian_stage = exit.stage();
                 }
             }
+            if let Some(receipt) = post_reply_receipt.as_deref_mut() {
+                receipt.poll(receipt_deadline);
+                last_live_post_reply_stage = receipt.stage();
+            }
             if let Some(witness) = pointer_exits.as_deref_mut() {
                 witness.poll(receipt_deadline);
                 last_live_pointer_exits = witness.stages();
@@ -210,7 +216,7 @@ fn wait_public_host_with_phase(
             };
             // Fixed phase enum only; never reveal HTTP/IPC data or native IDs.
             eprintln!(
-                "KELD_KEL140_NATIVE_QUIT_PHASE last_live_http_stage={stage} bun_body_stage={last_live_bun_body_stage} guardian_exit_stage={last_live_guardian_stage}"
+                "KELD_KEL140_NATIVE_QUIT_PHASE last_live_http_stage={stage} bun_body_stage={last_live_bun_body_stage} post_correlated_reply_stage={last_live_post_reply_stage} guardian_exit_stage={last_live_guardian_stage}"
             );
             if pointer_exits.is_some() {
                 eprintln!(
@@ -232,7 +238,7 @@ fn run_launch_with_descendant_quit(
     exercise: Exercise,
     descendant: Option<&mut descendant_quit::DescendantQuit>,
 ) -> LaunchEvidence {
-    run_launch_with_causal_receipt(fixture, launch, exercise, descendant, None)
+    run_launch_with_causal_receipt(fixture, launch, exercise, descendant, None, None)
 }
 
 fn run_launch_with_quit_body_receipt(
@@ -241,7 +247,7 @@ fn run_launch_with_quit_body_receipt(
     exercise: Exercise,
     receipt: &mut QuitBodyReceipt,
 ) -> LaunchEvidence {
-    run_launch_with_causal_receipt(fixture, launch, exercise, None, Some(receipt))
+    run_launch_with_causal_receipt(fixture, launch, exercise, None, Some(receipt), None)
 }
 
 fn run_pointer_with_causal_receipt(
@@ -255,6 +261,23 @@ fn run_pointer_with_causal_receipt(
         Exercise::RendererPointer,
         None,
         Some(receipt),
+        None,
+    )
+}
+
+fn run_pointer_with_correlated_receipts(
+    fixture: &PublicFsProject,
+    launch: usize,
+    body: &mut QuitBodyReceipt,
+    reply: &mut QuitBodyReceipt,
+) -> LaunchEvidence {
+    run_launch_with_causal_receipt(
+        fixture,
+        launch,
+        Exercise::RendererPointer,
+        None,
+        Some(body),
+        Some(reply),
     )
 }
 
@@ -281,19 +304,25 @@ fn prepare_public_fs_exercise(
     exercise: Exercise,
     port: u16,
     body_receipt: Option<&QuitBodyReceipt>,
+    post_reply_receipt: Option<&QuitBodyReceipt>,
 ) -> PreparedLaunch {
     match exercise {
-        Exercise::RendererPointer => body_receipt.map_or_else(
-            || fixture.prepare(launch, port),
-            |receipt| {
-                fixture.prepare_pointer_with_quit_body_receipt(
-                    launch,
-                    port,
-                    receipt.port(),
-                    receipt.token(),
-                )
-            },
-        ),
+        Exercise::RendererPointer => match (body_receipt, post_reply_receipt) {
+            (Some(body), Some(reply)) => fixture.prepare_pointer_with_correlated_receipts(
+                launch,
+                port,
+                (body.port(), body.token()),
+                (reply.port(), reply.token()),
+            ),
+            (Some(body), None) => fixture.prepare_pointer_with_quit_body_receipt(
+                launch,
+                port,
+                body.port(),
+                body.token(),
+            ),
+            (None, None) => fixture.prepare(launch, port),
+            (None, Some(_)) => panic!("correlated receipt requires original native body receipt"),
+        },
         Exercise::RendererRecovery => fixture.prepare_recovery(launch, port),
         Exercise::RendererPendingRecovery => fixture.prepare_pending_recovery(launch, port),
         Exercise::PublicAppComponent => {
@@ -382,6 +411,7 @@ fn run_launch_with_causal_receipt(
     exercise: Exercise,
     mut descendant: Option<&mut descendant_quit::DescendantQuit>,
     mut body_receipt: Option<&mut QuitBodyReceipt>,
+    mut post_reply_receipt: Option<&mut QuitBodyReceipt>,
 ) -> LaunchEvidence {
     let observer = if matches!(
         exercise,
@@ -397,6 +427,7 @@ fn run_launch_with_causal_receipt(
         exercise,
         observer.port,
         body_receipt.as_deref(),
+        post_reply_receipt.as_deref(),
     );
     let stage = &prepared.stage;
     if exercise != Exercise::RendererPointer {
@@ -461,6 +492,7 @@ fn run_launch_with_causal_receipt(
         &observer,
         observation_result.is_ok(),
         body_receipt.as_deref_mut(),
+        post_reply_receipt.as_deref_mut(),
         guardian_exit.as_mut(),
         pointer_exits.as_mut(),
     );
@@ -477,6 +509,12 @@ fn run_launch_with_causal_receipt(
     // Keep both independent Bun /quit witnesses before reporting the
     // original prearmed Guardian kernel-exit phase.
     assert_public_quit_body_evidence(&observer, body_receipt.as_deref());
+    if let Some(reply) = post_reply_receipt.as_deref() {
+        assert!(
+            reply.is_verified(),
+            "real Bun must acknowledge correlated Quit reply after app.quit() returned"
+        );
+    }
     report_selected_guardian_exit(guardian_exit.as_ref());
     pointer_quit_causal::assert_selected_original_exits(pointer_exits);
     assert_product_quit(&output, &evidence, stage.root(), host_pid, exercise);

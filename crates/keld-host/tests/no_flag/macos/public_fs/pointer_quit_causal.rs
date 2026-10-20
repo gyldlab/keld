@@ -3,6 +3,7 @@
 //! kernel subscriptions are independent of the public Bun and HTTP receipts.
 use super::{
     Policy, ProcessFamily, PublicFsProject, QuitBodyReceipt, run_pointer_with_causal_receipt,
+    run_pointer_with_correlated_receipts,
 };
 use crate::support::EVENT_DEADLINE;
 use crate::support::process::ProcessExitObserver;
@@ -124,6 +125,28 @@ fn opt_in_two_real_pointer_narrow_quits_have_native_body_and_kernel_receipts() {
         assert_eq!(result["requests"].as_array().map(Vec::len), Some(3));
         assert_eq!(result["outcomes"].as_array().map(Vec::len), Some(3));
     }
+}
+
+#[test]
+fn real_pointer_native_correlated_reply_and_original_kernel_exits() {
+    // This additional original-product scenario keeps the two-launch stock
+    // selector untouched. A second independent native nonce ACK comes ONLY
+    // after the real Bun awaited the actual correlated app.quit() reply.
+    // The original Host Child still must exit under its unchanged 20s clock.
+    let fixture = PublicFsProject::new(Policy::Narrow);
+    let mut body = QuitBodyReceipt::arm();
+    let mut reply = QuitBodyReceipt::arm();
+    let evidence = run_pointer_with_correlated_receipts(&fixture, 0, &mut body, &mut reply);
+    body.assert_verified();
+    reply.assert_verified();
+    let result = evidence
+        .reports
+        .iter()
+        .find(|record| record["phase"] == "page-result")
+        .expect("same original pointer's native permitted/denied result");
+    assert_eq!(result["trusted"], true);
+    assert_eq!(result["requests"].as_array().map(Vec::len), Some(3));
+    assert_eq!(result["outcomes"].as_array().map(Vec::len), Some(3));
 }
 
 #[test]

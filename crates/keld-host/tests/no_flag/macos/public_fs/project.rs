@@ -192,6 +192,25 @@ impl PublicFsProject {
         )
     }
 
+    /// The opt-in physical post-reply proof adds a second independently
+    /// authenticated one-use observation after the real public app.quit().
+    /// Original pointer/FS fixtures receive no source mutation.
+    pub(super) fn prepare_pointer_with_correlated_receipts(
+        &self,
+        launch: usize,
+        port: u16,
+        body: (u16, &str),
+        correlated_reply: (u16, &str),
+    ) -> PreparedLaunch {
+        self.prepare_for_with_receipts(
+            launch,
+            port,
+            Exercise::RendererPointer,
+            Some(body),
+            Some(correlated_reply),
+        )
+    }
+
     pub(super) fn prepare_component(&self, launch: usize, port: u16) -> PreparedLaunch {
         self.prepare_for(launch, port, Exercise::PublicAppComponent)
     }
@@ -350,6 +369,17 @@ impl PublicFsProject {
         exercise: Exercise,
         quit_body_receipt: Option<(u16, &str)>,
     ) -> PreparedLaunch {
+        self.prepare_for_with_receipts(launch, port, exercise, quit_body_receipt, None)
+    }
+
+    fn prepare_for_with_receipts(
+        &self,
+        launch: usize,
+        port: u16,
+        exercise: Exercise,
+        quit_body_receipt: Option<(u16, &str)>,
+        correlated_reply_receipt: Option<(u16, &str)>,
+    ) -> PreparedLaunch {
         let target = self.allowed.join(format!("result-{launch}.bin"));
         let natural =
             (exercise == Exercise::PublicAppNaturalCases).then(|| self.natural_inputs(launch));
@@ -373,6 +403,7 @@ impl PublicFsProject {
             natural.as_ref(),
             recovery.as_ref(),
             quit_body_receipt,
+            correlated_reply_receipt,
         );
         let (stage, digest, host_digest) = self.stage_and_verify_inputs();
         let bun_image = expected_source_bun_image(stage.root());
@@ -396,6 +427,7 @@ impl PublicFsProject {
         natural: Option<&NaturalInputs>,
         recovery: Option<&RecoveryInputs>,
         quit_body_receipt: Option<(u16, &str)>,
+        correlated_reply_receipt: Option<(u16, &str)>,
     ) {
         let receipt_config = quit_body_receipt.map_or(
             Value::Null,
@@ -434,7 +466,7 @@ impl PublicFsProject {
                 .to_string_lossy(),
         )
         .expect("public index path JSON");
-        let body = include_str!("../../../fixtures/public_fs_app.ts")
+        let mut body = include_str!("../../../fixtures/public_fs_app.ts")
             .replace(
                 "__RETIRE_AFTER_QUIT__",
                 if exercise == Exercise::PublicAppRetirement {
@@ -480,6 +512,16 @@ impl PublicFsProject {
                 "__CONTENT__",
                 &serde_json::to_string(CONTENT).expect("content JSON"),
             );
+        if let Some((port, nonce)) = correlated_reply_receipt {
+            // Strictly opt-in. The unchanged source fixture and all existing
+            // callers still use their literal original await pendingQuit.
+            let anchor = "await pendingQuit;";
+            assert_eq!(body.matches(anchor).count(), 1, "one public Quit await");
+            let verified = format!(
+                "const nativePostReply = await fetch(\"http://127.0.0.1:{port}/keld-body-verified/{nonce}\");\nif (!nativePostReply.ok || await nativePostReply.text() !== \"ack\") throw new Error(\"native correlated reply receipt refused\");"
+            );
+            body = body.replacen(anchor, &format!("{anchor}\n{verified}"), 1);
+        }
         assert!(!body.contains("WorkerLink") && !body.contains("invokeFs"));
         bundle_public_api_entry(
             &self.project,
