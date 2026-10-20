@@ -359,7 +359,7 @@
         "crates/keld-host/tests/no_flag/macos/public_fs/project.rs",
         "crates/keld-host/tests/no_flag/macos/public_fs.rs"
       ],
-      "sha256": "706544b00a45fcbb171fc3508ebad52bf850e1d72cf0abbc1a66da5862c7a07d"
+      "sha256": "ae6e1e50a6bbae809e51ef4563a774c0e12b11ac77f9b68350e94d8d02a46a6e"
     },
     "bun-readers": {
       "patterns": [

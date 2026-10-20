@@ -227,7 +227,7 @@ fn wait_public_host_with_phase(
     // Child::try_wait observes the original Host's exit before the wait can
     // return, so sample its queued kernel exit once after the wait. This uses
     // the SAME earlier receipt_deadline; it cannot renew the Host20 clock.
-    if let Some(witness) = pointer_exits.as_deref_mut() {
+    if let Some(witness) = pointer_exits {
         witness.poll(receipt_deadline);
     }
     output
@@ -383,6 +383,22 @@ fn observe_selected_descendant_exit(
     }))
 }
 
+fn release_public_quit_or_abort(
+    observer: &Observation,
+    cleanup: &mut ShippingLaunchCleanup,
+    observation_succeeded: bool,
+) {
+    if observation_succeeded {
+        observer
+            .quit
+            .send(())
+            .expect("release public app Quit after observations");
+    } else {
+        // Retain the original Child and collect its pipes after native failure.
+        let _ = cleanup.cli.as_mut().expect("retained failed host").kill();
+    }
+}
+
 fn run_launch_with_causal_receipt(
     fixture: &PublicFsProject,
     launch: usize,
@@ -454,15 +470,7 @@ fn run_launch_with_causal_receipt(
         host_pid,
         evidence.family,
     );
-    if observation_result.is_err() {
-        // Capture pipes even if the host exited first. Fallback is never success.
-        let _ = cleanup.cli.as_mut().expect("retained failed host").kill();
-    } else {
-        observer
-            .quit
-            .send(())
-            .expect("release public app Quit after observations");
-    }
+    release_public_quit_or_abort(&observer, &mut cleanup, observation_result.is_ok());
     // Keep the existing launch/group custody and collect host output even when
     // a post-Quit kernel/descendant assertion fails under the production mutation.
     let descendant_result =
@@ -491,12 +499,14 @@ fn run_launch_with_causal_receipt(
     // original prearmed Guardian kernel-exit phase.
     assert_public_quit_body_evidence(&observer, body_receipt.as_deref());
     report_selected_guardian_exit(guardian_exit.as_ref());
-    assert_product_quit(&output, &evidence, stage.root(), host_pid, exercise);
-    // The native pointer oracle can fail even after every original process is
-    // physically gone. Disarm the fallback numeric Bun group only once the
-    // existing product/OS postconditions prove that group is gone; a kernel
-    // observer failure must never signal an old, potentially recycled PGID.
-    cleanup.bun_group = None;
+    assert_product_quit(
+        &output,
+        &evidence,
+        stage.root(),
+        host_pid,
+        exercise,
+        &mut cleanup,
+    );
     pointer_quit_causal::assert_selected_original_exits(pointer_exits);
     if exercise == Exercise::PublicAppRetirement {
         retirement::assert_after_quit(&output, &evidence, &prepared.target);
@@ -1306,6 +1316,7 @@ fn assert_product_quit(
     stage_root: &Path,
     host_pid: u32,
     exercise: Exercise,
+    cleanup: &mut ShippingLaunchCleanup,
 ) {
     assert!(output.status.success(), "{output:?}");
     let stderr = std::str::from_utf8(&output.stderr).expect("host diagnostic UTF-8");
@@ -1369,6 +1380,12 @@ fn assert_product_quit(
     for process in [host_pid, bun, descendant, guardian] {
         await_process_gone(process);
     }
+    // The Host and the original Bun/descendant/Guardian are now absent. Their
+    // numeric process-group IDs must never be used as signal targets again:
+    // the OS can reassign them. Disarm before the following window/FS
+    // assertions can fail.
+    cleanup.host_group = None;
+    cleanup.bun_group = None;
     assert_eq!(native_windows(host_pid, TITLE).len(), 0);
     assert!(
         matches!(fs::symlink_metadata(stage_root), Err(error) if error.kind() == std::io::ErrorKind::NotFound),

@@ -172,29 +172,38 @@ fn run_launch_without_window_census(
         );
         std::panic::resume_unwind(failure)
     });
-    if hold_silent_observer_peer {
-        // Require phase evidence from the real Bun stdout/stderr relay, not a
-        // forged test-side status. A successful Host cannot silently skip
-        // either the app-result headers or the actual /quit body receipt.
-        let stderr = std::str::from_utf8(&output.stderr).expect("native phase markers UTF-8");
-        for marker in [
-            "KELD_KEL140_APP_RESULT_HTTP_OK",
-            "KELD_KEL140_QUIT_HTTP_HEADERS_OK",
-            "KELD_KEL140_QUIT_HTTP_BODY_OK",
-        ] {
-            assert_eq!(
-                stderr.lines().filter(|line| *line == marker).count(),
-                1,
-                "one real Bun fixture phase receipt required: {marker}"
-            );
-        }
-    }
-    super::assert_product_quit(&output, &evidence, stage.root(), host_pid, exercise);
+    assert_held_peer_bun_quit_markers(&output, hold_silent_observer_peer);
+    super::assert_product_quit(
+        &output,
+        &evidence,
+        stage.root(),
+        host_pid,
+        exercise,
+        &mut cleanup,
+    );
     if exercise == Exercise::PublicAppRetirement {
         assert_after_quit(&output, &evidence, &prepared.target);
     }
-    cleanup.bun_group = None;
     evidence
+}
+
+fn assert_held_peer_bun_quit_markers(output: &Output, hold_silent_observer_peer: bool) {
+    if !hold_silent_observer_peer {
+        return;
+    }
+    // The Bun relay must contain the real response headers and consumed body.
+    let stderr = std::str::from_utf8(&output.stderr).expect("native phase markers UTF-8");
+    for marker in [
+        "KELD_KEL140_APP_RESULT_HTTP_OK",
+        "KELD_KEL140_QUIT_HTTP_HEADERS_OK",
+        "KELD_KEL140_QUIT_HTTP_BODY_OK",
+    ] {
+        assert_eq!(
+            stderr.lines().filter(|line| *line == marker).count(),
+            1,
+            "one real Bun fixture phase receipt required: {marker}"
+        );
+    }
 }
 
 pub(super) fn assert_after_quit(output: &Output, evidence: &LaunchEvidence, target: &Path) {

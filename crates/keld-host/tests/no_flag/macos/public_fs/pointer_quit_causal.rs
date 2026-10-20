@@ -197,11 +197,11 @@ mod native_negative_controls {
 
     impl Drop for HeldProcess {
         fn drop(&mut self) {
-            if let Some(child) = self.0.as_mut() {
-                if child.try_wait().ok().flatten().is_none() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
+            if let Some(child) = self.0.as_mut()
+                && child.try_wait().ok().flatten().is_none()
+            {
+                let _ = child.kill();
+                let _ = child.wait();
             }
         }
     }
