@@ -36,34 +36,48 @@ pub(super) fn arm_selected_original_pointer(
     observation_succeeded: bool,
     host: u32,
     family: Option<ProcessFamily>,
-) -> Option<PointerKernelExits> {
+) -> Option<Result<PointerKernelExits, &'static str>> {
     observation_succeeded.then(|| {
-        PointerKernelExits::arm(host, family.expect("native-attested real pointer family"))
+        family
+            .ok_or("original pointer process family was not admitted")
+            .and_then(|family| PointerKernelExits::try_arm(host, family))
     })
 }
 
-pub(super) fn assert_selected_original_exits(exits: Option<PointerKernelExits>) {
+pub(super) fn assert_selected_original_exits(
+    exits: Option<Result<PointerKernelExits, &'static str>>,
+) {
     if let Some(exits) = exits {
-        exits.assert_original_exits();
+        exits
+            .expect("original pointer kernel witness could not arm before Quit")
+            .assert_original_exits();
     }
 }
 
 impl PointerKernelExits {
-    pub(super) fn arm(host: u32, family: ProcessFamily) -> Self {
+    pub(super) fn try_arm(host: u32, family: ProcessFamily) -> Result<Self, &'static str> {
         // A kernel event already queued before the parent releases /quit is
         // not evidence of a successful *post*-Quit shutdown.
-        let mut watchers =
-            [host, family.guardian, family.bun, family.descendant].map(ProcessExitObserver::arm);
+        let [host, guardian, bun, descendant] =
+            [host, family.guardian, family.bun, family.descendant]
+                .map(ProcessExitObserver::try_arm);
+        let mut watchers = [
+            host.map_err(|_| "original Host kernel watcher registration refused")?,
+            guardian.map_err(|_| "original Guardian kernel watcher registration refused")?,
+            bun.map_err(|_| "original Bun kernel watcher registration refused")?,
+            descendant.map_err(|_| "original descendant kernel watcher registration refused")?,
+        ];
         for watcher in &mut watchers {
-            assert!(
-                matches!(watcher.try_poll_exit(), Ok(None)),
-                "original kernel exit witness already terminal before native Quit"
-            );
+            match watcher.try_poll_exit() {
+                Ok(None) => {}
+                Ok(Some(_)) => return Err("original kernel exit occurred before native Quit"),
+                Err(_) => return Err("original kernel watcher pre-Quit read failed"),
+            }
         }
-        Self {
+        Ok(Self {
             watchers,
             phases: [ExitPhase::NoEvent; 4],
-        }
+        })
     }
 
     /// Called only while the original Host Child is retained by its actual
@@ -94,17 +108,241 @@ impl PointerKernelExits {
         self.phases.map(ExitPhase::label)
     }
 
-    /// The selected real Host's exit was established by `Child::try_wait`,
-    /// independently of these exact kernel event receipts. All other statuses
-    /// also derive from the original prearmed kernel subscriptions.
+    /// Every required event must already have been read before the original
+    /// Host wait clock expired. Reads made after this point cannot mint proof.
+    /// The Host Child's actual exit/reap is independently checked by its owner.
+    fn verified_exits(mut self) -> Result<[std::process::ExitStatus; 4], &'static str> {
+        if !self
+            .phases
+            .iter()
+            .all(|phase| matches!(phase, ExitPhase::Observed))
+        {
+            return Err("missing original kernel exit event within Host20");
+        }
+        // Observed phases are backed by the ProcessExitObserver's cached
+        // NOTE_EXITSTATUS. These reads cannot wait or start a new clock.
+        let [host, guardian, bun, descendant] = self
+            .watchers
+            .each_mut()
+            .map(ProcessExitObserver::try_poll_exit);
+        let [host, guardian, bun, descendant] = [
+            host.map_err(|_| "cached Host exit status invalid")?
+                .ok_or("cached Host exit status absent")?,
+            guardian
+                .map_err(|_| "cached Guardian exit status invalid")?
+                .ok_or("cached Guardian exit status absent")?,
+            bun.map_err(|_| "cached Bun exit status invalid")?
+                .ok_or("cached Bun exit status absent")?,
+            descendant
+                .map_err(|_| "cached descendant exit status invalid")?
+                .ok_or("cached descendant exit status absent")?,
+        ];
+        Ok([host, guardian, bun, descendant])
+    }
+
     pub(super) fn assert_original_exits(self) {
-        let [host, guardian, bun, _] = self.watchers.map(ProcessExitObserver::wait);
+        let [host, guardian, bun, descendant] = self
+            .verified_exits()
+            .expect("original kernel exit receipts missing within Host20");
         assert!(
             host.success() && guardian.success() && bun.success(),
             "original Host/Guardian/Bun exit statuses were not clean"
         );
         // The held descendant may die by the Guardian's owned signal. Its
-        // exact NOTE_EXITSTATUS still matters; no numeric PID is authority.
+        // exact NOTE_EXITSTATUS was required above; its code need not be zero.
+        let _ = descendant;
+    }
+}
+
+#[cfg(test)]
+mod native_negative_controls {
+    use super::*;
+    use crate::support::control::wait_child_output;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::process::{Child, Command, Stdio};
+
+    /// All four children retain an original native Child until reaped. Each
+    /// blocks on its own stdin; no GUI, process discovery, signal by PID or
+    /// background worker is needed to release the negative controls.
+    struct HeldProcess(Option<Child>);
+
+    impl HeldProcess {
+        fn new() -> Self {
+            let child = Command::new("/bin/sh")
+                .args(["-c", "IFS= read -r line; exit 0"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("native blocked child");
+            Self(Some(child))
+        }
+
+        fn pid(&self) -> u32 {
+            self.0.as_ref().expect("retained original Child").id()
+        }
+
+        fn release(&mut self) {
+            let child = self.0.as_mut().expect("retained original Child");
+            drop(child.stdin.take().expect("only stdin release authority"));
+            assert!(child.wait().expect("reap exact original Child").success());
+        }
+
+        fn release_with_bounded_output(&mut self) {
+            let mut child = self.0.take().expect("transfer original Child to Host wait");
+            drop(child.stdin.take().expect("release test Host stdin"));
+            assert!(wait_child_output(child, EVENT_DEADLINE).status.success());
+        }
+    }
+
+    impl Drop for HeldProcess {
+        fn drop(&mut self) {
+            if let Some(child) = self.0.as_mut() {
+                if child.try_wait().ok().flatten().is_none() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+    }
+
+    fn blocked_family() -> [HeldProcess; 4] {
+        std::array::from_fn(|_| HeldProcess::new())
+    }
+
+    fn watch(children: &[HeldProcess; 4]) -> PointerKernelExits {
+        PointerKernelExits::try_arm(
+            children[0].pid(),
+            ProcessFamily {
+                guardian: children[1].pid(),
+                bun: children[2].pid(),
+                descendant: children[3].pid(),
+            },
+        )
+        .expect("kernel registered all four original live children")
+    }
+
+    #[test]
+    fn original_native_kernel_receipts_pass_before_single_live_deadline() {
+        let mut children = blocked_family();
+        let mut witness = watch(&children);
+        let deadline = Instant::now() + EVENT_DEADLINE;
+        for child in &mut children {
+            child.release();
+        }
+        // A reaped child may deliver its registered NOTE_EXITSTATUS on a later
+        // scheduling turn. Await the independent kernel event, not a timing
+        // assumption about wait() synchronizing delivery to another kqueue.
+        loop {
+            witness.poll(deadline);
+            if witness
+                .phases
+                .iter()
+                .all(|phase| matches!(phase, ExitPhase::Observed))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "four original kernel events missed the same native deadline"
+            );
+            std::thread::yield_now();
+        }
+        witness.assert_original_exits();
+    }
+
+    #[test]
+    fn native_late_exits_cannot_renew_expired_host_clock() {
+        let mut children = blocked_family();
+        let mut witness = watch(&children);
+        let expired_host_deadline = Instant::now();
+        for child in &mut children {
+            child.release();
+        }
+        witness.poll(expired_host_deadline);
+        assert!(
+            witness
+                .phases
+                .iter()
+                .all(|phase| matches!(phase, ExitPhase::Unproved))
+        );
+        // Simulate a buggy caller offering a new timeout after Host20.
+        // The original terminal phases cannot be reset by a fresh timestamp.
+        witness.poll(Instant::now() + EVENT_DEADLINE);
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| witness.assert_original_exits())).is_err(),
+            "production acceptance must reject clean kernel statuses first observed after Host20"
+        );
+    }
+
+    #[test]
+    fn native_missing_descendant_event_cannot_be_accepted() {
+        let mut children = blocked_family();
+        let mut witness = watch(&children);
+        let deadline = Instant::now() + EVENT_DEADLINE;
+        for child in &mut children[..3] {
+            child.release();
+        }
+        loop {
+            witness.poll(deadline);
+            if witness.phases[..3]
+                .iter()
+                .all(|phase| matches!(phase, ExitPhase::Observed))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "independent Host/Guardian/Bun native events missing"
+            );
+            std::thread::yield_now();
+        }
+        assert!(matches!(witness.phases[3], ExitPhase::NoEvent));
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| witness.assert_original_exits())).is_err(),
+            "three good statuses cannot substitute for a live original descendant"
+        );
+    }
+
+    #[test]
+    fn refused_native_registration_retains_child_for_bounded_host_wait() {
+        let mut host = HeldProcess::new();
+        let mut dead = Command::new("/usr/bin/true")
+            .spawn()
+            .expect("native short-lived registration target");
+        let dead_pid = dead.id();
+        assert!(
+            dead.wait()
+                .expect("reap dead registration target")
+                .success()
+        );
+        let family = ProcessFamily {
+            guardian: dead_pid,
+            bun: dead_pid,
+            descendant: dead_pid,
+        };
+        let refused = PointerKernelExits::try_arm(host.pid(), family);
+        assert!(
+            refused.is_err(),
+            "kernel must refuse registration of already reaped process"
+        );
+        assert!(
+            host.0
+                .as_mut()
+                .expect("retained original Host")
+                .try_wait()
+                .expect("native Host still owned")
+                .is_none(),
+            "failed watcher registration must leave original Host alive and owned"
+        );
+        host.release_with_bounded_output();
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| assert_selected_original_exits(Some(
+                refused
+            ))))
+            .is_err(),
+            "registration refusal must reject after original Child reap"
+        );
     }
 }
 

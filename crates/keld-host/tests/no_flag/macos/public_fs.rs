@@ -200,7 +200,7 @@ fn wait_public_host_with_phase(
             }
         })
     }));
-    host_exit.unwrap_or_else(|failure| {
+    let output = host_exit.unwrap_or_else(|failure| {
         if observation_succeeded {
             let stage = match last_live_http_quit_stage {
                 0 => "no_http_quit_observed",
@@ -223,7 +223,14 @@ fn wait_public_host_with_phase(
             }
         }
         resume_unwind(failure)
-    })
+    });
+    // Child::try_wait observes the original Host's exit before the wait can
+    // return, so sample its queued kernel exit once after the wait. This uses
+    // the SAME earlier receipt_deadline; it cannot renew the Host20 clock.
+    if let Some(witness) = pointer_exits.as_deref_mut() {
+        witness.poll(receipt_deadline);
+    }
+    output
 }
 
 fn run_launch_with_descendant_quit(
@@ -438,6 +445,10 @@ fn run_launch_with_causal_receipt(
         body_receipt.is_some(),
         evidence.family,
     );
+    // A refused native watcher is retained as an error value. The original
+    // Child remains under ShippingLaunchCleanup and then the Host20 wait;
+    // observer registration cannot unwind while the Child is outside its
+    // bounded output/reap owner.
     let mut pointer_exits = pointer_quit_causal::arm_selected_original_pointer(
         observation_result.is_ok() && pointer_causal,
         host_pid,
@@ -462,7 +473,9 @@ fn run_launch_with_causal_receipt(
         observation_result.is_ok(),
         body_receipt.as_deref_mut(),
         guardian_exit.as_mut(),
-        pointer_exits.as_mut(),
+        pointer_exits
+            .as_mut()
+            .and_then(|result| result.as_mut().ok()),
     );
     eprintln!(
         "KELD_KEL140_PUBLIC_DIAGNOSTICS policy={:?} launch={launch} click={:?} reports={:?} host_output={output:?}",
@@ -478,12 +491,16 @@ fn run_launch_with_causal_receipt(
     // original prearmed Guardian kernel-exit phase.
     assert_public_quit_body_evidence(&observer, body_receipt.as_deref());
     report_selected_guardian_exit(guardian_exit.as_ref());
-    pointer_quit_causal::assert_selected_original_exits(pointer_exits);
     assert_product_quit(&output, &evidence, stage.root(), host_pid, exercise);
+    // The native pointer oracle can fail even after every original process is
+    // physically gone. Disarm the fallback numeric Bun group only once the
+    // existing product/OS postconditions prove that group is gone; a kernel
+    // observer failure must never signal an old, potentially recycled PGID.
+    cleanup.bun_group = None;
+    pointer_quit_causal::assert_selected_original_exits(pointer_exits);
     if exercise == Exercise::PublicAppRetirement {
         retirement::assert_after_quit(&output, &evidence, &prepared.target);
     }
-    cleanup.bun_group = None;
     eprintln!(
         "KELD_KEL140_PUBLIC_CLEANUP launch={launch} exact_stage={} family_gone=true window_gone=true fixture_drop_pending=true",
         stage.root().display(),
