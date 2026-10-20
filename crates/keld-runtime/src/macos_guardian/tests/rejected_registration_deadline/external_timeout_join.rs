@@ -1,6 +1,7 @@
 //! Two-clock native oracle: original 5s+2s watchdog timeout occurs before
 //! a separate bounded, post-timeout kernel-witness / cooperative-join phase.
 //! The outer supervisor retains BOTH exact Child objects for every path.
+use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
@@ -10,12 +11,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::super::super::process_group::observe_group_identity;
+use super::super::super::process_group::{GroupIdentity, observe_group_identity};
 use super::super::test_support::NativeChildOwner;
 use super::{GUARDIAN_SHUTDOWN_DEADLINE, assert_guardian_cleanup_bounded_observing};
 
 const SOCKET_ENV: &str = "KELD_TEST_REJECTED_JOIN_SOCKET";
-const GUARDIAN_ENV: &str = "KELD_TEST_REJECTED_JOIN_GUARDIAN";
+const NONCE_ENV: &str = "KELD_TEST_REJECTED_JOIN_NONCE";
 const ROLE: &str = "macos_guardian::tests::rejected_registration_deadline::external_timeout_join::native_owner_role";
 
 struct OwnedNativePair {
@@ -25,6 +26,9 @@ struct OwnedNativePair {
 
 impl Drop for OwnedNativePair {
     fn drop(&mut self) {
+        // Best-effort OS cleanup retains BOTH original Child owners. If the
+        // kernel refuses Child.kill or permanently stalls Child.wait, Drop
+        // cannot honestly provide a physical deadline; never detach a child.
         if let Some(helper) = self.helper.as_mut()
             && !matches!(helper.try_wait(), Ok(Some(_)))
         {
@@ -45,14 +49,29 @@ fn native_owner_role() {
     let Some(path) = std::env::var_os(SOCKET_ENV) else {
         return;
     };
-    let guardian = std::env::var(GUARDIAN_ENV)
-        .expect("supervisor owns the original native Guardian")
-        .parse::<u32>()
-        .expect("positive original Guardian PID");
-    let birth = observe_group_identity(guardian).expect("attest original live Guardian birth");
     let mut peer = UnixStream::connect(path).expect("connect sole native release peer");
     let mut reporter = peer.try_clone().expect("receipt writer");
-    reporter.write_all(b"ARMED\n").expect("arm child owner");
+    let nonce = std::env::var(NONCE_ENV).expect("supervisor-issued private helper nonce");
+    assert_eq!(nonce.len(), 32, "supervisor nonce length");
+    reporter
+        .write_all(format!("ARMED {nonce}\n").as_bytes())
+        .expect("prove possession of one-use private helper admission");
+    // The supervisor owns the actual Guardian Child and alone observes its
+    // full birth BEFORE helper spawn. Reconstruct only its immutable issued
+    // ticket; never mint signal authority from a post-spawn PID sample.
+    let mut issued = [0_u8; 28];
+    peer.read_exact(&mut issued)
+        .expect("read sole owner-issued original birth ticket");
+    let birth = GroupIdentity::from_owner_issued_ticket_for_test(issued)
+        .expect("valid authenticated owner-issued original birth ticket");
+    assert_eq!(
+        observe_group_identity(birth.pid).ok(),
+        Some(birth),
+        "owner-issued original birth must still match the live native kernel leader"
+    );
+    reporter
+        .write_all(b"TICKET_OK\n")
+        .expect("acknowledge verified original owner birth");
     let mut start = [0_u8; 1];
     peer.read_exact(&mut start)
         .expect("supervisor starts original clock");
@@ -96,7 +115,11 @@ fn native_owner_role() {
         .expect("confirm joined worker");
 }
 
-fn receive_exact(peer: &mut UnixStream, expected: &[u8], deadline: Instant) -> bool {
+fn receive_exact_arrival(
+    peer: &mut UnixStream,
+    expected: &[u8],
+    deadline: Instant,
+) -> Option<Instant> {
     let mut collected = Vec::with_capacity(expected.len());
     while collected.len() < expected.len() && Instant::now() < deadline {
         let mut byte = [0_u8; 1];
@@ -104,18 +127,22 @@ fn receive_exact(peer: &mut UnixStream, expected: &[u8], deadline: Instant) -> b
             Ok(1) => {
                 collected.push(byte[0]);
                 if !expected.starts_with(&collected) {
-                    return false;
+                    return None;
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::yield_now(),
-            Ok(0) | Err(_) => return false,
+            Ok(0) | Err(_) => return None,
             Ok(_) => unreachable!("one byte native witness"),
         }
     }
-    collected == expected
+    (collected == expected).then(Instant::now)
 }
 
-fn spawn_exact_native_pair(locator: &Path) -> OwnedNativePair {
+fn receive_exact(peer: &mut UnixStream, expected: &[u8], deadline: Instant) -> bool {
+    receive_exact_arrival(peer, expected, deadline).is_some()
+}
+
+fn spawn_exact_native_pair(locator: &Path) -> (OwnedNativePair, GroupIdentity, String) {
     let guardian = NativeChildOwner::new(
         Command::new("/usr/bin/tail")
             .args(["-f", "/dev/null"])
@@ -131,18 +158,28 @@ fn spawn_exact_native_pair(locator: &Path) -> OwnedNativePair {
         helper: None,
     };
     let birth = observe_group_identity(owner.guardian.id()).expect("native original birth");
+    let mut random = [0_u8; 16];
+    File::open("/dev/urandom")
+        .expect("native private admission entropy")
+        .read_exact(&mut random)
+        .expect("sixteen independent private admission bytes");
+    let mut nonce = String::with_capacity(32);
+    for byte in random {
+        use std::fmt::Write as _;
+        write!(&mut nonce, "{byte:02x}").expect("append fixed native nonce bytes");
+    }
     let mut helper = Command::new(std::env::current_exe().expect("native test binary"));
     helper
         .args(["--exact", ROLE, "--nocapture"])
         .env(SOCKET_ENV, locator)
-        .env(GUARDIAN_ENV, birth.pid.to_string())
+        .env(NONCE_ENV, &nonce)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     owner.helper = Some(NativeChildOwner::new(
         helper.spawn().expect("retain exact native helper Child"),
     ));
-    owner
+    (owner, birth, nonce)
 }
 
 #[test]
@@ -153,7 +190,7 @@ fn native_timeout_receipt_precedes_owned_worker_join() {
     listener
         .set_nonblocking(true)
         .expect("finite listener admission");
-    let mut owner = spawn_exact_native_pair(&locator);
+    let (mut owner, original_birth, nonce) = spawn_exact_native_pair(&locator);
     let admission = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
     let mut peer = loop {
         match listener.accept() {
@@ -171,8 +208,16 @@ fn native_timeout_receipt_precedes_owned_worker_join() {
     peer.set_nonblocking(true)
         .expect("finite native receipt reads");
     assert!(
-        receive_exact(&mut peer, b"ARMED\n", admission),
+        receive_exact(&mut peer, format!("ARMED {nonce}\n").as_bytes(), admission),
         "native helper not armed"
+    );
+    // Issue the exact full birth previously captured by the original owner,
+    // once, over its authenticated private socket. No raw PID is authority.
+    peer.write_all(&original_birth.owner_issued_ticket_for_test())
+        .expect("issue original retained Child birth ticket");
+    assert!(
+        receive_exact(&mut peer, b"TICKET_OK\n", admission),
+        "helper did not verify the exact owner-issued original birth"
     );
     let started = Instant::now();
     peer.write_all(b"G")
@@ -186,18 +231,21 @@ fn native_timeout_receipt_precedes_owned_worker_join() {
         "real Rust worker must enter blocked socket read"
     );
 
-    // First clock: the EXISTING helper recv_timeout remains exactly 5s+2s.
-    // Its literal TIMEOUT must arrive before the worker can be released.
+    // First clock: observe the actual TIMEOUT *as soon as it arrives*, not
+    // after sleeping/spinning to the original deadline. Otherwise an illegal
+    // one-second timeout could queue an early receipt and falsely pass at 7s.
     let original_timeout = started + GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(2);
-    while Instant::now() < original_timeout {
-        thread::yield_now();
-    }
     // Second clock: test-only native observation/cleanup AFTER original
     // expiration. Never report this as an end-to-end seven-second success.
+    let timeout_arrival = receive_exact_arrival(
+        &mut peer,
+        b"TIMEOUT\n",
+        original_timeout + Duration::from_secs(2),
+    );
     let evidence_deadline = Instant::now() + Duration::from_secs(2);
-    let timed_out = receive_exact(&mut peer, b"TIMEOUT\n", evidence_deadline);
     let mut actual_signal = None;
-    while timed_out && actual_signal.is_none() && Instant::now() < evidence_deadline {
+    while timeout_arrival.is_some() && actual_signal.is_none() && Instant::now() < evidence_deadline
+    {
         actual_signal = owner
             .guardian
             .try_wait()
@@ -226,8 +274,12 @@ fn native_timeout_receipt_precedes_owned_worker_join() {
         }
     };
     assert!(
-        timed_out,
+        timeout_arrival.is_some(),
         "original seven-second timeout receipt missing before join"
+    );
+    assert!(
+        timeout_arrival.is_some_and(|arrival| arrival >= original_timeout),
+        "original timeout receipt arrived EARLY, before the five-plus-two-second watchdog elapsed"
     );
     assert!(
         joined && helper_exited,

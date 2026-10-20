@@ -30,6 +30,46 @@ pub(super) struct GroupIdentity {
     started_usec: u64,
 }
 
+// Test-only serialization of the exact identity minted while the supervisor
+// still owns the original native Child. A separately spawned test helper must
+// never mint cleanup authority from a PID string observed after its launch.
+#[cfg(test)]
+impl GroupIdentity {
+    pub(super) fn owner_issued_ticket_for_test(self) -> [u8; 28] {
+        let mut ticket = [0_u8; 28];
+        ticket[..4].copy_from_slice(b"KGT1");
+        ticket[4..8].copy_from_slice(&self.pid.to_be_bytes());
+        ticket[8..12].copy_from_slice(&self.real_uid.to_be_bytes());
+        ticket[12..20].copy_from_slice(&self.started_sec.to_be_bytes());
+        ticket[20..28].copy_from_slice(&self.started_usec.to_be_bytes());
+        ticket
+    }
+
+    pub(super) fn from_owner_issued_ticket_for_test(
+        ticket: [u8; 28],
+    ) -> Result<Self, &'static str> {
+        if &ticket[..4] != b"KGT1" {
+            return Err("invalid original birth ticket version");
+        }
+        let pid = u32::from_be_bytes(ticket[4..8].try_into().expect("four PID bytes"));
+        let real_uid =
+            libc::uid_t::from_be_bytes(ticket[8..12].try_into().expect("four UID bytes"));
+        let owner_birth_seconds =
+            u64::from_be_bytes(ticket[12..20].try_into().expect("eight birth seconds"));
+        let owner_birth_micros =
+            u64::from_be_bytes(ticket[20..28].try_into().expect("eight birth microseconds"));
+        if pid <= 1 || owner_birth_seconds == 0 || owner_birth_micros >= 1_000_000 {
+            return Err("invalid original birth ticket fields");
+        }
+        Ok(Self {
+            pid,
+            real_uid,
+            started_sec: owner_birth_seconds,
+            started_usec: owner_birth_micros,
+        })
+    }
+}
+
 /// One locally observed Guardian-child group, shared only with the pre-exec
 /// reporter until its join. The reporter proves the kernel lineage/birth
 /// *before* sending any registration record or receiving an exec permit.
