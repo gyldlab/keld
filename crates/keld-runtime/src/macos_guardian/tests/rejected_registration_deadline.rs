@@ -25,6 +25,7 @@ use super::test_support::NativeChildOwner;
 mod witness;
 use self::witness::await_denial_witness;
 mod cleanup_authority;
+mod external_timeout_join;
 
 const FORGED_GROUP_ENV: &str = "KELD_TEST_KGR1_FOREIGN_GROUP";
 const FORGED_GROUP_ROLE: &str =
@@ -273,6 +274,20 @@ fn assert_guardian_cleanup_bounded<F>(guardian_birth: GroupIdentity, operation: 
 where
     F: FnOnce() -> Option<String> + Send + 'static,
 {
+    assert_guardian_cleanup_bounded_observing(guardian_birth, operation, None)
+}
+
+// Fixed test-only witness after actual recv_timeout, BEFORE rescue/owner.join.
+// No arbitrary callback can panic or detach the last worker. Failure to write
+// a one-use receipt must not interrupt rescue, custody or the first error.
+fn assert_guardian_cleanup_bounded_observing<F>(
+    guardian_birth: GroupIdentity,
+    operation: F,
+    mut timeout_receipt: Option<UnixStream>,
+) -> Option<String>
+where
+    F: FnOnce() -> Option<String> + Send + 'static,
+{
     let (tx, rx) = mpsc::sync_channel(1);
     let owner = thread::spawn(move || {
         let _ = tx.send(operation());
@@ -281,6 +296,9 @@ where
     // The owner thread may have reaped the original Child and released its
     // PID just before this timeout; only its earlier kernel birth is trusted.
     let rescue_error = if completed.is_err() {
+        if let Some(peer) = timeout_receipt.as_mut() {
+            let _ = peer.write_all(b"TIMEOUT\n");
+        }
         rescue_wedged_guardian(guardian_birth).err()
     } else {
         None
