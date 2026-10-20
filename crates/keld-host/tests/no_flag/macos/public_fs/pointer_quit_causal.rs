@@ -259,6 +259,27 @@ mod native_negative_controls {
         for child in &mut children {
             child.release();
         }
+        // Independently prove that every late native NOTE_EXITSTATUS actually
+        // exists and is cached. The old fresh-5-second wait would now return
+        // four clean statuses and falsely accept them. These reads deliberately
+        // DO NOT advance the production witness phases.
+        let observation_kill_switch = Instant::now() + EVENT_DEADLINE;
+        for watcher in &mut witness.watchers {
+            loop {
+                if watcher
+                    .try_poll_exit()
+                    .expect("real late kernel observation")
+                    .is_some()
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < observation_kill_switch,
+                    "late kernel status did not arrive for negative-control oracle"
+                );
+                std::thread::yield_now();
+            }
+        }
         witness.poll(expired_host_deadline);
         assert!(
             witness
