@@ -31,6 +31,8 @@ mod guardian_exit_witness;
 mod observer;
 #[path = "public_fs/outcomes.rs"]
 mod outcomes;
+#[path = "public_fs/pointer_quit_causal.rs"]
+mod pointer_quit_causal;
 #[path = "public_fs/policy_startup.rs"]
 mod policy_startup;
 #[path = "public_fs/preclick.rs"]
@@ -168,10 +170,12 @@ fn wait_public_host_with_phase(
     observation_succeeded: bool,
     mut body_receipt: Option<&mut QuitBodyReceipt>,
     mut guardian_exit: Option<&mut GuardianExitWitness>,
+    mut pointer_exits: Option<&mut pointer_quit_causal::PointerKernelExits>,
 ) -> Output {
     let mut last_live_http_quit_stage = 0_u8;
     let mut last_live_bun_body_stage = "not_armed";
     let mut last_live_guardian_stage = "not_armed";
+    let mut last_live_pointer_exits = ["not_armed"; 4];
     // Conservative bound begins BEFORE the original Host wait begins; nothing
     // accepted here can evade the original EVENT_DEADLINE inside that wait.
     let receipt_deadline = Instant::now() + EVENT_DEADLINE;
@@ -190,6 +194,10 @@ fn wait_public_host_with_phase(
                     last_live_guardian_stage = exit.stage();
                 }
             }
+            if let Some(witness) = pointer_exits.as_deref_mut() {
+                witness.poll(receipt_deadline);
+                last_live_pointer_exits = witness.stages();
+            }
         })
     }));
     host_exit.unwrap_or_else(|failure| {
@@ -204,6 +212,15 @@ fn wait_public_host_with_phase(
             eprintln!(
                 "KELD_KEL140_NATIVE_QUIT_PHASE last_live_http_stage={stage} bun_body_stage={last_live_bun_body_stage} guardian_exit_stage={last_live_guardian_stage}"
             );
+            if pointer_exits.is_some() {
+                eprintln!(
+                    "KELD_KEL140_POINTER_KERNEL_PHASE host={} guardian={} bun={} descendant={}",
+                    last_live_pointer_exits[0],
+                    last_live_pointer_exits[1],
+                    last_live_pointer_exits[2],
+                    last_live_pointer_exits[3],
+                );
+            }
         }
         resume_unwind(failure)
     })
@@ -225,6 +242,20 @@ fn run_launch_with_quit_body_receipt(
     receipt: &mut QuitBodyReceipt,
 ) -> LaunchEvidence {
     run_launch_with_causal_receipt(fixture, launch, exercise, None, Some(receipt))
+}
+
+fn run_pointer_with_causal_receipt(
+    fixture: &PublicFsProject,
+    launch: usize,
+    receipt: &mut QuitBodyReceipt,
+) -> LaunchEvidence {
+    run_launch_with_causal_receipt(
+        fixture,
+        launch,
+        Exercise::RendererPointer,
+        None,
+        Some(receipt),
+    )
 }
 
 fn assert_public_quit_body_evidence(observer: &Observation, receipt: Option<&QuitBodyReceipt>) {
@@ -252,7 +283,17 @@ fn prepare_public_fs_exercise(
     body_receipt: Option<&QuitBodyReceipt>,
 ) -> PreparedLaunch {
     match exercise {
-        Exercise::RendererPointer => fixture.prepare(launch, port),
+        Exercise::RendererPointer => body_receipt.map_or_else(
+            || fixture.prepare(launch, port),
+            |receipt| {
+                fixture.prepare_pointer_with_quit_body_receipt(
+                    launch,
+                    port,
+                    receipt.port(),
+                    receipt.token(),
+                )
+            },
+        ),
         Exercise::RendererRecovery => fixture.prepare_recovery(launch, port),
         Exercise::RendererPendingRecovery => fixture.prepare_pending_recovery(launch, port),
         Exercise::PublicAppComponent => {
@@ -343,7 +384,12 @@ fn run_launch_with_causal_receipt(
         );
     }
     let mut presentation = NativeWindowObserver::arm_for_title(&fixture.census, TITLE);
-    let mut cleanup = spawn_shipping_host(stage);
+    let pointer_causal = exercise == Exercise::RendererPointer && body_receipt.is_some();
+    let mut cleanup = if pointer_causal {
+        spawn_shipping_host_wk_tail(stage)
+    } else {
+        spawn_shipping_host(stage)
+    };
     let host = cleanup.cli.as_mut().expect("host custody");
     let host_pid = host.id();
     let _lease = host.stdin.take().expect("retain dev lease until host exit");
@@ -374,6 +420,14 @@ fn run_launch_with_causal_receipt(
         body_receipt.is_some(),
         evidence.family,
     );
+    let mut pointer_exits = (observation_result.is_ok() && pointer_causal).then(|| {
+        pointer_quit_causal::PointerKernelExits::arm(
+            host_pid,
+            evidence
+                .family
+                .expect("native-attested real pointer family"),
+        )
+    });
     if observation_result.is_err() {
         // Capture pipes even if the host exited first. Fallback is never success.
         let _ = cleanup.cli.as_mut().expect("retained failed host").kill();
@@ -398,6 +452,7 @@ fn run_launch_with_causal_receipt(
         observation_result.is_ok(),
         body_receipt.as_deref_mut(),
         guardian_exit.as_mut(),
+        pointer_exits.as_mut(),
     );
     eprintln!(
         "KELD_KEL140_PUBLIC_DIAGNOSTICS policy={:?} launch={launch} click={:?} reports={:?} host_output={output:?}",
@@ -413,6 +468,9 @@ fn run_launch_with_causal_receipt(
     // original prearmed Guardian kernel-exit phase.
     assert_public_quit_body_evidence(&observer, body_receipt.as_deref());
     report_selected_guardian_exit(guardian_exit.as_ref());
+    if let Some(exits) = pointer_exits {
+        exits.assert_original_exits();
+    }
     assert_product_quit(&output, &evidence, stage.root(), host_pid, exercise);
     if exercise == Exercise::PublicAppRetirement {
         retirement::assert_after_quit(&output, &evidence, &prepared.target);
@@ -1752,13 +1810,29 @@ fn staged_fixture_identity(path: &Path) -> Value {
 }
 
 fn spawn_shipping_host(stage: &keld_cli::boot::DevBootStage) -> ShippingLaunchCleanup {
-    let child = Command::new(stage.host())
+    spawn_shipping_host_with_tail(stage, false)
+}
+
+fn spawn_shipping_host_wk_tail(stage: &keld_cli::boot::DevBootStage) -> ShippingLaunchCleanup {
+    spawn_shipping_host_with_tail(stage, true)
+}
+
+fn spawn_shipping_host_with_tail(
+    stage: &keld_cli::boot::DevBootStage,
+    wv_tail: bool,
+) -> ShippingLaunchCleanup {
+    let mut command = Command::new(stage.host());
+    command
         .current_dir(stage.root())
         .env("KELD_DEV_LEASE", "stdin-v1")
         .env("KELD_KEL142_ACCEPTANCE_REPORT", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    if wv_tail {
+        command.env("KELD_KEL89_WV_TAIL_WITNESS", "1");
+    }
+    let child = command
         .spawn()
         .expect("launch staged shipping no-flag host");
     ShippingLaunchCleanup::new(child)

@@ -93,6 +93,20 @@ fn redacted_stderr_markers(stderr: &[u8]) -> Vec<String> {
         .lines()
         .take(24)
         .map(|line| {
+            // This one opt-in WK marker accepts only fixed, source-enumerated
+            // stage labels. Never forward an untrusted remainder of the line.
+            if let Some(stage) = line.strip_prefix("KELD_KEL89_WV_TAIL_STAGE stage=") {
+                return match stage {
+                    "wake_bridge_quit_received"
+                    | "terminal_intent_seen"
+                    | "loop_returned"
+                    | "main_owner_drained"
+                    | "main_owner_unproved"
+                    | "wake_bridges_joined"
+                    | "profile_shutdown_returned" => format!("wv_text_{stage}"),
+                    _ => String::from("[redacted]"),
+                };
+            }
             line.split_whitespace()
                 .next()
                 .filter(|word| {
@@ -111,6 +125,21 @@ fn redacted_stderr_markers(stderr: &[u8]) -> Vec<String> {
                 .to_owned()
         })
         .collect()
+}
+
+#[test]
+fn bounded_wk_tail_text_does_not_expose_forged_stage_or_private_suffix() {
+    let stages = redacted_stderr_markers(
+        b"KELD_KEL89_WV_TAIL_STAGE stage=wake_bridge_quit_received\nKELD_KEL89_WV_TAIL_STAGE stage=wake_bridge_quit_received secret=/private\nKELD_KEL89_WV_TAIL_STAGE stage=forged_private_token\n",
+    );
+    assert_eq!(
+        stages,
+        [
+            "wv_text_wake_bridge_quit_received",
+            "[redacted]",
+            "[redacted]"
+        ]
+    );
 }
 
 #[test]

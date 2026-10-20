@@ -175,6 +175,23 @@ impl PublicFsProject {
         self.prepare_for(launch, port, Exercise::RendererPointer)
     }
 
+    /// Only the separate causal pointer selector adds a one-use native receipt.
+    /// The stock two-launch RendererPointer test keeps its original fixture.
+    pub(super) fn prepare_pointer_with_quit_body_receipt(
+        &self,
+        launch: usize,
+        port: u16,
+        receipt_port: u16,
+        token: &str,
+    ) -> PreparedLaunch {
+        self.prepare_for_with_receipt(
+            launch,
+            port,
+            Exercise::RendererPointer,
+            Some((receipt_port, token)),
+        )
+    }
+
     pub(super) fn prepare_component(&self, launch: usize, port: u16) -> PreparedLaunch {
         self.prepare_for(launch, port, Exercise::PublicAppComponent)
     }

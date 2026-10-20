@@ -359,7 +359,7 @@
         "crates/keld-host/tests/no_flag/macos/public_fs/project.rs",
         "crates/keld-host/tests/no_flag/macos/public_fs.rs"
       ],
-      "sha256": "fa051aa2d7930247055ff9c5850e851c4ef61d71ae99ec9d671f3c16c0c22bc4"
+      "sha256": "306195f49b654bfdb80d39ee213616dd8c98b8f5097c7377221971efbdc844f8"
     },
     "bun-readers": {
       "patterns": [
@@ -422,7 +422,7 @@
     "patterns": [
       "crates/*"
     ],
-    "membership_sha256": "9a57e08af3e20bf2834291ceb99194fe8ce9cbdef5c0a5fad737a25b27494618",
+    "membership_sha256": "e315a0fa45332989f2e9597955e116ffbd3fdf7e1d352561de3fb3252a3a0b3c",
     "contract": "Broad census binds path membership only: new/removed crate paths fail closed. Existing crate-content edits select Rust through the crates/* input edge. A new cross-tree read in an existing source must register that reader and its input edge in the same change; exact-reader content digests then guard future drift."
   },
   "rust_package_inputs": {
