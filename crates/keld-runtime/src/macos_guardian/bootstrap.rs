@@ -76,11 +76,11 @@ impl GuardianBootstrap {
                     source,
                 ));
             }
-            if let Err(source) = child.wait() {
-                failures.push(lifecycle_error(
-                    "macOS guardian bootstrap process wait",
-                    source,
-                ));
+            // A native kill refusal cannot make an unbounded Child::wait
+            // safe. Retain this original child in the pending custodian if
+            // the direct process does not exit within the existing budget.
+            if let Err(cleanup) = reap_pending_guardian(child) {
+                failures.push(cleanup);
             }
             return Err(collapse_failures(failures));
         };
@@ -125,7 +125,8 @@ impl GuardianBootstrap {
     /// Returns a typed [`RuntimeError`] when the deadline elapses, registration
     /// is cancelled or malformed, the group is not representable by macOS, or
     /// the guardian exits before registration completes. Every rejected path
-    /// closes the liveness writer and waits the guardian before returning.
+    /// closes the liveness writer and retains the original Guardian child
+    /// until reaped, even when its cleanup exceeds the existing deadline.
     pub fn register_until(mut self, deadline: Instant) -> Result<HostGuardian, RuntimeError> {
         let admission = self
             .registration
@@ -178,16 +179,18 @@ impl GuardianBootstrap {
         let group_identity = validate_guardian_child_group(group_pid, guardian_pid)
             .map_err(|error| self.reject_registration(error))?;
 
-        let child = self.child.take().ok_or_else(|| {
-            lifecycle_error(
-                "macOS guardian registration owner",
-                io::Error::new(io::ErrorKind::NotConnected, "guardian child is missing"),
-            )
-        })?;
         let liveness_writer = self.liveness_writer.take().ok_or_else(|| {
             lifecycle_error(
                 "macOS guardian registration owner",
                 io::Error::new(io::ErrorKind::NotConnected, "liveness writer is missing"),
+            )
+        })?;
+        // Extract the writer first: if it is absent, Drop must still own the
+        // original Child and close it through rejected-registration cleanup.
+        let child = self.child.take().ok_or_else(|| {
+            lifecycle_error(
+                "macOS guardian registration owner",
+                io::Error::new(io::ErrorKind::NotConnected, "guardian child is missing"),
             )
         })?;
         let mut guardian = HostGuardian::from_registered_parts(
@@ -273,16 +276,16 @@ impl GuardianBootstrap {
             }
             Err(error) => return Err(self.reject_registration(error)),
         };
-        let child = self.child.take().ok_or_else(|| {
-            lifecycle_error(
-                "macOS guardian generation owner",
-                io::Error::new(io::ErrorKind::NotConnected, "guardian child is missing"),
-            )
-        })?;
         let liveness_writer = self.liveness_writer.take().ok_or_else(|| {
             lifecycle_error(
                 "macOS guardian generation owner",
                 io::Error::new(io::ErrorKind::NotConnected, "liveness writer is missing"),
+            )
+        })?;
+        let child = self.child.take().ok_or_else(|| {
+            lifecycle_error(
+                "macOS guardian generation owner",
+                io::Error::new(io::ErrorKind::NotConnected, "guardian child is missing"),
             )
         })?;
         if let Err(error) = require_close_on_exec(&liveness_writer) {
@@ -317,7 +320,12 @@ impl GuardianBootstrap {
             return error;
         };
         let Some(liveness_writer) = self.liveness_writer.take() else {
-            return error;
+            // Even an internally inconsistent bootstrap cannot lose its
+            // original Child just because the writer is already absent.
+            return match reap_pending_guardian(child) {
+                Ok(_) => error,
+                Err(cleanup) => collapse_failures(vec![error, cleanup]),
+            };
         };
         reject_host_registration(child, liveness_writer, error)
     }
@@ -325,13 +333,11 @@ impl GuardianBootstrap {
 
 impl Drop for GuardianBootstrap {
     fn drop(&mut self) {
-        let (Some(mut child), Some(liveness_writer)) =
-            (self.child.take(), self.liveness_writer.take())
-        else {
+        drop(self.liveness_writer.take());
+        let Some(child) = self.child.take() else {
             return;
         };
-        drop(liveness_writer);
-        let _ = reap_pending_guardian(&mut child);
+        let _ = reap_pending_guardian(child);
     }
 }
 

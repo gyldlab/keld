@@ -488,10 +488,111 @@ pub(super) fn reconcile_denied_signal_after_reap_for_test(
     reconcile_denied_signal_after_reap_with_observers(group, denied, deadline, now, probe)
 }
 
-// Registration has not yet transferred ownership. A rejected or dropped
-// bootstrap must not block the host forever waiting for uncooperative EOF.
-pub(super) fn reap_pending_guardian(child: &mut Child) -> Result<ExitStatus, RuntimeError> {
-    let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
+// The process lifetime owns rejected Guardian children that could not be
+// reaped inside the original deadline. A Child cannot be dropped after a
+// failed kill: std::process::Child::drop does not kill or wait for its child.
+// The custodian owns the *original* Child, never a PID reconstructed later.
+struct PendingGuardianCustodian {
+    children: std::sync::Mutex<Vec<std::sync::Arc<std::sync::Mutex<Option<Child>>>>>,
+    wake: std::sync::Condvar,
+    worker: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+static PENDING_GUARDIAN_CUSTODIAN: std::sync::OnceLock<std::sync::Arc<PendingGuardianCustodian>> =
+    std::sync::OnceLock::new();
+
+fn lock_pending<T>(lock: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    lock.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn retain_pending_guardian(child: Child) -> Result<(), RuntimeError> {
+    let custodian = PENDING_GUARDIAN_CUSTODIAN.get_or_init(|| {
+        std::sync::Arc::new(PendingGuardianCustodian {
+            children: std::sync::Mutex::new(Vec::new()),
+            wake: std::sync::Condvar::new(),
+            worker: std::sync::Mutex::new(None),
+        })
+    });
+    lock_pending(&custodian.children).push(std::sync::Arc::new(std::sync::Mutex::new(Some(child))));
+    // Keep the worker JoinHandle in a process-lifetime static. If spawning
+    // fails, the original Child is still retained by the static keeper.
+    let mut worker = lock_pending(&custodian.worker);
+    if worker.is_none() {
+        let owner = std::sync::Arc::clone(custodian);
+        match std::thread::Builder::new()
+            .name("keld-pending-guardian-custodian".to_owned())
+            .spawn(move || run_pending_guardian_custodian(&owner))
+        {
+            Ok(join) => *worker = Some(join),
+            Err(source) => {
+                return Err(lifecycle_error(
+                    "macOS guardian deferred owner worker",
+                    source,
+                ));
+            }
+        }
+    }
+    custodian.wake.notify_one();
+    Ok(())
+}
+
+fn run_pending_guardian_custodian(owner: &PendingGuardianCustodian) {
+    loop {
+        let children = {
+            let mut pending = lock_pending(&owner.children);
+            while pending.is_empty() {
+                pending = owner
+                    .wake
+                    .wait(pending)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            pending.clone()
+        };
+        // Hold no collection lock over a kernel syscall. Even a stalled
+        // Child::kill cannot prevent a later rejected child being retained.
+        for owned in &children {
+            let mut slot = lock_pending(owned);
+            if let Some(child) = slot.as_mut() {
+                match child.try_wait() {
+                    Ok(Some(_)) => *slot = None,
+                    Ok(None) => {
+                        let _ = child.kill();
+                    }
+                    Err(_) => {
+                        // Inspection failure cannot establish that the PID
+                        // still belongs to our live child. Preserve the exact
+                        // Child without signaling a potentially recycled PID.
+                    }
+                }
+            }
+        }
+        let mut pending = lock_pending(&owner.children);
+        pending.retain(|owned| lock_pending(owned).is_some());
+        let (guard, _) = owner
+            .wake
+            .wait_timeout(pending, GENERATION_CONTROL_POLL)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(guard);
+    }
+}
+
+// Registration has not yet transferred ownership. An expired or rejected
+// registration returns promptly even if its exact original Child stays live.
+// Unfinished custody then belongs to the process-lifetime custodian above.
+pub(super) fn reap_pending_guardian(child: Child) -> Result<ExitStatus, RuntimeError> {
+    reap_pending_guardian_with_signal(
+        child,
+        Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE,
+        Child::kill,
+    )
+}
+
+fn reap_pending_guardian_with_signal(
+    mut child: Child,
+    deadline: Instant,
+    mut signal: impl FnMut(&mut Child) -> io::Result<()>,
+) -> Result<ExitStatus, RuntimeError> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
@@ -504,7 +605,7 @@ pub(super) fn reap_pending_guardian(child: &mut Child) -> Result<ExitStatus, Run
                         "guardian did not exit after host EOF",
                     ),
                 )];
-                if let Err(source) = child.kill()
+                if let Err(source) = signal(&mut child)
                     && source.kind() != io::ErrorKind::InvalidInput
                 {
                     failures.push(lifecycle_error(
@@ -512,12 +613,7 @@ pub(super) fn reap_pending_guardian(child: &mut Child) -> Result<ExitStatus, Run
                         source,
                     ));
                 }
-                if let Err(source) = child.wait() {
-                    failures.push(lifecycle_error(
-                        "macOS guardian rejected-registration process wait",
-                        source,
-                    ));
-                }
+                retain_or_finish_pending_guardian(child, &mut failures);
                 return Err(collapse_failures(failures));
             }
             Err(source) => {
@@ -525,34 +621,39 @@ pub(super) fn reap_pending_guardian(child: &mut Child) -> Result<ExitStatus, Run
                     "macOS guardian rejected-registration process inspection",
                     source,
                 )];
-                if let Err(source) = child.kill()
-                    && source.kind() != io::ErrorKind::InvalidInput
-                {
-                    failures.push(lifecycle_error(
-                        "macOS guardian rejected-registration process kill",
-                        source,
-                    ));
-                }
-                if let Err(source) = child.wait() {
-                    failures.push(lifecycle_error(
-                        "macOS guardian rejected-registration process wait",
-                        source,
-                    ));
-                }
+                // A failed kernel inspection does not establish that this
+                // Child's numeric PID is still live. Retain the owned handle;
+                // the custodian retries status and signals only on Ok(None).
+                retain_or_finish_pending_guardian(child, &mut failures);
                 return Err(collapse_failures(failures));
             }
         }
     }
 }
 
+fn retain_or_finish_pending_guardian(child: Child, failures: &mut Vec<RuntimeError>) {
+    let mut child = child;
+    match child.try_wait() {
+        Ok(Some(_)) => return,
+        Ok(None) => {}
+        Err(source) => failures.push(lifecycle_error(
+            "macOS guardian rejected-registration final inspection",
+            source,
+        )),
+    }
+    if let Err(error) = retain_pending_guardian(child) {
+        failures.push(error);
+    }
+}
+
 pub(super) fn reject_host_registration(
-    mut child: Child,
+    child: Child,
     liveness_writer: ChildStdin,
     error: RuntimeError,
 ) -> RuntimeError {
     drop(liveness_writer);
     let mut failures = vec![error];
-    match reap_pending_guardian(&mut child) {
+    match reap_pending_guardian(child) {
         Ok(status) if status.success() => {}
         Ok(status) => {
             failures.push(lifecycle_error(
@@ -567,4 +668,68 @@ pub(super) fn reject_host_registration(
     // No untrusted numeric PID belongs in this pre-registration cleanup API.
     // Post-enrollment rejection runs its separate birth-attested group cleanup.
     collapse_failures(failures)
+}
+
+#[cfg(test)]
+mod pending_guardian_custodian_tests {
+    use super::*;
+    use rustix::process::{WaitId, WaitIdOptions};
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Command;
+    use std::time::Duration;
+
+    #[test]
+    fn denied_direct_child_kill_keeps_owned_custody_and_bounds_return() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("2").process_group(0);
+        let child = command
+            .spawn()
+            .expect("native uncooperative owned Guardian");
+        let original = observe_group_identity(child.id())
+            .expect("real kernel birth of original directly owned child");
+        let begun = Instant::now();
+        let expired = begun
+            .checked_sub(Duration::from_millis(1))
+            .expect("valid past clock");
+        let failure = reap_pending_guardian_with_signal(child, expired, |_| {
+            Err(io::Error::from_raw_os_error(libc::EPERM))
+        })
+        .expect_err("initial denied direct-child signal must preserve failure");
+        let rendered = failure.to_string();
+        assert!(rendered.contains("cleanup deadline"), "{rendered}");
+        assert!(rendered.contains("process kill"), "{rendered}");
+        assert!(
+            begun.elapsed() < Duration::from_secs(1),
+            "failed Child::kill must not enter blocking Child::wait"
+        );
+        let reap_deadline = Instant::now() + Duration::from_secs(2);
+        let pid = rustix::process::Pid::from_raw(
+            i32::try_from(original.pid).expect("native process id fits i32"),
+        )
+        .expect("nonzero owned process id");
+        loop {
+            // WNOWAIT is read-only: this test cannot steal the Child from
+            // the custodian or manufacture a replacement signal owner.
+            let reaped = matches!(
+                rustix::process::waitid(
+                    WaitId::Pid(pid),
+                    WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+                ),
+                Err(rustix::io::Errno::CHILD)
+            );
+            if reaped {
+                assert_ne!(
+                    observe_group_identity(original.pid).ok(),
+                    Some(original),
+                    "kernel birth must no longer identify the original Guardian"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < reap_deadline,
+                "process-lifetime custodian must kill and reap the exact original Child"
+            );
+            std::thread::yield_now();
+        }
+    }
 }
