@@ -354,6 +354,28 @@ fn report_selected_guardian_exit(guardian_exit: Option<&GuardianExitWitness>) {
     }
 }
 
+fn spawn_selected_shipping_host(
+    stage: &keld_cli::boot::DevBootStage,
+    pointer_causal: bool,
+) -> ShippingLaunchCleanup {
+    if pointer_causal {
+        spawn_shipping_host_wk_tail(stage)
+    } else {
+        spawn_shipping_host(stage)
+    }
+}
+
+fn observe_selected_descendant_exit(
+    observation_succeeded: bool,
+    descendant: Option<&mut descendant_quit::DescendantQuit>,
+) -> std::thread::Result<()> {
+    catch_unwind(AssertUnwindSafe(|| {
+        if observation_succeeded && let Some(descendant) = descendant {
+            descendant.observe_cooperative_exit_and_guardian_reap();
+        }
+    }))
+}
+
 fn run_launch_with_causal_receipt(
     fixture: &PublicFsProject,
     launch: usize,
@@ -385,11 +407,7 @@ fn run_launch_with_causal_receipt(
     }
     let mut presentation = NativeWindowObserver::arm_for_title(&fixture.census, TITLE);
     let pointer_causal = exercise == Exercise::RendererPointer && body_receipt.is_some();
-    let mut cleanup = if pointer_causal {
-        spawn_shipping_host_wk_tail(stage)
-    } else {
-        spawn_shipping_host(stage)
-    };
+    let mut cleanup = spawn_selected_shipping_host(stage, pointer_causal);
     let host = cleanup.cli.as_mut().expect("host custody");
     let host_pid = host.id();
     let _lease = host.stdin.take().expect("retain dev lease until host exit");
@@ -420,14 +438,11 @@ fn run_launch_with_causal_receipt(
         body_receipt.is_some(),
         evidence.family,
     );
-    let mut pointer_exits = (observation_result.is_ok() && pointer_causal).then(|| {
-        pointer_quit_causal::PointerKernelExits::arm(
-            host_pid,
-            evidence
-                .family
-                .expect("native-attested real pointer family"),
-        )
-    });
+    let mut pointer_exits = pointer_quit_causal::arm_selected_original_pointer(
+        observation_result.is_ok() && pointer_causal,
+        host_pid,
+        evidence.family,
+    );
     if observation_result.is_err() {
         // Capture pipes even if the host exited first. Fallback is never success.
         let _ = cleanup.cli.as_mut().expect("retained failed host").kill();
@@ -439,13 +454,8 @@ fn run_launch_with_causal_receipt(
     }
     // Keep the existing launch/group custody and collect host output even when
     // a post-Quit kernel/descendant assertion fails under the production mutation.
-    let descendant_result = catch_unwind(AssertUnwindSafe(|| {
-        if observation_result.is_ok()
-            && let Some(descendant) = descendant.as_deref_mut()
-        {
-            descendant.observe_cooperative_exit_and_guardian_reap();
-        }
-    }));
+    let descendant_result =
+        observe_selected_descendant_exit(observation_result.is_ok(), descendant);
     let output = wait_public_host_with_phase(
         cleanup.cli.take().expect("capture host before unwind"),
         &observer,
@@ -468,9 +478,7 @@ fn run_launch_with_causal_receipt(
     // original prearmed Guardian kernel-exit phase.
     assert_public_quit_body_evidence(&observer, body_receipt.as_deref());
     report_selected_guardian_exit(guardian_exit.as_ref());
-    if let Some(exits) = pointer_exits {
-        exits.assert_original_exits();
-    }
+    pointer_quit_causal::assert_selected_original_exits(pointer_exits);
     assert_product_quit(&output, &evidence, stage.root(), host_pid, exercise);
     if exercise == Exercise::PublicAppRetirement {
         retirement::assert_after_quit(&output, &evidence, &prepared.target);

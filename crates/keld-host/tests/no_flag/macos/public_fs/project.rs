@@ -176,7 +176,7 @@ impl PublicFsProject {
     }
 
     /// Only the separate causal pointer selector adds a one-use native receipt.
-    /// The stock two-launch RendererPointer test keeps its original fixture.
+    /// The stock two-launch `RendererPointer` test keeps its original fixture.
     pub(super) fn prepare_pointer_with_quit_body_receipt(
         &self,
         launch: usize,

@@ -32,6 +32,22 @@ pub(super) struct PointerKernelExits {
     phases: [ExitPhase; 4],
 }
 
+pub(super) fn arm_selected_original_pointer(
+    observation_succeeded: bool,
+    host: u32,
+    family: Option<ProcessFamily>,
+) -> Option<PointerKernelExits> {
+    observation_succeeded.then(|| {
+        PointerKernelExits::arm(host, family.expect("native-attested real pointer family"))
+    })
+}
+
+pub(super) fn assert_selected_original_exits(exits: Option<PointerKernelExits>) {
+    if let Some(exits) = exits {
+        exits.assert_original_exits();
+    }
+}
+
 impl PointerKernelExits {
     pub(super) fn arm(host: u32, family: ProcessFamily) -> Self {
         // A kernel event already queued before the parent releases /quit is
@@ -82,14 +98,13 @@ impl PointerKernelExits {
     /// independently of these exact kernel event receipts. All other statuses
     /// also derive from the original prearmed kernel subscriptions.
     pub(super) fn assert_original_exits(self) {
-        let exits = self.watchers.map(ProcessExitObserver::wait);
+        let [host, guardian, bun, _] = self.watchers.map(ProcessExitObserver::wait);
         assert!(
-            exits[0].success() && exits[1].success() && exits[2].success(),
+            host.success() && guardian.success() && bun.success(),
             "original Host/Guardian/Bun exit statuses were not clean"
         );
         // The held descendant may die by the Guardian's owned signal. Its
         // exact NOTE_EXITSTATUS still matters; no numeric PID is authority.
-        let _descendant_status = exits[3];
     }
 }
 
