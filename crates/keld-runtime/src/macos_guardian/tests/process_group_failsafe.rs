@@ -39,6 +39,60 @@ impl Drop for TestOwnedGroupChild {
     }
 }
 
+// A test worker may own the LAST native Child handle after an actual member
+// SIGKILL. Dropping a raw JoinHandle detaches that last cleanup owner when the
+// parent test panics between spawning the reaper and its explicit join. Always
+// join on unwind, without allowing a second worker panic to replace the
+// original one. This does not claim a hard bound if OS Child.wait is wedged.
+struct JoinOwnedReaper<T> {
+    owner: Option<thread::JoinHandle<T>>,
+    abort_release: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl<T: Send + 'static> JoinOwnedReaper<T> {
+    fn spawn(operation: impl FnOnce() -> T + Send + 'static) -> Self {
+        Self {
+            owner: Some(thread::spawn(operation)),
+            abort_release: None,
+        }
+    }
+
+    // This sender is a clone of the original production ambiguity receipt.
+    // A normal join never sends it. Unwind uses it ONLY to release cleanup.
+    fn spawn_with_abort_release(
+        operation: impl FnOnce() -> T + Send + 'static,
+        abort_release: std::sync::mpsc::Sender<()>,
+    ) -> Self {
+        Self {
+            owner: Some(thread::spawn(operation)),
+            abort_release: Some(abort_release),
+        }
+    }
+}
+
+impl<T> JoinOwnedReaper<T> {
+    fn join(mut self) -> thread::Result<T> {
+        self.abort_release.take(); // normal path cannot forge product receipt
+        self.owner
+            .take()
+            .expect("exact owned reaper join handle")
+            .join()
+    }
+}
+
+impl<T> Drop for JoinOwnedReaper<T> {
+    fn drop(&mut self) {
+        if let Some(owner) = self.owner.take() {
+            if let Some(abort_release) = self.abort_release.take() {
+                let _ = abort_release.send(());
+            }
+            // An original panic must retain the last native Child owner until
+            // cleanup. This is NOT a guarantee against kernel-stalled wait().
+            let _ = owner.join();
+        }
+    }
+}
+
 // Darwin may finish reaping a group leader before an independently owned,
 // SIGKILL-targeted same-group member has actually transitioned to zombie.
 // Read only the state of the member retained by THIS exact Child owner. A
@@ -206,6 +260,125 @@ fn real_running_member_must_not_be_accepted_as_native_zombie() {
     );
 }
 
+// Inject an original test panic *after* a worker has taken custody of a
+// direct native Child. The parent must not finish unwinding while the owned
+// worker is still waiting for its independent release or before Child reap.
+#[test]
+fn original_panic_joins_its_native_reaper_before_returning_to_test_runner() {
+    use std::time::Duration;
+    let owned = TestOwnedGroupChild(
+        Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("own exactly one native reaper child"),
+    );
+    let (armed_tx, armed_rx) = std::sync::mpsc::channel::<()>();
+    let (begin_tx, begin_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel::<()>();
+    // A separate retained coordinator releases the worker in every case.
+    // Even a failed mutation must not leave the Child worker stuck or orphaned.
+    let coordinator = thread::spawn(move || {
+        begin_rx
+            .recv_timeout(GUARDIAN_SHUTDOWN_DEADLINE)
+            .expect("panic was armed before external release");
+        thread::sleep(Duration::from_millis(120));
+        release_tx
+            .send(())
+            .expect("release exact owned Child worker");
+    });
+    let original = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _reaper = JoinOwnedReaper::spawn(move || {
+            armed_tx.send(()).expect("worker owns original Child");
+            release_rx
+                .recv_timeout(GUARDIAN_SHUTDOWN_DEADLINE)
+                .expect("retained coordinator releases owned native Child");
+            let mut owned = owned;
+            owned.0.kill().expect("kill only actual retained Child");
+            assert_eq!(
+                owned.0.wait().expect("reap original Child").signal(),
+                Some(9)
+            );
+            finished_tx.send(()).expect("physical native Child reaped");
+        });
+        armed_rx
+            .recv_timeout(GUARDIAN_SHUTDOWN_DEADLINE)
+            .expect("exact native reaper owner entered");
+        begin_tx.send(()).expect("release coordinator armed");
+        panic!("injected original owner panic before explicit worker join");
+    }));
+    let finished_before_original_return = finished_rx.try_recv().is_ok();
+    coordinator.join().expect("owned release coordinator joins");
+    if !finished_before_original_return {
+        finished_rx
+            .recv_timeout(GUARDIAN_SHUTDOWN_DEADLINE)
+            .expect("mutant still reaps its exact original Child before assertion");
+    }
+    let original = original.expect_err("injected panic must remain first failure");
+    assert_eq!(
+        original.downcast_ref::<&str>(),
+        Some(&"injected original owner panic before explicit worker join")
+    );
+    assert!(
+        finished_before_original_return,
+        "an unwind dropped the final native reaper JoinHandle before the owned Child was reaped"
+    );
+}
+
+#[test]
+fn original_panic_releases_exact_native_reaper_without_forging_product_receipt() {
+    use std::time::Duration;
+    let owned = TestOwnedGroupChild(
+        Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("own original cancel-test native Child"),
+    );
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let (reaped_tx, reaped_rx) = std::sync::mpsc::channel();
+    let original = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _owner = JoinOwnedReaper::spawn_with_abort_release(
+            move || {
+                release_rx
+                    .recv_timeout(Duration::from_millis(220))
+                    .expect("original panic releases only the owned reaper");
+                let mut owned = owned;
+                owned
+                    .0
+                    .kill()
+                    .expect("kill only directly owned native Child");
+                assert_eq!(
+                    owned.0.wait().expect("reap original native Child").signal(),
+                    Some(9)
+                );
+                reaped_tx
+                    .send(())
+                    .expect("Child reaped before parent unwind");
+            },
+            release_tx,
+        );
+        panic!("original native reaper cancellation source panic");
+    }));
+    let original = original.expect_err("source failure must remain first panic");
+    assert_eq!(
+        original.downcast_ref::<&str>(),
+        Some(&"original native reaper cancellation source panic")
+    );
+    assert_eq!(
+        reaped_rx.try_recv(),
+        Ok(()),
+        "panic cleanup must release AND join the native Child owner before unwinding"
+    );
+}
+
 #[test]
 fn foreign_group_is_not_a_guardian_owned_direct_child() {
     let mut group = Command::new("/bin/sleep")
@@ -340,13 +513,17 @@ fn guardian_signal_eperm_reconciles_only_after_native_group_absence() {
     assert_unreaped_native_member_remains_denied(original, raw, denied);
 
     let (observed_tx, observed_rx) = std::sync::mpsc::channel();
+    let abort_release = observed_tx.clone();
     let _receipt = install_test_ambiguous_probe_receipt(group, observed_tx);
-    let reaper = thread::spawn(move || {
-        observed_rx
-            .recv_timeout(GUARDIAN_SHUTDOWN_DEADLINE)
-            .expect("product observed actual EPERM zombie-group ambiguity");
-        member.0.wait().expect("reap independent group member")
-    });
+    let reaper = JoinOwnedReaper::spawn_with_abort_release(
+        move || {
+            observed_rx
+                .recv_timeout(GUARDIAN_SHUTDOWN_DEADLINE)
+                .expect("product observed actual EPERM zombie-group ambiguity");
+            member.0.wait().expect("reap independent group member")
+        },
+        abort_release,
+    );
     let resolved = reconcile_denied_signal_after_reap(
         original,
         denied(),
@@ -681,13 +858,17 @@ fn reaped_leader_with_temporarily_unreaped_dead_member_clears_without_false_host
     // This exact receipt, rather than a sleep or scheduler hope, prevents a
     // mutant without the retry from accidentally passing after an early reap.
     let (observed_tx, observed_rx) = std::sync::mpsc::channel();
+    let abort_release = observed_tx.clone();
     let _probe_receipt = install_test_ambiguous_probe_receipt(group, observed_tx);
-    let reaper = thread::spawn(move || {
-        observed_rx
-            .recv_timeout(GUARDIAN_SHUTDOWN_DEADLINE)
-            .expect("host observed real ambiguous zombie-only group before reap");
-        member.0.wait().expect("reap held killed group member")
-    });
+    let reaper = JoinOwnedReaper::spawn_with_abort_release(
+        move || {
+            observed_rx
+                .recv_timeout(GUARDIAN_SHUTDOWN_DEADLINE)
+                .expect("host observed real ambiguous zombie-only group before reap");
+            member.0.wait().expect("reap held killed group member")
+        },
+        abort_release,
+    );
     let result = terminate_attested_group(original);
     assert_eq!(
         reaper.join().expect("group-member reaper joins").signal(),
