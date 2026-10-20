@@ -488,14 +488,24 @@ pub(super) fn reconcile_denied_signal_after_reap_for_test(
     reconcile_denied_signal_after_reap_with_observers(group, denied, deadline, now, probe)
 }
 
-// The process lifetime owns rejected Guardian children that could not be
-// reaped inside the original deadline. A Child cannot be dropped after a
+// The living Host process owns rejected Guardian children that could not be
+// reaped inside the original deadline. This keeper dies with the Host. It is
+// NOT a cross-process guardian, a parent-death guarantee, or an OS custody
+// handle. A Child cannot be dropped after a
 // failed kill: std::process::Child::drop does not kill or wait for its child.
 // The custodian owns the *original* Child, never a PID reconstructed later.
 struct PendingGuardianCustodian {
-    children: std::sync::Mutex<Vec<std::sync::Arc<std::sync::Mutex<Option<Child>>>>>,
+    children: std::sync::Mutex<Vec<std::sync::Arc<std::sync::Mutex<Option<RetainedGuardian>>>>>,
     wake: std::sync::Condvar,
     worker: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+// A registered Guardian and its original host-enrolled group birth are one
+// in-process custody unit on abandonment. An unverified numeric PID is never
+// accepted as a group signal authority; stale births remain retained on error.
+struct RetainedGuardian {
+    child: Child,
+    group: Option<GroupIdentity>,
 }
 
 static PENDING_GUARDIAN_CUSTODIAN: std::sync::OnceLock<std::sync::Arc<PendingGuardianCustodian>> =
@@ -506,7 +516,10 @@ fn lock_pending<T>(lock: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn retain_pending_guardian(child: Child) -> Result<(), RuntimeError> {
+pub(super) fn retain_registered_guardian(
+    child: Child,
+    group: Option<GroupIdentity>,
+) -> Result<(), RuntimeError> {
     let custodian = PENDING_GUARDIAN_CUSTODIAN.get_or_init(|| {
         std::sync::Arc::new(PendingGuardianCustodian {
             children: std::sync::Mutex::new(Vec::new()),
@@ -514,7 +527,9 @@ fn retain_pending_guardian(child: Child) -> Result<(), RuntimeError> {
             worker: std::sync::Mutex::new(None),
         })
     });
-    lock_pending(&custodian.children).push(std::sync::Arc::new(std::sync::Mutex::new(Some(child))));
+    lock_pending(&custodian.children).push(std::sync::Arc::new(std::sync::Mutex::new(Some(
+        RetainedGuardian { child, group },
+    ))));
     // Keep the worker JoinHandle in a process-lifetime static. If spawning
     // fails, the original Child is still retained by the static keeper.
     let mut worker = lock_pending(&custodian.worker);
@@ -553,16 +568,20 @@ fn run_pending_guardian_custodian(owner: &PendingGuardianCustodian) {
         // Child::kill cannot prevent a later rejected child being retained.
         for owned in &children {
             let mut slot = lock_pending(owned);
-            if let Some(child) = slot.as_mut() {
-                match child.try_wait() {
-                    Ok(Some(_)) => *slot = None,
-                    Ok(None) => {
-                        let _ = child.kill();
+            if let Some(retained) = slot.as_mut() {
+                if let Some(group) = retained.group
+                    && terminate_attested_group(group).is_ok()
+                {
+                    retained.group = None;
+                }
+                match retained.child.try_wait() {
+                    Ok(Some(_)) if retained.group.is_none() => *slot = None,
+                    Ok(Some(_)) | Err(_) => {
+                        // Retain the group birth after a denied cleanup. An
+                        // uncertain inspection cannot authorize Child kill.
                     }
-                    Err(_) => {
-                        // Inspection failure cannot establish that the PID
-                        // still belongs to our live child. Preserve the exact
-                        // Child without signaling a potentially recycled PID.
+                    Ok(None) => {
+                        let _ = retained.child.kill();
                     }
                 }
             }
@@ -577,21 +596,57 @@ fn run_pending_guardian_custodian(owner: &PendingGuardianCustodian) {
     }
 }
 
+#[cfg(test)]
+pub(super) fn custodian_holds_original_group_for_test(
+    guardian_pid: u32,
+    group: GroupIdentity,
+) -> bool {
+    let Some(custodian) = PENDING_GUARDIAN_CUSTODIAN.get() else {
+        return false;
+    };
+    lock_pending(&custodian.children).iter().any(|slot| {
+        lock_pending(slot)
+            .as_ref()
+            .is_some_and(|owned| owned.child.id() == guardian_pid && owned.group == Some(group))
+    })
+}
+
 // Registration has not yet transferred ownership. An expired or rejected
 // registration returns promptly even if its exact original Child stays live.
 // Unfinished custody then belongs to the process-lifetime custodian above.
 pub(super) fn reap_pending_guardian(child: Child) -> Result<ExitStatus, RuntimeError> {
-    reap_pending_guardian_with_signal(
-        child,
-        Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE,
-        Child::kill,
-    )
+    reap_pending_guardian_until(child, Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE)
+}
+
+pub(super) fn reap_pending_guardian_until(
+    child: Child,
+    deadline: Instant,
+) -> Result<ExitStatus, RuntimeError> {
+    reap_pending_guardian_with_signal(child, deadline, Child::kill)
 }
 
 fn reap_pending_guardian_with_signal(
     mut child: Child,
     deadline: Instant,
     mut signal: impl FnMut(&mut Child) -> io::Result<()>,
+) -> Result<ExitStatus, RuntimeError> {
+    match inspect_pending_guardian(&mut child, deadline, &mut signal) {
+        Ok(status) => Ok(status),
+        Err(cleanup) => {
+            let mut failures = vec![cleanup];
+            retain_or_finish_pending_guardian(child, None, &mut failures);
+            Err(collapse_failures(failures))
+        }
+    }
+}
+
+// The original owner must keep Child borrowed during inspection. A caller
+// with a previously authenticated group can then transfer the *pair* after
+// the group cleanup result is known. No observer can create kill authority.
+fn inspect_pending_guardian(
+    child: &mut Child,
+    deadline: Instant,
+    signal: &mut impl FnMut(&mut Child) -> io::Result<()>,
 ) -> Result<ExitStatus, RuntimeError> {
     loop {
         match child.try_wait() {
@@ -605,7 +660,7 @@ fn reap_pending_guardian_with_signal(
                         "guardian did not exit after host EOF",
                     ),
                 )];
-                if let Err(source) = signal(&mut child)
+                if let Err(source) = signal(child)
                     && source.kind() != io::ErrorKind::InvalidInput
                 {
                     failures.push(lifecycle_error(
@@ -613,37 +668,67 @@ fn reap_pending_guardian_with_signal(
                         source,
                     ));
                 }
-                retain_or_finish_pending_guardian(child, &mut failures);
                 return Err(collapse_failures(failures));
             }
             Err(source) => {
-                let mut failures = vec![lifecycle_error(
+                return Err(lifecycle_error(
                     "macOS guardian rejected-registration process inspection",
                     source,
-                )];
-                // A failed kernel inspection does not establish that this
-                // Child's numeric PID is still live. Retain the owned handle;
-                // the custodian retries status and signals only on Ok(None).
-                retain_or_finish_pending_guardian(child, &mut failures);
-                return Err(collapse_failures(failures));
+                ));
             }
         }
     }
 }
 
-fn retain_or_finish_pending_guardian(child: Child, failures: &mut Vec<RuntimeError>) {
+fn retain_or_finish_pending_guardian(
+    child: Child,
+    group: Option<GroupIdentity>,
+    failures: &mut Vec<RuntimeError>,
+) {
     let mut child = child;
     match child.try_wait() {
-        Ok(Some(_)) => return,
-        Ok(None) => {}
+        Ok(Some(_)) if group.is_none() => return,
+        Ok(Some(_) | None) => {}
         Err(source) => failures.push(lifecycle_error(
             "macOS guardian rejected-registration final inspection",
             source,
         )),
     }
-    if let Err(error) = retain_pending_guardian(child) {
+    if let Err(error) = retain_registered_guardian(child, group) {
         failures.push(error);
     }
+}
+
+pub(super) fn reject_host_registration_attested(
+    mut child: Child,
+    liveness_writer: ChildStdin,
+    group: GroupIdentity,
+    error: RuntimeError,
+) -> RuntimeError {
+    drop(liveness_writer);
+    let mut failures = vec![error];
+    let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
+    match inspect_pending_guardian(&mut child, deadline, &mut Child::kill) {
+        Ok(status) if status.success() => {}
+        Ok(status) => failures.push(lifecycle_error(
+            "macOS guardian rejected-registration wait",
+            io::Error::other(format!(
+                "guardian exited unsuccessfully during registration cleanup: {status}"
+            )),
+        )),
+        Err(cleanup) => failures.push(cleanup),
+    }
+    let retained_group = match terminate_attested_group(group) {
+        Ok(()) => None,
+        Err(cleanup) => {
+            failures.push(cleanup);
+            Some(group)
+        }
+    };
+    // Keep original Child and failed enrolled group together even if direct
+    // child is already reaped. No second observer may adopt a sampled PGID.
+    retain_or_finish_pending_guardian(child, retained_group, &mut failures);
+    collapse_failures(failures)
 }
 
 pub(super) fn reject_host_registration(

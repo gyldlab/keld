@@ -29,7 +29,8 @@ mod process_group;
 #[cfg(test)]
 use self::process_group::terminate_registered_group;
 use self::process_group::{
-    reap_pending_guardian, reject_host_registration, validate_group_leader, validate_group_pid,
+    reap_pending_guardian, reap_pending_guardian_until, reject_host_registration,
+    reject_host_registration_attested, validate_group_leader, validate_group_pid,
 };
 
 mod spawn_admission;

@@ -2,9 +2,10 @@
 use super::process_group::validate_guardian_child_group;
 use super::{
     BootstrapAdmission, BootstrapListener, BootstrapRejection, BootstrapRejectionObserver, Child,
-    ChildStdin, ChildStdout, Command, GuardedPrimary, HOST_GROUP_RETAINED_ACK, HostGuardian,
-    Instant, REGISTRATION_ENV, REGISTRATION_LEN, REGISTRATION_MAGIC, Read, RuntimeError, Stdio,
-    Write, collapse_failures, io, lifecycle_error, reap_pending_guardian, reject_host_registration,
+    ChildStdin, ChildStdout, Command, GUARDIAN_SHUTDOWN_DEADLINE, GuardedPrimary,
+    HOST_GROUP_RETAINED_ACK, HostGuardian, Instant, REGISTRATION_ENV, REGISTRATION_LEN,
+    REGISTRATION_MAGIC, Read, RuntimeError, Stdio, Write, collapse_failures, io, lifecycle_error,
+    reap_pending_guardian, reap_pending_guardian_until, reject_host_registration,
     require_close_on_exec,
 };
 
@@ -64,6 +65,9 @@ impl GuardianBootstrap {
         }
         let mut child = command.spawn().map_err(RuntimeError::Spawn)?;
         let Some(liveness_writer) = child.stdin.take() else {
+            // Start the original cleanup budget *before* first native kill;
+            // retaining custody later may not grant another five seconds.
+            let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
             let mut failures = vec![lifecycle_error(
                 "macOS guardian host-liveness writer provisioning",
                 io::Error::other("spawned guardian has no piped stdin"),
@@ -79,7 +83,7 @@ impl GuardianBootstrap {
             // A native kill refusal cannot make an unbounded Child::wait
             // safe. Retain this original child in the pending custodian if
             // the direct process does not exit within the existing budget.
-            if let Err(cleanup) = reap_pending_guardian(child) {
+            if let Err(cleanup) = reap_pending_guardian_until(child, deadline) {
                 failures.push(cleanup);
             }
             return Err(collapse_failures(failures));

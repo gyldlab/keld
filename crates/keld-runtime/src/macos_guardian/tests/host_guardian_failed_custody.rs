@@ -2,11 +2,12 @@
 //! when the kernel denies a native signal. A native error is not group absence.
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 use std::time::Instant;
 
-use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getpgid, getpgrp};
 
+use super::super::process_group::custodian_holds_original_group_for_test;
 use super::super::{GUARDIAN_SHUTDOWN_DEADLINE, HostGuardian, RuntimeError};
 use super::test_support::{NativeChildOwner, test_group_identity};
 
@@ -75,9 +76,10 @@ fn assert_retained_after_native_failure(
     // Owned Child Drop kills/waits only after these independent kernel facts.
 }
 
-fn kill_known_guardian(guardian: &HostGuardian) {
-    let pid = Pid::from_raw(i32::try_from(guardian.guardian_pid()).expect("guardian PID fits"));
-    kill(pid, Signal::SIGKILL).expect("stop the exact owned live Guardian child");
+fn kill_known_guardian(guardian: &mut HostGuardian) {
+    guardian
+        .kill_original_child_for_test()
+        .expect("stop the exact original owned Guardian Child");
 }
 
 fn assert_fatal_has_native_cleanup_error(error: RuntimeError, expected_group: u32) {
@@ -105,7 +107,7 @@ fn assert_fatal_has_native_cleanup_error(error: RuntimeError, expected_group: u3
 fn legacy_poll_fatal_retains_enrollment_after_refused_native_signal() {
     let (mut group, mut guardian, expected) =
         make_owned_group_and_guardian("read ignored || exit 17");
-    kill_known_guardian(&guardian);
+    kill_known_guardian(&mut guardian);
     let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
     let error = loop {
         if let Err(error) = guardian.poll_fatal() {
@@ -125,7 +127,7 @@ fn legacy_poll_fatal_retains_enrollment_after_refused_native_signal() {
 fn legacy_wait_fatal_retains_enrollment_after_refused_native_signal() {
     let (mut group, mut guardian, expected) =
         make_owned_group_and_guardian("read ignored || exit 17");
-    kill_known_guardian(&guardian);
+    kill_known_guardian(&mut guardian);
     let error = guardian
         .wait_fatal()
         .expect_err("unexpected Guardian exit must be fatal and birth-checked");
@@ -138,7 +140,7 @@ fn legacy_failed_child_inspection_retains_native_birth_for_safe_custody() {
     let (mut group, mut guardian, expected) =
         make_owned_group_and_guardian("read ignored || exit 0");
     let raw_guardian = i32::try_from(guardian.guardian_pid()).expect("positive guardian PID");
-    kill_known_guardian(&guardian);
+    kill_known_guardian(&mut guardian);
     // Independently consume the exact owned Guardian's OS status without
     // setting std::process::Child's cached status; poll_fatal must observe a
     // real ECHILD inspection error and route through fail_observation.
@@ -201,4 +203,136 @@ fn legacy_shutdown_timeout_retains_failed_group_cleanup_witness() {
         "native cleanup failure must not be swallowed: {error}"
     );
     assert_retained_after_native_failure(&guardian, &mut group, expected);
+}
+
+#[test]
+fn registered_guardian_refused_direct_kill_retains_original_child_after_owner_drop() {
+    use rustix::process::{WaitId, WaitIdOptions};
+
+    let mut group_command = Command::new("/bin/sleep");
+    group_command
+        .arg("30")
+        .process_group(0)
+        .stdin(Stdio::null());
+    let group = NativeChildOwner::new(group_command.spawn().expect("isolated registered group"));
+    let mut guardian_command = Command::new("/bin/sleep");
+    guardian_command.arg("2").stdin(Stdio::piped());
+    let mut child = guardian_command
+        .spawn()
+        .expect("real original Guardian Child");
+    let guardian_pid = child.id();
+    let writer = child.stdin.take().expect("sole host liveness writer");
+    let mut owner =
+        HostGuardian::from_registered_parts(child, writer, None, test_group_identity(group.id()))
+            .expect("private registered owner with genuine group birth");
+    let start = Instant::now();
+    let error = owner.shutdown_until_with_signal(start, |_owned| {
+        Err(std::io::Error::from_raw_os_error(nix::libc::EPERM))
+    });
+    assert!(
+        error
+            .as_ref()
+            .is_err_and(|failure| failure.to_string().contains("shutdown deadline")),
+        "native failed-direct-kill deadline remains a typed failure: {error:?}"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "failed direct Child kill must not cause a blocking Child.wait"
+    );
+    // Drop must retain the *same Child* somewhere in this Host process. The
+    // original parent alone can reap it. A numerical PID grants no signal
+    // authority to this independent read-only oracle.
+    drop(owner);
+    let original = rustix::process::Pid::from_raw(
+        i32::try_from(guardian_pid).expect("owned native child PID fits"),
+    )
+    .expect("positive native child PID");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let observation = rustix::process::waitid(
+            WaitId::Pid(original),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        );
+        if matches!(observation, Err(rustix::io::Errno::CHILD)) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "owner Drop must not abandon the original directly waitable Child: {observation:?}"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn registered_guardian_drop_retains_failed_original_group_birth_and_child() {
+    let (mut group, mut guardian, original_birth) =
+        make_owned_group_and_guardian("exec /bin/sleep 30");
+    let guardian_pid = guardian.guardian_pid();
+    let started = Instant::now();
+    let error = guardian
+        .shutdown_until_with_signal(started, |_owned| {
+            Err(std::io::Error::from_raw_os_error(nix::libc::EPERM))
+        })
+        .expect_err("failed native direct kill must remain terminal");
+    let report = error.to_string();
+    assert!(report.contains("shutdown deadline"), "{report}");
+    assert!(
+        report.contains("process-group leader PID was reused"),
+        "{report}"
+    );
+    assert!(report.contains("process kill"), "{report}");
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_retained_after_native_failure(&guardian, &mut group, original_birth);
+
+    drop(guardian);
+    assert!(
+        custodian_holds_original_group_for_test(guardian_pid, original_birth),
+        "Drop must move the original enrolled birth together with its Child"
+    );
+    assert!(
+        group
+            .try_wait()
+            .expect("independent original group birth")
+            .is_none(),
+        "failed birth check must not signal the original group using a mismatched ticket"
+    );
+    // NativeChildOwner subsequently kills/reaps its test-owned original group.
+    // The custodian can then release this immutable stale witness on ESRCH.
+}
+
+#[test]
+fn rejected_proven_registration_keeps_child_and_failed_group_birth_together() {
+    let mut command = Command::new("/bin/sleep");
+    command.arg("30").process_group(0).stdin(Stdio::null());
+    let mut group = NativeChildOwner::new(command.spawn().expect("original isolated Bun group"));
+    let rejected_birth = test_group_identity(group.id()).altered_birth_for_test();
+
+    let mut command = Command::new("/usr/bin/true");
+    command.stdin(Stdio::piped());
+    let mut guardian = command.spawn().expect("original native Guardian Child");
+    let guardian_pid = guardian.id();
+    let writer = guardian
+        .stdin
+        .take()
+        .expect("sole original host liveness writer");
+    let refused = HostGuardian::from_registered_parts(guardian, writer, None, rejected_birth)
+        .expect_err("a mismatched original enrolled birth cannot be authorized");
+    assert!(
+        refused
+            .to_string()
+            .contains("registration identity changed"),
+        "original registration error must remain visible: {refused}"
+    );
+    assert!(
+        custodian_holds_original_group_for_test(guardian_pid, rejected_birth),
+        "failed native group cleanup must retain exact original Child with its enrollment"
+    );
+    assert!(
+        group
+            .try_wait()
+            .expect("observe real independent group")
+            .is_none(),
+        "tampered birth cannot signal the actual native group"
+    );
 }

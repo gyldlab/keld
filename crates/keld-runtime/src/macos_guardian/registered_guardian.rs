@@ -1,9 +1,11 @@
 //! Registered guardian host-side lifecycle and owned shutdown handling.
-use super::process_group::{GroupIdentity, observe_group_identity, terminate_attested_group};
+use super::process_group::{
+    GroupIdentity, observe_group_identity, retain_registered_guardian, terminate_attested_group,
+};
 use super::{
     Child, ChildStdin, ChildStdout, ExitStatus, GUARDIAN_SHUTDOWN_DEADLINE, GuardianReport,
     Instant, RuntimeError, SUPERVISED_QUIT_ACCEPTED, Write, collapse_failures, io, lifecycle_error,
-    read_supervised_quit_ack, reject_host_registration, require_close_on_exec,
+    read_supervised_quit_ack, reject_host_registration_attested, require_close_on_exec,
     set_liveness_nonblocking,
 };
 
@@ -14,7 +16,8 @@ use super::{
 /// follows the same EOF cleanup path used for abnormal host death.
 #[derive(Debug)]
 pub struct HostGuardian {
-    child: Child,
+    child: Option<Child>,
+    guardian_pid: u32,
     liveness_writer: Option<ChildStdin>,
     quit_ack_reader: Option<ChildStdout>,
     group: Option<GroupIdentity>,
@@ -62,7 +65,8 @@ impl HostGuardian {
             }
         }
         Ok(Self {
-            child,
+            guardian_pid: child.id(),
+            child: Some(child),
             liveness_writer: Some(liveness_writer),
             quit_ack_reader,
             group: Some(group),
@@ -72,7 +76,15 @@ impl HostGuardian {
     /// OS process id of the private guardian.
     #[must_use]
     pub fn guardian_pid(&self) -> u32 {
-        self.child.id()
+        self.guardian_pid
+    }
+
+    #[cfg(test)]
+    pub(super) fn kill_original_child_for_test(&mut self) -> io::Result<()> {
+        self.child
+            .as_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "original Child is absent"))?
+            .kill()
     }
 
     /// Registered Bun process-group leader.
@@ -110,7 +122,7 @@ impl HostGuardian {
     /// [`RuntimeError::GuardianExited`].
     pub fn poll_fatal(&mut self) -> Result<(), RuntimeError> {
         self.require_active()?;
-        let status = match self.child.try_wait() {
+        let status = match self.child_mut()?.try_wait() {
             Ok(status) => status,
             Err(source) => {
                 return Err(
@@ -137,7 +149,7 @@ impl HostGuardian {
     /// or a typed lifecycle error if the wait itself fails.
     pub fn wait_fatal(&mut self) -> Result<(), RuntimeError> {
         self.require_active()?;
-        let status = match self.child.wait() {
+        let status = match self.child_mut()?.wait() {
             Ok(status) => status,
             Err(source) => {
                 return Err(self.fail_observation("macOS guardian process-handle wait", source));
@@ -197,10 +209,20 @@ impl HostGuardian {
     }
 
     pub(super) fn shutdown_until(&mut self, deadline: Instant) -> Result<ExitStatus, RuntimeError> {
+        self.shutdown_until_with_signal(deadline, Child::kill)
+    }
+
+    // Permit only the native error oracle to inject refused direct-Child kill.
+    // The shipping path always calls Child::kill on its original retained handle.
+    pub(super) fn shutdown_until_with_signal(
+        &mut self,
+        deadline: Instant,
+        mut signal: impl FnMut(&mut Child) -> io::Result<()>,
+    ) -> Result<ExitStatus, RuntimeError> {
         self.require_active()?;
         self.liveness_writer.take();
         let status = loop {
-            match self.child.try_wait() {
+            match self.child_mut()?.try_wait() {
                 Ok(Some(status)) => break status,
                 Ok(None) if Instant::now() < deadline => std::thread::yield_now(),
                 Ok(None) => {
@@ -214,7 +236,7 @@ impl HostGuardian {
                     if let Err(error) = self.terminate_owned_group() {
                         failures.push(error);
                     }
-                    if let Err(source) = self.child.kill()
+                    if let Err(source) = signal(self.child_mut()?)
                         && source.kind() != io::ErrorKind::InvalidInput
                     {
                         failures.push(lifecycle_error(
@@ -222,12 +244,9 @@ impl HostGuardian {
                             source,
                         ));
                     }
-                    if let Err(source) = self.child.wait() {
-                        failures.push(lifecycle_error(
-                            "macOS guardian shutdown-timeout process wait",
-                            source,
-                        ));
-                    }
+                    // An ineffective Child kill must not lead to blocking wait.
+                    // This owner retains its exact Child until it is reaped or
+                    // Drop transfers it with any surviving enrolled birth.
                     return Err(collapse_failures(failures));
                 }
                 Err(source) => {
@@ -265,6 +284,18 @@ impl HostGuardian {
             })
     }
 
+    fn child_mut(&mut self) -> Result<&mut Child, RuntimeError> {
+        self.child.as_mut().ok_or_else(|| {
+            lifecycle_error(
+                "macOS guardian original Child custody",
+                io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "original Guardian Child was transferred",
+                ),
+            )
+        })
+    }
+
     // One birth-attested fail-safe owner for all terminal paths. Retain the
     // exact enrolled witness if kernel validation or signaling fails. A
     // recycled group number alone never grants permission to signal again.
@@ -295,32 +326,28 @@ impl HostGuardian {
         if let Err(error) = self.terminate_owned_group() {
             failures.push(error);
         }
-        if let Err(source) = self.child.kill()
-            && source.kind() != io::ErrorKind::InvalidInput
-        {
-            failures.push(lifecycle_error(
-                "macOS guardian fail-safe process kill",
-                source,
-            ));
-        }
-        if let Err(source) = self.child.wait() {
-            failures.push(lifecycle_error(
-                "macOS guardian fail-safe process wait",
-                source,
-            ));
-        }
+        // A failed native inspection can mean the process was reaped outside
+        // this Child. Do not mint kill authority from its numeric PID. Drop
+        // retains the original Child and any failed group-cleanup witness.
         collapse_failures(failures)
     }
 }
 
 impl Drop for HostGuardian {
     fn drop(&mut self) {
-        if self.liveness_writer.is_none() {
-            return;
+        if self.liveness_writer.is_some() {
+            let _ = self.shutdown();
         }
-        // Use the same bounded, fail-safe cleanup as explicit shutdown.
-        // An unresponsive guardian must not block its host owner indefinitely.
-        let _ = self.shutdown();
+        self.liveness_writer.take();
+        if let Some(mut child) = self.child.take() {
+            // A reaped Child with no pending group has no further custody.
+            if self.group.is_none() && matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            // The *same original* Child and enrolled GroupIdentity are moved.
+            // This keeper operates only while the current Host process lives.
+            let _ = retain_registered_guardian(child, self.group.take());
+        }
     }
 }
 
@@ -371,9 +398,5 @@ fn reject_proven_registration(
 ) -> RuntimeError {
     // Close host authority and wait for Guardian cleanup first. A leftover
     // Bun group is then killed ONLY if its original kernel birth still matches.
-    let primary = reject_host_registration(child, liveness_writer, error);
-    match terminate_attested_group(group) {
-        Ok(()) => primary,
-        Err(cleanup) => collapse_failures(vec![primary, cleanup]),
-    }
+    reject_host_registration_attested(child, liveness_writer, group, error)
 }
