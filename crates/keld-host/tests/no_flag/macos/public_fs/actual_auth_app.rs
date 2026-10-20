@@ -13,6 +13,7 @@ use super::application_link::assert_single_application_link;
 use super::observer::Observation;
 use super::process_image::process_image_path;
 use super::project::file_digest;
+use super::quit_body_receipt::QuitBodyReceipt;
 use crate::renderer_bridge::bundle_public_api_entry;
 use crate::support::EVENT_DEADLINE;
 use crate::support::dev_cycle::ShippingLaunchCleanup;
@@ -27,6 +28,9 @@ use crate::support::process::{
 #[path = "actual_auth_app/quit_diagnostics.rs"]
 mod quit_diagnostics;
 use quit_diagnostics::wait_for_auth_cli_quit;
+#[path = "actual_auth_app/native_body_diagnostic.rs"]
+mod native_body_diagnostic;
+use native_body_diagnostic::opt_in_body_verified_source;
 
 type SmokeResult<T> = Result<T, Box<dyn Error>>;
 const TITLE: &str = "Keld Auth Smoke";
@@ -172,6 +176,16 @@ struct Project {
 }
 impl Project {
     fn prepare(parent: &Path, repo: &Path, case: &Case, port: u16) -> SmokeResult<Self> {
+        Self::prepare_with_receipt(parent, repo, case, port, None)
+    }
+
+    fn prepare_with_receipt(
+        parent: &Path,
+        repo: &Path,
+        case: &Case,
+        port: u16,
+        receipt: Option<&QuitBodyReceipt>,
+    ) -> SmokeResult<Self> {
         let root = parent.join(case.name);
         fs::create_dir(&root)?; // never overwrite any candidate or earlier project
         let root = fs::canonicalize(root)?;
@@ -186,6 +200,10 @@ impl Project {
         let body = include_str!("../../../fixtures/public_auth_app.ts")
             .replace("__PORT__", &port.to_string())
             .replace("__CASE__", &serde_json::to_string(case.name)?);
+        let body = match receipt {
+            Some(receipt) => opt_in_body_verified_source(&body, receipt)?,
+            None => body,
+        };
         require(
             !body.contains("WorkerLink") && !body.contains("invokeAuth"),
             "smoke app must use only public API calls",
@@ -544,8 +562,24 @@ fn run_case(
     census: Option<&Path>,
     case: &Case,
 ) -> SmokeResult<Value> {
+    run_case_with_receipt(parent, repo, cli, host_source, census, case, None)
+}
+
+fn run_case_with_receipt(
+    parent: &Path,
+    repo: &Path,
+    cli: &Path,
+    host_source: &Path,
+    census: Option<&Path>,
+    case: &Case,
+    mut receipt: Option<&mut QuitBodyReceipt>,
+) -> SmokeResult<Value> {
     let mut observation = Observation::bind();
-    let project = Project::prepare(parent, repo, case, observation.port)?;
+    let project = if let Some(body_receipt) = receipt.as_deref() {
+        Project::prepare_with_receipt(parent, repo, case, observation.port, Some(body_receipt))?
+    } else {
+        Project::prepare(parent, repo, case, observation.port)?
+    };
     let mut window = census.map(|path| NativeWindowObserver::arm_for_title(path, TITLE));
     let stdout = fs::File::create(project.root.join("cli.stdout"))?;
     let stderr = fs::File::create(project.root.join("cli.stderr"))?;
@@ -613,6 +647,7 @@ fn run_case(
         case,
         [host, guardian, bun, descendant],
         &mut native_exits,
+        receipt.as_deref_mut(),
     );
     require(
         output.status.success(),
@@ -621,6 +656,19 @@ fn run_case(
             output.status.code()
         ),
     )?;
+    require(
+        receipt.as_deref().is_none_or(QuitBodyReceipt::is_verified),
+        "real Bun did not deliver a valid post-body native Quit receipt",
+    )?;
+    if receipt.is_some() {
+        require(
+            observation
+                .quit_progress
+                .load(std::sync::atomic::Ordering::Acquire)
+                == 2,
+            "real HTTP /quit GET and observer response must precede native Bun receipt",
+        )?;
+    }
     let exits = native_exits.map(ProcessExitObserver::wait);
     assert_product_cleanup(
         &exits,

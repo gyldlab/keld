@@ -1,5 +1,6 @@
 //! Source-owned diagnostics for an uncompleted public auth Quit on the actual shipping CLI.
 use super::{Case, Observation};
+use crate::public_fs::quit_body_receipt::QuitBodyReceipt;
 use crate::support::EVENT_DEADLINE;
 use crate::support::control::wait_child_output_observing;
 use crate::support::process::ProcessExitObserver;
@@ -96,11 +97,18 @@ pub(super) fn wait_for_auth_cli_quit(
     case: &Case,
     family: [u32; 4],
     native_exits: &mut [ProcessExitObserver; 4],
+    mut body_receipt: Option<&mut QuitBodyReceipt>,
 ) -> Output {
     let mut last_live_http = 0_u8;
     let mut last_live_kernel = [ExitPhase::NotSampled; 4];
+    // A slightly earlier kill switch than the child wait itself never extends
+    // the original 20-second clock. The native receipt is opt-in only.
+    let receipt_deadline = std::time::Instant::now() + EVENT_DEADLINE;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         wait_child_output_observing(cli_child, EVENT_DEADLINE, || {
+            if let Some(receipt) = body_receipt.as_deref_mut() {
+                receipt.poll(receipt_deadline);
+            }
             // This callback runs while the exact CLI Child is still live and
             // before its original 20-second exit/output deadline is checked.
             last_live_http = observation.quit_progress.load(Ordering::Acquire);
@@ -116,8 +124,9 @@ pub(super) fn wait_for_auth_cli_quit(
     }));
     // Original CLI deadline/panic always wins: even failure to write this
     // optional redacted diagnostic must not replace the first source error.
-    let _ = writeln!(
-        std::io::stderr().lock(),
+    let mut diagnostic = std::io::stderr().lock();
+    let _ = write!(
+        diagnostic,
         "KELD_KEL89_ORIGINAL_KERNEL_QUIT_PHASE cli_outcome={} last_live_http_stage={} host_exit={} guardian_exit={} bun_exit={} descendant_exit={}",
         if result.is_ok() {
             "cli_exited"
@@ -130,6 +139,11 @@ pub(super) fn wait_for_auth_cli_quit(
         last_live_kernel[2].label(),
         last_live_kernel[3].label(),
     );
+    if let Some(receipt) = body_receipt.as_deref() {
+        let _ = write!(diagnostic, " bun_body_receipt={}", receipt.stage());
+    }
+    let _ = writeln!(diagnostic);
+    drop(diagnostic);
     match result {
         Ok(output) => output,
         Err(original) => {
