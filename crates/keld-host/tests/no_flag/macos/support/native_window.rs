@@ -52,6 +52,10 @@ impl NativeWindowObserver {
     }
 
     pub(crate) fn arm_for_title(executable: &Path, title: &str) -> Self {
+        Self::arm_for_title_witness(executable, title, |_| {})
+    }
+
+    fn arm_for_title_witness(executable: &Path, title: &str, witness: impl FnOnce(u32)) -> Self {
         let mut child = Command::new(executable)
             .args(["observe", title, "1", &EVENT_DEADLINE.as_secs().to_string()])
             .stdin(Stdio::piped())
@@ -81,17 +85,51 @@ impl NativeWindowObserver {
                 }
             }
         });
-        let observer = Self {
+        let mut observer = Self {
             child: Some(child),
             events,
             reader: Some(reader),
         };
-        assert_eq!(
-            observer.events.recv_timeout(EVENT_DEADLINE),
-            Ok(Ok(String::from("READY"))),
-            "native-window observer must be armed before host spawn"
+        // Only the owning Rust parent receives the actual native Child identity.
+        // A witness failure unwinds through observer Drop and reaps that Child.
+        witness(observer.child.as_ref().expect("owned native observer").id());
+        let deadline = Instant::now() + EVENT_DEADLINE;
+        let first = observer
+            .events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        assert!(
+            Instant::now() < deadline,
+            "native-window observer preflight exceeded the original arm deadline"
         );
-        observer
+        match first {
+            Ok(Ok(phase)) if phase == "READY" => observer,
+            Ok(Ok(phase)) if phase == "PREFLIGHT_DENIED" => {
+                // The SAME prearmed native process reported its supported
+                // query-only denial before READY, before product Host spawn.
+                // Reap the exact child under the original single arm clock.
+                let output = wait_child_output(
+                    observer
+                        .child
+                        .take()
+                        .expect("owned preflight-denied observer"),
+                    deadline.saturating_duration_since(Instant::now()),
+                );
+                assert_eq!(
+                    output.status.code(),
+                    Some(4),
+                    "native-window preflight denial had an unexpected native exit class"
+                );
+                panic!("native-window preflight_denied_before_host_spawn");
+            }
+            Ok(Ok(_)) => panic!("native-window preflight_invalid_first_record"),
+            Ok(Err(_)) => panic!("native-window preflight_observer_eof_before_ready"),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("native-window preflight_first_record_missing")
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("native-window preflight_reader_disconnected")
+            }
+        }
     }
 
     pub(crate) fn expect_initial(&mut self, pid: u32, observation: &str) -> Vec<u32> {
@@ -112,9 +150,54 @@ impl NativeWindowObserver {
             .events
             .recv_timeout(deadline.saturating_duration_since(Instant::now()));
         assert!(
-            event.is_ok() && Instant::now() < deadline,
-            "CoreGraphics presentation ({observation}): {event:?}; target-PID rows: {}",
-            native_window_rows(pid)
+            Instant::now() < deadline,
+            "CoreGraphics presentation ({observation}): check_phase_deadline"
+        );
+        let line = match event {
+            Ok(Ok(line)) => line,
+            Ok(Err(_)) => {
+                // A reader EOF proves only that the compiled helper closed
+                // stdout. Native exit 3 versus parent-EOF 2 versus still-live
+                // is classified using this SAME owned Child, not a new
+                // xcrun/swift process with unrelated TCC responsibility.
+                let phase = match self
+                    .child
+                    .as_mut()
+                    .expect("owned native-window observer")
+                    .try_wait()
+                {
+                    Ok(Some(status)) if status.code() == Some(3) => "exit3_missing_terminal_record",
+                    Ok(Some(status)) if status.code() == Some(2) => "exit2_owner_stdin_eof",
+                    Ok(Some(_)) => "unexpected_exit",
+                    Ok(None) => "stdout_eof_while_running",
+                    Err(_) => "native_exit_unproved",
+                };
+                panic!("CoreGraphics presentation ({observation}): {phase}");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("CoreGraphics presentation ({observation}): check_record_missing")
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("CoreGraphics presentation ({observation}): check_reader_disconnected")
+            }
+        };
+        if matches!(line.as_str(), "WINDOW_STALE" | "WINDOW_NOT_PRESENTED") {
+            let output = wait_child_output(
+                self.child
+                    .take()
+                    .expect("native-window terminal observer exit owner"),
+                deadline.saturating_duration_since(Instant::now()),
+            );
+            let phase = match (line.as_str(), output.status.code()) {
+                ("WINDOW_STALE", Some(3)) => "native_window_identity_stale",
+                ("WINDOW_NOT_PRESENTED", Some(3)) => "native_window_never_presented",
+                _ => "native_window_terminal_exit_mismatch",
+            };
+            panic!("CoreGraphics presentation ({observation}): {phase}");
+        }
+        assert!(
+            line.starts_with("WINDOWS "),
+            "CoreGraphics presentation ({observation}): invalid_native_window_record"
         );
         let output = wait_child_output(
             self.child
@@ -124,12 +207,8 @@ impl NativeWindowObserver {
         );
         assert!(
             output.status.success() && Instant::now() < deadline,
-            "CoreGraphics presentation ({observation}): {event:?}; {output:?}; target-PID rows: {}",
-            native_window_rows(pid)
+            "CoreGraphics presentation ({observation}): native_exit_or_deadline"
         );
-        let line = event
-            .expect("received native-window event")
-            .expect("native-window result");
         let windows: Vec<u32> = line
             .strip_prefix("WINDOWS ")
             .expect("native-window identity record")
@@ -190,6 +269,62 @@ fn native_window_observer_reaps_on_assertion_unwind_and_parent_eof() {
     );
     drop(observer);
     await_process_gone(pid);
+}
+
+#[test]
+fn native_window_preflight_denial_blocks_launch_and_reaps_original_child() {
+    use std::cell::Cell;
+
+    let root = tempfile::tempdir().expect("native-window preflight fixture");
+    let executable = compile_native_window_census(root.path());
+    let marker = root.path().join("after-observer-arm-host-launch.marker");
+    let original_pid = Cell::new(None);
+    let started = Instant::now();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let observer = NativeWindowObserver::arm_for_title_witness(&executable, TITLE, |pid| {
+            original_pid.set(Some(pid));
+        });
+        // This disposable native Child is a negative-control launch sentinel:
+        // the real ProductFixture launch call likewise follows observer arm.
+        let launch = Command::new("/bin/sh")
+            .args(["-c", "printf reached > \"$1\"", "launch-sentinel"])
+            .arg(&marker)
+            .spawn()
+            .expect("launch disposable post-preflight sentinel");
+        let output = wait_child_output(launch, EVENT_DEADLINE);
+        assert!(output.status.success(), "launch sentinel exit");
+        drop(observer);
+    }));
+    assert!(
+        started.elapsed() < EVENT_DEADLINE,
+        "preflight and owned cleanup exceeded original arm clock"
+    );
+    let pid = original_pid.get().expect("observed original native Child");
+    await_process_gone(pid);
+    if let Err(reason) = outcome {
+        let message = reason
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| reason.downcast_ref::<String>().map(String::as_str));
+        assert_eq!(
+            message,
+            Some("native-window preflight_denied_before_host_spawn"),
+            "native denial must have a typed, specific phase"
+        );
+        assert!(
+            !marker.exists(),
+            "native permission denial reached the post-preflight Host launch boundary"
+        );
+    } else {
+        assert!(
+            marker.exists(),
+            "allowed preflight must reach launch sentinel"
+        );
+        assert!(
+            std::env::var_os("KELD_TEST_REQUIRE_NATIVE_WINDOW_TCC_DENIED").is_none(),
+            "denied OS-TCC negative control unexpectedly admitted READY"
+        );
+    }
 }
 
 pub(crate) fn native_windows(pid: u32, title: &str) -> Vec<u32> {
