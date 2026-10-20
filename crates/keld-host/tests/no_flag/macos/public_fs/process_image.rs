@@ -1,5 +1,6 @@
 //! Independent read-only macOS process-image census for the product fixture.
 use std::fs;
+use std::io::Write as _;
 use std::path::PathBuf;
 
 pub(super) fn process_image_path(pid: u32) -> PathBuf {
@@ -31,15 +32,15 @@ pub(super) fn process_image_path(pid: u32) -> PathBuf {
         )
     };
     let error = (returned <= 0).then(std::io::Error::last_os_error);
-    let prefix_end =
-        usize::try_from(returned).map_or(0, |length| length.saturating_add(1).min(bytes.len()));
-    eprintln!(
-        "KELD_KEL140_PROCESS_IMAGE_CENSUS pid={pid} returned={returned} error={error:?} raw_bytes={:?}",
-        &bytes[..prefix_end]
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "KELD_KEL140_PROCESS_IMAGE_CENSUS state={}",
+        safe_kernel_image_stage(returned)
     );
     assert!(
         returned > 0,
-        "kernel process-image query failed for {pid}: {error:?}"
+        "native kernel process-image query failed, error kind={:?}",
+        error.as_ref().map(std::io::Error::kind)
     );
     let length = usize::try_from(returned).expect("positive kernel path length");
     assert!(
@@ -52,11 +53,7 @@ pub(super) fn process_image_path(pid: u32) -> PathBuf {
         "kernel path has an interior NUL"
     );
     let image = PathBuf::from(std::ffi::OsString::from_vec(bytes[..length].to_vec()));
-    assert!(
-        image.is_absolute(),
-        "kernel image path must be absolute: {}",
-        image.display()
-    );
+    assert!(image.is_absolute(), "kernel image path must be absolute");
     image
 }
 
@@ -67,4 +64,26 @@ fn kernel_process_image_matches_live_test_executable() {
         fs::canonicalize(std::env::current_exe().expect("known running test executable"))
             .expect("canonical test image")
     );
+}
+
+/// Private image bytes and numeric PIDs are deliberately absent from
+/// diagnostic formatting; only the OS-return classification is exposed.
+fn safe_kernel_image_stage(returned: i32) -> &'static str {
+    if returned > 0 {
+        "kernel_image_received"
+    } else {
+        "kernel_image_unproved"
+    }
+}
+
+#[cfg(test)]
+mod log_privacy_tests {
+    use super::safe_kernel_image_stage;
+
+    #[test]
+    fn process_image_census_emits_only_fixed_state_labels() {
+        assert_eq!(safe_kernel_image_stage(48), "kernel_image_received");
+        assert_eq!(safe_kernel_image_stage(-1), "kernel_image_unproved");
+        assert_eq!(safe_kernel_image_stage(0), "kernel_image_unproved");
+    }
 }
