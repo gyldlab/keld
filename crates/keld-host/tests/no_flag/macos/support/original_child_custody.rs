@@ -190,3 +190,67 @@ fn initially_refused_original_child_kill_is_reaped_by_retained_custodian() {
         thread::yield_now();
     }
 }
+
+/// A different waiter consuming this very original test Child's status must
+/// never mint fresh signal authority from the Child's now-stale numeric PID.
+/// This test uses waitpid only on the exact subprocess it originally spawned;
+/// no unrelated OS process or group can receive a signal.
+#[cfg(test)]
+#[test]
+fn externally_reaped_original_child_never_authorizes_another_signal() {
+    use std::cell::Cell;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    unsafe extern "C" {
+        fn waitpid(
+            pid: std::ffi::c_int,
+            status: *mut std::ffi::c_int,
+            flags: std::ffi::c_int,
+        ) -> std::ffi::c_int;
+    }
+    let original = Command::new("/usr/bin/true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn actual original test Child");
+    let pid = i32::try_from(original.id()).expect("native child PID fits");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut status = 0_i32;
+    loop {
+        // SAFETY: waitpid is a nonblocking original-parent status operation
+        // only for the test's own exact spawned Child, never a signal action.
+        let observed = unsafe { waitpid(pid, &raw mut status, 1) }; // WNOHANG
+        if observed == pid {
+            break;
+        }
+        assert!(observed == 0 && Instant::now() < deadline);
+        thread::yield_now();
+    }
+    let signaled = Cell::new(false);
+    let mut child = Some(original);
+    disposition_with_signal(&mut child, |_| {
+        signaled.set(true);
+        Ok(())
+    });
+    assert!(
+        !signaled.get(),
+        "externally reaped PID granted signal authority"
+    );
+    assert!(child.is_none(), "uncertain original Child must be retained");
+
+    // Disarm the known-already-reaped test Child from the process-local keeper.
+    // Its OS wait was performed above; no native cleanup is needed here.
+    let keeper = CUSTODIAN.get().expect("uncertain original Child custody");
+    let slot = owned_lock(&keeper.children)
+        .iter()
+        .find(|slot| {
+            owned_lock(slot)
+                .as_ref()
+                .is_some_and(|child| child.id() == u32::try_from(pid).unwrap_or(0))
+        })
+        .cloned()
+        .expect("original Child retained after external wait");
+    *owned_lock(&slot) = None;
+}
