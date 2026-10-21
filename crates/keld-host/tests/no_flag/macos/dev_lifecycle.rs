@@ -71,6 +71,15 @@ fn write_lease_bytes_until(
             Err(error) => return Err(error),
         }
     }
+    // A final write completion must itself be before the same original clock.
+    // Checking only before syscalls could accidentally accept a delayed last
+    // write that resumes after the five-second deadline.
+    if Instant::now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "lease writer completed after original five-second deadline",
+        ));
+    }
     Ok(())
 }
 
