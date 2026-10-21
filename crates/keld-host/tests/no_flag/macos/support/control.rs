@@ -10,6 +10,8 @@ use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::support::original_child_custody::disposition_of_original_child;
+
 pub(crate) fn accept_before(listener: &UnixListener, deadline: Instant) -> UnixStream {
     loop {
         match listener.accept() {
@@ -49,9 +51,9 @@ pub(crate) fn wait_child_output_observing(
 ) -> Output {
     // Install custody before pipe setup or callbacks can fail. Rust's Child
     // alone does not kill/reap on Drop.
-    let mut child = ReapOnDrop(child);
-    let mut stdout = PipeCapture::new(child.0.stdout.take());
-    let mut stderr = PipeCapture::new(child.0.stderr.take());
+    let mut child = ReapOnDrop(Some(child));
+    let mut stdout = PipeCapture::new(child.0.as_mut().expect("original Child").stdout.take());
+    let mut stderr = PipeCapture::new(child.0.as_mut().expect("original Child").stderr.take());
     let deadline = Instant::now() + timeout;
     let mut status = None;
     loop {
@@ -60,7 +62,12 @@ pub(crate) fn wait_child_output_observing(
         stdout.read_once();
         stderr.read_once();
         if status.is_none() {
-            status = child.0.try_wait().expect("inspect child exit");
+            status = child
+                .0
+                .as_mut()
+                .expect("original Child")
+                .try_wait()
+                .expect("inspect child exit");
         }
         if let Some(status) = status
             && stdout.pipe.is_none()
@@ -163,14 +170,84 @@ fn bounded_child_timeout_stderr_diagnostics_do_not_echo_untrusted_fields() {
     );
 }
 
-struct ReapOnDrop(Child);
+// The exact Child remains owned through panic/unwind. Once it is terminal,
+// its wait is already cached by the capture loop. A live or uncertain Child
+// transfers to the existing process-local custodian without a blocking Drop.
+struct ReapOnDrop(Option<Child>);
 
 impl Drop for ReapOnDrop {
     fn drop(&mut self) {
-        // Child caches an observed exit, so these do not signal a reused PID.
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        disposition_of_original_child(&mut self.0);
     }
+}
+
+#[test]
+fn capture_deadline_retires_original_native_child_without_blocking_unwind() {
+    use crate::support::process::ProcessExitObserver;
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::process::{Command, Stdio};
+
+    // This native child is finite even under a deliberately broken Drop
+    // mutation. The parent never uses its reported PID as signal authority.
+    let original = Command::new("/bin/sleep")
+        .arg("4")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("own finite native capture child");
+    let mut kernel_exit = ProcessExitObserver::try_arm(original.id())
+        .expect("observe native original Child before any capture timeout");
+    assert!(
+        kernel_exit
+            .try_poll_exit()
+            .expect("live native Child")
+            .is_none()
+    );
+
+    let started = Instant::now();
+    let failure = std::panic::catch_unwind(|| {
+        wait_child_output_observing(original, Duration::from_millis(30), || {})
+    })
+    .expect_err("the real capture deadline must fail");
+    let error = failure
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| failure.downcast_ref::<&str>().copied())
+        .expect("capture must report a textual timeout");
+    assert!(
+        error.contains("child exceeded exit/output deadline"),
+        "capture reported a different panic: {error}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "capture unwind may not block on the original Child's kill/wait"
+    );
+
+    // An independent Darwin NOTE_EXITSTATUS verifies that the original
+    // process was actually signaled. A no-op Drop mutant leaves the native
+    // child alive until its finite natural expiry and cannot report SIGKILL.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let exit = loop {
+        match kernel_exit.try_poll_exit() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::yield_now(),
+            Ok(None) => panic!("capture panic failed to retire original native Child"),
+            Err(error) => panic!("native original exit observation failed: {error}"),
+        }
+    };
+    assert_eq!(
+        exit.signal(),
+        Some(9),
+        "custodian must kill the original native child after capture timeout"
+    );
+    let healthy = Command::new("/usr/bin/true")
+        .status()
+        .expect("healthy independent child after capture failure");
+    assert!(
+        healthy.success(),
+        "capture failure left native test process unusable"
+    );
 }
 
 struct PipeCapture<P> {
