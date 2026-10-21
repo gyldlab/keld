@@ -20,30 +20,83 @@ fn owned_lock<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// One owned disposition from the original parent's Child handle.
+/// A return does not claim permanent-kill-denial or Host-death durability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OriginalChildState {
+    /// This owner had already transferred or released its Child; no kernel
+    /// retirement claim is made from the absent Option.
+    NotOwned,
+    Reaped,
+    Retained,
+}
+
+/// Preserve the actual first typed OS error even when later cleanup actions
+/// fail. In Drop callers the result cannot be returned to the caller; the
+/// original Child still transfers to process-local custody when unreaped.
+#[derive(Debug)]
+#[must_use]
+pub(crate) struct OriginalChildDisposition {
+    pub(crate) state: OriginalChildState,
+    pub(crate) first_error: Option<io::Error>,
+}
+
+impl OriginalChildDisposition {
+    fn not_owned() -> Self {
+        Self {
+            state: OriginalChildState::NotOwned,
+            first_error: None,
+        }
+    }
+    fn reaped(first_error: Option<io::Error>) -> Self {
+        Self {
+            state: OriginalChildState::Reaped,
+            first_error,
+        }
+    }
+    fn retained(first_error: Option<io::Error>) -> Self {
+        Self {
+            state: OriginalChildState::Retained,
+            first_error,
+        }
+    }
+}
+
 /// Only the original Child may signal. Failed kill/wait inspection retains it,
-/// never reconstructing a new authority from a numeric PID.
-pub(crate) fn disposition_of_original_child(child: &mut Option<Child>) {
-    disposition_with_signal(child, Child::kill);
+/// never reconstructing new authority from a numeric PID.
+pub(crate) fn disposition_of_original_child(child: &mut Option<Child>) -> OriginalChildDisposition {
+    disposition_with_signal(child, Child::kill)
 }
 
 fn disposition_with_signal(
     child: &mut Option<Child>,
     mut signal: impl FnMut(&mut Child) -> io::Result<()>,
-) {
+) -> OriginalChildDisposition {
     let Some(mut original) = child.take() else {
-        return;
+        return OriginalChildDisposition::not_owned();
     };
     // An inspection failure (including ECHILD) does NOT authorize a signal:
     // the original PID may already have been reaped outside this Child.
+    let mut first_error = None;
     match original.try_wait() {
-        Ok(Some(_)) => return,
+        Ok(Some(_)) => return OriginalChildDisposition::reaped(None),
         Ok(None) => {
-            let _ = signal(&mut original);
-            if matches!(original.try_wait(), Ok(Some(_))) {
-                return;
+            if let Err(source) = signal(&mut original) {
+                first_error = Some(source);
+            }
+            match original.try_wait() {
+                Ok(Some(_)) => return OriginalChildDisposition::reaped(first_error),
+                Ok(None) => {}
+                Err(source) => {
+                    if first_error.is_none() {
+                        first_error = Some(source);
+                    }
+                }
             }
         }
-        Err(_) => {} // Preserve exact Child, but do not signal uncertain PID.
+        Err(source) => {
+            first_error = Some(source);
+        }
     }
     let keeper = CUSTODIAN.get_or_init(|| {
         Arc::new(Custodian {
@@ -62,14 +115,21 @@ fn disposition_with_signal(
     }
     if worker.is_none() {
         let owner = Arc::clone(keeper);
-        // On thread spawn failure the original Child stays in static custody.
-        if let Ok(handle) = thread::Builder::new()
+        // On thread spawn failure the exact original Child remains in static
+        // custody, and the returned disposition retains its first typed error.
+        match thread::Builder::new()
             .name("keld-macos-fixture-child-custodian".into())
             .spawn(move || run_custodian(&owner))
         {
-            *worker = Some(handle);
+            Ok(handle) => *worker = Some(handle),
+            Err(source) => {
+                if first_error.is_none() {
+                    first_error = Some(source);
+                }
+            }
         }
     }
+    OriginalChildDisposition::retained(first_error)
 }
 
 fn run_custodian(owner: &Custodian) {
@@ -150,7 +210,16 @@ fn initially_refused_original_child_kill_is_reaped_by_retained_custodian() {
     let _rescue = RetainedChildRescue(pid);
     let mut owner = Some(original);
     let started = Instant::now();
-    disposition_with_signal(&mut owner, |_| Err(io::Error::from_raw_os_error(1)));
+    let result = disposition_with_signal(&mut owner, |_| Err(io::Error::from_raw_os_error(1)));
+    assert_eq!(result.state, OriginalChildState::Retained);
+    assert_eq!(
+        result
+            .first_error
+            .as_ref()
+            .and_then(io::Error::raw_os_error),
+        Some(1),
+        "first denied Child kill must retain typed EPERM"
+    );
     assert!(owner.is_none(), "original Child must be handed over");
     assert!(
         started.elapsed() < Duration::from_secs(2),
@@ -252,10 +321,19 @@ fn externally_reaped_original_child_never_authorizes_another_signal() {
     }
     let signaled = Cell::new(false);
     let mut child = Some(original);
-    disposition_with_signal(&mut child, |_| {
+    let disposition = disposition_with_signal(&mut child, |_| {
         signaled.set(true);
         Ok(())
     });
+    assert_eq!(disposition.state, OriginalChildState::Retained);
+    assert_eq!(
+        disposition
+            .first_error
+            .as_ref()
+            .and_then(io::Error::raw_os_error),
+        Some(10), // Darwin ECHILD
+        "externally reaped original Child must preserve first typed ECHILD"
+    );
     assert!(
         !signaled.get(),
         "externally reaped PID granted signal authority"

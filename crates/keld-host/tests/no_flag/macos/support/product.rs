@@ -353,7 +353,7 @@ impl LiveCycle {
 
 impl Drop for LiveCycle {
     fn drop(&mut self) {
-        disposition_of_original_child(&mut self.host);
+        let _ = disposition_of_original_child(&mut self.host);
         // Bun PID is only a reported process-family observation. The Host
         // owner has no original Bun Child or birth-issued group capability;
         // signaling this stored number after Host wait could hit a reused PGID.

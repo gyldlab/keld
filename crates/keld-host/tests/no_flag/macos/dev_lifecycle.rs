@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 /// signal authority. The lease writer runs nonblocking on the owning test
 /// thread, with no detached JoinHandle or unbounded worker join.
 pub(crate) fn kill_owned_host_after_lease_timeout(cycle: &mut crate::support::product::LiveCycle) {
-    disposition_of_original_child(&mut cycle.host);
+    let _ = disposition_of_original_child(&mut cycle.host);
 }
 
 unsafe extern "C" {
@@ -131,7 +131,7 @@ fn run_bounded_lease_writer_test(kind: &'static str) {
         // Transfer the same original Child for owned disposition. If its
         // direct kill is ineffective, do not block or drop last wait custody.
         let mut original = Some(helper);
-        disposition_of_original_child(&mut original);
+        let _ = disposition_of_original_child(&mut original);
         panic!("undrained lease writer did not return within the native watchdog");
     }
     assert!(

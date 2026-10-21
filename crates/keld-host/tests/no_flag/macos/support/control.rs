@@ -177,7 +177,7 @@ struct ReapOnDrop(Option<Child>);
 
 impl Drop for ReapOnDrop {
     fn drop(&mut self) {
-        disposition_of_original_child(&mut self.0);
+        let _ = disposition_of_original_child(&mut self.0);
     }
 }
 

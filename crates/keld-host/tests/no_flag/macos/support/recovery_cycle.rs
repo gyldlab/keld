@@ -249,7 +249,7 @@ impl RecoveryCycle {
 
 impl Drop for RecoveryCycle {
     fn drop(&mut self) {
-        disposition_of_original_child(&mut self.host);
+        let _ = disposition_of_original_child(&mut self.host);
         // Stored initial and successor Bun groups may already be retired.
         // This fixture owns the Host Child, not the original Bun Children;
         // signaling these historical numbers could terminate a recycled

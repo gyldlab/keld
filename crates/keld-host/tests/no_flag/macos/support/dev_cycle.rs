@@ -107,7 +107,7 @@ impl ShippingLaunchCleanup {
 
 impl Drop for ShippingLaunchCleanup {
     fn drop(&mut self) {
-        disposition_of_original_child(&mut self.cli);
+        let _ = disposition_of_original_child(&mut self.cli);
         // The sampled numeric Host/Bun process-group IDs are never signaling
         // authority. On failure, retain the original CLI Child cleanup;
         // independent group custody requires an original owner-issued ticket.
@@ -419,7 +419,7 @@ impl ShippingDevCycle {
 
 impl Drop for ShippingDevCycle {
     fn drop(&mut self) {
-        disposition_of_original_child(&mut self.cli);
+        let _ = disposition_of_original_child(&mut self.cli);
         // A HELLO-reported Bun group is not an original owner-minted signal
         // capability. In particular, CLI death and wait cannot authorize a
         // new signal to this potentially recycled process-group number.
