@@ -127,16 +127,10 @@ fn run_bounded_lease_writer_test(kind: &'static str) {
     if status.is_none() {
         // A mutation deleting O_NONBLOCK blocks the actual child write. The
         // watchdog reports RED before the original test-suite deadline.
-        // Only this retained original Child is a legal rescue target.
-        let _ = helper.kill();
-        let rescue = Instant::now() + Duration::from_secs(2);
-        loop {
-            match helper.try_wait().expect("inspect original owned rescue") {
-                Some(_) => break,
-                None if Instant::now() < rescue => std::thread::yield_now(),
-                None => panic!("native writer rescue could not reap owned Child"),
-            }
-        }
+        // Transfer the same original Child for owned disposition. If its
+        // direct kill is ineffective, do not block or drop last wait custody.
+        let mut original = Some(helper);
+        disposition_of_original_child(&mut original);
         panic!("undrained lease writer did not return within the native watchdog");
     }
     assert!(
@@ -147,7 +141,7 @@ fn run_bounded_lease_writer_test(kind: &'static str) {
 
 #[test]
 fn native_undrained_lease_pipe_respects_original_nonblocking_deadline() {
-    run_bounded_lease_writer_test("child-stdin");
+    run_bounded_lease_writer_test("native-pipe");
 }
 
 #[test]
@@ -166,36 +160,28 @@ fn native_undrained_lease_writer_child_role() {
     let kind = std::env::var(LEASE_WRITER_KIND).expect("native writer type");
     let began = Instant::now();
     match kind.as_str() {
-        "child-stdin" => {
-            let mut owner = Command::new("/bin/sleep")
-                .arg("30")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("spawn original native child with unread stdin");
-            let mut writer = owner.stdin.take().expect("original ChildStdin writer");
+        "native-pipe" => {
+            use std::os::fd::FromRawFd as _;
+            unsafe extern "C" {
+                fn pipe(descriptors: *mut std::ffi::c_int) -> std::ffi::c_int;
+            }
+            let mut descriptors = [-1_i32; 2];
+            // SAFETY: valid writable pair of descriptors; a successful Darwin
+            // pipe(2) owns both ends in this same watchdog-owned helper.
+            assert_eq!(unsafe { pipe(descriptors.as_mut_ptr()) }, 0);
+            // SAFETY: successful pipe(2) transferred ownership of each unique
+            // descriptor to these Files; neither is read or shared elsewhere.
+            let _unread = unsafe { std::fs::File::from_raw_fd(descriptors[0]) };
+            let mut writer = unsafe { std::fs::File::from_raw_fd(descriptors[1]) };
             let result = write_lease_bytes_until(
                 &mut writer,
                 &vec![b'x'; 1024 * 1024],
                 began + Duration::from_millis(300),
             );
-            drop(writer);
-            let _ = owner.kill();
-            let rescue = Instant::now() + Duration::from_secs(2);
-            loop {
-                match owner.try_wait().expect("reap exact stdin test Child") {
-                    Some(_) => break,
-                    None if Instant::now() < rescue => std::thread::yield_now(),
-                    None => panic!("unread ChildStdin subject was not reaped"),
-                }
-            }
             assert_eq!(
-                result
-                    .expect_err("unread ChildStdin cannot complete")
-                    .kind(),
+                result.expect_err("unread pipe cannot complete").kind(),
                 io::ErrorKind::TimedOut,
-                "unread native ChildStdin must respect original write deadline"
+                "unread native pipe must respect original write deadline"
             );
         }
         "unix-socket" => {

@@ -33,12 +33,17 @@ fn disposition_with_signal(
     let Some(mut original) = child.take() else {
         return;
     };
-    if matches!(original.try_wait(), Ok(Some(_))) {
-        return;
-    }
-    let _ = signal(&mut original);
-    if matches!(original.try_wait(), Ok(Some(_))) {
-        return;
+    // An inspection failure (including ECHILD) does NOT authorize a signal:
+    // the original PID may already have been reaped outside this Child.
+    match original.try_wait() {
+        Ok(Some(_)) => return,
+        Ok(None) => {
+            let _ = signal(&mut original);
+            if matches!(original.try_wait(), Ok(Some(_))) {
+                return;
+            }
+        }
+        Err(_) => {} // Preserve exact Child, but do not signal uncertain PID.
     }
     let keeper = CUSTODIAN.get_or_init(|| {
         Arc::new(Custodian {
@@ -48,6 +53,13 @@ fn disposition_with_signal(
     });
     owned_lock(&keeper.children).push(Arc::new(Mutex::new(Some(original))));
     let mut worker = owned_lock(&keeper.worker);
+    if worker.as_ref().is_some_and(thread::JoinHandle::is_finished) {
+        // This join is proven nonblocking by is_finished; a panicked reaper
+        // must never prevent new original-Child custody from restarting it.
+        if let Some(completed) = worker.take() {
+            let _ = completed.join();
+        }
+    }
     if worker.is_none() {
         let owner = Arc::clone(keeper);
         // On thread spawn failure the original Child stays in static custody.
@@ -153,6 +165,27 @@ fn initially_refused_original_child_kill_is_reaped_by_retained_custodian() {
         assert!(
             Instant::now() < deadline,
             "original retained child must receive eventual native cleanup"
+        );
+        thread::yield_now();
+    }
+    // A kernel exit event alone is not proof of reaping. The custodian only
+    // releases a slot after its original Child.try_wait returned Some(status).
+    // This catches the kill-but-never-wait mutant before test-side rescue.
+    let reap_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let unreaped = CUSTODIAN.get().is_some_and(|keeper| {
+            owned_lock(&keeper.children).iter().any(|slot| {
+                owned_lock(slot)
+                    .as_ref()
+                    .is_some_and(|child| child.id() == pid)
+            })
+        });
+        if !unreaped {
+            break;
+        }
+        assert!(
+            Instant::now() < reap_deadline,
+            "original Child was killed but not reaped by the custodian"
         );
         thread::yield_now();
     }
