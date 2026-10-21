@@ -4,11 +4,12 @@ use crate::support::TITLE;
 use crate::support::dev_cycle::ShippingDevCycle;
 use crate::support::dev_cycle::prepare_keld_dev_helper;
 use crate::support::native_window::native_windows;
+use crate::support::original_child_custody::disposition_of_original_child;
 use crate::support::process::await_process_gone;
 use crate::support::product::ProductFixture;
 use crate::support::product::dev_stage_count;
 use std::io::{self, Write};
-use std::os::fd::AsRawFd as _;
+use std::os::fd::AsRawFd;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -17,10 +18,7 @@ use std::time::{Duration, Instant};
 /// signal authority. The lease writer runs nonblocking on the owning test
 /// thread, with no detached JoinHandle or unbounded worker join.
 pub(crate) fn kill_owned_host_after_lease_timeout(cycle: &mut crate::support::product::LiveCycle) {
-    if let Some(host) = cycle.host.as_mut() {
-        let _ = host.kill();
-        let _ = host.wait();
-    }
+    disposition_of_original_child(&mut cycle.host);
 }
 
 unsafe extern "C" {
@@ -98,77 +96,12 @@ pub(crate) fn write_lease_for_cycle(
     result
 }
 
-#[test]
-fn native_undrained_lease_pipe_respects_original_nonblocking_deadline() {
-    let mut owner = Command::new("/bin/sleep")
-        .arg("30")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("owned native unread child pipe");
-    let mut writer = owner.stdin.take().expect("exact original child writer");
-    let began = Instant::now();
-    let result = write_lease_bytes_until(
-        &mut writer,
-        &vec![b'x'; 1024 * 1024],
-        began + Duration::from_millis(300),
-    );
-    // Rescue/reap the actual original Child before evaluating any outcome.
-    drop(writer);
-    owner.kill().expect("test-only original Child kill");
-    let rescue_clock = Instant::now() + Duration::from_secs(2);
-    loop {
-        match owner.try_wait().expect("original child wait inspection") {
-            Some(_) => break,
-            None if Instant::now() < rescue_clock => std::thread::yield_now(),
-            None => panic!("native unread fixture original Child did not retire"),
-        }
-    }
-    assert_eq!(
-        result
-            .expect_err("an unread 1MiB lease must not falsely pass")
-            .kind(),
-        io::ErrorKind::TimedOut,
-        "original test-owned nonblocking lease writer must time out"
-    );
-    assert!(
-        began.elapsed() < PROCESS_DEADLINE,
-        "undrained lease writer must honor original five-second cap"
-    );
-}
-
 const LEASE_WRITER_WATCHDOG_ROLE: &str = "KELD_824_UNDRAINED_LEASE_ROLE";
+const LEASE_WRITER_KIND: &str = "KELD_824_UNDRAINED_LEASE_KIND";
 
-/// Ignore by default: this owns no Host/Guardian and is launched only by the
-/// actual OS-parent watchdog test. There is no child writer thread to detach.
-#[test]
-#[ignore]
-fn native_undrained_lease_writer_child_role() {
-    if std::env::var_os(LEASE_WRITER_WATCHDOG_ROLE).is_none() {
-        return;
-    }
-    let (mut writer, _undrained_reader) =
-        std::os::unix::net::UnixStream::pair().expect("private unread socket");
-    let start = Instant::now();
-    let result = write_lease_bytes_until(
-        &mut writer,
-        &vec![b'x'; 1024 * 1024],
-        start + Duration::from_millis(300),
-    );
-    assert_eq!(
-        result.expect_err("unread writer cannot complete").kind(),
-        io::ErrorKind::TimedOut,
-        "native kernel backpressure must produce a bounded failure"
-    );
-}
-
-/// An independent original-Child-owning parent reports RED even if a mutant
-/// removes O_NONBLOCK and causes an indefinite kernel write in the helper.
-#[test]
-fn native_unread_lease_writer_has_independent_original_child_watchdog() {
-    use std::os::unix::process::CommandExt as _;
-
+/// Both public native tests run the actual write in a separate original
+/// Child. Removing O_NONBLOCK cannot hang the test runner indefinitely.
+fn run_bounded_lease_writer_test(kind: &'static str) {
     let mut helper = Command::new(std::env::current_exe().expect("native test binary"))
         .args([
             "--exact",
@@ -177,38 +110,115 @@ fn native_unread_lease_writer_has_independent_original_child_watchdog() {
             "--nocapture",
         ])
         .env(LEASE_WRITER_WATCHDOG_ROLE, "1")
-        .process_group(0)
+        .env(LEASE_WRITER_KIND, kind)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn exact original native writer Child");
+        .expect("launch original Child for bounded native writer test");
     let deadline = Instant::now() + Duration::from_secs(2);
     let status = loop {
-        match helper.try_wait().expect("inspect original writer Child") {
+        match helper.try_wait().expect("inspect actual original Child") {
             Some(status) => break Some(status),
             None if Instant::now() < deadline => std::thread::yield_now(),
             None => break None,
         }
     };
     if status.is_none() {
-        // Only the retained original Child receives the termination request.
-        // Unlike joining a blocked thread, this watchdog can detect the old
-        // kernel-blocking writer mutant without minting numeric PID authority.
+        // A mutation deleting O_NONBLOCK blocks the actual child write. The
+        // watchdog reports RED before the original test-suite deadline.
+        // Only this retained original Child is a legal rescue target.
         let _ = helper.kill();
         let rescue = Instant::now() + Duration::from_secs(2);
         loop {
-            match helper.try_wait().expect("reap original watchdog Child") {
+            match helper.try_wait().expect("inspect original owned rescue") {
                 Some(_) => break,
                 None if Instant::now() < rescue => std::thread::yield_now(),
-                None => panic!("native writer rescue cannot reap owned test Child"),
+                None => panic!("native writer rescue could not reap owned Child"),
             }
         }
-        panic!("undrained lease writer exceeded original watchdog deadline");
+        panic!("undrained lease writer did not return within the native watchdog");
     }
     assert!(
         status.is_some_and(|status| status.success()),
-        "the native undrained writer child must fail with TimedOut and exit cleanly"
+        "native writer child must report TimedOut and retire cleanly"
+    );
+}
+
+#[test]
+fn native_undrained_lease_pipe_respects_original_nonblocking_deadline() {
+    run_bounded_lease_writer_test("child-stdin");
+}
+
+#[test]
+fn native_unread_lease_writer_has_independent_original_child_watchdog() {
+    run_bounded_lease_writer_test("unix-socket");
+}
+
+/// This ignored test executes only as an explicitly supervised original OS
+/// Child. Its independent parent performs bounded status inspection/rescue.
+#[test]
+#[ignore]
+fn native_undrained_lease_writer_child_role() {
+    if std::env::var_os(LEASE_WRITER_WATCHDOG_ROLE).is_none() {
+        return;
+    }
+    let kind = std::env::var(LEASE_WRITER_KIND).expect("native writer type");
+    let began = Instant::now();
+    match kind.as_str() {
+        "child-stdin" => {
+            let mut owner = Command::new("/bin/sleep")
+                .arg("30")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn original native child with unread stdin");
+            let mut writer = owner.stdin.take().expect("original ChildStdin writer");
+            let result = write_lease_bytes_until(
+                &mut writer,
+                &vec![b'x'; 1024 * 1024],
+                began + Duration::from_millis(300),
+            );
+            drop(writer);
+            let _ = owner.kill();
+            let rescue = Instant::now() + Duration::from_secs(2);
+            loop {
+                match owner.try_wait().expect("reap exact stdin test Child") {
+                    Some(_) => break,
+                    None if Instant::now() < rescue => std::thread::yield_now(),
+                    None => panic!("unread ChildStdin subject was not reaped"),
+                }
+            }
+            assert_eq!(
+                result
+                    .expect_err("unread ChildStdin cannot complete")
+                    .kind(),
+                io::ErrorKind::TimedOut,
+                "unread native ChildStdin must respect original write deadline"
+            );
+        }
+        "unix-socket" => {
+            let (mut writer, _unread) =
+                std::os::unix::net::UnixStream::pair().expect("unread socket owner");
+            let result = write_lease_bytes_until(
+                &mut writer,
+                &vec![b'x'; 1024 * 1024],
+                began + Duration::from_millis(300),
+            );
+            assert_eq!(
+                result
+                    .expect_err("unread native socket cannot complete")
+                    .kind(),
+                io::ErrorKind::TimedOut,
+                "native socket backpressure must respect original deadline"
+            );
+        }
+        _ => panic!("invalid fixed native writer-test selection"),
+    }
+    assert!(
+        began.elapsed() < PROCESS_DEADLINE,
+        "native child exceeded original five-second writer budget"
     );
 }
 

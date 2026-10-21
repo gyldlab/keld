@@ -8,6 +8,7 @@ use crate::support::dev_cycle::ShippingLaunchCleanup;
 use crate::support::native_window::await_same_native_windows;
 use crate::support::native_window::native_window_rows;
 use crate::support::native_window::native_windows;
+use crate::support::original_child_custody::disposition_of_original_child;
 use crate::support::process::await_process_gone;
 use crate::support::process::kill_pid;
 use crate::support::process::parent_process;
@@ -248,10 +249,7 @@ impl RecoveryCycle {
 
 impl Drop for RecoveryCycle {
     fn drop(&mut self) {
-        if let Some(host) = self.host.as_mut() {
-            let _ = host.kill();
-            let _ = host.wait();
-        }
+        disposition_of_original_child(&mut self.host);
         // Stored initial and successor Bun groups may already be retired.
         // This fixture owns the Host Child, not the original Bun Children;
         // signaling these historical numbers could terminate a recycled

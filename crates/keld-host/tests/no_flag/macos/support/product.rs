@@ -7,6 +7,7 @@ use crate::support::control::parse_pid;
 use crate::support::control::wait_child_output_observing;
 use crate::support::native_window::NativeWindowObserver;
 use crate::support::native_window::compile_native_window_census;
+use crate::support::original_child_custody::disposition_of_original_child;
 use crate::support::process::parent_process;
 use crate::support::process::process_group;
 use crate::support::renderer::Beacon;
@@ -352,10 +353,7 @@ impl LiveCycle {
 
 impl Drop for LiveCycle {
     fn drop(&mut self) {
-        if let Some(host) = self.host.as_mut() {
-            let _ = host.kill();
-            let _ = host.wait();
-        }
+        disposition_of_original_child(&mut self.host);
         // Bun PID is only a reported process-family observation. The Host
         // owner has no original Bun Child or birth-issued group capability;
         // signaling this stored number after Host wait could hit a reused PGID.

@@ -1,0 +1,159 @@
+//! Test-process-local, fail-closed custodian for exact original Child.
+//! This avoids unbounded Drop wait after ineffective kill and retains owner
+//! identity. It does not survive the test-runner death: not product custody.
+use std::io;
+use std::process::Child;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::thread;
+use std::time::Duration;
+
+type Slot = Arc<Mutex<Option<Child>>>;
+
+struct Custodian {
+    children: Mutex<Vec<Slot>>,
+    worker: Mutex<Option<thread::JoinHandle<()>>>,
+}
+static CUSTODIAN: OnceLock<Arc<Custodian>> = OnceLock::new();
+
+fn owned_lock<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Only the original Child may signal. Failed kill/wait inspection retains it,
+/// never reconstructing a new authority from a numeric PID.
+pub(crate) fn disposition_of_original_child(child: &mut Option<Child>) {
+    disposition_with_signal(child, Child::kill);
+}
+
+fn disposition_with_signal(
+    child: &mut Option<Child>,
+    mut signal: impl FnMut(&mut Child) -> io::Result<()>,
+) {
+    let Some(mut original) = child.take() else {
+        return;
+    };
+    if matches!(original.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    let _ = signal(&mut original);
+    if matches!(original.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    let keeper = CUSTODIAN.get_or_init(|| {
+        Arc::new(Custodian {
+            children: Mutex::new(Vec::new()),
+            worker: Mutex::new(None),
+        })
+    });
+    owned_lock(&keeper.children).push(Arc::new(Mutex::new(Some(original))));
+    let mut worker = owned_lock(&keeper.worker);
+    if worker.is_none() {
+        let owner = Arc::clone(keeper);
+        // On thread spawn failure the original Child stays in static custody.
+        if let Ok(handle) = thread::Builder::new()
+            .name("keld-macos-fixture-child-custodian".into())
+            .spawn(move || run_custodian(&owner))
+        {
+            *worker = Some(handle);
+        }
+    }
+}
+
+fn run_custodian(owner: &Custodian) {
+    loop {
+        let slots = owned_lock(&owner.children).clone();
+        for slot in &slots {
+            let mut child = owned_lock(slot);
+            let Some(original) = child.as_mut() else {
+                continue;
+            };
+            match original.try_wait() {
+                Ok(Some(_)) => *child = None,
+                Ok(None) => {
+                    let _ = original.kill();
+                }
+                Err(_) => {}
+            }
+        }
+        owned_lock(&owner.children)
+            .retain(|slot| slot.try_lock().map_or(true, |child| child.is_some()));
+        // Only fixture housekeeping. No product deadline changes.
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(test)]
+struct RetainedChildRescue(u32);
+
+#[cfg(test)]
+impl Drop for RetainedChildRescue {
+    fn drop(&mut self) {
+        let Some(keeper) = CUSTODIAN.get() else {
+            return;
+        };
+        let slot = owned_lock(&keeper.children)
+            .iter()
+            .find(|slot| {
+                owned_lock(slot)
+                    .as_ref()
+                    .is_some_and(|child| child.id() == self.0)
+            })
+            .cloned();
+        let Some(slot) = slot else { return };
+        let mut owner = owned_lock(&slot);
+        if let Some(child) = owner.as_mut() {
+            let _ = child.kill();
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if std::time::Instant::now() < deadline => thread::yield_now(),
+                    _ => return, // Keep exact original Child statically retained.
+                }
+            }
+            *owner = None;
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn initially_refused_original_child_kill_is_reaped_by_retained_custodian() {
+    use crate::support::process::ProcessExitObserver;
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let original = Command::new("/bin/sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("original long-lived native fixture Child");
+    let pid = original.id();
+    let mut kernel_exit =
+        ProcessExitObserver::try_arm(pid).expect("arm exact original process before cleanup");
+    let _rescue = RetainedChildRescue(pid);
+    let mut owner = Some(original);
+    let started = Instant::now();
+    disposition_with_signal(&mut owner, |_| Err(io::Error::from_raw_os_error(1)));
+    assert!(owner.is_none(), "original Child must be handed over");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "denied native cleanup must not enter blocking Child.wait"
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let observed = kernel_exit.try_poll_exit().expect("original kernel status");
+        if observed.is_some_and(|status| status.signal() == Some(9)) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "original retained child must receive eventual native cleanup"
+        );
+        thread::yield_now();
+    }
+}

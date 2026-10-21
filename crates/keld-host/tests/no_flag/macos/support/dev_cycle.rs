@@ -12,6 +12,7 @@ use crate::support::native_window::NativeWindowExpectation;
 use crate::support::native_window::NativeWindowScope;
 use crate::support::native_window::native_windows;
 use crate::support::native_window::query_native_windows;
+use crate::support::original_child_custody::disposition_of_original_child;
 use crate::support::process::await_process_gone;
 use crate::support::process::parent_process;
 use crate::support::process::process_exists;
@@ -106,12 +107,7 @@ impl ShippingLaunchCleanup {
 
 impl Drop for ShippingLaunchCleanup {
     fn drop(&mut self) {
-        if let Some(cli) = self.cli.as_mut()
-            && cli.try_wait().ok().flatten().is_none()
-        {
-            let _ = cli.kill();
-            let _ = cli.wait();
-        }
+        disposition_of_original_child(&mut self.cli);
         // The sampled numeric Host/Bun process-group IDs are never signaling
         // authority. On failure, retain the original CLI Child cleanup;
         // independent group custody requires an original owner-issued ticket.
@@ -423,12 +419,7 @@ impl ShippingDevCycle {
 
 impl Drop for ShippingDevCycle {
     fn drop(&mut self) {
-        if let Some(cli) = self.cli.as_mut()
-            && cli.try_wait().ok().flatten().is_none()
-        {
-            let _ = cli.kill();
-            let _ = cli.wait();
-        }
+        disposition_of_original_child(&mut self.cli);
         // A HELLO-reported Bun group is not an original owner-minted signal
         // capability. In particular, CLI death and wait cannot authorize a
         // new signal to this potentially recycled process-group number.

@@ -6,6 +6,7 @@ pub(crate) mod dev_cycle;
 pub(crate) mod invalid_stage;
 pub(crate) mod lease_descriptors;
 pub(crate) mod native_window;
+pub(crate) mod original_child_custody;
 pub(crate) mod process;
 pub(crate) mod product;
 #[cfg(feature = "profile-test-hooks")]
