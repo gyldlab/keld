@@ -5,12 +5,114 @@ use crate::support::dev_cycle::ShippingDevCycle;
 use crate::support::dev_cycle::prepare_keld_dev_helper;
 use crate::support::native_window::native_windows;
 use crate::support::process::await_process_gone;
-use crate::support::process::signal_process_group;
 use crate::support::product::ProductFixture;
 use crate::support::product::dev_stage_count;
-use std::io::Write;
-use std::sync::mpsc;
-use std::thread;
+use std::io::{self, Write};
+use std::os::fd::AsRawFd as _;
+use std::process::{ChildStdin, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Cleanup after an unanswered writer receipt is limited to the exact Host
+/// Child owned by this fixture. A HELLO-reported Bun PID never grants group
+/// signal authority. The lease writer runs nonblocking on the owning test
+/// thread, with no detached JoinHandle or unbounded worker join.
+pub(crate) fn kill_owned_host_after_lease_timeout(cycle: &mut crate::support::product::LiveCycle) {
+    if let Some(host) = cycle.host.as_mut() {
+        let _ = host.kill();
+        let _ = host.wait();
+    }
+}
+
+unsafe extern "C" {
+    fn fcntl(fd: std::ffi::c_int, command: std::ffi::c_int, ...) -> std::ffi::c_int;
+}
+
+/// Write the same complete one-megabyte lease challenge, but keep ownership
+/// on the test thread. A blocked pipe cannot strand an outliving writer
+/// JoinHandle or defeat the existing single PROCESS_DEADLINE clock.
+fn write_lease_bytes_until(
+    writer: &mut ChildStdin,
+    mut bytes: &[u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    const F_GETFL: std::ffi::c_int = 3;
+    const F_SETFL: std::ffi::c_int = 4;
+    const O_NONBLOCK: std::ffi::c_int = 4; // Darwin SDK: sys/fcntl.h
+
+    // SAFETY: the ChildStdin still owns this live descriptor. F_GETFL takes
+    // no additional vararg and returns flags without changing child state.
+    let flags = unsafe { fcntl(writer.as_raw_fd(), F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: F_SETFL takes this integer mask for the original owned fd;
+    // O_NONBLOCK changes only the writer's local file status flags.
+    if unsafe { fcntl(writer.as_raw_fd(), F_SETFL, flags | O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    while !bytes.is_empty() {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "lease writer did not drain before original five-second deadline",
+            ));
+        }
+        match writer.write(bytes) {
+            Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+            Ok(n) => bytes = &bytes[n..],
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                std::thread::yield_now();
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn native_undrained_lease_pipe_respects_original_nonblocking_deadline() {
+    let mut owner = Command::new("/bin/sleep")
+        .arg("30")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("owned native unread child pipe");
+    let mut writer = owner.stdin.take().expect("exact original child writer");
+    let began = Instant::now();
+    let result = write_lease_bytes_until(
+        &mut writer,
+        &vec![b'x'; 1024 * 1024],
+        began + Duration::from_millis(300),
+    );
+    // Rescue/reap the actual original Child before evaluating any outcome.
+    drop(writer);
+    owner.kill().expect("test-only original Child kill");
+    let rescue_clock = Instant::now() + Duration::from_secs(2);
+    loop {
+        match owner.try_wait().expect("original child wait inspection") {
+            Some(_) => break,
+            None if Instant::now() < rescue_clock => std::thread::yield_now(),
+            None => panic!("native unread fixture original Child did not retire"),
+        }
+    }
+    assert_eq!(
+        result
+            .expect_err("an unread 1MiB lease must not falsely pass")
+            .kind(),
+        io::ErrorKind::TimedOut,
+        "original test-owned nonblocking lease writer must time out"
+    );
+    assert!(
+        began.elapsed() < PROCESS_DEADLINE,
+        "undrained lease writer must honor original five-second cap"
+    );
+}
 
 #[test]
 fn shipping_keld_dev_delegates_to_host_and_cli_death_reaps_the_session() {
@@ -68,28 +170,13 @@ fn dev_lease_bytes_are_non_authority_and_only_eof_stops_the_host() {
     let fixture = ProductFixture::new("dev-lease-data");
     let (mut cycle, mut lease_writer) = fixture.launch_leased_cycle("lease-data");
     cycle.assert_live_product();
-    let (written_tx, written_rx) = mpsc::channel();
-    let writer_thread = thread::spawn(move || {
-        let result = lease_writer.write_all(&vec![b'x'; 1024 * 1024]);
-        written_tx
-            .send((lease_writer, result))
-            .expect("return lease writer");
-    });
-    let (lease_writer, write_result) = match written_rx.recv_timeout(PROCESS_DEADLINE) {
-        Ok(result) => result,
-        Err(error) => {
-            if let Some(host) = cycle.host.as_mut() {
-                let _ = host.kill();
-                let _ = host.wait();
-            }
-            let _ = signal_process_group("-KILL", cycle.bun_pid);
-            cycle.group_gone = true;
-            writer_thread.join().expect("lease writer joins after kill");
-            panic!("host did not drain liveness-only bytes: {error}");
-        }
-    };
-    writer_thread.join().expect("lease writer joins");
-    write_result.expect("write liveness-only lease bytes");
+    let write_deadline = Instant::now() + PROCESS_DEADLINE;
+    if let Err(error) =
+        write_lease_bytes_until(&mut lease_writer, &vec![b'x'; 1024 * 1024], write_deadline)
+    {
+        kill_owned_host_after_lease_timeout(&mut cycle);
+        panic!("host did not drain liveness-only bytes: {error}");
+    }
     cycle
         .control_writer
         .write_all(b"ECHO3\n")

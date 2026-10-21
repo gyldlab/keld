@@ -9,7 +9,6 @@ use crate::support::native_window::NativeWindowObserver;
 use crate::support::native_window::compile_native_window_census;
 use crate::support::process::parent_process;
 use crate::support::process::process_group;
-use crate::support::process::signal_process_group;
 use crate::support::renderer::Beacon;
 use crate::support::unix_descriptors::unix_sockets_not_inherited_from_harness;
 use std::fs;
@@ -357,8 +356,10 @@ impl Drop for LiveCycle {
             let _ = host.kill();
             let _ = host.wait();
         }
-        if !self.group_gone && self.bun_pid != 0 {
-            let _ = signal_process_group("-KILL", self.bun_pid);
-        }
+        // Bun PID is only a reported process-family observation. The Host
+        // owner has no original Bun Child or birth-issued group capability;
+        // signaling this stored number after Host wait could hit a reused PGID.
+        // Fail closed. Independent surviving group cleanup is a product
+        // Guardian/owner responsibility, not authority minted by this fixture.
     }
 }

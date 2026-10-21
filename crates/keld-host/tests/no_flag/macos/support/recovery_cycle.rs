@@ -13,7 +13,6 @@ use crate::support::process::kill_pid;
 use crate::support::process::parent_process;
 use crate::support::process::process_exists;
 use crate::support::process::process_group;
-use crate::support::process::signal_process_group;
 use crate::support::product::ProductFixture;
 use crate::support::renderer::Beacon;
 use std::fs;
@@ -253,9 +252,11 @@ impl Drop for RecoveryCycle {
             let _ = host.kill();
             let _ = host.wait();
         }
-        for group in &self.process_groups {
-            let _ = signal_process_group("-KILL", *group);
-        }
+        // Stored initial and successor Bun groups may already be retired.
+        // This fixture owns the Host Child, not the original Bun Children;
+        // signaling these historical numbers could terminate a recycled
+        // unrelated group. Suppress unowned fallback. Any surviving generation
+        // requires a separately retained original-birth cleanup owner.
     }
 }
 

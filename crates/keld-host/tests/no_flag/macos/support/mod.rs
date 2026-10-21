@@ -19,6 +19,8 @@ pub(crate) mod renderer;
 #[cfg(feature = "profile-test-hooks")]
 pub(crate) mod signed_app;
 pub(crate) mod unix_descriptors;
+#[cfg(test)]
+mod unowned_group_cleanup_tests;
 
 use std::time::Duration;
 

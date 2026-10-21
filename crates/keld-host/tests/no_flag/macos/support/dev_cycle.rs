@@ -429,8 +429,9 @@ impl Drop for ShippingDevCycle {
             let _ = cli.kill();
             let _ = cli.wait();
         }
-        if !self.group_gone && self.bun_pid != 0 {
-            let _ = signal_process_group("-KILL", self.bun_pid);
-        }
+        // A HELLO-reported Bun group is not an original owner-minted signal
+        // capability. In particular, CLI death and wait cannot authorize a
+        // new signal to this potentially recycled process-group number.
+        // Fail closed; only the original CLI Child is owned by this guard.
     }
 }
