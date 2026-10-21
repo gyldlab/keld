@@ -153,11 +153,19 @@ fn native_custodian_role() {
                     "macOS guardian registration admission",
                     io::Error::new(io::ErrorKind::TimedOut, "original registration rejection"),
                 );
+                let mut denied_at = None;
                 let result = attempt_owned_rejection(
                     guardian.take(),
                     first,
                     host_eof + GUARDIAN_SHUTDOWN_DEADLINE,
-                    |_owned_child| Err(io::Error::from_raw_os_error(nix::libc::EPERM)),
+                    |_owned_child| {
+                        // Stamp at the actual producer-side kill attempt,
+                        // before PENDING exists or can be buffered. A pause
+                        // between disposition return and socket write cannot
+                        // turn an illegally early attempt into an on-time one.
+                        denied_at = Some(host_eof.elapsed());
+                        Err(io::Error::from_raw_os_error(nix::libc::EPERM))
+                    },
                 );
                 let mut pending = match result {
                     OwnedDisposition::Pending(pending) => pending,
@@ -165,6 +173,10 @@ fn native_custodian_role() {
                         panic!("injected EPERM cannot claim a completed reap: {status}")
                     }
                 };
+                // The actual callback is a causal predecessor of PENDING.
+                // Its timestamp remains fixed if the custodian or controller
+                // is delayed after the attempted signal has returned.
+                let pending_elapsed = denied_at.expect("pending requires original kill attempt");
                 assert!(matches!(&pending.first, RuntimeError::Lifecycle {
                     phase: "macOS guardian registration admission", source,
                 } if source.kind() == io::ErrorKind::TimedOut));
@@ -172,11 +184,16 @@ fn native_custodian_role() {
                     phase: "macOS guardian rejected-registration process kill", source,
                 } if source.raw_os_error() == Some(nix::libc::EPERM)));
                 assert!(
-                    host_eof.elapsed() < GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(1),
-                    "denied original attempt must preserve the first five-second clock"
+                    pending_elapsed >= GUARDIAN_SHUTDOWN_DEADLINE
+                        && pending_elapsed < GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(1),
+                    "original-parent PENDING must be produced only after the original five-second clock: {pending_elapsed:?}"
                 );
-                writeln!(control, "PENDING {original_pid}")
-                    .expect("report owned Child still pending after first expiry");
+                writeln!(
+                    control,
+                    "PENDING {original_pid} {}",
+                    pending_elapsed.as_micros()
+                )
+                .expect("report owned Child still pending after first expiry");
                 // Re-arm the original Child's cleanup guard *before* waiting
                 // for the test release. If the controller dies here, its EOF
                 // cannot strand a Child in OwnedPending's blocking Drop.
@@ -204,6 +221,13 @@ fn native_custodian_role() {
                     .expect("kernel nonreaping WNOWAIT probe before original wait"),
                 "signaling the exact Child alone cannot count as a reap"
             );
+            // Original-parent Child::wait is deliberately custody preserving.
+            // There is no physical bound if the kernel accepts SIGKILL but
+            // does not make the child waitable, or if kill is refused and its
+            // fallback NativeChildOwner::Drop also cannot terminate it. A
+            // bounded return would drop the last parent-owned Child and let
+            // it run unowned. This test-only prototype has no durable native
+            // external reaper to transfer custody to in that failure case.
             let status = guardian.wait().expect("original parent waits exact Child");
             assert_eq!(
                 status.signal(),
@@ -234,6 +258,13 @@ struct ProcessOwners {
 
 impl Drop for ProcessOwners {
     fn drop(&mut self) {
+        // Both original OS Child handles remain here until wait/reap. If
+        // either kill is ineffective, or the external custodian never exits,
+        // a finite Drop bound is impossible with these owners alone: dropping
+        // Child would silently detach the last waiter. A truly bounded
+        // emergency path would require an independently surviving native
+        // custodian and authenticated original-child ownership transfer;
+        // this test-only proof neither implements nor claims that contract.
         if let Some(host) = self.host.as_mut() {
             if matches!(host.try_wait(), Ok(None)) {
                 let _ = host.kill();
@@ -323,13 +354,42 @@ fn native_host_sigkill_with_external_original_parent(inject_denial: bool) {
         "original-parent custodian must survive Host death"
     );
     if inject_denial {
+        // Force a late controller read. An illegal early PENDING can already
+        // be buffered here, so the controller's read time cannot prove the
+        // original deadline was respected by the producing custodian.
+        while Instant::now()
+            < host_death_at + GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_millis(200)
+        {
+            std::thread::yield_now();
+        }
+        let pending_event = read_event_until(
+            control,
+            host_death_at + GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(2),
+        )
+        .expect("original parent returns pending Child after EPERM");
+        let pending_fields = pending_event.split_whitespace().collect::<Vec<_>>();
         assert_eq!(
-            read_event_until(
-                control,
-                host_death_at + GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(2)
-            )
-            .expect("original parent returns pending Child after EPERM"),
-            format!("PENDING {guardian_id}")
+            pending_fields.len(),
+            3,
+            "bounded pending event fields: {pending_event}"
+        );
+        assert_eq!(
+            pending_fields[0], "PENDING",
+            "original parent pending receipt"
+        );
+        assert_eq!(
+            pending_fields[1],
+            guardian_id.to_string(),
+            "exact original child"
+        );
+        let producer_elapsed_us: u128 = pending_fields[2]
+            .parse()
+            .expect("custodian-issued monotonic elapsed microseconds");
+        assert!(
+            producer_elapsed_us >= GUARDIAN_SHUTDOWN_DEADLINE.as_micros()
+                && producer_elapsed_us
+                    < (GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(1)).as_micros(),
+            "buffered PENDING was produced before the original five-second deadline: {producer_elapsed_us} us"
         );
         assert_eq!(
             validate_guardian_child_group(guardian_id, custodian_id)
