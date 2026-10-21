@@ -368,19 +368,19 @@ fn native_host_sigkill_with_external_original_parent(inject_denial: bool) {
         )
         .expect("original parent returns pending Child after EPERM");
         let pending_fields = pending_event.split_whitespace().collect::<Vec<_>>();
-        assert_eq!(
-            pending_fields.len(),
-            3,
-            "bounded pending event fields: {pending_event}"
+        assert!(
+            pending_fields.len() == 3,
+            "invalid fixed-field pending receipt"
         );
-        assert_eq!(
-            pending_fields[0], "PENDING",
-            "original parent pending receipt"
+        assert!(
+            pending_fields.first() == Some(&"PENDING"),
+            "wrong original-parent receipt kind"
         );
-        assert_eq!(
-            pending_fields[1],
-            guardian_id.to_string(),
-            "exact original child"
+        assert!(
+            pending_fields
+                .get(1)
+                .is_some_and(|field| field.parse::<u32>().ok() == Some(guardian_id)),
+            "pending receipt names a different native Child"
         );
         let producer_elapsed_us: u128 = pending_fields[2]
             .parse()
