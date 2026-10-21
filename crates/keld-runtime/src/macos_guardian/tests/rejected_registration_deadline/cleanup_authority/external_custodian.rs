@@ -32,6 +32,16 @@ const CONTROL_ENV: &str = "KELD_TEST_ORIGINAL_PARENT_CUSTODIAN_CONTROL";
 const LEASE_ENV: &str = "KELD_TEST_ORIGINAL_PARENT_CUSTODIAN_LEASE";
 const ROLE_TEST: &str = "macos_guardian::tests::rejected_registration_deadline::cleanup_authority::external_custodian::native_custodian_role";
 
+// Both the injected negative and its recovery execute in the process that
+// originally spawned the Guardian. No external PID/PGID is promoted to signal
+// authority. The no-op is intentional and must never be followed by wait().
+fn signal_original_child(
+    guardian: &mut NativeChildOwner,
+    signal: impl FnOnce(&mut Child) -> io::Result<()>,
+) -> io::Result<()> {
+    signal(guardian)
+}
+
 fn command_for_role(role: &str, control: &Path, lease: &Path) -> Command {
     let mut cmd = Command::new(std::env::current_exe().expect("current native test executable"));
     cmd.args(["--exact", ROLE_TEST, "--nocapture"])
@@ -47,20 +57,28 @@ fn command_for_role(role: &str, control: &Path, lease: &Path) -> Command {
 fn read_byte_until(stream: &mut UnixStream, deadline: Instant) -> io::Result<Option<u8>> {
     stream.set_nonblocking(true)?;
     loop {
-        let mut byte = [0];
-        match stream.read(&mut byte) {
-            Ok(1) => return Ok(Some(byte[0])),
-            Ok(0) => return Ok(None),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-            Ok(_) => unreachable!("one-byte read"),
-        }
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "native role byte deadline",
             ));
+        }
+        let mut byte = [0];
+        match stream.read(&mut byte) {
+            // A byte/EOF observed only after expiry is not timely merely
+            // because it was already buffered at the read boundary.
+            Ok(1) if Instant::now() < deadline => return Ok(Some(byte[0])),
+            Ok(0) if Instant::now() < deadline => return Ok(None),
+            Ok(1 | 0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "native role byte arrived after deadline",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+            Ok(_) => unreachable!("one-byte read"),
         }
         std::thread::yield_now();
     }
@@ -108,6 +126,10 @@ fn accept_until(listener: &UnixListener, deadline: Instant) -> io::Result<UnixSt
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "test-only original-parent custody transcript keeps native Child transfer, private release, and final wait in one visible OS owner"
+)]
 fn native_custodian_role() {
     let Some(role) = std::env::var_os(ROLE_ENV) else {
         return;
@@ -125,11 +147,22 @@ fn native_custodian_role() {
             std::thread::park();
             unreachable!("Host role must die by SIGKILL");
         }
-        "custodian" | "custodian-denied" => {
+        "custodian" | "custodian-denied" | "custodian-denied-noop" => {
             let control_path = std::env::var_os(CONTROL_ENV).expect("private controller socket");
             let listener = UnixListener::bind(&lease_path)
                 .expect("custodian creates lease before Host starts");
-            let mut command = long_running_command();
+            let mut command = if role == "custodian-denied-noop" {
+                // Only the negative needs an independent live activity
+                // witness: an unreaped zombie may still have a visible PID.
+                let mut command = Command::new("/bin/cat");
+                command
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                command
+            } else {
+                long_running_command()
+            };
             command.process_group(0);
             let mut guardian = NativeChildOwner::new(
                 command
@@ -160,7 +193,11 @@ fn native_custodian_role() {
             );
             let host_eof = Instant::now();
 
-            if role == "custodian-denied" {
+            let mut controller_released = true;
+            let mut pending_producer_clock_valid = true;
+            let mut pending_first_error_valid = true;
+            let mut pending_kill_error_valid = true;
+            if role != "custodian" {
                 let first = lifecycle_error(
                     "macOS guardian registration admission",
                     io::Error::new(io::ErrorKind::TimedOut, "original registration rejection"),
@@ -185,54 +222,130 @@ fn native_custodian_role() {
                         panic!("injected EPERM cannot claim a completed reap: {status}")
                     }
                 };
+                // Move the exact original Child out FIRST. Nothing that can
+                // assert, format or write to a fallible socket may run while
+                // OwnedPending::Drop is still the last wait owner.
+                guardian = NativeChildOwner::new(pending.transfer_child());
+                pending_first_error_valid = matches!(&pending.first, RuntimeError::Lifecycle {
+                    phase: "macOS guardian registration admission", source,
+                } if source.kind() == io::ErrorKind::TimedOut);
+                pending_kill_error_valid = matches!(&pending.kill_error, RuntimeError::Lifecycle {
+                    phase: "macOS guardian rejected-registration process kill", source,
+                } if source.raw_os_error() == Some(nix::libc::EPERM));
+                drop(pending);
                 // The actual callback is a causal predecessor of PENDING.
                 // Its timestamp remains fixed if the custodian or controller
                 // is delayed after the attempted signal has returned.
-                let pending_elapsed = denied_at.expect("pending requires original kill attempt");
-                assert!(matches!(&pending.first, RuntimeError::Lifecycle {
-                    phase: "macOS guardian registration admission", source,
-                } if source.kind() == io::ErrorKind::TimedOut));
-                assert!(matches!(&pending.kill_error, RuntimeError::Lifecycle {
-                    phase: "macOS guardian rejected-registration process kill", source,
-                } if source.raw_os_error() == Some(nix::libc::EPERM)));
-                assert!(
-                    pending_elapsed >= GUARDIAN_SHUTDOWN_DEADLINE
-                        && pending_elapsed < GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(1),
-                    "original-parent PENDING must be produced only after the original five-second clock: {pending_elapsed:?}"
-                );
-                writeln!(
+                let pending_elapsed = denied_at.unwrap_or(Duration::ZERO);
+                pending_kill_error_valid &= denied_at.is_some();
+                // Keep the verdict until AFTER this exact parent has rescued
+                // and reaped its Child. A one-second deadline mutant must RED
+                // without causing OwnedPending::Drop to block before rescue.
+                pending_producer_clock_valid = pending_elapsed >= GUARDIAN_SHUTDOWN_DEADLINE
+                    && pending_elapsed < GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(1);
+                let pending_reported = writeln!(
                     control,
                     "PENDING {original_pid} {}",
                     pending_elapsed.as_micros()
                 )
-                .expect("report owned Child still pending after first expiry");
-                // Re-arm the original Child's cleanup guard *before* waiting
-                // for the test release. If the controller dies here, its EOF
-                // cannot strand a Child in OwnedPending's blocking Drop.
-                guardian = NativeChildOwner::new(pending.transfer_child());
-                drop(pending);
-                // This byte is a test release fence, not a signal target or
-                // authorization. The original parent decides its own kill.
-                assert_eq!(
-                    read_byte_until(&mut control, Instant::now() + Duration::from_secs(10))
-                        .expect("controller permits fixture's safe recovery"),
-                    Some(b'R')
-                );
+                .is_ok();
+                // Child now belongs to the same surviving original parent.
+                // If the controller disconnects or this write fails, go on
+                // to the actual owned rescue without a blocking wait here.
+                // The first control byte is a private test fence. If the
+                // controller disappears, EOF/timeout must still reach the
+                // real original-parent rescue below before any Child::wait.
+                let release_deadline =
+                    host_eof + GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(2);
+                let first_release = if pending_reported {
+                    read_byte_until(&mut control, release_deadline)
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
+                if role == "custodian-denied-noop" {
+                    let noop_requested = first_release == Some(b'N');
+                    if noop_requested {
+                        let noop_succeeded =
+                            signal_original_child(&mut guardian, |_child| Ok(())).is_ok();
+                        // Real kernel lineage + nonconsuming WNOWAIT are
+                        // checked BEFORE emitting a receipt or calling wait.
+                        // The controller must observe this receipt before it
+                        // grants the exact original parent a real kill.
+                        let still_original =
+                            validate_guardian_child_group(guardian.id(), std::process::id()).ok()
+                                == Some(original_birth);
+                        let still_unreaped = matches!(
+                            super::product_has_reaped_original_child(&guardian),
+                            Ok(false)
+                        );
+                        // Cat must echo a NEW challenge after the no-op.
+                        // Kernel birth and WNOWAIT alone cannot distinguish
+                        // a running Guardian from its unreaped zombie.
+                        let alive = noop_succeeded
+                            && still_original
+                            && still_unreaped
+                            && super::try_fresh_native_echo_until(&mut guardian, release_deadline)
+                                .is_ok();
+                        let receipt = if alive {
+                            b"NOOP_UNREAPED\n".as_slice()
+                        } else {
+                            b"NOOP_REJECTED\n".as_slice()
+                        };
+                        let _ = control.write_all(receipt);
+                        controller_released = matches!(
+                            read_byte_until(&mut control, release_deadline),
+                            Ok(Some(b'R'))
+                        );
+                    } else {
+                        controller_released = false;
+                    }
+                } else {
+                    controller_released = first_release == Some(b'R');
+                }
             }
-            assert_eq!(
-                validate_guardian_child_group(guardian.id(), std::process::id())
-                    .expect("retained original Child still has its enrolled kernel birth"),
-                original_birth,
-                "external custodian refuses a replaced Guardian birth before signal"
-            );
-            guardian
-                .kill()
-                .expect("original parent signals its exact Child");
-            assert!(
-                !super::product_has_reaped_original_child(&guardian)
-                    .expect("kernel nonreaping WNOWAIT probe before original wait"),
-                "signaling the exact Child alone cannot count as a reap"
-            );
+            let original_birth_still_matches =
+                validate_guardian_child_group(guardian.id(), std::process::id()).ok()
+                    == Some(original_birth);
+            // The FIRST exact-Child kill result is a deferred test verdict,
+            // not grounds to panic and invoke NativeChildOwner::Drop while
+            // the original child is still alive. On a native denial, the
+            // same original OS parent remains the only owner and retries its
+            // owned handle, or consumes an independently observed child exit.
+            // Permanently ineffective kernel kill is intentionally NOT
+            // physically bounded: there is no further durable parent here to
+            // which Rust's Child wait authority can be transferred.
+            let first_owned_kill_succeeded =
+                signal_original_child(&mut guardian, Child::kill).is_ok();
+            let mut already_reaped = None;
+            if !first_owned_kill_succeeded {
+                loop {
+                    match guardian.try_wait() {
+                        Ok(Some(status)) => {
+                            already_reaped = Some(status);
+                            break;
+                        }
+                        Ok(None) => {
+                            if signal_original_child(&mut guardian, Child::kill).is_ok() {
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            // ECHILD/failed inspection gives no fresh live
+                            // evidence; never send another numeric signal
+                            // against a possibly recycled process identity.
+                            // Keep the original Child under this same parent.
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            let original_still_waitable_before_wait = already_reaped.is_none()
+                && matches!(
+                    super::product_has_reaped_original_child(&guardian),
+                    Ok(false)
+                );
             // Original-parent Child::wait is deliberately custody preserving.
             // There is no physical bound if the kernel accepts SIGKILL but
             // does not make the child waitable, or if kill is refused and its
@@ -240,7 +353,10 @@ fn native_custodian_role() {
             // bounded return would drop the last parent-owned Child and let
             // it run unowned. This test-only prototype has no durable native
             // external reaper to transfer custody to in that failure case.
-            let status = guardian.wait().expect("original parent waits exact Child");
+            let status = match already_reaped {
+                Some(status) => status,
+                None => guardian.wait().expect("original parent waits exact Child"),
+            };
             assert_eq!(
                 status.signal(),
                 Some(9),
@@ -251,8 +367,36 @@ fn native_custodian_role() {
                     .expect("kernel nonreaping ECHILD probe by original parent"),
                 "waitid WNOWAIT must show original parent consumed the wait"
             );
+            assert!(
+                controller_released,
+                "controller ended before granting the private original-parent rescue"
+            );
             writeln!(control, "REAPED {original_pid} 9")
                 .expect("publish kernel-proven original Child reap");
+            assert!(
+                original_birth_still_matches,
+                "original Guardian birth changed before exact owned rescue"
+            );
+            assert!(
+                original_still_waitable_before_wait,
+                "signal alone cannot count as an original Child reap"
+            );
+            assert!(
+                first_owned_kill_succeeded,
+                "original parent's first exact Child kill was refused"
+            );
+            assert!(
+                pending_first_error_valid,
+                "original typed registration failure was changed before owned rescue"
+            );
+            assert!(
+                pending_kill_error_valid,
+                "original raw EPERM kill failure was changed before owned rescue"
+            );
+            assert!(
+                pending_producer_clock_valid,
+                "original-parent PENDING began before its original five-second deadline"
+            );
         }
         other => panic!("unknown native custodian role: {other}"),
     }
@@ -292,13 +436,23 @@ impl Drop for ProcessOwners {
     }
 }
 
-fn native_host_sigkill_with_external_original_parent(inject_denial: bool) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "test-only controller transcript keeps actual Host SIGKILL, native receipts, original-parent release and wait evidence together"
+)]
+fn native_host_sigkill_with_external_original_parent(
+    inject_denial: bool,
+    inject_post_pending_noop: bool,
+) {
+    assert!(!inject_post_pending_noop || inject_denial);
     let temp = tempfile::tempdir().expect("private external custodian fixture");
     let control_path = temp.path().join("control.sock");
     let lease_path = temp.path().join("lease.sock");
     let controller = UnixListener::bind(&control_path).expect("bind test controller");
     let custodian = command_for_role(
-        if inject_denial {
+        if inject_post_pending_noop {
+            "custodian-denied-noop"
+        } else if inject_denial {
             "custodian-denied"
         } else {
             "custodian"
@@ -365,6 +519,13 @@ fn native_host_sigkill_with_external_original_parent(inject_denial: bool) {
             .is_none(),
         "original-parent custodian must survive Host death"
     );
+    let mut producer_clock_verified = true;
+    let mut pending_receipt_verified = true;
+    let mut pending_original_birth_verified = true;
+    let mut noop_command_sent = true;
+    let mut private_release_sent = true;
+    let mut noop_receipt_verified = false;
+    let mut noop_original_still_live = false;
     if inject_denial {
         // Force a late controller read. An illegal early PENDING can already
         // be buffered here, so the controller's read time cannot prove the
@@ -378,74 +539,145 @@ fn native_host_sigkill_with_external_original_parent(inject_denial: bool) {
             control,
             host_death_at + GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(2),
         )
-        .expect("original parent returns pending Child after EPERM");
-        let pending_fields = pending_event.split_whitespace().collect::<Vec<_>>();
-        assert!(
-            pending_fields.len() == 3,
-            "invalid fixed-field pending receipt"
-        );
-        assert!(
-            pending_fields.first() == Some(&"PENDING"),
-            "wrong original-parent receipt kind"
-        );
-        assert!(
-            pending_fields
-                .get(1)
-                .is_some_and(|field| field.parse::<u32>().ok() == Some(guardian_id)),
-            "pending receipt names a different native Child"
-        );
-        let producer_elapsed_us: u128 = pending_fields[2]
-            .parse()
-            .expect("custodian-issued monotonic elapsed microseconds");
-        assert!(
-            producer_elapsed_us >= GUARDIAN_SHUTDOWN_DEADLINE.as_micros()
-                && producer_elapsed_us
-                    < (GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(1)).as_micros(),
-            "buffered PENDING was produced before the original five-second deadline: {producer_elapsed_us} us"
-        );
-        assert_eq!(
-            validate_guardian_child_group(guardian_id, custodian_id)
-                .expect("denied cleanup must retain original live native Child"),
-            attested_birth
-        );
-        control
-            .write_all(b"R")
-            .expect("allow fixture to finish late cleanup");
+        .ok();
+        // Malformed, missing or prematurely produced PENDING is a deferred
+        // negative verdict. It must NEVER panic while the custodian waits
+        // for a private release and still owns the live original Child.
+        let producer_elapsed_us = pending_event.as_deref().and_then(|event| {
+            let mut words = event.split_whitespace();
+            match (words.next(), words.next(), words.next(), words.next()) {
+                (Some("PENDING"), Some(pid), Some(elapsed), None)
+                    if pid.parse::<u32>().ok() == Some(guardian_id) =>
+                {
+                    elapsed.parse::<u128>().ok()
+                }
+                _ => None,
+            }
+        });
+        pending_receipt_verified = producer_elapsed_us.is_some();
+        // Record now, assert only after private R and actual REAPED. On an
+        // early-PENDING mutant the controller must still release the original
+        // parent and consume its native child-reap witness before failing.
+        producer_clock_verified = producer_elapsed_us.is_some_and(|elapsed| {
+            elapsed >= GUARDIAN_SHUTDOWN_DEADLINE.as_micros()
+                && elapsed < (GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(1)).as_micros()
+        });
+        pending_original_birth_verified =
+            validate_guardian_child_group(guardian_id, custodian_id).ok() == Some(attested_birth);
+        if inject_post_pending_noop {
+            noop_command_sent = control.write_all(b"N").is_ok();
+            // This deadline is the ORIGINAL 5s + 2s from real Host death.
+            // The custodian has not called Child::wait; the controller can
+            // read this native witness before authorizing the final rescue.
+            noop_receipt_verified = noop_command_sent
+                && matches!(
+                    read_event_until(
+                        control,
+                        host_death_at + GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(2)
+                    ),
+                    Ok(ref event) if event == "NOOP_UNREAPED"
+                );
+            noop_original_still_live = validate_guardian_child_group(guardian_id, custodian_id)
+                .ok()
+                == Some(attested_birth);
+        }
+        // Always release the SAME original parent before asserting a
+        // negative result, even when a faulty no-op receipt is received.
+        // On controller panic, ProcessOwners::Drop closes this control link;
+        // the custodian also treats EOF as a reason to rescue before wait.
+        private_release_sent = control.write_all(b"R").is_ok();
     }
-    assert_eq!(
-        read_event_until(control, Instant::now() + Duration::from_secs(5))
-            .expect("external parent reaps its original Child"),
-        format!("REAPED {guardian_id} 9")
+    let reaped_event = read_event_until(
+        control,
+        if inject_post_pending_noop {
+            host_death_at + GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(2)
+        } else {
+            Instant::now() + Duration::from_secs(5)
+        },
     );
-    assert!(
-        host_death_at.elapsed()
-            < GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(if inject_denial { 3 } else { 0 }),
-        "custodian must keep original monotonic Host-death clock"
-    );
+    let reaped_receipt_valid = reaped_event
+        .as_deref()
+        .is_ok_and(|receipt| receipt == format!("REAPED {guardian_id} 9"));
+    let final_observation_margin = if inject_post_pending_noop {
+        // The native negative and the same-parent rescue both complete
+        // inside the original five-second clock plus two-second watchdog.
+        Duration::from_secs(2)
+    } else if inject_denial {
+        Duration::from_secs(3)
+    } else {
+        Duration::ZERO
+    };
+    // Stamp at receipt observation, BEFORE waiting for the custodian. A
+    // delayed native owner reaping must not fabricate a late test receipt,
+    // and a long wait must not retroactively invalidate a timely receipt.
+    let receipt_within_original_clock =
+        host_death_at.elapsed() < GUARDIAN_SHUTDOWN_DEADLINE + final_observation_margin;
     // This is an OS-visible, independent read-only oracle. A zombie from
     // kill-only without original Child::wait remains findable until reaped.
     let original_pid = Pid::from_raw(i32::try_from(guardian_id).expect("native PID fits"));
-    assert_eq!(
-        kill(original_pid, None),
-        Err(Errno::ESRCH),
-        "external custodian must have truly reaped its original native Child"
-    );
     let custodian = owners.custodian.as_mut().expect("retained custodian Child");
+    // Even a malformed/missing REAPED event is not a reason to unwind into
+    // ProcessOwners::Drop while this exact custodian remains unconsumed.
+    // The original OS parent owns its Guardian until its wait completes.
+    // This wait itself cannot be made physically bounded after permanent
+    // native kill denial without an additional, surviving OS owner.
+    let custodian_status = custodian.wait();
+    let original_child_absent = kill(original_pid, None) == Err(Errno::ESRCH);
     assert!(
-        custodian
-            .wait()
-            .expect("reap successful external custodian")
-            .success(),
-        "native original-parent custodian must succeed"
+        reaped_receipt_valid,
+        "external custodian returned no valid original Child-reap receipt"
+    );
+    assert!(
+        receipt_within_original_clock,
+        "custodian exceeded the original monotonic Host-death observation clock"
+    );
+    assert!(
+        original_child_absent,
+        "external custodian did not retire its original native Child"
+    );
+    if inject_post_pending_noop {
+        assert!(
+            noop_receipt_verified,
+            "a no-op signal must be witnessed as unreaped before original-parent rescue"
+        );
+        assert!(
+            noop_original_still_live,
+            "no-op must leave the original Guardian's kernel birth alive before rescue"
+        );
+    }
+    assert!(
+        producer_clock_verified,
+        "buffered PENDING was produced before its original five-second deadline"
+    );
+    assert!(
+        pending_receipt_verified,
+        "original-parent PENDING had invalid private receipt fields"
+    );
+    assert!(
+        pending_original_birth_verified,
+        "original Guardian birth changed before the private rescue release"
+    );
+    assert!(
+        noop_command_sent && private_release_sent,
+        "controller failed to send the private original-parent test and rescue fences"
+    );
+    assert!(
+        custodian_status.is_ok_and(|status| status.success()),
+        "native original-parent custodian must complete without failure"
     );
 }
 
 #[test]
 fn actual_host_sigkill_cannot_destroy_external_guardian_wait_owner() {
-    native_host_sigkill_with_external_original_parent(false);
+    native_host_sigkill_with_external_original_parent(false, false);
 }
 
 #[test]
 fn denied_guardian_kill_retains_original_parent_past_host_death_and_first_deadline() {
-    native_host_sigkill_with_external_original_parent(true);
+    native_host_sigkill_with_external_original_parent(true, false);
+}
+
+#[test]
+fn native_post_pending_noop_requires_original_parent_rescue_before_wait() {
+    native_host_sigkill_with_external_original_parent(true, true);
 }

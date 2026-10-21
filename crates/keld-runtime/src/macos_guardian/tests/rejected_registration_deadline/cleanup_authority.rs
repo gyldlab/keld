@@ -1,5 +1,5 @@
 //! Test-only rejected-bootstrap watchdog must not adopt a recycled PID.
-use std::io::{Read as _, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::os::fd::AsFd as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::process::{Child, Command, Stdio};
@@ -40,25 +40,76 @@ impl Drop for OwnedNativeGuardian {
 }
 
 fn fresh_native_echo(child: &mut Child) {
-    child
-        .stdin
-        .as_mut()
-        .expect("live sentinel stdin")
-        .write_all(b"still-alive\n")
-        .expect("sentinel must accept a fresh challenge");
-    let stdout = child.stdout.as_mut().expect("live sentinel stdout");
-    let flags = fcntl(stdout.as_fd(), FcntlArg::F_GETFL).expect("read sentinel pipe flags");
+    try_fresh_native_echo_until(child, Instant::now() + Duration::from_secs(2))
+        .expect("real native child must answer a fresh bounded challenge");
+}
+
+// A fresh response from a real native process distinguishes an executing
+// original Child from an unreaped zombie. External-custodian tests supply
+// their inherited Host-death deadline; this probe never renews that budget.
+pub(super) fn try_fresh_native_echo_until(child: &mut Child, deadline: Instant) -> io::Result<()> {
+    let stdin = child.stdin.as_mut().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotConnected, "live sentinel stdin missing")
+    })?;
+    let stdin_flags = fcntl(stdin.as_fd(), FcntlArg::F_GETFL).map_err(io::Error::other)?;
+    fcntl(
+        stdin.as_fd(),
+        FcntlArg::F_SETFL(OFlag::from_bits_truncate(stdin_flags) | OFlag::O_NONBLOCK),
+    )
+    .map_err(io::Error::other)?;
+    let challenge = b"still-alive\n";
+    let mut written = 0;
+    while written < challenge.len() {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "native challenge write deadline",
+            ));
+        }
+        match stdin.write(&challenge[written..]) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "native challenge writer closed",
+                ));
+            }
+            Ok(count) => written += count,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                std::thread::yield_now();
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let stdout = child.stdout.as_mut().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotConnected, "live sentinel stdout missing")
+    })?;
+    let flags = fcntl(stdout.as_fd(), FcntlArg::F_GETFL).map_err(io::Error::other)?;
     fcntl(
         stdout.as_fd(),
         FcntlArg::F_SETFL(OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK),
     )
-    .expect("bound native process reply");
-    let deadline = Instant::now() + Duration::from_secs(2);
+    .map_err(io::Error::other)?;
     let mut response = [0_u8; 12];
     let mut read = 0;
-    while read < response.len() && Instant::now() < deadline {
+    while read < response.len() {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "native challenge reply deadline",
+            ));
+        }
         match stdout.read(&mut response[read..]) {
-            Ok(0) => panic!("native outsider died before replying to fresh challenge"),
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "native challenge reader closed",
+                ));
+            }
             Ok(n) => read += n,
             Err(error)
                 if matches!(
@@ -68,13 +119,25 @@ fn fresh_native_echo(child: &mut Child) {
             {
                 std::thread::yield_now();
             }
-            Err(error) => panic!("native outsider activity: {error}"),
+            Err(error) => return Err(error),
         }
     }
-    assert_eq!(
-        &response, b"still-alive\n",
-        "watchdog must not kill an independently owned Guardian birth"
-    );
+    // A fully buffered response read after expiration cannot retroactively
+    // prove activity inside the original Host-death observation window.
+    if Instant::now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "native challenge completed after original deadline",
+        ));
+    }
+    if &response == challenge {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "wrong native challenge reply",
+        ))
+    }
 }
 
 #[test]
