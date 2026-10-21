@@ -55,6 +55,8 @@ fn assert_unowned_numeric_fallback_denied(host_group: bool) {
             .stderr(Stdio::null())
             .spawn()
             .expect("create actual separately owned CLI group");
+        let original_cli_exit = ProcessExitObserver::try_arm(cli.id())
+            .expect("prearm exact original CLI Child kernel exit");
         let mut cleanup = ShippingLaunchCleanup::new(cli);
         // This deliberate negative passes the integer of an independently
         // owned fixture group, never a sampled external process identifier.
@@ -64,6 +66,11 @@ fn assert_unowned_numeric_fallback_denied(host_group: bool) {
             cleanup.bun_group = Some(outsider.id());
         }
         drop(cleanup);
+        assert_eq!(
+            original_cli_exit.wait().signal(),
+            Some(9),
+            "shared cleanup must still kill and reap its original CLI Child"
+        );
         let deadline = Instant::now() + PROCESS_DEADLINE;
         let observed_exit = loop {
             match exit_witness.try_poll_exit() {
@@ -136,7 +143,7 @@ fn shipping_launch_cleanup_reaps_each_owned_process_group() {
         .expect("numeric host child PID");
     let mut bun_command = Command::new("/bin/sleep");
     bun_command.arg("60");
-    let bun = bun_command
+    let mut bun = bun_command
         .process_group(0)
         .spawn()
         .expect("launch original owned Bun group");
@@ -150,21 +157,30 @@ fn shipping_launch_cleanup_reaps_each_owned_process_group() {
         cleanup.record_authenticated_groups(host_pid, bun_pid);
         drop(cleanup);
     }));
-    let host_still_owned = host
-        .try_wait()
-        .expect("original Host Child status")
-        .is_none();
-    let bun_still_owned = bun.try_wait().expect("original Bun Child status").is_none();
+    let host_still_owned = matches!(host.try_wait(), Ok(None));
+    let bun_still_owned = matches!(bun.try_wait(), Ok(None));
     // These two exact original Child owners retain unreaped group leaders.
     // Only their spawn-issued PIDs authorize these independent fixture signals.
-    if host_still_owned {
-        signal_process_group("-TERM", host.id()).expect("retire owned host group");
+    let host_signal = host_still_owned.then(|| signal_process_group("-TERM", host.id()));
+    let bun_signal = bun_still_owned.then(|| signal_process_group("-TERM", bun.id()));
+    let host_wait = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait_child_output(host, PROCESS_DEADLINE)
+    }));
+    let bun_wait = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait_child_output(bun, PROCESS_DEADLINE)
+    }));
+    if let Err(failure) = host_wait {
+        std::panic::resume_unwind(failure);
     }
-    if bun_still_owned {
-        signal_process_group("-TERM", bun.id()).expect("retire owned Bun group");
+    if let Err(failure) = bun_wait {
+        std::panic::resume_unwind(failure);
     }
-    let _ = wait_child_output(host, PROCESS_DEADLINE);
-    let _ = wait_child_output(bun, PROCESS_DEADLINE);
+    host_signal
+        .expect("original Host Child must remain owned")
+        .expect("retire original Host group");
+    bun_signal
+        .expect("original Bun Child must remain owned")
+        .expect("retire original Bun group");
     if let Err(failure) = observed_groups {
         std::panic::resume_unwind(failure);
     }

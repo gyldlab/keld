@@ -399,6 +399,15 @@ fn release_public_quit_or_abort(
     }
 }
 
+fn assert_prelaunch_target_absent(exercise: Exercise, prepared: &PreparedLaunch) {
+    if exercise != Exercise::RendererPointer {
+        assert!(
+            matches!(fs::symlink_metadata(&prepared.target), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+            "component target must be absent before host spawn"
+        );
+    }
+}
+
 fn run_launch_with_causal_receipt(
     fixture: &PublicFsProject,
     launch: usize,
@@ -422,12 +431,7 @@ fn run_launch_with_causal_receipt(
         body_receipt.as_deref(),
     );
     let stage = &prepared.stage;
-    if exercise != Exercise::RendererPointer {
-        assert!(
-            matches!(fs::symlink_metadata(&prepared.target), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
-            "component target must be absent before host spawn"
-        );
-    }
+    assert_prelaunch_target_absent(exercise, &prepared);
     let mut presentation = NativeWindowObserver::arm_for_title(&fixture.census, TITLE);
     let pointer_causal = exercise == Exercise::RendererPointer && body_receipt.is_some();
     let mut cleanup = spawn_selected_shipping_host(stage, pointer_causal);
