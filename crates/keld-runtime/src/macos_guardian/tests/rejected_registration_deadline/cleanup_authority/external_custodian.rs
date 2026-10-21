@@ -1,3 +1,15 @@
+//! Test-only original-parent custody witness.
+//!
+//! The custodian process exists before the Host and owns the real Guardian
+//! `Child` until its own wait consumes that exact kernel child. Host SIGKILL
+//! cannot remove this independent parent. On injected EPERM, `OwnedPending`
+//! carries the original `Child` and typed first error until it is transferred
+//! back to the same surviving OS parent for final retirement. No sampled PID
+//! grants wait or signal authority.
+//!
+//! This does not implement an independent custodian of the custodian itself:
+//! permanent kill denial or a stalled kernel wait can still block cleanup.
+//! It is not a shipping Host-death/Guardian-death containment guarantee.
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
