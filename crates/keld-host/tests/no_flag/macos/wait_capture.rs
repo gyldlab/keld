@@ -1,8 +1,10 @@
 //! Native wait regressions; the outer process retains emergency cleanup authority.
 
 use crate::support::EVENT_DEADLINE;
+use crate::support::PROCESS_DEADLINE;
 use crate::support::control::{accept_before, wait_child_output};
 use crate::support::dev_cycle::ShippingLaunchCleanup;
+use crate::support::process::ProcessExitObserver;
 use crate::support::process::{await_process_gone, process_exists, signal_process_group};
 use crate::support::product::LiveCycle;
 use std::fs;
@@ -36,6 +38,169 @@ fn inherited_writer_cannot_hold_capture_past_deadline() {
     run_isolated("inherited");
 }
 
+/// A completed, already reaped helper no longer pins its numeric process
+/// group. Test the real native refusal against a separate group that this
+/// test explicitly spawns, owns, and reaps even if an assertion fails.
+#[test]
+fn reaped_original_helper_cannot_signal_an_independent_native_group() {
+    let original = Command::new("/usr/bin/true")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("own original isolated helper group");
+    let mut cleanup = ShippingLaunchCleanup::new(original);
+    assert!(
+        cleanup
+            .cli
+            .as_mut()
+            .expect("original Child")
+            .wait()
+            .expect("reap original helper before negative")
+            .success()
+    );
+
+    let mut outsider = NativeGroupFixture(
+        Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("own independent native negative-control group"),
+    );
+    let mut outsider_exit = ProcessExitObserver::try_arm(outsider.0.id())
+        .expect("prearm actual outsider Child kernel exit before any attempted signal");
+    assert!(
+        outsider_exit
+            .try_poll_exit()
+            .expect("original outsider native registration")
+            .is_none(),
+        "independent outsider already terminal before false-authority attempt"
+    );
+    let mut signal_attempted = false;
+    let result = signal_original_unreaped_group(&mut cleanup, |_original| {
+        signal_attempted = true;
+        // Only an explicit separate fixture group is ever at risk under the
+        // false-acceptance mutation; no recycled/unrelated PID is signaled.
+        signal_process_group("-KILL", outsider.0.id())
+    });
+    drop(cleanup);
+    // A native NOTE_EXITSTATUS is sticky even if Child::try_wait races signal
+    // delivery. Keep the original outsider Child in custody throughout the
+    // bounded independent observation. Unknown observer errors fail closed.
+    let observation_deadline = Instant::now() + PROCESS_DEADLINE;
+    let observed_exit = loop {
+        match outsider_exit.try_poll_exit() {
+            Ok(Some(status)) => break Ok(Some(status)),
+            Ok(None) if Instant::now() < observation_deadline => std::thread::yield_now(),
+            Ok(None) => break Ok(None),
+            Err(error) => break Err(error),
+        }
+    };
+    let outsider_survived = outsider
+        .0
+        .try_wait()
+        .expect("inspect exact native outsider Child")
+        .is_none();
+    // `NativeGroupFixture` retains the original Child for owned cleanup.
+    drop(outsider);
+    let observed_exit = observed_exit.expect("independent original kernel event read");
+    assert!(!result.expect("reaped owner check"));
+    assert!(
+        !signal_attempted,
+        "reaped numeric group became signal authority"
+    );
+    assert!(
+        outsider_survived,
+        "stale owner signaled independent native group"
+    );
+    assert!(
+        observed_exit.is_none(),
+        "false-authority mutation retired original outsider: {observed_exit:?}"
+    );
+}
+
+/// A live original group must remain signalable. This control rejects a
+/// broken implementation that suppresses all signals to make refusal green.
+#[test]
+fn unreaped_original_helper_group_remains_owned_signal_authority() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let original = Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("own live original group leader");
+    let mut cleanup = ShippingLaunchCleanup::new(original);
+    let original_pid = cleanup.cli.as_ref().expect("live original Child").id();
+    assert!(
+        signal_original_unreaped_group(&mut cleanup, |owner_group| {
+            assert_eq!(
+                owner_group, original_pid,
+                "signal must derive from original Child"
+            );
+            signal_process_group("-KILL", owner_group)
+        })
+        .expect("original owned group signal")
+    );
+    let status = cleanup
+        .cli
+        .as_mut()
+        .expect("retained original Child")
+        .wait()
+        .expect("reap original signaled group leader");
+    assert_eq!(status.signal(), Some(9));
+}
+
+struct NativeGroupFixture(Child);
+
+impl Drop for NativeGroupFixture {
+    fn drop(&mut self) {
+        // Only the exact owned Child can be signaled and reaped here. A
+        // failed/ineffective kill cannot turn cleanup into an infinite wait.
+        // Permanent kernel denial remains an explicit test failure: a test
+        // process cannot guarantee future custody without another OS parent.
+        let kill_result = self.0.kill();
+        let deadline = Instant::now() + PROCESS_DEADLINE;
+        loop {
+            match self.0.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if Instant::now() < deadline => std::thread::yield_now(),
+                Ok(None) => panic!(
+                    "original outsider Child did not reap within 5s; owned kill: {kill_result:?}"
+                ),
+                Err(error) => {
+                    panic!(
+                        "original outsider Child reap failed: {error}; owned kill: {kill_result:?}"
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Only an original, unreaped Child created with `process_group(0)` in the
+/// caller can pin its group's numeric identity. `try_wait` itself can reap;
+/// a cached exit, including an exit observed in the caller's polling loop,
+/// must suppress group signaling. The caller alone owns this Child and wait.
+fn signal_original_unreaped_group(
+    cleanup: &mut ShippingLaunchCleanup,
+    signal: impl FnOnce(u32) -> std::io::Result<()>,
+) -> std::io::Result<bool> {
+    let original = cleanup.cli.as_mut().expect("original group-owning Child");
+    if original.try_wait()?.is_some() {
+        return Ok(false);
+    }
+    signal(original.id())?;
+    Ok(true)
+}
+
 fn run_isolated(mode: &str) {
     let root = tempfile::tempdir().expect("isolated wait regression root");
     let mut stdout = tempfile::tempfile().expect("outer stdout capture");
@@ -50,9 +215,7 @@ fn run_isolated(mode: &str) {
         .process_group(0)
         .spawn()
         .expect("isolated wait regression child");
-    let pid = child.id();
     let mut cleanup = ShippingLaunchCleanup::new(child);
-    cleanup.host_group = Some(pid);
     let deadline = Instant::now() + EVENT_DEADLINE + Duration::from_secs(5);
     let status = loop {
         if let Some(status) = cleanup
@@ -69,9 +232,12 @@ fn run_isolated(mode: &str) {
         }
         std::thread::yield_now();
     };
-    // This is emergency cleanup only. The child records its own cleanup oracle
-    // before reporting success, so this cannot turn a leaked subject into a pass.
-    let _ = signal_process_group("-KILL", pid);
+    // Emergency group cleanup uses only the unreaped original group-owning
+    // Child. Polling above may have reaped it, so the numeric PID from spawn
+    // cannot authorize another signal after a successful wait.
+    let group_cleanup = signal_original_unreaped_group(&mut cleanup, |original_pid| {
+        signal_process_group("-KILL", original_pid)
+    });
     drop(cleanup);
     let mut diagnostics = String::new();
     for capture in [&mut stdout, &mut stderr] {
@@ -80,6 +246,10 @@ fn run_isolated(mode: &str) {
             .read_to_string(&mut diagnostics)
             .expect("outer diagnostics");
     }
+    assert!(
+        group_cleanup.is_ok(),
+        "owned group rescue failed: {group_cleanup:?}"
+    );
     assert_eq!(
         fs::read(root.path().join("entered")).expect("exact helper was selected"),
         mode.as_bytes()
