@@ -65,7 +65,23 @@ fn native_unowned_group_drop_fails_closed(case: UnownedDropCase) {
                     group_gone: false,
                 };
                 if matches!(case, UnownedDropCase::LeaseTimeout) {
-                    crate::dev_lifecycle::kill_owned_host_after_lease_timeout(&mut cycle);
+                    // Exercise the ACTUAL timeout transaction used by the
+                    // product selector, not just its cleanup subroutine.
+                    // The private socket writer has no reader consuming 1MiB.
+                    let (mut blocked_writer, _reader_held_open) =
+                        UnixStream::pair().expect("private unread lease control");
+                    let result = crate::dev_lifecycle::write_lease_for_cycle(
+                        &mut cycle,
+                        &mut blocked_writer,
+                        Instant::now() + Duration::from_millis(300),
+                    );
+                    assert_eq!(
+                        result
+                            .expect_err("unread lease must enter failure cleanup")
+                            .kind(),
+                        std::io::ErrorKind::TimedOut,
+                        "the real lease timeout branch must be selected"
+                    );
                 }
                 drop(cycle);
             }

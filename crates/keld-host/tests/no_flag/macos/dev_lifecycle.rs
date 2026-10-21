@@ -9,7 +9,7 @@ use crate::support::product::ProductFixture;
 use crate::support::product::dev_stage_count;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd as _;
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Cleanup after an unanswered writer receipt is limited to the exact Host
@@ -31,7 +31,7 @@ unsafe extern "C" {
 /// on the test thread. A blocked pipe cannot strand an outliving writer
 /// JoinHandle or defeat the existing single PROCESS_DEADLINE clock.
 fn write_lease_bytes_until(
-    writer: &mut ChildStdin,
+    writer: &mut (impl Write + AsRawFd),
     mut bytes: &[u8],
     deadline: Instant,
 ) -> io::Result<()> {
@@ -83,6 +83,21 @@ fn write_lease_bytes_until(
     Ok(())
 }
 
+/// Complete the same owned lease-write transaction used by the real
+/// dev-lifecycle selector. The test may provide a shorter native falsifier
+/// clock; the product selector always supplies the original five seconds.
+pub(crate) fn write_lease_for_cycle(
+    cycle: &mut crate::support::product::LiveCycle,
+    writer: &mut (impl Write + AsRawFd),
+    deadline: Instant,
+) -> io::Result<()> {
+    let result = write_lease_bytes_until(writer, &vec![b'x'; 1024 * 1024], deadline);
+    if result.is_err() {
+        kill_owned_host_after_lease_timeout(cycle);
+    }
+    result
+}
+
 #[test]
 fn native_undrained_lease_pipe_respects_original_nonblocking_deadline() {
     let mut owner = Command::new("/bin/sleep")
@@ -120,6 +135,80 @@ fn native_undrained_lease_pipe_respects_original_nonblocking_deadline() {
     assert!(
         began.elapsed() < PROCESS_DEADLINE,
         "undrained lease writer must honor original five-second cap"
+    );
+}
+
+const LEASE_WRITER_WATCHDOG_ROLE: &str = "KELD_824_UNDRAINED_LEASE_ROLE";
+
+/// Ignore by default: this owns no Host/Guardian and is launched only by the
+/// actual OS-parent watchdog test. There is no child writer thread to detach.
+#[test]
+#[ignore]
+fn native_undrained_lease_writer_child_role() {
+    if std::env::var_os(LEASE_WRITER_WATCHDOG_ROLE).is_none() {
+        return;
+    }
+    let (mut writer, _undrained_reader) =
+        std::os::unix::net::UnixStream::pair().expect("private unread socket");
+    let start = Instant::now();
+    let result = write_lease_bytes_until(
+        &mut writer,
+        &vec![b'x'; 1024 * 1024],
+        start + Duration::from_millis(300),
+    );
+    assert_eq!(
+        result.expect_err("unread writer cannot complete").kind(),
+        io::ErrorKind::TimedOut,
+        "native kernel backpressure must produce a bounded failure"
+    );
+}
+
+/// An independent original-Child-owning parent reports RED even if a mutant
+/// removes O_NONBLOCK and causes an indefinite kernel write in the helper.
+#[test]
+fn native_unread_lease_writer_has_independent_original_child_watchdog() {
+    use std::os::unix::process::CommandExt as _;
+
+    let mut helper = Command::new(std::env::current_exe().expect("native test binary"))
+        .args([
+            "--exact",
+            "dev_lifecycle::native_undrained_lease_writer_child_role",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(LEASE_WRITER_WATCHDOG_ROLE, "1")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn exact original native writer Child");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        match helper.try_wait().expect("inspect original writer Child") {
+            Some(status) => break Some(status),
+            None if Instant::now() < deadline => std::thread::yield_now(),
+            None => break None,
+        }
+    };
+    if status.is_none() {
+        // Only the retained original Child receives the termination request.
+        // Unlike joining a blocked thread, this watchdog can detect the old
+        // kernel-blocking writer mutant without minting numeric PID authority.
+        let _ = helper.kill();
+        let rescue = Instant::now() + Duration::from_secs(2);
+        loop {
+            match helper.try_wait().expect("reap original watchdog Child") {
+                Some(_) => break,
+                None if Instant::now() < rescue => std::thread::yield_now(),
+                None => panic!("native writer rescue cannot reap owned test Child"),
+            }
+        }
+        panic!("undrained lease writer exceeded original watchdog deadline");
+    }
+    assert!(
+        status.is_some_and(|status| status.success()),
+        "the native undrained writer child must fail with TimedOut and exit cleanly"
     );
 }
 
@@ -180,12 +269,8 @@ fn dev_lease_bytes_are_non_authority_and_only_eof_stops_the_host() {
     let (mut cycle, mut lease_writer) = fixture.launch_leased_cycle("lease-data");
     cycle.assert_live_product();
     let write_deadline = Instant::now() + PROCESS_DEADLINE;
-    if let Err(error) =
-        write_lease_bytes_until(&mut lease_writer, &vec![b'x'; 1024 * 1024], write_deadline)
-    {
-        kill_owned_host_after_lease_timeout(&mut cycle);
-        panic!("host did not drain liveness-only bytes: {error}");
-    }
+    write_lease_for_cycle(&mut cycle, &mut lease_writer, write_deadline)
+        .unwrap_or_else(|error| panic!("host did not drain liveness-only bytes: {error}"));
     cycle
         .control_writer
         .write_all(b"ECHO3\n")
