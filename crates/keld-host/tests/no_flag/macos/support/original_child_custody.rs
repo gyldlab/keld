@@ -189,6 +189,28 @@ fn initially_refused_original_child_kill_is_reaped_by_retained_custodian() {
         );
         thread::yield_now();
     }
+    // Slot removal is an internal statement, not independent kernel proof.
+    // Darwin waitid reports ECHILD only after the actual original OS parent
+    // has reaped this exact test child. WNOWAIT cannot create a test-side reap.
+    unsafe extern "C" {
+        fn waitid(
+            id_type: std::ffi::c_int,
+            id: u32,
+            info: *mut std::ffi::c_void,
+            flags: std::ffi::c_int,
+        ) -> std::ffi::c_int;
+    }
+    let mut info = [0_u64; 16]; // SDK siginfo_t aligned native storage.
+    // SAFETY: P_PID=1, WEXITED=4, WNOHANG=1, WNOWAIT=32 are the macOS SDK
+    // constants; buffer is aligned and large enough for Darwin siginfo_t.
+    // This only observes the test's originally spawned Child, never signals.
+    let status = unsafe { waitid(1, pid, info.as_mut_ptr().cast(), 4 | 1 | 32) };
+    assert_eq!(status, -1, "original Child must already be reaped");
+    assert_eq!(
+        io::Error::last_os_error().raw_os_error(),
+        Some(10), // macOS SDK ECHILD
+        "native ECHILD proves product-side original Child reap"
+    );
 }
 
 /// A different waiter consuming this very original test Child's status must

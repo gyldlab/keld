@@ -8,7 +8,7 @@ use crate::support::original_child_custody::disposition_of_original_child;
 use crate::support::process::await_process_gone;
 use crate::support::product::ProductFixture;
 use crate::support::product::dev_stage_count;
-use std::io::{self, Write};
+use std::io::{self, Read as _, Write};
 use std::os::fd::AsRawFd;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -112,10 +112,11 @@ fn run_bounded_lease_writer_test(kind: &'static str) {
         .env(LEASE_WRITER_WATCHDOG_ROLE, "1")
         .env(LEASE_WRITER_KIND, kind)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .expect("launch original Child for bounded native writer test");
+    let mut receipt = helper.stdout.take().expect("private native child receipt");
     let deadline = Instant::now() + Duration::from_secs(2);
     let status = loop {
         match helper.try_wait().expect("inspect actual original Child") {
@@ -136,6 +137,18 @@ fn run_bounded_lease_writer_test(kind: &'static str) {
     assert!(
         status.is_some_and(|status| status.success()),
         "native writer child must report TimedOut and retire cleanly"
+    );
+    // The libtest runner can exit zero after selecting *zero* tests. Require
+    // the actual child role's unique, post-validation success receipt.
+    let mut output = String::new();
+    receipt
+        .read_to_string(&mut output)
+        .expect("native child receipt read");
+    let marker = format!("KELD_824_NATIVE_LEASE_VERIFIED_{kind}");
+    assert_eq!(
+        output.matches(&marker).count(),
+        1,
+        "native helper role did not run and prove its exact lease writer"
     );
 }
 
@@ -206,6 +219,7 @@ fn native_undrained_lease_writer_child_role() {
         began.elapsed() < PROCESS_DEADLINE,
         "native child exceeded original five-second writer budget"
     );
+    println!("KELD_824_NATIVE_LEASE_VERIFIED_{kind}");
 }
 
 #[test]
