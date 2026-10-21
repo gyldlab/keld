@@ -25,10 +25,28 @@ pub struct HostGuardian {
 
 impl HostGuardian {
     pub(super) fn from_registered_parts(
+        child: Child,
+        liveness_writer: ChildStdin,
+        quit_ack_reader: Option<ChildStdout>,
+        group: GroupIdentity,
+    ) -> Result<Self, RuntimeError> {
+        Self::from_registered_parts_with_terminal_signal(
+            child,
+            liveness_writer,
+            quit_ack_reader,
+            group,
+            terminate_attested_group,
+        )
+    }
+
+    // Production always supplies the original birth-attested signal operation.
+    // The signal seam itself remains private to this owner module.
+    fn from_registered_parts_with_terminal_signal(
         mut child: Child,
         liveness_writer: ChildStdin,
         quit_ack_reader: Option<ChildStdout>,
         group: GroupIdentity,
+        signal: impl FnOnce(GroupIdentity) -> Result<(), RuntimeError>,
     ) -> Result<Self, RuntimeError> {
         if let Err(error) = require_same_registered_group(group) {
             // The bootstrap already obtained the original kernel birth. If
@@ -52,7 +70,20 @@ impl HostGuardian {
             ));
         }
         match child.try_wait() {
-            Ok(Some(status)) => return Err(unexpected_guardian_exit(group, status)),
+            Ok(Some(status)) => {
+                // The Guardian is already reaped but the enrolled Bun group
+                // may still be live. Keep the original Child and its birth in
+                // one owner until native group cleanup actually succeeds.
+                let mut owner = Self {
+                    guardian_pid: child.id(),
+                    child: Some(child),
+                    liveness_writer: Some(liveness_writer),
+                    quit_ack_reader,
+                    group: Some(group),
+                };
+                owner.liveness_writer.take();
+                return Err(owner.terminal_guardian_exit_with_signal(status, signal));
+            }
             Ok(None) => {}
             Err(source) => {
                 let error = lifecycle_error("macOS guardian process-handle inspection", source);
@@ -71,6 +102,23 @@ impl HostGuardian {
             quit_ack_reader,
             group: Some(group),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn from_registered_parts_with_terminal_signal_for_test(
+        child: Child,
+        liveness_writer: ChildStdin,
+        quit_ack_reader: Option<ChildStdout>,
+        group: GroupIdentity,
+        signal: impl FnOnce(GroupIdentity) -> Result<(), RuntimeError>,
+    ) -> Result<Self, RuntimeError> {
+        Self::from_registered_parts_with_terminal_signal(
+            child,
+            liveness_writer,
+            quit_ack_reader,
+            group,
+            signal,
+        )
     }
 
     /// OS process id of the private guardian.
@@ -300,17 +348,32 @@ impl HostGuardian {
     // exact enrolled witness if kernel validation or signaling fails. A
     // recycled group number alone never grants permission to signal again.
     fn terminate_owned_group(&mut self) -> Result<(), RuntimeError> {
+        self.terminate_owned_group_with(terminate_attested_group)
+    }
+
+    fn terminate_owned_group_with(
+        &mut self,
+        signal: impl FnOnce(GroupIdentity) -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
         if let Some(group) = self.group {
-            terminate_attested_group(group)?;
+            signal(group)?;
             self.group = None;
         }
         Ok(())
     }
 
     fn terminal_guardian_exit(&mut self, status: ExitStatus) -> RuntimeError {
+        self.terminal_guardian_exit_with_signal(status, terminate_attested_group)
+    }
+
+    fn terminal_guardian_exit_with_signal(
+        &mut self,
+        status: ExitStatus,
+        signal: impl FnOnce(GroupIdentity) -> Result<(), RuntimeError>,
+    ) -> RuntimeError {
         let group_pid = self.group_pid().unwrap_or(0);
         let cleanup_error = self
-            .terminate_owned_group()
+            .terminate_owned_group_with(signal)
             .err()
             .map(|error| io::Error::other(error.to_string()));
         RuntimeError::GuardianExited {
@@ -362,17 +425,6 @@ impl GuardianReport {
     #[must_use]
     pub const fn leader_status(&self) -> ExitStatus {
         self.leader_status
-    }
-}
-
-fn unexpected_guardian_exit(group: GroupIdentity, status: ExitStatus) -> RuntimeError {
-    let cleanup_error = terminate_attested_group(group)
-        .err()
-        .map(|error| io::Error::other(error.to_string()));
-    RuntimeError::GuardianExited {
-        group_pid: group.pid,
-        exit_code: status.code(),
-        cleanup_error,
     }
 }
 

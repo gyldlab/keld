@@ -7,7 +7,9 @@ use std::time::Instant;
 
 use nix::unistd::{Pid, getpgid, getpgrp};
 
-use super::super::process_group::custodian_holds_original_group_for_test;
+use super::super::process_group::{
+    custodian_holds_original_group_for_test, terminate_attested_group,
+};
 use super::super::{GUARDIAN_SHUTDOWN_DEADLINE, HostGuardian, RuntimeError};
 use super::test_support::{NativeChildOwner, test_group_identity};
 
@@ -335,4 +337,111 @@ fn rejected_proven_registration_keeps_child_and_failed_group_birth_together() {
             .is_none(),
         "tampered birth cannot signal the actual native group"
     );
+}
+
+#[test]
+fn constructor_natural_exit_native_denial_retains_original_group_and_first_guardian_error() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let mut group = NativeChildOwner::new(
+        Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("original independent enrolled native group"),
+    );
+    let original_birth = test_group_identity(group.id());
+    let mut command = Command::new("/usr/bin/true");
+    command.stdin(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .expect("actual naturally exiting Guardian Child");
+    let writer = child
+        .stdin
+        .take()
+        .expect("sole original Guardian liveness writer");
+    assert!(
+        child
+            .wait()
+            .expect("reap exactly original native Guardian")
+            .success(),
+        "Guardian truly exits naturally before constructor's process inspection"
+    );
+
+    let original_started = Instant::now();
+    let error = HostGuardian::from_registered_parts_with_terminal_signal_for_test(
+        child,
+        writer,
+        None,
+        original_birth,
+        |group_identity| {
+            assert_eq!(group_identity, original_birth);
+            // Exercise the real macOS birth-attested signal refusal. Alter
+            // only the temporary *signal attempt*, never the enrolled birth
+            // that constructor Drop must retain for later safe cleanup.
+            let denied = terminate_attested_group(group_identity.altered_birth_for_test())
+                .expect_err("native kernel birth mismatch forbids group SIGKILL");
+            assert!(
+                denied
+                    .to_string()
+                    .contains("process-group leader PID was reused"),
+                "native birth check must fail closed: {denied}"
+            );
+            assert!(
+                group
+                    .try_wait()
+                    .expect("denied signal cannot terminate native group")
+                    .is_none(),
+                "refused native signal must not have killed the registered group"
+            );
+            Err(denied)
+        },
+    )
+    .expect_err("naturally exited Guardian must preserve fatal original error");
+
+    match error {
+        RuntimeError::GuardianExited {
+            group_pid,
+            exit_code: Some(0),
+            cleanup_error: Some(source),
+        } => {
+            assert_eq!(group_pid, original_birth.pid);
+            assert!(
+                source
+                    .to_string()
+                    .contains("process-group leader PID was reused"),
+                "constructor's native refusal must be present alongside first GuardianExited: {source}"
+            );
+        }
+        other => {
+            panic!("first typed error must remain GuardianExited after cleanup refusal: {other:?}")
+        }
+    }
+    assert!(
+        original_started.elapsed() < GUARDIAN_SHUTDOWN_DEADLINE,
+        "the constructor must not restart or extend the original five-second shutdown clock"
+    );
+
+    // Only the original enrolled GroupIdentity in the retained owner can
+    // authorize this later SIGKILL; the test never signals by sampled PID.
+    let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
+    let final_status = loop {
+        match group.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::yield_now(),
+            other => {
+                panic!("constructor dropped failed enrollment without native cleanup: {other:?}")
+            }
+        }
+    };
+    assert_eq!(
+        final_status.signal(),
+        Some(9),
+        "original registration's retained birth must authorize custodian SIGKILL"
+    );
+    // The test controller owns this group's Child and has reaped it.
+    // Constructor retention is separately falsified by the required SIGKILL.
 }
