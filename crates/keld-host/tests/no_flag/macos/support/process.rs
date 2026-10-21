@@ -12,6 +12,95 @@ use std::process::Stdio;
 use std::thread;
 use std::time::Instant;
 
+#[cfg(test)]
+#[test]
+fn unowned_numeric_fallback_must_not_signal_an_independent_native_group() {
+    assert_unowned_numeric_fallback_denied(false);
+}
+
+#[cfg(test)]
+#[test]
+fn unowned_host_numeric_fallback_must_not_signal_an_independent_native_group() {
+    assert_unowned_numeric_fallback_denied(true);
+}
+
+#[cfg(test)]
+fn assert_unowned_numeric_fallback_denied(host_group: bool) {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+    // Both actual group leaders are created and retained as original Child
+    // owners by this test. The cleanup under inspection owns only the CLI.
+    let mut outsider = Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("create original independent disposable group");
+    let attempt = catch_unwind(AssertUnwindSafe(|| {
+        let mut exit_witness = ProcessExitObserver::try_arm(outsider.id())
+            .expect("prearm exact original independent native Child");
+        assert!(
+            exit_witness
+                .try_poll_exit()
+                .expect("original live native registration")
+                .is_none()
+        );
+        let cli = Command::new("/bin/sleep")
+            .arg("60")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("create actual separately owned CLI group");
+        let mut cleanup = ShippingLaunchCleanup::new(cli);
+        // This deliberate negative passes the integer of an independently
+        // owned fixture group, never a sampled external process identifier.
+        if host_group {
+            cleanup.host_group = Some(outsider.id());
+        } else {
+            cleanup.bun_group = Some(outsider.id());
+        }
+        drop(cleanup);
+        let deadline = Instant::now() + PROCESS_DEADLINE;
+        let observed_exit = loop {
+            match exit_witness.try_poll_exit() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if Instant::now() < deadline => thread::yield_now(),
+                Ok(None) => break None,
+                Err(error) => panic!("independent native Child event failed: {error}"),
+            }
+        };
+        let still_owned = outsider
+            .try_wait()
+            .expect("retain original outsider Child")
+            .is_none();
+        (observed_exit, still_owned)
+    }));
+    // Rescue and reap the exact original Child BEFORE propagating any failed
+    // oracle. Normal-path cleanup uses the existing finite child/output wait,
+    // with no unbounded destructor wait or arbitrary PID signal.
+    let _ = outsider.kill();
+    let _ = wait_child_output(outsider, PROCESS_DEADLINE);
+    let (observed_exit, still_owned) = match attempt {
+        Ok(result) => result,
+        Err(failure) => resume_unwind(failure),
+    };
+    // A cleanup that holds only the CLI's original Child has no authority
+    // to terminate this unrelated original process group. On the vulnerable
+    // raw-PGID implementation this assertion fails with real SIGTERM status.
+    assert!(
+        observed_exit.is_none(),
+        "test-only raw-PGID fallback signaled an unowned original process group: {observed_exit:?}"
+    );
+    assert!(
+        still_owned,
+        "unrelated original Child was retired by unowned numeric authority"
+    );
+}
+
 unsafe extern "C" {
     #[link_name = "kill"]
     fn kill_process(pid: i32, signal: i32) -> i32;
@@ -26,16 +115,18 @@ fn shipping_launch_cleanup_reaps_each_owned_process_group() {
         .expect("launch disposable CLI group");
     let cli_pid = cli.id();
     let mut cleanup = ShippingLaunchCleanup::new(cli);
-    let mut host = Command::new("/bin/sh")
+    let mut host_command = Command::new("/bin/sh");
+    host_command
         .args(["-c", "sleep 60 & child=$!; printf '%s\\n' \"$child\"; wait"])
+        .stdout(Stdio::piped());
+    let mut host = host_command
         .process_group(0)
-        .stdout(Stdio::piped())
         .spawn()
-        .expect("launch disposable host group");
+        .expect("launch original owned host group");
     let host_pid = host.id();
-    cleanup.host_group = Some(host_pid);
+    let host_exit = ProcessExitObserver::arm(host_pid);
     let mut descendant_line = String::new();
-    let descendant_read = BufReader::new(host.stdout.take().expect("host child PID pipe"))
+    let descendant_read = BufReader::new(host.stdout.take().expect("owned host stdout"))
         .read_line(&mut descendant_line)
         .expect("read host child PID");
     assert_ne!(descendant_read, 0, "host child PID missing");
@@ -43,81 +134,86 @@ fn shipping_launch_cleanup_reaps_each_owned_process_group() {
         .trim()
         .parse::<u32>()
         .expect("numeric host child PID");
-    let bun = Command::new("/bin/sleep")
-        .arg("60")
+    let mut bun_command = Command::new("/bin/sleep");
+    bun_command.arg("60");
+    let bun = bun_command
         .process_group(0)
         .spawn()
-        .expect("launch disposable Bun group");
+        .expect("launch original owned Bun group");
     let bun_pid = bun.id();
-    cleanup.bun_group = Some(bun_pid);
-    assert_eq!(process_group(cli_pid), cli_pid);
-    assert_eq!(process_group(host_pid), host_pid);
-    assert_eq!(process_group(bun_pid), bun_pid);
-
-    drop(cleanup);
-    assert!(
-        wait_child_output(host, PROCESS_DEADLINE)
-            .status
-            .signal()
-            .is_some()
-    );
-    assert!(
-        wait_child_output(bun, PROCESS_DEADLINE)
-            .status
-            .signal()
-            .is_some()
-    );
+    let bun_exit = ProcessExitObserver::arm(bun_pid);
+    let observed_groups = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_eq!(process_group(cli_pid), cli_pid);
+        assert_eq!(process_group(host_pid), host_pid);
+        assert_eq!(process_group(bun_pid), bun_pid);
+        // Ordinary observed family numbers are not an enrollment for signaling.
+        cleanup.record_authenticated_groups(host_pid, bun_pid);
+        drop(cleanup);
+    }));
+    let host_still_owned = host
+        .try_wait()
+        .expect("original Host Child status")
+        .is_none();
+    let bun_still_owned = bun.try_wait().expect("original Bun Child status").is_none();
+    // These two exact original Child owners retain unreaped group leaders.
+    // Only their spawn-issued PIDs authorize these independent fixture signals.
+    if host_still_owned {
+        signal_process_group("-TERM", host.id()).expect("retire owned host group");
+    }
+    if bun_still_owned {
+        signal_process_group("-TERM", bun.id()).expect("retire owned Bun group");
+    }
+    let _ = wait_child_output(host, PROCESS_DEADLINE);
+    let _ = wait_child_output(bun, PROCESS_DEADLINE);
+    if let Err(failure) = observed_groups {
+        std::panic::resume_unwind(failure);
+    }
+    assert!(host_exit.wait().signal().is_some());
+    assert!(bun_exit.wait().signal().is_some());
     await_process_gone(cli_pid);
     await_process_gone(host_pid);
     await_process_gone(host_descendant_pid);
     await_process_gone(bun_pid);
+    assert!(
+        host_still_owned && bun_still_owned,
+        "sampled fallback terminated process groups without their Child owners"
+    );
 }
 
 #[test]
 fn single_pid_termination_cannot_substitute_for_group_cleanup() {
-    let leader = Command::new("/bin/sh")
+    let mut leader_command = Command::new("/bin/sh");
+    leader_command
         .args(["-c", "sleep 60 & child=$!; printf '%s\\n' \"$child\"; wait"])
+        .stdout(Stdio::piped());
+    let mut leader = leader_command
         .process_group(0)
-        .stdout(Stdio::piped())
         .spawn()
-        .expect("launch disposable process-group leader");
+        .expect("spawn original owned group leader");
     let leader_pid = leader.id();
-    let mut cleanup = ShippingLaunchCleanup::new(leader);
-    cleanup.host_group = Some(leader_pid);
     let mut descendant_line = String::new();
-    let descendant_read = BufReader::new(
-        cleanup
-            .cli
-            .as_mut()
-            .expect("leader cleanup owner")
-            .stdout
-            .take()
-            .expect("leader child PID pipe"),
-    )
-    .read_line(&mut descendant_line)
-    .expect("read leader child PID");
+    let descendant_read = BufReader::new(leader.stdout.take().expect("leader Child pipe"))
+        .read_line(&mut descendant_line)
+        .expect("read leader child PID");
     assert_ne!(descendant_read, 0, "leader child PID missing");
     let descendant_pid = descendant_line
         .trim()
         .parse::<u32>()
         .expect("numeric leader child PID");
     assert_eq!(process_group(leader_pid), leader_pid);
+    let descendant_exit = ProcessExitObserver::arm(descendant_pid);
 
     kill_pid(leader_pid);
-    let _ = cleanup
-        .cli
-        .as_mut()
-        .expect("leader cleanup owner")
-        .wait()
-        .expect("reap disposable leader");
+    let only_leader_died = process_exists(descendant_pid);
+    // Keep the original Child unreaped until this owner-authorized signal.
+    signal_process_group("-KILL", leader.id()).expect("retire original group descendants");
+    let _ = wait_child_output(leader, PROCESS_DEADLINE);
+    assert!(descendant_exit.wait().signal().is_some());
+    await_process_gone(descendant_pid);
     assert!(
-        process_exists(descendant_pid),
+        only_leader_died,
         "single-PID termination unexpectedly reaped its group descendant"
     );
-    signal_process_group("-KILL", leader_pid).expect("kill disposable descendant group");
-    await_process_gone(descendant_pid);
-    cleanup.host_group = None;
-    cleanup.cli.take();
 }
 
 #[test]

@@ -70,12 +70,14 @@ pub(crate) struct ShippingDevCycle {
     pub(crate) group_gone: bool,
 }
 
-/// Owns a shipping launch until its authenticated process tree is complete.
-/// A post-launch assertion may panic before [`ShippingDevCycle`] exists; this
-/// guard keeps that failure path from orphaning the CLI lease, host/guardian,
-/// or supervised Bun group.
+/// Owns the exact original shipping CLI Child across setup failures.
+/// Other process groups need custody from their own original Child owner.
+/// Neither a reported PID nor a successful one-time process census permits
+/// this guard to signal a sampled/recycled group in its Drop implementation.
 pub(crate) struct ShippingLaunchCleanup {
     pub(crate) cli: Option<Child>,
+    // These numbers are observations only. No process-group signal may be
+    // authorized by a sampled Host/Bun PID after its original owner has gone.
     pub(crate) host_group: Option<u32>,
     pub(crate) bun_group: Option<u32>,
 }
@@ -110,9 +112,9 @@ impl Drop for ShippingLaunchCleanup {
             let _ = cli.kill();
             let _ = cli.wait();
         }
-        for group in [self.host_group, self.bun_group].into_iter().flatten() {
-            let _ = signal_process_group("-TERM", group);
-        }
+        // The sampled numeric Host/Bun process-group IDs are never signaling
+        // authority. On failure, retain the original CLI Child cleanup;
+        // independent group custody requires an original owner-issued ticket.
     }
 }
 
