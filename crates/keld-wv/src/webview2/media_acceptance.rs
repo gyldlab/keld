@@ -304,18 +304,23 @@ fn same_directory(actual: &str, expected: &Path) -> Result<(), WvError> {
 fn run_media_acceptance() -> Result<(), WvError> {
     let watchdog_probe = std::env::var("KELD_MEDIA_WATCHDOG_PROBE").ok();
     match watchdog_probe.as_deref() {
-        Some("work") => run_with_watchdog(WATCHDOG_PROBE_DEADLINE, block_watchdog_probe),
+        Some("work") => run_with_watchdog(WATCHDOG_PROBE_DEADLINE, || {
+            block_probe("watchdog-probe-work-block")
+        }),
+        // The parent must prove its own kill switch on work with no child watchdog.
+        // This mode exists only in the ignored Windows acceptance libtest.
+        Some("outer") => block_probe("outer-probe-block"),
         None => run_with_watchdog(FIXTURE_DEADLINE, run_media_acceptance_inner),
         Some(_) => Err(failure("unknown watchdog probe mode")),
     }
 }
 
-fn block_watchdog_probe() -> Result<(), WvError> {
-    println!("KELD_MEDIA_PHASE watchdog-probe-work-block");
+fn block_probe(phase: &'static str) -> Result<(), WvError> {
+    println!("KELD_MEDIA_PHASE {phase}");
     let _ = std::io::stdout().flush();
     let (_block_tx, block_rx) = mpsc::channel::<()>();
     let _ = block_rx.recv();
-    Err(failure("watchdog probe returned before process exit"))
+    Err(failure("probe returned before process exit"))
 }
 
 fn run_media_acceptance_inner() -> Result<(), WvError> {
