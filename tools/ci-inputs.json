@@ -150,6 +150,7 @@
       "inputs": [
         "Cargo.toml",
         "Cargo.lock",
+        "rust-toolchain.toml",
         "packages/*",
         ".github/*",
         ".config/*",
@@ -384,7 +385,7 @@
         ".githooks/*",
         "rust-toolchain.toml"
       ],
-      "sha256": "9c30226f16d67ad15de2776c68d8598f995d8ac3d48782991f0bfe524dff4d62"
+      "sha256": "325e1002c9ebf53416ff364ef5fe533cd3d0018dbf75a60458657cb48b2fa667"
     },
     "audit-readers": {
       "patterns": [
