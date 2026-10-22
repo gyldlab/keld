@@ -103,10 +103,14 @@ function Invoke-MediaOuterDeadlineProbe {
     $stdoutPath = Join-Path $EvidenceRoot 'outer-deadline-probe.log'
     $stderrPath = Join-Path $EvidenceRoot 'outer-deadline-probe.stderr.log'
     $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    $start.Arguments = '-NoProfile -Command "[Console]::Out.WriteLine(''KELD_MEDIA_PHASE outer-probe-block''); [Console]::Out.Flush(); $gate = [Threading.ManualResetEventSlim]::new($false); $gate.Wait()"'
+    # The 5 s kill switch includes child startup. Launch only cmd.exe builtins:
+    # echo emits the observable marker before set /p blocks on the open stdin pipe.
+    # A second PowerShell interpreter can still be starting when the kill fires.
+    $start.FileName = Join-Path $env:SystemRoot 'System32/cmd.exe'
+    $start.Arguments = '/D /Q /C "echo KELD_MEDIA_PHASE outer-probe-block&set /p KELD_MEDIA_GATE="'
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     $writer = [IO.StringWriter]::new()
