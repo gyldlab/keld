@@ -278,6 +278,15 @@ def analyse_run(run, jobs_pages_by_attempt):
         and latest_finished >= created
     ):
         latest_seconds = _elapsed(created, latest_finished)
+    # An observed green CI required is a necessary result, not an independent
+    # proof that the router selected every mandatory lane or that each selected
+    # job belonged to this exact attempt/revision. KEL-169 owns that provenance.
+    # A skipped selected Windows job plus a green required result must never
+    # become a trustworthy first-pass-green claim.
+    first_observed = attempts[0]["ci_required_success_observed"]
+    first_trustworthy_status = "not_green" if first_observed is False else "unverified"
+    latest_observed = latest["ci_required_success_observed"]
+    latest_trustworthy_status = "not_green" if latest_observed is False else "unverified"
     return {
         "run_id": run_id,
         "url": run.get("html_url"),
@@ -287,15 +296,18 @@ def analyse_run(run, jobs_pages_by_attempt):
         "run_updated_at": run.get("updated_at"),
         "github_reported_final_conclusion": run.get("conclusion"),
         "attempt_count": maximum,
-        "first_attempt_ci_required_success_observed": attempts[0][
-            "ci_required_success_observed"
-        ],
+        "first_attempt_ci_required_success_observed": first_observed,
+        "first_attempt_trustworthy_green_status": first_trustworthy_status,
+        "final_trustworthy_green_status": latest_trustworthy_status,
         # GitHub's reported CI required result alone is not an independent
         # attestation of every selected lane's provenance or correctness.
         "independent_required_gate_provenance_verified": False,
         "latest_time_to_ci_required_seconds": latest_seconds,
         "attempts": attempts,
         "limitations": [
+            "trusted-green status remains unverified even when CI required is "
+            "observed green; selected-lane and revision provenance require a "
+            "separate source-derived verifier",
             "CI required is a GitHub-reported job result, not independent "
             "verification of selected-lane provenance (KEL-169 remains open)",
             "jobs API lacks the complete workflow dependency graph; observed "

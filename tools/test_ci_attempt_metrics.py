@@ -79,6 +79,8 @@ class AttemptMetricTests(unittest.TestCase):
         )
         report = analyse_run(run(attempts=2), {1: [initial], 2: [rerun]})
         self.assertFalse(report["first_attempt_ci_required_success_observed"])
+        self.assertEqual(report["first_attempt_trustworthy_green_status"], "not_green")
+        self.assertEqual(report["final_trustworthy_green_status"], "unverified")
         self.assertEqual(report["latest_time_to_ci_required_seconds"], 6020)
         self.assertEqual(report["attempts"][1]["timing_anomalies"], 1)
         self.assertEqual(report["attempts"][1]["observed_runner_seconds"], 720)
@@ -217,6 +219,19 @@ class AttemptMetricTests(unittest.TestCase):
         report = analyse_run(run(), {1: [page(selected, gate)]})
         self.assertTrue(report["first_attempt_ci_required_success_observed"])
         self.assertFalse(report["independent_required_gate_provenance_verified"])
+        self.assertEqual(report["first_attempt_trustworthy_green_status"], "unverified")
+        self.assertEqual(report["final_trustworthy_green_status"], "unverified")
+
+    def test_missing_or_cancelled_required_result_is_never_full_trusted_green(self):
+        missing = analyse_run(run(), {1: [page(job(1, "gitleaks", 0, 2, 6))]})
+        self.assertIsNone(missing["first_attempt_ci_required_success_observed"])
+        self.assertEqual(missing["first_attempt_trustworthy_green_status"], "unverified")
+        cancelled = analyse_run(
+            run(final="cancelled"),
+            {1: [page(job(2, "CI required", 0, 10, 20, "cancelled"))]},
+        )
+        self.assertFalse(cancelled["first_attempt_ci_required_success_observed"])
+        self.assertEqual(cancelled["first_attempt_trustworthy_green_status"], "not_green")
 
     def test_real_cancelled_unassigned_job_has_no_runner_work(self):
         # Exact first-attempt CodeQL placeholder shape observed in GH run
