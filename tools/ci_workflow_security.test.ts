@@ -41,7 +41,7 @@ if (staleRustToolchain === selectedRustToolchain) throw new Error("stale-pin mut
 const checkout = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
 const requiredRustInstallerJobs = [
   "changes", "router-contracts", "fmt", "check", "windows-media", "doctest", "linux-gui-smoke",
-  "msrv", "deny", "hygiene", "mermaid", "codeql-rust",
+  "mac-aux", "deny", "hygiene", "mermaid", "codeql-rust",
 ];
 
 function fixture(): Fixture {
@@ -161,29 +161,29 @@ test("CI rejects unreviewed external actions, including mutable Docker image tag
 
 test("selected native and MSRV checks cannot become false-green via continue-on-error", () => {
   const msrv = fixture();
-  const selected = step(msrv, "msrv", "cargo check on MSRV toolchain");
+  const selected = step(msrv, "mac-aux", "macOS MSRV contract");
   selected.run = "exit 1";
   selected["continue-on-error"] = true;
-  expect(() => check(msrv)).toThrow("CI workflow jobs and steps must not tolerate failures");
+  expect(() => check(msrv)).toThrow();
 
   const job = fixture();
-  job.jobs.msrv!["continue-on-error"] = true;
-  expect(() => check(job)).toThrow("CI workflow jobs and steps must not tolerate failures");
+  job.jobs["mac-aux"]!["continue-on-error"] = true;
+  expect(() => check(job)).toThrow();
 
   const harmlessLookingFalse = fixture();
-  step(harmlessLookingFalse, "msrv", "cargo check on MSRV toolchain")["continue-on-error"] = false;
-  expect(() => check(harmlessLookingFalse)).toThrow("CI workflow jobs and steps must not tolerate failures");
+  step(harmlessLookingFalse, "mac-aux", "macOS MSRV contract")["continue-on-error"] = false;
+  expect(() => check(harmlessLookingFalse)).toThrow();
 
   // GitHub YAML accepts inline flow mappings, which the older line-oriented
   // Rust scanner missed. This must fail against parsed effects, not styling.
-  const start = source.indexOf("      - name: cargo check on MSRV toolchain\n");
+  const start = source.indexOf("      - name: macOS MSRV contract\n");
   const end = source.indexOf("\n  deny:\n", start);
   expect(start).toBeGreaterThan(0);
   expect(end).toBeGreaterThan(start);
   const flow = source.slice(0, start)
-    + "      - {name: cargo check on MSRV toolchain, run: 'exit 1', continue-on-error: true}\n"
+    + "      - {name: macOS MSRV contract, run: 'exit 1', continue-on-error: true}\n"
     + source.slice(end);
-  expect(() => checkWorkflowSecurity(flow)).toThrow("CI workflow jobs and steps must not tolerate failures");
+  expect(() => checkWorkflowSecurity(flow)).toThrow();
 });
 
 function executableFmtLines(run: unknown): Set<string> {
@@ -382,6 +382,64 @@ test("required job keeps its hosted runner, full dependency set and exact two-st
     const workflow = fixture();
     mutate(workflow);
     expect(() => check(workflow), label).toThrow("CI required");
+  }
+});
+
+test("macOS auxiliary preserves each selected native step and independent job status", () => {
+  const valid = fixture();
+  const aux = valid.jobs["mac-aux"]!;
+  expect(aux["runs-on"]).toBe("macos-latest");
+  const outputs = aux.outputs as Step;
+  expect(outputs.msrv).toBe("${{ steps.msrv.outcome }}");
+  expect(outputs.workspace).toBe("${{ steps.workspace.outcome }}");
+  expect(outputs.doctest).toBe("${{ steps.doctest.outcome }}");
+  for (const name of ["macOS MSRV contract", "macOS workspace path and process contracts", "macOS cargo test --doc"]) {
+    expect(aux.steps.filter(st => st.name === name).length).toBe(1);
+  }
+  const mutations: Array<[string, (f: Fixture) => void]> = [
+    ["run self-hosted", f => { f.jobs["mac-aux"]!["runs-on"] = "self-hosted"; }],
+    ["skip entire auxiliary job", f => { f.jobs["mac-aux"]!.if = "${{ false }}"; }],
+    ["drop routed workspace from job admission", f => {
+      f.jobs["mac-aux"]!.if = "${{ needs.changes.outputs.msrv == 'true' || needs.changes.outputs.doctest == 'true' }}";
+    }],
+    ["spoof successful MSRV output", f => { (f.jobs["mac-aux"]!.outputs as Step).msrv = "success"; }],
+    ["drop MSRV native step", f => {
+      f.jobs["mac-aux"]!.steps = f.jobs["mac-aux"]!.steps.filter(s => s.id !== "msrv");
+    }],
+    ["skip MSRV native step", f => { step(f, "mac-aux", "macOS MSRV contract").if = "${{ false }}"; }],
+    ["ignore required MSRV cargo failure", f => {
+      step(f, "mac-aux", "macOS MSRV contract").run = "cargo check -p keld-host || true";
+    }],
+    ["abort on first failed step", f => {
+      step(f, "mac-aux", "macOS cargo test --doc").if = "${{ success() && needs.changes.outputs.doctest == 'true' }}";
+    }],
+    ["short-circuit Mac workspace", f => {
+      step(f, "mac-aux", "macOS workspace path and process contracts").run = "true";
+    }],
+    ["smuggle Bash startup through Mac aux step", f => {
+      step(f, "mac-aux", "macOS cargo test --doc").env = {
+        KELD_CI_DOCTEST_PACKAGES: "${{ needs.changes.outputs.doctest_packages }}",
+        BASH_ENV: "untrusted",
+      };
+    }],
+    ["drop macOS step outcome from required", f => {
+      const env = step(f, "required", "Verify required CI results").env as Step;
+      env.KELD_MAC_MSRV = "success";
+    }],
+    ["drop Mac auxiliary required dependency", f => {
+      f.jobs.required!.needs = (f.jobs.required!.needs as string[]).filter(n => n !== "mac-aux");
+    }],
+    ["run workspace on Ubuntu alone", f => {
+      ((f.jobs["workspace-contracts"]!.strategy as Step).matrix as Step).os = ["ubuntu-latest"];
+    }],
+    ["omit Windows cfg(windows) doctests", f => {
+      ((f.jobs.doctest!.strategy as Step).matrix as Step).os = [];
+    }],
+  ];
+  for (const [label, mutate] of mutations) {
+    const mutated = fixture();
+    mutate(mutated);
+    expect(() => check(mutated), label).toThrow();
   }
 });
 

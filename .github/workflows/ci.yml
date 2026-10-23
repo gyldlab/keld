@@ -549,7 +549,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -587,7 +587,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -721,12 +721,21 @@ jobs:
       - name: Xvfb GUI smoke test — title, controls, and clean close
         run: xvfb-run --auto-servernum --server-args='-screen 0 1024x768x24' crates/keld-wv/tests/linux_gui_smoke.sh "$RUNNER_TEMP/linux_media_interpose.so" target/debug/examples/linux_media_guard ./target/release/keld-host
 
-  msrv:
-    name: MSRV
+  # One Mac runner for three INDEPENDENT router-selected contracts. Do not
+  # coalesce macOS native check or Rust CodeQL into this auxiliary lane:
+  # their process/window and semantic-scanning evidence remains separate.
+  # GitHub records the unmasked outcome of each selected step; CI required
+  # demands each selected outcome == success, even if another one succeeds.
+  mac-aux:
+    name: macOS auxiliary MSRV + workspace + doctests
     runs-on: macos-latest
     timeout-minutes: 30
     needs: changes
-    if: needs.changes.outputs.msrv == 'true'
+    if: ${{ needs.changes.outputs.msrv == 'true' || needs.changes.outputs.workspace == 'true' || needs.changes.outputs.doctest == 'true' }}
+    outputs:
+      msrv: ${{ steps.msrv.outcome }}
+      workspace: ${{ steps.workspace.outcome }}
+      doctest: ${{ steps.doctest.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -736,16 +745,37 @@ jobs:
           toolchain: 1.99.1
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Read MSRV from workspace metadata
+      # A preceding failed step must not skip a different selected contract.
+      # !cancelled() preserves the failure (unlike continue-on-error), but
+      # does not launch additional work after workflow cancellation.
+      - name: macOS MSRV contract
         id: msrv
+        if: ${{ !cancelled() && needs.changes.outputs.msrv == 'true' }}
         run: |
           msrv="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].rust_version')"
-          echo "msrv=${msrv}" >> "$GITHUB_OUTPUT"
-      - name: cargo check on MSRV toolchain
-        run: |
-          rustup toolchain install "${{ steps.msrv.outputs.msrv }}" --profile minimal
+          rustup toolchain install "$msrv" --profile minimal
           for package in ${{ needs.changes.outputs.packages }}; do
-            cargo +${{ steps.msrv.outputs.msrv }} check -p "$package" --all-targets
+            cargo +"$msrv" check -p "$package" --all-targets
+          done
+      - name: macOS workspace path and process contracts
+        id: workspace
+        if: ${{ !cancelled() && needs.changes.outputs.workspace == 'true' }}
+        timeout-minutes: 10
+        shell: bash
+        run: python3 -B tools/test_workspace.py
+      - name: macOS cargo test --doc
+        id: doctest
+        if: ${{ !cancelled() && needs.changes.outputs.doctest == 'true' }}
+        shell: bash
+        env:
+          KELD_CI_DOCTEST_PACKAGES: ${{ needs.changes.outputs.doctest_packages }}
+        run: |
+          if [ -z "$KELD_CI_DOCTEST_PACKAGES" ]; then
+            echo "::error::doctest lane ran with no package; check the router's doctest_packages output"
+            exit 1
+          fi
+          for package in $KELD_CI_DOCTEST_PACKAGES; do
+            cargo test -p "$package" --doc
           done
 
   deny:
@@ -1080,7 +1110,7 @@ jobs:
       - check
       - bun-test
       - linux-gui-smoke
-      - msrv
+      - mac-aux
       - deny
       - secrets
       - hygiene
@@ -1105,7 +1135,7 @@ jobs:
           KELD_RESULT_CHECK: ${{ needs.check.result }}
           KELD_RESULT_BUN: ${{ needs['bun-test'].result }}
           KELD_RESULT_GUI: ${{ needs['linux-gui-smoke'].result }}
-          KELD_RESULT_MSRV: ${{ needs.msrv.result }}
+          KELD_RESULT_MAC_AUX: ${{ needs['mac-aux'].result }}
           KELD_RESULT_DENY: ${{ needs.deny.result }}
           KELD_RESULT_SECRETS: ${{ needs.secrets.result }}
           KELD_RESULT_HYGIENE: ${{ needs.hygiene.result }}
@@ -1135,6 +1165,9 @@ jobs:
           KELD_RESULT_MEDIA: ${{ needs['windows-media'].result }}
           KELD_ROUTE_MEDIA: ${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}
           KELD_RESULT_ROUTER_CONTRACTS: ${{ needs['router-contracts'].result }}
+          KELD_MAC_MSRV: ${{ needs['mac-aux'].outputs.msrv }}
+          KELD_MAC_WORKSPACE: ${{ needs['mac-aux'].outputs.workspace }}
+          KELD_MAC_DOCTEST: ${{ needs['mac-aux'].outputs.doctest }}
         run: |
           tools/ci_required.sh test
           tools/ci_required.sh check \
@@ -1143,7 +1176,7 @@ jobs:
             "$KELD_RESULT_CHECK" \
             "$KELD_RESULT_BUN" \
             "$KELD_RESULT_GUI" \
-            "$KELD_RESULT_MSRV" \
+            "$KELD_RESULT_MAC_AUX" \
             "$KELD_RESULT_DENY" \
             "$KELD_RESULT_SECRETS" \
             "$KELD_RESULT_HYGIENE" \
@@ -1172,4 +1205,7 @@ jobs:
             "$KELD_ROUTE_DOCTEST" \
             "$KELD_RESULT_MEDIA" \
             "$KELD_ROUTE_MEDIA" \
-            "$KELD_RESULT_ROUTER_CONTRACTS"
+            "$KELD_RESULT_ROUTER_CONTRACTS" \
+            "$KELD_MAC_MSRV" \
+            "$KELD_MAC_WORKSPACE" \
+            "$KELD_MAC_DOCTEST"

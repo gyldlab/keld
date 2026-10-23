@@ -34,14 +34,62 @@ require_routed_result() {
     esac
 }
 
-# Argument layout (35): 1 change router; 2-10 core job results; 11-18 lane
-# router outputs; 19-21 CodeQL rust, javascript-typescript and actions job
-# results; 22-24 their router outputs; 25 dependency review; 26 workspace
-# contracts job result; 27 its router output; 28 the triggering event name;
-# 29 the router's rust_documentation_only output; 30 its check_os output;
-# 31 doctest job result; 32 its router output; 33 Windows media acceptance
-# job result; 34 its router output; 35 independent router contract test result.
-readonly CHECK_ARGUMENT_COUNT=35
+# A macOS auxiliary job executes three separate native/host contracts on one
+# runner. A successful job alone is insufficient: GitHub reports each step's
+# original outcome separately; selected steps must have run and succeeded.
+# Unselected steps can be absent or skipped inside another selected job.
+check_mac_aux_step() {
+    local label="$1"
+    local result="$2"
+    local selected="$3"
+    case "$selected" in
+        true)
+            require_success "$label" "$result"
+            ;;
+        false)
+            if [[ -n "$result" && "$result" != skipped ]]; then
+                fail "$label is unselected but reported '$result' instead of skipped/absent"
+            fi
+            ;;
+        *)
+            fail "$label has invalid router applicability '$selected'"
+            ;;
+    esac
+}
+
+check_mac_aux_results() {
+    local job="$1" route_msrv="$2" route_workspace="$3" route_doctest="$4"
+    local outcome_msrv="$5" outcome_workspace="$6" outcome_doctest="$7"
+    case "$route_msrv:$route_workspace:$route_doctest" in
+        false:false:false)
+            if [[ "$job" != skipped ]]; then
+                fail "macOS auxiliary must skip when no native contract is routed, got '$job'"
+                return 1
+            fi
+            if [[ -n "$outcome_msrv" || -n "$outcome_workspace" || -n "$outcome_doctest" ]]; then
+                fail "a skipped macOS auxiliary job must not fabricate step results"
+                return 1
+            fi
+            ;;
+        true:true:true|true:true:false|true:false:true|true:false:false|false:true:true|false:true:false|false:false:true)
+            require_success "macOS auxiliary job" "$job" || return 1
+            check_mac_aux_step "macOS MSRV" "$outcome_msrv" "$route_msrv" || return 1
+            check_mac_aux_step "macOS workspace" "$outcome_workspace" "$route_workspace" || return 1
+            check_mac_aux_step "macOS doctests" "$outcome_doctest" "$route_doctest" || return 1
+            ;;
+        *)
+            fail "macOS auxiliary received unknown applicability '$route_msrv:$route_workspace:$route_doctest'"
+            return 1
+            ;;
+    esac
+}
+
+# Argument layout (38): original 35 bindings preserved by position except
+# #6, now the macOS auxiliary job result instead of independent MSRV; #26
+# workspace is the Ubuntu+Windows matrix and #31 doctest is Windows only.
+# #36-38 are macOS MSRV, workspace and doctest original step outcomes.
+# Each is checked independently against its original router applicability.
+readonly CHECK_ARGUMENT_COUNT=38
 check_results() {
     if [[ "$#" -ne "$CHECK_ARGUMENT_COUNT" ]]; then
         fail "expected 10 routed/core job results, 8 router outputs, 3 CodeQL job results, 3 CodeQL router outputs, 1 dependency review result, workspace contracts, event and OS routes, doctests, Windows media and independent router contract test result, got $#; restore the required job's complete needs and applicability handoff."
@@ -56,7 +104,7 @@ check_results() {
     require_routed_result "cross-platform clippy + test" "$3" "${11}" || return 1
     require_routed_result "Bun TypeScript tests" "$4" "${12}" || return 1
     require_routed_result "Linux GUI smoke" "$5" "${13}" || return 1
-    require_routed_result "MSRV" "$6" "${14}" || return 1
+    check_mac_aux_results "$6" "${14}" "${27}" "${32}" "${36}" "${37}" "${38}" || return 1
     require_routed_result "cargo-deny" "$7" "${15}" || return 1
     require_success "gitleaks" "$8" || return 1
     case "${16}:${17}" in
@@ -151,7 +199,7 @@ require_check_os() {
 
 # Older self-test rows predate Mermaid (18 arguments) and per-language CodeQL
 # routing (20 arguments, one always-selected CodeQL result). Widen them with
-# the meaning they had then; check_results accepts only the current 35.
+# their original meaning; only hosted check_results with all 38 is authoritative.
 normalize_self_test_args() {
     local -a args=("$@")
     if [[ "${#args[@]}" -eq 18 ]]; then
@@ -182,6 +230,28 @@ normalize_self_test_args() {
     # rejects 34 arguments and demands the separate result from GitHub.
     if [[ "${#args[@]}" -eq 34 ]]; then
         args=("${args[@]}" success)
+    fi
+    # Historical self-test rows encode three independent macOS job outcomes.
+    # Translate only test fixtures: hosted 'check' requires ALL 38 operands.
+    if [[ "${#args[@]}" -eq 35 ]]; then
+        local msrv_step=skipped workspace_step=skipped doctest_step=skipped
+        local msrv_route="${args[13]}" workspace_route="${args[26]}" doctest_route="${args[31]}"
+        if [[ "$msrv_route" == true ]]; then
+            msrv_step="${args[5]}"
+        fi
+        if [[ "$workspace_route" == true ]]; then
+            workspace_step="${args[25]}"
+        fi
+        if [[ "$doctest_route" == true ]]; then
+            doctest_step="${args[30]}"
+        fi
+        if [[ "$msrv_route" != true && ( "$workspace_route" == true || "$doctest_route" == true ) ]]; then
+            args[5]=success
+        fi
+        if [[ "$msrv_route:$workspace_route:$doctest_route" == false:false:false ]]; then
+            msrv_step='' workspace_step='' doctest_step=''
+        fi
+        args+=("$msrv_step" "$workspace_step" "$doctest_step")
     fi
     normalized_args=("${args[@]}")
 }
@@ -416,6 +486,78 @@ router_contract_self_test() {
     echo "ok: independent router contract tests cannot disappear or false-green"
 }
 
+
+mac_aux_self_test() {
+    # All eight routing combinations: each selected macOS gate must run.
+    local msrv workspace doctest status i outcome
+    local -a original=("${docs_only_prefix[@]}" skipped skipped skipped false false false success
+        skipped false pull_request false "$ALL_CHECK_OS" skipped false skipped false success)
+    local -a normalized_args=()
+    normalize_self_test_args "${original[@]}"
+    local -a baseline=("${normalized_args[@]}")
+    if [[ "${#baseline[@]}" -ne 38 ]]; then
+        fail "macOS auxiliary fixtures must use exact 38 result arguments"
+        return 1
+    fi
+    local -a args=()
+    for msrv in false true; do
+        for workspace in false true; do
+            for doctest in false true; do
+                args=("${baseline[@]}")
+                args[13]="$msrv"
+                args[26]="$workspace"
+                args[31]="$doctest"
+                if [[ "$msrv" == true || "$doctest" == true ]]; then
+                    args[10]=true
+                    args[1]=success
+                    args[2]=success
+                fi
+                if [[ "$msrv" == true || "$workspace" == true || "$doctest" == true ]]; then
+                    args[5]=success
+                fi
+                if [[ "$workspace" == true ]]; then
+                    args[25]=success
+                fi
+                if [[ "$doctest" == true ]]; then
+                    args[30]=success
+                fi
+                if [[ "$msrv" == true ]]; then
+                    args[35]=success
+                fi
+                if [[ "$workspace" == true ]]; then
+                    args[36]=success
+                fi
+                if [[ "$doctest" == true ]]; then
+                    args[37]=success
+                fi
+                expect_pass "independent Mac routing $msrv/$workspace/$doctest" "${args[@]}"
+                for i in 35 36 37; do
+                    status="${args[i]}"
+                    if [[ "$status" == success ]]; then
+                        for outcome in skipped failure cancelled ''; do
+                            args[i]="$outcome"
+                            expect_fail "selected Mac step $i cannot be '$outcome'" "${args[@]}"
+                        done
+                        args[i]="$status"
+                    else
+                        args[i]=success
+                        expect_fail "unselected Mac step $i cannot forge success" "${args[@]}"
+                        args[i]="$status"
+                    fi
+                done
+                if [[ "${args[5]}" == success ]]; then
+                    args[5]=skipped
+                    expect_fail "assigned Mac auxiliary job cannot disappear" "${args[@]}"
+                else
+                    args[5]=success
+                    expect_fail "Mac auxiliary job must skip when all routes false" "${args[@]}"
+                fi
+            done
+        done
+    done
+    echo "ok: every selected macOS auxiliary step is separately required"
+}
+
 self_test() {
     expect_pass "all applicable jobs succeed" \
         success success success success success success success success success \
@@ -487,6 +629,7 @@ self_test() {
     doctest_self_test
     windows_media_self_test
     router_contract_self_test
+    mac_aux_self_test
 
     echo "ci-required contract tests ok"
 }

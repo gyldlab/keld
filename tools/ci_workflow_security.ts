@@ -392,11 +392,11 @@ const approvedRustToolchainAction =
   "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8";
 const rustToolchainInstallerJobs = new Set([
   "changes", "router-contracts", "fmt", "check", "windows-media", "doctest", "linux-gui-smoke",
-  "msrv", "deny", "hygiene", "mermaid", "codeql-rust",
+  "mac-aux", "deny", "hygiene", "mermaid", "codeql-rust",
 ]);
 
 // The required-result command consumes these bindings in the documented
-// 35-argument order. Keep the environment and complete shell script bound to
+// 38-argument order. Keep the environment and complete shell script bound to
 // one reviewed contract: injected BASH_ENV/PATH or a prepended exit 0 must fail.
 const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_RESULT_CHANGES: "${{ needs.changes.result }}",
@@ -404,7 +404,7 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_RESULT_CHECK: "${{ needs.check.result }}",
   KELD_RESULT_BUN: "${{ needs['bun-test'].result }}",
   KELD_RESULT_GUI: "${{ needs['linux-gui-smoke'].result }}",
-  KELD_RESULT_MSRV: "${{ needs.msrv.result }}",
+  KELD_RESULT_MAC_AUX: "${{ needs['mac-aux'].result }}",
   KELD_RESULT_DENY: "${{ needs.deny.result }}",
   KELD_RESULT_SECRETS: "${{ needs.secrets.result }}",
   KELD_RESULT_HYGIENE: "${{ needs.hygiene.result }}",
@@ -434,6 +434,9 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_RESULT_MEDIA: "${{ needs['windows-media'].result }}",
   KELD_ROUTE_MEDIA: "${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}",
   KELD_RESULT_ROUTER_CONTRACTS: "${{ needs['router-contracts'].result }}",
+  KELD_MAC_MSRV: "${{ needs['mac-aux'].outputs.msrv }}",
+  KELD_MAC_WORKSPACE: "${{ needs['mac-aux'].outputs.workspace }}",
+  KELD_MAC_DOCTEST: "${{ needs['mac-aux'].outputs.doctest }}",
 };
 
 const reviewedRequiredResultNames = Object.keys(reviewedRequiredResultBindings);
@@ -457,7 +460,7 @@ function refuseRustupToolchainOverride(env: unknown, label: string): void {
  * `env:` key: by exporting RUSTUP_TOOLCHAIN (inline or via $GITHUB_ENV), or
  * through a Rustup default or directory override. Explicit `cargo +<version>`
  * and `rustup toolchain install` stay admitted: they name their compiler at
- * the call site (the MSRV job) and change nothing for other commands.
+ * the call site (the macOS auxiliary MSRV step) and change nothing for other commands.
  */
 function refuseRustupRunOverride(run: unknown, label: string): void {
   if (run === undefined) return;
@@ -630,6 +633,109 @@ function reviewedWorkflowActionUse(value: string): boolean {
     && ["actions/checkout", "actions/checkout/."].includes(actionName(value));
 }
 
+// The three originally independent hosted macOS contracts now run on a
+// single Mac. Source admission must prove every selected test remains
+// executable and exports a distinct intrinsic step outcome. CI required owns
+// their routing/status decision; neither a successful other step nor a skipped
+// selected step may count as a green Mac test.
+function checkMacAuxAdmission(jobs: Mapping, stepsByJob: Map<string, Mapping[]>): void {
+  const aux = mapping(jobs["mac-aux"], "jobs.mac-aux");
+  exactKeys(aux, ["name", "runs-on", "timeout-minutes", "needs", "if", "outputs", "steps"],
+    "macOS auxiliary job");
+  if (aux.name !== "macOS auxiliary MSRV + workspace + doctests"
+      || aux["runs-on"] !== "macos-latest" || scalar(aux["timeout-minutes"]) !== "30"
+      || aux.needs !== "changes"
+      || aux.if !== "${{ needs.changes.outputs.msrv == 'true' || needs.changes.outputs.workspace == 'true' || needs.changes.outputs.doctest == 'true' }}") {
+    fail("macOS auxiliary must preserve the reviewed conditional Mac runner, source router and 30-minute bound.");
+  }
+  inputsMatch(mapping(aux.outputs, "macOS auxiliary step receipt outputs"), {
+    msrv: "${{ steps.msrv.outcome }}",
+    workspace: "${{ steps.workspace.outcome }}",
+    doctest: "${{ steps.doctest.outcome }}",
+  }, "macOS auxiliary step receipt outputs");
+  const steps = stepsByJob.get("mac-aux");
+  if (!steps || steps.length !== 6) fail("macOS auxiliary must retain six exact ordered checkout/setup/three-contract steps.");
+  const [checkout, toolchain, cache, msrv, workspace, doctest] = steps!;
+  exactKeys(checkout!, ["uses", "with"], "macOS auxiliary checkout");
+  if (actionRef(checkout!.uses, "macOS auxiliary checkout")
+      !== "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1") {
+    fail("macOS auxiliary must use the reviewed event checkout.");
+  }
+  inputsMatch(mapping(checkout!.with, "macOS auxiliary checkout inputs"),
+    { "persist-credentials": "false" }, "macOS auxiliary checkout");
+  exactKeys(toolchain!, ["uses", "with"], "macOS auxiliary Rust installer");
+  if (toolchain!.uses !== "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8") {
+    fail("macOS auxiliary requires reviewed pinned Rust installer.");
+  }
+  inputsMatch(mapping(toolchain!.with, "macOS auxiliary Rust installer inputs"),
+    { toolchain: "1.99.1", components: "rustfmt, clippy" }, "macOS auxiliary Rust installer");
+  exactKeys(cache!, ["uses"], "macOS auxiliary cache");
+  if (cache!.uses !== "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0") {
+    fail("macOS auxiliary must use the reviewed immutable Rust cache action.");
+  }
+  const expectedMsrv = [
+    "msrv=\"$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].rust_version')\"",
+    'rustup toolchain install "$msrv" --profile minimal',
+    "for package in ${{ needs.changes.outputs.packages }}; do",
+    '  cargo +"$msrv" check -p "$package" --all-targets',
+    "done",
+  ].join("\n") + "\n";
+  exactKeys(msrv!, ["name", "id", "if", "run"], "macOS auxiliary MSRV step");
+  if (msrv!.name !== "macOS MSRV contract" || msrv!.id !== "msrv"
+      || msrv!.if !== "${{ !cancelled() && needs.changes.outputs.msrv == 'true' }}"
+      || msrv!.run !== expectedMsrv) {
+    fail("macOS auxiliary must execute the exact unwrapped conditional MSRV checks.");
+  }
+  exactKeys(workspace!, ["name", "id", "if", "timeout-minutes", "shell", "run"],
+    "macOS auxiliary workspace step");
+  if (workspace!.name !== "macOS workspace path and process contracts" || workspace!.id !== "workspace"
+      || workspace!.if !== "${{ !cancelled() && needs.changes.outputs.workspace == 'true' }}"
+      || scalar(workspace!["timeout-minutes"]) !== "10" || workspace!.shell !== "bash"
+      || workspace!.run !== "python3 -B tools/test_workspace.py") {
+    fail("macOS auxiliary must preserve the exact macOS workspace path/process test and its 10-minute bound.");
+  }
+  const expectedDocs = [
+    'if [ -z "$KELD_CI_DOCTEST_PACKAGES" ]; then',
+    '  echo "::error::doctest lane ran with no package; check the router\'s doctest_packages output"',
+    "  exit 1",
+    "fi",
+    "for package in $KELD_CI_DOCTEST_PACKAGES; do",
+    '  cargo test -p "$package" --doc',
+    "done",
+  ].join("\n") + "\n";
+  exactKeys(doctest!, ["name", "id", "if", "shell", "env", "run"], "macOS auxiliary doctest step");
+  if (doctest!.name !== "macOS cargo test --doc" || doctest!.id !== "doctest"
+      || doctest!.if !== "${{ !cancelled() && needs.changes.outputs.doctest == 'true' }}"
+      || doctest!.shell !== "bash" || doctest!.run !== expectedDocs) {
+    fail("macOS auxiliary must execute all routed macOS doctests and reject an empty package list.");
+  }
+  inputsMatch(mapping(doctest!.env, "macOS auxiliary doctest env"), {
+    KELD_CI_DOCTEST_PACKAGES: "${{ needs.changes.outputs.doctest_packages }}",
+  }, "macOS auxiliary doctest env");
+
+  // macOS coverage was moved, not deleted: the other two OSes must still run
+  // workspace path/process contracts; Windows cfg(windows) doctests remain.
+  for (const [id, expectedOS, route] of [
+    ["workspace-contracts", ["ubuntu-latest", "windows-latest"], "workspace"],
+    ["doctest", ["windows-latest"], "doctest"],
+  ] as const) {
+    const job = mapping(jobs[id], `jobs.${id}`);
+    if (job["runs-on"] !== "${{ matrix.os }}" || job.needs !== "changes"
+        || job.if !== `needs.changes.outputs.${route} == 'true'`) {
+      fail(`jobs.${id} must retain the reviewed routed Windows/Ubuntu matrix.`);
+    }
+    const strategy = mapping(job.strategy, `jobs.${id}.strategy`);
+    exactKeys(strategy, ["fail-fast", "matrix"], `jobs.${id}.strategy`);
+    if (strategy["fail-fast"] !== false) fail(`jobs.${id} must disable fail-fast across independent OS tests.`);
+    const matrix = mapping(strategy.matrix, `jobs.${id}.matrix`);
+    exactKeys(matrix, ["os"], `jobs.${id}.matrix`);
+    if (!Array.isArray(matrix.os) || matrix.os.length !== expectedOS.length
+        || expectedOS.some((os, index) => matrix.os[index] !== os)) {
+      fail(`jobs.${id} must preserve every reviewed remaining OS row exactly.`);
+    }
+  }
+}
+
 /** Validate security effects over parsed workflow objects, never YAML line shapes. */
 export function checkWorkflowSecurity(source: string): void {
   if (Buffer.byteLength(source) > 1024 * 1024) fail("workflow exceeds the 1 MiB parsing budget.");
@@ -717,6 +823,7 @@ export function checkWorkflowSecurity(source: string): void {
   checkCodeqlJobs(jobs, stepsByJob);
   checkWebkitgtkAptCache(jobs, stepsByJob);
   checkCargoDenyJob(jobs, stepsByJob);
+  checkMacAuxAdmission(jobs, stepsByJob);
   const dependencies = stepsByJob.get("dependency-review");
   if (!dependencies) fail("CodeQL and dependency-review jobs must exist.");
   const changes = stepsByJob.get("changes");
@@ -787,7 +894,7 @@ export function checkWorkflowSecurity(source: string): void {
   }
   const requiredNeeds = [
     "changes", "router-contracts", "fmt", "check", "bun-test", "linux-gui-smoke",
-    "msrv", "deny", "secrets", "hygiene", "mermaid", "codeql-rust",
+    "mac-aux", "deny", "secrets", "hygiene", "mermaid", "codeql-rust",
     "codeql-javascript-typescript", "codeql-actions", "dependency-review",
     "workspace-contracts", "doctest", "windows-media",
   ];

@@ -88,25 +88,25 @@ fn gitleaks_scan_step() -> String {
 /// The live `deny` job, verbatim from `.github/workflows/ci.yml`. Its steps'
 /// contract is parsed by tools/ci_workflow_security.ts (#676), so the fixture
 /// copies no deny step text that could drift from the workflow (#677).
-fn live_deny_job() -> String {
-    let lines: Vec<&str> = include_str!("../.github/workflows/ci.yml")
-        .lines()
-        .collect();
-    let start = lines
-        .iter()
-        .position(|line| *line == "  deny:")
-        .expect("ci.yml declares a top-level `deny` job");
-    // The job ends at the next line indented less than its body (the next job key).
-    let end = lines[start + 1..]
-        .iter()
+fn live_job(job: &str) -> String {
+    let lines: Vec<&str> = include_str!("../.github/workflows/ci.yml").lines().collect();
+    let declaration = format!("  {job}:");
+    let start = lines.iter().position(|line| *line == declaration)
+        .expect("the current workflow has this native job");
+    let end = lines[start + 1..].iter()
         .position(|line| !line.trim().is_empty() && !line.starts_with("    "))
         .map_or(lines.len(), |offset| start + 1 + offset);
     lines[start..end].join("\n").trim_end().to_owned()
 }
 
+fn live_deny_job() -> String {
+    live_job("deny")
+}
+
 fn valid_workflow() -> String {
     let windows_media_step = windows_media_step();
     let deny_job = live_deny_job();
+    let mac_aux_job = live_job("mac-aux");
     [
             "name: CI",
             "env:",
@@ -207,10 +207,7 @@ fn valid_workflow() -> String {
             "          cc -shared -fPIC -Wall -Wextra -Werror -Wpedantic $(pkg-config --cflags webkit2gtk-4.1) crates/keld-wv/tests/fixtures/linux_media_interpose.c -o \"$RUNNER_TEMP/linux_media_interpose.so\" -ldl $(pkg-config --libs webkit2gtk-4.1)",
             "      - name: Xvfb GUI smoke test — title, controls, and clean close",
             "        run: xvfb-run --auto-servernum --server-args='-screen 0 1024x768x24' crates/keld-wv/tests/linux_gui_smoke.sh \"$RUNNER_TEMP/linux_media_interpose.so\" target/debug/examples/linux_media_guard ./target/release/keld-host",
-            "  msrv:",
-            "    runs-on: macos-latest",
-            "    steps:",
-            "      - run: cargo +1.99.1 check -p fixture --all-targets",
+            mac_aux_job.as_str(),
             deny_job.as_str(),
             "  secrets:",
             "    steps:",
@@ -284,7 +281,7 @@ fn valid_workflow() -> String {
             "    if: needs.changes.outputs.doctest == 'true'",
             "    strategy:",
             "      matrix:",
-            "        os: [macos-latest, windows-latest]",
+            "        os: [windows-latest]",
             "    steps:",
             "      - name: cargo test --doc",
             "        shell: bash",
@@ -304,7 +301,7 @@ fn valid_workflow() -> String {
             "    if: needs.changes.outputs.workspace == 'true'",
             "    strategy:",
             "      matrix:",
-            "        os: [ubuntu-latest, macos-latest, windows-latest]",
+            "        os: [ubuntu-latest, windows-latest]",
             "    steps:",
             "      - name: Local workspace path and process contracts",
             "        shell: bash",
@@ -338,7 +335,7 @@ fn valid_workflow() -> String {
             "      - check",
             "      - bun-test",
             "      - linux-gui-smoke",
-            "      - msrv",
+            "      - mac-aux",
             "      - deny",
             "      - secrets",
             "      - hygiene",
@@ -358,11 +355,14 @@ fn valid_workflow() -> String {
             "        env:",
             "          KELD_RESULT_CHANGES: ${{ needs.changes.result }}",
             "          KELD_RESULT_ROUTER_CONTRACTS: ${{ needs['router-contracts'].result }}",
+            "          KELD_MAC_MSRV: ${{ needs['mac-aux'].outputs.msrv }}",
+            "          KELD_MAC_WORKSPACE: ${{ needs['mac-aux'].outputs.workspace }}",
+            "          KELD_MAC_DOCTEST: ${{ needs['mac-aux'].outputs.doctest }}",
             "          KELD_RESULT_FMT: ${{ needs.fmt.result }}",
             "          KELD_RESULT_CHECK: ${{ needs.check.result }}",
             "          KELD_RESULT_BUN: ${{ needs['bun-test'].result }}",
             "          KELD_RESULT_GUI: ${{ needs['linux-gui-smoke'].result }}",
-            "          KELD_RESULT_MSRV: ${{ needs.msrv.result }}",
+            "          KELD_RESULT_MAC_AUX: ${{ needs['mac-aux'].result }}",
             "          KELD_RESULT_DENY: ${{ needs.deny.result }}",
             "          KELD_RESULT_SECRETS: ${{ needs.secrets.result }}",
             "          KELD_RESULT_HYGIENE: ${{ needs.hygiene.result }}",
@@ -395,7 +395,7 @@ fn valid_workflow() -> String {
             "          tools/ci_required.sh test",
             "          tools/ci_required.sh check \\",
             "            \"$KELD_RESULT_CHANGES\" \"$KELD_RESULT_FMT\" \"$KELD_RESULT_CHECK\" \\",
-            "            \"$KELD_RESULT_BUN\" \"$KELD_RESULT_GUI\" \"$KELD_RESULT_MSRV\" \\",
+            "            \"$KELD_RESULT_BUN\" \"$KELD_RESULT_GUI\" \"$KELD_RESULT_MAC_AUX\" \\",
             "            \"$KELD_RESULT_DENY\" \"$KELD_RESULT_SECRETS\" \"$KELD_RESULT_HYGIENE\" \\",
             "            \"$KELD_RESULT_MERMAID\" \\",
             "            \"$KELD_ROUTE_RUST\" \"$KELD_ROUTE_TS\" \"$KELD_ROUTE_GUI\" \\",
@@ -411,7 +411,10 @@ fn valid_workflow() -> String {
             "            \"$KELD_EVENT_NAME\" \"$KELD_ROUTE_RUST_DOCUMENTATION_ONLY\" \"$KELD_ROUTE_CHECK_OS\" \\",
             "            \"$KELD_RESULT_DOCTEST\" \"$KELD_ROUTE_DOCTEST\" \\",
             "            \"$KELD_RESULT_MEDIA\" \"$KELD_ROUTE_MEDIA\" \\",
-            "            \"$KELD_RESULT_ROUTER_CONTRACTS\"",
+            "            \"$KELD_RESULT_ROUTER_CONTRACTS\" \\",
+            "            \"$KELD_MAC_MSRV\" \\",
+            "            \"$KELD_MAC_WORKSPACE\" \\",
+            "            \"$KELD_MAC_DOCTEST\"",
             "",
         ]
         .join("\n")
@@ -1069,7 +1072,7 @@ fn hosted_closeout_suites_cannot_be_omitted_or_echoed() {
             let temp = complete_fixture();
             temp.write(
                 WORKFLOW,
-                &valid_workflow().replacen(command, &replacement, 1),
+                &valid_workflow().replacen(&format!("          {command}"), &format!("          {replacement}"), 1),
             );
             let error =
                 check(temp.path()).expect_err("missing or swallowed closeout tests must fail");
@@ -1121,7 +1124,7 @@ fn required_result_must_receive_router_applicability() {
         &valid_workflow().replacen("\"$KELD_ROUTE_TS\"", "false", 1),
     );
     let error = check(temp.path()).expect_err("unused router output must fail");
-    assert!(error.contains("35-argument"), "{error}");
+    assert!(error.contains("38-argument"), "{error}");
 }
 
 #[test]
@@ -1178,7 +1181,7 @@ fn required_result_must_receive_security_results_without_spoofing() {
         assert!(error.contains(key), "{error}");
         let workflow = valid_workflow().replacen(&format!("\"${key}\""), "success", 1);
         let error = check_required_job(&workflow).expect_err("unused security result must fail");
-        assert!(error.contains("35-argument"), "{error}");
+        assert!(error.contains("38-argument"), "{error}");
     }
 }
 
@@ -1211,7 +1214,7 @@ fn check_job_os_matrix_comes_only_from_the_router() {
 }
 
 #[test]
-fn doctest_job_is_routed_two_os_and_executed() {
+fn doctest_windows_lane_preserves_cfg_while_mac_runs_in_aux() {
     check_doctest_job(&valid_workflow()).expect("fixture doctest job passes");
     for (old, new, label) in [
         (
@@ -1235,27 +1238,27 @@ fn doctest_job_is_routed_two_os_and_executed() {
             "missing runner",
         ),
         (
-            "        os: [macos-latest, windows-latest]\n    steps:\n      - name: cargo test --doc\n",
+            "        os: [windows-latest]\n    steps:\n      - name: cargo test --doc\n",
             "        os: [macos-latest]\n    steps:\n      - name: cargo test --doc\n",
             "macOS alone never compiles a cfg(windows) doctest",
         ),
         (
-            "        os: [macos-latest, windows-latest]\n    steps:\n      - name: cargo test --doc\n",
             "        os: [windows-latest]\n    steps:\n      - name: cargo test --doc\n",
-            "Windows alone skips the ungated doctests' macOS proof",
+            "        os: [macos-latest, windows-latest]\n    steps:\n      - name: cargo test --doc\n",
+            "ungated macOS doctests belong in aux not the Windows matrix",
         ),
         (
-            "        os: [macos-latest, windows-latest]\n    steps:\n      - name: cargo test --doc\n",
+            "        os: [windows-latest]\n    steps:\n      - name: cargo test --doc\n",
             "        os: [ubuntu-latest, macos-latest, windows-latest]\n    steps:\n      - name: cargo test --doc\n",
             "Ubuntu runner needs GTK apt",
         ),
         (
-            "    if: needs.changes.outputs.doctest == 'true'\n    strategy:\n      matrix:\n        os: [macos-latest, windows-latest]\n    steps:\n      - name: cargo test --doc\n",
-            "    if: needs.changes.outputs.doctest == 'true'\n    env:\n      NOTE: 'os: [macos-latest, windows-latest]'\n    strategy:\n      matrix:\n        os: [macos-latest]\n    steps:\n      - name: cargo test --doc\n",
-            "single-OS matrix with the two-OS text elsewhere",
+            "    if: needs.changes.outputs.doctest == 'true'\n    strategy:\n      matrix:\n        os: [windows-latest]\n    steps:\n      - name: cargo test --doc\n",
+            "    if: needs.changes.outputs.doctest == 'true'\n    env:\n      NOTE: 'os: [windows-latest]'\n    strategy:\n      matrix:\n        os: [macos-latest]\n    steps:\n      - name: cargo test --doc\n",
+            "single-OS matrix with the required Windows row elsewhere",
         ),
         (
-            "    if: needs.changes.outputs.doctest == 'true'\n    strategy:\n      matrix:\n        os: [macos-latest, windows-latest]\n    steps:\n      - name: cargo test --doc\n",
+            "    if: needs.changes.outputs.doctest == 'true'\n    strategy:\n      matrix:\n        os: [windows-latest]\n    steps:\n      - name: cargo test --doc\n",
             "    if: needs.changes.outputs.doctest == 'true'\n    steps:\n      - name: cargo test --doc\n",
             "no matrix",
         ),
@@ -1314,7 +1317,7 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
             "ungated",
         ),
         (
-            "        os: [ubuntu-latest, macos-latest, windows-latest]\n    steps:\n      - name: Local workspace",
+            "        os: [ubuntu-latest, windows-latest]\n    steps:\n      - name: Local workspace",
             "        os: [ubuntu-latest]\n    steps:\n      - name: Local workspace",
             "single OS",
         ),
@@ -1351,9 +1354,9 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
             "missing runner",
         ),
         (
-            "    if: needs.changes.outputs.workspace == 'true'\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest, windows-latest]\n",
-            "    if: needs.changes.outputs.workspace == 'true'\n    env:\n      NOTE: 'os: [ubuntu-latest, macos-latest, windows-latest]'\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n",
-            "single-OS matrix with the three-OS text elsewhere",
+            "    if: needs.changes.outputs.workspace == 'true'\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n",
+            "    if: needs.changes.outputs.workspace == 'true'\n    env:\n      NOTE: 'os: [ubuntu-latest, windows-latest]'\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n",
+            "single-OS matrix with the two remaining OS rows elsewhere",
         ),
     ] {
         assert!(valid_workflow().contains(old), "{label}");
@@ -1961,7 +1964,7 @@ fn msrv_must_not_apt_get_on_ubuntu() {
         ),
     );
     let error = check(temp.path()).expect_err("MSRV apt-get must fail hygiene");
-    assert!(error.contains("msrv"), "{error}");
+    assert!(error.contains("mac-aux") || error.contains("MSRV"), "{error}");
     assert!(
         error.contains("macos-latest") || error.contains("apt-get"),
         "{error}"
@@ -1975,7 +1978,7 @@ fn deleting_the_bun_lane_fails() {
     let start = workflow
         .find("  bun-test:")
         .expect("fixture has the Bun lane");
-    let end = workflow.find("  msrv:").expect("fixture has the MSRV lane");
+    let end = workflow.find("  mac-aux:").expect("fixture has the Mac auxiliary lane");
     let mut without_lane = workflow.clone();
     without_lane.replace_range(start..end, "");
     temp.write(WORKFLOW, &without_lane);
@@ -2503,7 +2506,7 @@ fn parallel_windows_media_job_preserves_required_admission() {
         assert!(
             error.contains("windows-media")
                 || error.contains("MEDIA")
-                || error.contains("35-argument"),
+                || error.contains("38-argument"),
             "{needle}: {error}"
         );
     }
