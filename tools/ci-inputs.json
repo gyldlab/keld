@@ -519,7 +519,7 @@
         ".githooks/*",
         "rust-toolchain.toml"
       ],
-      "sha256": "6063c46f9d31c0d5168ae4a4dcb9a471e65063ccc17f81452e9727681d5e351c"
+      "sha256": "81bb5518c9198bff3ece60d48a79c84e52fc0bd85a8bb2ed85b543c6e0351a3a"
     },
     "audit-readers": {
       "patterns": [

@@ -1538,6 +1538,27 @@ export function checkWorkflowSecurity(source: string): void {
       }
     }
   }
+  // A preceding step can write BASH_ENV/PATH into $GITHUB_ENV and poison
+  // *later* Bash-based test gates even when their own steps are immutable.
+  // The two required native jobs therefore own their complete parsed job
+  // inventories (including preceding steps, environment, dependencies,
+  // runner, matrix and commands). Future edits need exact review and a
+  // refreshed digest rather than silently inheriting unsafe preparation.
+  const reviewedNativeJobDigests: Record<string, string> = {
+    check: "22292bd42e97f27bec65497b2a4ec0ecb9c77357bcd878e5b9cf4c06373925a7",
+    "windows-media":
+      "6ed3defc71d0346e15006623e14636ad807f1d8bc1c61b22808304fa73d47671",
+  };
+  for (const [jobName, digest] of Object.entries(reviewedNativeJobDigests)) {
+    const actual = createHash("sha256")
+      .update(JSON.stringify(mapping(jobs[jobName], `jobs.${jobName}`)))
+      .digest("hex");
+    if (actual !== digest) {
+      fail(
+        `jobs.${jobName} must preserve exact reviewed native runner steps, environment and routing; observed digest ${actual}.`,
+      );
+    }
+  }
 }
 
 if (import.meta.main) {

@@ -1474,6 +1474,33 @@ test("required native main gates cannot skip, swallow failures or inherit unsafe
   }
 });
 
+test("native runner step inventory refuses pre-execution environment poisoning", () => {
+  for (const jobName of ["check", "windows-media"] as const) {
+    const rewrite = fixture();
+    const setup = step(rewrite, jobName, "Ensure cargo bin dir exists");
+    setup.run =
+      String(setup.run) +
+      "\nWrite-Output 'BASH_ENV=./skip-gates.sh' | Out-File -FilePath $env:GITHUB_ENV -Append\n";
+    expect(() => check(rewrite), `${jobName}: setup script poisoned`).toThrow(
+      "exact reviewed native runner steps",
+    );
+
+    const injected = fixture();
+    const steps = injected.jobs[jobName]!.steps;
+    const installer = steps.findIndex((candidate) =>
+      String(candidate.uses ?? "").startsWith("taiki-e/install-action@"),
+    );
+    steps.splice(installer, 0, {
+      name: "Additional unreviewed environment setup",
+      run: "echo 'BASH_ENV=./skip-gates.sh' >> \"$GITHUB_ENV\"",
+    });
+    expect(
+      () => check(injected),
+      `${jobName}: unreviewed step inserted`,
+    ).toThrow("exact reviewed native runner steps");
+  }
+});
+
 test("native jobs reject missing, duplicate or delayed reviewed Nextest installers", () => {
   for (const jobName of ["check", "windows-media"] as const) {
     for (const kind of ["missing", "duplicate", "delayed"] as const) {
@@ -1680,10 +1707,12 @@ test("apt timeout reads the parsed run script, not names or layout", () => {
     "set -e; sudo apt-get install -y jq\n",
   ]) {
     const f = fixture();
-    f.jobs.check!.steps.push({ name: "Install a tool", run });
+    f.jobs["msrv"]!.steps.push({ name: "Install a tool", run });
     expect(() => check(f)).toThrow("runs apt without step timeout-minutes");
   }
-  // Negative controls: a name that mentions apt-get, a flow-mapped step with a
+  // Negative controls use the non-locked MSRV lane; the native check job is
+  // intentionally frozen to reject added environment-poisoning setup steps.
+  // A name that mentions apt-get, a flow-mapped step with a
   // timeout, a quoted timeout and an unrelated word do not fail.
   const named = fixture();
   named.jobs.fmt!.steps.push({
@@ -1694,13 +1723,14 @@ test("apt timeout reads the parsed run script, not names or layout", () => {
   expect(() =>
     checkWorkflowSecurity(
       source.replace(
-        "      - name: clippy (warnings deny)\n",
-        "      - { run: 'sudo apt-get install -y jq', timeout-minutes: 15 }\n      - name: clippy (warnings deny)\n",
+        "      - name: Read MSRV from workspace metadata\n",
+        "      - { name: 'Additional bounded apt probe', run: 'sudo apt-get install -y jq', timeout-minutes: 15 }\n      - name: Read MSRV from workspace metadata\n",
       ),
     ),
   ).not.toThrow();
   const quoted = fixture();
-  quoted.jobs.check!.steps.push({
+  quoted.jobs["msrv"]!.steps.push({
+    name: "Additional bounded apt probe",
     run: "sudo apt-get install -y jq\n",
     "timeout-minutes": "15",
   });
