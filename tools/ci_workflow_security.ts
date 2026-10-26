@@ -1538,13 +1538,15 @@ export function checkWorkflowSecurity(source: string): void {
       }
     }
   }
-  // A preceding step can write BASH_ENV/PATH into $GITHUB_ENV and poison
-  // *later* Bash-based test gates even when their own steps are immutable.
-  // The two required native jobs therefore own their complete parsed job
-  // inventories (including preceding steps, environment, dependencies,
-  // runner, matrix and commands). Future edits need exact review and a
-  // refreshed digest rather than silently inheriting unsafe preparation.
+  // The router's output bindings are authority over native package lists,
+  // platform selection and security-required results. A forged empty package
+  // list would allow successful no-op native test loops even when their own
+  // job scripts are unchanged. Review its entire parsed job and its steps.
+  // Preceding native steps can also poison later Bash gates with BASH_ENV or
+  // PATH via GITHUB_ENV. Freeze every selected job inventory and all controls;
+  // changes require review and an intentionally refreshed digest.
   const reviewedNativeJobDigests: Record<string, string> = {
+    changes: "e0a9247bc4af7e2e3afcfd42b642c899bcdf5c1e7e28b45cea077db2c4e7d477",
     check: "22292bd42e97f27bec65497b2a4ec0ecb9c77357bcd878e5b9cf4c06373925a7",
     "windows-media":
       "6ed3defc71d0346e15006623e14636ad807f1d8bc1c61b22808304fa73d47671",
@@ -1555,7 +1557,9 @@ export function checkWorkflowSecurity(source: string): void {
       .digest("hex");
     if (actual !== digest) {
       fail(
-        `jobs.${jobName} must preserve exact reviewed native runner steps, environment and routing; observed digest ${actual}.`,
+        jobName === "changes"
+          ? `jobs.changes must preserve exact reviewed router outputs and steps; observed digest ${actual}.`
+          : `jobs.${jobName} must preserve exact reviewed native runner steps, environment and routing; observed digest ${actual}.`,
       );
     }
   }

@@ -1474,6 +1474,63 @@ test("required native main gates cannot skip, swallow failures or inherit unsafe
   }
 });
 
+test("change router cannot suppress selected native package inventory while reporting success", () => {
+  const baseline = fixture();
+  expect(() => check(baseline)).not.toThrow();
+  for (const [name, mutation] of [
+    [
+      "empty package list",
+      (f: Fixture) => {
+        (f.jobs.changes!.outputs as Step).packages = "";
+      },
+    ],
+    [
+      "empty Ubuntu list",
+      (f: Fixture) => {
+        (f.jobs.changes!.outputs as Step).ubuntu_packages = "";
+      },
+    ],
+    [
+      "false Rust route",
+      (f: Fixture) => {
+        (f.jobs.changes!.outputs as Step).rust = "false";
+      },
+    ],
+    [
+      "empty OS list",
+      (f: Fixture) => {
+        (f.jobs.changes!.outputs as Step).check_os = "[]";
+      },
+    ],
+    [
+      "classify command replaced",
+      (f: Fixture) => {
+        step(f, "changes", "Classify changed-path ownership").run =
+          `echo "packages=" >> "$GITHUB_OUTPUT"`;
+      },
+    ],
+    [
+      "extra output-writing shell step",
+      (f: Fixture) => {
+        const steps = f.jobs.changes!.steps;
+        const n = steps.findIndex(
+          (s) => s.name === "Classify changed-path ownership",
+        );
+        steps.splice(n, 0, {
+          name: "Unreviewed routing",
+          run: `echo "packages=" >> "$GITHUB_OUTPUT"`,
+        });
+      },
+    ],
+  ] as const) {
+    const altered = fixture();
+    mutation(altered);
+    expect(() => check(altered), name).toThrow(
+      "jobs.changes must preserve exact reviewed router outputs and steps",
+    );
+  }
+});
+
 test("native runner step inventory refuses pre-execution environment poisoning", () => {
   for (const jobName of ["check", "windows-media"] as const) {
     const rewrite = fixture();
