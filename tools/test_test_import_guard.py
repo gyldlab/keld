@@ -338,6 +338,73 @@ class TestDiffGuard(unittest.TestCase):
         head = self.commit()
         self.assertEqual([], guard.violations(self.repo, base, head))
 
+    def test_scope_header_comments_and_helper_rename_keep_legacy_glob(self):
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            "mod tests { /* old header */\n"
+            "    pub(crate) use crate::items::{/* old import */ *};\n"
+            "    fn previous() {}\n"
+            "}\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            "mod tests { /* new header */\n"
+            "    pub(crate) use crate::items::{/* new import */ *};\n"
+            "    fn renamed() {}\n"
+            "}\n"
+        ))
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_changed_cfg_string_does_not_inherit_old_glob(self):
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            '#[cfg(feature = "before")]\n'
+            "const _: () = { /* old comment */\n"
+            "    use crate::items::*; // old import\n"
+            "    let _before = f;\n"
+            "};\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            '#[cfg(feature = "after")]\n'
+            "const _: () = { /* new comment */\n"
+            "    use crate::items::*; // new import\n"
+            "    let _after = f;\n"
+            "};\n"
+        ))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 5)], guard.violations(self.repo, base, head))
+
+    def test_unchanged_cfg_string_keeps_comment_only_legacy_glob(self):
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            '#[cfg(feature = "before")]\n'
+            "const _: () = { /* old comment */\n"
+            "    use crate::items::*; // old import\n"
+            "    let _before = f;\n"
+            "};\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            '#[cfg(feature = "before")]\n'
+            "const _: () = { /* new comment */\n"
+            "    use crate::items::*; // new import comment\n"
+            "    let _after = f;\n"
+            "};\n"
+        ))
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
     def test_shifted_unchanged_scope_maps_legacy_glob_with_other_code_edits(self):
         self.put(EXISTING, (
             "pub mod items { pub fn f() {} }\n"

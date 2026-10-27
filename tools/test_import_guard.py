@@ -7,6 +7,7 @@ not a retroactive build gate. This is part of the test-layout acceptance check.
 import argparse
 import re
 import subprocess
+from collections import Counter
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -34,8 +35,8 @@ def is_owner_test(path):
            or any(p == "tests" or p.endswith("_tests") for p in parts[3:-1]))
 
 
-def masked_code(content):
-    """Mask comments and Rust string literals, retaining source line numbers."""
+def masked_code(content, keep_literals=False):
+    """Mask comments and optionally literals, retaining source line numbers."""
     code = []
     i = 0
     state = "normal"
@@ -47,13 +48,13 @@ def masked_code(content):
             raw = RAW.match(content, i)
             if raw:
                 end_raw = '"' + raw.group(1)
-                code.extend(" " * len(raw.group()))
+                code.extend(raw.group() if keep_literals else " " * len(raw.group()))
                 i = raw.end()
                 state = "raw"
                 continue
             char = CHAR.match(content, i)
             if char:
-                code.extend(" " * len(char.group()))
+                code.extend(char.group() if keep_literals else " " * len(char.group()))
                 i = char.end()
                 continue
             if content.startswith("//", i):
@@ -68,7 +69,7 @@ def masked_code(content):
                 state = "block"
                 continue
             if ch == '"':
-                code.append(" ")
+                code.append(ch if keep_literals else " ")
                 state = "string"
                 i += 1
                 continue
@@ -76,25 +77,26 @@ def masked_code(content):
             i += 1
         elif state == "raw":
             if content.startswith(end_raw, i):
-                code.extend(" " * len(end_raw))
+                code.extend(end_raw if keep_literals else " " * len(end_raw))
                 i += len(end_raw)
                 state = "normal"
             else:
-                code.append("\n" if ch == "\n" else " ")
+                code.append(ch if keep_literals else ("\n" if ch == "\n" else " "))
                 i += 1
         elif state == "string":
             if ch == "\\" and i + 1 < len(content):
                 # Keep the newline of a `\`-newline line continuation so masked
                 # text and source keep identical line numbers.
-                code.append(" ")
-                code.append("\n" if content[i + 1] == "\n" else " ")
+                code.append(ch if keep_literals else " ")
+                code.append(content[i + 1] if keep_literals else (
+                    "\n" if content[i + 1] == "\n" else " "))
                 i += 2
             elif ch == '"':
-                code.append(" ")
+                code.append(ch if keep_literals else " ")
                 i += 1
                 state = "normal"
             else:
-                code.append("\n" if ch == "\n" else " ")
+                code.append(ch if keep_literals else ("\n" if ch == "\n" else " "))
                 i += 1
         elif state == "line":
             if ch == "\n":
@@ -164,7 +166,7 @@ def added_lines(diff):
     return selected
 
 
-def block_scopes(masked):
+def block_scopes(masked, literal_code=None):
     """Track enclosing brace opening lines and headers in the current revision."""
     scopes = {1: ()}
     blocks = []
@@ -175,7 +177,8 @@ def block_scopes(masked):
             line += 1
             scopes[line] = tuple(blocks)
         elif ch == "{":
-            header = re.sub(r"\s+", "", masked[start:offset])
+            header = re.sub(r"\s+", "", (
+                literal_code if literal_code is not None else masked)[start:offset])
             blocks.append((line, header))
             start = offset + 1
         elif ch == "}":
@@ -224,7 +227,14 @@ def trivia_only_changed_lines(diff, before, after):
     old_raw, new_raw = before.splitlines(), after.splitlines()
     before_code, after_code = masked_code(before), masked_code(after)
     old_code, new_code = before_code.splitlines(), after_code.splitlines()
-    old_scopes, new_scopes = block_scopes(before_code), block_scopes(after_code)
+    old_scopes = block_scopes(before_code, masked_code(before, keep_literals=True))
+    new_scopes = block_scopes(after_code, masked_code(after, keep_literals=True))
+    old_headers = Counter(header for _, header in {
+        item for chain in old_scopes.values() for item in chain
+    })
+    new_headers = Counter(header for _, header in {
+        item for chain in new_scopes.values() for item in chain
+    })
     retained_lines = unchanged_line_provenance(diff, len(old_code), len(new_code))
     old_glob = set().union(*(lines for lines, _ in glob_imports(before_code)))
     new_glob = set().union(*(lines for lines, _ in glob_imports(after_code)))
@@ -262,7 +272,11 @@ def trivia_only_changed_lines(diff, before, after):
                 old_line = old_changed[old_index]
                 old_chain, new_chain = old_scopes[old_line], new_scopes[new_line]
                 if len(old_chain) != len(new_chain) or any(
-                    retained_lines.get(old_open) != new_open or old_header != new_header
+                    old_header != new_header or (
+                        retained_lines.get(old_open) != new_open
+                        and (not old_header or old_headers[old_header] != 1
+                             or new_headers[new_header] != 1)
+                    )
                     for (old_open, old_header), (new_open, new_header) in zip(
                         old_chain, new_chain)
                 ):
