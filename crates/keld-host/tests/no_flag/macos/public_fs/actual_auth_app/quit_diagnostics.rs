@@ -186,6 +186,7 @@ fn wait_for_auth_cli_quit_with_deadline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::net::TcpStream;
     use std::os::unix::process::ExitStatusExt as _;
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -497,5 +498,107 @@ mod tests {
             !process_exists_native(cli_pid),
             "original CLI Child must be reaped even when native census finishes late"
         );
+    }
+
+    #[test]
+    fn callback_deadline_controls_emitted_pre_cleanup_census() {
+        for (mode, expected) in [
+            (
+                "before",
+                "pre_cleanup_family_visible=Some([true, true, true, true])",
+            ),
+            ("after", "pre_cleanup_family_visible=None"),
+        ] {
+            let child = OwnedChild::new(
+                Command::new(std::env::current_exe().expect("running native test binary"))
+                    .args([
+                        "--ignored",
+                        "--exact",
+                        "public_fs::actual_auth_app::quit_diagnostics::tests::callback_deadline_child",
+                        "--nocapture",
+                    ])
+                    .env("KELD_QUIT_CENSUS_CALLBACK", mode)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .expect("isolated native census callback role"),
+            );
+            // The outer deadline is only a hang kill switch. The child uses
+            // the helper's original clock for the commit-boundary experiment.
+            let output =
+                crate::support::control::wait_child_output(child.into_wait_owner(), EVENT_DEADLINE);
+            assert!(
+                output.status.success(),
+                "callback census role failed: {mode}"
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let boundaries: Vec<_> = stderr
+                .lines()
+                .filter(|line| line.starts_with("KELD_KEL89_QUIT_BOUNDARY "))
+                .collect();
+            assert_eq!(boundaries.len(), 1, "one actual timeout diagnostic: {mode}");
+            assert!(
+                boundaries[0].contains(&format!(" {expected} http_headers_seen=")),
+                "callback deadline must govern emitted census: {mode}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "test-owned subprocess invoked by the callback deadline parent"]
+    fn callback_deadline_child() {
+        let mode = std::env::var("KELD_QUIT_CENSUS_CALLBACK").expect("callback boundary mode");
+        assert!(matches!(mode.as_str(), "before" | "after"));
+        let observer = Observation::bind();
+        let family_owners = std::array::from_fn::<_, 4, _>(|_| OwnedChild::parked_cat());
+        let family = family_owners.each_ref().map(|owned| owned.child().id());
+        let child = OwnedChild::parked_cat();
+        let cli_pid = child.child().id();
+        let root = tempfile::tempdir().expect("callback deadline fixture");
+        let timeout = Duration::from_millis(650);
+        let began = Cell::<Option<Instant>>::new(None);
+        let mut callback_reached = false;
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            wait_for_auth_cli_quit_with_deadline(
+                child.into_wait_owner(),
+                &observer,
+                root.path(),
+                &super::super::CASES[3],
+                family,
+                timeout,
+                QuitProbeHooks {
+                    after_probe: |started| began.set(Some(started)),
+                    on_sample: |_| {
+                        callback_reached = true;
+                        if mode == "after" {
+                            // Cross the same deadline after admission, without
+                            // panicking or releasing the parked CLI's stdin.
+                            while began.get().expect("actual helper clock").elapsed() < timeout {
+                                std::thread::yield_now();
+                            }
+                        }
+                    },
+                },
+            )
+        }));
+        assert!(callback_reached, "outer fence must admit the callback");
+        let original = outcome.expect_err("original CLI timeout must propagate");
+        assert_eq!(
+            original.downcast_ref::<String>().map(String::as_str),
+            Some(
+                "child exceeded exit/output deadline (status=None, stdout_bytes=0, stderr_bytes=0, stderr_markers=[])"
+            ),
+            "callback must return normally and preserve the original timeout"
+        );
+        assert!(
+            !process_exists_native(cli_pid),
+            "original CLI Child was not reaped"
+        );
+        for owned in &family_owners {
+            assert!(
+                process_exists_native(owned.child().id()),
+                "census must remain read-only"
+            );
+        }
     }
 }
