@@ -273,6 +273,23 @@ test("genuine codec refusals retain identity while forged and nested throws norm
   expect(replayFailure.code).toBe("KELD-COMPAT-101");
   expect(replayFailure).not.toBe(cached);
 
+  // getPrototypeOf bypasses the descriptor/ownKeys helpers' local catches.
+  // A previous invocation's genuine refusal must not become this call's error.
+  const replayedThroughPrototype = new Proxy(
+    { value: 1 },
+    {
+      getPrototypeOf() {
+        throw cached;
+      },
+    },
+  );
+  const replayedPrototypeFailure = caught(() =>
+    encodeEndpointValue(replayedThroughPrototype),
+  );
+  expect(replayedPrototypeFailure.kind).toBe("MalformedValue");
+  expect(replayedPrototypeFailure.code).toBe("KELD-COMPAT-101");
+  expect(replayedPrototypeFailure).not.toBe(cached);
+
   const nested = {
     child: new Proxy(
       {},
@@ -312,6 +329,21 @@ test("nested public codec calls cannot launder their refusals into a caller", ()
     expect(trapCalls).toBeGreaterThan(0);
     expect(error.kind).toBe("MalformedValue");
     expect(error.code).toBe("KELD-COMPAT-101");
+
+    const hostilePrototype = new Proxy(
+      { value: 1 },
+      {
+        getPrototypeOf() {
+          nestedOperation();
+          return Object.prototype;
+        },
+      },
+    );
+    const prototypeFailure = caught(() =>
+      encodeEndpointValue(hostilePrototype),
+    );
+    expect(prototypeFailure.kind).toBe("MalformedValue");
+    expect(prototypeFailure.code).toBe("KELD-COMPAT-101");
   }
   expect(caught(() => encodeEndpointArguments(seventeen)).code).toBe(
     "KELD-COMPAT-102",
@@ -319,6 +351,9 @@ test("nested public codec calls cannot launder their refusals into a caller", ()
   expect(caught(() => decodeEndpointArguments(validSeventeenWire)).code).toBe(
     "KELD-COMPAT-102",
   );
+  expect(
+    caught(() => decodeEndpointArguments(new Uint8Array(4_097))).code,
+  ).toBe("KELD-COMPAT-102");
 });
 
 test("revoked proxy argument arrays produce genuine malformed-value errors", () => {
