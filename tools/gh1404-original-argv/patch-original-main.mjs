@@ -7,6 +7,8 @@
  * Host IPC link before importing original electron.js. The original entry is
  * a sealed bootstrap literal, never an argv operand or user open-file intent.
  */
+import { readFileSync } from "node:fs";
+
 export function originalParserArgv(
   rawArgv,
   defaultApp,
@@ -58,6 +60,25 @@ export function originalParserArgv(
 
 const SOURCE_IMPORT =
   "import { parseDrawioArgs, formatHelp, validFormatRegExp as validFormatRegExpImport } from './args.js';";
+
+function authoredOriginalParserSource() {
+  // Function.prototype.toString() is transformed by Bun and changes the
+  // generated application's source hash. Extract the single reviewed
+  // authored definition from this module's exact on-disk source instead.
+  const source = readFileSync(new URL(import.meta.url), "utf8");
+  const starts = [
+    ...source.matchAll(/^export function originalParserArgv\(/gm),
+  ];
+  if (starts.length !== 1) {
+    throw new Error("KELD-IPC-005: expected one authored original parser");
+  }
+  const end = source.indexOf("\n}\n\nconst SOURCE_IMPORT =", starts[0].index);
+  if (end < 0) {
+    throw new Error("KELD-IPC-005: authored original parser boundary changed");
+  }
+  return source.slice(starts[0].index + "export ".length, end + 2);
+}
+
 const LEGACY_ARGV = [
   "    let argv = process.argv",
   "",
@@ -110,7 +131,7 @@ export function patchOriginalMainText(source) {
   patched = replaceExactlyOnce(
     patched,
     "let store;",
-    originalParserArgv.toString() + "\n\nlet store;",
+    authoredOriginalParserSource() + "\n\nlet store;",
     "original process helper insertion",
   );
   return patched;
