@@ -1142,7 +1142,7 @@ const reviewedWorkflowActionRefs = new Set([
   // ships Node 24. This SHA is the commit actions/setup-node v7.1.0 resolves to
   // (verified against the tag), pinned the same way as setup-bun above.
   "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-  "taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91",
+  "taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b",
   `github/codeql-action/init@${approvedCodeqlActionSha}`,
   `github/codeql-action/analyze@${approvedCodeqlActionSha}`,
   "actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294",
@@ -1875,8 +1875,8 @@ export function checkWorkflowSecurity(source: string): void {
   const reviewedStepInventories: Record<string, string> = {
     fmt: "5021013ee751a651b110df9c3f45d96425b8a51ca5f6b7e13ce107c4a0042ea9",
     "windows-media":
-      "f4c3b6794e4f21428201253a5cf0af3ceb3fc1abf7e47a008c96682c4cf2f68f",
-    check: "50c962420c830f0136e0fc9233ec77feebe472030796a4585fe32ecb95d91d6e",
+      "385b68e1ef567912453c5a08eaa7e7d678f48444956115ade2ad110ffac2b0d8",
+    check: "1f2aa467629a8c2125e5427c6b154faac3bc275c81cc38a1dcfc5471bd1f3a32",
     "codeql-rust":
       "8f4dd53774b6cc05b37eab2a04b65da5580d0ff8f352be0aae481dcc8e8f2889",
     "codeql-javascript-typescript":
