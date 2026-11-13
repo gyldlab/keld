@@ -19,8 +19,9 @@
  * would be a lie). `resourcesPath` is supplied only from the closed Host
  * launch-facts record; this owner never derives a path from the role.
  *
- * Descriptors are Electron's: enumerable, non-writable, non-configurable
- * (`default_app/main.ts:92-96`; `node_bindings.cc` `SetReadOnly`). This module
+ * Descriptors are Electron's: enumerable and non-writable; `type` and
+ * `versions.electron` are configurable (`SetReadOnly`), while `defaultApp`
+ * is non-configurable (`default_app/main.ts:92-96`). This module
  * imports nothing from kipc or the facade, so a Host-selected preload (spec T2)
  * can install the facts before the app entry evaluates; the facade import that
  * follows finds identical descriptors and writes nothing.
@@ -60,6 +61,8 @@ interface Fact {
   readonly label: string;
   readonly name: string;
   readonly value: FactValue;
+  /** Electron's native descriptor property for this individual fact. */
+  readonly configurable: boolean;
 }
 
 interface Plan {
@@ -68,24 +71,31 @@ interface Plan {
   readonly write: boolean;
 }
 
-function frozenDescriptor(value: FactValue): PropertyDescriptor {
-  return { value, writable: false, enumerable: true, configurable: false };
+function electronDescriptor(fact: Fact): PropertyDescriptor {
+  return {
+    value: fact.value,
+    writable: false,
+    enumerable: true,
+    configurable: fact.configurable,
+  };
 }
 
-function isInstalled(existing: PropertyDescriptor, value: FactValue): boolean {
+function isInstalled(existing: PropertyDescriptor, fact: Fact): boolean {
   return (
-    existing.value === value &&
+    existing.value === fact.value &&
     existing.writable === false &&
     existing.enumerable === true &&
-    existing.configurable === false
+    existing.configurable === fact.configurable
   );
 }
 
 function show(existing: PropertyDescriptor): string {
   if (!("value" in existing)) return "an accessor";
-  return typeof existing.value === "string"
-    ? JSON.stringify(existing.value)
-    : String(existing.value);
+  const value: unknown = existing.value;
+  // Do not call application-owned toString or Symbol.toPrimitive on a conflict.
+  if (typeof value === "function") return "a function";
+  if (typeof value === "object" && value !== null) return "an object";
+  return typeof value === "string" ? JSON.stringify(value) : String(value);
 }
 
 const FIX =
@@ -98,34 +108,45 @@ const FIX =
  */
 function plan(fact: Fact): Plan {
   const existing = Object.getOwnPropertyDescriptor(fact.owner, fact.name);
-  if (existing === undefined) return { fact, write: true };
+  if (existing === undefined) {
+    if (!Object.isExtensible(fact.owner)) {
+      throw new Error(
+        `KELD-COMPAT-014: ${fact.label} is absent and its owner is non-extensible. Install main-role process.* facts before making their owners non-extensible.`,
+      );
+    }
+    return { fact, write: true };
+  }
   const sameValue = "value" in existing && existing.value === fact.value;
   if (!sameValue) {
     throw new Error(
       `KELD-COMPAT-014: ${fact.label} is already ${show(existing)}; a second owner defined it before @keld/electron. ${FIX}`,
     );
   }
-  // A non-configurable property keeps its enumerability, so only an enumerable
-  // one can still become Electron's frozen enumerable fact.
-  if (existing.configurable !== true && existing.enumerable !== true) {
+  if (existing.configurable !== true && fact.configurable) {
     throw new Error(
-      `KELD-COMPAT-014: ${fact.label} is already ${show(existing)} but non-configurable and non-enumerable, so it cannot become Electron's frozen enumerable fact. ${FIX}`,
+      `KELD-COMPAT-014: ${fact.label} is already non-configurable, but Electron requires a configurable read-only property. ${FIX}`,
     );
   }
-  return { fact, write: !isInstalled(existing, fact.value) };
+  // A non-configurable property keeps its enumerability.
+  if (existing.configurable !== true && existing.enumerable !== true) {
+    throw new Error(
+      `KELD-COMPAT-014: ${fact.label} is already ${show(existing)} but non-configurable and non-enumerable, so it cannot become Electron's enumerable fact. ${FIX}`,
+    );
+  }
+  return { fact, write: !isInstalled(existing, fact) };
 }
 
 /**
  * Installs `type`, `defaultApp` and `versions.electron` on `target` (default:
- * this process) with Electron's frozen descriptors.
+ * this process) with Electron's read-only descriptors.
  *
  * Idempotent: a repeat call, or the facade import after a preload already
- * installed the facts, writes nothing. A same-value definition that is still
- * configurable is adopted and frozen.
+ * installed the facts, writes nothing. A same-value configurable definition
+ * is adopted with its native descriptor.
  *
  * @throws Error `KELD-COMPAT-014` when a fact is already defined with another
- * value, as an accessor, or in a shape that cannot be frozen; nothing is written
- * in that case.
+ * value, as an accessor, or in a shape that cannot match Electron; for ordinary
+ * objects, planning refuses before any fact is written.
  */
 export function installMainProcessFacts(
   target: ProcessFactsTarget = process,
@@ -137,18 +158,21 @@ export function installMainProcessFacts(
       label: "process.type",
       name: "type",
       value: MAIN_PROCESS_TYPE,
+      configurable: true,
     },
     {
       owner: target,
       label: "process.defaultApp",
       name: "defaultApp",
       value: true,
+      configurable: false,
     },
     {
       owner: target.versions,
       label: "process.versions.electron",
       name: "electron",
       value: ELECTRON_VERSION_SHIM,
+      configurable: true,
     },
   ];
   if (supplied.resourcesPath !== undefined) {
@@ -157,16 +181,13 @@ export function installMainProcessFacts(
       label: "process.resourcesPath",
       name: "resourcesPath",
       value: supplied.resourcesPath,
+      configurable: false,
     });
   }
   const plans = facts.map(plan);
   for (const { fact, write } of plans) {
     if (write) {
-      Object.defineProperty(
-        fact.owner,
-        fact.name,
-        frozenDescriptor(fact.value),
-      );
+      Object.defineProperty(fact.owner, fact.name, electronDescriptor(fact));
     }
   }
 }
