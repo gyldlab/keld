@@ -231,7 +231,7 @@ pub(super) fn validate_group_leader(group: u32) -> Result<i32, RuntimeError> {
 /// The Guardian relies on a waitable, unreaped direct Child to reserve its
 /// numeric PID until the one owning process calls wait. A SIGCHLD disposition
 /// inherited from a launcher can silently invalidate that assumption:
-/// explicit SIG_IGN or SA_NOCLDWAIT can make Darwin auto-reap a child, while a
+/// explicit `SIG_IGN` or `SA_NOCLDWAIT` can make Darwin auto-reap a child, while a
 /// catchable handler could reap it with waitpid. An inherited ignored signal
 /// is also unsupported even if the exec image is currently waitable. Reject
 /// that process-wide state before
@@ -260,7 +260,7 @@ pub(super) fn require_waitable_child_sigchld_disposition() -> io::Result<()> {
 }
 
 /// Conditional direct Child kill, with a new waitable-child inspection at
-/// the point of signal. A previous try_wait(None) is not signal authority:
+/// the point of signal. A previous `try_wait(None)` is not signal authority:
 /// the child may have been reaped in the meantime. Neither this check nor a
 /// Child handle pins a kernel PID across the signal when an outside reaper
 /// violates exclusive OS wait ownership.
