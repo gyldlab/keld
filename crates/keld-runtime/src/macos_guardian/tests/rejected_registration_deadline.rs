@@ -26,6 +26,7 @@ mod witness;
 use self::witness::await_denial_witness;
 mod cleanup_authority;
 mod echild_custody;
+mod sigchld_wait_owner;
 
 const FORGED_GROUP_ENV: &str = "KELD_TEST_KGR1_FOREIGN_GROUP";
 const FORGED_GROUP_ROLE: &str =

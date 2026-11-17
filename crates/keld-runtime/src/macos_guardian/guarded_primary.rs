@@ -3,7 +3,8 @@ use super::generation_host::{
     GenerationHostAdmission, is_initial_recovery_denied, is_post_shutdown_spawn_refused,
 };
 use super::process_group::{
-    GroupIdentity, require_attested_group_absence, terminate_attested_group_until,
+    GroupIdentity, kill_owned_unreaped_child, require_attested_group_absence,
+    terminate_attested_group_until,
 };
 #[cfg(test)]
 use super::terminate_registered_group;
@@ -247,7 +248,7 @@ fn kill_after_shutdown_inspection_error(child: &mut Child) -> io::Result<()> {
         !SHUTDOWN_ERROR_KILL_TRAP.with(std::cell::Cell::get),
         "attempted numeric Guardian PID kill after external reap"
     );
-    child.kill()
+    kill_owned_unreaped_child(child)
 }
 
 impl GuardedPrimary {
@@ -518,7 +519,7 @@ impl GuardedPrimary {
                     if let Err(error) = self.fail_safe_current_group() {
                         failures.push(error);
                     }
-                    if let Err(source) = self.child.kill()
+                    if let Err(source) = kill_owned_unreaped_child(&mut self.child)
                         && source.kind() != io::ErrorKind::InvalidInput
                     {
                         failures.push(lifecycle_error(

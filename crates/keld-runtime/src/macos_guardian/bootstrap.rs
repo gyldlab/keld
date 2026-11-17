@@ -53,6 +53,11 @@ impl GuardianBootstrap {
                 io::Error::new(io::ErrorKind::InvalidInput, "guardian program is empty"),
             ));
         }
+        // The host must be able to retain and wait this exact Guardian Child.
+        // An inherited SIGCHLD=SIG_IGN/SA_NOCLDWAIT would auto-reap its PID
+        // before any later timeout cleanup can safely signal it.
+        super::process_group::require_waitable_child_sigchld_disposition()
+            .map_err(|source| lifecycle_error("macOS guardian OS child wait ownership", source))?;
         let registration = BootstrapListener::bind().map_err(|source| {
             lifecycle_error("macOS guardian registration-link provisioning", source)
         })?;
@@ -68,7 +73,7 @@ impl GuardianBootstrap {
                 "macOS guardian host-liveness writer provisioning",
                 io::Error::other("spawned guardian has no piped stdin"),
             )];
-            if let Err(source) = child.kill()
+            if let Err(source) = super::process_group::kill_owned_unreaped_child(&mut child)
                 && source.kind() != io::ErrorKind::InvalidInput
             {
                 failures.push(lifecycle_error(

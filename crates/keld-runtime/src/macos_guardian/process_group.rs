@@ -228,6 +228,50 @@ pub(super) fn validate_group_leader(group: u32) -> Result<i32, RuntimeError> {
     }
 }
 
+/// The Guardian relies on a waitable, unreaped direct Child to reserve its
+/// numeric PID until the one owning process calls wait. A SIGCHLD disposition
+/// inherited from a launcher can silently invalidate that assumption:
+/// explicit SIG_IGN or SA_NOCLDWAIT can make Darwin auto-reap a child, while a
+/// catchable handler could reap it with waitpid. An inherited ignored signal
+/// is also unsupported even if the exec image is currently waitable. Reject
+/// that process-wide state before
+/// creating an owned Guardian or Bun child and before any direct PID signal.
+///
+/// This check cannot prevent another thread from changing SIGCHLD or calling
+/// waitpid independently. Those are process-wide ownership obligations, not
+/// extra signal authority obtained from this observation.
+#[allow(unsafe_code)] // read-only sigaction(SIGCHLD, NULL, &old), never installs a handler
+pub(super) fn require_waitable_child_sigchld_disposition() -> io::Result<()> {
+    // SAFETY: NULL new action makes sigaction read-only. The kernel writes an
+    // initialized sigaction into this exact-size, aligned local buffer and
+    // retains no pointer. This call does not change process signal state.
+    let mut observed: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: SIGCHLD is a valid signal; old action is writable, act is NULL.
+    if unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &raw mut observed) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if observed.sa_sigaction != libc::SIG_DFL || (observed.sa_flags & libc::SA_NOCLDWAIT) != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "SIGCHLD must have default disposition without SA_NOCLDWAIT to retain Guardian child PID custody",
+        ));
+    }
+    Ok(())
+}
+
+/// Conditional direct Child kill, with a new waitable-child inspection at
+/// the point of signal. A previous try_wait(None) is not signal authority:
+/// the child may have been reaped in the meantime. Neither this check nor a
+/// Child handle pins a kernel PID across the signal when an outside reaper
+/// violates exclusive OS wait ownership.
+pub(super) fn kill_owned_unreaped_child(child: &mut Child) -> io::Result<()> {
+    require_waitable_child_sigchld_disposition()?;
+    if child.try_wait()?.is_none() {
+        child.kill()?;
+    }
+    Ok(())
+}
+
 /// KGR1 is authenticated, but its PID field is still untrusted input. Before
 /// returning a retention ACK, verify that the *actual* process-group leader
 /// is the retained Guardian's direct child rather than an unrelated group.
@@ -754,7 +798,7 @@ fn kill_pending_guardian(child: &mut Child) -> io::Result<()> {
         !PENDING_GUARDIAN_KILL_TRAP.with(std::cell::Cell::get),
         "attempted numeric PID kill after externally reaped Child"
     );
-    child.kill()
+    kill_owned_unreaped_child(child)
 }
 
 pub(super) fn reap_pending_guardian(child: &mut Child) -> Result<ExitStatus, RuntimeError> {
