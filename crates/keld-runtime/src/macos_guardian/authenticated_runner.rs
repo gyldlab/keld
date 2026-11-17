@@ -1,7 +1,8 @@
 //! Legacy one-group Guardian execution with crash-closed authenticated custody.
 //! No Bun image executes before the host has accepted and retained its group.
 use super::process_group::{
-    GroupIdentity, LocalGroupWitness, retire_own_child_group, terminate_attested_group,
+    GroupIdentity, LocalGroupWitness, kill_owned_unreaped_child, retire_own_child_group,
+    terminate_attested_group,
 };
 use super::{
     AwaitHostGroupRetention, Command, CommandExt, GUARDIAN_SHUTDOWN_DEADLINE, GuardianReport,
@@ -238,7 +239,7 @@ fn reap_owned_child_within_deadline(
     if let Some(status) = child.try_wait()? {
         return Ok(status);
     }
-    child.kill()?;
+    kill_owned_unreaped_child(child)?;
     loop {
         match child.try_wait()? {
             Some(status) => return Ok(status),

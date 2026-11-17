@@ -348,7 +348,7 @@ impl GuardedPrimaryLease {
             // have forked. Retire it through its exact unreaped handle. A
             // group-wide probe of its zombie is ambiguous on Darwin (EPERM)
             // until this parent reaps it, and adds no authority here.
-            if let Err(source) = unexecuted.kill()
+            if let Err(source) = super::process_group::kill_owned_unreaped_child(unexecuted)
                 && source.kind() != io::ErrorKind::InvalidInput
             {
                 failures.push(lifecycle_error(

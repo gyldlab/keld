@@ -38,6 +38,10 @@ impl SpawnAdmission {
         command: &mut Command,
         register: impl FnOnce(u32) -> Result<(), RuntimeError> + Send + 'static,
     ) -> Result<Self, RuntimeError> {
+        // The Guardian is this Bun leader's only wait owner. Do not start an
+        // admitted group if inherited SIGCHLD policy can auto-reap its PID.
+        super::process_group::require_waitable_child_sigchld_disposition()
+            .map_err(|source| lifecycle_error("macOS guardian OS child wait ownership", source))?;
         let (pid_reader, pid_writer) = pipe().map_err(|source| gate_error("PID pipe", source))?;
         let (permit_reader, permit_writer) =
             pipe().map_err(|source| gate_error("permit pipe", source))?;

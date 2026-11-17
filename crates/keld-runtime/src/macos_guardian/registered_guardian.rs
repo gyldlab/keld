@@ -1,5 +1,7 @@
 //! Registered guardian host-side lifecycle and owned shutdown handling.
-use super::process_group::{GroupIdentity, observe_group_identity, terminate_attested_group};
+use super::process_group::{
+    GroupIdentity, kill_owned_unreaped_child, observe_group_identity, terminate_attested_group,
+};
 use super::{
     Child, ChildStdin, ChildStdout, ExitStatus, GUARDIAN_SHUTDOWN_DEADLINE, GuardianReport,
     Instant, RuntimeError, SUPERVISED_QUIT_ACCEPTED, Write, collapse_failures, io, lifecycle_error,
@@ -214,7 +216,7 @@ impl HostGuardian {
                     if let Err(error) = self.terminate_owned_group() {
                         failures.push(error);
                     }
-                    if let Err(source) = self.child.kill()
+                    if let Err(source) = kill_owned_unreaped_child(&mut self.child)
                         && source.kind() != io::ErrorKind::InvalidInput
                     {
                         failures.push(lifecycle_error(
@@ -302,7 +304,7 @@ impl HostGuardian {
             failures.push(error);
         }
         if !child_is_reaped {
-            if let Err(source) = self.child.kill()
+            if let Err(source) = kill_owned_unreaped_child(&mut self.child)
                 && source.kind() != io::ErrorKind::InvalidInput
             {
                 failures.push(lifecycle_error(
