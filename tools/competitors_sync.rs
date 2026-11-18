@@ -81,7 +81,7 @@ fn run(root: &Path, dry_run: bool, force: bool) -> Result<(), String> {
             );
             continue;
         }
-        sync_one(repo, &dest, force)?;
+        sync_one(root, repo, &dest, force)?;
     }
     if dry_run {
         println!("competitors-sync: dry-run ok ({} repos)", repos.len());
@@ -168,6 +168,50 @@ fn ensure_under_competitors(root: &Path, dest: &Path) -> Result<(), String> {
             dest.display()
         ));
     }
+    // Lexical containment alone does not constrain an existing symlink or
+    // Windows junction. Git reset --hard must never target a different tree.
+    refuse_link_or_reparse(&competitors)?;
+    let relative = dest_norm.strip_prefix(&competitors).map_err(|_| {
+        format!(
+            "destination `{}` escapes competitors/. Keep the checkout under competitors/.",
+            dest.display()
+        )
+    })?;
+    let mut current = competitors;
+    for component in relative.components() {
+        current.push(component.as_os_str());
+        refuse_link_or_reparse(&current)?;
+    }
+    // A .git symlink can redirect Git even when the checkout directory is real.
+    refuse_link_or_reparse(&dest_norm.join(".git"))?;
+    Ok(())
+}
+
+fn refuse_link_or_reparse(path: &Path) -> Result<(), String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(format!(
+                "cannot inspect `{}`: {error}. Fix the checkout path before syncing.",
+                path.display()
+            ));
+        }
+    };
+    let is_link = metadata.file_type().is_symlink();
+    #[cfg(windows)]
+    let is_link = {
+        use std::os::windows::fs::MetadataExt;
+        // Junctions and other reparse points are not all Rust symlinks.
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        is_link || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    if is_link {
+        return Err(format!(
+            "checkout path `{}` contains a symlink or reparse point. Use a real directory under competitors/.",
+            path.display()
+        ));
+    }
     Ok(())
 }
 
@@ -185,7 +229,8 @@ fn normalize_lexically(path: &Path) -> PathBuf {
     out
 }
 
-fn sync_one(repo: &Repo, dest: &Path, force: bool) -> Result<(), String> {
+fn sync_one(root: &Path, repo: &Repo, dest: &Path, force: bool) -> Result<(), String> {
+    ensure_under_competitors(root, dest)?;
     if dest.join(".git").is_dir() {
         update_existing(repo, dest, force)
     } else if dest.exists() {
@@ -194,11 +239,11 @@ fn sync_one(repo: &Repo, dest: &Path, force: bool) -> Result<(), String> {
             dest.display()
         ))
     } else {
-        clone_new(repo, dest)
+        clone_new(root, repo, dest)
     }
 }
 
-fn clone_new(repo: &Repo, dest: &Path) -> Result<(), String> {
+fn clone_new(root: &Path, repo: &Repo, dest: &Path) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             format!(
@@ -207,6 +252,8 @@ fn clone_new(repo: &Repo, dest: &Path) -> Result<(), String> {
             )
         })?;
     }
+    // The missing parent has now been created. Check it again before Git runs.
+    ensure_under_competitors(root, dest)?;
     let mut cmd = Command::new("git");
     cmd.args(["clone", "--depth", "1", "--branch", &repo.branch, &repo.url]);
     cmd.arg(dest);
@@ -544,6 +591,156 @@ mod tests {
     #[test]
     fn branch_fetch_does_not_execute_reference() {
         check_fetch_reference_is_data(false);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn linked_checkout_cannot_reset_an_unrelated_clean_repository() {
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp = TempDir(env::temp_dir().join(format!(
+            "keld-competitors-link-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        )));
+        let origin = temp.0.join("origin");
+        let victim = temp.0.join("unrelated-clean-checkout");
+        let root = temp.0.join("keld");
+        let competitors = root.join("competitors");
+        fs::create_dir_all(&origin).expect("origin");
+        fs::create_dir_all(&victim).expect("victim");
+        fs::create_dir_all(&competitors).expect("competitors");
+        let git = |dir: &Path, args: &[&str]| -> String {
+            let output = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .output()
+                .expect("git installed");
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            String::from_utf8(output.stdout).expect("git output")
+        };
+        git(&origin, &["init", "--initial-branch=main"]);
+        git(&origin, &["config", "maintenance.auto", "false"]);
+        git(
+            &origin,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "origin",
+            ],
+        );
+        let origin_sha = git(&origin, &["rev-parse", "HEAD"]);
+        git(&victim, &["init", "--initial-branch=main"]);
+        git(&victim, &["config", "maintenance.auto", "false"]);
+        fs::write(victim.join("keep-me"), b"original clean repository").expect("victim marker");
+        git(&victim, &["add", "keep-me"]);
+        git(
+            &victim,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                "unrelated",
+            ],
+        );
+        let victim_sha = git(&victim, &["rev-parse", "HEAD"]);
+        assert_ne!(origin_sha, victim_sha);
+        git(
+            &victim,
+            &[
+                "remote",
+                "add",
+                "origin",
+                origin.to_str().expect("origin UTF-8"),
+            ],
+        );
+        let link = competitors.join("target");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&victim, &link).expect("checkout symlink");
+        #[cfg(windows)]
+        {
+            let cmd = format!("mklink /J \"{}\" \"{}\"", link.display(), victim.display());
+            let output = Command::new("cmd")
+                .args(["/C", &cmd])
+                .output()
+                .expect("mklink");
+            assert!(output.status.success(), "mklink: {output:?}");
+        }
+        let lockfile = format!(
+            "[[repo]]\nname = \"target\"\nkind = \"competitor\"\nurl = \"{}\"\nbranch = \"main\"\n",
+            origin.display()
+        );
+        fs::write(root.join("competitors.lock.toml"), lockfile).expect("lockfile");
+
+        let error = run(&root, false, false).expect_err("must not follow the checkout link");
+        assert!(
+            error.contains("symlink") || error.contains("reparse"),
+            "expected link-specific refusal: {error}"
+        );
+        assert_eq!(git(&victim, &["rev-parse", "HEAD"]), victim_sha);
+        assert!(victim.join("keep-me").is_file());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn linked_git_metadata_directory_is_refused() {
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp = TempDir(env::temp_dir().join(format!(
+            "keld-git-dir-link-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        )));
+        let root = temp.0.join("keld");
+        let dest = root.join("competitors/target");
+        let unrelated_git = temp.0.join("unrelated-git");
+        fs::create_dir_all(&dest).expect("checkout directory");
+        fs::create_dir_all(&unrelated_git).expect("unrelated metadata directory");
+        let link = dest.join(".git");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&unrelated_git, &link).expect("git symlink");
+        #[cfg(windows)]
+        {
+            let cmd = format!(
+                "mklink /J \"{}\" \"{}\"",
+                link.display(),
+                unrelated_git.display()
+            );
+            let output = Command::new("cmd")
+                .args(["/C", &cmd])
+                .output()
+                .expect("mklink");
+            assert!(output.status.success(), "mklink: {output:?}");
+        }
+        let mut repo = sample_repos().remove(0);
+        repo.name = "target".into();
+        let error = resolve_path(&root, &repo).expect_err("linked git directory must be denied");
+        assert!(
+            error.contains("symlink") || error.contains("reparse"),
+            "expected link-specific refusal: {error}"
+        );
     }
 
     fn sample_repos() -> Vec<Repo> {
