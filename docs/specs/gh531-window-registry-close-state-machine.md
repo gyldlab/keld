@@ -679,7 +679,7 @@ pub enum WindowResponse {
     ReplyStale,                          // 6; plus one host diagnostic
     Destroyed,                           // 7; written after the Destroyed EVENT
     Adopted { window: WindowRef },       // 8; a successor Create adopted a transferred window
-                                         //    (D6 scope, criterion 46): no EVENT, no state change
+                                         // D6/46: clears adoptable; no EVENT or WindowState change
                                          //    (amended by #657)
 }
 ```
@@ -1322,9 +1322,9 @@ reversible, and each names the observation that reopens it.
   CALLs before `Subscribe` are refused `KELD-CORE-045` (criterion 46). Per window:
   `adoptable` is set at transfer and cleared by adoption, by the owner's first
   window-addressed CALL, or by `Destroyed`. A `Create` adopts the lowest-`WindowId`
-  adoptable window owned by the caller, answering `Adopted { window }` with no EVENT
-  and no state change; otherwise it creates. The constructor returns the replayed
-  object. The app owns navigation of adopted windows. *Falsifier and NCs:* criterion
+  caller-owned adoptable window. `Adopted` clears that mark without EVENT
+  or native `WindowState` change; else `Create` creates. The constructor returns
+  the replayed object. The app owns adopted-window navigation. *Falsifier and NCs:* criterion
   46. (amended by #657)
   *Approval history:* the 2026-10-07 decision above remains the historical owner
   record. The scoped 2026-10-23 amendment in §5 explicitly qualifies the schema-2

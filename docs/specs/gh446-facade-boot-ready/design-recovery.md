@@ -126,8 +126,8 @@ Owns: Startup failure, generation recovery, lifecycle wire and platform support 
     `adoptable`. The mark is cleared by adoption, by the owner's first
     window-addressed CALL naming that window, or by `Destroyed`.
   - **Adoption.** A successor's `Create` adopts the adoptable window with the lowest
-    `WindowId`, answering `REPLY Adopted { window }` with no EVENT and no state
-    change. With no adoptable window left, `Create` creates a new one.
+    `WindowId`. `REPLY Adopted { window }` clears `adoptable`, with no EVENT or
+    native `WindowState` change. Without an adoptable window, `Create` creates one.
     - Ids are minted in `Create` admission order, the same order as `getAllWindows`.
     - In T-1, `Create` carries no renderer-authority option, so there is nothing to
       match. #455 adds the rule: adopt the lowest-id adoptable window whose triaged
