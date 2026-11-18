@@ -35,12 +35,12 @@ try { await app.whenReady(); } catch (error) {
 const win = new BrowserWindow({ width: 640, height: 480 });
 report(`CREATED ${process.pid} ${win.id}`);
 for await (const command of createInterface({ input: control })) {
-  if (command === "SHOW" || command === "SHOW_CHECKED" || command === "SHOW_UNCHECKED") {
-    const checkbox = command !== "SHOW";
+  if (command === "SHOW" || command === "SHOW_CHECKED" || command === "SHOW_UNCHECKED" || command === "SHOW_EMPTY" || command === "SHOW_NORMALIZED_EMPTY") {
+    const checkbox = command === "SHOW_CHECKED" || command === "SHOW_UNCHECKED";
     const pending = dialog.showMessageBox(win, {
       message: "Unsaved changes", type: "question", title: "Confirm",
-      buttons: ["Save", "Cancel", "Discard Changes"],
-      defaultId: 0, cancelId: 1, noLink: true, normalizeAccessKeys: true,
+      buttons: command === "SHOW_EMPTY" ? [""] : command === "SHOW_NORMALIZED_EMPTY" ? ["&"] : ["Save", "Cancel", "Discard Changes"],
+      defaultId: 0, cancelId: command.startsWith("SHOW_") && command.endsWith("EMPTY") ? 0 : 1, noLink: true, normalizeAccessKeys: true,
       ...(checkbox ? { checkboxLabel: "Remember", checkboxChecked: command === "SHOW_CHECKED" } : {}),
     });
     void pending.then(result => report(`SELECTED ${result.response} ${result.checkboxChecked}`),
@@ -273,7 +273,7 @@ fn visible_windows(pid: u32) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn run_real_message_cycles(cycles: usize, checkbox: bool) {
+fn run_real_message_cycles(cycles: usize, checkbox: bool, empty_titles: bool) {
     let fixture = ProductFixture::new("gh478-native-message");
     let staged = stage(&fixture);
     let socket = fixture.root.path().join("message.sock");
@@ -328,18 +328,25 @@ fn run_real_message_cycles(cycles: usize, checkbox: bool) {
     );
     let buttons = ["Save", "Cancel", "Discard Changes"];
     for index in 0..cycles {
-        let selection = index % buttons.len();
-        let label = buttons[selection];
+        let is_empty = empty_titles && index < 2;
+        let selection = if is_empty { 0 } else { index % buttons.len() };
+        let label = if is_empty {
+            "(empty)"
+        } else {
+            buttons[selection]
+        };
         let initial_checkbox = if checkbox && index < 2 {
             Some(index == 0)
         } else {
             None
         };
         writer
-            .write_all(match initial_checkbox {
-                Some(true) => b"SHOW_CHECKED\n",
-                Some(false) => b"SHOW_UNCHECKED\n",
-                None => b"SHOW\n",
+            .write_all(match (is_empty, index, initial_checkbox) {
+                (true, 0, _) => b"SHOW_EMPTY\n",
+                (true, _, _) => b"SHOW_NORMALIZED_EMPTY\n",
+                (_, _, Some(true)) => b"SHOW_CHECKED\n",
+                (_, _, Some(false)) => b"SHOW_UNCHECKED\n",
+                (_, _, None) => b"SHOW\n",
             })
             .expect("request actual native Message");
         assert_eq!(read_control_line(&mut reader), "SUBMITTED");
@@ -406,17 +413,22 @@ fn run_real_message_cycles(cycles: usize, checkbox: bool) {
 
 #[test]
 fn public_message_uses_authenticated_host_and_real_native_selection() {
-    run_real_message_cycles(3, false);
+    run_real_message_cycles(3, false, false);
 }
 
 #[test]
 fn real_host_257_message_cycles_keep_one_link_and_a_healthy_next_request() {
-    run_real_message_cycles(258, false);
+    run_real_message_cycles(258, false, false);
 }
 
 #[test]
 fn real_host_message_reads_the_actual_native_checkbox_state() {
-    run_real_message_cycles(3, true);
+    run_real_message_cycles(3, true, false);
+}
+
+#[test]
+fn real_host_empty_and_normalized_empty_buttons_keep_same_link_healthy() {
+    run_real_message_cycles(3, false, true);
 }
 
 fn launch_cancel_host(
