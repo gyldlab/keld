@@ -155,7 +155,10 @@ Owns: Startup failure, generation recovery, lifecycle wire and platform support 
   #449 (GH-531 T-1). `pending_close` and closes during
   the recovery gap stay with #450 (GH-531 T-2).
 - **The compat cell.** `app.ready.recovered-generation` is `unknown` (AC-9). It is
-  uncited, and its NC names #449's keld-core adoption test.
+  uncited under GH-532 rule 6. AC-9 names the separate late-Ready-listener replay
+  control in `app.ready.api-first-late-listener`, whose observer expects `lateListener=0`.
+  This control does not prove supervised role recovery. Eligible-survivor adoption
+  belongs to AC-19 / GH-531 criterion 46, not AC-9.
 - **Scoring fact, which carries no weight here.** The first proof scores only "install
   + activation + a 4-step primary_workflow" (#432), so no scored path crosses
   generation loss. The invariant holds regardless.
