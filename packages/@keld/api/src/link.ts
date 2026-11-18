@@ -163,6 +163,9 @@ const LIFECYCLE_RECEIVE: WorkerReceiveTable = {
   callReceivers: [{ policy: "echoReceiver" }],
 };
 
+// GH-528 pairs this caller wait with the Host's 55-second publication cut.
+const WINDOWS_ORIGINAL_CREATE_WAIT_MS = 60_000;
+
 /**
  * The role's one app-link, owned by the GH-527 transport Worker: lifecycle
  * EVENTs, host Echo CALLs, and the role's Quit. Pings are answered by the
@@ -580,11 +583,15 @@ export class LifecycleLink {
         )
       );
     }
+    const deadlineMs =
+      process.platform === "win32" && request.variant === "CreateWithPreload"
+        ? WINDOWS_ORIGINAL_CREATE_WAIT_MS
+        : APP_LINK_IO_DEADLINE_MS;
     return decodeWindowResponse(
       this.#link.callBlocking(
         WINDOW_CHANNEL,
         encodeWindowRequest(request),
-        APP_LINK_IO_DEADLINE_MS,
+        deadlineMs,
       ),
     );
   }
