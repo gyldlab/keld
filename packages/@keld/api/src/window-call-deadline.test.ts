@@ -13,7 +13,12 @@ test("only blocking Windows preload Create forwards the GH-528 caller deadline",
   }[] = [];
   const link = {
     callBlocking(channel, payload, deadline) {
-      calls.push({ mode: "blocking", channel, payload: [...payload], deadline });
+      calls.push({
+        mode: "blocking",
+        channel,
+        payload: [...payload],
+        deadline,
+      });
       // WindowResponse::Created(window 7, incarnation 1) or ::Destroyed.
       return payload[0] === 5 ? Uint8Array.of(7) : Uint8Array.of(0, 7, 1);
     },
