@@ -115,6 +115,35 @@ impl ShippingLaunchCleanup {
         self.record_bun_group(bun_group, guardian);
     }
 
+    /// Direct Host fixtures own the live Host Child. Unlike a CLI launch,
+    /// the Host's immediate parent must be this test process, not the Host
+    /// itself. Retain original kernel birth/UID/PPID authority before cleanup.
+    pub(crate) fn record_direct_host_groups(&mut self, host_group: u32, bun_group: u32) {
+        let host_pid = self.cli.as_ref().expect("live direct Host Child").id();
+        assert_eq!(host_group, host_pid, "direct Host must lead its own group");
+        assert_eq!(
+            process_group(host_pid),
+            host_group,
+            "direct Host must remain in its original process group"
+        );
+        self.record_host_group(host_group, std::process::id());
+        let guardian = parent_process(bun_group);
+        assert_eq!(
+            parent_process(guardian),
+            host_group,
+            "Bun Guardian must belong to this direct Host"
+        );
+        // The Drop guard reaps the directly owned Host Child first. Keep a
+        // separately birth-attested live Guardian member so the original
+        // Host group can still be rescued after its leader is reaped.
+        self.host_member = Some(retain_parented_group_member(
+            guardian,
+            host_group,
+            self.host_birth.expect("verified direct Host group birth"),
+        ));
+        self.record_bun_group(bun_group, guardian);
+    }
+
     /// Only callers with an independently observed descendant may retain
     /// optional member evidence for a reaped-leader cleanup fallback.
     pub(crate) fn record_authenticated_members(&mut self, guardian: u32, descendant: u32) {
