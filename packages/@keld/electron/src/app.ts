@@ -210,7 +210,19 @@ function onLastWindowClosed(): void {
       } catch {
         return;
       }
-      pendingOriginalQuitClose = undefined;
+      if (original.closeSeq !== null) {
+        // The current Host issued its real LastWindowClosed after the original
+        // CloseRequested sequence and the authoritative Source has no live
+        // members. Only this completed original handoff can enter terminal
+        // evaluation. A Veto/retired source already cleared the claim.
+        if (!original.terminalStarted) {
+          original.terminalStarted = true;
+          completeOriginalQuitAfterDestroyed(original);
+        }
+      } else {
+        // An unbound close sequence cannot promote a native terminal intent.
+        pendingOriginalQuitClose = undefined;
+      }
       return;
     }
   }
@@ -265,8 +277,84 @@ interface OriginalQuitClose {
   readonly scope: OriginalWindowQuitScope;
   readonly window: Readonly<WindowRef>;
   closeSeq: bigint | null;
+  terminalStarted: boolean;
 }
 let pendingOriginalQuitClose: OriginalQuitClose | undefined;
+
+/** The existing Host terminal link owns any accepted Quit and its event. */
+function submitZeroWindowTerminalQuit(): Promise<void> {
+  ignoreIfUnawaited(observeReady());
+  return apiApp.quit().then(() => {
+    emit("quit");
+  });
+}
+
+/** One terminal owner for the zero-window and confirmed original-close paths. */
+function finishZeroWindowQuit(onVeto?: () => void): Promise<void> {
+  if (emitCancelable("will-quit")) {
+    // D2 must retire before any retry microtask queued by that listener.
+    onVeto?.();
+    return Promise.resolve();
+  }
+  // A will-quit listener may synchronously create another native window.
+  // The earlier empty Source snapshot is no authority for terminal Quit.
+  if (
+    nativeFacadeBootSelected &&
+    (!apiApp.isReady() || liveWindowSnapshots().length !== 0)
+  ) {
+    return Promise.reject(
+      new Error(
+        "KELD-COMPAT-012: a window appeared during will-quit; retry through its cancelable close path",
+      ),
+    );
+  }
+  return submitZeroWindowTerminalQuit();
+}
+
+/** Called only after the current original Host's actual LastWindowClosed. */
+function completeOriginalQuitAfterDestroyed(claim: OriginalQuitClose): void {
+  // Retain this exact session-bound claim through the terminal decision so a
+  // duplicate LastWindowClosed or reentrant app.quit cannot start a second
+  // transaction. The already-fulfilled D2 Promise is a nonterminal receipt.
+  const clear = (): void => {
+    if (pendingOriginalQuitClose === claim)
+      pendingOriginalQuitClose = undefined;
+  };
+  if (emitCancelable("will-quit")) {
+    // Native close was real, but the will-quit listener vetoed termination.
+    clear();
+    return;
+  }
+  try {
+    if (!apiApp.isReady() || liveWindowSnapshots().length !== 0) {
+      // A replacement (including one created by will-quit) retains its own
+      // close/veto ownership. Never force it through the old Quit attempt.
+      clear();
+      return;
+    }
+  } catch {
+    clear();
+    return;
+  }
+  let accepted: Promise<void>;
+  try {
+    accepted = submitZeroWindowTerminalQuit();
+  } catch (error) {
+    clear();
+    claim.scope.failAfterHandoff(
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    return;
+  }
+  void accepted.then(clear, (error: unknown) => {
+    clear();
+    // The first Promise already settled on CloseRequested. Preserve a genuine
+    // later failure on its existing original role, never a false successful Quit.
+    claim.scope.failAfterHandoff(
+      error instanceof Error ? error : new Error(String(error)),
+    );
+  });
+}
 
 function sameOriginalWindow(
   left: Readonly<WindowRef>,
@@ -435,6 +523,7 @@ function quit(): Promise<void> {
             scope,
             window: scope.window,
             closeSeq: null,
+            terminalStarted: false,
           };
           const pending = scope.dispatchedPendingClose();
           if (
@@ -480,33 +569,8 @@ function quit(): Promise<void> {
     } catch (error) {
       return Promise.reject(error);
     }
-    // The Host remains alive on will-quit veto, including after a previous
-    // close removed every window. A later app.quit() must start a fresh D2
-    // attempt and emit before-quit/will-quit again.
-    if (emitCancelable("will-quit")) {
-      // A listener may already have queued a retry microtask. Retire D2
-      // synchronously after the veto, before that retry runs; no Host Quit
-      // was admitted and the next call must receive a fresh before-quit.
-      fulfillQuitAttempt(attempt);
-      return Promise.resolve();
-    }
-    // A synchronous will-quit listener may construct another native window.
-    // The prior zero-window census is no authority to force-close that window.
-    if (
-      nativeFacadeBootSelected &&
-      (!apiApp.isReady() || liveWindowSnapshots().length !== 0)
-    ) {
-      return Promise.reject(
-        new Error(
-          "KELD-COMPAT-012: a window appeared during will-quit; retry through its cancelable close path",
-        ),
-      );
-    }
-    ignoreIfUnawaited(observeReady());
-    return apiApp.quit().then(() => {
-      // The terminal owner has accepted the Quit; no event on rejection/veto.
-      emit("quit");
-    });
+    // The shared terminal helper is also used by a witnessed original close.
+    return finishZeroWindowQuit(() => fulfillQuitAttempt(attempt));
   });
 }
 
