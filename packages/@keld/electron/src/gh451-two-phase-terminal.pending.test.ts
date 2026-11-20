@@ -1,0 +1,279 @@
+// GH-451 proposed AC2–AC5 terminal transaction: six source-only admission
+// oracles. PR #1432 is draft. RED means the implementation has not landed.
+// These inputs are controlled lifecycle observations, never authenticated Host
+// messages, signed-app events, or evidence of native Destroyed/AppleEvent Quit.
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const source = readFileSync(new URL("./app.ts", import.meta.url), "utf8");
+
+function sourceRegion(begin: string, end: string): string {
+  const from = source.indexOf(begin);
+  const through = source.indexOf(end, from);
+  if (from < 0 || through <= from)
+    throw new Error("GH451 source owner changed; re-review the source oracle");
+  return source.slice(from, through);
+}
+
+// Execute the actual production quit/veto/LastWindowClosed bodies. All
+// external lifecycle events are separately supplied test inputs.
+const implementation = new Bun.Transpiler({ loader: "ts" }).transformSync(
+  [
+    sourceRegion(
+      "function emitCancelable(",
+      "\n/** Electron event names and application listeners",
+    ),
+    sourceRegion(
+      "function onLastWindowClosed(): void {",
+      "\n// One facade attempt",
+    ),
+    sourceRegion(
+      "interface QuitAttempt {",
+      "\napiApp.onLastWindowClosed(onLastWindowClosed);",
+    ).replaceAll("export function ", "function "),
+    sourceRegion(
+      "onWindowFactApplied((fact) => {",
+      "\nonNativeQuitRequested(() => {",
+    ),
+  ].join("\n"),
+);
+
+function sourceModel() {
+  const context = vm.createContext(Object.create(null), {
+    codeGeneration: { strings: false, wasm: false },
+  });
+  vm.runInContext(
+    `
+const trace = [];
+const sourceErrors = [];
+let roleGeneration = 1;
+let beforeVeto = false;
+let willVetoRemaining = 0;
+let ready = true;
+let terminalCalls = 0;
+const pendingRpc = new Map();
+const windows = [{
+  window: {id: 7, incarnation: 258n},
+  generation: 1, documentGeneration: 1,
+  host_destroyed: false, pending_close: null, dirty: false,
+}];
+const stateDefineProperty = Object.defineProperty;
+const nativeFacadeBootSelected = true;
+const apiApp = {
+  isReady: () => ready,
+  quit: () => {
+    terminalCalls++;
+    trace.push("model-terminal-link-request");
+    return Promise.resolve();
+  },
+};
+function emit(name, event) {
+  trace.push(name);
+  if (name === "before-quit" && beforeVeto) event.preventDefault();
+  if (name === "will-quit" && willVetoRemaining-- > 0)
+    event.preventDefault();
+  return false;
+}
+function hasListeners(name) { return name === "window-all-closed"; }
+function liveWindowSnapshots() {
+  return windows.filter(entry => !entry.host_destroyed)
+    .map(entry => ({ window: entry.window, host_destroyed: false }));
+}
+function captureOriginalWindowQuitScope(ref) {
+  const member = windows.find(entry =>
+    entry.window.id === ref.id &&
+    entry.window.incarnation === ref.incarnation &&
+    !entry.host_destroyed && entry.generation === roleGeneration);
+  if (!member) return undefined;
+  const ownedGeneration = member.generation;
+  const ownedDocument = member.documentGeneration;
+  return {
+    window: member.window,
+    ownsCurrentGeneration() {
+      return ownedGeneration === roleGeneration &&
+        ownedDocument === member.documentGeneration &&
+        !member.host_destroyed;
+    },
+    isCurrentPending(window, sequence) {
+      return this.ownsCurrentGeneration() &&
+        window.id === member.window.id &&
+        window.incarnation === member.window.incarnation &&
+        member.pending_close === sequence;
+    },
+    dispatchedPendingClose() { return member.pending_close; },
+    requestClose() {
+      trace.push("model-request-close:" + member.window.id);
+      return new Promise((resolve, reject) => {
+        pendingRpc.set(member, {resolve, reject});
+      });
+    },
+    failAfterHandoff(error) { sourceErrors.push(String(error)); },
+  };
+}
+function linkError(code, detail) { return new Error(code + ": " + detail); }
+function ignoreIfUnawaited(promise) { void promise.catch(() => {}); }
+function observeReady() { return Promise.resolve(); }
+function onWindowFactApplied(_callback) {}
+const app = { quit };
+${implementation}
+// Explicit test-owned observations. These do not call a real Host or mint
+// authenticated WindowFacts; real native acceptance is separately required.
+function observeCloseRequested(index, sequence) {
+  const member = windows[index];
+  const seq = BigInt(sequence);
+  member.pending_close = seq;
+  const joined = joinOriginalQuitBeforeClose(member.window, seq);
+  pendingRpc.get(member)?.resolve({variant: "CloseRequested", close_seq: seq});
+  return joined;
+}
+function observeVetoApplied(index, sequence) {
+  const member = windows[index];
+  member.pending_close = null;
+  noteOriginalQuitVetoApplied(member.window, BigInt(sequence));
+}
+function observeDestroyed(index) {
+  const member = windows[index];
+  member.host_destroyed = true;
+  noteOriginalQuitWindowDestroyed(member.window);
+  if (windows.every(entry => entry.host_destroyed)) onLastWindowClosed();
+}
+    `,
+    context,
+    { timeout: 1000 },
+  );
+  return {
+    run<T = unknown>(code: string): T {
+      return vm.runInContext(code, context, { timeout: 1000 }) as T;
+    },
+    read<T>(expression: string): T {
+      return JSON.parse(
+        vm.runInContext(`JSON.stringify(${expression})`, context, {
+          timeout: 1000,
+        }),
+      ) as T;
+    },
+  };
+}
+
+test("GH451 proposed: terminal will-quit/quit follows actual Destroyed, never CloseRequested alone", async () => {
+  const model = sourceModel();
+  const active = model.run<Promise<void>>("quit()");
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "model-request-close:7",
+  ]);
+  model.run("observeCloseRequested(0, 3)");
+  await active;
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  model.run("observeDestroyed(0)");
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "model-request-close:7",
+    "will-quit",
+    "model-terminal-link-request",
+    "quit",
+  ]);
+});
+
+test("GH451 proposed: dirty-document CloseReply(Veto) preserves the native member and forbids terminal Quit", async () => {
+  const model = sourceModel();
+  model.run("windows[0].dirty = true");
+  const active = model.run<Promise<void>>("quit()");
+  model.run("observeCloseRequested(0, 3)");
+  await active;
+  model.run("observeVetoApplied(0, 3)");
+  expect(model.read<boolean>("windows[0].host_destroyed")).toBe(false);
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "model-request-close:7",
+  ]);
+});
+
+test("GH451 proposed: after dirty veto, clean retry reaches terminal only after its own Destroyed", async () => {
+  const model = sourceModel();
+  model.run("windows[0].dirty = true");
+  const first = model.run<Promise<void>>("quit()");
+  model.run("observeCloseRequested(0, 3)");
+  await first;
+  model.run("observeVetoApplied(0, 3); windows[0].dirty = false");
+  const retry = model.run<Promise<void>>("quit()");
+  expect(retry).not.toBe(first);
+  model.run("observeCloseRequested(0, 4)");
+  await retry;
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  model.run("observeDestroyed(0)");
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "model-request-close:7",
+    "before-quit",
+    "model-request-close:7",
+    "will-quit",
+    "model-terminal-link-request",
+    "quit",
+  ]);
+});
+
+test("GH451 proposed: multiwindow Quit requests both closes without an unpermitted terminal force", async () => {
+  const model = sourceModel();
+  model.run(`windows.push({
+    window: {id: 8, incarnation: 259n},
+    generation: 1, documentGeneration: 1,
+    host_destroyed: false, pending_close: null, dirty: false,
+  })`);
+  const cycle = model.run<Promise<void>>("quit()");
+  // Current implementation returns COMPAT-012; retain its error in this
+  // source-only oracle while checking the missing full sweep contract.
+  await cycle.catch(() => {});
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  expect(
+    model.read<string[]>(
+      "trace.filter(x => x.startsWith('model-request-close:'))",
+    ),
+  ).toEqual(["model-request-close:7", "model-request-close:8"]);
+});
+
+test("GH451 proposed: stale G1 CloseRequested cannot resolve recovered G2 or authorize terminal", async () => {
+  const model = sourceModel();
+  const old = model.run<Promise<void>>("quit()");
+  model.run("observeCloseRequested(0, 3)");
+  await old;
+  model.run(`roleGeneration = 2; windows[0].host_destroyed = true;
+    windows.push({
+      window: {id: 7, incarnation: 259n},
+      generation: 2, documentGeneration: 2,
+      host_destroyed: false, pending_close: null, dirty: false,
+    })`);
+  const current = model.run<Promise<void>>("quit()");
+  expect(
+    model.run<boolean>("joinOriginalQuitBeforeClose(windows[0].window, 3n)"),
+  ).toBe(false);
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "model-request-close:7",
+    "before-quit",
+    "model-request-close:7",
+  ]);
+  model.run("observeCloseRequested(1, 4); observeVetoApplied(1, 4)");
+  await current;
+  expect(model.read<number>("terminalCalls")).toBe(0);
+});
+
+test("GH451 proposed: zero-window will-quit veto retains Host and fresh retry", async () => {
+  const model = sourceModel();
+  model.run("windows.length = 0; willVetoRemaining = 1");
+  await model.run<Promise<void>>("quit()");
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  await model.run<Promise<void>>("quit()");
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "will-quit",
+    "before-quit",
+    "will-quit",
+    "model-terminal-link-request",
+    "quit",
+  ]);
+  expect(model.read<number>("terminalCalls")).toBe(1);
+});
