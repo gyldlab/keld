@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -72,6 +74,24 @@ class ReadyGenerationTests(unittest.TestCase):
         os.replace(staged, self.witness)
         with self.assertRaisesRegex(RuntimeError, "stale or invalid Ready witness"):
             self.observe(before)
+
+    def test_real_bun_writer_replaces_old_same_pid_witness(self) -> None:
+        bun = os.environ.get("GH1404_TEST_BUN") or shutil.which("bun")
+        if not bun:
+            self.skipTest("provide verified Bun via GH1404_TEST_BUN for producer test")
+        helper = Path(__file__).with_name("macos_local_package_crash_witness_reuse.ts")
+        result = subprocess.run(
+            [bun, str(helper), str(self.directory), self.nonce],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads(result.stdout)
+        self.assertTrue(receipt["replaced"])
+        self.assertNotEqual(receipt["first_inode"], receipt["second_inode"])
+        expected = json.loads(self.payload())
+        expected["pid"] = receipt["pid"]
+        self.assertEqual(json.loads((self.directory / f'{receipt["pid"]}.json').read_text()),
+                         expected)
 
 
 if __name__ == "__main__":
