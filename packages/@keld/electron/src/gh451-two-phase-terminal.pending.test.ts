@@ -63,6 +63,10 @@ const windows = [{
   host_destroyed: false, pending_close: null, dirty: false,
 }];
 const stateDefineProperty = Object.defineProperty;
+const capturedReflectApply = Reflect.apply;
+function stateApply(method, receiver, args) {
+  return capturedReflectApply(method, receiver, args);
+}
 const nativeFacadeBootSelected = true;
 const apiApp = {
   isReady: () => ready,
@@ -374,6 +378,10 @@ test("GH451 adversarial: replacing Promise.then cannot fake a native CloseReques
   );
   await Promise.resolve();
   await Promise.resolve();
+  // Yield one event-loop turn so a wrongly fulfilled chain cannot hide in
+  // extra Promise.all/then microtasks. This is an explicit completion oracle,
+  // not an arbitrary sleep or a guessed native scheduling deadline.
+  await new Promise<void>((resolve) => setImmediate(resolve));
   expect(model.read<boolean>("settledBeforeHostClose")).toBe(false);
   expect(model.read<number>("terminalCalls")).toBe(0);
   model.run("observeCloseRequested(1, 4); observeCloseRequested(0, 3)");

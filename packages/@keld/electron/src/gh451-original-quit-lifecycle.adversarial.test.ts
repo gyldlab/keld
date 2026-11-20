@@ -60,6 +60,10 @@ const selectedWindow = { id: 7, incarnation: 258n };
 let windowFactCallback = () => {};
 function onWindowFactApplied(callback) { windowFactCallback = callback; }
 const stateDefineProperty = Object.defineProperty;
+const capturedReflectApply = Reflect.apply;
+function stateApply(method, receiver, args) {
+  return capturedReflectApply(method, receiver, args);
+}
 const nativeFacadeBootSelected = true;
 const apiApp = {
   isReady: () => true,
