@@ -143,15 +143,23 @@ test("GH531-34: matching CloseRequested cannot lift quit suppression before Host
   ).toBe(true);
   f.run("resolveClose({variant:'CloseRequested',close_seq:3n})");
   await first;
+  // A CloseRequested is nonterminal even when the facade D2 Promise has
+  // already settled. It is not Host's physical Destroyed receipt.
+  expect(f.read<string[]>("trace")).toEqual(["before-quit"]);
+  expect(f.read<number>("terminalCalls")).toBe(0);
 
   // Host CloseReply(Allow) -> physical Destroyed -> LastWindowClosed.
   f.run("nativeAlive = false; onLastWindowClosed()");
+  await Promise.resolve();
   expect({
     trace: f.read<string[]>("trace"),
     terminalCalls: f.read<number>("terminalCalls"),
-  }).toEqual({ trace: ["before-quit"], terminalCalls: 0 });
-  // When full GH451 choreography is approved, a separate owner must verify
-  // will-quit, terminal Quit and native teardown; none is claimed here.
+  }).toEqual({
+    trace: ["before-quit", "will-quit", "terminal", "quit"],
+    terminalCalls: 1,
+  });
+  // This is still only a source-extracted Host input model. PR #1432 and the
+  // native AppKit/signed original acceptance remain independent holds.
 });
 
 test("GH531-34: RequestClose RPC success alone is not native Destroyed", async () => {
@@ -165,10 +173,14 @@ test("GH531-34: RequestClose RPC success alone is not native Destroyed", async (
   expect(f.read<number>("requestCalls")).toBe(1);
   expect(f.read<number>("terminalCalls")).toBe(0);
   f.run("nativeAlive = false; onLastWindowClosed()");
+  await Promise.resolve();
   expect({
     trace: f.read<string[]>("trace"),
     terminalCalls: f.read<number>("terminalCalls"),
-  }).toEqual({ trace: ["before-quit"], terminalCalls: 0 });
+  }).toEqual({
+    trace: ["before-quit", "will-quit", "terminal", "quit"],
+    terminalCalls: 1,
+  });
 });
 
 test("Host rejection before CloseRequested leaves no false terminal and permits retry", async () => {
@@ -273,8 +285,14 @@ test("premature LastWindowClosed cannot consume suppression before native Destro
   expect(f.read<string[]>("trace")).toEqual(["before-quit"]);
   expect(f.run<Promise<void>>("quit()")).toBe(first);
   f.run("nativeAlive = false; onLastWindowClosed()");
-  expect(f.read<string[]>("trace")).toEqual(["before-quit"]);
-  expect(f.read<number>("terminalCalls")).toBe(0);
+  await Promise.resolve();
+  expect(f.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "will-quit",
+    "terminal",
+    "quit",
+  ]);
+  expect(f.read<number>("terminalCalls")).toBe(1);
 });
 
 test("unbound AlreadyClosing answer fails closed and releases a retryable attempt", async () => {

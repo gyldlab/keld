@@ -51,6 +51,8 @@ let roleGeneration = 1;
 let beforeVeto = false;
 let willVetoRemaining = 0;
 let replacementDuringWill = false;
+let retireGenerationDuringWill = false;
+let poisonNumericAfterFirstClose = false;
 let ready = true;
 let terminalCalls = 0;
 let rejectTerminal = false;
@@ -84,6 +86,13 @@ function emit(name, event) {
       generation: roleGeneration, documentGeneration: 1,
       host_destroyed: false, pending_close: null, dirty: false,
     });
+  }
+  if (name === "will-quit" && retireGenerationDuringWill) {
+    retireGenerationDuringWill = false;
+    // Test-owned same-turn replacement of the selected role generation.
+    // Whether this transition can occur during real AppKit delivery is a
+    // separate native qualification gate, never claimed by this source model.
+    roleGeneration++;
   }
   return false;
 }
@@ -119,9 +128,21 @@ function captureOriginalWindowQuitScope(ref) {
     dispatchedPendingClose() { return member.pending_close; },
     requestClose() {
       trace.push("model-request-close:" + member.window.id);
-      return new Promise((resolve, reject) => {
-        pendingRpc.set(member, {resolve, reject});
+      if (member.window.id === 8 && poisonNumericAfterFirstClose) {
+        poisonNumericAfterFirstClose = false;
+        // Attacker installs an inherited index setter after the first
+        // request. The pending second request must remain an own array slot.
+        Object.defineProperty(Array.prototype, "1", {
+          configurable: true,
+          set(_value) {},
+        });
+      }
+      let resolveClose, rejectClose;
+      const actual = new Promise((resolve, reject) => {
+        resolveClose = resolve; rejectClose = reject;
       });
+      pendingRpc.set(member, {resolve: resolveClose, reject: rejectClose, promise: actual});
+      return actual;
     },
     failAfterHandoff(error) { sourceErrors.push(String(error)); },
   };
@@ -246,9 +267,6 @@ test("GH451 proposed: multiwindow Quit requests both closes without an unpermitt
     host_destroyed: false, pending_close: null, dirty: false,
   })`);
   const cycle = model.run<Promise<void>>("quit()");
-  // Current implementation returns COMPAT-012; retain its error in this
-  // source-only oracle while checking the missing full sweep contract.
-  await cycle.catch(() => {});
   expect(model.read<number>("terminalCalls")).toBe(0);
   // Pinned Electron 44.4.5 closes the second created window before the first.
   // An implementation must queue both requests even if the first vetoes.
@@ -257,6 +275,268 @@ test("GH451 proposed: multiwindow Quit requests both closes without an unpermitt
       "trace.filter(x => x.startsWith('model-request-close:'))",
     ),
   ).toEqual(["model-request-close:8", "model-request-close:7"]);
+  // Two independently observed CloseRequested receipts still do not authorize
+  // terminal work. Only Host Destroyed of both members can finish the sweep.
+  model.run("observeCloseRequested(1, 4)");
+  model.run("observeCloseRequested(0, 3)");
+  await cycle;
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  model.run("observeDestroyed(1)");
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  model.run("observeDestroyed(0)");
+  await Promise.resolve();
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "model-request-close:8",
+    "model-request-close:7",
+    "will-quit",
+    "model-terminal-link-request",
+    "quit",
+  ]);
+});
+
+test("GH451 adversarial: replacing Array.map cannot skip both native close requests", async () => {
+  const model = sourceModel();
+  model.run(`windows.push({
+    window: {id: 8, incarnation: 259n},
+    generation: 1, documentGeneration: 1,
+    host_destroyed: false, pending_close: null, dirty: false,
+  });
+  const genuineMap=Array.prototype.map;
+  Array.prototype.map=function(callback) {
+    if (this === pendingOriginalQuitSweep?.entries) return [];
+    return genuineMap.call(this,callback);
+  }`);
+  const active = model.run<Promise<void>>("quit()");
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "model-request-close:8",
+    "model-request-close:7",
+  ]);
+  model.run("observeCloseRequested(1, 4); observeCloseRequested(0, 3)");
+  await active;
+  expect(model.read<number>("terminalCalls")).toBe(0);
+});
+
+test("GH451 adversarial: inherited numeric setter cannot drop the second close request", async () => {
+  const model = sourceModel();
+  model.run(`poisonNumericAfterFirstClose=true; windows.push({
+    window: {id: 8, incarnation: 259n},
+    generation: 1, documentGeneration: 1,
+    host_destroyed: false, pending_close: null, dirty: false,
+  })`);
+  const active = model.run<Promise<void>>("quit()");
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "model-request-close:8",
+    "model-request-close:7",
+  ]);
+  model.run("observeCloseRequested(1, 4); observeCloseRequested(0, 3)");
+  await active;
+  expect(model.read<number>("terminalCalls")).toBe(0);
+});
+
+test("GH451 adversarial: replacing Promise.all cannot settle a pending native close sweep", async () => {
+  const model = sourceModel();
+  model.run(`windows.push({
+    window: {id: 8, incarnation: 259n},
+    generation: 1, documentGeneration: 1,
+    host_destroyed: false, pending_close: null, dirty: false,
+  }); Promise.all=()=>Promise.resolve([])`);
+  const active = model.run<Promise<void>>("quit()");
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "model-request-close:8",
+    "model-request-close:7",
+  ]);
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  model.run("observeCloseRequested(1, 4); observeCloseRequested(0, 3)");
+  await active;
+  expect(model.read<number>("terminalCalls")).toBe(0);
+});
+
+test("GH451 adversarial: replacing Promise.then cannot fake a native CloseRequested receipt", async () => {
+  const model = sourceModel();
+  model.run(`windows.push({
+    window: {id: 8, incarnation: 259n},
+    generation: 1, documentGeneration: 1,
+    host_destroyed: false, pending_close: null, dirty: false,
+  });
+  const actualThen=Promise.prototype.then;
+  Promise.prototype.then=function(fulfilled,rejected) {
+    for(const receipt of pendingRpc.values()) {
+      if(this===receipt.promise) return Promise.resolve({variant:'CloseRequested',close_seq:999n});
+    }
+    return actualThen.call(this,fulfilled,rejected);
+  }; let settledBeforeHostClose=false`);
+  const active = model.run<Promise<void>>(
+    "const active=quit(); actualThen.call(active,()=>{settledBeforeHostClose=true}); active",
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(model.read<boolean>("settledBeforeHostClose")).toBe(false);
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  model.run("observeCloseRequested(1, 4); observeCloseRequested(0, 3)");
+  await active;
+  expect(model.read<boolean>("settledBeforeHostClose")).toBe(true);
+});
+
+test("GH451 adversarial: Array.every cannot certify missing Destroyed receipts", async () => {
+  const model = sourceModel();
+  model.run(`windows.push({
+    window: {id: 8, incarnation: 259n},
+    generation: 1, documentGeneration: 1,
+    host_destroyed: false, pending_close: null, dirty: false,
+  })`);
+  const active = model.run<Promise<void>>("quit()");
+  model.run("observeCloseRequested(1, 4); observeCloseRequested(0, 3)");
+  await active;
+  // Source may apply Host's last tombstone before the JS window's Destroyed
+  // listener receives its own exact callback. An attacker controls only the
+  // application Array.prototype here, not the Host Source.
+  model.run(`windows[0].host_destroyed=true;
+    windows[1].host_destroyed=true;
+    noteOriginalQuitWindowDestroyed(windows[1].window);
+    const genuineEvery=Array.prototype.every;
+    Array.prototype.every=function(callback) {
+      if (this === pendingOriginalQuitSweep?.entries) return true;
+      return genuineEvery.call(this,callback);
+    };
+    onLastWindowClosed()`);
+  await Promise.resolve();
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  expect(model.read<string[]>("trace")).not.toContain("will-quit");
+});
+
+test("GH451 adversarial: multiwindow veto still requests both and later user close is not swallowed", async () => {
+  const model = sourceModel();
+  model.run(`windows.push({
+    window: {id: 8, incarnation: 259n},
+    generation: 1, documentGeneration: 1,
+    host_destroyed: false, pending_close: null, dirty: true,
+  })`);
+  const active = model.run<Promise<void>>("quit()");
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "model-request-close:8",
+    "model-request-close:7",
+  ]);
+  model.run("observeCloseRequested(1, 4); observeVetoApplied(1, 4)");
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  model.run("observeCloseRequested(0, 3)");
+  await active;
+  model.run("observeDestroyed(0)");
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  model.run("windows[1].dirty=false; observeDestroyed(1)");
+  expect(model.read<string[]>("trace")).toContain("window-all-closed");
+  expect(model.read<number>("terminalCalls")).toBe(0);
+});
+
+test("GH451 adversarial: replaced Array.find cannot hide a genuine multiwindow veto", async () => {
+  const model = sourceModel();
+  model.run(`windows.push({
+    window: {id: 8, incarnation: 259n},
+    generation: 1, documentGeneration: 1,
+    host_destroyed: false, pending_close: null, dirty: true,
+  })`);
+  const first = model.run<Promise<void>>("quit()");
+  model.run(`const realFind=Array.prototype.find;
+    Array.prototype.find=function(predicate) {
+      if (this===pendingOriginalQuitSweep?.entries) return undefined;
+      return realFind.call(this,predicate);
+    }`);
+  model.run("observeCloseRequested(1, 4); observeVetoApplied(1, 4)");
+  expect(model.read<boolean>("pendingOriginalQuitSweep===undefined")).toBe(
+    true,
+  );
+  model.run("observeCloseRequested(0, 3)");
+  await first;
+  expect(model.read<number>("terminalCalls")).toBe(0);
+});
+
+test("GH451 proposed: multiwindow will-quit veto retains Host and a later zero-window retry", async () => {
+  const model = sourceModel();
+  model.run(`willVetoRemaining=1; windows.push({
+    window: {id: 8, incarnation: 259n},
+    generation: 1, documentGeneration: 1,
+    host_destroyed: false, pending_close: null, dirty: false,
+  })`);
+  const first = model.run<Promise<void>>("quit()");
+  model.run("observeCloseRequested(1, 4); observeCloseRequested(0, 3)");
+  await first;
+  model.run("observeDestroyed(1); observeDestroyed(0)");
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  expect(model.read<boolean>("pendingOriginalQuitSweep===undefined")).toBe(
+    true,
+  );
+  await model.run<Promise<void>>("quit()");
+  expect(model.read<number>("terminalCalls")).toBe(1);
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "model-request-close:8",
+    "model-request-close:7",
+    "will-quit",
+    "before-quit",
+    "will-quit",
+    "model-terminal-link-request",
+    "quit",
+  ]);
+});
+
+test("GH451 proposed: multiwindow replacement during will-quit blocks terminal submission", async () => {
+  const model = sourceModel();
+  model.run(`replacementDuringWill=true; windows.push({
+    window: {id: 8, incarnation: 259n},
+    generation: 1, documentGeneration: 1,
+    host_destroyed: false, pending_close: null, dirty: false,
+  })`);
+  const first = model.run<Promise<void>>("quit()");
+  model.run("observeCloseRequested(1, 4); observeCloseRequested(0, 3)");
+  await first;
+  model.run("observeDestroyed(1); observeDestroyed(0)");
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  expect(model.read<boolean>("pendingOriginalQuitSweep===undefined")).toBe(
+    true,
+  );
+  expect(model.read<number>("windows.length")).toBe(3);
+  model.run("observeDestroyed(2)");
+  expect(model.read<string[]>("trace")).toContain("window-all-closed");
+  expect(model.read<number>("terminalCalls")).toBe(0);
+});
+
+test("GH451 proposed: multiwindow unbound AlreadyClosing answer refuses terminal Quit", async () => {
+  const model = sourceModel();
+  model.run(`windows.push({
+    window: {id: 8, incarnation: 259n},
+    generation: 1, documentGeneration: 1,
+    host_destroyed: false, pending_close: null, dirty: false,
+  })`);
+  const first = model.run<Promise<void>>("quit()");
+  model.run(`pendingRpc.get(windows[1]).resolve({variant:'AlreadyClosing'});
+    observeCloseRequested(0, 3)`);
+  await expect(first).rejects.toThrow("KELD-CORE-054");
+  expect(model.read<boolean>("pendingOriginalQuitSweep===undefined")).toBe(
+    true,
+  );
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  expect(model.read<string[]>("trace")).toContain("model-request-close:7");
+});
+
+test("GH451 adversarial: duplicate authenticated LastWindowClosed never submits terminal twice", async () => {
+  const model = sourceModel();
+  model.run(`windows.push({
+    window: {id: 8, incarnation: 259n},
+    generation: 1, documentGeneration: 1,
+    host_destroyed: false, pending_close: null, dirty: false,
+  })`);
+  const active = model.run<Promise<void>>("quit()");
+  model.run("observeCloseRequested(1, 4); observeCloseRequested(0, 3)");
+  await active;
+  model.run("observeDestroyed(1); observeDestroyed(0); onLastWindowClosed()");
+  expect(model.read<number>("terminalCalls")).toBe(1);
+  await Promise.resolve();
+  model.run("onLastWindowClosed()");
+  expect(model.read<number>("terminalCalls")).toBe(1);
 });
 
 test("GH451 proposed: stale G1 CloseRequested cannot resolve recovered G2 or authorize terminal", async () => {
@@ -325,6 +605,42 @@ test("GH451 proposed: original Host Destroyed then will-quit veto keeps the role
     "quit",
   ]);
   expect(model.read<number>("terminalCalls")).toBe(1);
+});
+
+test("GH451 adversarial: a new role selected inside original will-quit cannot terminate stale G1", async () => {
+  const model = sourceModel();
+  model.run("retireGenerationDuringWill=true");
+  const first = model.run<Promise<void>>("quit()");
+  model.run("observeCloseRequested(0, 3)");
+  await first;
+  model.run("observeDestroyed(0)");
+  await Promise.resolve();
+  expect(model.read<number>("roleGeneration")).toBe(2);
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  expect(model.read<boolean>("pendingOriginalQuitClose===undefined")).toBe(
+    true,
+  );
+  expect(model.read<string[]>("trace")).not.toContain("quit");
+});
+
+test("GH451 adversarial: a new role selected inside multiwindow will-quit cannot terminate stale G1", async () => {
+  const model = sourceModel();
+  model.run(`retireGenerationDuringWill=true; windows.push({
+    window: {id: 8, incarnation: 259n},
+    generation: 1, documentGeneration: 1,
+    host_destroyed: false, pending_close: null, dirty: false,
+  })`);
+  const first = model.run<Promise<void>>("quit()");
+  model.run("observeCloseRequested(1, 4); observeCloseRequested(0, 3)");
+  await first;
+  model.run("observeDestroyed(1); observeDestroyed(0)");
+  await Promise.resolve();
+  expect(model.read<number>("roleGeneration")).toBe(2);
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  expect(model.read<boolean>("pendingOriginalQuitSweep===undefined")).toBe(
+    true,
+  );
+  expect(model.read<string[]>("trace")).not.toContain("quit");
 });
 
 test("GH451 proposed: an opening replacement during will-quit prevents original terminal submission", async () => {
