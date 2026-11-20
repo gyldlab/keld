@@ -1233,6 +1233,75 @@ fn window_router_accepted_quit_reply_precedes_teardown_failure_with_pending_crea
     Ok(())
 }
 
+/// GH451 draft AC9, failure-first native Host source test (not approved behavior).
+/// An admitted native Create that remains Opening is not an empty registry.
+/// The two-phase terminal owner must not accept the role's final Quit while
+/// its previously admitted Create still has an unknown physical outcome.
+#[test]
+#[cfg(target_os = "macos")]
+fn gh451_draft_ac9_opening_create_fences_terminal_quit() -> TestResult {
+    let mut fixture = Fixture::new(Some(true))?;
+    fixture.subscribe()?;
+    fixture.ready()?;
+    fixture.call(
+        &WindowRequest::Create {
+            width: 640,
+            height: 480,
+            x: None,
+            y: None,
+        },
+        2,
+    )?;
+    assert!(
+        matches!(
+            fixture.commands.recv_timeout(Duration::from_secs(3))?,
+            AppWindowCommand::CreateWindow { .. }
+        ),
+        "the Host must actually admit a native Create before this terminal test"
+    );
+    // Do not send WindowBuilt or fabricate a Destroyed receipt: Host owns a
+    // genuine Opening reservation and the Source has no terminal answer.
+    let handle = fixture.handle.clone();
+    let mut reader = fixture.reader()?;
+    let worker = std::thread::spawn(move || {
+        handle.lifecycle_quit(
+            1,
+            CorrelationId(77),
+            &encode(&LifecycleResponse::Quit).expect("typed response"),
+            &mut reader,
+        )
+    });
+    let admitted_terminal = match fixture.owner_commands.recv_timeout(Duration::from_secs(3)) {
+        Ok(OwnerCommand::PrepareAcceptedShutdown(reply)) => {
+            // Release the actual owner so a RED result never strands a test
+            // thread or reuses a live Host/Guardian after the assertion.
+            reply.send(Ok(()))?;
+            true
+        }
+        Ok(_) => {
+            return Err(std::io::Error::other(
+                "unexpected native shutdown owner command before pending Create settles",
+            )
+            .into());
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => false,
+        Err(error) => return Err(error.into()),
+    };
+    fixture.peer.shutdown_app_link()?;
+    let outcome = worker
+        .join()
+        .map_err(|_| std::io::Error::other("actual Quit handler panicked"))?;
+    assert!(
+        !admitted_terminal,
+        "GH451 AC9: Host accepted terminal Quit while a previously admitted Create remained Opening; this can discard a future native window before its close/veto"
+    );
+    assert!(
+        outcome.is_err(),
+        "the unqualified terminal must return typed refusal until the Opening Create resolves"
+    );
+    Ok(())
+}
+
 #[test]
 fn window_router_forced_tail_marks_completion_after_managed_teardown_error() -> TestResult {
     let mut fixture = Fixture::new(Some(true))?;
