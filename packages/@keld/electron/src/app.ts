@@ -178,6 +178,44 @@ function removeAppListener(event: string, listener: AppListener): void {
 // delivers this event and ends the application session 10 s later if it has not
 // requested quit by then (KEL-53 §4 "Profile handover", the quit deadline D).
 function onLastWindowClosed(): void {
+  const sweep = pendingOriginalQuitSweep;
+  if (sweep) {
+    if (!sweepOwnsCurrentGeneration(sweep)) {
+      pendingOriginalQuitSweep = undefined;
+      // A retired generation cannot consume its successor's final close.
+    } else {
+      if (!apiApp.isReady()) return;
+      let live;
+      try {
+        live = liveWindowSnapshots();
+      } catch {
+        return;
+      }
+      if (live.length !== 0) {
+        // A replacement or an Opening member survives. The exhausted sweep
+        // does not authorize Quit; a future genuine close owns its event.
+        for (let i = 0; i < live.length; i += 1) {
+          const current = live[i];
+          if (current && !findSweepEntry(sweep, current.window)) {
+            pendingOriginalQuitSweep = undefined;
+            break;
+          }
+        }
+        return;
+      }
+      if (
+        !sweep.vetoed &&
+        !sweep.terminalStarted &&
+        sweepHasAllDestroyedReceipts(sweep)
+      ) {
+        sweep.terminalStarted = true;
+        completeOriginalSweepAfterDestroyed(sweep);
+      }
+      // Host LastWindowClosed belongs to the active sweep only when its own
+      // actual Destroyed receipts and current registry agree.
+      return;
+    }
+  }
   const original = pendingOriginalQuitClose;
   if (original) {
     // The actual Host LastWindowClosed, with no surviving native window, is
@@ -281,6 +319,68 @@ interface OriginalQuitClose {
 }
 let pendingOriginalQuitClose: OriginalQuitClose | undefined;
 
+interface OriginalQuitSweepEntry {
+  readonly scope: OriginalWindowQuitScope;
+  readonly window: Readonly<WindowRef>;
+  closeSeq: bigint | null;
+  destroyed: boolean;
+}
+interface OriginalQuitSweep {
+  readonly attempt: QuitAttempt;
+  readonly entries: OriginalQuitSweepEntry[];
+  vetoed: boolean;
+  terminalStarted: boolean;
+}
+let pendingOriginalQuitSweep: OriginalQuitSweep | undefined;
+
+// Capture before application imports run. A later replacement of Promise.all,
+// Array.prototype.map/find/every/some or an inherited numeric setter must not
+// change the authority of a native close sweep or manufacture an Allow.
+const sweepPromiseAll = Promise.all.bind(Promise) as typeof Promise.all;
+const sweepPromiseResolve = Promise.resolve.bind(
+  Promise,
+) as typeof Promise.resolve;
+const sweepPromiseReject = Promise.reject.bind(
+  Promise,
+) as typeof Promise.reject;
+
+function appendOwnedSweepItem<T>(items: T[], item: T): void {
+  stateDefineProperty(items, items.length, {
+    __proto__: null,
+    value: item,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  } as PropertyDescriptor);
+}
+
+function findSweepEntry(
+  sweep: OriginalQuitSweep,
+  window: Readonly<WindowRef>,
+): OriginalQuitSweepEntry | undefined {
+  for (let i = 0; i < sweep.entries.length; i += 1) {
+    const entry = sweep.entries[i];
+    if (entry && sameOriginalWindow(entry.window, window)) return entry;
+  }
+  return undefined;
+}
+
+function sweepOwnsCurrentGeneration(sweep: OriginalQuitSweep): boolean {
+  for (let i = 0; i < sweep.entries.length; i += 1) {
+    const entry = sweep.entries[i];
+    if (!entry?.scope.ownsCurrentGeneration()) return false;
+  }
+  return sweep.entries.length !== 0;
+}
+
+function sweepHasAllDestroyedReceipts(sweep: OriginalQuitSweep): boolean {
+  for (let i = 0; i < sweep.entries.length; i += 1) {
+    const entry = sweep.entries[i];
+    if (!entry || entry.closeSeq === null || !entry.destroyed) return false;
+  }
+  return sweep.entries.length !== 0;
+}
+
 /** The existing Host terminal link owns any accepted Quit and its event. */
 function submitZeroWindowTerminalQuit(): Promise<void> {
   ignoreIfUnawaited(observeReady());
@@ -326,7 +426,14 @@ function completeOriginalQuitAfterDestroyed(claim: OriginalQuitClose): void {
     return;
   }
   try {
-    if (!apiApp.isReady() || liveWindowSnapshots().length !== 0) {
+    // A synchronous user will-quit listener may retire the original role or
+    // recover a new document without creating a visible replacement window.
+    // The old claim cannot spend the successor's terminal authority.
+    if (
+      !claim.scope.ownsCurrentGeneration() ||
+      !apiApp.isReady() ||
+      liveWindowSnapshots().length !== 0
+    ) {
       // A replacement (including one created by will-quit) retains its own
       // close/veto ownership. Never force it through the old Quit attempt.
       clear();
@@ -356,6 +463,49 @@ function completeOriginalQuitAfterDestroyed(claim: OriginalQuitClose): void {
   });
 }
 
+/** Source-only multiwindow candidate; each CloseReply is still GH531-owned. */
+function completeOriginalSweepAfterDestroyed(sweep: OriginalQuitSweep): void {
+  const clear = (): void => {
+    if (pendingOriginalQuitSweep === sweep)
+      pendingOriginalQuitSweep = undefined;
+  };
+  if (emitCancelable("will-quit")) {
+    clear();
+    return;
+  }
+  try {
+    // Re-check EVERY selected generation after synchronous will-quit user
+    // code. An empty Source alone cannot authorize the retired G1 to quit G2.
+    if (
+      !sweepOwnsCurrentGeneration(sweep) ||
+      !apiApp.isReady() ||
+      liveWindowSnapshots().length !== 0
+    ) {
+      clear();
+      return;
+    }
+  } catch {
+    clear();
+    return;
+  }
+  let accepted: Promise<void>;
+  try {
+    accepted = submitZeroWindowTerminalQuit();
+  } catch (error) {
+    clear();
+    sweep.entries[0]?.scope.failAfterHandoff(
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    return;
+  }
+  void accepted.then(clear, (error: unknown) => {
+    clear();
+    sweep.entries[0]?.scope.failAfterHandoff(
+      error instanceof Error ? error : new Error(String(error)),
+    );
+  });
+}
+
 function sameOriginalWindow(
   left: Readonly<WindowRef>,
   right: Readonly<WindowRef>,
@@ -368,6 +518,21 @@ export function noteOriginalQuitVetoApplied(
   window: WindowRef,
   closeSeq: bigint,
 ): void {
+  const sweep = pendingOriginalQuitSweep;
+  if (sweep) {
+    const entry = findSweepEntry(sweep, window);
+    if (
+      entry &&
+      entry.closeSeq === closeSeq &&
+      entry.scope.ownsCurrentGeneration()
+    ) {
+      sweep.vetoed = true;
+      pendingOriginalQuitSweep = undefined;
+      // The remaining selected GH531 requests were already submitted. A
+      // fresh user Quit may begin without inheriting the vetoed transaction.
+      fulfillQuitAttempt(sweep.attempt);
+    }
+  }
   const claim = pendingOriginalQuitClose;
   if (
     claim &&
@@ -380,6 +545,12 @@ export function noteOriginalQuitVetoApplied(
 
 /** @internal The existing BrowserWindow owner calls after actual Host Destroyed. */
 export function noteOriginalQuitWindowDestroyed(window: WindowRef): void {
+  const sweep = pendingOriginalQuitSweep;
+  if (sweep) {
+    const entry = findSweepEntry(sweep, window);
+    if (entry && entry.scope.ownsCurrentGeneration()) entry.destroyed = true;
+    else if (entry) pendingOriginalQuitSweep = undefined;
+  }
   const claim = pendingOriginalQuitClose;
   if (!claim) return;
   if (!claim.scope.ownsCurrentGeneration()) {
@@ -420,6 +591,18 @@ export function joinOriginalQuitBeforeClose(
   window: WindowRef,
   closeSeq: bigint,
 ): boolean {
+  const sweep = pendingOriginalQuitSweep;
+  if (sweep) {
+    const entry = findSweepEntry(sweep, window);
+    if (entry?.scope.isCurrentPending(window, closeSeq)) {
+      if (entry.closeSeq !== null && entry.closeSeq !== closeSeq) {
+        pendingOriginalQuitSweep = undefined;
+        return false;
+      }
+      entry.closeSeq = closeSeq;
+      return true;
+    }
+  }
   const claim = pendingOriginalQuitClose;
   if (claim && sameOriginalWindow(window, claim.window)) {
     if (
@@ -449,6 +632,12 @@ function requestQuitAfterBeforeEvent(
       return stillClosing.attempt.promise;
     pendingOriginalQuitClose = undefined;
   }
+  const outstandingSweep = pendingOriginalQuitSweep;
+  if (outstandingSweep) {
+    if (sweepOwnsCurrentGeneration(outstandingSweep))
+      return outstandingSweep.attempt.promise;
+    pendingOriginalQuitSweep = undefined;
+  }
   let resolveAttempt!: () => void;
   let rejectAttempt!: (error: unknown) => void;
   const promise = new Promise<void>((resolve, reject) => {
@@ -473,6 +662,8 @@ function requestQuitAfterBeforeEvent(
   const failed = (error: unknown): void => {
     if (pendingOriginalQuitClose?.attempt === attempt)
       pendingOriginalQuitClose = undefined;
+    if (pendingOriginalQuitSweep?.attempt === attempt)
+      pendingOriginalQuitSweep = undefined;
     if (attempt.settled) {
       // This request may fail after its genuine close fact already completed
       // the nonterminal handoff. A fresh active attempt must not be cleared.
@@ -558,6 +749,93 @@ function quit(): Promise<void> {
             }
           });
         }
+      }
+      if (live.length > 1) {
+        const entries: OriginalQuitSweepEntry[] = [];
+        // Authenticated Source.all() returns a stable Host ID order. The
+        // pinned two-window oracle requests the later member first (W2, W1).
+        for (let i = live.length - 1; i >= 0; i -= 1) {
+          const current = live[i];
+          const scope =
+            current && captureOriginalWindowQuitScope(current.window);
+          if (!scope) {
+            return Promise.reject(
+              new Error(
+                "KELD-COMPAT-012: multiwindow Quit requires every original native document's current authenticated close owner",
+              ),
+            );
+          }
+          appendOwnedSweepItem(entries, {
+            scope,
+            window: scope.window,
+            closeSeq: null,
+            destroyed: false,
+          });
+        }
+        // One selected attempt owns all requests and their eventual native
+        // Destroyed receipts. No implicit Host force/Destroy is issued here.
+        const sweep: OriginalQuitSweep = {
+          attempt,
+          entries,
+          vetoed: false,
+          terminalStarted: false,
+        };
+        attempt.handoff = entries[0]?.scope;
+        pendingOriginalQuitSweep = sweep;
+        const requests: Promise<void>[] = [];
+        for (let i = 0; i < entries.length; i += 1) {
+          const entry = entries[i]!;
+          const pending = entry.scope.dispatchedPendingClose();
+          if (pending !== null) {
+            if (!entry.scope.isCurrentPending(entry.window, pending)) {
+              appendOwnedSweepItem(
+                requests,
+                sweepPromiseReject(
+                  linkError(
+                    "KELD-CORE-054",
+                    "a selected multiwindow close sequence is no longer current",
+                  ),
+                ),
+              );
+            } else {
+              entry.closeSeq = pending;
+              appendOwnedSweepItem(requests, sweepPromiseResolve());
+            }
+            continue;
+          }
+          let sent: Promise<
+            Awaited<ReturnType<OriginalWindowQuitScope["requestClose"]>>
+          >;
+          try {
+            sent = entry.scope.requestClose();
+          } catch (error) {
+            appendOwnedSweepItem(requests, sweepPromiseReject(error));
+            continue;
+          }
+          appendOwnedSweepItem(
+            requests,
+            sent.then((reply) => {
+              if (
+                reply.variant !== "CloseRequested" &&
+                reply.variant !== "Merged" &&
+                reply.variant !== "AlreadyClosing"
+              )
+                throw linkError(
+                  "KELD-IPC-003",
+                  "multiwindow Quit received an invalid close response",
+                );
+              if (reply.variant === "AlreadyClosing") {
+                if (entry.closeSeq === null)
+                  throw linkError(
+                    "KELD-CORE-054",
+                    "multiwindow Quit cannot bind an unobserved already-closing window",
+                  );
+              } else if (entry.closeSeq === null)
+                entry.closeSeq = reply.close_seq;
+            }),
+          );
+        }
+        return sweepPromiseAll(requests).then(() => undefined);
       }
       if (live.length !== 0) {
         return Promise.reject(
