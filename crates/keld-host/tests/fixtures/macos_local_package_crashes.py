@@ -7,9 +7,11 @@ PID/start/executable identity observed in that copy's Host -> Guardian -> Bun
 chain. Product cleanup is observed before any emergency harness cleanup.
 
 The test app publishes a per-PID witness only after authenticated Host Ready and
-echo Reply. This proves Bun recovery and Host-death cleanup for the ordinary owned
-family. Native Quit, detached descendants and simultaneous Host/Guardian death
-remain separate acceptance cells. No previous PASS marker is trusted.
+echo Reply. Each launch or fault captures the witness directory before a new
+generation can publish, so a recycled PID cannot reuse the previous Ready file.
+This proves Bun recovery and Host-death cleanup for the ordinary owned family.
+Native Quit, detached descendants and simultaneous Host/Guardian death remain
+separate acceptance cells. No previous PASS marker is trusted.
 """
 
 from __future__ import annotations
@@ -48,21 +50,28 @@ def inventory(root: Path) -> list[dict[str, object]]:
 
 
 def wait_ready(evidence: smoke.Evidence, fact: smoke.ProcessFact, directory: Path,
-               nonce: str, phase: str) -> None:
+               nonce: str, phase: str,
+               before: dict[str, tuple[int, int, int, int]]) -> None:
     witness = directory / f"{fact.pid}.json"
     deadline = time.monotonic() + smoke.PROCESS_TIMEOUT
     while time.monotonic() < deadline:
         smoke.require(smoke.current_exact_role(fact), f"{phase}: Bun exited before authenticated Ready witness")
-        if witness.exists():
+        identity = smoke.ready_snapshot(directory).get(witness.name)
+        if identity is not None:
             metadata = witness.lstat()
             smoke.require(stat.S_ISREG(metadata.st_mode) and metadata.st_size <= 1024,
                           f"{phase}: invalid Ready witness file")
-            actual = json.loads(witness.read_bytes())
-            expected = {"nonce": nonce, "pid": fact.pid, "ready": True,
-                        "echo": {"message": "keld", "count": 1}}
-            smoke.require(actual == expected, f"{phase}: stale or invalid Ready witness")
-            evidence.record(step=f"{phase}-authenticated-ready-echo", fact=asdict(fact), witness=actual)
-            return
+            if identity != before.get(witness.name):
+                actual = json.loads(witness.read_bytes())
+                smoke.require(smoke.ready_snapshot(directory).get(witness.name) == identity,
+                              f"{phase}: Ready witness changed during read")
+                expected = {"nonce": nonce, "pid": fact.pid, "ready": True,
+                            "echo": {"message": "keld", "count": 1}}
+                smoke.require(actual == expected, f"{phase}: stale or invalid Ready witness")
+                smoke.require(smoke.current_exact_role(fact),
+                              f"{phase}: Bun retired before fresh Ready and echo proof")
+                evidence.record(step=f"{phase}-authenticated-ready-echo", fact=asdict(fact), witness=actual)
+                return
         time.sleep(0.05)
     raise RuntimeError(f"{phase}: no causal Host Ready and echo witness; crash was not injected")
 
@@ -79,6 +88,7 @@ def launch(evidence: smoke.Evidence, app: Path, census: Path, phase: str,
             pass
     observer = smoke.WindowObserver(census)
     try:
+        ready_before = smoke.ready_snapshot(ready_directory)
         evidence.command(f"{phase}-launchservices", [
             "/usr/bin/open", "-n", "--stdout", str(logs[0]), "--stderr", str(logs[1]), str(app),
         ], timeout=20)
@@ -87,7 +97,7 @@ def launch(evidence: smoke.Evidence, app: Path, census: Path, phase: str,
         windows = observer.witness(host_fact.pid)
         evidence.record(step=f"{phase}-native-window", host=asdict(host_fact), window_ids=windows)
         bun_fact = next(f for f in roles if f.executable == str(bun))
-        wait_ready(evidence, bun_fact, ready_directory, nonce, phase)
+        wait_ready(evidence, bun_fact, ready_directory, nonce, phase, ready_before)
         return roles, logs
     finally:
         observer.close()
@@ -104,7 +114,8 @@ def crash_exact(evidence: smoke.Evidence, fact: smoke.ProcessFact,
 
 def wait_successor(evidence: smoke.Evidence, app: Path,
                    before: list[smoke.ProcessFact], ready_directory: Path,
-                   nonce: str) -> list[smoke.ProcessFact]:
+                   nonce: str, ready_before: dict[str, tuple[int, int, int, int]]
+                   ) -> list[smoke.ProcessFact]:
     host, bun = app / "Contents/MacOS/keld-host", app / "Contents/Helpers/bun"
     original_bun = next(f for f in before if f.executable == str(bun))
     retained = {(f.pid, f.start, f.executable) for f in before if f.executable == str(host)}
@@ -120,9 +131,9 @@ def wait_successor(evidence: smoke.Evidence, app: Path,
                 and len(guardians) == 1 and successors[0].ppid == guardians[0].pid
                 and not smoke.current_exact_role(original_bun)):
             evidence.owned_roles.extend(observed)
+            wait_ready(evidence, successors[0], ready_directory, nonce, "successor", ready_before)
             evidence.record(step="bun-crash-successor", before=[asdict(f) for f in before],
                             after=[asdict(f) for f in observed])
-            wait_ready(evidence, successors[0], ready_directory, nonce, "successor")
             return observed
         time.sleep(0.05)  # Poll independent OS identity; elapsed time never passes.
     evidence.record(step="bun-crash-no-successor", observed=[asdict(f) for f in observed])
@@ -187,8 +198,9 @@ def main() -> int:
         evidence.write_result(summary)
         roles, logs = launch(evidence, app, census, "first", ready_directory, args.nonce)
         bun_fact = next(f for f in roles if f.executable.endswith("/Helpers/bun"))
+        ready_before = smoke.ready_snapshot(ready_directory)
         crash_exact(evidence, bun_fact, install_root, "bun")
-        recovered = wait_successor(evidence, app, roles, ready_directory, args.nonce)
+        recovered = wait_successor(evidence, app, roles, ready_directory, args.nonce, ready_before)
         host_fact = next(f for f in recovered if not f.guardian and f.executable.endswith("/MacOS/keld-host"))
         observer = smoke.WindowObserver(census)
         try:
