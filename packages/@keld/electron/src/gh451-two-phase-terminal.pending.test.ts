@@ -183,6 +183,11 @@ test("GH451 proposed: dirty-document CloseReply(Veto) preserves the native membe
   model.run("observeCloseRequested(0, 3)");
   await active;
   model.run("observeVetoApplied(0, 3)");
+  // If the ReplyApplied(Veto) callback is removed, a stale suppression owner
+  // survives and may swallow the later user's genuine final close.
+  expect(model.read<boolean>("pendingOriginalQuitClose===undefined")).toBe(
+    true,
+  );
   expect(model.read<boolean>("windows[0].host_destroyed")).toBe(false);
   expect(model.read<number>("terminalCalls")).toBe(0);
   expect(model.read<string[]>("trace")).toEqual([
