@@ -1,4 +1,4 @@
-// GH-451 proposed AC2–AC5 terminal transaction: six source-only admission
+// GH-451 proposed AC2–AC5 terminal transaction: source-only admission
 // oracles. PR #1432 is draft. RED means the implementation has not landed.
 // These inputs are controlled lifecycle observations, never authenticated Host
 // messages, signed-app events, or evidence of native Destroyed/AppleEvent Quit.
@@ -50,8 +50,10 @@ const sourceErrors = [];
 let roleGeneration = 1;
 let beforeVeto = false;
 let willVetoRemaining = 0;
+let replacementDuringWill = false;
 let ready = true;
 let terminalCalls = 0;
+let rejectTerminal = false;
 const pendingRpc = new Map();
 const windows = [{
   window: {id: 7, incarnation: 258n},
@@ -65,7 +67,9 @@ const apiApp = {
   quit: () => {
     terminalCalls++;
     trace.push("model-terminal-link-request");
-    return Promise.resolve();
+    return rejectTerminal
+      ? Promise.reject(new Error("controlled Host terminal refusal"))
+      : Promise.resolve();
   },
 };
 function emit(name, event) {
@@ -73,6 +77,14 @@ function emit(name, event) {
   if (name === "before-quit" && beforeVeto) event.preventDefault();
   if (name === "will-quit" && willVetoRemaining-- > 0)
     event.preventDefault();
+  if (name === "will-quit" && replacementDuringWill) {
+    replacementDuringWill = false;
+    windows.push({
+      window: {id: 8, incarnation: 259n},
+      generation: roleGeneration, documentGeneration: 1,
+      host_destroyed: false, pending_close: null, dirty: false,
+    });
+  }
   return false;
 }
 function hasListeners(name) { return name === "window-all-closed"; }
@@ -170,6 +182,8 @@ test("GH451 proposed: terminal will-quit/quit follows actual Destroyed, never Cl
   await active;
   expect(model.read<number>("terminalCalls")).toBe(0);
   model.run("observeDestroyed(0)");
+  // The terminal link's accepted Promise publishes `quit` on its microtask.
+  await Promise.resolve();
   expect(model.read<string[]>("trace")).toEqual([
     "before-quit",
     "model-request-close:7",
@@ -212,6 +226,7 @@ test("GH451 proposed: after dirty veto, clean retry reaches terminal only after 
   await retry;
   expect(model.read<number>("terminalCalls")).toBe(0);
   model.run("observeDestroyed(0)");
+  await Promise.resolve();
   expect(model.read<string[]>("trace")).toEqual([
     "before-quit",
     "model-request-close:7",
@@ -284,4 +299,65 @@ test("GH451 proposed: zero-window will-quit veto retains Host and fresh retry", 
     "quit",
   ]);
   expect(model.read<number>("terminalCalls")).toBe(1);
+});
+
+test("GH451 proposed: original Host Destroyed then will-quit veto keeps the role alive for a new attempt", async () => {
+  const model = sourceModel();
+  model.run("willVetoRemaining = 1");
+  const first = model.run<Promise<void>>("quit()");
+  model.run("observeCloseRequested(0, 3)");
+  await first;
+  model.run("observeDestroyed(0)");
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  expect(model.read<boolean>("pendingOriginalQuitClose === undefined")).toBe(
+    true,
+  );
+  await model.run<Promise<void>>("quit()");
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "model-request-close:7",
+    "will-quit",
+    "before-quit",
+    "will-quit",
+    "model-terminal-link-request",
+    "quit",
+  ]);
+  expect(model.read<number>("terminalCalls")).toBe(1);
+});
+
+test("GH451 proposed: an opening replacement during will-quit prevents original terminal submission", async () => {
+  const model = sourceModel();
+  model.run("replacementDuringWill = true");
+  const original = model.run<Promise<void>>("quit()");
+  model.run("observeCloseRequested(0, 3)");
+  await original;
+  model.run("observeDestroyed(0)");
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  expect(model.read<boolean>("pendingOriginalQuitClose === undefined")).toBe(
+    true,
+  );
+  expect(model.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "model-request-close:7",
+    "will-quit",
+  ]);
+  model.run("observeDestroyed(1)");
+  expect(model.read<number>("terminalCalls")).toBe(0);
+  expect(model.read<string[]>("trace")).toContain("window-all-closed");
+});
+
+test("GH451 proposed: a rejected Host terminal receipt cannot forge quit after original handoff", async () => {
+  const model = sourceModel();
+  model.run("rejectTerminal = true");
+  const original = model.run<Promise<void>>("quit()");
+  model.run("observeCloseRequested(0, 3)");
+  await original;
+  model.run("observeDestroyed(0)");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(model.read<number>("terminalCalls")).toBe(1);
+  expect(model.read<string[]>("trace")).not.toContain("quit");
+  expect(model.read<string[]>("sourceErrors")).toEqual([
+    "Error: controlled Host terminal refusal",
+  ]);
 });
