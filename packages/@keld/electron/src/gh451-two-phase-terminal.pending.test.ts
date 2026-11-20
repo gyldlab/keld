@@ -235,11 +235,13 @@ test("GH451 proposed: multiwindow Quit requests both closes without an unpermitt
   // source-only oracle while checking the missing full sweep contract.
   await cycle.catch(() => {});
   expect(model.read<number>("terminalCalls")).toBe(0);
+  // Pinned Electron 44.4.5 closes the second created window before the first.
+  // An implementation must queue both requests even if the first vetoes.
   expect(
     model.read<string[]>(
       "trace.filter(x => x.startsWith('model-request-close:'))",
     ),
-  ).toEqual(["model-request-close:7", "model-request-close:8"]);
+  ).toEqual(["model-request-close:8", "model-request-close:7"]);
 });
 
 test("GH451 proposed: stale G1 CloseRequested cannot resolve recovered G2 or authorize terminal", async () => {
