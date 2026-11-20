@@ -343,6 +343,23 @@ const sweepPromiseResolve = Promise.resolve.bind(
 const sweepPromiseReject = Promise.reject.bind(
   Promise,
 ) as typeof Promise.reject;
+const sweepPromiseThen = Promise.prototype.then;
+
+/** A late application Promise.then override cannot fake or drop Host receipts. */
+function chainCapturedQuitPromise<T, R>(
+  promise: Promise<T>,
+  fulfilled: (value: T) => R | PromiseLike<R>,
+  rejected?: (error: unknown) => R | PromiseLike<R>,
+): Promise<R> {
+  return stateApply(
+    sweepPromiseThen as unknown as (
+      ok: (value: T) => R | PromiseLike<R>,
+      err?: (error: unknown) => R | PromiseLike<R>,
+    ) => Promise<R>,
+    promise,
+    [fulfilled, rejected],
+  );
+}
 
 function appendOwnedSweepItem<T>(items: T[], item: T): void {
   stateDefineProperty(items, items.length, {
@@ -384,7 +401,7 @@ function sweepHasAllDestroyedReceipts(sweep: OriginalQuitSweep): boolean {
 /** The existing Host terminal link owns any accepted Quit and its event. */
 function submitZeroWindowTerminalQuit(): Promise<void> {
   ignoreIfUnawaited(observeReady());
-  return apiApp.quit().then(() => {
+  return chainCapturedQuitPromise(apiApp.quit(), () => {
     emit("quit");
   });
 }
@@ -453,7 +470,7 @@ function completeOriginalQuitAfterDestroyed(claim: OriginalQuitClose): void {
     );
     return;
   }
-  void accepted.then(clear, (error: unknown) => {
+  void chainCapturedQuitPromise(accepted, clear, (error: unknown) => {
     clear();
     // The first Promise already settled on CloseRequested. Preserve a genuine
     // later failure on its existing original role, never a false successful Quit.
@@ -498,7 +515,7 @@ function completeOriginalSweepAfterDestroyed(sweep: OriginalQuitSweep): void {
     );
     return;
   }
-  void accepted.then(clear, (error: unknown) => {
+  void chainCapturedQuitPromise(accepted, clear, (error: unknown) => {
     clear();
     sweep.entries[0]?.scope.failAfterHandoff(
       error instanceof Error ? error : new Error(String(error)),
@@ -678,7 +695,11 @@ function requestQuitAfterBeforeEvent(
   };
   try {
     // Same-turn terminal admission remains essential for the zero-window path.
-    void terminal(attempt).then(() => fulfillQuitAttempt(attempt), failed);
+    void chainCapturedQuitPromise(
+      terminal(attempt),
+      () => fulfillQuitAttempt(attempt),
+      failed,
+    );
   } catch (error) {
     failed(error);
   }
@@ -722,7 +743,7 @@ function quit(): Promise<void> {
             joinOriginalQuitBeforeClose(scope.window, pending)
           )
             return Promise.resolve();
-          return scope.requestClose().then((reply) => {
+          return chainCapturedQuitPromise(scope.requestClose(), (reply) => {
             if (
               reply.variant !== "CloseRequested" &&
               reply.variant !== "Merged" &&
@@ -814,7 +835,7 @@ function quit(): Promise<void> {
           }
           appendOwnedSweepItem(
             requests,
-            sent.then((reply) => {
+            chainCapturedQuitPromise(sent, (reply) => {
               if (
                 reply.variant !== "CloseRequested" &&
                 reply.variant !== "Merged" &&
@@ -835,7 +856,10 @@ function quit(): Promise<void> {
             }),
           );
         }
-        return sweepPromiseAll(requests).then(() => undefined);
+        return chainCapturedQuitPromise(
+          sweepPromiseAll(requests),
+          () => undefined,
+        );
       }
       if (live.length !== 0) {
         return Promise.reject(
