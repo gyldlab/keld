@@ -82,6 +82,26 @@ impl WindowSession {
         }
     }
 
+    #[cfg(all(test, windows))]
+    pub(super) fn with_dialog_test_registry(registry: WindowRegistry, owner: WindowOwner) -> Self {
+        let mut session = Self::new(true);
+        session.registry = registry;
+        session.subscribed = Some(owner);
+        session
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn retire_dialog_test_parent(
+        &mut self,
+        owner: WindowOwner,
+        window: keld_ipc::window::WindowRef,
+        correlation: CorrelationId,
+    ) -> Result<(), WindowError> {
+        self.registry
+            .destroy(owner, window, correlation, |_| {})
+            .map(|_| ())
+    }
+
     #[cfg(windows)]
     pub(super) fn with_original_selection(
         mut self,
