@@ -1345,8 +1345,9 @@ fn gh451_draft_ac9_empty_selected_original_allows_terminal_quit() -> TestResult 
             &mut reader,
         )
     });
-    let OwnerCommand::PrepareAcceptedShutdown(reply) =
-        fixture.owner_commands.recv_timeout(Duration::from_secs(3))?
+    let OwnerCommand::PrepareAcceptedShutdown(reply) = fixture
+        .owner_commands
+        .recv_timeout(Duration::from_secs(3))?
     else {
         return Err(std::io::Error::other("zero-window Quit must reach the owner").into());
     };
@@ -1358,8 +1359,9 @@ fn gh451_draft_ac9_empty_selected_original_allows_terminal_quit() -> TestResult 
     );
     assert_eq!(decode::<LifecycleResponse>(&body)?, LifecycleResponse::Quit);
     fixture.peer.shutdown_app_link()?;
-    let OwnerCommand::Shutdown(shutdown) =
-        fixture.owner_commands.recv_timeout(Duration::from_secs(3))?
+    let OwnerCommand::Shutdown(shutdown) = fixture
+        .owner_commands
+        .recv_timeout(Duration::from_secs(3))?
     else {
         return Err(std::io::Error::other("accepted Quit must finish its owner").into());
     };
