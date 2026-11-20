@@ -88,6 +88,7 @@ const modes = [
   "live-census-index-setter",
   "zero-will-index-setter",
   "multi",
+  "multi-qualified",
   "missing-selection",
   "pre-ready",
   "retired",

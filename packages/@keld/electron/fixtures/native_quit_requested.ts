@@ -14,30 +14,49 @@ let admitted = true,
 let replacementAppeared = false;
 const outbound: WindowRequest[] = [];
 let resolveClose: ((value: unknown) => void) | undefined;
+const resolveCloses = new Map<number, (value: unknown) => void>();
 let reportRequest: (() => void) | undefined;
 const requestObserved = new Promise<void>((resolve) => {
   reportRequest = resolve;
 });
 const window = { id: 7, incarnation: 258n };
+const secondWindow = { id: 8, incarnation: 259n };
 const snapshot = {
   window,
   host_destroyed: false,
   document: { current: true, finished: true, generation: 1 },
   pending_close: null as bigint | null,
 };
+const secondSnapshot = {
+  window: secondWindow,
+  host_destroyed: false,
+  document: { current: true, finished: true, generation: 1 },
+  pending_close: null as bigint | null,
+};
 const source = {
   desktop: () => ({}),
-  get: (ref: WindowRef) =>
-    ref.id === snapshot.window.id &&
-    ref.incarnation === snapshot.window.incarnation
-      ? snapshot
-      : undefined,
+  get: (ref: WindowRef) => {
+    if (
+      ref.id === snapshot.window.id &&
+      ref.incarnation === snapshot.window.incarnation
+    )
+      return snapshot;
+    if (
+      mode === "multi-qualified" &&
+      ref.id === secondSnapshot.window.id &&
+      ref.incarnation === secondSnapshot.window.incarnation
+    )
+      return secondSnapshot;
+    return undefined;
+  },
   all: () =>
     mode?.startsWith("zero") && !replacementAppeared
       ? []
-      : mode === "multi"
-        ? [snapshot, { ...snapshot, window: { id: 8, incarnation: 259n } }]
-        : [snapshot],
+      : mode === "multi-qualified"
+        ? [snapshot, secondSnapshot]
+        : mode === "multi"
+          ? [snapshot, { ...snapshot, window: { id: 8, incarnation: 259n } }]
+          : [snapshot],
 };
 const session = {
   get windowAdmissionOpen() {
@@ -51,6 +70,8 @@ const session = {
     if (mode === "request-error") return Promise.reject(requestFailure);
     return new Promise((resolve) => {
       resolveClose = resolve;
+      if (mode === "multi-qualified" && request.variant === "RequestClose")
+        resolveCloses.set(request.window.id, resolve);
     });
   },
   quit() {
@@ -416,6 +437,35 @@ if (mode?.startsWith("scope-")) {
     assert.equal(before, 1);
     assert.equal(requests, 0);
     assert.equal(terminals, 0);
+  } else if (mode === "multi-qualified") {
+    // One controlled Source/transport composition with two genuinely
+    // selectable qualified original scopes. These are test-owned facts, not
+    // authenticated Host frames or a signed original draw.io acceptance run.
+    assert.ok(nested);
+    await requestObserved;
+    assert.equal(before, 1);
+    assert.equal(requests, 2, "both GH531 close owners must be requested");
+    assert.deepEqual(outbound, [
+      { variant: "RequestClose", window: secondWindow },
+      { variant: "RequestClose", window },
+    ]);
+    assert.equal(terminals, 0, "CloseRequested cannot commit Host Quit");
+    assert.ok(resolveCloses.has(secondWindow.id));
+    assert.ok(resolveCloses.has(window.id));
+    resolveCloses.get(secondWindow.id)!({
+      variant: "CloseRequested",
+      close_seq: 4n,
+    });
+    resolveCloses.get(window.id)!({
+      variant: "CloseRequested",
+      close_seq: 3n,
+    });
+    await nested;
+    assert.equal(
+      terminals,
+      0,
+      "two accepted RPCs are not two native Destroyed receipts",
+    );
   } else if (mode === "request-error") {
     await requestObserved;
     assert.ok(nested);
