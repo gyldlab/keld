@@ -1241,6 +1241,20 @@ fn window_router_accepted_quit_reply_precedes_teardown_failure_with_pending_crea
 #[cfg(target_os = "macos")]
 fn gh451_draft_ac9_opening_create_fences_terminal_quit() -> TestResult {
     let mut fixture = Fixture::new(Some(true))?;
+    // Select the existing real inert sealed-graph fixture through the same
+    // production OriginalLoadSelection constructor as native menu tests.
+    // Holding this TempDir preserves its exact validated source descriptors.
+    // This test remains a component Host test, not a signed installed app.
+    let (_retained_source, selection) =
+        crate::app_session::tests::gh499_graph::original_quit_selection();
+    fixture
+        .handle
+        .windows
+        .as_ref()
+        .expect("native window session")
+        .lock()
+        .expect("registry lock")
+        .install_original_selection(selection)?;
     fixture.subscribe()?;
     fixture.ready()?;
     fixture.call(
