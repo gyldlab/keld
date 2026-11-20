@@ -25,6 +25,9 @@ pub use crate::role::{
 /// fetching and a disabled transpiler cache keep startup independent of developer
 /// state. Application path aliases must be resolved before packaging; they cannot
 /// redirect the fixed bootstrap or the verified entry at installed startup.
+/// The native-addon flag denies `process.dlopen` before native constructors run.
+/// It does not block `bun:ffi` library loads, arbitrary file imports, Workers,
+/// or mutable JS loader hooks, and is not AC-11/AC-17 graph admission.
 #[cfg(target_os = "macos")]
 pub fn configure_local_macos_bun_startup(command: &mut std::process::Command) {
     local_macos_bun_startup_with_environment(command, std::env::vars_os());
@@ -51,7 +54,8 @@ fn local_macos_bun_startup_with_environment(
         .arg("--config=/dev/null")
         .arg("--tsconfig-override=/dev/null")
         .arg("--no-env-file")
-        .arg("--no-install");
+        .arg("--no-install")
+        .arg("--no-addons");
 }
 
 #[cfg(target_os = "macos")]
@@ -80,6 +84,27 @@ mod local_macos_tests {
     use std::process::Command;
 
     use super::local_macos_bun_startup_with_environment;
+
+    fn required_test_bun() -> std::io::Result<PathBuf> {
+        // Tool discovery is test-only. Production selects the independently
+        // verified Bun inside the installed application, never from PATH.
+        let selected = std::env::var_os("BUN_BIN")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("PATH").and_then(|paths| {
+                    std::env::split_paths(&paths)
+                        .map(|directory| directory.join("bun"))
+                        .find(|candidate| candidate.is_file())
+                })
+            })
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "real Bun required for macOS startup controls",
+                )
+            })?;
+        selected.canonicalize()
+    }
 
     #[test]
     fn local_startup_has_one_bounded_environment_and_explicit_runtime_controls() {
@@ -126,6 +151,7 @@ mod local_macos_tests {
                 "--tsconfig-override=/dev/null",
                 "--no-env-file",
                 "--no-install",
+                "--no-addons",
             ]
             .map(OsStr::new)
         );
@@ -138,20 +164,7 @@ mod local_macos_tests {
 
     #[test]
     fn actual_bun_local_startup_rejects_ambient_preloads_and_runtime_config() {
-        // This test-only tool lookup supplies the runtime under test. Installed
-        // production launch never discovers Bun through PATH or BUN_BIN.
-        let bun = std::env::var_os("BUN_BIN")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("PATH").and_then(|paths| {
-                    std::env::split_paths(&paths)
-                        .map(|directory| directory.join("bun"))
-                        .find(|candidate| candidate.is_file())
-                })
-            })
-            .expect("real Bun required for macOS startup controls")
-            .canonicalize()
-            .expect("canonical test Bun");
+        let bun = required_test_bun().expect("canonical startup-test Bun");
         let temporary = tempfile::tempdir().expect("isolated startup fixture");
         let root = temporary.path().canonicalize().expect("canonical fixture");
         let home = root.join("home");
@@ -209,18 +222,7 @@ mod local_macos_tests {
 
     #[test]
     fn actual_local_startup_keeps_preload_and_entry_outside_app_tsconfig_remapping() {
-        let bun = std::env::var_os("BUN_BIN")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("PATH").and_then(|paths| {
-                    std::env::split_paths(&paths)
-                        .map(|directory| directory.join("bun"))
-                        .find(|candidate| candidate.is_file())
-                })
-            })
-            .expect("real Bun required for resolver controls")
-            .canonicalize()
-            .expect("canonical Bun input");
+        let bun = required_test_bun().expect("canonical resolver-test Bun");
         let temporary = tempfile::tempdir().expect("isolated resolution fixture");
         let root = temporary.path().canonicalize().expect("canonical fixture");
         let preload = root.join("fixed-bootstrap.mjs");
@@ -256,5 +258,114 @@ mod local_macos_tests {
             assert_eq!(output.stdout, b"ENTRY:true:true\n", "selector={selector}");
             assert_eq!(output.stderr, b"", "selector={selector}");
         }
+    }
+
+    #[test]
+    fn actual_local_startup_refuses_native_addon_constructor_before_evaluation() {
+        let bun = required_test_bun().expect("canonical native-addon-test Bun");
+        let temporary = tempfile::tempdir().expect("private native-loading fixture");
+        let root = temporary.path().canonicalize().expect("canonical fixture");
+        let source = root.join("unlisted.c");
+        let addon = root.join("unlisted.node");
+        let entry = root.join("main.mjs");
+        let marker = root.join("EXECUTED.txt");
+
+        // The real dylib constructor is an independent OS-visible oracle:
+        // catching a JavaScript exception after dlopen would be too late.
+        fs::write(
+            &source,
+            r#"#include <fcntl.h>
+#include <unistd.h>
+__attribute__((constructor)) static void native_marker(void) {
+    int fd = open("EXECUTED.txt", O_CREAT | O_WRONLY | O_APPEND, 0600);
+    if (fd >= 0) { (void)write(fd, "native\n", 7); (void)close(fd); }
+}
+__attribute__((visibility("default")))
+void* napi_register_module_v1(void* env, void* exports) {
+    (void)env;
+    return exports;
+}
+"#,
+        )
+        .expect("native source");
+        let compiled = Command::new("/usr/bin/clang")
+            .args([
+                "-arch",
+                "arm64",
+                "-dynamiclib",
+                "-undefined",
+                "dynamic_lookup",
+            ])
+            .arg("-o")
+            .arg(&addon)
+            .arg(&source)
+            .output()
+            .expect("native toolchain");
+        assert!(compiled.status.success(), "{compiled:?}");
+        fs::write(
+            &entry,
+            "try { process.dlopen({ exports: {} }, './unlisted.node'); } \
+             catch (error) { console.log('NATIVE_RESULT:' + error.code); }\n",
+        )
+        .expect("native entry");
+
+        // Mutation control: the installed environment flags *without*
+        // --no-addons must let the actual constructor run.
+        let baseline = Command::new(&bun)
+            .env_clear()
+            .env("HOME", &root)
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "0")
+            .args([
+                "--config=/dev/null",
+                "--tsconfig-override=/dev/null",
+                "--no-env-file",
+                "--no-install",
+                "run",
+            ])
+            .arg(&entry)
+            .current_dir(&root)
+            .output()
+            .expect("unprotected native-loading control");
+        assert!(baseline.status.success(), "{baseline:?}");
+        assert_eq!(fs::read(&marker).expect("constructor ran"), b"native\n");
+        fs::remove_file(&marker).expect("reset independent marker");
+
+        let mut controlled = Command::new(&bun);
+        local_macos_bun_startup_with_environment(&mut controlled, []);
+        let refused = controlled
+            .arg("run")
+            .arg(&entry)
+            .current_dir(&root)
+            .output()
+            .expect("installed native-loading refusal");
+        assert!(refused.status.success(), "{refused:?}");
+        assert_eq!(refused.stdout, b"NATIVE_RESULT:ERR_DLOPEN_DISABLED\n");
+        assert!(
+            !marker.exists(),
+            "an unlisted native constructor executed before admission"
+        );
+
+        // The option must retain ordinary installed JavaScript module behavior.
+        fs::write(
+            &entry,
+            "import { writeFileSync } from 'node:fs'; \
+             writeFileSync('APPROVED.txt', 'allowed'); console.log('JS_OK');\n",
+        )
+        .expect("permitted source");
+        let mut permitted = Command::new(&bun);
+        local_macos_bun_startup_with_environment(&mut permitted, []);
+        let positive = permitted
+            .arg("run")
+            .arg(&entry)
+            .current_dir(&root)
+            .output()
+            .expect("permitted installed JavaScript");
+        assert!(positive.status.success(), "{positive:?}");
+        assert_eq!(positive.stdout, b"JS_OK\n");
+        assert_eq!(
+            fs::read(root.join("APPROVED.txt")).expect("allowed JavaScript effect"),
+            b"allowed"
+        );
     }
 }
