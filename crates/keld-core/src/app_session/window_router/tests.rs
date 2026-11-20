@@ -1316,6 +1316,60 @@ fn gh451_draft_ac9_opening_create_fences_terminal_quit() -> TestResult {
     Ok(())
 }
 
+/// GH451 draft AC9 positive control: the same independently constructed
+/// original selection may use existing terminal Quit when no Create exists.
+/// This is still a Host socket component, not signed installed app evidence.
+#[test]
+#[cfg(target_os = "macos")]
+fn gh451_draft_ac9_empty_selected_original_allows_terminal_quit() -> TestResult {
+    let mut fixture = Fixture::new(Some(true))?;
+    let (_retained_source, selection) =
+        crate::app_session::tests::gh499_graph::original_quit_selection();
+    fixture
+        .handle
+        .windows
+        .as_ref()
+        .expect("native window session")
+        .lock()
+        .expect("registry lock")
+        .install_original_selection(selection)?;
+    fixture.subscribe()?;
+    fixture.ready()?;
+    let handle = fixture.handle.clone();
+    let mut reader = fixture.reader()?;
+    let worker = std::thread::spawn(move || {
+        handle.lifecycle_quit(
+            1,
+            CorrelationId(79),
+            &encode(&LifecycleResponse::Quit).expect("typed response"),
+            &mut reader,
+        )
+    });
+    let OwnerCommand::PrepareAcceptedShutdown(reply) =
+        fixture.owner_commands.recv_timeout(Duration::from_secs(3))?
+    else {
+        return Err(std::io::Error::other("zero-window Quit must reach the owner").into());
+    };
+    reply.send(Ok(()))?;
+    let (header, body) = read_frame(&mut fixture.peer)?;
+    assert_eq!(
+        (header.kind, header.channel, header.corr),
+        (FrameKind::Reply, LIFECYCLE_CHANNEL, CorrelationId(79))
+    );
+    assert_eq!(decode::<LifecycleResponse>(&body)?, LifecycleResponse::Quit);
+    fixture.peer.shutdown_app_link()?;
+    let OwnerCommand::Shutdown(shutdown) =
+        fixture.owner_commands.recv_timeout(Duration::from_secs(3))?
+    else {
+        return Err(std::io::Error::other("accepted Quit must finish its owner").into());
+    };
+    shutdown.send(Ok(()))?;
+    worker
+        .join()
+        .map_err(|_| std::io::Error::other("accepted original Quit thread panicked"))??;
+    Ok(())
+}
+
 #[test]
 fn window_router_forced_tail_marks_completion_after_managed_teardown_error() -> TestResult {
     let mut fixture = Fixture::new(Some(true))?;
