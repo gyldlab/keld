@@ -91,12 +91,15 @@ function captureOriginalWindowQuitScope(ref) {
   return {
     window: member.window,
     ownsCurrentGeneration() {
+      // Host Destroyed does not retire the app link or its document binding.
+      // The production scope also accepts a destroyed/missing tombstone until
+      // an actual role/document generation change invalidates its ownership.
       return ownedGeneration === roleGeneration &&
-        ownedDocument === member.documentGeneration &&
-        !member.host_destroyed;
+        ownedDocument === member.documentGeneration;
     },
     isCurrentPending(window, sequence) {
       return this.ownsCurrentGeneration() &&
+        !member.host_destroyed &&
         window.id === member.window.id &&
         window.incarnation === member.window.incarnation &&
         member.pending_close === sequence;
