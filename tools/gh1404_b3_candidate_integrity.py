@@ -41,6 +41,11 @@ SELECTED_FILES = (
 )
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+INSTALLED_SCOPES = (
+    ("node_modules", {"@keld", "@types", "electron", "undici-types"}, {".package-lock.json"}),
+    ("node_modules/@keld", {"api", "kipc"}, set()),
+    ("node_modules/@types", {"node"}, set()),
+)
 
 
 def require(condition, description):
@@ -155,6 +160,44 @@ def installed_inventory(root, location, label):
     finally:
         os.close(fd)
     return found, directories
+
+
+def installed_package_closure(candidate):
+    """Reject every unselected package name, including linked and hidden entries."""
+    inventory = {}
+    for location, directories, optional_files in INSTALLED_SCOPES:
+        label = "installed package scope " + location
+        fd = open_owned(candidate, location, label, directory=True)
+        try:
+            root = os.fstat(fd)
+            mode = stat.S_IMODE(root.st_mode)
+            require(stat.S_ISDIR(root.st_mode) and mode & ~0o777 == 0 and
+                    mode & 0o022 == 0 and root.st_uid == os.geteuid(),
+                    label + ": unsafe directory mode or ownership")
+            names = set(os.listdir(fd))
+            require(names >= directories and names <= directories | optional_files,
+                    label + ": unexpected installed package or missing selected package: " +
+                    ",".join(sorted(names ^ directories)[:12]))
+            entries = {}
+            for name in sorted(names):
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                mode = stat.S_IMODE(info.st_mode)
+                allowed_kind = (stat.S_ISDIR(info.st_mode) if name in directories
+                                else stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+                require(allowed_kind and info.st_dev == root.st_dev and
+                        info.st_uid == root.st_uid and mode & ~0o777 == 0 and
+                        mode & 0o022 == 0,
+                        label + ": unsafe installed " +
+                        ("directory mode or metadata: " if name in directories
+                         else "file mode or metadata: ") + name)
+                entries[name] = (
+                    info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
+                    info.st_uid, info.st_mtime_ns, info.st_ctime_ns,
+                )
+            inventory[location] = (root.st_dev, root.st_ino, root.st_mode, entries)
+        finally:
+            os.close(fd)
+    return inventory
 
 
 def archive_members(data, label):
@@ -322,6 +365,7 @@ def validate(source, selected, candidate, repro):
         "electron": "npm:@keld/electron@" + electron["version"],
     }, "candidate source alias is not the closed first-party selector")
 
+    installed_closure = installed_package_closure(candidate)
     receipts = []
     for name, location, filename, source_version, dependencies in expected:
         row = rows[location]
@@ -378,6 +422,8 @@ def validate(source, selected, candidate, repro):
         )
         require(physical == selected_bytes and identity == initial_identities[relative],
                 "selected source changed during verification: " + relative)
+    require(installed_package_closure(candidate) == installed_closure,
+            "installed package scope changed during verification")
     return {
         "schema": "keld.gh1404-b3-source-receipt/v1",
         "status": "UNQUALIFIED_SOURCE_ONLY",

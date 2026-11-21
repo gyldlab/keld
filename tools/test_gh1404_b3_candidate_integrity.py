@@ -261,6 +261,72 @@ class CandidateIntegrityTest(unittest.TestCase):
         (self.project / "node_modules/@keld/api/foreign-dir").mkdir()
         self.check(False, "directories")
 
+    def test_refuses_foreign_top_level_installed_package(self):
+        foreign = self.project / "node_modules/foreign-installed-package"
+        foreign.mkdir()
+        (foreign / "index.js").write_text("export const foreign = true;\n")
+        self.check(False, "unexpected installed package")
+
+    def test_refuses_foreign_scoped_keld_provider(self):
+        foreign = self.project / "node_modules/@keld/foreign-provider"
+        foreign.mkdir()
+        (foreign / "index.js").write_text("export const foreign = true;\n")
+        self.check(False, "unexpected installed package")
+
+    def test_refuses_foreign_scoped_types_provider(self):
+        foreign = self.project / "node_modules/@types/foreign-types"
+        foreign.mkdir()
+        (foreign / "index.d.ts").write_text("export type Foreign = string;\n")
+        self.check(False, "unexpected installed package")
+
+    def test_refuses_foreign_symlinked_installed_package(self):
+        outside = self.project / "external-package"
+        outside.mkdir()
+        (outside / "index.js").write_text("export const foreign = true;\n")
+        (self.project / "node_modules/external-package").symlink_to(
+            outside, target_is_directory=True,
+        )
+        self.check(False, "unexpected installed package")
+
+    def test_refuses_foreign_root_module_file(self):
+        (self.project / "node_modules/foreign-module.js").write_text(
+            "module.exports = 'unqualified';\n",
+        )
+        self.check(False, "unexpected installed package")
+
+    def test_refuses_foreign_package_added_during_archive_check(self):
+        original = verifier.archive_members
+        injected = False
+
+        def add_foreign_after_first_census(*args):
+            nonlocal injected
+            if not injected:
+                injected = True
+                foreign = self.project / "node_modules/foreign-installed-package"
+                foreign.mkdir()
+                (foreign / "index.js").write_text("export const foreign = true;\n")
+            return original(*args)
+
+        with mock.patch.object(verifier, "archive_members",
+                               side_effect=add_foreign_after_first_census):
+            with self.assertRaisesRegex(ValueError, "unexpected installed package"):
+                verifier.validate(self.source, SELECTED, self.project, self.repro)
+        self.assertTrue(injected, "the actual installed tree must change during validation")
+
+    def test_allows_normal_npm_hidden_lock_file(self):
+        (self.project / "node_modules/.package-lock.json").write_text("{}\n")
+        self.check(True)
+
+    def test_refuses_linked_hidden_npm_lock_file(self):
+        outside = self.project / "external-package-lock.json"
+        outside.write_text("{}\n")
+        (self.project / "node_modules/.package-lock.json").symlink_to(outside)
+        self.check(False, "file mode or metadata")
+
+    def test_refuses_world_writable_node_modules_root(self):
+        (self.project / "node_modules").chmod(0o777)
+        self.check(False, "directory mode")
+
     def test_refuses_world_writable_installed_directory(self):
         (self.project / "node_modules/@keld/api").chmod(0o777)
         self.check(False, "directory mode")
