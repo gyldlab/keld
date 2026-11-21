@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -12,11 +13,16 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 
 SOURCE = Path(__file__).resolve().parents[1]
 VERIFIER = SOURCE / "tools/gh1404_b3_candidate_integrity.py"
 SELECTED = "46b47a8596e49640e789d40bb6ce38544b20692a"
+
+VERIFIER_SPEC = importlib.util.spec_from_file_location("b3_candidate_verifier", VERIFIER)
+verifier = importlib.util.module_from_spec(VERIFIER_SPEC)
+VERIFIER_SPEC.loader.exec_module(verifier)
 
 
 def packed(name, version, dependencies, extras=None):
@@ -106,6 +112,53 @@ class CandidateIntegrityTest(unittest.TestCase):
     def _write_lock(self):
         (self.project / "package-lock.json").write_text(json.dumps(self.lock, indent=2) + "\n")
 
+    def _add_archive_directory(self, short, directory, mode=0o755, before_files=False):
+        spec = next(row for row in self.specs if row[0] == short)
+        filename = (
+            ("keld-" + short if short in {"api", "kipc", "electron"} else short)
+            + "-" + spec[3] + ".tgz"
+        )
+        before = (self.project / "vendor" / filename).read_bytes()
+        output = io.BytesIO()
+        with tarfile.open(fileobj=io.BytesIO(before), mode="r:gz") as source:
+            with tarfile.open(fileobj=output, mode="w:gz") as archive:
+                extra = tarfile.TarInfo("package/" + directory + "/")
+                extra.type = tarfile.DIRTYPE
+                extra.mode = mode
+                if before_files:
+                    archive.addfile(extra)
+                for member in source.getmembers():
+                    archive.addfile(member, source.extractfile(member) if member.isfile() else None)
+                if not before_files:
+                    archive.addfile(extra)
+        packed_archive = output.getvalue()
+        (self.project / "vendor" / filename).write_bytes(packed_archive)
+        (self.repro / filename).write_bytes(packed_archive)
+        self.lock["packages"][spec[1]]["integrity"] = (
+            "sha512-" + base64.b64encode(hashlib.sha512(packed_archive).digest()).decode()
+        )
+        self._write_lock()
+
+    def _mutate_source_after_first_check(self, relative, changed):
+        self.isolated_selected_source()
+        target = self.source / relative
+        original_archive_members = verifier.archive_members
+        mutated = False
+
+        def change_during_archive_census(*args):
+            nonlocal mutated
+            if not mutated:
+                target.write_bytes(changed(target.read_bytes()))
+                mutated = True
+            return original_archive_members(*args)
+
+        with mock.patch.object(
+            verifier, "archive_members", side_effect=change_during_archive_census
+        ):
+            with self.assertRaisesRegex(ValueError, "selected source"):
+                verifier.validate(self.source, SELECTED, self.project, self.repro)
+        self.assertTrue(mutated, "the test must change the real file after the first check")
+
     def check(self, expected_ok, message=""):
         result = subprocess.run(
             [sys.executable, str(VERIFIER), "--source-root", str(self.source),
@@ -152,6 +205,85 @@ class CandidateIntegrityTest(unittest.TestCase):
         selected.write_text(modified, encoding="utf8")
         (self.project / "package.json").write_text(modified, encoding="utf8")
         self.check(False, "selected source fixture")
+
+    def test_refuses_mutation_of_selected_manifest_after_first_check(self):
+        self._mutate_source_after_first_check(
+            "crates/keld-cli/tests/fixtures/gh1404-minimal-app/package.json",
+            lambda content: content + b"\n ",
+        )
+
+    def test_refuses_mutation_of_selected_build_after_first_check(self):
+        self._mutate_source_after_first_check(
+            "crates/keld-cli/tests/fixtures/gh1404-minimal-app/keld.build.ts",
+            lambda content: content + b"\n// swapped after initial source check\n",
+        )
+
+    def test_refuses_selected_fixture_symlinked_parent(self):
+        self.isolated_selected_source()
+        fixture = self.source / "crates/keld-cli/tests/fixtures/gh1404-minimal-app"
+        original = fixture.with_name(fixture.name + "-real")
+        fixture.rename(original)
+        fixture.symlink_to(original.name, target_is_directory=True)
+        self.check(False, "directory")
+
+    def test_refuses_candidate_vendor_symlinked_parent(self):
+        vendor = self.project / "vendor"
+        original = self.project / "vendor-real"
+        vendor.rename(original)
+        vendor.symlink_to(original.name, target_is_directory=True)
+        self.check(False, "directory")
+
+    def test_refuses_candidate_node_modules_symlinked_parent(self):
+        installed = self.project / "node_modules"
+        original = self.project / "node_modules-real"
+        installed.rename(original)
+        installed.symlink_to(original.name, target_is_directory=True)
+        self.check(False, "directory")
+
+    def test_refuses_installed_member_hardlink_to_uncustodied_path(self):
+        installed = self.project / "node_modules/@keld/api/entry.js"
+        os.link(installed, self.project / "unowned-hardlink.js")
+        self.check(False, "hardlink")
+
+    def test_refuses_archive_directory_missing_from_install(self):
+        self._add_archive_directory("api", "orphan")
+        self.check(False, "directories")
+
+    def test_refuses_world_writable_archive_directory(self):
+        self._add_archive_directory("api", "orphan", mode=0o777)
+        self.check(False, "directory mode")
+
+    def test_refuses_archive_file_directory_collision(self):
+        self._add_archive_directory("api", "entry.js", before_files=True)
+        self.check(False, "collision")
+
+    def test_refuses_unlisted_installed_directory(self):
+        (self.project / "node_modules/@keld/api/foreign-dir").mkdir()
+        self.check(False, "directories")
+
+    def test_refuses_world_writable_installed_directory(self):
+        (self.project / "node_modules/@keld/api").chmod(0o777)
+        self.check(False, "directory mode")
+
+    def test_accepts_matching_explicit_archive_directory_and_counts_entries(self):
+        self._add_archive_directory("api", "empty")
+        (self.project / "node_modules/@keld/api/empty").mkdir()
+        receipt = json.loads(self.check(True).stdout)
+        api = next(row for row in receipt["packages"] if row["name"] == "@keld/api")
+        self.assertEqual(api["memberCount"], 3)
+
+    def test_selected_source_receipts_equal_independent_git_blob_digests(self):
+        receipt = json.loads(self.check(True).stdout)
+        for path, field in (
+            ("crates/keld-cli/tests/fixtures/gh1404-minimal-app/package.json",
+             "selectedManifestSha256"),
+            ("packages/@keld/kipc/scripts/package-artifacts.ts", "producerSourceSha256"),
+        ):
+            immutable = subprocess.run(
+                ["git", "-C", str(SOURCE), "show", SELECTED + ":" + path],
+                check=True, capture_output=True,
+            ).stdout
+            self.assertEqual(receipt[field], hashlib.sha256(immutable).hexdigest())
 
     def test_healthy_sealed_candidate(self):
         result = self.check(True)

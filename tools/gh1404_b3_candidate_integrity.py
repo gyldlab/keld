@@ -31,6 +31,16 @@ SENTINELS = (
     "UNQUALIFIED_PROVIDER_ELECTRON",
     "UNQUALIFIED_PROVIDER_KIPC",
 )
+SELECTED_FILES = (
+    FIXTURE + "/package.json",
+    FIXTURE + "/keld.build.ts",
+    "packages/@keld/kipc/scripts/package-artifacts.ts",
+    "packages/@keld/api/package.json",
+    "packages/@keld/kipc/package.json",
+    "packages/@keld/electron/package.json",
+)
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
 def require(condition, description):
@@ -38,8 +48,8 @@ def require(condition, description):
         raise ValueError(description)
 
 
-def read_json(path):
-    return json.loads(path.read_text("utf8"))
+def read_json(content):
+    return json.loads(content)
 
 
 def git(source, *args):
@@ -52,8 +62,7 @@ def git(source, *args):
 
 
 def immutable_selected_bytes(source, selected, relative):
-    # Read the immutable selected Git blob, not an uncommitted worktree copy.
-    # Both fixture files participate in the independent source/lock receipt.
+    # Capture a selected Git blob once, independently of the mutable worktree.
     result = subprocess.run(
         ["git", "-C", str(source), "show", selected + ":" + relative],
         capture_output=True, check=False,
@@ -62,32 +71,127 @@ def immutable_selected_bytes(source, selected, relative):
     return result.stdout
 
 
-def ensure_regular(path, label):
-    require(not path.is_symlink() and path.is_file(), label + ": missing or linked file")
-    require(stat.S_ISREG(path.lstat().st_mode), label + ": not a regular file")
+def open_owned(root, relative, label, directory=False):
+    """Pin every component beneath the named root without following links."""
+    parts = Path(relative).parts
+    require(parts and not Path(relative).is_absolute() and
+            all(part not in {"", ".", ".."} for part in parts),
+            label + ": unsafe relative path")
+    try:
+        parent = os.open(root, DIRECTORY_FLAGS)
+    except OSError as error:
+        raise ValueError(label + ": unsafe directory root: " + str(error)) from error
+    try:
+        for index, component in enumerate(parts):
+            is_dir = directory or index < len(parts) - 1
+            try:
+                opened = os.open(
+                    component, DIRECTORY_FLAGS if is_dir else FILE_FLAGS, dir_fd=parent,
+                )
+            except OSError as error:
+                kind = "directory" if is_dir else "file"
+                raise ValueError(
+                    label + ": unsafe " + kind + " component " + component + ": " +
+                    str(error),
+                ) from error
+            os.close(parent)
+            parent = opened
+        return parent
+    except BaseException:
+        os.close(parent)
+        raise
+
+
+def read_owned_file(root, relative, label):
+    """Return a stable copy and inode identity, rejecting external hardlinks."""
+    fd = open_owned(root, relative, label)
+    with os.fdopen(fd, "rb") as opened:
+        before = os.fstat(opened.fileno())
+        require(stat.S_ISREG(before.st_mode), label + ": not a regular file")
+        require(before.st_nlink == 1, label + ": uncustodied hardlink")
+        require(before.st_size <= MAX_ARCHIVE, label + ": file too large")
+        content = opened.read(MAX_ARCHIVE + 1)
+        after = os.fstat(opened.fileno())
+    def identity(row):
+        return (
+            row.st_dev, row.st_ino, row.st_size, row.st_mtime_ns, row.st_ctime_ns,
+            row.st_mode, row.st_nlink,
+        )
+    require(identity(before) == identity(after) and len(content) == before.st_size,
+            label + ": file changed while reading")
+    return content, identity(after), stat.S_IMODE(after.st_mode)
+
+
+def installed_inventory(root, location, label):
+    """Inventory installed files and directories through no-follow directory FDs."""
+    found = set()
+    directories = {}
+
+    def visit(fd, prefix):
+        for item in os.listdir(fd):
+            require(item not in {"", ".", ".."}, label + ": unsafe directory member")
+            relative = prefix + item
+            info = os.stat(item, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode):
+                mode = stat.S_IMODE(info.st_mode)
+                require(mode & 0o022 == 0, label + ": unsafe installed directory mode")
+                directories[relative] = mode
+                child = os.open(item, DIRECTORY_FLAGS, dir_fd=fd)
+                try:
+                    visit(child, relative + "/")
+                finally:
+                    os.close(child)
+            else:
+                require(stat.S_ISREG(info.st_mode), label + ": installed member linked or special")
+                found.add(relative)
+            require(len(found) + len(directories) <= MAX_MEMBERS,
+                    label + ": excessive installed inventory")
+
+    fd = open_owned(root, location, label, directory=True)
+    try:
+        root_mode = stat.S_IMODE(os.fstat(fd).st_mode)
+        require(root_mode & 0o022 == 0, label + ": unsafe installed directory mode")
+        visit(fd, "")
+    finally:
+        os.close(fd)
+    return found, directories
 
 
 def archive_members(data, label):
     require(0 < len(data) <= MAX_ARCHIVE, label + ": archive size outside bound")
     files = {}
+    directories = {}
+    seen = {}
     total = 0
     with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as archive:
         members = archive.getmembers()
         require(0 < len(members) <= MAX_MEMBERS, label + ": archive member count outside bound")
         for member in members:
             if member.isdir() and member.name in {"package", "package/"}:
+                require(member.mode & ~0o777 == 0 and member.mode & 0o022 == 0,
+                        label + ": unsafe archive root directory mode")
                 continue
             require(member.name.startswith("package/"), label + ": archive escaped package root")
             require("\\" not in member.name and "\x00" not in member.name,
                     label + ": unsafe archive member path")
-            parts = member.name.split("/")[1:]
+            normalized = member.name[:-1] if member.isdir() and member.name.endswith("/") else member.name
+            parts = normalized.split("/")[1:]
             require(bool(parts) and all(p not in {"", ".", ".."} for p in parts),
                     label + ": unsafe archive member path")
             relative = "/".join(parts)
-            require(relative not in files, label + ": duplicate archive member")
+            kind = "directory" if member.isdir() else "file"
+            if relative in seen:
+                require(seen[relative] == kind, label + ": archive file/directory collision")
+                raise ValueError(label + ": duplicate archive member")
+            seen[relative] = kind
             if member.isdir():
+                require(member.mode & ~0o777 == 0 and member.mode & 0o022 == 0,
+                        label + ": unsafe archive directory mode")
+                require(member.size == 0, label + ": archive directory has data")
+                directories[relative] = member.mode & 0o777
                 continue
             require(member.isfile(), label + ": non-regular archive member")
+            require(not member.name.endswith("/"), label + ": unsafe archive file path")
             require(0 <= member.size <= MAX_MEMBER, label + ": oversized archive member")
             require(member.mode & ~0o777 == 0, label + ": invalid archive member mode")
             opened = archive.extractfile(member)
@@ -97,25 +201,29 @@ def archive_members(data, label):
             total += len(content)
             require(total <= MAX_ARCHIVE, label + ": excessive expanded bytes")
             files[relative] = (content, member.mode & 0o777)
+    # The archive may omit explicit parent entries, but every file parent must
+    # exist in the installed tree. Empty explicit directories must also exist.
+    for relative in [*files, *directories]:
+        parts = relative.split("/")
+        for index in range(1, len(parts)):
+            parent = "/".join(parts[:index])
+            require(parent not in files, label + ": archive file/directory collision")
+            directories.setdefault(parent, None)
     require("package.json" in files, label + ": missing package.json")
-    return files
+    return files, directories, len(members)
 
 
-def compare_installed(package_root, files, label):
-    require(package_root.is_dir() and not package_root.is_symlink(),
-            label + ": installed provider directory missing or linked")
-    found = set()
-    for directory, directories, filenames in os.walk(package_root, followlinks=False):
-        base = Path(directory)
-        for item in directories:
-            require(not (base / item).is_symlink(), label + ": installed directory symlink")
-        for item in filenames:
-            path = base / item
-            require(not path.is_symlink(), label + ": installed member symlink")
-            relative = path.relative_to(package_root).as_posix()
-            found.add(relative)
+def compare_installed(candidate, location, files, archive_directories, label):
+    found, actual_directories = installed_inventory(candidate, location, label)
     require(found == set(files), label + ": unexpected or absent installed members: " +
             ",".join(sorted(found ^ set(files))[:12]))
+    require(set(actual_directories) == set(archive_directories),
+            label + ": unexpected or absent installed directories: " +
+            ",".join(sorted(set(actual_directories) ^ set(archive_directories))[:12]))
+    for name, mode in archive_directories.items():
+        if mode is not None:
+            require(actual_directories[name] == mode,
+                    label + ": installed directory mode changed: " + name)
     rows = []
     # Core graph_contract.rs:1922-1948 owns the canonical provider fingerprint.
     # This independent reader computes the same *candidate* data over physical
@@ -124,11 +232,10 @@ def compare_installed(package_root, files, label):
     for name, (archive_bytes, expected_mode) in sorted(
         files.items(), key=lambda item: item[0].encode("utf8")
     ):
-        installed = package_root / name
-        ensure_regular(installed, label + " installed " + name)
-        physical = installed.read_bytes()
+        physical, _, mode = read_owned_file(
+            candidate, location + "/" + name, label + " installed " + name,
+        )
         require(physical == archive_bytes, label + ": installed member bytes changed: " + name)
-        mode = stat.S_IMODE(installed.stat().st_mode)
         require(mode == expected_mode, label + ": installed member mode changed: " + name)
         rows.append({"path": name, "sha256": sha256(physical).hexdigest(), "mode": oct(mode)})
         # Core's sorted GraphDocument row algorithm (no file-mode bytes):
@@ -149,28 +256,32 @@ def validate(source, selected, candidate, repro):
     git(source, "diff", "--quiet", selected, "HEAD", "--", "packages/@keld")
     require(not git(source, "status", "--porcelain", "--", "packages/@keld"),
             "source package files have unpublished edits")
-    producer = source / "packages/@keld/kipc/scripts/package-artifacts.ts"
-    ensure_regular(producer, "selected source producer")
-    selected_package = source / FIXTURE / "package.json"
-    selected_build = source / FIXTURE / "keld.build.ts"
-    ensure_regular(selected_package, "source fixture")
-    ensure_regular(selected_build, "source build")
-    for relative in (FIXTURE + "/package.json", FIXTURE + "/keld.build.ts"):
-        physical = source / relative
+    # These Git blobs are captured exactly once for this invocation. The
+    # physical tree must match both initially and at the final receipt boundary;
+    # no selected source digest or sentinel is sourced from a later path read.
+    immutable = {}
+    initial_identities = {}
+    for relative in SELECTED_FILES:
+        selected_bytes = immutable_selected_bytes(source, selected, relative)
+        physical, identity, _ = read_owned_file(
+            source, relative, "selected source " + relative,
+        )
         require(
-            physical.read_bytes() == immutable_selected_bytes(source, selected, relative),
+            physical == selected_bytes,
             "selected source fixture changed after selected commit: " + relative,
         )
-    require(all(marker in selected_build.read_text("utf8") for marker in SENTINELS),
+        immutable[relative] = selected_bytes
+        initial_identities[relative] = identity
+    selected_package = immutable[FIXTURE + "/package.json"]
+    selected_build = immutable[FIXTURE + "/keld.build.ts"]
+    require(all(marker in selected_build.decode("utf8") for marker in SENTINELS),
             "source fixture no longer has the five UNQUALIFIED sentinels")
-    project_package = candidate / "package.json"
-    ensure_regular(project_package, "candidate source manifest")
-    require(project_package.read_bytes() == selected_package.read_bytes(),
+    project_package, _, _ = read_owned_file(candidate, "package.json", "candidate source manifest")
+    require(project_package == selected_package,
             "candidate package.json differs from selected source")
     manifest = read_json(project_package)
-    lock_path = candidate / "package-lock.json"
-    ensure_regular(lock_path, "candidate lock")
-    lock = read_json(lock_path)
+    lock_content, _, _ = read_owned_file(candidate, "package-lock.json", "candidate lock")
+    lock = read_json(lock_content)
     require(lock.get("lockfileVersion") == 3 and lock.get("requires") is True,
             "candidate lock is not npm lock v3")
     require(lock.get("name") == manifest.get("name") and lock.get("version") == manifest.get("version"),
@@ -181,9 +292,9 @@ def validate(source, selected, candidate, repro):
     require(rows[""].get("dependencies") == manifest.get("dependencies"),
             "candidate lock root dependencies disagree with source alias")
 
-    api = read_json(source / "packages/@keld/api/package.json")
-    kipc = read_json(source / "packages/@keld/kipc/package.json")
-    electron = read_json(source / "packages/@keld/electron/package.json")
+    api = read_json(immutable["packages/@keld/api/package.json"])
+    kipc = read_json(immutable["packages/@keld/kipc/package.json"])
+    electron = read_json(immutable["packages/@keld/electron/package.json"])
     node_version = electron["dependencies"]["@types/node"]
     undici_row = rows.get("node_modules/undici-types", {})
     undici_version = undici_row.get("version")
@@ -223,17 +334,16 @@ def validate(source, selected, candidate, repro):
                 name + ": lock contains unqualified install script metadata")
         require(row.get("resolved") == "file:vendor/" + filename,
                 name + ": resolved path must select the exact local archive")
-        archive = candidate / "vendor" / filename
-        duplicate = repro / filename
-        ensure_regular(archive, name + " archive")
-        ensure_regular(duplicate, name + " reproduced archive")
-        packed = archive.read_bytes()
-        require(packed == duplicate.read_bytes(),
+        packed, _, _ = read_owned_file(
+            candidate, "vendor/" + filename, name + " archive",
+        )
+        reproduced, _, _ = read_owned_file(repro, filename, name + " reproduced archive")
+        require(packed == reproduced,
                 name + ": cross-CWD archive reproducibility mismatch")
         sri = "sha512-" + base64.b64encode(sha512(packed).digest()).decode("ascii")
         require(row.get("integrity") == sri,
                 name + ": lock integrity does not match actual archive")
-        files = archive_members(packed, name)
+        files, archive_directories, archive_entry_count = archive_members(packed, name)
         packed_manifest = json.loads(files["package.json"][0])
         require(packed_manifest.get("name") == name and
                 packed_manifest.get("version") == row["version"],
@@ -251,22 +361,32 @@ def validate(source, selected, candidate, repro):
             require(b"KELD_KIPC_TEST_HOOKS" not in transport and
                     b"openWorkerLinkForTest" not in transport,
                     "KIPC release transport retains test hooks")
-        witness, candidate_core_tree = compare_installed(candidate / location, files, name)
+        witness, candidate_core_tree = compare_installed(
+            candidate, location, files, archive_directories, name,
+        )
         row_receipt = {
             "name": name, "lockRow": location, "resolved": row["resolved"],
             "archiveSha256": sha256(packed).hexdigest(), "archiveSha512Integrity": sri,
-            "memberCount": len(files), "installedByteModeWitness": witness,
+            "memberCount": archive_entry_count, "installedByteModeWitness": witness,
         }
         if name in {"@keld/electron", "@keld/api", "@keld/kipc"}:
             row_receipt["candidateCoreUnpackedTreeSha256"] = candidate_core_tree
         receipts.append(row_receipt)
+    for relative, selected_bytes in immutable.items():
+        physical, identity, _ = read_owned_file(
+            source, relative, "selected source " + relative,
+        )
+        require(physical == selected_bytes and identity == initial_identities[relative],
+                "selected source changed during verification: " + relative)
     return {
         "schema": "keld.gh1404-b3-source-receipt/v1",
         "status": "UNQUALIFIED_SOURCE_ONLY",
         "selectedSourceHead": selected,
-        "producerSourceSha256": sha256(producer.read_bytes()).hexdigest(),
-        "selectedManifestSha256": sha256(selected_package.read_bytes()).hexdigest(),
-        "candidateLockSha256": sha256(lock_path.read_bytes()).hexdigest(),
+        "producerSourceSha256": sha256(
+            immutable["packages/@keld/kipc/scripts/package-artifacts.ts"]
+        ).hexdigest(),
+        "selectedManifestSha256": sha256(selected_package).hexdigest(),
+        "candidateLockSha256": sha256(lock_content).hexdigest(),
         "allFivePinsRemainUnqualified": True,
         "note": "Core-format provider digests are derived from unqualified physical input bytes; "
                 "independent source-owner selection, signed Host/Pack/Guard and installed "
@@ -285,10 +405,11 @@ def main():
     args = parser.parse_args()
     try:
         receipt = validate(
-            args.source_root.resolve(), args.selected_revision,
-            args.candidate_root.resolve(), args.repro_dir.resolve(),
+            args.source_root, args.selected_revision,
+            args.candidate_root, args.repro_dir,
         )
-    except (ValueError, OSError, tarfile.TarError, KeyError, TypeError, json.JSONDecodeError) as error:
+    except (ValueError, OSError, UnicodeError, tarfile.TarError, KeyError, TypeError,
+            json.JSONDecodeError) as error:
         print("B3_CANDIDATE_REFUSED: " + str(error), file=sys.stderr)
         return 2
     result = json.dumps(receipt, sort_keys=True, indent=2) + "\n"
