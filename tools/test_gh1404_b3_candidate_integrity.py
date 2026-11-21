@@ -46,6 +46,7 @@ class CandidateIntegrityTest(unittest.TestCase):
         self.repro = root / "second"
         self.project.mkdir()
         self.repro.mkdir()
+        self.source = SOURCE
         (self.project / "vendor").mkdir()
         source_manifest = SOURCE / "crates/keld-cli/tests/fixtures/gh1404-minimal-app/package.json"
         shutil.copyfile(source_manifest, self.project / "package.json")
@@ -107,7 +108,7 @@ class CandidateIntegrityTest(unittest.TestCase):
 
     def check(self, expected_ok, message=""):
         result = subprocess.run(
-            [sys.executable, str(VERIFIER), "--source-root", str(SOURCE),
+            [sys.executable, str(VERIFIER), "--source-root", str(self.source),
              "--selected-revision", SELECTED, "--candidate-root", str(self.project),
              "--repro-dir", str(self.repro)],
             check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -117,9 +118,73 @@ class CandidateIntegrityTest(unittest.TestCase):
             self.assertIn(message, result.stderr + result.stdout)
         return result
 
+    def isolated_selected_source(self):
+        # A separate Git repository with shared read-only object storage avoids
+        # registering or mutating another worker's Git worktree/index.
+        checkout = Path(self.temp.name) / "immutable-source-fixture"
+        commands = [
+            ["git", "clone", "--shared", "--no-checkout", str(SOURCE), str(checkout)],
+            ["git", "-C", str(checkout), "sparse-checkout", "init", "--cone"],
+            [
+                "git", "-C", str(checkout), "sparse-checkout", "set",
+                "packages/@keld", "crates/keld-cli/tests/fixtures/gh1404-minimal-app",
+            ],
+            ["git", "-C", str(checkout), "checkout", "--detach", SELECTED],
+        ]
+        for command in commands:
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.source = checkout
+
+    def test_refuses_uncommitted_post_selected_build_fixture(self):
+        self.isolated_selected_source()
+        changed = self.source / "crates/keld-cli/tests/fixtures/gh1404-minimal-app/keld.build.ts"
+        with changed.open("a", encoding="utf8") as writer:
+            writer.write("\n// independently unapproved source modification\n")
+        self.check(False, "selected source fixture")
+
+    def test_refuses_matching_modified_source_and_candidate_package(self):
+        self.isolated_selected_source()
+        selected = self.source / "crates/keld-cli/tests/fixtures/gh1404-minimal-app/package.json"
+        content = json.loads(selected.read_text("utf8"))
+        content["reviewerUnapprovedField"] = "foreign"
+        modified = json.dumps(content, indent=2) + "\n"
+        selected.write_text(modified, encoding="utf8")
+        (self.project / "package.json").write_text(modified, encoding="utf8")
+        self.check(False, "selected source fixture")
+
     def test_healthy_sealed_candidate(self):
         result = self.check(True)
         self.assertIn("UNQUALIFIED_SOURCE_ONLY", result.stdout)
+
+    def test_core_provider_fingerprint_matches_pinned_two_file_vector(self):
+        # Reference vector from the Core graph contract: SHA256 of each
+        # sorted relative path + NUL + decimal size + NUL + raw SHA256 + NUL.
+        # The two-file test KIPC fixture has no archive-local metadata noise.
+        actual = json.loads(self.check(True).stdout)
+        kipc = next(p for p in actual["packages"] if p["name"] == "@keld/kipc")
+        self.assertEqual(
+            kipc["candidateCoreUnpackedTreeSha256"],
+            "3bff413379d590bd7a7267613a6a19d8d1ea3d87f4313bfe4c506e9a1fdad2b2",
+        )
+        self.assertEqual(actual["status"], "UNQUALIFIED_SOURCE_ONLY")
+
+    def test_self_consistent_unapproved_archive_changes_candidate_core_fingerprint(self):
+        baseline = json.loads(self.check(True).stdout)
+        baseline_kipc = next(p for p in baseline["packages"] if p["name"] == "@keld/kipc")
+        spec = next(row for row in self.specs if row[0] == "kipc")
+        self._replace_package(
+            spec,
+            {"entry.js": b"export const provenance = 'unqualified variant';\n"},
+        )
+        self._write_lock()
+        changed = json.loads(self.check(True).stdout)
+        changed_kipc = next(p for p in changed["packages"] if p["name"] == "@keld/kipc")
+        self.assertNotEqual(
+            baseline_kipc["candidateCoreUnpackedTreeSha256"],
+            changed_kipc["candidateCoreUnpackedTreeSha256"],
+        )
+        self.assertEqual(changed["status"], "UNQUALIFIED_SOURCE_ONLY")
 
     def test_rejects_changed_installed_file(self):
         (self.project / "node_modules/@keld/api/entry.js").write_text("modified\n")

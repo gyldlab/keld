@@ -51,6 +51,17 @@ def git(source, *args):
     return completed.stdout.strip()
 
 
+def immutable_selected_bytes(source, selected, relative):
+    # Read the immutable selected Git blob, not an uncommitted worktree copy.
+    # Both fixture files participate in the independent source/lock receipt.
+    result = subprocess.run(
+        ["git", "-C", str(source), "show", selected + ":" + relative],
+        capture_output=True, check=False,
+    )
+    require(result.returncode == 0, "selected source fixture Git blob missing: " + relative)
+    return result.stdout
+
+
 def ensure_regular(path, label):
     require(not path.is_symlink() and path.is_file(), label + ": missing or linked file")
     require(stat.S_ISREG(path.lstat().st_mode), label + ": not a regular file")
@@ -106,7 +117,13 @@ def compare_installed(package_root, files, label):
     require(found == set(files), label + ": unexpected or absent installed members: " +
             ",".join(sorted(found ^ set(files))[:12]))
     rows = []
-    for name, (archive_bytes, expected_mode) in sorted(files.items()):
+    # Core graph_contract.rs:1922-1948 owns the canonical provider fingerprint.
+    # This independent reader computes the same *candidate* data over physical
+    # installed file bytes; a matching value is not an owner approval or grant.
+    core_fingerprint = sha256()
+    for name, (archive_bytes, expected_mode) in sorted(
+        files.items(), key=lambda item: item[0].encode("utf8")
+    ):
         installed = package_root / name
         ensure_regular(installed, label + " installed " + name)
         physical = installed.read_bytes()
@@ -114,9 +131,14 @@ def compare_installed(package_root, files, label):
         mode = stat.S_IMODE(installed.stat().st_mode)
         require(mode == expected_mode, label + ": installed member mode changed: " + name)
         rows.append({"path": name, "sha256": sha256(physical).hexdigest(), "mode": oct(mode)})
+        # Core's sorted GraphDocument row algorithm (no file-mode bytes):
+        # relative UTF-8 path, decimal length and *raw* SHA-256, each NUL-terminated.
+        core_fingerprint.update(name.encode("utf8") + b"\0")
+        core_fingerprint.update(str(len(physical)).encode("ascii") + b"\0")
+        core_fingerprint.update(sha256(physical).digest() + b"\0")
     # A reviewer-defined file/mode witness, NOT Keld's shipping provider-tree digest.
     witness = sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return witness
+    return witness, core_fingerprint.hexdigest()
 
 
 def validate(source, selected, candidate, repro):
@@ -133,6 +155,12 @@ def validate(source, selected, candidate, repro):
     selected_build = source / FIXTURE / "keld.build.ts"
     ensure_regular(selected_package, "source fixture")
     ensure_regular(selected_build, "source build")
+    for relative in (FIXTURE + "/package.json", FIXTURE + "/keld.build.ts"):
+        physical = source / relative
+        require(
+            physical.read_bytes() == immutable_selected_bytes(source, selected, relative),
+            "selected source fixture changed after selected commit: " + relative,
+        )
     require(all(marker in selected_build.read_text("utf8") for marker in SENTINELS),
             "source fixture no longer has the five UNQUALIFIED sentinels")
     project_package = candidate / "package.json"
@@ -223,12 +251,15 @@ def validate(source, selected, candidate, repro):
             require(b"KELD_KIPC_TEST_HOOKS" not in transport and
                     b"openWorkerLinkForTest" not in transport,
                     "KIPC release transport retains test hooks")
-        witness = compare_installed(candidate / location, files, name)
-        receipts.append({
+        witness, candidate_core_tree = compare_installed(candidate / location, files, name)
+        row_receipt = {
             "name": name, "lockRow": location, "resolved": row["resolved"],
             "archiveSha256": sha256(packed).hexdigest(), "archiveSha512Integrity": sri,
             "memberCount": len(files), "installedByteModeWitness": witness,
-        })
+        }
+        if name in {"@keld/electron", "@keld/api", "@keld/kipc"}:
+            row_receipt["candidateCoreUnpackedTreeSha256"] = candidate_core_tree
+        receipts.append(row_receipt)
     return {
         "schema": "keld.gh1404-b3-source-receipt/v1",
         "status": "UNQUALIFIED_SOURCE_ONLY",
@@ -237,7 +268,9 @@ def validate(source, selected, candidate, repro):
         "selectedManifestSha256": sha256(selected_package.read_bytes()).hexdigest(),
         "candidateLockSha256": sha256(lock_path.read_bytes()).hexdigest(),
         "allFivePinsRemainUnqualified": True,
-        "note": "Reviewer file/mode witnesses are not canonical Host/Core graph approvals.",
+        "note": "Core-format provider digests are derived from unqualified physical input bytes; "
+                "independent source-owner selection, signed Host/Pack/Guard and installed "
+                "graph admission remain unproved.",
         "packages": receipts,
     }
 
