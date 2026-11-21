@@ -30,6 +30,18 @@ if (process.env.KELD_GH451_MUTANT === "drop-close-suppression")
     "const original = pendingOriginalQuitClose;",
     "const original = undefined;",
   );
+if (process.env.KELD_GH451_MUTANT === "unsafe-zero-terminal") {
+  // The tempting one-line completion admits Quit from a JS zero snapshot.
+  // The independent negative controls below must reject this when no
+  // matching native close arrived or a Host Create is still Opening.
+  const original =
+    "      pendingOriginalQuitClose = undefined;\n      return;\n    }\n  }\n  // Only an admitted Quit suppresses this notification.";
+  expect(sourceBodies.includes(original)).toBe(true);
+  sourceBodies = sourceBodies.replace(
+    original,
+    '      pendingOriginalQuitClose = undefined;\n      if (!emitCancelable("will-quit")) void apiApp.quit().then(() => emit("quit"));\n      return;\n    }\n  }\n  // Only an admitted Quit suppresses this notification.',
+  );
+}
 const executable = new Bun.Transpiler({ loader: "ts" }).transformSync(
   sourceBodies,
 );
@@ -46,11 +58,13 @@ function fixture() {
 const trace = [];
 let nativeAlive = true;
 let replacementAlive = false;
+let openingReserved = false;
 let pendingClose = null;
 let generationCurrent = true;
 let documentCurrent = true;
 let vetoWillWithTemporaryClose = false;
 let vetoBeforeQuit = false;
+let observeWindowAllClosed = true;
 let enqueueRetryAfterWillVeto = false;
 let queuedRetry = null;
 let requestCalls = 0;
@@ -86,7 +100,7 @@ function emit(name, event) {
   }
   return false;
 }
-function hasListeners(name) { return name === "window-all-closed"; }
+function hasListeners(name) { return name === "window-all-closed" && observeWindowAllClosed; }
 function liveWindowSnapshots() {
   return [...(nativeAlive ? [{window: selectedWindow, host_destroyed: false}] : []),
           ...(replacementAlive ? [{window: {id: 8, incarnation: 259n}, host_destroyed: false}] : [])];
@@ -115,6 +129,7 @@ function captureOriginalWindowQuitScope(ref) {
 function linkError(code, detail) { return new Error(code + ": " + detail); }
 function ignoreIfUnawaited() {}
 function observeReady() { return Promise.resolve(); }
+const app = { quit: () => quit() };
 ${executable}
     `,
     ctx,
@@ -158,6 +173,66 @@ test("GH531-34: matching CloseRequested cannot lift quit suppression before Host
   }).toEqual({ trace: ["before-quit"], terminalCalls: 0 });
   // When full GH451 choreography is approved, a separate owner must verify
   // will-quit, terminal Quit and native teardown; none is claimed here.
+});
+
+test("GH451 AC2 prerequisite: clean original Quit advances only after Destroyed and zero census", async () => {
+  const f = fixture();
+  const first = f.run<Promise<void>>("quit()");
+  expect(f.read<string[]>("trace")).toEqual(["before-quit"]);
+  expect(f.read<number>("requestCalls")).toBe(1);
+
+  // The Host accepted RequestClose and dispatched the exact native close
+  // sequence. Neither receipt is a physical Destroyed or terminal authority.
+  f.run("pendingClose = 3n; joinOriginalQuitBeforeClose(selectedWindow, 3n)");
+  f.run("resolveClose({variant:'CloseRequested',close_seq:3n})");
+  await first;
+  expect(f.read<string[]>("trace")).toEqual(["before-quit"]);
+  expect(f.read<number>("terminalCalls")).toBe(0);
+
+  // The controlled Host fact now reports physical destruction; the exact
+  // selected original is gone, and the current Source mirror reads zero.
+  // The real Host must also serialize a final registry/Create-fence decision.
+  f.run(
+    "nativeAlive = false; pendingClose = null; noteOriginalQuitWindowDestroyed(selectedWindow); onLastWindowClosed()",
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(f.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "will-quit",
+    "terminal",
+    "quit",
+  ]);
+  expect(f.read<number>("terminalCalls")).toBe(1);
+});
+
+test("GH451 AC2/AC8: two live windows cannot shortcut per-window close or terminate", async () => {
+  const f = fixture();
+  f.run("replacementAlive = true");
+  await expect(f.run<Promise<void>>("quit()")).rejects.toThrow(
+    "KELD-COMPAT-012",
+  );
+  expect(f.read<string[]>("trace")).toEqual(["before-quit"]);
+  expect(f.read<number>("requestCalls")).toBe(0);
+  expect(f.read<number>("terminalCalls")).toBe(0);
+});
+
+test("GH451 AC8/AC9: an unreported Host Opening reservation blocks a stale-zero terminal", async () => {
+  const f = fixture();
+  const first = f.run<Promise<void>>("quit()");
+  f.run("pendingClose = 3n; joinOriginalQuitBeforeClose(selectedWindow, 3n)");
+  f.run("resolveClose({variant:'CloseRequested',close_seq:3n})");
+  await first;
+
+  // Host may admit a concurrent Create before the terminal fence. An Opening
+  // reservation has no Created fact in the Electron Source.all() mirror yet;
+  // it must be checked under the actual Host registry owner, not guessed away.
+  f.run(
+    "openingReserved = true; nativeAlive = false; noteOriginalQuitWindowDestroyed(selectedWindow); onLastWindowClosed()",
+  );
+  await Promise.resolve();
+  expect(f.read<string[]>("trace")).toEqual(["before-quit"]);
+  expect(f.read<number>("terminalCalls")).toBe(0);
 });
 
 test("GH531-34: RequestClose RPC success alone is not native Destroyed", async () => {
@@ -252,6 +327,34 @@ test("controlled Host Veto keeps dirty window; later user close may emit window-
     "before-quit",
     "window-all-closed",
   ]);
+});
+
+test("GH451 AC4: dirty veto followed by saved Destroyed permits a second before-quit", async () => {
+  const f = fixture();
+  const first = f.run<Promise<void>>("quit()");
+  f.run("pendingClose = 3n; joinOriginalQuitBeforeClose(selectedWindow, 3n)");
+  f.run("resolveClose({variant:'CloseRequested',close_seq:3n})");
+  await first;
+  f.run("pendingClose = null; noteOriginalQuitVetoApplied(selectedWindow, 3n)");
+  expect(f.read<string[]>("trace")).toEqual(["before-quit"]);
+  expect(f.read<number>("terminalCalls")).toBe(0);
+
+  // A later save and successful user Destroyed is a different close action.
+  // With no window-all-closed listener, the existing default invokes Quit
+  // again; it must not inherit the vetoed attempt's suppression.
+  f.run(
+    "observeWindowAllClosed = false; nativeAlive = false; onLastWindowClosed()",
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(f.read<string[]>("trace")).toEqual([
+    "before-quit",
+    "before-quit",
+    "will-quit",
+    "terminal",
+    "quit",
+  ]);
+  expect(f.read<number>("terminalCalls")).toBe(1);
 });
 
 test("a replacement window blocks stale LastWindowClosed and terminal Quit", async () => {
