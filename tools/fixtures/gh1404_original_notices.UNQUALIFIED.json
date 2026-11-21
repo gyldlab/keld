@@ -1,0 +1,139 @@
+{
+  "schema": "gh1404-b2-original-notice-source-preflight/v1",
+  "status": "UNQUALIFIED_SOURCE_ONLY_NOT_FOR_RELEASE",
+  "originalDesktopSourceCommit": "2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e",
+  "originalWebappSourceCommit": "24b76c2cbd55d88e354042e8d329a2e4708972bc",
+  "packSourceCommit": "43b5900a8c4f2726eae003f638a3f325d6a0f8cc",
+  "requiredFiles": [
+    {
+      "path": "LICENSE",
+      "sourceClass": "desktop",
+      "sourceRelative": "LICENSE",
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "mode": "0644"
+    },
+    {
+      "path": "node_modules/@keld/api/package.json",
+      "sourceClass": "w37",
+      "sourceRelative": "node_modules/@keld/api/package.json",
+      "sha256": "6fb36855b594718c86ab7c4b2d9f180615d4c634d9410a64a23d089a696e55a4",
+      "mode": "0644"
+    },
+    {
+      "path": "node_modules/@keld/kipc/package.json",
+      "sourceClass": "w37",
+      "sourceRelative": "node_modules/@keld/kipc/package.json",
+      "sha256": "a8d1bdfb7fa85a567d8c45577bef64d6d4f5bc4d181b623ec97ba35d669c7f23",
+      "mode": "0644"
+    },
+    {
+      "path": "node_modules/@types/node/LICENSE",
+      "sourceClass": "w37",
+      "sourceRelative": "node_modules/@types/node/LICENSE",
+      "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+      "mode": "0644"
+    },
+    {
+      "path": "node_modules/electron/package.json",
+      "sourceClass": "w37",
+      "sourceRelative": "node_modules/electron/package.json",
+      "sha256": "a34e0e12934c0518121544c65ff96299ecfad922af1e1204f9d5ef0bc4c30067",
+      "mode": "0644"
+    },
+    {
+      "path": "node_modules/undici-types/LICENSE",
+      "sourceClass": "w37",
+      "sourceRelative": "node_modules/undici-types/LICENSE",
+      "sha256": "a6db8096b2707bc0102d256917d4d33f298ba36d8c3f25de067a2b5bb379db27",
+      "mode": "0644"
+    },
+    {
+      "path": "web/LICENSE",
+      "sourceClass": "webapp",
+      "sourceRelative": "LICENSE",
+      "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1",
+      "mode": "0644"
+    },
+    {
+      "path": "web/img/LICENSE",
+      "sourceClass": "w37",
+      "sourceRelative": "web/img/LICENSE",
+      "sha256": "55f8931a59e1f6e3ffff6c950c44339981c4806925ac0d97517a71164b0ca2ea",
+      "mode": "0644"
+    },
+    {
+      "path": "web/js/libavoid-js/LICENSE",
+      "sourceClass": "w37",
+      "sourceRelative": "web/js/libavoid-js/LICENSE",
+      "sha256": "6da7ddf40cfea6f568961825b14478e879875f6ad033fad57889ae5bd52103f4",
+      "mode": "0644"
+    },
+    {
+      "path": "web/js/libavoid-js/README.md",
+      "sourceClass": "w37",
+      "sourceRelative": "web/js/libavoid-js/README.md",
+      "sha256": "bfe149a4a8466f30855eb2c4522dd56b7dc1dea2cf6826e71594b0bae5f99016",
+      "mode": "0644"
+    },
+    {
+      "path": "web/js/libavoid-js/libavoid.min.js",
+      "sourceClass": "w37",
+      "sourceRelative": "web/js/libavoid-js/libavoid.min.js",
+      "sha256": "1c963a8f53b464a87c2fba3dc304a720d924fdcda4737cfd950e33f6a4c41c1d",
+      "mode": "0644"
+    },
+    {
+      "path": "web/shapes/LICENSE",
+      "sourceClass": "w37",
+      "sourceRelative": "web/shapes/LICENSE",
+      "sha256": "55f8931a59e1f6e3ffff6c950c44339981c4806925ac0d97517a71164b0ca2ea",
+      "mode": "0644"
+    },
+    {
+      "path": "web/stencils/LICENSE",
+      "sourceClass": "w37",
+      "sourceRelative": "web/stencils/LICENSE",
+      "sha256": "f4098ff053b5954abbf69b15811ef06cd277847ca49934beda355c3d841ebdac",
+      "mode": "0644"
+    },
+    {
+      "path": "web/templates/LICENSE",
+      "sourceClass": "w37",
+      "sourceRelative": "web/templates/LICENSE",
+      "sha256": "ee8790799bd0e807be1058ab1db714b61d5908ded4f8ed3c239f9827c52c1076",
+      "mode": "0644"
+    }
+  ],
+  "providerNoticeDecisions": {
+    "@keld/api": {
+      "selectedLicense": null,
+      "noticePath": null,
+      "independentCodeownerUrl": null,
+      "correspondingSourceUrl": null,
+      "status": "UNQUALIFIED"
+    },
+    "@keld/electron": {
+      "selectedLicense": null,
+      "noticePath": null,
+      "independentCodeownerUrl": null,
+      "correspondingSourceUrl": null,
+      "status": "UNQUALIFIED"
+    },
+    "@keld/kipc": {
+      "selectedLicense": null,
+      "noticePath": null,
+      "independentCodeownerUrl": null,
+      "correspondingSourceUrl": null,
+      "status": "UNQUALIFIED"
+    }
+  },
+  "libavoidCorrespondingSource": {
+    "revision": null,
+    "relinkMethod": null,
+    "sourceOfferUrl": null,
+    "independentLegalDecisionUrl": null,
+    "status": "UNQUALIFIED"
+  },
+  "publisherLegalDecisionUrl": null,
+  "sourceSelectionApprovalUrl": null
+}
