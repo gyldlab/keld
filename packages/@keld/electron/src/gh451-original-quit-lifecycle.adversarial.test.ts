@@ -59,6 +59,7 @@ const trace = [];
 let nativeAlive = true;
 let replacementAlive = false;
 let openingReserved = false;
+let reserveOpeningDuringWill = false;
 let pendingClose = null;
 let generationCurrent = true;
 let documentCurrent = true;
@@ -82,6 +83,8 @@ const apiApp = {
 };
 function emit(name, event) {
   trace.push(name);
+  if (name === "will-quit" && reserveOpeningDuringWill)
+    openingReserved = true;
   if (name === "before-quit" && vetoBeforeQuit) {
     if (event.defaultPrevented !== false) throw new Error("forged defaultPrevented before veto");
     event.preventDefault();
@@ -487,6 +490,22 @@ test("GH531 criterion34 suppresses last-window notification while will-quit is a
   const f = fixture();
   f.run("nativeAlive=false; vetoWillWithTemporaryClose=true");
   await f.run<Promise<void>>("quit()");
+  expect(f.read<string[]>("trace")).toEqual(["before-quit", "will-quit"]);
+  expect(f.read<number>("terminalCalls")).toBe(0);
+});
+
+test("GH451 AC9 pending: a Host Create admitted during will-quit requires a terminal/Create fence", async () => {
+  const f = fixture();
+  // Source.all() has no Created fact. The Host's registry can independently
+  // hold a concurrent Phase::Opening from a prior authenticated Create.
+  // This controlled model does not itself prove the native admission; Core's
+  // gh451_draft_ac9_opening_create_fences_terminal_quit is its independent
+  // cross-layer source test and must pass before this design can be admitted.
+  const done = f.run<Promise<void>>(
+    "nativeAlive=false; reserveOpeningDuringWill=true; quit()",
+  );
+  await done;
+  expect(f.read<boolean>("openingReserved")).toBe(true);
   expect(f.read<string[]>("trace")).toEqual(["before-quit", "will-quit"]);
   expect(f.read<number>("terminalCalls")).toBe(0);
 });
