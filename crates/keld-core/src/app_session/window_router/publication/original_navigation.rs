@@ -207,6 +207,23 @@ impl WindowEmitter<'_, '_> {
         if let Some(receipt) = receipt {
             self.router
                 .observe_publication(self.target, receipt, self.deadline, phase)?;
+            if matches!(publication.kind, NavigationPublicationKind::Commit(_)) {
+                let promoted = self
+                    .with_registry("original commit receipt", |session, _| {
+                        Ok(session
+                            .registry
+                            .original_commit_written(self.caller(), publication))
+                    })?
+                    .unwrap_or(false);
+                if promoted {
+                    // Admission alone was not a write receipt. Promote and wake
+                    // only after this same writer actually completed the frame.
+                    self.router
+                        .primary_writer_owner()?
+                        .completed_source_progress()
+                        .map_err(|error| error.into_host_error("original commit route progress"))?;
+                }
+            }
         }
         Ok(())
     }

@@ -79,6 +79,9 @@ impl PrimaryRouterHandle {
             windows
                 .note_native_registration(&caller, request.webview(), document)
                 .map_err(|error| app_detail("renderer registration provenance", error.to_string()))
-        })
+        })?;
+        self.primary_writer_owner()?
+            .completed_source_progress()
+            .map_err(|error| error.into_host_error("renderer registration progress"))
     }
 }

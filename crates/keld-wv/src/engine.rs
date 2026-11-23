@@ -301,7 +301,9 @@ pub enum AppWindowCommand {
         context: NativeNavigationContext,
         /// The admitted selected entry's optional bounded query.
         query: OriginalEntryQuery,
-        /// The authenticated current Runtime and its actual native role fence.
+        /// One-shot admission for this exact pending Host load.
+        admission: crate::renderer_bridge::RendererRoleWitness,
+        /// The same current Runtime caller retained for exact-document startup posts.
         role: crate::renderer_bridge::RendererRoleWitness,
     },
     /// Request a maximized state. A later native fact confirms its outcome.

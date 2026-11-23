@@ -98,6 +98,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_preload(PRELOAD_BYTES)
+    }
+
+    fn with_preload(preload: &[u8]) -> Self {
         let owned = tempfile::tempdir().expect("private graph fixture");
         let root = owned.path().join("copied-app");
         fs::create_dir(&root).expect("owned copied app");
@@ -108,7 +112,7 @@ impl Fixture {
                 b"<html>different editor</html>\n",
             ),
             ("client/assets/styles.css", b"body { margin: 0; }\n"),
-            (PRELOAD, PRELOAD_BYTES),
+            (PRELOAD, preload),
             ("package.json", PACKAGE.as_bytes()),
             ("package-lock.json", LOCK.as_bytes()),
             (
@@ -139,7 +143,7 @@ impl Fixture {
             "client/assets",
             "nested/editor.html",
             PRELOAD,
-            Sha256::digest(PRELOAD_BYTES).into(),
+            Sha256::digest(preload).into(),
         )
         .expect("independent selected source data");
         Self {
@@ -708,6 +712,34 @@ pub(in crate::app_session) fn prepared_original_window_source(
     let selected = fixture.root.join(PRELOAD);
     let prepared = PreparedOriginalSource::prepare(Arc::new(graph), policy, Some(name))
         .expect("prepared verified original source");
+    (fixture.owned, Arc::new(prepared), selected)
+}
+
+/// Actual public preload registration for the opt-in Windows native route case.
+/// Default graph fixtures keep their original inert bytes and provider receipts.
+#[cfg(all(keld_core_native_renderer_main, windows))]
+pub(in crate::app_session) fn prepared_original_route_source(
+    name: keld_wv::ApplicationNameForUserAgent,
+) -> (
+    tempfile::TempDir,
+    std::sync::Arc<crate::app_session::original_webapp::PreparedOriginalSource>,
+    PathBuf,
+) {
+    use crate::app_session::original_webapp::PreparedOriginalSource;
+    use std::sync::Arc;
+
+    let fixture = Fixture::with_preload(include_bytes!(
+        "../tests/fixtures/core_original_route_preload.cjs"
+    ));
+    Fixture::write(
+        &fixture.root,
+        ORIGINAL_RUNTIME_ENTRY_PATH,
+        &windows_original_entry_bootstrap_source(MAIN).expect("canonical Windows source"),
+    );
+    let (graph, policy, _) = original_graph_and_policy(&fixture);
+    let selected = fixture.root.join(PRELOAD);
+    let prepared = PreparedOriginalSource::prepare(Arc::new(graph), policy, Some(name))
+        .expect("real original registration source");
     (fixture.owned, Arc::new(prepared), selected)
 }
 

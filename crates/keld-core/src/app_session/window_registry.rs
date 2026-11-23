@@ -20,6 +20,8 @@ use super::PrimaryLinkIdentity;
 #[cfg(windows)]
 mod native_scope;
 #[cfg(windows)]
+pub(super) use native_scope::NativeRouteChange;
+#[cfg(windows)]
 mod original_load;
 #[cfg(windows)]
 mod publication;
