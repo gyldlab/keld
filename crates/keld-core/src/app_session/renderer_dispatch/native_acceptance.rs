@@ -1,7 +1,9 @@
 //! Process-main Windows proof of the existing Core/native route owners.
 //! The controlled role uses source codecs; no complete SDK/provider claim follows.
 use super::{RendererDispatch, RendererInput, RendererOutcomes};
-use crate::app_session::graph_contract::tests::prepared_original_route_source;
+use crate::app_session::graph_contract::tests::{
+    prepared_numeric_route_source, prepared_original_route_source,
+};
 use crate::app_session::tests::accepted_primary_identity_linux::AcceptedRole;
 use crate::app_session::{
     AppReadyTrigger, AppWindowCommand, DirectPrimaryOwner, HostAppError, PrimaryCallerContext,
@@ -31,6 +33,13 @@ use controller::Controller;
 const BOUND: Duration = Duration::from_secs(35);
 type NativeFact = (NativeNavigationContext, OriginalNavigationFact);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NumericCase {
+    Allow,
+    Deny,
+    ApplicationError,
+}
+
 fn init_failed(error: &HostAppError) -> ! {
     panic!("actual Windows Init failed: {error}");
 }
@@ -42,13 +51,21 @@ pub(in crate::app_session) fn run_main() {
         Some(value) if value == "1" => true,
         Some(_) => panic!("early-listener acceptance selector must be absent or 1"),
     };
-    let roundtrip = match std::env::var_os("KELD_TEST_WINDOWS_CORE_ROUNDTRIP") {
+    let numeric = match std::env::var_os("KELD_TEST_WINDOWS_CORE_NUMERIC") {
+        None => None,
+        Some(value) if value == "allow" => Some(NumericCase::Allow),
+        Some(value) if value == "deny" => Some(NumericCase::Deny),
+        Some(value) if value == "error" => Some(NumericCase::ApplicationError),
+        Some(_) => panic!("numeric acceptance selector must be absent, allow, deny or error"),
+    };
+    let selected_roundtrip = match std::env::var_os("KELD_TEST_WINDOWS_CORE_ROUNDTRIP") {
         None => false,
         Some(value) if value == "1" => true,
         Some(_) => panic!("roundtrip acceptance selector must be absent or 1"),
     };
+    let roundtrip = selected_roundtrip || numeric.is_some();
     assert!(
-        !(early_listener && roundtrip),
+        !(early_listener && roundtrip) && !(selected_roundtrip && numeric.is_some()),
         "select one native fixture mode"
     );
     let refuse_terminal = match std::env::var_os("KELD_TEST_WINDOWS_CORE_TERMINAL_FENCE_REJECT") {
@@ -58,12 +75,19 @@ pub(in crate::app_session) fn run_main() {
     };
     let host = install_host_death_job().expect("real process-lifetime Windows custody");
     let families = WindowsPrimaryFamilies::new();
-    let (_stage, prepared, preload, guard) = prepared_original_route_source(
-        ApplicationNameForUserAgent::new(String::from("core-native-route/1.0"))
-            .expect("valid fixture application name"),
-        early_listener,
-        roundtrip,
-    );
+    let name = ApplicationNameForUserAgent::new(String::from("core-native-route/1.0"))
+        .expect("valid fixture application name");
+    let (_stage, prepared, preload, guard) = match numeric {
+        Some(case) => prepared_numeric_route_source(
+            name,
+            match case {
+                NumericCase::Allow => "allow",
+                NumericCase::Deny => "deny",
+                NumericCase::ApplicationError => "error",
+            },
+        ),
+        None => prepared_original_route_source(name, early_listener, roundtrip),
+    };
     let code_root = preload
         .parent()
         .expect("preload directory")
@@ -86,6 +110,14 @@ pub(in crate::app_session) fn run_main() {
             .arg("--define=__KELD_CORE_ROUTE_ACCEPTANCE__:true")
             .arg(format!(
                 "--define=__KELD_CORE_ROUNDTRIP_ACCEPTANCE__:{roundtrip}"
+            ))
+            .arg(format!(
+                "--define=__KELD_CORE_NUMERIC_ACCEPTANCE__:{}",
+                numeric.is_some()
+            ))
+            .arg(format!(
+                "--define=__KELD_CORE_NUMERIC_ERROR_ACCEPTANCE__:{}",
+                numeric == Some(NumericCase::ApplicationError)
             ))
             .require_runtime_process_facts()
             .windows_primary_families(families.clone()),
@@ -199,8 +231,9 @@ pub(in crate::app_session) fn run_main() {
         fact_rx,
         outcomes,
         wake,
-        early_listener || roundtrip,
+        early_listener || selected_roundtrip,
         roundtrip,
+        numeric,
     );
     let controlled = thread::spawn(move || controller.run());
     let terminal_calls = Cell::new(0_u32);
@@ -268,6 +301,14 @@ pub(in crate::app_session) fn run_main() {
         // never a cleanup receipt; process-lifetime Job custody ends descendants.
         std::process::exit(73);
     }
+    // A failure before the terminal callback must retain its original native
+    // cause for this process-main acceptance; a boolean alone hides the fault.
+    if !release_entered.get() {
+        eprintln!(
+            "KELD_CORE_NATIVE_PRE_RELEASE_FAILURE native={native:?} terminal_calls={} release_entered=false",
+            terminal_calls.get()
+        );
+    }
     assert_eq!(
         terminal_calls.get(),
         1,
@@ -296,6 +337,11 @@ pub(in crate::app_session) fn run_main() {
     println!(
         "KELD_CORE_TERMINAL_FENCE_DONE callback_calls=1 actual_native_release=true all_owners_clean=true"
     );
+    if let Some(case) = numeric {
+        println!(
+            "KELD_CORE_NUMERIC_DONE case={case:?} real_window=true authenticated_bun=true native_invoke=true original_result_posted=true consumer_return=true cleanup=true"
+        );
+    }
     if roundtrip {
         println!(
             "KELD_CORE_ROUNDTRIP_DONE actual_preflight=true actual_renderer_send=true actual_main_consumer=true addressed_native_reply=true actual_ring_release=true all_owners_clean=true"

@@ -16,6 +16,8 @@ import {
   snapshotRuntimeProcessFacts,
 } from "../../../../../../packages/@keld/kipc/src/runtime-process.generated.ts";
 import { encodeDialogRequest } from "../../../../../../packages/@keld/api/src/dialog.generated.ts";
+import { echoChannel } from "../../../../../../packages/@keld/api/src/channels.ts";
+import { resolveEchoCall } from "../../../../../../packages/@keld/api/src/echo-call.ts";
 import {
   encodeEchoRequest,
   decodeEchoResponse,
@@ -35,12 +37,20 @@ import { encodeEndpointArguments } from "../../../../../../packages/@keld/kipc/s
 
 declare const __KELD_CORE_ROUTE_ACCEPTANCE__: boolean;
 declare const __KELD_CORE_ROUNDTRIP_ACCEPTANCE__: boolean;
+declare const __KELD_CORE_NUMERIC_ACCEPTANCE__: boolean;
+declare const __KELD_CORE_NUMERIC_ERROR_ACCEPTANCE__: boolean;
 const roundtripAcceptance =
   typeof __KELD_CORE_ROUNDTRIP_ACCEPTANCE__ !== "undefined" &&
   __KELD_CORE_ROUNDTRIP_ACCEPTANCE__;
 const routeAcceptance =
   typeof __KELD_CORE_ROUTE_ACCEPTANCE__ !== "undefined" &&
   __KELD_CORE_ROUTE_ACCEPTANCE__;
+const numericAcceptance =
+  typeof __KELD_CORE_NUMERIC_ACCEPTANCE__ !== "undefined" &&
+  __KELD_CORE_NUMERIC_ACCEPTANCE__;
+const numericErrorAcceptance =
+  typeof __KELD_CORE_NUMERIC_ERROR_ACCEPTANCE__ !== "undefined" &&
+  __KELD_CORE_NUMERIC_ERROR_ACCEPTANCE__;
 
 const control = createConnection({
   host: "127.0.0.1",
@@ -57,9 +67,26 @@ const link = await WorkerLink.open({
     eventChannels: routeAcceptance
       ? [LIFECYCLE_CHANNEL, WINDOW_CHANNEL, COMPAT_CONTROL_CHANNEL]
       : [LIFECYCLE_CHANNEL],
-    callReceivers: [],
+    callReceivers: numericAcceptance ? [{ policy: "echoReceiver" }] : [],
   },
 });
+let numericEchoCalls = 0;
+if (numericAcceptance) {
+  link.setCallHandler(ECHO_CHANNEL, (payload) =>
+    resolveEchoCall(ECHO_CHANNEL, payload, async (channel, raw) => {
+      if (channel !== ECHO_CHANNEL) throw new Error("foreign numeric Echo");
+      const request = echoChannel.decodeRequest(raw);
+      if (request.message !== "native-echo" || request.count !== 17)
+        throw new Error("numeric Echo payload changed before the Bun handler");
+      numericEchoCalls += 1;
+      if (numericErrorAcceptance) throw new Error("test-selected real Echo handler failure");
+      return echoChannel.encodeResponse({
+        message: "native-echo-ok",
+        count: 18,
+      });
+    }),
+  );
+}
 if (runtimeProcessFactsSelected) {
   decodeRuntimeInitialized(
     await link.call(
@@ -127,6 +154,8 @@ for await (const command of lines) {
     control.write(
       "ROUTE_ROUNDTRIP " + JSON.stringify(await roundtrip.report()) + "\n",
     );
+  } else if (numericAcceptance && command === "ROUTE_NUMERIC_REPORT") {
+    control.write("ROUTE_NUMERIC " + JSON.stringify({ echo_calls: numericEchoCalls }) + "\n");
   } else if (command === "ECHO") {
     const response = decodeEchoResponse(
       await link.call(
