@@ -10,7 +10,10 @@
         if (response !== "original-main-response") {
           throw new Error("original request returned wrong mainResp value");
         }
-        window.electron.sendMessage("requestAck", "original-callback-consumed");
+        document.documentElement.setAttribute(
+          "data-keld-request-receipt",
+          "original-callback-consumed:original-main-response",
+        );
       },
       () => {
         throw new Error("original request took error callback");

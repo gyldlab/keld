@@ -23,8 +23,10 @@ let window: WindowRef | undefined;
 let expectedUrl: string | undefined;
 let initialRequestId: number | undefined;
 let mainRequests = 0;
-let pageAcknowledgments = 0;
 let localReplyRefusals = 0;
+let nativeCloseCallbacks = 0;
+let armedNativeClose: Promise<void> | undefined;
+let nativeCloseTimer: ReturnType<typeof setTimeout> | undefined;
 let actualSender: object | undefined;
 let actualFrame: { url: string; origin: string } | null = null;
 const response = "original-main-response";
@@ -49,11 +51,6 @@ ipcMain.on("rendererReq", (event, data) => {
   );
   localReplyRefusals += 1;
   event.reply("mainResp", { reqId: message.reqId, data: response });
-});
-ipcMain.on("requestAck", (event, value) => {
-  assert.ok(actualSender && event.sender === actualSender);
-  assert.equal(value, "original-callback-consumed");
-  assert.equal(++pageAcknowledgments, 1);
 });
 
 // Start the real authenticated lifecycle link, but let the Host start its Router
@@ -133,41 +130,41 @@ for await (const command of lines) {
     );
     assert.match(denied, /^KELD-/);
     assert.equal(mainRequests, 1);
-    assert.equal(pageAcknowledgments, 1);
     control.write("ROUTE_REQUEST_NEGATIVES " + encode({ stale, wrongView, denied }) + "\n");
-  } else if (command === "ROUTE_REQUEST_CANCEL_CLOSE") {
-    assert.ok(window);
+  } else if (command === "ROUTE_ARM_NATIVE_WM_CLOSE") {
+    assert.ok(window && !armedNativeClose);
     const facade = BrowserWindow.getAllWindows().find((candidate) => candidate.id === window!.id);
-    assert.ok(facade, "real authenticated Host window retains its Electron facade");
-    let closeCallbacks = 0;
-    let killSwitch: ReturnType<typeof setTimeout> | undefined;
-    const observedClose = new Promise<void>((resolve, reject) => {
-      killSwitch = setTimeout(() => reject(new Error("bounded public close callback absent")), 10_000);
+    assert.ok(facade, "verified Host window retains its real Electron facade");
+    armedNativeClose = new Promise<void>((resolve, reject) => {
+      nativeCloseTimer = setTimeout(() => reject(new Error("physical Tao CloseRequested was absent")), 10_000);
       facade.once("close", (...args: unknown[]) => {
         const event = args[0] as { preventDefault: () => void };
-        event.preventDefault(); // dirty Cancel, sent as the canonical Host Veto
-        closeCallbacks += 1;
+        event.preventDefault(); // the dirty original document refuses physical WM_CLOSE
+        nativeCloseCallbacks += 1;
         resolve();
       });
     });
-    facade.close(); // public RequestClose; Core publishes its real CloseRequested
+    control.write("ROUTE_ARM_NATIVE_WM_CLOSE OK\n");
+  } else if (command === "ROUTE_VERIFY_NATIVE_WM_CLOSE") {
+    assert.ok(window && armedNativeClose);
     try {
-      await observedClose;
+      await armedNativeClose;
     } finally {
-      if (killSwitch !== undefined) clearTimeout(killSwitch);
+      if (nativeCloseTimer !== undefined) clearTimeout(nativeCloseTimer);
     }
-    // Wait on the actual Host mirror's accepted CloseReply, not just the JS handler.
+    // This checks the Host-applied Veto receipt, not just the JS close listener.
     const deadline = Date.now() + 10_000;
     while (getWindowSnapshot(window)?.pending_close != null) {
-      if (Date.now() > deadline) throw new Error("Host did not settle dirty Cancel");
+      if (Date.now() > deadline) throw new Error("Host did not settle physical dirty Cancel");
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     const stillLive = getWindowSnapshot(window);
-    assert.ok(stillLive && !stillLive.host_destroyed && stillLive.document?.current);
-    assert.equal(closeCallbacks, 1);
+    const facade = BrowserWindow.getAllWindows().find((candidate) => candidate.id === window!.id);
+    assert.ok(stillLive && facade && !stillLive.host_destroyed && stillLive.document?.current);
+    assert.equal(nativeCloseCallbacks, 1);
     assert.equal(facade.isDestroyed(), false);
-    control.write("ROUTE_REQUEST_CANCEL_CLOSE " + encode({
-      close_callbacks: closeCallbacks,
+    control.write("ROUTE_VERIFY_NATIVE_WM_CLOSE " + encode({
+      close_callbacks: nativeCloseCallbacks,
       host_destroyed: stillLive.host_destroyed,
       pending_close: stillLive.pending_close != null,
       facade_destroyed: facade.isDestroyed(),
@@ -175,12 +172,10 @@ for await (const command of lines) {
     }) + "\n");
   } else if (command === "ROUTE_REQUEST_REPORT") {
     assert.equal(mainRequests, 1);
-    assert.equal(pageAcknowledgments, 1);
     assert.equal(localReplyRefusals, 1);
     assert.ok(window && actualFrame && initialRequestId);
     control.write("ROUTE_REQUEST_REPORT " + encode({
       main_requests: mainRequests,
-      page_acknowledgments: pageAcknowledgments,
       local_reply_refusals: localReplyRefusals,
       req_id: initialRequestId,
       url: actualFrame.url,
