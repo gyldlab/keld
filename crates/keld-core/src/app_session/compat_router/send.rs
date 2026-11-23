@@ -161,7 +161,7 @@ fn prepare_renderer_event<'a>(
 }
 
 impl PrimaryRouterHandle {
-    fn native_request_caller(
+    pub(super) fn native_request_caller(
         &self,
         request: &RendererBridgeRequest,
     ) -> Result<Option<PrimaryCallerContext>, HostAppError> {

@@ -17,6 +17,7 @@ mod control;
 mod current;
 mod event;
 mod installer;
+mod numeric;
 mod post;
 mod route;
 mod startup;
@@ -215,6 +216,14 @@ impl OriginalBridge {
             self.fail("closed bridge could not settle original local call storage");
             eprintln!("{error}");
         }
+        if !self.driving.get()
+            && !self.capturing.get()
+            && self.callback_depth.get() == Some(0)
+            && let Err(error) = self.service_numeric_on_ui()
+        {
+            self.fail("closed bridge could not settle numeric result storage");
+            eprintln!("{error}");
+        }
     }
 
     fn clear_closed_registrations(&self) {
@@ -241,7 +250,8 @@ impl OriginalBridge {
                 .try_borrow()
                 .is_ok_and(|budget| budget.retained_records() == 0)
             && self.state.try_borrow().is_ok_and(|state| {
-                state.binding.registration_notice().is_none()
+                state.numeric.is_none()
+                    && state.binding.registration_notice().is_none()
                     && state.pending_event.is_none()
                     && state.event_receipt.is_none()
                     && state.calls.is_empty()

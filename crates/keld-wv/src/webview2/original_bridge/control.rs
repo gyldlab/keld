@@ -15,6 +15,7 @@ pub(super) enum NativeOperation {
     Event(Option<super::event::NativeEvent>),
     Call(super::calls::CallPublication),
     SendResult(super::calls::SendPublication),
+    Numeric(super::numeric::NumericPublication),
 }
 
 impl NativeOperation {
@@ -24,6 +25,7 @@ impl NativeOperation {
             Self::Route(control) => control.dispose_if_quiescent(),
             Self::Call(call) => call.dispose_if_quiescent(),
             Self::SendResult(result) => result.dispose_if_quiescent(),
+            Self::Numeric(result) => result.dispose_if_quiescent(),
             Self::Event(_) => Action::Keep,
         }
     }
@@ -42,6 +44,7 @@ impl NativeOperation {
             Self::Route(control) => control.drive(bridge),
             Self::Call(call) => call.drive(bridge),
             Self::SendResult(result) => result.drive(bridge),
+            Self::Numeric(result) => result.drive(bridge),
             Self::Event(slot) => {
                 let event = slot
                     .as_mut()
@@ -217,15 +220,18 @@ impl OriginalBridge {
                 }
                 self.flush_pending_event()?;
                 self.service_calls_on_ui()?;
+                self.service_numeric_on_ui()?;
                 return Ok(());
             }
             if self.faulted.get() {
+                self.service_numeric_on_ui()?;
                 return Err(failure("selected startup bridge is faulted"));
             }
             self.synchronize_commit()?;
             self.flush_registration()?;
             self.flush_pending_event()?;
             self.service_calls_on_ui()?;
+            self.service_numeric_on_ui()?;
             self.stage_control()?;
             self.stage_call_publication()?;
             if !self.current.is_empty() && self.current.drive(|control| control.drive(self))? {

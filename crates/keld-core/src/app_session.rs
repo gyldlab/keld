@@ -10240,6 +10240,24 @@ fn read_primary_frames(
             {
                 handle.dispatch_compat(caller, header.corr(), payload)?;
             }
+            #[cfg(windows)]
+            (FrameKind::Reply, ECHO_CHANNEL) => {
+                handle.accept_numeric_reply(
+                    caller,
+                    header.corr(),
+                    compat_router::numeric::NumericTerminal::Reply(payload),
+                )?;
+            }
+            #[cfg(windows)]
+            (FrameKind::Err, ECHO_CHANNEL) => {
+                let error: CallError =
+                    decode(&payload).map_err(|source| app_ipc("renderer Echo Err", &source))?;
+                handle.accept_numeric_reply(
+                    caller,
+                    header.corr(),
+                    compat_router::numeric::NumericTerminal::ApplicationError(error),
+                )?;
+            }
             #[cfg(target_os = "macos")]
             (FrameKind::Reply, ECHO_CHANNEL) => {
                 handle.finish_pending_echo(

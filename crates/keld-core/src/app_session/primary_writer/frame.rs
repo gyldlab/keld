@@ -64,6 +64,27 @@ impl PrimaryWriter {
 }
 
 impl Reservation {
+    /// Exact already-decoded numeric Echo bytes. This path is private to the
+    /// original renderer caller and cannot address another channel or CONTROL.
+    pub(in crate::app_session) fn copy_numeric_echo(
+        self,
+        target: Arc<WriterLink>,
+        correlation: CorrelationId,
+        payload: &[u8],
+    ) -> Result<PreparedFrame, HostAppError> {
+        if self.class != Class::Value || payload.len() > keld_wv::wv_link::MAX_RENDERER_PAYLOAD_LEN
+        {
+            return Err(WriterRefusal::InvalidFrame.into_host_error("renderer Echo payload"));
+        }
+        self.finish(
+            target,
+            FrameKind::Call,
+            keld_ipc::ECHO_CHANNEL,
+            correlation,
+            Box::from(payload),
+        )
+    }
+
     /// Borrowed input retains its existing upstream charge. The sole new encoded
     /// Box is counted, allocated and encoded while this position is reserved.
     pub(in crate::app_session) fn encode_value<T: serde::Serialize + ?Sized>(

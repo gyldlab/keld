@@ -5,12 +5,13 @@
 mod data;
 mod delivery;
 pub(super) mod native_control;
+pub(in crate::app_session) mod numeric;
 mod send;
 
 use super::primary_writer::PrimaryWriter;
 use super::renderer_dispatch::RendererOutcomes;
 use super::{HostAppError, PrimaryRouterHandle, app_detail};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 
 pub(super) struct CompatSession {
@@ -19,6 +20,7 @@ pub(super) struct CompatSession {
     backing_released: AtomicBool,
     renderer_outcomes: OnceLock<Weak<RendererOutcomes>>,
     capacity_epoch: AtomicU64,
+    next_numeric_correlation: AtomicU32,
     capacity_wait: Mutex<()>,
     capacity_changed: Condvar,
 }
@@ -31,6 +33,7 @@ impl CompatSession {
             backing_released: AtomicBool::new(false),
             renderer_outcomes: OnceLock::new(),
             capacity_epoch: AtomicU64::new(0),
+            next_numeric_correlation: AtomicU32::new(1),
             capacity_wait: Mutex::new(()),
             capacity_changed: Condvar::new(),
         }
