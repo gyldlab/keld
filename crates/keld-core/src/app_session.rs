@@ -7792,20 +7792,26 @@ impl PrimaryRouterHandle {
         }
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(clippy::unused_self))]
-    fn pending_echo_corr_for(&self, attempt: u32) -> Option<CorrelationId> {
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(clippy::unused_self))]
+    fn pending_echo_corr_for(&self, caller: &PrimaryCallerContext) -> Option<CorrelationId> {
         #[cfg(target_os = "macos")]
         {
             let correlation = self.pending_echo_corr.load(Ordering::Acquire);
-            if correlation == 0 || self.pending_echo_attempt.load(Ordering::Acquire) != attempt {
+            if correlation == 0
+                || self.pending_echo_attempt.load(Ordering::Acquire) != caller.attempt
+            {
                 None
             } else {
                 Some(CorrelationId(correlation))
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
         {
-            let _ = attempt;
+            self.pending_numeric_reply_corr_for(caller)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            let _ = caller;
             None
         }
     }
@@ -10092,7 +10098,7 @@ fn read_primary_frames(
         let frame = read_primary_app_frame_interruptible_with_admission(
             reader,
             reader_stop,
-            || handle.pending_echo_corr_for(attempt),
+            || handle.pending_echo_corr_for(caller),
             handle.privileged_calls(),
             |entry, corr| {
                 #[cfg(not(target_os = "macos"))]

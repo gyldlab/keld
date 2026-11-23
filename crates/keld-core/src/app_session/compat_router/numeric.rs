@@ -85,17 +85,66 @@ pub(super) struct PendingNumericEcho {
     reader_stop: Arc<AtomicBool>,
     correlation: CorrelationId,
     reply: SyncSender<NumericTerminal>,
+    /// Set only after the original primary writer accepted the CALL.
+    call_admitted: bool,
+    /// One received terminal cannot be reopened after its channel is drained.
+    terminal_received: bool,
 }
 
 impl PendingNumericEcho {
     fn matches(&self, caller: &PrimaryCallerContext, correlation: CorrelationId) -> bool {
         self.attempt == caller.attempt
             && Arc::ptr_eq(&self.reader_stop, &caller.reader_stop)
+            && !self.reader_stop.load(Ordering::Acquire)
             && self.correlation == correlation
+    }
+
+    fn reply_correlation_for(&self, caller: &PrimaryCallerContext) -> Option<CorrelationId> {
+        (self.call_admitted && !self.terminal_received && self.matches(caller, self.correlation))
+            .then_some(self.correlation)
+    }
+
+    fn accept_terminal(
+        &mut self,
+        caller: &PrimaryCallerContext,
+        correlation: CorrelationId,
+        terminal: NumericTerminal,
+    ) -> Result<bool, HostAppError> {
+        if !self.matches(caller, correlation) {
+            return Ok(false);
+        }
+        if !self.call_admitted || self.terminal_received {
+            return Err(app_detail(
+                "renderer Echo reply",
+                "numeric reply arrived before CALL admission or after its terminal",
+            ));
+        }
+        // The reader holds the same ledger lock for this transition and the
+        // header predicate observes it before admitting the next frame body.
+        self.terminal_received = true;
+        self.reply.try_send(terminal).map_err(|_| {
+            app_detail(
+                "renderer Echo reply",
+                "numeric original terminal receiver is unavailable or already full",
+            )
+        })?;
+        Ok(true)
     }
 }
 
 impl PrimaryRouterHandle {
+    /// KEL-133 samples this on the authenticated primary reader BEFORE reading
+    /// a Reply/Err body. The exact old Runtime and original admitted CALL
+    /// qualify a single correlation. A duplicate has no receive admission.
+    pub(in crate::app_session) fn pending_numeric_reply_corr_for(
+        &self,
+        caller: &PrimaryCallerContext,
+    ) -> Option<CorrelationId> {
+        let compat = self.renderer_compat_session().ok().flatten()?;
+        let ledger = compat.ledger.lock().ok()?;
+        ledger.numeric.as_ref()?.reply_correlation_for(caller)
+    }
+
     pub(in crate::app_session) fn accept_numeric_reply(
         &self,
         caller: &PrimaryCallerContext,
@@ -108,20 +157,16 @@ impl PrimaryRouterHandle {
                 "original session is absent",
             ));
         };
-        let ledger = compat
+        let mut ledger = compat
             .ledger
             .lock()
             .map_err(|_| app_detail("renderer Echo reply", "pending call lock poisoned"))?;
-        let Some(pending) = ledger.numeric.as_ref() else {
+        let Some(pending) = ledger.numeric.as_mut() else {
             return Ok(()); // A retired call has no effect on the replacement Runtime.
         };
-        if !pending.matches(caller, correlation) {
-            return Ok(()); // An old role/correlation cannot settle a new native call.
-        }
-        // Full and disconnected represent an already-settled terminal. Never
-        // deliver it a second time and never replay the original CALL.
-        let _ = pending.reply.try_send(terminal);
-        Ok(())
+        pending
+            .accept_terminal(caller, correlation, terminal)
+            .map(|_| ())
     }
 
     fn publish_numeric_terminal(
@@ -381,6 +426,8 @@ impl PrimaryRouterHandle {
                         reader_stop: Arc::clone(&caller.reader_stop),
                         correlation,
                         reply: reply_tx.clone(),
+                        call_admitted: false,
+                        terminal_received: false,
                     });
                     match admit_locked(
                         active,
@@ -389,6 +436,12 @@ impl PrimaryRouterHandle {
                         })?,
                     ) {
                         Ok(admitted) => {
+                            // The sender may finish its write immediately, but
+                            // receipt admission and this flag share the same
+                            // ledger lock with the receive header predicate.
+                            if let Some(pending) = ledger.numeric.as_mut() {
+                                pending.call_admitted = true;
+                            }
                             receipt = Some(admitted);
                             Ok(())
                         }
@@ -600,6 +653,103 @@ mod tests {
     }
 
     #[test]
+    fn windows_primary_echo_receiver_admits_one_exact_terminal_before_body_read() {
+        use keld_ipc::link::read_primary_app_frame_interruptible_with_admission;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let caller = PrimaryCallerContext {
+            attempt: 91,
+            identity: PrimaryLinkIdentity::Fixture,
+            reader_stop: Arc::clone(&stop),
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut pending = PendingNumericEcho {
+            attempt: 91,
+            reader_stop: Arc::clone(&stop),
+            correlation: CorrelationId(71),
+            reply: tx,
+            call_admitted: false,
+            terminal_received: false,
+        };
+        let mut bytes = Vec::new();
+        keld_ipc::link::write_frame(
+            &mut bytes,
+            crate::app_session::FrameKind::Reply,
+            0,
+            keld_ipc::ECHO_CHANNEL,
+            CorrelationId(71),
+            &[4, 2, 0],
+        )
+        .expect("actual KIPC numeric reply frame");
+        let first_len = bytes.len() as u64;
+        let first_bytes = bytes.clone();
+        keld_ipc::link::write_frame(
+            &mut bytes,
+            crate::app_session::FrameKind::Reply,
+            0,
+            keld_ipc::ECHO_CHANNEL,
+            CorrelationId(71),
+            &[9, 9, 9],
+        )
+        .expect("duplicate framed terminal");
+
+        let mut early = std::io::Cursor::new(first_bytes);
+        let rejected = read_primary_app_frame_interruptible_with_admission(
+            &mut early,
+            &stop,
+            || pending.reply_correlation_for(&caller),
+            &[],
+            |_, _| panic!("Reply never enters privileged CALL admission"),
+        )
+        .expect_err("a forged early Echo terminal fails at the KIPC header");
+        assert!(matches!(rejected, keld_ipc::IpcError::Protocol { .. }));
+        assert!(
+            early.position() < first_len,
+            "pre-admission must refuse before reading untrusted reply bytes"
+        );
+
+        pending.call_admitted = true;
+        let mut stream = std::io::Cursor::new(bytes);
+        let reply = read_primary_app_frame_interruptible_with_admission(
+            &mut stream,
+            &stop,
+            || pending.reply_correlation_for(&caller),
+            &[],
+            |_, _| panic!("Reply is not a privileged CALL"),
+        )
+        .expect("matching Windows Echo reply admitted")
+        .expect("complete reply");
+        assert_eq!(reply.header.kind(), crate::app_session::FrameKind::Reply);
+        assert_eq!(reply.header.corr(), CorrelationId(71));
+        assert_eq!(reply.payload, [4, 2, 0]);
+        assert_eq!(stream.position(), first_len);
+        assert!(
+            pending
+                .accept_terminal(
+                    &caller,
+                    CorrelationId(71),
+                    NumericTerminal::Reply(reply.payload)
+                )
+                .expect("first terminal accepted")
+        );
+        let result = rx.try_recv().expect("one original terminal delivered");
+        assert!(matches!(result, NumericTerminal::Reply(ref bytes) if bytes == &[4, 2, 0]));
+        let duplicate = read_primary_app_frame_interruptible_with_admission(
+            &mut stream,
+            &stop,
+            || pending.reply_correlation_for(&caller),
+            &[],
+            |_, _| panic!("duplicate Echo never enters CALL admission"),
+        )
+        .expect_err("duplicate terminal is refused at its KIPC header");
+        assert!(matches!(duplicate, keld_ipc::IpcError::Protocol { .. }));
+        assert!(
+            stream.position() < first_len + first_len,
+            "duplicate payload is not read after terminal retirement"
+        );
+    }
+
+    #[test]
     fn one_numeric_terminal_is_bound_to_exact_caller_and_correlation() {
         let stop = Arc::new(AtomicBool::new(false));
         let caller = PrimaryCallerContext {
@@ -608,11 +758,13 @@ mod tests {
             reader_stop: Arc::clone(&stop),
         };
         let (tx, rx) = mpsc::sync_channel(1);
-        let pending = PendingNumericEcho {
+        let mut pending = PendingNumericEcho {
             attempt: 31,
             reader_stop: Arc::clone(&stop),
             correlation: CorrelationId(51),
             reply: tx,
+            call_admitted: false,
+            terminal_received: false,
         };
         assert!(pending.matches(&caller, CorrelationId(51)));
         assert!(!pending.matches(&caller, CorrelationId(52)));
@@ -633,24 +785,45 @@ mod tests {
             CorrelationId(51),
         ));
 
-        pending
-            .reply
-            .try_send(NumericTerminal::Reply(vec![4, 0, 255]))
-            .expect("original single terminal position");
+        assert_eq!(
+            pending.reply_correlation_for(&caller),
+            None,
+            "pre-admission correlation never enters the receive policy"
+        );
         assert!(
             pending
-                .reply
-                .try_send(NumericTerminal::Unavailable)
+                .accept_terminal(&caller, CorrelationId(51), NumericTerminal::Unavailable)
                 .is_err(),
-            "second reply must not enlarge the original terminal slot"
+            "guessing the correlation before CALL admission cannot settle it"
         );
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        pending.call_admitted = true;
+        assert_eq!(
+            pending.reply_correlation_for(&caller),
+            Some(CorrelationId(51))
+        );
+        assert!(
+            pending
+                .accept_terminal(
+                    &caller,
+                    CorrelationId(51),
+                    NumericTerminal::Reply(vec![4, 0, 255])
+                )
+                .expect("one admitted terminal")
+        );
+        assert_eq!(pending.reply_correlation_for(&caller), None);
         match rx.try_recv().expect("exact original terminal") {
             NumericTerminal::Reply(payload) => assert_eq!(payload, [4, 0, 255]),
             NumericTerminal::ApplicationError(_)
             | NumericTerminal::GuardRefusal(_)
-            | NumericTerminal::Unavailable => {
-                panic!("unexpected accepted error")
-            }
+            | NumericTerminal::Unavailable => panic!("unexpected accepted error"),
         }
+        assert!(
+            pending
+                .accept_terminal(&caller, CorrelationId(51), NumericTerminal::Unavailable)
+                .is_err(),
+            "draining the original channel cannot reopen its terminal position"
+        );
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     }
 }
