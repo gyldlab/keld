@@ -116,6 +116,9 @@ pub(super) fn reject_spawn(
     mut child: Option<Child>,
     revoke: impl FnOnce() -> io::Result<()>,
 ) -> RuntimeError {
+    // Admission failure must not turn resource revocation and child cleanup
+    // into an unbounded wait. Start this budget before the revocation callback.
+    let original_cleanup_deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
     let mut failures = vec![primary];
     if let Some(error) = admission_error {
         failures.push(error);
@@ -130,8 +133,8 @@ pub(super) fn reject_spawn(
         // This Guardian is the leader's OS parent: decide the group only
         // after reaping its exact unreaped Child.
         (Some(group), Some(own)) => {
-            let (retired, reaped) = retire_own_child_group(group, |_| {
-                own.wait()
+            let (retired, reaped) = retire_own_child_group(group, |reap_deadline| {
+                reap_owned_child_within_deadline(own, reap_deadline.min(original_cleanup_deadline))
                     .map(|_| ())
                     .map_err(|source| lifecycle_error("macOS guardian direct-child wait", source))
             });
@@ -144,10 +147,12 @@ pub(super) fn reject_spawn(
             {
                 failures.push(error);
             }
-            if let Some(own) = own
-                && let Err(source) = own.wait()
-            {
-                failures.push(lifecycle_error("macOS guardian direct-child wait", source));
+            if let Some(own) = own {
+                if let Err(source) =
+                    reap_owned_child_within_deadline(own, original_cleanup_deadline)
+                {
+                    failures.push(lifecycle_error("macOS guardian direct-child wait", source));
+                }
             }
         }
     }

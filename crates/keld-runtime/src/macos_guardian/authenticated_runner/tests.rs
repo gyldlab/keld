@@ -1,9 +1,9 @@
 //! Real KGR1 terminal failure must report denied native group cleanup without
 //! waiting indefinitely for a still-executing, independently test-owned Child.
-use super::{reap_owned_child_within_deadline, run_live_group};
+use super::{lifecycle_error, reap_owned_child_within_deadline, reject_spawn, run_live_group};
 use crate::macos_guardian::process_group::{observe_group_identity, terminate_attested_group};
 use nix::errno::Errno;
-use nix::sys::signal::kill;
+use nix::sys::signal::{Signal, kill};
 use nix::sys::wait::{WaitPidFlag, waitpid as native_waitpid};
 use nix::unistd::{Pid, getpgid, getpgrp, pipe};
 use std::fs::File;
@@ -107,6 +107,81 @@ impl Drop for PendingDirectChild {
         }
         let _ = child.wait();
     }
+}
+
+#[test]
+fn rejected_spawn_without_verified_group_reaps_its_exact_child_within_budget() {
+    // The failed admission has a real retained direct Child but no attested
+    // process group. An unbounded Child::wait cannot complete until this
+    // independently held /bin/sleep is rescued by the test.
+    let mut owned = PendingDirectChild(Some(
+        Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("own native rejected-registration direct child"),
+    ));
+    let raw = i32::try_from(owned.0.as_ref().expect("retained child").id())
+        .expect("original child PID fits c_int");
+    assert_ne!(
+        Pid::from_raw(raw),
+        getpgrp(),
+        "never signal the test runner"
+    );
+    let (tx, rx) = mpsc::channel();
+    let child = owned.take();
+    let worker = std::thread::spawn(move || {
+        let result = reject_spawn(
+            lifecycle_error("rejected admission", std::io::Error::other("refused")),
+            None,
+            None,
+            Some(child),
+            || Ok(()),
+        );
+        let _ = tx.send(result);
+    });
+
+    // Independent OS oracle BEFORE any test rescue: completion alone is not
+    // proof the product reaped its exact child. A failure-case rescue operates
+    // on the test's own original PID, never on a discovered group.
+    let early = rx.recv_timeout(Duration::from_millis(400));
+    let absent_before_rescue = kill(Pid::from_raw(raw), None) == Err(Errno::ESRCH);
+    let reaped_before_rescue = early
+        .as_ref()
+        .ok()
+        .map(|_| native_waitpid(Pid::from_raw(raw), Some(WaitPidFlag::WNOHANG)));
+    if !absent_before_rescue {
+        let _ = kill(Pid::from_raw(raw), Signal::SIGKILL);
+    }
+    worker
+        .join()
+        .expect("join rejected-registration worker after rescue");
+    if !matches!(reaped_before_rescue, Some(Err(Errno::ECHILD))) {
+        let _ = native_waitpid(Pid::from_raw(raw), None);
+    }
+
+    assert!(
+        early.is_ok(),
+        "a rejected live Child may not hang in Child::wait"
+    );
+    assert!(
+        absent_before_rescue,
+        "failed admission must stop its original live child"
+    );
+    assert!(
+        matches!(reaped_before_rescue, Some(Err(Errno::ECHILD))),
+        "failed admission must reap its own child before reporting failure: {reaped_before_rescue:?}"
+    );
+    assert!(
+        early
+            .expect("bounded result")
+            .to_string()
+            .contains("rejected admission"),
+        "preserve the original typed admission failure"
+    );
 }
 
 #[test]
