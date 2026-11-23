@@ -20,12 +20,31 @@ impl PrimaryRouterHandle {
     ) -> Result<(), HostAppError> {
         self.primary_writer_owner()?;
         let deadline = Instant::now() + keld_ipc::APP_LINK_IO_DEADLINE;
+        let compat = channel == keld_ipc::channel_table::COMPAT_CONTROL.wire_id();
+        let selected_compat = if compat {
+            self.windows.as_ref().map_or(Ok(false), |windows| {
+                let session = windows
+                    .lock()
+                    .map_err(|_| app_detail("compat Subscribe", "Registry lock poisoned"))?;
+                Ok::<_, HostAppError>(
+                    session.compat.is_some()
+                        && session.subscribed
+                            == Some(super::super::WindowOwner::new(
+                                caller.identity,
+                                caller.attempt,
+                            )),
+                )
+            })?
+        } else {
+            false
+        };
         let refusal = window_subscribe_refusal(
             channel,
             caller.identity.is_primary(),
             self.windows.is_some(),
+            selected_compat,
         );
-        if refusal.is_none() && self.selected_desktop_enabled()? {
+        if !compat && refusal.is_none() && self.selected_desktop_enabled()? {
             let Some(target) = self.primary_writer_target(caller)? else {
                 return Ok(());
             };
@@ -86,14 +105,17 @@ impl PrimaryRouterHandle {
             let turn = turn
                 .as_ref()
                 .ok_or_else(|| app_detail("Window Subscribe", "accepted Registry disappeared"))?;
-            WindowEmitter {
+            let emitter = WindowEmitter {
                 router: self,
                 turn,
                 target: &target,
                 deadline,
+            };
+            if compat {
+                emitter.subscribe_compat(correlation)
+            } else {
+                emitter.replay(correlation, false).map(drop)
             }
-            .replay(correlation, false)
-            .map(drop)
         })();
         drop(turn);
         self.finish_call_publication(result)
@@ -101,6 +123,31 @@ impl PrimaryRouterHandle {
 }
 
 impl WindowEmitter<'_, '_> {
+    /// The existing lifecycle writer supplies the actual correlated receipt.
+    /// No selected route or application dispatch is authorized by this ACK.
+    fn subscribe_compat(&self, correlation: CorrelationId) -> PublicationResult<()> {
+        let owner = self.owner();
+        let eligible = |session: &super::super::WindowSession| {
+            session.compat.is_some() && session.subscribed == Some(owner)
+        };
+        if self.control(
+            ControlMessage::LifecycleReply {
+                correlation,
+                response: LifecycleResponse::Subscribed,
+            },
+            eligible,
+            "compat Subscribe completion",
+        )? {
+            self.with_registry("compat Subscribe commit", |session, _| {
+                if eligible(session) {
+                    session.compat_subscribed = Some(owner);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn replay(
         &self,
         correlation: CorrelationId,
@@ -113,6 +160,7 @@ impl WindowEmitter<'_, '_> {
                 if replay {
                     session.registry.subscribe_successor(owner);
                     session.subscribed = None;
+                    session.compat_subscribed = None;
                 }
                 Ok(replay)
             })?
@@ -211,3 +259,6 @@ impl WindowEmitter<'_, '_> {
         Ok(false)
     }
 }
+
+#[cfg(test)]
+mod tests;

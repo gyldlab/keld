@@ -63,6 +63,8 @@ pub(super) struct WindowSession {
     // The one subscription owner is this live link, not the window instances.
     subscribed: Option<WindowOwner>,
     #[cfg(windows)]
+    compat_subscribed: Option<WindowOwner>,
+    #[cfg(windows)]
     publication: publication_turn::WindowPublicationState,
 }
 impl WindowSession {
@@ -77,6 +79,8 @@ impl WindowSession {
             #[cfg(windows)]
             compat: None,
             subscribed: None,
+            #[cfg(windows)]
+            compat_subscribed: None,
             #[cfg(windows)]
             publication: publication_turn::WindowPublicationState::default(),
         }
@@ -244,6 +248,7 @@ fn window_subscribe_refusal(
     channel: u16,
     primary: bool,
     has_registry: bool,
+    has_selected_compat: bool,
 ) -> Option<SubscribeRefusal> {
     let entry = keld_ipc::channel_table::CHANNEL_TABLE
         .iter()
@@ -257,8 +262,10 @@ fn window_subscribe_refusal(
         )
     });
     refusal.or_else(|| {
-        (channel != keld_ipc::channel_table::WINDOW.wire_id() || !has_registry)
-            .then_some(SubscribeRefusal::NotSubscribable)
+        let admitted = (channel == keld_ipc::channel_table::WINDOW.wire_id() && has_registry)
+            || (channel == keld_ipc::channel_table::COMPAT_CONTROL.wire_id()
+                && has_selected_compat);
+        (!admitted).then_some(SubscribeRefusal::NotSubscribable)
     })
 }
 fn owner(active: &ActivePrimaryGeneration) -> WindowOwner {
@@ -521,6 +528,10 @@ impl PrimaryRouterHandle {
                 session.subscribed = None;
             }
             #[cfg(windows)]
+            if session.compat_subscribed == Some(retired) {
+                session.compat_subscribed = None;
+            }
+            #[cfg(windows)]
             if let Some(desktop) = session.desktop.as_mut() {
                 desktop.retire(retired);
             }
@@ -587,6 +598,7 @@ impl PrimaryRouterHandle {
                     channel,
                     caller.identity.is_primary(),
                     self.windows.is_some(),
+                    false,
                 ) {
                     return lifecycle_reply(
                         active,
