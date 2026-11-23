@@ -570,34 +570,6 @@ impl RendererBridgeOutcome {
             Self::ControlCapacity => None,
         }
     }
-
-    #[must_use]
-    pub(crate) const fn request(&self) -> u32 {
-        match self {
-            Self::Reply { request, .. }
-            | Self::Error { request, .. }
-            | Self::Preflight { request, .. }
-            | Self::SendResult { request, .. }
-            | Self::Event { request, .. }
-            | Self::EventReleased { request, .. } => *request,
-            Self::RouteState { .. } | Self::ControlCapacity => 0,
-        }
-    }
-
-    #[must_use]
-    #[cfg(target_os = "macos")]
-    pub(crate) const fn navigation(&self) -> u64 {
-        match self {
-            Self::Reply { navigation, .. }
-            | Self::Error { navigation, .. }
-            | Self::Preflight { navigation, .. }
-            | Self::SendResult { navigation, .. }
-            | Self::Event { navigation, .. }
-            | Self::RouteState { navigation, .. }
-            | Self::EventReleased { navigation, .. } => *navigation,
-            Self::ControlCapacity => 0,
-        }
-    }
 }
 
 /// Core's existing source-progress wake after an actual native outcome dequeue.

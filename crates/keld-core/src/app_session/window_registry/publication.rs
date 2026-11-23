@@ -169,7 +169,7 @@ impl WindowRegistry {
     }
 
     /// Closing is owed by the actual native view even after its Runtime role
-    /// retires. Receipt of WindowReleased alone marks this cleanup complete.
+    /// retires. Receipt of `WindowReleased` alone marks this cleanup complete.
     pub(in crate::app_session) fn closing_cleanup(
         &self,
         action: Teardown,

@@ -317,7 +317,7 @@ fn write_error(
     error: &CallError,
 ) -> Result<(), HostAppError> {
     #[cfg(windows)]
-    let writer = active.legacy_writer_mut()?;
+    let writer = ActivePrimaryGeneration::legacy_writer_mut(active)?;
     #[cfg(not(windows))]
     let writer = &mut active.writer;
     keld_ipc::write_call_error(
@@ -337,7 +337,7 @@ fn write_reply(
 ) -> Result<(), HostAppError> {
     let bytes = encode(reply).map_err(|source| app_ipc("dialog reply encode", &source))?;
     #[cfg(windows)]
-    let writer = active.legacy_writer_mut()?;
+    let writer = ActivePrimaryGeneration::legacy_writer_mut(active)?;
     #[cfg(not(windows))]
     let writer = &mut active.writer;
     write_frame(

@@ -403,9 +403,8 @@ fn windows_authenticated_generations_bind_retained_admission_to_the_current_prin
 fn windows_original_window_native_admission_requires_current_runtime_caller_and_registry_entry() {
     use super::super::PrimaryCallerContext;
     use super::super::graph_contract::tests::retained_original_window_resources;
-    use super::super::window_registry::{CreateOutcome, OriginalWindowResources};
+    use super::super::window_registry::OriginalWindowResources;
     use keld_ipc::window::{WindowGeneration, WindowRef};
-    use std::sync::TryLockError;
 
     let _custody = keld_runtime::windows_job::install_host_death_job()
         .expect("install process-lifetime custody before starting a role");
@@ -428,59 +427,18 @@ fn windows_original_window_native_admission_requires_current_runtime_caller_and_
     )
     .expect("authenticated Windows primary router");
     let handle = router.handle();
-    let (caller, window) = {
-        let _transition = handle.shutdown.transition_guard();
-        assert!(handle.mark_window_registry_ready_guarded().expect("ready"));
-        let current = handle.current.lock().expect("current owner");
-        let active = current.as_ref().expect("authenticated primary");
-        assert!(active.identity == PrimaryLinkIdentity::Role(principal));
-        let caller = PrimaryCallerContext {
-            identity: active.identity,
-            attempt: active.attempt,
-            reader_stop: Arc::clone(&active.reader_stop),
-        };
-        let created = handle
-            .windows
-            .as_ref()
-            .expect("window service")
-            .lock()
-            .expect("registry owner")
-            .create_original_for_caller(
-                &caller,
-                CorrelationId(1),
-                (640, 480),
-                (None, None),
-                OriginalWindowResources { source, preload },
-            )
-            .expect("selected original window admitted");
-        let CreateOutcome::Build { window, .. } = created else {
-            panic!("first original creation must reserve its own native window");
-        };
-        (caller, window)
-    };
+    let (caller, window) = reserve_original_registry_window(
+        &handle,
+        PrimaryLinkIdentity::Role(principal),
+        OriginalWindowResources { source, preload },
+    )
+    .expect("original registry fixture");
     let witness = handle
         .renderer_role_scope(&caller)
         .expect("actual Runtime primary witness")
         .for_window(window);
-    let windows = handle.windows.as_ref().expect("window service");
-    let mut entered = 0;
-    assert!(witness.try_admit_native(&mut || {
-        entered += 1;
-        assert!(matches!(
-            handle.shutdown.transition.try_lock(),
-            Err(TryLockError::WouldBlock)
-        ));
-        assert!(matches!(
-            handle.current.try_lock(),
-            Err(TryLockError::WouldBlock)
-        ));
-        assert!(matches!(windows.try_lock(), Err(TryLockError::WouldBlock)));
-        true
-    }));
-    assert_eq!(entered, 1);
-    assert!(handle.shutdown.transition.try_lock().is_ok());
-    assert!(handle.current.try_lock().is_ok());
-    assert!(windows.try_lock().is_ok());
+    assert_native_admission_guards(&handle, &witness)
+        .expect("native admission holds original guards");
     let foreign = PrimaryCallerContext {
         reader_stop: Arc::new(AtomicBool::new(false)),
         ..caller.clone()
@@ -685,4 +643,88 @@ fn real_primary_dialog_guard_refuses_before_decode_and_unknown_cancel_has_no_ui(
             Some(keld_runtime::SupervisorOutcome::Stopped)
         ));
     }
+}
+
+#[cfg(windows)]
+fn reserve_original_registry_window(
+    handle: &crate::app_session::PrimaryRouterHandle,
+    identity: PrimaryLinkIdentity,
+    resources: crate::app_session::window_registry::OriginalWindowResources,
+) -> Result<
+    (
+        crate::app_session::PrimaryCallerContext,
+        keld_ipc::window::WindowRef,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    use crate::app_session::{PrimaryCallerContext, window_registry::CreateOutcome};
+    let _transition = handle.shutdown.transition_guard();
+    assert!(handle.mark_window_registry_ready_guarded()?);
+    let current = handle
+        .current
+        .lock()
+        .map_err(|_| std::io::Error::other("current owner poisoned"))?;
+    let active = current
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("authenticated primary absent"))?;
+    assert!(active.identity == identity);
+    let caller = PrimaryCallerContext {
+        identity: active.identity,
+        attempt: active.attempt,
+        reader_stop: Arc::clone(&active.reader_stop),
+    };
+    let created = handle
+        .windows
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("window service absent"))?
+        .lock()
+        .map_err(|_| std::io::Error::other("registry owner poisoned"))?
+        .create_original_for_caller(
+            &caller,
+            CorrelationId(1),
+            (640, 480),
+            (None, None),
+            resources,
+        )
+        .map_err(|error| {
+            std::io::Error::other(format!("selected original window admission: {error:?}"))
+        })?;
+    let CreateOutcome::Build { window, .. } = created else {
+        return Err(std::io::Error::other(
+            "first original creation must reserve its own native window",
+        )
+        .into());
+    };
+    Ok((caller, window))
+}
+
+#[cfg(windows)]
+fn assert_native_admission_guards(
+    handle: &crate::app_session::PrimaryRouterHandle,
+    witness: &keld_wv::renderer_bridge::RendererRoleWitness,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::TryLockError;
+    let windows = handle
+        .windows
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("window service absent"))?;
+    let mut entered = 0;
+    assert!(witness.try_admit_native(&mut || {
+        entered += 1;
+        assert!(matches!(
+            handle.shutdown.transition.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        assert!(matches!(
+            handle.current.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        assert!(matches!(windows.try_lock(), Err(TryLockError::WouldBlock)));
+        true
+    }));
+    assert_eq!(entered, 1);
+    assert!(handle.shutdown.transition.try_lock().is_ok());
+    assert!(handle.current.try_lock().is_ok());
+    assert!(windows.try_lock().is_ok());
+    Ok(())
 }

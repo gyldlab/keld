@@ -39,14 +39,21 @@ impl DesktopFixture {
         router.primary_writer = Some(writer);
         let caller = {
             let _transition = router.shutdown.transition_guard();
-            let mut current = router.current.lock().expect("current fixture");
-            let active = current.as_mut().expect("original fixture generation");
+            let mut current = router
+                .current
+                .lock()
+                .map_err(|_| io::Error::other("current fixture poisoned"))?;
+            let active = current
+                .as_mut()
+                .ok_or_else(|| io::Error::other("original fixture generation absent"))?;
             let caller = PrimaryCallerContext {
                 identity: active.identity,
                 attempt: active.attempt,
                 reader_stop: Arc::clone(&active.reader_stop),
             };
-            let stream = active.take_legacy_test_writer().expect("real Windows pipe");
+            let stream = active
+                .take_legacy_test_writer()
+                .ok_or_else(|| io::Error::other("real Windows pipe absent"))?;
             active.writer_link = Some(WriterLink::new(stream, caller.clone())?);
             router.bind_selected_desktop(&caller)?;
             caller
@@ -73,21 +80,24 @@ impl DesktopFixture {
         )
     }
 
-    fn pending_deadline(&self) -> Instant {
-        self.router
+    fn pending_deadline(&self) -> Result<Instant, TestError> {
+        let windows = self
+            .router
             .windows
             .as_ref()
-            .expect("Window owner")
+            .ok_or_else(|| io::Error::other("Window owner absent"))?;
+        let session = windows
             .lock()
-            .expect("registry")
+            .map_err(|_| io::Error::other("registry poisoned"))?;
+        Ok(session
             .desktop
             .as_ref()
-            .expect("selected")
+            .ok_or_else(|| io::Error::other("selected desktop absent"))?
             .pending
             .as_ref()
-            .expect("original pending")
+            .ok_or_else(|| io::Error::other("original pending Subscribe absent"))?
             .clock
-            .caller_deadline()
+            .caller_deadline())
     }
 
     fn no_bytes(&mut self) -> Result<(), TestError> {
@@ -96,7 +106,8 @@ impl DesktopFixture {
         let error = self
             .peer
             .read(&mut [0])
-            .expect_err("no frame before native Init");
+            .err()
+            .ok_or_else(|| io::Error::other("unexpected frame before native Init"))?;
         assert!(matches!(
             error.kind(),
             io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
@@ -133,7 +144,7 @@ fn sample() -> AppDesktopFacts {
 fn first_exact_sample_and_init_settle_desktop_before_original_subscribe() -> Result<(), TestError> {
     let mut fixture = DesktopFixture::new()?;
     fixture.subscribe(41)?;
-    let caller_cut = fixture.pending_deadline();
+    let caller_cut = fixture.pending_deadline()?;
     let entry = Instant::now();
     let foreign =
         AppDesktopCapture::from_current(fixture.caller.attempt, Arc::new(AtomicBool::new(false)));
@@ -229,9 +240,9 @@ fn unavailable_init_preserves_the_first_correlation_and_never_replays() -> Resul
     let mut fixture = DesktopFixture::new()?;
     let recovery = watchdog::arm_runtime_recovery(&fixture)?;
     fixture.subscribe(41)?;
-    let cut = fixture.pending_deadline();
+    let cut = fixture.pending_deadline()?;
     fixture.subscribe(42)?;
-    assert_eq!(fixture.pending_deadline(), cut);
+    assert_eq!(fixture.pending_deadline()?, cut);
     let (header, bytes) = read_frame(&mut fixture.peer)?;
     assert_eq!(
         (header.kind, header.corr),
@@ -295,7 +306,10 @@ fn pre_loop_watchdog_observes_the_ten_second_cut_while_startup_owns_transition()
 -> Result<(), TestError> {
     let mut fixture = DesktopFixture::new()?;
     fixture.subscribe(41)?;
-    let entry_cut = fixture.pending_deadline() - Duration::from_secs(20);
+    let entry_cut = fixture
+        .pending_deadline()?
+        .checked_sub(Duration::from_secs(20))
+        .expect("entry cutoff fits Instant");
     let inspect = fixture.router.clone();
     let (seen, result) = std::sync::mpsc::sync_channel(1);
     let transition = fixture.router.shutdown.transition_guard();
@@ -341,7 +355,9 @@ fn expired_first_sample_budget_emits_no_partial_replay_or_subscriber_state() -> 
             .sample
             .as_mut()
             .expect("validated sample")
-            .validated_at = Instant::now() - Duration::from_secs(5);
+            .validated_at = Instant::now()
+            .checked_sub(Duration::from_secs(5))
+            .expect("sample expiry fits Instant");
     }
     let DesktopStartup::FatalQueued(error) = fixture.router.service_selected_desktop()? else {
         panic!("an elapsed aggregate writer budget cannot admit the first frame")

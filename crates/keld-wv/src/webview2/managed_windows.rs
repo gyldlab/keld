@@ -14,6 +14,10 @@
 //! callback. Native `IsWindow` proof is still required on the subsequent callback.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(test)]
+#[path = "managed_windows/terminal_tests.rs"]
+mod terminal_tests;
+
 use std::collections::{BTreeMap, VecDeque, btree_map::Entry};
 use std::time::{Duration, Instant};
 
@@ -105,6 +109,14 @@ pub(super) struct ManagedCustody<K = WindowId, O = ()> {
     releasing: BTreeMap<K, ReleasingEntry>,
     deferred: VecDeque<DeferredCreate<O>>,
     deferred_wake_outstanding: bool,
+    terminal_views: TerminalViewsState,
+}
+
+#[derive(Debug)]
+enum TerminalViewsState {
+    Pending,
+    Parked,
+    Refused,
 }
 
 impl<K, O> Default for ManagedCustody<K, O> {
@@ -113,6 +125,7 @@ impl<K, O> Default for ManagedCustody<K, O> {
             releasing: BTreeMap::new(),
             deferred: VecDeque::new(),
             deferred_wake_outstanding: false,
+            terminal_views: TerminalViewsState::Pending,
         }
     }
 }
@@ -145,6 +158,43 @@ impl<K: Ord + Copy, O> ManagedCustody<K, O> {
                 "a native window release key already has a pending owner",
             )),
         }
+    }
+
+    /// The actual global stop owes one Destroy receipt for each retained View.
+    /// Reuse only the same key, HWND and view; retain its original clock/staging.
+    /// A repeated stop cannot resurrect an expired terminal receipt.
+    pub(super) fn park_terminal_views(
+        &mut self,
+        views: impl IntoIterator<Item = (K, isize, WebviewId)>,
+        now: Instant,
+    ) -> Result<(), WvError> {
+        match self.terminal_views {
+            TerminalViewsState::Parked => return Ok(()),
+            TerminalViewsState::Refused => {
+                return Err(profile_failure_with(
+                    ProfileErrorKind::LifecycleUnproven,
+                    "the original terminal view retirement was refused",
+                ));
+            }
+            TerminalViewsState::Pending => {}
+        }
+        for (key, hwnd, view) in views {
+            if self
+                .releasing
+                .get(&key)
+                .is_some_and(|entry| entry.hwnd == hwnd && entry.answer == Releasing::Destroy(view))
+            {
+                continue;
+            }
+            // Occupied but different input preserves the original and fails
+            // through the same collision owner as an ordinary Destroy.
+            if let Err(error) = self.park(key, hwnd, Releasing::Destroy(view), now) {
+                self.terminal_views = TerminalViewsState::Refused;
+                return Err(error);
+            }
+        }
+        self.terminal_views = TerminalViewsState::Parked;
+        Ok(())
     }
 
     pub(super) fn contains(&self, key: K) -> bool {

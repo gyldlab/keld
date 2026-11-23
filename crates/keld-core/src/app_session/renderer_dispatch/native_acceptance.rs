@@ -14,8 +14,9 @@ use keld_wv::renderer_bridge::{
     RendererOutcomeProgress,
 };
 use keld_wv::renderer_contract::CheckedNativeDocumentLease;
-use keld_wv::webview2::{RendererOutcomeWake, WebView2Engine};
+use keld_wv::webview2::{RendererOutcomeWake, WebView2Engine, WindowsAppMainOwner};
 use keld_wv::{ApplicationNameForUserAgent, NativeNavigationContext, OriginalNavigationFact};
+use std::cell::Cell;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -35,11 +36,33 @@ fn init_failed(error: &HostAppError) -> ! {
 }
 
 pub(in crate::app_session) fn run_main() {
+    // This selector exists only in the opt-in process-main acceptance target.
+    let early_listener = match std::env::var_os("KELD_TEST_WINDOWS_CORE_EARLY_LISTENER") {
+        None => false,
+        Some(value) if value == "1" => true,
+        Some(_) => panic!("early-listener acceptance selector must be absent or 1"),
+    };
+    let roundtrip = match std::env::var_os("KELD_TEST_WINDOWS_CORE_ROUNDTRIP") {
+        None => false,
+        Some(value) if value == "1" => true,
+        Some(_) => panic!("roundtrip acceptance selector must be absent or 1"),
+    };
+    assert!(
+        !(early_listener && roundtrip),
+        "select one native fixture mode"
+    );
+    let refuse_terminal = match std::env::var_os("KELD_TEST_WINDOWS_CORE_TERMINAL_FENCE_REJECT") {
+        None => false,
+        Some(value) if value == "1" => true,
+        Some(_) => panic!("terminal-fence selector must be absent or 1"),
+    };
     let host = install_host_death_job().expect("real process-lifetime Windows custody");
     let families = WindowsPrimaryFamilies::new();
-    let (_stage, prepared, preload) = prepared_original_route_source(
+    let (_stage, prepared, preload, guard) = prepared_original_route_source(
         ApplicationNameForUserAgent::new(String::from("core-native-route/1.0"))
             .expect("valid fixture application name"),
+        early_listener,
+        roundtrip,
     );
     let code_root = preload
         .parent()
@@ -61,6 +84,9 @@ pub(in crate::app_session) fn run_main() {
         PrimaryRoleConfig::primary("bun")
             .arg("--define=__KELD_RUNTIME_PROCESS_FACTS__:true")
             .arg("--define=__KELD_CORE_ROUTE_ACCEPTANCE__:true")
+            .arg(format!(
+                "--define=__KELD_CORE_ROUNDTRIP_ACCEPTANCE__:{roundtrip}"
+            ))
             .require_runtime_process_facts()
             .windows_primary_families(families.clone()),
     );
@@ -77,7 +103,7 @@ pub(in crate::app_session) fn run_main() {
         commands.clone(),
         owner.handle(),
         shutdown,
-        None,
+        Some(&guard),
         Some(true),
         Some(Arc::new(selected)),
     )
@@ -157,6 +183,7 @@ pub(in crate::app_session) fn run_main() {
             Some(&event_terminal),
         )
     });
+    let terminal_handle = handle.clone();
     let controller = Controller::new(
         handle,
         caller,
@@ -172,9 +199,25 @@ pub(in crate::app_session) fn run_main() {
         fact_rx,
         outcomes,
         wake,
+        early_listener || roundtrip,
+        roundtrip,
     );
     let controlled = thread::spawn(move || controller.run());
-    let native = engine.run_app_until_quit(
+    let terminal_calls = Cell::new(0_u32);
+    let release_entered = Cell::new(false);
+    let mut before_stop = || {
+        terminal_calls.set(terminal_calls.get() + 1);
+        if refuse_terminal {
+            return Err(keld_wv::WvError::EventLoop(String::from(
+                "test refused native terminal fence",
+            )));
+        }
+        terminal_handle
+            .window_main_owner_stopping(true)
+            .map_err(|error| keld_wv::WvError::EventLoop(error.to_string()))
+    };
+    let mut no_dialog = |_: &mut keld_wv::webview2::WindowsDialogParentResolver<'_>, _| Ok(());
+    let native = engine.run_app_until_quit_with_main_owner(
         command_rx,
         events.clone(),
         AppReadyTrigger::HostInitialized,
@@ -182,8 +225,55 @@ pub(in crate::app_session) fn run_main() {
             init.set(Instant::now() + keld_wv::INITIAL_MILESTONE_DEADLINE)
                 .expect("one actual UI entry clock");
         },
-        |deadline| families.observe_non_family_exit(&host, deadline),
+        |deadline| {
+            release_entered.set(true);
+            assert_eq!(
+                terminal_calls.get(),
+                1,
+                "actual Core fence precedes release witness"
+            );
+            assert!(
+                terminal_handle
+                    .shutdown
+                    .reader_stop
+                    .load(std::sync::atomic::Ordering::Acquire)
+            );
+            families.observe_non_family_exit(&host, deadline)
+        },
+        WindowsAppMainOwner::new(&mut before_stop, &mut no_dialog),
     );
+    if refuse_terminal {
+        assert_eq!(terminal_calls.get(), 1, "one actual refused callback");
+        assert!(
+            !release_entered.get(),
+            "refusal cannot call the release witness"
+        );
+        assert!(
+            engine.retains_failed_build(),
+            "failed fence retains native run even before normal cleanup"
+        );
+        assert!(native.as_ref().err().is_some_and(|error| {
+            error
+                .to_string()
+                .contains("test refused native terminal fence")
+        }));
+        println!(
+            "KELD_CORE_TERMINAL_FENCE_RETAINED callback_calls=1 release_witness=false retained_owner=true"
+        );
+        std::io::stdout()
+            .flush()
+            .expect("refusal evidence before fatal process exit");
+        // The engine, actual controller, dispatch, router, Runtime and source
+        // owners remain on this stack. This is an intentional failed Host exit,
+        // never a cleanup receipt; process-lifetime Job custody ends descendants.
+        std::process::exit(73);
+    }
+    assert_eq!(
+        terminal_calls.get(),
+        1,
+        "actual native stop called Core fence once"
+    );
+    assert!(release_entered.get(), "normal run proved physical release");
     let controller_result = controlled.join();
     drop(engine);
     drop(events);
@@ -204,6 +294,20 @@ pub(in crate::app_session) fn run_main() {
     renderer_result.expect("actual request EOF and outcome cleanup");
     owner_result.expect("actual Runtime supervisor cleanup");
     println!(
-        "KELD_CORE_NATIVE_ROUTE_DONE actual_commit=true actual_registration=true held_receipt_no_route=true exact_paid_route=true native_disposed=true"
+        "KELD_CORE_TERMINAL_FENCE_DONE callback_calls=1 actual_native_release=true all_owners_clean=true"
     );
+    if roundtrip {
+        println!(
+            "KELD_CORE_ROUNDTRIP_DONE actual_preflight=true actual_renderer_send=true actual_main_consumer=true addressed_native_reply=true actual_ring_release=true all_owners_clean=true"
+        );
+    } else {
+        println!(
+            "KELD_CORE_NATIVE_ROUTE_DONE actual_commit=true actual_registration=true held_receipt_no_route=true exact_paid_route=true native_disposed=true actual_event_consumed=true held_terminal_no_release=true"
+        );
+    }
+    if early_listener {
+        println!(
+            "KELD_CORE_EARLY_LISTENER_DONE actual_early_capture=true actual_listener_consumer=true all_owners_clean=true"
+        );
+    }
 }

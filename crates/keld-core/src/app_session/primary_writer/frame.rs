@@ -83,6 +83,7 @@ impl Reservation {
 
     /// A previously encoded inbound value is copied once into its charged writer
     /// allocation before admission. Enqueue and dequeue never clone that Box.
+    #[cfg(test)]
     pub(in crate::app_session) fn copy_value(
         self,
         target: Arc<WriterLink>,
@@ -202,10 +203,6 @@ impl Reservation {
 }
 
 impl ControlMessage {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep the complete closed control encoding dispatch in one prepaid reservation owner."
-    )]
     pub(in crate::app_session) fn encode(
         self,
         reservation: Reservation,

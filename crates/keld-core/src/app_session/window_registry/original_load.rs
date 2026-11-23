@@ -104,9 +104,8 @@ impl WindowRegistry {
         use OriginalLoadRefusal::{Registry, Uri};
         let owner = WindowOwner::new(caller.identity, caller.attempt);
         let entry = self.checked_entry(owner, window).map_err(Registry)?;
-        let native = match entry.phase {
-            Phase::Open(native) | Phase::ClosePending(native, _) => native,
-            _ => return Err(Registry(WindowError::StaleWindow)),
+        let (Phase::Open(native) | Phase::ClosePending(native, _)) = entry.phase else {
+            return Err(Registry(WindowError::StaleWindow));
         };
         if !self.current_original_binding(caller, window) {
             return Err(Registry(WindowError::WrongOwner));

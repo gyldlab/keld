@@ -256,6 +256,13 @@ pub(super) struct PreflightAdmission {
     pub(super) control: keld_wv::renderer_bridge::NativeControlReservation,
 }
 
+/// Independent facts from the existing physical writer owner.
+#[derive(Default)]
+pub(super) struct RendererEventProgress {
+    pub(super) written: bool,
+    pub(super) admitted: bool,
+}
+
 pub(super) struct RendererDelivery {
     pub(super) window: WindowRef,
     pub(super) caller: PrimaryCallerContext,
@@ -265,8 +272,7 @@ pub(super) struct RendererDelivery {
     pub(super) storage: DataStorage,
     pub(super) input_released: bool,
     pub(super) event_write: Option<RetainedWrite>,
-    pub(super) event_written: bool,
-    pub(super) event_admitted: bool,
+    pub(super) event_progress: RendererEventProgress,
     pub(super) send_result_offered: bool,
     pub(super) consumer: Option<ConsumerDisposition>,
     pub(super) refused: Option<keld_wv::wv_link::WvTerminalDisposition>,
@@ -292,13 +298,13 @@ impl RendererDelivery {
         !self.send_result_offered
             && self.input_released
             && self.event_write.is_none()
-            && (self.refused.is_some() || (self.event_written && self.consumer.is_some()))
+            && (self.refused.is_some() || (self.event_progress.written && self.consumer.is_some()))
     }
 
     pub(super) fn reclaimable(&self) -> bool {
         self.send_result_offered
             && self.input_released
             && self.event_write.is_none()
-            && (!self.event_admitted || self.consumer.is_some())
+            && (!self.event_progress.admitted || self.consumer.is_some())
     }
 }

@@ -1,7 +1,9 @@
 //! One actual Core DATA event retained in the bridge's current operation.
 //! Native cancellation and physical backing release are independent facts.
 use super::super::controller_custody::AdoptedControllerClose;
-use super::post::PostPhase;
+use super::post::{PostPhase, PreparedData};
+
+mod delivery;
 use crate::original_event::PendingOriginalEvent;
 use crate::renderer_bridge::{
     NativeDataReservation, RendererBridgeOperation, RendererBridgeOutcome, RendererBridgeRequest,
@@ -59,7 +61,10 @@ pub(super) struct NativeEvent {
     retirement: Option<WvDispatchCertainty>,
     retirement_sent: bool,
     released: bool,
-    storage: NativeDataReservation,
+    epoch: Option<[u8; 32]>,
+    receipt: Option<PendingOriginalEvent>,
+    prepared: Option<PreparedData>,
+    storage: Option<NativeDataReservation>,
 }
 
 impl NativeEvent {
@@ -90,6 +95,20 @@ impl NativeEvent {
         {
             return Err(failure("Core event lacks its exact source/DATA custody"));
         }
+        if !storage.as_ref().is_some_and(|charge| {
+            charge.try_extend_storage(
+                0,
+                std::mem::size_of::<Self>()
+                    + std::mem::size_of::<PendingOriginalEvent>()
+                    + 32
+                    + 4 * 4096
+                    + 3 * 1024,
+            )
+        }) {
+            return Err(failure(
+                "native event metadata exceeds its original DATA storage",
+            ));
+        }
         match pending.take() {
             Some(RendererBridgeOutcome::Event {
                 request,
@@ -109,7 +128,10 @@ impl NativeEvent {
                 retirement: None,
                 retirement_sent: false,
                 released: false,
-                storage,
+                epoch: None,
+                prepared: None,
+                receipt: None,
+                storage: Some(storage),
             })),
             retained => {
                 *pending = retained;
@@ -123,6 +145,7 @@ impl NativeEvent {
     pub(super) const fn delivery(&self) -> u32 {
         self.delivery
     }
+    #[cfg(test)]
     pub(super) const fn document(&self) -> &CheckedNativeDocumentLease {
         &self.document
     }

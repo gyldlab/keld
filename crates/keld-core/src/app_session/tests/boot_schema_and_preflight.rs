@@ -385,6 +385,6 @@ fn guarded_preflight_preserves_read_error_before_resources() {
     assert!(source.downcast_ref::<ManifestError>().is_some());
     assert_eq!(
         source.to_string(),
-        error.manifest_source.as_ref().unwrap().to_string()
+        error.manifest_source().unwrap().to_string()
     );
 }

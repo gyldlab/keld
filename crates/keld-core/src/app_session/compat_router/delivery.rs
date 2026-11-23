@@ -9,6 +9,7 @@ use super::data::{
 use crate::app_session::primary_writer::{
     ControlMessage, RetainedWrite, WriterRefusal, admit_locked,
 };
+use crate::app_session::window_registry::NativeDeliveryRoute;
 use crate::app_session::{
     CallError, CorrelationId, FrameKind, HostAppError, PrimaryCallerContext, PrimaryRouterHandle,
     app_detail, app_ipc, with_primary_caller_locked,
@@ -21,7 +22,7 @@ use keld_ipc::compat_control::{
 use keld_ipc::guard_dispatch::typed::dispatch_privileged;
 use keld_wv::WebviewId;
 use keld_wv::renderer_bridge::{
-    RendererBridgeOperation, RendererBridgeOutcome, RendererBridgeRequest,
+    RendererBridgeOperation, RendererBridgeOutcome, RendererBridgeRequest, RendererRoleWitness,
 };
 use keld_wv::wv_link::{WvConsumerDisposition, WvDispatchCertainty};
 use std::sync::Arc;
@@ -33,6 +34,97 @@ fn ledger_error() -> HostAppError {
         "renderer DATA",
         "original compatibility ledger lock poisoned",
     )
+}
+
+fn retain_main_event(
+    compat: &Arc<CompatSession>,
+    caller: &PrimaryCallerContext,
+    address: (u32, CorrelationId),
+    route: &NativeDeliveryRoute,
+    role: RendererRoleWitness,
+    accounted: usize,
+    value: &mut Option<(String, Vec<u8>)>,
+) -> Option<RendererBridgeOutcome> {
+    let (webview, correlation) = address;
+    let mut ledger = compat.ledger.lock().ok()?;
+    if ledger
+        .main_data
+        .as_ref()
+        .is_some_and(MainDelivery::reclaimable)
+    {
+        ledger.main_data = None;
+    }
+    if ledger.main_data.is_some() {
+        return None;
+    }
+    let storage = Arc::new(DataStorage::new(accounted)?);
+    let (topic, payload) = value.take()?;
+    let token = native_storage(compat, &storage);
+    ledger.main_data = Some(MainDelivery {
+        window: route.window,
+        caller: caller.clone(),
+        correlation,
+        document: route.document.clone(),
+        role: role.clone(),
+        storage,
+        settlement: Settlement::default(),
+        terminal_write: None,
+        terminal_disposition: TerminalWriteDisposition::Awaiting,
+        release_offered: false,
+        failure: None,
+        failure_reported: false,
+    });
+    Some(RendererBridgeOutcome::Event {
+        webview: WebviewId(webview),
+        navigation: u64::from(route.document.stamp().observed_generation()),
+        request: correlation.0,
+        channel: topic,
+        payload,
+        document: route.document.clone(),
+        role,
+        storage: Some(token),
+    })
+}
+
+fn main_delivery_storage_bytes(
+    guard_topic_capacity: usize,
+    topic_capacity: usize,
+    payload_capacity: usize,
+) -> usize {
+    guard_topic_capacity
+        + RECORD_BYTES
+        + 2 * std::mem::size_of::<RendererBridgeOutcome>()
+        + std::mem::size_of::<MainDelivery>()
+        + std::mem::size_of::<DataStorage>()
+        + 4 * std::mem::size_of::<usize>()
+        + 2 * (compat_control::COMPAT_ERROR_CODE_BYTES + compat_control::COMPAT_ERROR_MESSAGE_BYTES)
+        + topic_capacity
+        + payload_capacity
+}
+
+fn consumer_disposition(
+    disposition: &WvConsumerDisposition,
+) -> Result<ConsumerDisposition, HostAppError> {
+    Ok(match disposition {
+        WvConsumerDisposition::Consumed => ConsumerDisposition::Consumed,
+        WvConsumerDisposition::NoListener => ConsumerDisposition::NoListener,
+        WvConsumerDisposition::Refused { code, message } => {
+            if code.len() > compat_control::COMPAT_ERROR_CODE_BYTES
+                || message.len() > compat_control::COMPAT_ERROR_MESSAGE_BYTES
+            {
+                return Err(app_detail(
+                    "renderer receipt",
+                    "native diagnostic exceeds its bound",
+                ));
+            }
+            ConsumerDisposition::Refused {
+                error: CallError {
+                    code: code.clone(),
+                    message: message.clone(),
+                },
+            }
+        }
+    })
 }
 
 impl PrimaryRouterHandle {
@@ -117,16 +209,11 @@ impl PrimaryRouterHandle {
         // Every simultaneously retained DTO capacity, token and metadata record
         // is charged before native representations are allocated.
         let guard_topic = topic.clone();
-        let accounted = guard_topic.capacity()
-            + RECORD_BYTES
-            + 2 * std::mem::size_of::<RendererBridgeOutcome>()
-            + std::mem::size_of::<MainDelivery>()
-            + std::mem::size_of::<DataStorage>()
-            + 4 * std::mem::size_of::<usize>()
-            + 2 * (compat_control::COMPAT_ERROR_CODE_BYTES
-                + compat_control::COMPAT_ERROR_MESSAGE_BYTES)
-            + topic.capacity()
-            + payload.capacity();
+        let accounted = main_delivery_storage_bytes(
+            guard_topic.capacity(),
+            topic.capacity(),
+            payload.capacity(),
+        );
         let mut value = Some((topic, payload));
         let mut admitted = false;
         let mut capacity = false;
@@ -172,44 +259,15 @@ impl PrimaryRouterHandle {
                         return Ok(false);
                     }
                     outcomes.retain_data(|| {
-                        let mut ledger = compat.ledger.lock().ok()?;
-                        if ledger
-                            .main_data
-                            .as_ref()
-                            .is_some_and(MainDelivery::reclaimable)
-                        {
-                            ledger.main_data = None;
-                        }
-                        if ledger.main_data.is_some() {
-                            return None;
-                        }
-                        let storage = Arc::new(DataStorage::new(accounted)?);
-                        let (topic, payload) = value.take()?;
-                        let token = native_storage(&compat, &storage);
-                        ledger.main_data = Some(MainDelivery {
-                            window: route.window,
-                            caller: caller.clone(),
-                            correlation,
-                            document: route.document.clone(),
-                            role: role.clone(),
-                            storage,
-                            settlement: Settlement::default(),
-                            terminal_write: None,
-                            terminal_disposition: TerminalWriteDisposition::Awaiting,
-                            release_offered: false,
-                            failure: None,
-                            failure_reported: false,
-                        });
-                        Some(RendererBridgeOutcome::Event {
-                            webview: WebviewId(webview),
-                            navigation: u64::from(route.document.stamp().observed_generation()),
-                            request: correlation.0,
-                            channel: topic,
-                            payload,
-                            document: route.document.clone(),
+                        retain_main_event(
+                            &compat,
+                            caller,
+                            (webview, correlation),
+                            &route,
                             role,
-                            storage: Some(token),
-                        })
+                            accounted,
+                            &mut value,
+                        )
                     })
                 },
             );
@@ -226,6 +284,16 @@ impl PrimaryRouterHandle {
         if admitted {
             return outcomes.flush();
         }
+        self.finish_main_delivery(caller, correlation, denied, capacity)
+    }
+
+    fn finish_main_delivery(
+        &self,
+        caller: &PrimaryCallerContext,
+        correlation: CorrelationId,
+        denied: Option<CallError>,
+        capacity: bool,
+    ) -> Result<(), HostAppError> {
         if let Some(error) = denied {
             return self.reply_compat_error(caller, correlation, &error);
         }
@@ -298,7 +366,7 @@ impl PrimaryRouterHandle {
         Ok(())
     }
 
-    /// Same-source custody remains with RendererInput until this operation has
+    /// Same-source custody remains with `RendererInput` until this operation has
     /// an explicit disposition. A fixed failure transfers losslessly into DATA.
     pub(in crate::app_session) fn dispatch_renderer_delivery(
         &self,
@@ -364,26 +432,7 @@ impl PrimaryRouterHandle {
         }
         match request.operation() {
             RendererBridgeOperation::Consumed { disposition } => {
-                let disposition = match disposition {
-                    WvConsumerDisposition::Consumed => ConsumerDisposition::Consumed,
-                    WvConsumerDisposition::NoListener => ConsumerDisposition::NoListener,
-                    WvConsumerDisposition::Refused { code, message } => {
-                        if code.len() > compat_control::COMPAT_ERROR_CODE_BYTES
-                            || message.len() > compat_control::COMPAT_ERROR_MESSAGE_BYTES
-                        {
-                            return Err(app_detail(
-                                "renderer receipt",
-                                "native diagnostic exceeds its bound",
-                            ));
-                        }
-                        ConsumerDisposition::Refused {
-                            error: CallError {
-                                code: code.clone(),
-                                message: message.clone(),
-                            },
-                        }
-                    }
-                };
+                let disposition = consumer_disposition(disposition)?;
                 record.settlement.consumed(disposition);
             }
             RendererBridgeOperation::EventQuiesced { completed: true } => {

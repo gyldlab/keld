@@ -98,7 +98,7 @@ impl PrimaryRouterHandle {
         native_event: AppWindowEvent,
     ) -> Result<NativeOutcome, HostAppError> {
         let registry = &mut session.registry;
-        Ok(match native_event {
+        let outcome = match native_event {
             AppWindowEvent::WindowBuilt {
                 build,
                 view,
@@ -173,6 +173,9 @@ impl PrimaryRouterHandle {
                     "writer progress must be dispatched by the event coordinator",
                 ));
             }
-        })
+        };
+        // Keep ignored native payloads owned through the same Registry turn.
+        drop(native_event);
+        Ok(outcome)
     }
 }

@@ -232,7 +232,7 @@ impl ManagedWindows {
 
     pub(in crate::webview2) fn retains_native_app_run(&self) -> bool {
         self.has_build_candidate()
-            || self.views.values().any(|view| view.original.is_some())
+            || !self.views.is_empty()
             || self
                 .renderer
                 .as_ref()
@@ -260,7 +260,11 @@ impl ManagedWindows {
                     let _ = renderer.pending.take();
                     true
                 }
-                RendererBridgeOutcome::RouteState { webview, .. } => {
+                RendererBridgeOutcome::RouteState { webview, .. }
+                | RendererBridgeOutcome::Preflight { webview, .. }
+                | RendererBridgeOutcome::SendResult { webview, .. }
+                | RendererBridgeOutcome::Event { webview, .. }
+                | RendererBridgeOutcome::EventReleased { webview, .. } => {
                     let view = self
                         .views
                         .get(&webview.0)

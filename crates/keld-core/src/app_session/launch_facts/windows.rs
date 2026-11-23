@@ -45,7 +45,7 @@ pub(super) struct SelectedLaunch<'a> {
 /// The existing startup cut owns publication. The normal session launch still
 /// owns the final spawn check, common environment, Job and recovery decisions.
 pub(super) fn prepare_original(
-    selected: SelectedLaunch<'_>,
+    selected: &SelectedLaunch<'_>,
     profile: WindowsProfileMode,
     dev_lease: Option<&WindowsDevLeaseMonitor>,
     shutdown: &SessionShutdownState,
@@ -78,7 +78,7 @@ fn prepare_if_running<T>(
 }
 
 fn prepare_selected(
-    selected: SelectedLaunch<'_>,
+    selected: &SelectedLaunch<'_>,
     observe: impl FnOnce() -> Result<native::Observation, HostAppError>,
     elect: impl FnOnce(&SingleInstanceDeclaration) -> Result<Election, HostAppError>,
 ) -> Result<PreparedLaunch, HostAppError> {
@@ -92,14 +92,14 @@ fn prepare_selected(
 }
 
 fn prepare_selected_inner(
-    selected: SelectedLaunch<'_>,
+    selected: &SelectedLaunch<'_>,
     observe: impl FnOnce() -> Result<native::Observation, HostAppError>,
     elect: impl FnOnce(&SingleInstanceDeclaration) -> Result<Election, HostAppError>,
     #[cfg(test)] witness_preload: Option<&Path>,
 ) -> Result<PreparedLaunch, HostAppError> {
     let graph = selected.source.launch_graph();
     let wrapper = graph.windows_runtime_entry(selected.root, selected.entry)?;
-    let mut facts = OriginalFacts::new(&selected)?;
+    let mut facts = OriginalFacts::new(selected)?;
     facts.observe(observe()?)?;
     let winner_lease = facts.set_election(selected.declaration.map(elect).transpose()?);
     let config = PrimaryRoleConfig::new("bun")

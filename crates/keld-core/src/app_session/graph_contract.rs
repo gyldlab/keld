@@ -711,6 +711,28 @@ fn validate_updater_package(
     Ok(())
 }
 
+fn validate_package_scripts(package: &serde_json::Value) -> Result<(), HostAppError> {
+    if let Some(scripts) = package
+        .get("scripts")
+        .and_then(serde_json::Value::as_object)
+    {
+        for (script, command) in scripts {
+            let value = command.as_str().ok_or_else(|| {
+                graph_error("package scripts", format!("{script}: non-string script"))
+            })?;
+            if value.contains("electron-builder")
+                || value.split_whitespace().any(|arg| arg == "electron")
+            {
+                return Err(graph_error(
+                    "package scripts",
+                    format!("{script}: Electron binary not admitted"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_package_data(dir: &RetainedRoot, doc: &GraphDocument) -> Result<(), HostAppError> {
     let package = read_json(dir, "package.json")?;
     let lock = read_json(dir, "package-lock.json")?;
@@ -739,24 +761,7 @@ fn validate_package_data(dir: &RetainedRoot, doc: &GraphDocument) -> Result<(), 
             "second dev dependency could select real Electron",
         ));
     }
-    if let Some(scripts) = package
-        .get("scripts")
-        .and_then(serde_json::Value::as_object)
-    {
-        for (script, command) in scripts {
-            let value = command.as_str().ok_or_else(|| {
-                graph_error("package scripts", format!("{script}: non-string script"))
-            })?;
-            if value.contains("electron-builder")
-                || value.split_whitespace().any(|arg| arg == "electron")
-            {
-                return Err(graph_error(
-                    "package scripts",
-                    format!("{script}: Electron binary not admitted"),
-                ));
-            }
-        }
-    }
+    validate_package_scripts(&package)?;
     let packages = lock
         .get("packages")
         .and_then(serde_json::Value::as_object)

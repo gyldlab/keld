@@ -375,7 +375,7 @@ impl WindowRegistry {
                 && matches!(entry.phase, Phase::Open(_) | Phase::ClosePending(_, _))
         }) {
             #[cfg(windows)]
-            native_scope::adopt_original_binding(entry, &original)?;
+            native_scope::adopt_original_binding(entry, original.as_ref())?;
             entry.adoptable = false;
             return Ok(CreateOutcome::Adopted(entry.window));
         }

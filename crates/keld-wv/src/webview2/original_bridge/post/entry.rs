@@ -1,7 +1,7 @@
 //! The sole `WebView2` post entry. The typed carrier retains its storage charge.
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use super::{EntryCommit, PostAuthority, PostPhase, PostResult, PreparedControl};
+use super::{EntryCommit, PostAuthority, PostPhase, PostResult, PreparedPost};
 use crate::renderer_contract::CheckedNativeDocumentLease;
 use crate::webview2::guarded_navigation::canonical_webview_identity;
 use crate::webview2::original_callbacks::{callback_credit, source_uri};
@@ -30,12 +30,12 @@ fn source_is_qualified(
 }
 
 #[allow(unsafe_code)] // The sole retained creating-STA PostWebMessageAsString.
-pub(super) fn post_control(
-    prepared: &mut PreparedControl,
+pub(super) fn post_control<S>(
+    prepared: &mut PreparedPost<S>,
     resource: &Rc<ResourceView>,
     enter: &mut EntryCommit<'_>,
 ) -> PostResult {
-    let PreparedControl {
+    let PreparedPost {
         wide,
         epoch,
         document,
@@ -84,7 +84,7 @@ pub(super) fn post_control(
 
     let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: this is the COM View and navigation from one retained binding.
-        // PreparedControl owns immutable charged NUL UTF-16 through native return.
+        // PreparedPost owns immutable charged NUL UTF-16 through native return.
         // The same document and epoch just entered Posting under the Core fence.
         // Its Rust guards are gone. This is the first native operation after admission.
         // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2#postwebmessageasstring

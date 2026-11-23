@@ -4,6 +4,7 @@ use super::super::super::{
     tests::primary_test_stream_pair,
 };
 use super::*;
+use crate::app_session::BootstrapStream;
 use keld_ipc::{CallError, ECHO_CHANNEL, LIFECYCLE_CHANNEL, codec, link};
 use std::thread;
 
@@ -70,66 +71,9 @@ fn ready_ping_echo_quit_and_drain_use_the_same_physical_owner() {
         (header.kind, header.channel, header.corr),
         (FrameKind::Ping, LIFECYCLE_CHANNEL, ping)
     );
-    assert!(payload.is_empty());
+    assert_eq!(payload, [] as [u8; 0]);
 
-    let echo = CorrelationId(18);
-    let request = keld_ipc::EchoRequest {
-        message: String::from("physical echo"),
-        count: 37,
-    };
-    let bytes = codec::encode(&request).expect("Echo encoding");
-    link::write_frame(&mut peer, FrameKind::Call, 0, ECHO_CHANNEL, echo, &bytes)
-        .expect("Echo from peer");
-    let (header, payload) = link::read_frame(&mut peer).expect("read Echo reply");
-    assert_eq!(
-        (header.kind, header.channel, header.corr),
-        (FrameKind::Reply, ECHO_CHANNEL, echo)
-    );
-    let response = codec::decode::<keld_ipc::EchoResponse>(&payload).expect("Echo reply");
-    assert_eq!(
-        (response.message, response.count),
-        (request.message, request.count)
-    );
-
-    let quit = CorrelationId(19);
-    let drained = CorrelationId(20);
-    let bytes = codec::encode(&LifecycleRequest::Quit).expect("Quit encoding");
-    link::write_frame(
-        &mut peer,
-        FrameKind::Call,
-        0,
-        LIFECYCLE_CHANNEL,
-        quit,
-        &bytes,
-    )
-    .expect("accepted Quit from peer");
-    link::write_frame(
-        &mut peer,
-        FrameKind::Call,
-        0,
-        LIFECYCLE_CHANNEL,
-        drained,
-        &bytes,
-    )
-    .expect("one subsequent frame to drain");
-    let (header, payload) = link::read_frame(&mut peer).expect("physical Quit reply first");
-    assert_eq!(
-        (header.kind, header.channel, header.corr),
-        (FrameKind::Reply, LIFECYCLE_CHANNEL, quit)
-    );
-    assert_eq!(
-        codec::decode::<LifecycleResponse>(&payload).expect("Quit reply"),
-        LifecycleResponse::Quit
-    );
-    let (header, payload) = link::read_frame(&mut peer).expect("physical post-Quit drain response");
-    assert_eq!(
-        (header.kind, header.channel, header.corr),
-        (FrameKind::Err, LIFECYCLE_CHANNEL, drained)
-    );
-    assert_eq!(
-        codec::decode::<CallError>(&payload).expect("drain error"),
-        CallError::quit_drained()
-    );
+    echo_quit_and_drain(&mut peer).expect("same physical Echo, Quit and drain route");
     peer.shutdown_app_link().expect("peer retires");
     assert!(matches!(
         window.recv_timeout(Duration::from_secs(4)),
@@ -148,4 +92,49 @@ fn ready_ping_echo_quit_and_drain_use_the_same_physical_owner() {
         .expect("terminal tail succeeds");
     assert_eq!(count(&writer), 0);
     worker.stop_and_join().expect("physical owner joins");
+}
+
+fn echo_quit_and_drain(peer: &mut BootstrapStream) -> Result<(), Box<dyn std::error::Error>> {
+    let echo = CorrelationId(18);
+    let request = keld_ipc::EchoRequest {
+        message: String::from("physical echo"),
+        count: 37,
+    };
+    let bytes = codec::encode(&request)?;
+    link::write_frame(peer, FrameKind::Call, 0, ECHO_CHANNEL, echo, &bytes)?;
+    let (header, payload) = link::read_frame(peer)?;
+    assert_eq!(
+        (header.kind, header.channel, header.corr),
+        (FrameKind::Reply, ECHO_CHANNEL, echo)
+    );
+    let response = codec::decode::<keld_ipc::EchoResponse>(&payload)?;
+    assert_eq!(
+        (response.message, response.count),
+        (request.message, request.count)
+    );
+
+    let quit = CorrelationId(19);
+    let drained = CorrelationId(20);
+    let bytes = codec::encode(&LifecycleRequest::Quit)?;
+    link::write_frame(peer, FrameKind::Call, 0, LIFECYCLE_CHANNEL, quit, &bytes)?;
+    link::write_frame(peer, FrameKind::Call, 0, LIFECYCLE_CHANNEL, drained, &bytes)?;
+    let (header, payload) = link::read_frame(peer)?;
+    assert_eq!(
+        (header.kind, header.channel, header.corr),
+        (FrameKind::Reply, LIFECYCLE_CHANNEL, quit)
+    );
+    assert_eq!(
+        codec::decode::<LifecycleResponse>(&payload)?,
+        LifecycleResponse::Quit
+    );
+    let (header, payload) = link::read_frame(peer)?;
+    assert_eq!(
+        (header.kind, header.channel, header.corr),
+        (FrameKind::Err, LIFECYCLE_CHANNEL, drained)
+    );
+    assert_eq!(
+        codec::decode::<CallError>(&payload)?,
+        CallError::quit_drained()
+    );
+    Ok(())
 }

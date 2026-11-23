@@ -348,6 +348,10 @@ impl ResourceView {
         self.close.actual_closed()
     }
 
+    pub(super) fn original_post_close(&self) -> &super::controller_custody::AdoptedControllerClose {
+        &self.close
+    }
+
     pub(super) fn holds_live_load_owner(&self, navigation: &OriginalNavigation) -> bool {
         self.handler_token.get().is_some()
             && !self.install_in_progress.get()

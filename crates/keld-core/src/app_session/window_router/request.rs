@@ -259,6 +259,8 @@ impl PrimaryRouterHandle {
                 }
             }
         };
+        // Dispose any refused original payload after its request decision.
+        drop(request);
         Ok(outcome)
     }
 

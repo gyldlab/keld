@@ -296,7 +296,7 @@ fn write_payload(
     failed: &mut Option<u32>,
 ) -> Result<(), HostAppError> {
     #[cfg(windows)]
-    let stream = active.legacy_writer_mut()?;
+    let stream = ActivePrimaryGeneration::legacy_writer_mut(active)?;
     #[cfg(not(windows))]
     let stream = &mut active.writer;
     write_frame(stream, kind, 0, channel, correlation, payload).map_err(|source| {
@@ -375,14 +375,16 @@ fn event(
     let mut scratch = [0_u8; WINDOW_PAYLOAD_STORAGE_BYTES];
     let bytes = keld_ipc::codec::encode_into(&fact, &mut scratch)
         .map_err(|source| app_ipc("window fact encode", &source))?;
-    write_payload(
+    let result = write_payload(
         active,
         FrameKind::Event,
         keld_ipc::channel_table::WINDOW.id(),
         CorrelationId(0),
         bytes,
         failed,
-    )
+    );
+    drop(fact);
+    result
 }
 #[cfg(any(not(windows), test))]
 fn owned_event(
@@ -899,7 +901,7 @@ impl PrimaryRouterHandle {
     /// The existing WV main-owner service invokes this before terminal physical
     /// release. Some is facade-only (GH-446's no-legacy-anchor factory); the
     /// permanent None renderer path does not reinterpret an anchor close.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(super) fn window_main_owner_stopping(&self, stopping: bool) -> Result<(), HostAppError> {
         if !stopping || self.windows.is_none() {
             return Ok(());

@@ -38,16 +38,8 @@ fn windows_original_create_preparation_binds_exact_source_runtime_and_start_cut(
     let selection = prepared
         .bind_runtime(&bound)
         .expect("bind authenticated facts");
-    selection
-        .validate_runtime_versions(Some(&versions))
-        .expect("identical Runtime facts preserve selection");
-    let mut changed_versions = versions.clone();
-    changed_versions.remove("bun");
-    assert!(
-        selection
-            .validate_runtime_versions(Some(&changed_versions))
-            .is_err()
-    );
+    verify_selected_runtime_versions(&selection, &versions)
+        .expect("selected Runtime version checks");
     let (guardian, _commands) = mpsc::channel();
     let (window, commands) = mpsc::channel();
     let router = PrimaryRouter::start_bound(
@@ -64,66 +56,9 @@ fn windows_original_create_preparation_binds_exact_source_runtime_and_start_cut(
     .expect("actual primary with prepared original source");
     super::expect_original_desktop_binding(&router, &commands);
     let handle = router.handle();
-    let request = |path: &Path| WindowRequest::CreateWithPreload {
-        width: 640,
-        height: 480,
-        x: Some(10),
-        y: None,
-        preload_absolute: path.to_str().expect("UTF-8 checked fixture").to_owned(),
-        additional_arguments: vec!["--fixture-argument".to_owned()],
-    };
     let started = Instant::now();
-    let (caller, command) = {
-        let _transition = handle.shutdown.transition_guard();
-        assert!(
-            handle
-                .mark_window_registry_ready_guarded()
-                .expect("serviceable registry")
-        );
-        let current = handle.current.lock().expect("current owner");
-        let active = current.as_ref().expect("installed primary");
-        let caller = PrimaryCallerContext {
-            identity: active.identity,
-            attempt: active.attempt,
-            reader_stop: Arc::clone(&active.reader_stop),
-        };
-        let mut session = handle
-            .windows
-            .as_ref()
-            .expect("Window owner")
-            .lock()
-            .expect("Registry");
-        assert!(matches!(
-            handle.prepare_original_window_create_locked(
-                &mut session,
-                &caller,
-                CorrelationId(1),
-                request(&selected.with_file_name("alternate.cjs")),
-                started,
-            ),
-            Err(OriginalWindowCreateRefusal::Preload(error)) if error.to_string().contains("selector")
-        ));
-        assert!(matches!(
-            handle.prepare_original_window_create_locked(
-                &mut session,
-                &caller,
-                CorrelationId(2),
-                request(&selected),
-                started - Duration::from_secs(36),
-            ),
-            Err(OriginalWindowCreateRefusal::Deadline)
-        ));
-        let command = handle
-            .prepare_original_window_create_locked(
-                &mut session,
-                &caller,
-                CorrelationId(3),
-                request(&selected),
-                started,
-            )
-            .expect("first qualified selected Create");
-        (caller, command)
-    };
+    let (caller, command) =
+        prepare_create_fixture(&handle, &selected, started).expect("qualified Create fixture");
     let PreparedOriginalWindowCreate::Build(AppWindowCommand::CreateWindow {
         build,
         width: 640,
@@ -175,4 +110,95 @@ fn windows_original_create_preparation_binds_exact_source_runtime_and_start_cut(
             Some(keld_runtime::SupervisorOutcome::Stopped)
         ));
     }
+}
+
+fn prepare_create_fixture(
+    handle: &crate::app_session::PrimaryRouterHandle,
+    selected: &Path,
+    started: Instant,
+) -> Result<(PrimaryCallerContext, PreparedOriginalWindowCreate), Box<dyn std::error::Error>> {
+    let request = |path: &Path| -> Result<WindowRequest, std::io::Error> {
+        Ok(WindowRequest::CreateWithPreload {
+            width: 640,
+            height: 480,
+            x: Some(10),
+            y: None,
+            preload_absolute: path
+                .to_str()
+                .ok_or_else(|| std::io::Error::other("non-UTF-8 checked fixture"))?
+                .to_owned(),
+            additional_arguments: vec!["--fixture-argument".to_owned()],
+        })
+    };
+    let _transition = handle.shutdown.transition_guard();
+    assert!(handle.mark_window_registry_ready_guarded()?);
+    let current = handle
+        .current
+        .lock()
+        .map_err(|_| std::io::Error::other("current owner poisoned"))?;
+    let active = current
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("installed primary absent"))?;
+    let caller = PrimaryCallerContext {
+        identity: active.identity,
+        attempt: active.attempt,
+        reader_stop: Arc::clone(&active.reader_stop),
+    };
+    let mut session = handle
+        .windows
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("Window owner absent"))?
+        .lock()
+        .map_err(|_| std::io::Error::other("Registry poisoned"))?;
+    assert!(matches!(
+        handle.prepare_original_window_create_locked(
+            &mut session,
+            &caller,
+            CorrelationId(1),
+            request(&selected.with_file_name("alternate.cjs"))?,
+            started,
+        ),
+        Err(OriginalWindowCreateRefusal::Preload(error)) if error.to_string().contains("selector")
+    ));
+    assert!(matches!(
+        handle.prepare_original_window_create_locked(
+            &mut session,
+            &caller,
+            CorrelationId(2),
+            request(selected)?,
+            started
+                .checked_sub(Duration::from_secs(36))
+                .ok_or_else(|| std::io::Error::other(
+                    "expired Create cutoff does not fit Instant"
+                ))?,
+        ),
+        Err(OriginalWindowCreateRefusal::Deadline)
+    ));
+    let command = handle
+        .prepare_original_window_create_locked(
+            &mut session,
+            &caller,
+            CorrelationId(3),
+            request(selected)?,
+            started,
+        )
+        .map_err(|error| {
+            std::io::Error::other(format!("first qualified selected Create: {error:?}"))
+        })?;
+    Ok((caller, command))
+}
+
+fn verify_selected_runtime_versions(
+    selection: &crate::app_session::original_webapp::OriginalLoadSelection,
+    versions: &std::collections::BTreeMap<String, String>,
+) -> Result<(), crate::app_session::HostAppError> {
+    selection.validate_runtime_versions(Some(versions))?;
+    let mut changed_versions = versions.clone();
+    changed_versions.remove("bun");
+    assert!(
+        selection
+            .validate_runtime_versions(Some(&changed_versions))
+            .is_err()
+    );
+    Ok(())
 }

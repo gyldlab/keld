@@ -3,6 +3,15 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod callbacks;
+mod calls;
+
+/// Passive observation of an early local call in the explicit debug native fixture.
+/// The tuple is view, document generation, original call id, and actual finish receipt.
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+#[must_use]
+pub fn original_local_call_observation_for_test() -> Option<(u32, u32, u32, bool)> {
+    calls::local_call_observation_for_test()
+}
 mod capture;
 mod control;
 mod current;
@@ -86,6 +95,8 @@ impl OriginalBridge {
         let session = Rc::clone(resource.original_resource_session());
         let metadata = RetainedByteCredit::reserve(&source.retained_credit_account(), 8192)
             .map_err(|_| failure("selected bridge metadata budget exhausted"))?;
+        let mut budget = LocalCallBudget::default();
+        let calls = calls::LocalCalls::prepare(&mut budget)?;
         Ok(Rc::new(Self {
             resource,
             id,
@@ -94,8 +105,11 @@ impl OriginalBridge {
             session,
             endpoint,
             proxy,
-            state: RefCell::new(State::default()),
-            budget: RefCell::new(LocalCallBudget::default()),
+            state: RefCell::new(State {
+                calls,
+                ..State::default()
+            }),
+            budget: RefCell::new(budget),
             current: NativePosition::new(),
             message_registration: Registration::new(),
             dom_registration: Registration::new(),
@@ -139,8 +153,12 @@ impl OriginalBridge {
     /// The UI wake only requests service of the same retained startup.
     pub(super) fn observe_capacity(&self, outcome: &RendererBridgeOutcome) -> bool {
         if !matches!(outcome, RendererBridgeOutcome::ControlCapacity)
-            || self.retired.get()
-            || self.faulted.get()
+            || (self.faulted.get()
+                && self.current.is_empty()
+                && self
+                    .state
+                    .try_borrow()
+                    .is_ok_and(|state| state.pending_event.is_none()))
         {
             return false;
         }
@@ -178,11 +196,23 @@ impl OriginalBridge {
         self.clear_closed_registrations();
         if !self.driving.get()
             && !self.current.is_empty()
-            && let Err(error) = self
-                .current
-                .drive(|control| Ok(control.dispose_if_quiescent()))
+            && let Err(error) = self.current.drive(|control| control.retire(self))
         {
             self.fail("closed bridge could not settle its retained control");
+            eprintln!("{error}");
+        }
+        if !self.driving.get()
+            && let Err(error) = self.flush_pending_event()
+        {
+            self.fail("closed bridge could not settle its original DATA");
+            eprintln!("{error}");
+        }
+        if !self.driving.get()
+            && !self.capturing.get()
+            && self.callback_depth.get() == Some(0)
+            && let Err(error) = self.service_calls_on_ui()
+        {
+            self.fail("closed bridge could not settle original local call storage");
             eprintln!("{error}");
         }
     }
@@ -210,10 +240,12 @@ impl OriginalBridge {
                 .budget
                 .try_borrow()
                 .is_ok_and(|budget| budget.retained_records() == 0)
-            && self
-                .state
-                .try_borrow()
-                .is_ok_and(|state| state.binding.registration_notice().is_none())
+            && self.state.try_borrow().is_ok_and(|state| {
+                state.binding.registration_notice().is_none()
+                    && state.pending_event.is_none()
+                    && state.event_receipt.is_none()
+                    && state.calls.is_empty()
+            })
     }
 }
 

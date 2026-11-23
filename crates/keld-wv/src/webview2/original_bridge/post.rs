@@ -10,7 +10,7 @@ use std::rc::Rc;
 use super::super::original_resource::ResourceView;
 use crate::native_document::NativeDocumentOwner;
 use crate::renderer_bridge::{
-    NativeControlReservation, RendererRoleWitness, RouteRetirementPermit,
+    NativeControlReservation, NativeDataReservation, RendererRoleWitness, RouteRetirementPermit,
 };
 use crate::renderer_contract::CheckedNativeDocumentLease;
 use crate::wv_link::HostRendererMessage;
@@ -25,23 +25,26 @@ pub(super) enum PostAuthority {
 }
 
 /// No native entry occurred on preparation failure; keep the original charge.
-pub(super) struct PrepareFailure {
+pub(super) struct PrepareFailure<S = NativeControlReservation> {
     pub(super) detail: &'static str,
-    pub(super) charge: NativeControlReservation,
+    pub(super) charge: S,
 }
 
 /// Field order releases all owned backing storage before its accounting lease.
 /// The owning UI operation MUST retain this entire value after outcome-unknown.
 #[must_use = "native CONTROL custody survives posting until its actual terminal receipt"]
-pub(super) struct PreparedControl {
+pub(super) struct PreparedPost<S> {
     wide: Vec<u16>,
     epoch: [u8; 32],
     document: CheckedNativeDocumentLease,
     authority: PostAuthority,
     phase: PostPhase,
     bound_view: Option<Rc<ResourceView>>,
-    charge: NativeControlReservation,
+    charge: S,
 }
+
+pub(super) type PreparedControl = PreparedPost<NativeControlReservation>;
+pub(super) type PreparedData = PreparedPost<NativeDataReservation>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PostPhase {
@@ -136,6 +139,79 @@ impl PreparedControl {
             Err(detail) => Err(PrepareFailure { detail, charge }),
         }
     }
+}
+
+impl PreparedData {
+    pub(super) fn prepare(
+        carrier: &HostRendererMessage<'_>,
+        epoch: &str,
+        document: CheckedNativeDocumentLease,
+        role: RendererRoleWitness,
+        charge: NativeDataReservation,
+    ) -> Result<Self, PrepareFailure<NativeDataReservation>> {
+        if !matches!(carrier, HostRendererMessage::Event { .. }) {
+            return Err(PrepareFailure {
+                detail: "only an addressed event may use native DATA storage",
+                charge,
+            });
+        }
+        Self::prepare_charged(
+            carrier,
+            epoch,
+            document,
+            PostAuthority::Current(role),
+            charge,
+            |charge, encoded, backing| {
+                charge
+                    .try_extend_storage(encoded, backing)
+                    .then_some(())
+                    .ok_or("existing DATA storage budget is unavailable")
+            },
+        )
+    }
+}
+
+impl<S> PreparedPost<S> {
+    /// Serialize only after this original operation prepays every simultaneous
+    /// representation. The same typed storage owner survives any refusal.
+    pub(super) fn prepare_charged(
+        carrier: &HostRendererMessage<'_>,
+        epoch: &str,
+        document: CheckedNativeDocumentLease,
+        authority: PostAuthority,
+        charge: S,
+        pay: impl FnOnce(&S, usize, usize) -> Result<(), &'static str>,
+    ) -> Result<Self, PrepareFailure<S>> {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            prepare_encoded_bytes(carrier, epoch, |encoded, backing| {
+                pay(&charge, encoded, backing)
+            })
+        }));
+        match result {
+            Ok(Ok((wide, epoch))) => Ok(Self {
+                wide,
+                epoch,
+                document,
+                authority,
+                phase: PostPhase::Prepared,
+                bound_view: None,
+                charge,
+            }),
+            Ok(Err(detail)) => Err(PrepareFailure { detail, charge }),
+            Err(_) => Err(PrepareFailure {
+                detail: "native publication preparation unwound with custody retained",
+                charge,
+            }),
+        }
+    }
+
+    pub(super) const fn phase(&self) -> PostPhase {
+        self.phase
+    }
+
+    pub(super) fn cancel_unentered(&mut self) -> bool {
+        self.phase.cancel_unentered()
+    }
 
     /// Pure same-operation entry runs against the navigation owner's already
     /// borrowed living document inside the canonical Core retirement fence.
@@ -155,7 +231,7 @@ impl PreparedControl {
         clippy::result_large_err,
         reason = "Test refusal returns the complete same charged native carrier without allocation or lost custody."
     )]
-    pub(super) fn into_charge(self) -> Result<NativeControlReservation, Self> {
+    pub(super) fn into_charge(self) -> Result<S, Self> {
         if !self.phase.physically_quiescent(false) {
             return Err(self);
         }
@@ -168,7 +244,7 @@ impl PreparedControl {
         clippy::result_large_err,
         reason = "Refusal returns the complete charged native carrier without allocation or lost custody."
     )]
-    pub(super) fn into_charge_after_close(self) -> Result<NativeControlReservation, Self> {
+    pub(super) fn into_charge_after_close(self) -> Result<S, Self> {
         let actual_closed = self
             .bound_view
             .as_ref()
@@ -179,7 +255,7 @@ impl PreparedControl {
         Ok(self.take_charge())
     }
 
-    fn take_charge(self) -> NativeControlReservation {
+    fn take_charge(self) -> S {
         let Self {
             wide,
             epoch: _,

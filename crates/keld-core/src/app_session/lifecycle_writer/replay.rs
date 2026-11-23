@@ -7,12 +7,12 @@ use std::time::Instant;
 use super::{ControlMessage, LifecycleEvent, WriterLink};
 use crate::app_session::primary_writer::PrimaryWriterFailure;
 use crate::app_session::{
-    HostAppError, PrimaryGenerationFailure, PrimaryRouterHandle, append_app_cleanup,
+    HostAppError, PrimaryGenerationFailure, PrimaryGenerationFailureEvidence, PrimaryRouterHandle,
+    append_app_cleanup,
 };
 
 impl PrimaryRouterHandle {
     #[expect(
-        clippy::result_large_err,
         clippy::needless_pass_by_value,
         reason = "Retain the exact writer target through replay and return its complete existing failure custody without boxing."
     )]
@@ -60,8 +60,9 @@ impl PrimaryRouterHandle {
                         // The bound owner consumes this exact slot-derived fact
                         // inline; no numeric failure is restart authority.
                         return Err(PrimaryGenerationFailure {
-                            writer_failure: Some(PrimaryWriterFailure::Write(failure)),
-                            retired_after_failed_ready: None,
+                            evidence: PrimaryGenerationFailureEvidence::Writer(
+                                PrimaryWriterFailure::Write(failure),
+                            ),
                             error: append_app_cleanup(primary, [retired]),
                         });
                     }
@@ -78,10 +79,6 @@ impl PrimaryRouterHandle {
         Ok(())
     }
 
-    #[expect(
-        clippy::result_large_err,
-        reason = "Return the complete exact-source writer failure without allocation or lost custody."
-    )]
     fn refuse_retained_lifecycle(
         &self,
         target: &Arc<WriterLink>,
@@ -92,13 +89,13 @@ impl PrimaryRouterHandle {
             // has no failure authority over a successor, including equal numbers.
             Ok(None) => Ok(()),
             Ok(Some(refused)) => Err(PrimaryGenerationFailure {
-                writer_failure: Some(PrimaryWriterFailure::Ready(refused.failure)),
-                retired_after_failed_ready: None,
+                evidence: PrimaryGenerationFailureEvidence::Writer(PrimaryWriterFailure::Ready(
+                    refused.failure,
+                )),
                 error: append_app_cleanup(primary, [refused.cleanup]),
             }),
             Err(cleanup) => Err(PrimaryGenerationFailure {
-                writer_failure: None,
-                retired_after_failed_ready: None,
+                evidence: PrimaryGenerationFailureEvidence::None,
                 error: append_app_cleanup(primary, [Err(cleanup)]),
             }),
         }

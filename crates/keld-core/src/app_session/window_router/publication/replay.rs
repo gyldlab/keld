@@ -12,6 +12,23 @@ use std::sync::Arc;
 use std::time::Instant;
 
 impl PrimaryRouterHandle {
+    fn compat_window_subscription_current(
+        &self,
+        caller: &PrimaryCallerContext,
+    ) -> Result<bool, HostAppError> {
+        self.windows.as_ref().map_or(Ok(false), |windows| {
+            let session = windows
+                .lock()
+                .map_err(|_| app_detail("compat Subscribe", "Registry lock poisoned"))?;
+            Ok(session.compat.is_some()
+                && session.subscribed
+                    == Some(super::super::WindowOwner::new(
+                        caller.identity,
+                        caller.attempt,
+                    )))
+        })
+    }
+
     pub(in crate::app_session) fn subscribe_window_ordered(
         &self,
         caller: &PrimaryCallerContext,
@@ -21,23 +38,7 @@ impl PrimaryRouterHandle {
         self.primary_writer_owner()?;
         let deadline = Instant::now() + keld_ipc::APP_LINK_IO_DEADLINE;
         let compat = channel == keld_ipc::channel_table::COMPAT_CONTROL.wire_id();
-        let selected_compat = if compat {
-            self.windows.as_ref().map_or(Ok(false), |windows| {
-                let session = windows
-                    .lock()
-                    .map_err(|_| app_detail("compat Subscribe", "Registry lock poisoned"))?;
-                Ok::<_, HostAppError>(
-                    session.compat.is_some()
-                        && session.subscribed
-                            == Some(super::super::WindowOwner::new(
-                                caller.identity,
-                                caller.attempt,
-                            )),
-                )
-            })?
-        } else {
-            false
-        };
+        let selected_compat = compat && self.compat_window_subscription_current(caller)?;
         let refusal = window_subscribe_refusal(
             channel,
             caller.identity.is_primary(),

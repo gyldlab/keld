@@ -10,8 +10,11 @@ use crate::renderer_contract::{CheckedNativeDocumentLease, NativeAttemptObservat
 #[derive(Default)]
 pub(super) struct State {
     pub(super) binding: OriginalBinding,
+    pub(super) calls: super::calls::LocalCalls,
     pub(super) startup: Option<StartupReceipt>,
     pub(super) registration_ack_pending: bool,
+    pub(super) pending_event: Option<super::event::NativeEvent>,
+    pub(super) event_receipt: Option<crate::original_event::PendingOriginalEvent>,
 }
 
 impl State {

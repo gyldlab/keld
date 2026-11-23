@@ -219,7 +219,7 @@ fn start_selected_probe_with_preload(
     preload: Option<&Path>,
 ) -> Result<(PrimaryRoleSupervisor, PrimaryRecoveryGate), Box<dyn Error>> {
     let prepared = prepare_selected_inner(
-        SelectedLaunch {
+        &SelectedLaunch {
             root,
             entry,
             name: "Command Fixture",
@@ -507,55 +507,7 @@ fn wait_for_witnesses(
 fn witness_joined_decoder_and_worker_in_two_authenticated_generations() -> Result<(), Box<dyn Error>>
 {
     let preload_dir = tempfile::tempdir()?;
-    let worker_preload = preload_dir.path().join("worker-witness.mjs");
-    let parent_preload = preload_dir.path().join("parent-witness.mjs");
-    fs::write(&worker_preload, WORKER_WITNESS_PRELOAD)?;
-    let worker_preload_js =
-        serde_json::to_string(worker_preload.to_str().expect("UTF-8 temp path"))?;
-    fs::write(
-        &parent_preload,
-        format!(
-            r#"
-const wt = require("node:worker_threads");
-const NativeWorker = wt.Worker;
-const originalGetFloat64 = DataView.prototype.getFloat64;
-let witnessedDecoder = false;
-DataView.prototype.getFloat64 = function (...args) {{
-  const value = Reflect.apply(originalGetFloat64, this, args);
-  const stack = new Error().stack;
-  if (!witnessedDecoder && stack?.includes("window-source.js") &&
-      stack.includes("window-codec.js")) {{
-    const match = stack.match(/([a-z]:[\\/][^\n()]*window-codec\.js):\d+:\d+/i);
-    if (!match) throw new Error("executing snapshot decoder missing from stack");
-    const fs = require("node:fs");
-    const path = match[1];
-    const stat = fs.statSync(path, {{ bigint: true }});
-    witnessedDecoder = true;
-    fs.writeSync(1, "KELD_B2_DECODER " + JSON.stringify({{
-      pid: process.pid, path, value, stack,
-      dev: String(stat.dev), ino: String(stat.ino),
-      sha256: require("node:crypto").createHash("sha256").update(fs.readFileSync(path)).digest("hex")
-    }}) + "\n");
-  }}
-  return value;
-}};
-wt.Worker = new Proxy(NativeWorker, {{
-  construct(target, args, newTarget) {{
-    args[1] = {{ ...args[1], preload: [{worker_preload_js}] }};
-    const worker = Reflect.construct(target, args, newTarget);
-    worker.on("message", message => {{
-      if (message?.t === "keld-b2-worker-witness") {{
-        require("node:fs").writeSync(1, "KELD_B2_WORKER " + JSON.stringify(message) + "\n");
-        process.exit(17);
-      }}
-    }});
-    return worker;
-  }}
-}});
-"#
-        ),
-    )?;
-
+    let parent_preload = write_witness_preloads(preload_dir.path())?;
     let (_guard, source, root, entry) = prepared_witness_launch_source(
         &pinned_providers(),
         &format!("{ENV_SAMPLE}{MODULE_WITNESS_PROBE}"),
@@ -568,11 +520,11 @@ wt.Worker = new Proxy(NativeWorker, {{
     let expected = [
         (
             &decoder,
-            "20b0defb936c4d0b693b99fb8315726a61ac53c77e7d594da3a54a8e7153e431",
+            "7a831071188ddcddbdbfab309ed76b20178ed4c9a228ce47cd6744305ced8915",
         ),
         (
             &worker,
-            "c4e8cbf6add4fdd746674a19d969b8cdd1d5e7776fc167b2fafbaded85948c4b",
+            "4af8d0faa19b8390eb6b4f1775a2c2e37d52814f3013312fcb201cf505927694",
         ),
     ];
     for (path, digest) in expected {
@@ -583,32 +535,14 @@ wt.Worker = new Proxy(NativeWorker, {{
         let bound = receive_selected_probe(&supervisor, attempt)?;
         generations.push(bound.generation());
         let mut stream = bound.into_stream();
-        stream.set_app_link_read_deadline(Some(BOUND))?;
-        // The joined SDK currently subscribes only Window; channel 7 is not
-        // represented by this fixture and remains a separate acceptance gap.
-        accept_selected_subscription(&mut stream, WINDOW.wire_id(), 2, display)?;
-        for (path, _) in expected {
-            assert!(fs::write(path, b"must remain retained").is_err());
-        }
-        if attempt == 1 {
-            assert!(recovery.arm());
-        } else {
-            assert!(recovery.deny());
-        }
-        send_ready(&mut stream)?;
-        let observed = wait_for_witnesses(&supervisor, "KELD_B2_WINDOW ", attempt as usize);
-        assert_eq!(observed[(attempt - 1) as usize]["display"], display);
-        // Exercise the actual Worker's receive validator after the valid
-        // snapshot. This invalid channel must produce its own source stack.
-        write_frame(
+        exercise_witness_generation(
+            &supervisor,
+            &recovery,
             &mut stream,
-            FrameKind::Event,
-            0,
-            keld_ipc::channel_table::DIALOG.id(),
-            CorrelationId(0),
-            &[],
+            attempt,
+            display,
+            &expected,
         )?;
-        wait_for_witnesses(&supervisor, "KELD_B2_WORKER ", attempt as usize);
     }
     assert_ne!(generations[0], generations[1]);
     let (outcome, events) = terminal(&supervisor);
@@ -646,16 +580,7 @@ wt.Worker = new Proxy(NativeWorker, {{
             (&decoder_witness[i], &decoder, expected[0].1),
             (&worker_witness[i], &worker, expected[1].1),
         ] {
-            assert_eq!(value["pid"], pids[i].0);
-            let actual = value["path"].as_str().expect("executing source path");
-            assert_eq!(fs::canonicalize(actual)?, fs::canonicalize(path)?);
-            assert_eq!(value["sha256"], digest);
-            assert_ne!(value["ino"], "0");
-            assert!(
-                value["stack"]
-                    .as_str()
-                    .is_some_and(|stack| stack.contains(actual))
-            );
+            verify_executing_source(value, pids[i].0, path, digest)?;
         }
     }
     assert_eq!(decoder_witness[0]["dev"], decoder_witness[1]["dev"]);
@@ -705,5 +630,116 @@ fn ordinary_command_still_scrubs_private_environment_and_preserves_ordinary_mode
         "{:?}",
         supervisor.output(),
     );
+    Ok(())
+}
+
+fn write_witness_preloads(preload_dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    let worker_preload = preload_dir.join("worker-witness.mjs");
+    let parent_preload = preload_dir.join("parent-witness.mjs");
+    fs::write(&worker_preload, WORKER_WITNESS_PRELOAD)?;
+    let worker_preload_js = serde_json::to_string(
+        worker_preload
+            .to_str()
+            .ok_or_else(|| std::io::Error::other("non-UTF-8 temp path"))?,
+    )?;
+    fs::write(
+        &parent_preload,
+        format!(
+            r#"
+const wt = require("node:worker_threads");
+const NativeWorker = wt.Worker;
+const originalGetFloat64 = DataView.prototype.getFloat64;
+let witnessedDecoder = false;
+DataView.prototype.getFloat64 = function (...args) {{
+  const value = Reflect.apply(originalGetFloat64, this, args);
+  const stack = new Error().stack;
+  if (!witnessedDecoder && stack?.includes("window-source.js") &&
+      stack.includes("window-codec.js")) {{
+    const match = stack.match(/([a-z]:[\\/][^\n()]*window-codec\.js):\d+:\d+/i);
+    if (!match) throw new Error("executing snapshot decoder missing from stack");
+    const fs = require("node:fs");
+    const path = match[1];
+    const stat = fs.statSync(path, {{ bigint: true }});
+    witnessedDecoder = true;
+    fs.writeSync(1, "KELD_B2_DECODER " + JSON.stringify({{
+      pid: process.pid, path, value, stack,
+      dev: String(stat.dev), ino: String(stat.ino),
+      sha256: require("node:crypto").createHash("sha256").update(fs.readFileSync(path)).digest("hex")
+    }}) + "\n");
+  }}
+  return value;
+}};
+wt.Worker = new Proxy(NativeWorker, {{
+  construct(target, args, newTarget) {{
+    args[1] = {{ ...args[1], preload: [{worker_preload_js}] }};
+    const worker = Reflect.construct(target, args, newTarget);
+    worker.on("message", message => {{
+      if (message?.t === "keld-b2-worker-witness") {{
+        require("node:fs").writeSync(1, "KELD_B2_WORKER " + JSON.stringify(message) + "\n");
+        process.exit(17);
+      }}
+    }});
+    return worker;
+  }}
+}});
+"#
+        ),
+    )?;
+
+    Ok(parent_preload)
+}
+
+fn verify_executing_source(
+    value: &Value,
+    pid: u32,
+    path: &Path,
+    digest: &str,
+) -> Result<(), Box<dyn Error>> {
+    assert_eq!(value["pid"], pid);
+    let actual = value["path"]
+        .as_str()
+        .ok_or_else(|| std::io::Error::other("executing source path absent"))?;
+    assert_eq!(fs::canonicalize(actual)?, fs::canonicalize(path)?);
+    assert_eq!(value["sha256"], digest);
+    assert_ne!(value["ino"], "0");
+    assert!(
+        value["stack"]
+            .as_str()
+            .is_some_and(|stack| stack.contains(actual))
+    );
+    Ok(())
+}
+
+fn exercise_witness_generation(
+    supervisor: &PrimaryRoleSupervisor,
+    recovery: &PrimaryRecoveryGate,
+    stream: &mut BootstrapStream,
+    attempt: u32,
+    display: u32,
+    expected: &[(&PathBuf, &str)],
+) -> Result<(), Box<dyn Error>> {
+    accept_selected_subscriptions(stream, display)?;
+    for &(path, _) in expected {
+        assert!(fs::write(path, b"must remain retained").is_err());
+    }
+    if attempt == 1 {
+        assert!(recovery.arm());
+    } else {
+        assert!(recovery.deny());
+    }
+    send_ready(stream)?;
+    let observed = wait_for_witnesses(supervisor, "KELD_B2_WINDOW ", attempt as usize);
+    assert_eq!(observed[(attempt - 1) as usize]["display"], display);
+    // Exercise the actual Worker's receive validator after the valid
+    // snapshot. This invalid channel must produce its own source stack.
+    write_frame(
+        stream,
+        FrameKind::Event,
+        0,
+        keld_ipc::channel_table::DIALOG.id(),
+        CorrelationId(0),
+        &[],
+    )?;
+    wait_for_witnesses(supervisor, "KELD_B2_WORKER ", attempt as usize);
     Ok(())
 }

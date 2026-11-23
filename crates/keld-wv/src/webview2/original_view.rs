@@ -205,7 +205,7 @@ impl OriginalView {
     ) -> Result<bool, WvError> {
         self.renderer_bridge()?
             .ok_or_else(|| failure("selected outcome has no retained bridge"))?
-            .try_attach_route_outcome(pending)
+            .try_attach_outcome(pending)
     }
 
     /// Acknowledging script installation creates no renderer readiness or

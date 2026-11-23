@@ -2,7 +2,9 @@
 //! writer and physical ledger. A preflight is observation, never a saved permit.
 
 use super::CompatSession;
-use super::data::{DataStorage, PreflightAdmission, RECORD_BYTES, RendererDelivery};
+use super::data::{
+    DataStorage, PreflightAdmission, RECORD_BYTES, RendererDelivery, RendererEventProgress,
+};
 use crate::app_session::primary_writer::{RetainedWrite, WriterRefusal, admit_locked};
 use crate::app_session::{
     CallError, CorrelationId, FrameKind, HostAppError, PrimaryCallerContext, PrimaryRouterHandle,
@@ -14,6 +16,7 @@ use keld_ipc::guard_dispatch::typed::dispatch_privileged;
 use keld_wv::renderer_bridge::{
     RendererBridgeOperation, RendererBridgeOutcome, RendererBridgeRequest,
 };
+use keld_wv::renderer_contract::CheckedNativeDocumentLease;
 use keld_wv::wv_link::{WvDispatchCertainty, WvTerminalDisposition};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,6 +26,138 @@ fn ledger_error() -> HostAppError {
         "renderer Send",
         "original compatibility ledger lock poisoned",
     )
+}
+
+fn checked_preflight_document<'a>(
+    request: &'a RendererBridgeRequest,
+    topic: &str,
+) -> Result<&'a CheckedNativeDocumentLease, HostAppError> {
+    let Some(document) = request.document_lease() else {
+        return Err(app_detail(
+            "renderer preflight",
+            "checked native document is absent",
+        ));
+    };
+    if request.request() == 0
+        || request.webview() != document.stamp().view()
+        || request.navigation() != u64::from(document.stamp().observed_generation())
+        || topic.len() > compat_control::COMPAT_TOPIC_BYTES
+    {
+        return Err(app_detail(
+            "renderer preflight",
+            "invalid original call identity",
+        ));
+    }
+    Ok(document)
+}
+
+fn claim_renderer_data(
+    compat: &CompatSession,
+    request: &RendererBridgeRequest,
+    topic: &str,
+    original_call: u32,
+) -> Result<PrimaryCallerContext, HostAppError> {
+    let input_bytes = request
+        .retained_storage_bytes()
+        .ok_or_else(|| app_detail("renderer Send", "physical native input accounting overflow"))?;
+    let caller = {
+        let mut ledger = compat.ledger.lock().map_err(|_| ledger_error())?;
+        if ledger.renderer_data.is_some() {
+            return Err(app_detail(
+                "renderer Send",
+                "native sent a second simultaneous DATA record",
+            ));
+        }
+        let matches = ledger.preflight.as_ref().is_some_and(|preflight| {
+            preflight.original_call == original_call
+                && preflight.topic == topic
+                && request.request() != 0
+                && request
+                    .document_lease()
+                    .is_some_and(|lease| preflight.document.same_binding(lease))
+                && request
+                    .role_witness()
+                    .is_some_and(|role| preflight.role.same_role(role))
+                && request.webview() == preflight.document.stamp().view()
+                && request.navigation()
+                    == u64::from(preflight.document.stamp().observed_generation())
+        });
+        if !matches {
+            return Err(app_detail(
+                "renderer Send",
+                "Send lacks its exact native original preflight",
+            ));
+        }
+        let preflight = ledger.preflight.take().ok_or_else(ledger_error)?;
+        let storage = DataStorage::new(
+            RECORD_BYTES
+                + input_bytes
+                + std::mem::size_of::<RendererDelivery>()
+                + 2 * (compat_control::COMPAT_ERROR_CODE_BYTES
+                    + compat_control::COMPAT_ERROR_MESSAGE_BYTES),
+        )
+        .ok_or_else(|| app_detail("renderer Send", "native input exceeds the DATA account"))?;
+        let caller = preflight.caller.clone();
+        ledger.renderer_data = Some(RendererDelivery {
+            window: preflight.window,
+            caller: preflight.caller,
+            document: preflight.document,
+            role: preflight.role,
+            message: request.request(),
+            storage,
+            input_released: false,
+            event_write: None,
+            event_progress: RendererEventProgress::default(),
+            send_result_offered: false,
+            consumer: None,
+            refused: None,
+            control: Some(preflight.control),
+        });
+        caller
+    };
+    Ok(caller)
+}
+
+fn prepare_renderer_event<'a>(
+    compat: &CompatSession,
+    request: &'a RendererBridgeRequest,
+    topic: &'a str,
+) -> Result<(u32, CompatControlEventValue<&'a str, &'a [u8]>), HostAppError> {
+    let (Some(url), Some(origin)) = (request.url(), request.origin()) else {
+        return Err(app_detail(
+            "renderer Send",
+            "same-callback qualified native facts are absent",
+        ));
+    };
+    let navigation = u32::try_from(request.navigation()).map_err(|_| {
+        app_detail(
+            "renderer Send",
+            "native navigation exceeds its checked identity",
+        )
+    })?;
+    let event = CompatControlEventValue::RendererMessage {
+        webview: request.webview().0,
+        navigation,
+        message: request.request(),
+        url,
+        origin,
+        topic,
+        payload: request.payload(),
+    };
+    compat_control::validate_event(&event).map_err(|e| app_ipc("renderer event bounds", &e))?;
+    let encoded =
+        keld_ipc::codec::encoded_len(&event).map_err(|e| app_ipc("renderer event account", &e))?;
+    {
+        let mut ledger = compat.ledger.lock().map_err(|_| ledger_error())?;
+        let record = ledger.renderer_data.as_mut().ok_or_else(ledger_error)?;
+        if !record.storage.extend(encoded, encoded) {
+            return Err(app_detail(
+                "renderer Send",
+                "encoded original EVENT exceeds DATA storage",
+            ));
+        }
+    }
+    Ok((navigation, event))
 }
 
 impl PrimaryRouterHandle {
@@ -54,22 +189,7 @@ impl PrimaryRouterHandle {
         let Some(caller) = self.native_request_caller(request)? else {
             return Ok(());
         };
-        let Some(document) = request.document_lease() else {
-            return Err(app_detail(
-                "renderer preflight",
-                "checked native document is absent",
-            ));
-        };
-        if request.request() == 0
-            || request.webview() != document.stamp().view()
-            || request.navigation() != u64::from(document.stamp().observed_generation())
-            || topic.len() > compat_control::COMPAT_TOPIC_BYTES
-        {
-            return Err(app_detail(
-                "renderer preflight",
-                "invalid original call identity",
-            ));
-        }
+        let document = checked_preflight_document(request, topic)?;
         let compat = self.renderer_compat_session()?.ok_or_else(ledger_error)?;
         let outcomes = compat.renderer_outcomes().ok_or_else(ledger_error)?;
         let policy = self
@@ -204,113 +324,19 @@ impl PrimaryRouterHandle {
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
             .ok_or_else(ledger_error)?;
-        let input_bytes = request.retained_storage_bytes().ok_or_else(|| {
-            app_detail("renderer Send", "physical native input accounting overflow")
-        })?;
-        let caller = {
-            let mut ledger = compat.ledger.lock().map_err(|_| ledger_error())?;
-            if ledger.renderer_data.is_some() {
-                return Err(app_detail(
-                    "renderer Send",
-                    "native sent a second simultaneous DATA record",
-                ));
-            }
-            let matches = ledger.preflight.as_ref().is_some_and(|preflight| {
-                preflight.original_call == original_call
-                    && preflight.topic == topic
-                    && request.request() != 0
-                    && request
-                        .document_lease()
-                        .is_some_and(|lease| preflight.document.same_binding(lease))
-                    && request
-                        .role_witness()
-                        .is_some_and(|role| preflight.role.same_role(role))
-                    && request.webview() == preflight.document.stamp().view()
-                    && request.navigation()
-                        == u64::from(preflight.document.stamp().observed_generation())
-            });
-            if !matches {
-                return Err(app_detail(
-                    "renderer Send",
-                    "Send lacks its exact native original preflight",
-                ));
-            }
-            let preflight = ledger.preflight.take().ok_or_else(ledger_error)?;
-            let storage = DataStorage::new(
-                RECORD_BYTES
-                    + input_bytes
-                    + std::mem::size_of::<RendererDelivery>()
-                    + 2 * (compat_control::COMPAT_ERROR_CODE_BYTES
-                        + compat_control::COMPAT_ERROR_MESSAGE_BYTES),
-            )
-            .ok_or_else(|| app_detail("renderer Send", "native input exceeds the DATA account"))?;
-            let caller = preflight.caller.clone();
-            ledger.renderer_data = Some(RendererDelivery {
-                window: preflight.window,
-                caller: preflight.caller,
-                document: preflight.document,
-                role: preflight.role,
-                message: request.request(),
-                storage,
-                input_released: false,
-                event_write: None,
-                event_written: false,
-                event_admitted: false,
-                send_result_offered: false,
-                consumer: None,
-                refused: None,
-                control: Some(preflight.control),
-            });
-            caller
-        };
-        let (Some(url), Some(origin)) = (request.url(), request.origin()) else {
-            return Err(app_detail(
-                "renderer Send",
-                "same-callback qualified native facts are absent",
-            ));
-        };
-        let navigation = u32::try_from(request.navigation()).map_err(|_| {
-            app_detail(
-                "renderer Send",
-                "native navigation exceeds its checked identity",
-            )
-        })?;
-        let event = CompatControlEventValue::RendererMessage {
-            webview: request.webview().0,
-            navigation,
-            message: request.request(),
-            url,
-            origin,
-            topic,
-            payload: request.payload(),
-        };
-        compat_control::validate_event(&event).map_err(|e| app_ipc("renderer event bounds", &e))?;
-        let encoded = keld_ipc::codec::encoded_len(&event)
-            .map_err(|e| app_ipc("renderer event account", &e))?;
-        {
-            let mut ledger = compat.ledger.lock().map_err(|_| ledger_error())?;
-            let record = ledger.renderer_data.as_mut().ok_or_else(ledger_error)?;
-            if !record.storage.extend(encoded, encoded) {
-                return Err(app_detail(
-                    "renderer Send",
-                    "encoded original EVENT exceeds DATA storage",
-                ));
-            }
-        }
+        let caller = claim_renderer_data(&compat, request, topic, original_call)?;
+        let (navigation, event) = prepare_renderer_event(&compat, request, topic)?;
         let deadline = Instant::now() + keld_ipc::APP_LINK_IO_DEADLINE;
         let reservation = match self.primary_writer_owner()?.try_reserve_value(deadline) {
             Ok(value) => value,
             Err(WriterRefusal::Full) => {
-                return self.refuse_renderer_send(
-                    &compat,
-                    request,
-                    CallError::admission_capacity(),
-                );
+                let error = CallError::admission_capacity();
+                return Self::refuse_renderer_send(&compat, request, error);
             }
             Err(error) => return Err(error.into_host_error("renderer EVENT reservation")),
         };
         let Some(target) = self.primary_writer_target(&caller)? else {
-            return self.retire_renderer_send(&compat, request);
+            return Self::retire_renderer_send(&compat, request);
         };
         let frame = reservation.encode_value(
             target,
@@ -363,7 +389,7 @@ impl PrimaryRouterHandle {
                         .filter(|record| record.matches_request(request))
                         .ok_or_else(ledger_error)?;
                     let receipt = admit_locked(active, frame.take().ok_or_else(ledger_error)?)?;
-                    record.event_admitted = true;
+                    record.event_progress.admitted = true;
                     record.event_write = Some(RetainedWrite::new(receipt));
                     record
                         .event_write
@@ -387,14 +413,13 @@ impl PrimaryRouterHandle {
             return Ok(());
         }
         if let Some(error) = denied {
-            self.refuse_renderer_send(&compat, request, error)
+            Self::refuse_renderer_send(&compat, request, error)
         } else {
-            self.retire_renderer_send(&compat, request)
+            Self::retire_renderer_send(&compat, request)
         }
     }
 
     fn refuse_renderer_send(
-        &self,
         compat: &CompatSession,
         request: &RendererBridgeRequest,
         error: CallError,
@@ -423,7 +448,6 @@ impl PrimaryRouterHandle {
     }
 
     fn retire_renderer_send(
-        &self,
         compat: &CompatSession,
         request: &RendererBridgeRequest,
     ) -> Result<(), HostAppError> {
@@ -518,7 +542,7 @@ impl PrimaryRouterHandle {
             }
             match RetainedWrite::take_completed(&mut record.event_write) {
                 Some(None) => {
-                    record.event_written = true;
+                    record.event_progress.written = true;
                     None
                 }
                 Some(Some(failure)) => {
@@ -544,7 +568,7 @@ impl PrimaryRouterHandle {
                 && record.consumer.is_none()
             {
                 record.refused = Some(WvTerminalDisposition::RouteRetired {
-                    certainty: if record.event_admitted {
+                    certainty: if record.event_progress.admitted {
                         WvDispatchCertainty::OutcomeUnknown
                     } else {
                         WvDispatchCertainty::NotDispatched

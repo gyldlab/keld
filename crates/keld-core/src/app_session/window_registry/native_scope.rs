@@ -33,7 +33,7 @@ impl OriginalWindowBinding {
 
 pub(super) fn adopt_original_binding(
     entry: &mut Entry,
-    requested: &Option<OriginalWindowBinding>,
+    requested: Option<&OriginalWindowBinding>,
 ) -> Result<(), WindowError> {
     match (&mut entry.original, requested) {
         (None, None) => Ok(()),
@@ -255,7 +255,7 @@ impl WindowRegistry {
     }
 
     /// Caller holds shutdown -> current -> Registry. Current subscription is a
-    /// separate completed-writer fact supplied by this same WindowSession.
+    /// separate completed-writer fact supplied by this same `WindowSession`.
     pub(in crate::app_session) fn next_native_route(
         &mut self,
         current: Option<&PrimaryCallerContext>,

@@ -1,10 +1,13 @@
 //! One cold, reusable numeric-result storage witness; no accounting counter.
 //! Only the original UI pending record debits/releases `LocalCallBudget`.
 
-use super::super::storage::{StorageSignal, StorageToken};
+#[cfg(any(target_os = "macos", test))]
+use super::super::storage::StorageSignal;
+use super::super::storage::StorageToken;
 use crate::WebviewId;
 use crate::renderer_contract::CheckedNativeDocumentLease;
 use crate::wv_link::{MAX_RENDERER_PAYLOAD_LEN, MAX_WV_LINK_ENVELOPE_LEN};
+#[cfg(any(target_os = "macos", test))]
 use std::sync::Arc;
 
 /// A prepayment derived from existing bounds, not another quota: raw ERR and
@@ -33,6 +36,7 @@ impl std::fmt::Debug for NativeNumericResultReservation {
     }
 }
 impl NativeNumericResultReservation {
+    #[cfg(any(target_os = "macos", test))]
     pub(super) fn mint(
         signal: &Arc<StorageSignal>,
         document: CheckedNativeDocumentLease,
@@ -80,12 +84,6 @@ impl NativeNumericResultReservation {
                     && u64::from(bound.stamp().observed_generation()) == navigation
                     && bound.same_binding(document)
             })
-    }
-
-    pub(super) fn belongs_to(&self, signal: &Arc<StorageSignal>) -> bool {
-        self.storage
-            .signal()
-            .is_some_and(|bound| Arc::ptr_eq(bound, signal))
     }
 }
 

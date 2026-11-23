@@ -12,9 +12,9 @@ mod tests;
 
 use super::{HostAppError, PrimaryRouterHandle, app_detail, app_io};
 use keld_wv::WvError;
-use keld_wv::renderer_bridge::{
-    RendererBridgeEndpoint, RendererBridgeOutcome, RendererBridgeRequest,
-};
+#[cfg(test)]
+use keld_wv::renderer_bridge::RendererBridgeOutcome;
+use keld_wv::renderer_bridge::{RendererBridgeEndpoint, RendererBridgeRequest};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -138,11 +138,9 @@ impl RendererDispatch {
     /// A successful terminal observation means every producer disconnected,
     /// the actual inbox drained, and the sole outcome sender closed.
     /// On fault the source and the original failure remain in this owner.
+    #[cfg(test)]
     pub(super) fn poll_finished(&mut self) -> Result<bool, &HostAppError> {
-        if self
-            .worker
-            .as_ref()
-            .is_some_and(|worker| worker.is_finished())
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
             && let Some(worker) = self.worker.take()
             && worker.join().is_err()
         {
