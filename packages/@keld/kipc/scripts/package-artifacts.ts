@@ -30,6 +30,8 @@ export const TEST_HOOK_NAMES: readonly string[] = Object.freeze([
   "wedgeHoldingKick",
   "onWorkerExit",
   "beforeWorkerSpawn",
+  "terminalBarrier",
+  "terminalCauseForTest",
   "KELD_KIPC_TEST_HOOKS",
   "worker-link-test-seam",
 ]);
