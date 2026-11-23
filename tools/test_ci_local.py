@@ -537,10 +537,17 @@ class ExecutorTests(SelectionTests):
                        "packages/@keld/api/src/fs.generated.ts",
                        "packages/@keld/api/src/auth.generated.ts",
                        "packages/@keld/api/src/dialog.generated.ts",
+                       "packages/@keld/api/src/window-codec.ts",
+                       "packages/@keld/kipc/src/compat-control.generated.ts",
+                       "packages/@keld/kipc/src/runtime-process.generated.ts",
                        "packages/@keld/kipc/src/transport.ts"]
             for relative in [*outputs, "justfile", "bunfig.toml", "tools/fmt_included.sh",
                     "packages/@keld/kipc/scripts/echo-codegen.ts",
+                    "packages/@keld/kipc/src/launch-facts.ts",
                     "crates/keld-ipc/src/echo.rs", "crates/keld-ipc/src/channel_table.rs",
+                    "crates/keld-ipc/src/compat_control.rs",
+                    "crates/keld-ipc/src/window.rs",
+                    "crates/keld-ipc/src/lifecycle.rs",
                     "crates/keld-native/src/fs.rs", "crates/keld-native/src/auth/mod.rs",
                     "crates/keld-native/src/dialog.rs"]:
                 destination = root / relative
