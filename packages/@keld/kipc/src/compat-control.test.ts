@@ -7,11 +7,15 @@ import {
   encodeCompatControlEvent,
   encodeCompatControlRequest,
   encodeCompatControlResponse,
+  validateCompatControlEvent,
+  validateCompatControlRequest,
+  validateCompatControlResponse,
+  validateCompatTopic,
   type CompatControlEvent,
   type CompatControlRequest,
   type CompatControlResponse,
 } from "./compat-control.generated.ts";
-import { decodeCallError, encodeCallError } from "./transport.ts";
+import { decodeCallError, encodeCallError, validateCompatTopic as canonicalTopicValidator } from "./transport.ts";
 
 const payload = Uint8Array.of(0, 1, 255);
 const current = {
@@ -110,14 +114,17 @@ test("compat DTOs encode and decode the approved postcard literals", () => {
     const wire = new Uint8Array(Buffer.from(hex.replaceAll(" ", ""), "hex"));
     switch (kind) {
       case "request":
+        expect(validateCompatControlRequest(wire)).toBe(requests[id].variant);
         expect(decodeCompatControlRequest(wire)).toEqual(requests[id]);
         expect(encodeCompatControlRequest(requests[id])).toEqual(wire);
         break;
       case "event":
+        expect(validateCompatControlEvent(wire)).toBe(events[id].variant);
         expect(decodeCompatControlEvent(wire)).toEqual(events[id]);
         expect(encodeCompatControlEvent(events[id])).toEqual(wire);
         break;
       case "response":
+        expect(validateCompatControlResponse(wire)).toBe(responses[id].variant);
         expect(decodeCompatControlResponse(wire)).toEqual(responses[id]);
         expect(encodeCompatControlResponse(responses[id])).toEqual(wire);
         break;
@@ -129,6 +136,10 @@ test("compat DTOs encode and decode the approved postcard literals", () => {
         const response = { variant: "Deliver", disposition: refusal } as const;
         const requestWire = Uint8Array.of(2, 1, 2, 3, 2, ...wire);
         const responseWire = Uint8Array.of(0, 3, ...wire);
+        expect(validateCompatControlRequest(requestWire)).toBe(
+          "ReleaseConsumed",
+        );
+        expect(validateCompatControlResponse(responseWire)).toBe("Deliver");
         expect(decodeCompatControlRequest(requestWire)).toEqual(request);
         expect(encodeCompatControlRequest(request)).toEqual(requestWire);
         expect(decodeCompatControlResponse(responseWire)).toEqual(response);
@@ -200,6 +211,7 @@ test("compat decoders reject invalid or out-of-domain bytes", () => {
     new Uint8Array(16385),
   ]) {
     expect(() => decodeCompatControlEvent(invalid)).toThrow("KELD-IPC-003");
+    expect(() => validateCompatControlEvent(invalid)).toThrow("KELD-IPC-003");
   }
   for (const invalid of [
     Uint8Array.of(2, 1, 2, 3, 3),
@@ -207,6 +219,7 @@ test("compat decoders reject invalid or out-of-domain bytes", () => {
     Uint8Array.of(0, 1, 0x81, 0x02, ...new Uint8Array(257), 0),
   ]) {
     expect(() => decodeCompatControlRequest(invalid)).toThrow("KELD-IPC-003");
+    expect(() => validateCompatControlRequest(invalid)).toThrow("KELD-IPC-003");
   }
   for (const invalid of [
     Uint8Array.of(0, 4, 2),
@@ -214,6 +227,9 @@ test("compat decoders reject invalid or out-of-domain bytes", () => {
     new Uint8Array(4097),
   ]) {
     expect(() => decodeCompatControlResponse(invalid)).toThrow("KELD-IPC-003");
+    expect(() => validateCompatControlResponse(invalid)).toThrow(
+      "KELD-IPC-003",
+    );
   }
 });
 
@@ -244,4 +260,10 @@ test("DocumentRetired refuses a 12-byte body before decoding its selectors", () 
   expect(() => decodeCompatControlEvent(wire)).toThrow(
     "retirement exceeds control limit",
   );
+});
+
+test("public topic validator delegates to the canonical transport owner", () => {
+  expect(validateCompatTopic).toBe(canonicalTopicValidator);
+  expect(() => validateCompatTopic("x".repeat(256))).not.toThrow();
+  expect(() => validateCompatTopic("x".repeat(257))).toThrow();
 });
