@@ -62,11 +62,11 @@ uses actual Windows platform observation and the retained verified graph.
 
 ## Run on the real Windows host
 
-From the isolated checkout on Ramani Windows K8, using the installed
+From the isolated checkout on a Windows qualification host, using the installed
 Rust/Bun/WebView2 prerequisites:
 
 ```powershell
-$env:CARGO_TARGET_DIR = 'D:\k8-app-request-w6-20261124\target-w6'
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location) 'target'
 $env:RUSTFLAGS = '--cfg keld_core_native_renderer_main'
 $env:KELD_TEST_WINDOWS_CORE_REQUEST_ROUNDTRIP = '1'
 cargo test -p keld-core --features native-renderer-acceptance --test native_renderer_joint_main -- --ignored --exact actual_windows_core_original_route --nocapture --test-threads=1

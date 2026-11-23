@@ -51,152 +51,154 @@ const requestRoundtripAcceptance =
 if (requestRoundtripAcceptance) {
   await import("./core_original_request_role.ts");
 } else {
-const control = createConnection({
-  host: "127.0.0.1",
-  port: Number(process.argv[2]),
-});
-await new Promise<void>((resolve, reject) => {
-  control.once("connect", resolve);
-  control.once("error", reject);
-});
-const lines = createInterface({ input: control });
-const link = await WorkerLink.open({
-  link: process.env.KELD_APP_LINK!,
-  receive: {
-    eventChannels: routeAcceptance
-      ? [LIFECYCLE_CHANNEL, WINDOW_CHANNEL, COMPAT_CONTROL_CHANNEL]
-      : [LIFECYCLE_CHANNEL],
-    callReceivers: [],
-  },
-});
-if (runtimeProcessFactsSelected) {
-  decodeRuntimeInitialized(
-    await link.call(
-      LIFECYCLE_CHANNEL,
-      encodeRuntimeProcessInit(snapshotRuntimeProcessFacts(process.versions)),
-      5000,
-    ),
-  );
-}
-const roundtrip = roundtripAcceptance
-  ? (await import("./core_original_roundtrip_main.ts")).attachRoundtrip(link)
-  : undefined;
-control.write("BOUND\n");
-for await (const command of lines) {
-  if (command === "CRASH") process.exit(17);
-  if (
-    routeAcceptance &&
-    (command === "SUBSCRIBE_WINDOW" || command === "SUBSCRIBE_COMPAT")
-  ) {
-    const channel =
-      command === "SUBSCRIBE_WINDOW" ? WINDOW_CHANNEL : COMPAT_CONTROL_CHANNEL;
-    const reply = await link.call(
-      LIFECYCLE_CHANNEL,
-      Uint8Array.of(1, channel),
-      5000,
-    );
-    if (reply.length !== 1 || reply[0] !== 1)
-      throw new Error("unexpected unit Subscribed receipt");
-    control.write(`${command}-OK\n`);
-  } else if (routeAcceptance && command.startsWith("ROUTE_WINDOW ")) {
-    const value = JSON.parse(command.slice("ROUTE_WINDOW ".length));
-    if (value.window)
-      value.window.incarnation = BigInt(value.window.incarnation);
-    if (value.variant === "LoadUrl") roundtrip?.expectUrl(value.uri);
-    const reply = decodeWindowResponse(
+  const control = createConnection({
+    host: "127.0.0.1",
+    port: Number(process.argv[2]),
+  });
+  await new Promise<void>((resolve, reject) => {
+    control.once("connect", resolve);
+    control.once("error", reject);
+  });
+  const lines = createInterface({ input: control });
+  const link = await WorkerLink.open({
+    link: process.env.KELD_APP_LINK!,
+    receive: {
+      eventChannels: routeAcceptance
+        ? [LIFECYCLE_CHANNEL, WINDOW_CHANNEL, COMPAT_CONTROL_CHANNEL]
+        : [LIFECYCLE_CHANNEL],
+      callReceivers: [],
+    },
+  });
+  if (runtimeProcessFactsSelected) {
+    decodeRuntimeInitialized(
       await link.call(
-        WINDOW_CHANNEL,
-        encodeWindowRequest(value as WindowRequest),
-        35000,
-      ),
-    );
-    if (reply.variant === "Created") roundtrip?.expectWindow(reply.window);
-    control.write(
-      `ROUTE_WINDOW ${JSON.stringify(reply, (_key, item) =>
-        typeof item === "bigint" ? item.toString() : item,
-      )}\n`,
-    );
-  } else if (routeAcceptance && command.startsWith("ROUTE_DELIVER ")) {
-    const value = JSON.parse(command.slice("ROUTE_DELIVER ".length));
-    const reply = decodeCompatControlResponse(
-      await link.call(
-        COMPAT_CONTROL_CHANNEL,
-        encodeCompatControlRequest({
-          variant: "DeliverToOriginalDocument",
-          webview: value.webview,
-          navigation: value.navigation,
-          topic: "nativeProbe",
-          payload: encodeEndpointArguments(["actual-native-event"]),
-        }),
-        35000,
-      ),
-    );
-    control.write("ROUTE_DELIVER " + JSON.stringify(reply) + "\n");
-  } else if (roundtrip && command === "ROUTE_ROUNDTRIP_REPORT") {
-    control.write(
-      "ROUTE_ROUNDTRIP " + JSON.stringify(await roundtrip.report()) + "\n",
-    );
-  } else if (command === "ECHO") {
-    const response = decodeEchoResponse(
-      await link.call(
-        ECHO_CHANNEL,
-        encodeEchoRequest({ message: "accepted-g2", count: 97 }),
+        LIFECYCLE_CHANNEL,
+        encodeRuntimeProcessInit(snapshotRuntimeProcessFacts(process.versions)),
         5000,
       ),
     );
-    control.write(
-      response.message === "accepted-g2" && response.count === 97
-        ? "ECHO-OK\n"
-        : "ECHO-BAD\n",
-    );
-  } else if (
-    command === "DIALOG_DENIED" ||
-    command === "DIALOG_ALLOWED_PARENTLESS" ||
-    command === "DIALOG_UNKNOWN_CANCEL"
-  ) {
-    // A denied manifest must refuse even malformed payload before any native
-    // effect. The allowed control uses the real generated Message codec and
-    // expects the typed, not-yet-supported parentless outcome. The last case
-    // exercises Cancel decoding without creating a new native reservation.
-    const payload =
-      command === "DIALOG_DENIED"
-        ? Uint8Array.of(0xff)
-        : encodeDialogRequest(
-            command === "DIALOG_UNKNOWN_CANCEL"
-              ? { variant: "Cancel", nonce: 9n }
-              : {
-                  variant: "Message",
-                  nonce: 1n,
-                  parent: null,
-                  options: {
-                    message: "Unsaved changes",
-                    kind: "Question",
-                    buttons: ["Save", "Cancel", "Discard Changes"],
-                    default_id: 0,
-                    cancel_id: 1,
-                    normalize_access_keys: true,
-                    title: "Confirm",
-                    detail: null,
-                    no_link: true,
-                    checkbox_label: null,
-                    checkbox_checked: null,
-                  },
-                },
-          );
-    try {
-      await link.call(DIALOG_CHANNEL, payload, 5000);
-      control.write("DIALOG-UNEXPECTED-SUCCESS\n");
-    } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code;
-      control.write(
-        `DIALOG-${typeof code === "string" ? code : "UNKNOWN-ERROR"}\n`,
-      );
-    }
-  } else if (command === "STOP") {
-    link.close();
-    process.exit(0);
-  } else {
-    throw new Error("unknown identity fixture command");
   }
-}
+  const roundtrip = roundtripAcceptance
+    ? (await import("./core_original_roundtrip_main.ts")).attachRoundtrip(link)
+    : undefined;
+  control.write("BOUND\n");
+  for await (const command of lines) {
+    if (command === "CRASH") process.exit(17);
+    if (
+      routeAcceptance &&
+      (command === "SUBSCRIBE_WINDOW" || command === "SUBSCRIBE_COMPAT")
+    ) {
+      const channel =
+        command === "SUBSCRIBE_WINDOW"
+          ? WINDOW_CHANNEL
+          : COMPAT_CONTROL_CHANNEL;
+      const reply = await link.call(
+        LIFECYCLE_CHANNEL,
+        Uint8Array.of(1, channel),
+        5000,
+      );
+      if (reply.length !== 1 || reply[0] !== 1)
+        throw new Error("unexpected unit Subscribed receipt");
+      control.write(`${command}-OK\n`);
+    } else if (routeAcceptance && command.startsWith("ROUTE_WINDOW ")) {
+      const value = JSON.parse(command.slice("ROUTE_WINDOW ".length));
+      if (value.window)
+        value.window.incarnation = BigInt(value.window.incarnation);
+      if (value.variant === "LoadUrl") roundtrip?.expectUrl(value.uri);
+      const reply = decodeWindowResponse(
+        await link.call(
+          WINDOW_CHANNEL,
+          encodeWindowRequest(value as WindowRequest),
+          35000,
+        ),
+      );
+      if (reply.variant === "Created") roundtrip?.expectWindow(reply.window);
+      control.write(
+        `ROUTE_WINDOW ${JSON.stringify(reply, (_key, item) =>
+          typeof item === "bigint" ? item.toString() : item,
+        )}\n`,
+      );
+    } else if (routeAcceptance && command.startsWith("ROUTE_DELIVER ")) {
+      const value = JSON.parse(command.slice("ROUTE_DELIVER ".length));
+      const reply = decodeCompatControlResponse(
+        await link.call(
+          COMPAT_CONTROL_CHANNEL,
+          encodeCompatControlRequest({
+            variant: "DeliverToOriginalDocument",
+            webview: value.webview,
+            navigation: value.navigation,
+            topic: "nativeProbe",
+            payload: encodeEndpointArguments(["actual-native-event"]),
+          }),
+          35000,
+        ),
+      );
+      control.write("ROUTE_DELIVER " + JSON.stringify(reply) + "\n");
+    } else if (roundtrip && command === "ROUTE_ROUNDTRIP_REPORT") {
+      control.write(
+        "ROUTE_ROUNDTRIP " + JSON.stringify(await roundtrip.report()) + "\n",
+      );
+    } else if (command === "ECHO") {
+      const response = decodeEchoResponse(
+        await link.call(
+          ECHO_CHANNEL,
+          encodeEchoRequest({ message: "accepted-g2", count: 97 }),
+          5000,
+        ),
+      );
+      control.write(
+        response.message === "accepted-g2" && response.count === 97
+          ? "ECHO-OK\n"
+          : "ECHO-BAD\n",
+      );
+    } else if (
+      command === "DIALOG_DENIED" ||
+      command === "DIALOG_ALLOWED_PARENTLESS" ||
+      command === "DIALOG_UNKNOWN_CANCEL"
+    ) {
+      // A denied manifest must refuse even malformed payload before any native
+      // effect. The allowed control uses the real generated Message codec and
+      // expects the typed, not-yet-supported parentless outcome. The last case
+      // exercises Cancel decoding without creating a new native reservation.
+      const payload =
+        command === "DIALOG_DENIED"
+          ? Uint8Array.of(0xff)
+          : encodeDialogRequest(
+              command === "DIALOG_UNKNOWN_CANCEL"
+                ? { variant: "Cancel", nonce: 9n }
+                : {
+                    variant: "Message",
+                    nonce: 1n,
+                    parent: null,
+                    options: {
+                      message: "Unsaved changes",
+                      kind: "Question",
+                      buttons: ["Save", "Cancel", "Discard Changes"],
+                      default_id: 0,
+                      cancel_id: 1,
+                      normalize_access_keys: true,
+                      title: "Confirm",
+                      detail: null,
+                      no_link: true,
+                      checkbox_label: null,
+                      checkbox_checked: null,
+                    },
+                  },
+            );
+      try {
+        await link.call(DIALOG_CHANNEL, payload, 5000);
+        control.write("DIALOG-UNEXPECTED-SUCCESS\n");
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code;
+        control.write(
+          `DIALOG-${typeof code === "string" ? code : "UNKNOWN-ERROR"}\n`,
+        );
+      }
+    } else if (command === "STOP") {
+      link.close();
+      process.exit(0);
+    } else {
+      throw new Error("unknown identity fixture command");
+    }
+  }
 }

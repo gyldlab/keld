@@ -3,7 +3,11 @@
 import assert from "node:assert/strict";
 import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
-import { app, BrowserWindow, ipcMain } from "../../../../../../packages/@keld/electron/src/index.ts";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+} from "../../../../../../packages/@keld/electron/src/index.ts";
 import {
   preloadRuntimeProcessFacts,
   getWindowSnapshot,
@@ -11,9 +15,15 @@ import {
   invokeOriginalCompat,
 } from "@keld/api/internal/app";
 import { encodeEndpointArguments } from "../../../../../../packages/@keld/kipc/src/endpoint-value-codec.ts";
-import type { WindowRequest, WindowRef } from "../../../../../../packages/@keld/api/src/window-codec.ts";
+import type {
+  WindowRequest,
+  WindowRef,
+} from "../../../../../../packages/@keld/api/src/window-codec.ts";
 
-const control = createConnection({ host: "127.0.0.1", port: Number(process.argv[2]) });
+const control = createConnection({
+  host: "127.0.0.1",
+  port: Number(process.argv[2]),
+});
 await new Promise<void>((resolve, reject) => {
   control.once("connect", resolve);
   control.once("error", reject);
@@ -32,12 +42,20 @@ const response = "original-main-response";
 ipcMain.on("rendererReq", (event, data) => {
   assert.ok(window, "Host created a real original window");
   assert.equal(++mainRequests, 1, "one original request entered main");
-  const message = data as { action?: unknown; value?: unknown; reqId?: unknown };
+  const message = data as {
+    action?: unknown;
+    value?: unknown;
+    reqId?: unknown;
+  };
   assert.equal(message.action, "actual-original-request");
   assert.equal(message.value, 17);
   assert.equal(message.reqId, 1);
   initialRequestId = message.reqId;
-  assert.ok(BrowserWindow.getAllWindows().some((view) => view.webContents === event.sender));
+  assert.ok(
+    BrowserWindow.getAllWindows().some(
+      (view) => view.webContents === event.sender,
+    ),
+  );
   assert.ok(!event.sender.isDestroyed());
   assert.deepEqual(event.senderFrame, { url: expectedUrl, origin: "file://" });
   actualSender = event.sender;
@@ -74,7 +92,9 @@ function encode(value: unknown): string {
 for await (const command of lines) {
   await selectedReady;
   if (command.startsWith("ROUTE_WINDOW ")) {
-    const request = JSON.parse(command.slice("ROUTE_WINDOW ".length)) as WindowRequest;
+    const request = JSON.parse(
+      command.slice("ROUTE_WINDOW ".length),
+    ) as WindowRequest;
     if ("window" in request && request.window) {
       request.window.incarnation = BigInt(request.window.incarnation);
     }
@@ -83,7 +103,11 @@ for await (const command of lines) {
     if (outcome.variant === "Created" || outcome.variant === "Adopted") {
       window = outcome.window;
       const matches = BrowserWindow.getAllWindows();
-      assert.equal(matches.length, 1, "real Host window materialized into Electron facade");
+      assert.equal(
+        matches.length,
+        1,
+        "real Host window materialized into Electron facade",
+      );
       assert.equal(matches[0]?.id, window.id);
     }
     control.write("ROUTE_WINDOW " + encode(outcome) + "\n");
@@ -91,26 +115,38 @@ for await (const command of lines) {
     assert.ok(window && initialRequestId && actualSender);
     const document = getWindowSnapshot(window)?.document;
     assert.ok(document?.current);
-    assert.ok(document.generation > 1, "real navigation follows a previous generation");
-    const checkedCurrent = () => getWindowSnapshot(window!)?.document?.current === true;
-    const payload = encodeEndpointArguments([{ reqId: initialRequestId, data: "forbidden" }]);
-    const stale = await invokeOriginalCompat({
-      variant: "DeliverToOriginalDocument",
-      webview: getWindowSnapshot(window)?.webview ?? 0,
-      navigation: document.generation - 1,
-      topic: "mainResp",
-      payload,
-    }, checkedCurrent).then(
+    assert.ok(
+      document.generation > 1,
+      "real navigation follows a previous generation",
+    );
+    const checkedCurrent = () =>
+      getWindowSnapshot(window!)?.document?.current === true;
+    const payload = encodeEndpointArguments([
+      { reqId: initialRequestId, data: "forbidden" },
+    ]);
+    const stale = await invokeOriginalCompat(
+      {
+        variant: "DeliverToOriginalDocument",
+        webview: getWindowSnapshot(window)?.webview ?? 0,
+        navigation: document.generation - 1,
+        topic: "mainResp",
+        payload,
+      },
+      checkedCurrent,
+    ).then(
       () => "HOST_RECEIPT_SETTLED",
       (error: { code?: unknown }) => String(error.code),
     );
-    const wrongView = await invokeOriginalCompat({
-      variant: "DeliverToOriginalDocument",
-      webview: (getWindowSnapshot(window)?.webview ?? 0) + 1,
-      navigation: document.generation,
-      topic: "mainResp",
-      payload,
-    }, checkedCurrent).then(
+    const wrongView = await invokeOriginalCompat(
+      {
+        variant: "DeliverToOriginalDocument",
+        webview: (getWindowSnapshot(window)?.webview ?? 0) + 1,
+        navigation: document.generation,
+        topic: "mainResp",
+        payload,
+      },
+      checkedCurrent,
+    ).then(
       () => "HOST_RECEIPT_SETTLED",
       (error: { code?: unknown }) => String(error.code),
     );
@@ -121,28 +157,41 @@ for await (const command of lines) {
     assert.equal(wrongView, "HOST_RECEIPT_SETTLED");
     // A valid current document still cannot receive a topic absent from
     // the verified manifest. This one must return a Host refusal.
-    const denied = await invokeOriginalCompat({
-      variant: "DeliverToOriginalDocument",
-      webview: getWindowSnapshot(window)?.webview ?? 0,
-      navigation: document.generation,
-      topic: "ungrantedReply",
-      payload,
-    }, checkedCurrent).then(
+    const denied = await invokeOriginalCompat(
+      {
+        variant: "DeliverToOriginalDocument",
+        webview: getWindowSnapshot(window)?.webview ?? 0,
+        navigation: document.generation,
+        topic: "ungrantedReply",
+        payload,
+      },
+      checkedCurrent,
+    ).then(
       () => "UNEXPECTED-HOST-ACCEPT",
       (error: { code?: unknown }) => String(error.code),
     );
     assert.match(denied, /^KELD-/);
     assert.equal(mainRequests, 1);
     assert.equal(pageAcknowledgments, 1);
-    control.write("ROUTE_REQUEST_NEGATIVES " + encode({ stale, wrongView, denied }) + "\n");
+    control.write(
+      "ROUTE_REQUEST_NEGATIVES " + encode({ stale, wrongView, denied }) + "\n",
+    );
   } else if (command === "ROUTE_REQUEST_CANCEL_CLOSE") {
     assert.ok(window);
-    const facade = BrowserWindow.getAllWindows().find((candidate) => candidate.id === window!.id);
-    assert.ok(facade, "real authenticated Host window retains its Electron facade");
+    const facade = BrowserWindow.getAllWindows().find(
+      (candidate) => candidate.id === window!.id,
+    );
+    assert.ok(
+      facade,
+      "real authenticated Host window retains its Electron facade",
+    );
     let closeCallbacks = 0;
     let killSwitch: ReturnType<typeof setTimeout> | undefined;
     const observedClose = new Promise<void>((resolve, reject) => {
-      killSwitch = setTimeout(() => reject(new Error("bounded public close callback absent")), 10_000);
+      killSwitch = setTimeout(
+        () => reject(new Error("bounded public close callback absent")),
+        10_000,
+      );
       facade.once("close", (...args: unknown[]) => {
         const event = args[0] as { preventDefault: () => void };
         event.preventDefault(); // dirty Cancel, sent as the canonical Host Veto
@@ -159,35 +208,46 @@ for await (const command of lines) {
     // Wait on the actual Host mirror's accepted CloseReply, not just the JS handler.
     const deadline = Date.now() + 10_000;
     while (getWindowSnapshot(window)?.pending_close != null) {
-      if (Date.now() > deadline) throw new Error("Host did not settle dirty Cancel");
+      if (Date.now() > deadline)
+        throw new Error("Host did not settle dirty Cancel");
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
     const stillLive = getWindowSnapshot(window);
-    assert.ok(stillLive && !stillLive.host_destroyed && stillLive.document?.current);
+    assert.ok(
+      stillLive && !stillLive.host_destroyed && stillLive.document?.current,
+    );
     assert.equal(closeCallbacks, 1);
     assert.equal(facade.isDestroyed(), false);
-    control.write("ROUTE_REQUEST_CANCEL_CLOSE " + encode({
-      close_callbacks: closeCallbacks,
-      host_destroyed: stillLive.host_destroyed,
-      pending_close: stillLive.pending_close != null,
-      facade_destroyed: facade.isDestroyed(),
-      current_document: stillLive.document?.current,
-    }) + "\n");
+    control.write(
+      "ROUTE_REQUEST_CANCEL_CLOSE " +
+        encode({
+          close_callbacks: closeCallbacks,
+          host_destroyed: stillLive.host_destroyed,
+          pending_close: stillLive.pending_close != null,
+          facade_destroyed: facade.isDestroyed(),
+          current_document: stillLive.document?.current,
+        }) +
+        "\n",
+    );
   } else if (command === "ROUTE_REQUEST_REPORT") {
     assert.equal(mainRequests, 1);
     assert.equal(pageAcknowledgments, 1);
     assert.equal(localReplyRefusals, 1);
     assert.ok(window && actualFrame && initialRequestId);
-    control.write("ROUTE_REQUEST_REPORT " + encode({
-      main_requests: mainRequests,
-      page_acknowledgments: pageAcknowledgments,
-      local_reply_refusals: localReplyRefusals,
-      req_id: initialRequestId,
-      url: actualFrame.url,
-      origin: actualFrame.origin,
-      window_id: window.id,
-      window_incarnation: window.incarnation,
-    }) + "\n");
+    control.write(
+      "ROUTE_REQUEST_REPORT " +
+        encode({
+          main_requests: mainRequests,
+          page_acknowledgments: pageAcknowledgments,
+          local_reply_refusals: localReplyRefusals,
+          req_id: initialRequestId,
+          url: actualFrame.url,
+          origin: actualFrame.origin,
+          window_id: window.id,
+          window_incarnation: window.incarnation,
+        }) +
+        "\n",
+    );
   } else if (command === "STOP") {
     await app.quit();
     break;

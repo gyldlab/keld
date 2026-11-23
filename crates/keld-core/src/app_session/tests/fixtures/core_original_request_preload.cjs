@@ -15,7 +15,12 @@ ipcRenderer.on("mainResp", (_event, response) => {
 });
 contextBridge.exposeInMainWorld("electron", {
   request(message, callback, error) {
-    if (!message || typeof message !== "object" || typeof callback !== "function" || typeof error !== "function") {
+    if (
+      !message ||
+      typeof message !== "object" ||
+      typeof callback !== "function" ||
+      typeof error !== "function"
+    ) {
       throw new Error("original request arguments are invalid");
     }
     message.reqId = nextRequest++;
