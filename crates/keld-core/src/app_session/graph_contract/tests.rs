@@ -1,5 +1,7 @@
 //! Real retained Windows graph cases with independently pinned inert fixtures.
 
+mod admission;
+
 use super::windows_boot::bind_with_qualification;
 use super::{
     AdmittedStageGraph, ApprovedGraphCaptureInput, GRAPH_FILE, SelectedRendererSource,
