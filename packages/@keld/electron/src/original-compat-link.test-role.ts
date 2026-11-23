@@ -64,7 +64,8 @@ if (mode === "listener-throw" || terminalRace) {
             ? decodeCompatControlRequest(args[1])
             : undefined;
         const result = call(...args);
-        return request?.variant === "DeliverToCurrentMain" && request.topic === "push"
+        return request?.variant === "DeliverToCurrentMain" &&
+          request.topic === "push"
           ? result.catch((error: unknown) => {
               hostReceiptError = error;
               throw error;
@@ -133,9 +134,16 @@ if (receipt) {
     });
     if (++diagnostics === 1) {
       if (mode === "receipt-host-022-first") {
-        assert.equal(error, hostReceiptError, "earlier Host ERR keeps its exact object");
+        assert.equal(
+          error,
+          hostReceiptError,
+          "earlier Host ERR keeps its exact object",
+        );
         assert.equal((error as { code?: string }).code, "KELD-IPC-022");
-        assert.match((error as Error).message, /Host receipt before later terminal/);
+        assert.match(
+          (error as Error).message,
+          /Host receipt before later terminal/,
+        );
       }
       assert.equal(sender!.send("after-receipt", { sequence: 2 }), undefined);
     } else if (terminalRace && mode !== "receipt-host-022-first") {

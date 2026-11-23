@@ -15,7 +15,11 @@ import {
   type CompatControlRequest,
   type CompatControlResponse,
 } from "./compat-control.generated.ts";
-import { decodeCallError, encodeCallError, validateCompatTopic as canonicalTopicValidator } from "./transport.ts";
+import {
+  decodeCallError,
+  encodeCallError,
+  validateCompatTopic as canonicalTopicValidator,
+} from "./transport.ts";
 
 const payload = Uint8Array.of(0, 1, 255);
 const current = {

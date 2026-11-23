@@ -373,19 +373,35 @@ for (const mode of [
                 corr: number,
                 payload: Uint8Array,
               ): Uint8Array => {
-                const header = encodeHeader(kind, 0, channel, corr, payload.length);
+                const header = encodeHeader(
+                  kind,
+                  0,
+                  channel,
+                  corr,
+                  payload.length,
+                );
                 const bytes = new Uint8Array(header.length + payload.length);
                 bytes.set(header);
                 bytes.set(payload, header.length);
                 return bytes;
               };
-              const forbidden = frame(FrameKind.Event, 65535, 0, Uint8Array.of(0));
+              const forbidden = frame(
+                FrameKind.Event,
+                65535,
+                0,
+                Uint8Array.of(0),
+              );
               const receipt = frame(
-                mode === "receipt-host-022-first" ? FrameKind.Err : FrameKind.Reply,
+                mode === "receipt-host-022-first"
+                  ? FrameKind.Err
+                  : FrameKind.Reply,
                 COMPAT_CONTROL_CHANNEL,
                 first.header.corr,
                 mode === "receipt-host-022-first"
-                  ? encodeCallError("KELD-IPC-022", "Host receipt before later terminal")
+                  ? encodeCallError(
+                      "KELD-IPC-022",
+                      "Host receipt before later terminal",
+                    )
                   : Uint8Array.of(255),
               );
               // Both terminal orders are explicit on the wire, while main
@@ -394,7 +410,9 @@ for (const mode of [
                 mode === "receipt-worker-first"
                   ? [forbidden, receipt]
                   : [receipt, forbidden];
-              const bytes = new Uint8Array(ordered[0].length + ordered[1].length);
+              const bytes = new Uint8Array(
+                ordered[0].length + ordered[1].length,
+              );
               bytes.set(ordered[0]);
               bytes.set(ordered[1], ordered[0].length);
               assert.equal(socket.write(bytes), bytes.length);
@@ -409,7 +427,8 @@ for (const mode of [
                     ? "KELD-IPC-022"
                     : terminalRace
                       ? terminalCode
-                      : mode === "receipt-malformed" || mode === "receipt-mismatch"
+                      : mode === "receipt-malformed" ||
+                          mode === "receipt-mismatch"
                         ? "KELD-IPC-003"
                         : "KELD-GUARD-003",
             });
