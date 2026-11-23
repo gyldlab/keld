@@ -7,18 +7,21 @@ use crate::app_session::{
     APP_LINK_IO_DEADLINE, CallError, CorrelationId, HostAppError, PrimaryCallerContext,
     PrimaryRouterHandle, app_detail, with_primary_caller_locked,
 };
+use keld_guard::{DenyReason, PermissionsManifest, Principal, RendererChannelQuery};
+use keld_ipc::guard_dispatch::typed::dispatch_privileged;
 use keld_wv::renderer_bridge::{
     NativeNumericResultReservation, RendererBridgeOperation, RendererBridgeOutcome,
     RendererBridgeRequest,
 };
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::time::Instant;
 
 pub(in crate::app_session) enum NumericTerminal {
     Reply(Vec<u8>),
     ApplicationError(CallError),
+    GuardRefusal(CallError),
     Unavailable,
 }
 
@@ -34,6 +37,47 @@ fn sanitize_application_error(error: CallError) -> (String, String) {
     } else {
         (error.code, error.message)
     }
+}
+
+/// Only the immutable Host window grant can admit a numeric Echo effect. The
+/// caller proves the active Runtime, source and document before invoking this
+/// helper while holding the same Registry/generation cut.
+fn dispatch_numeric_echo_granted<T>(
+    manifest: &PermissionsManifest,
+    webview: keld_wv::WebviewId,
+    generation: u32,
+    window_key: &str,
+    echo_channel: &str,
+    effect: impl FnOnce() -> T,
+) -> Result<T, DenyReason> {
+    dispatch_privileged(
+        manifest,
+        Principal::Webview {
+            id: webview.0,
+            generation,
+        },
+        RendererChannelQuery {
+            channel: echo_channel,
+            current_window: manifest.window_channel_grants(window_key),
+        },
+        |_| effect(),
+    )
+}
+
+/// `try_update` returns the old value. The session starts this counter at 1;
+/// zero or overflow must fail before any frame can enter the primary writer.
+fn mint_numeric_correlation(next: &AtomicU32) -> Result<CorrelationId, HostAppError> {
+    let current = next
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+            value.checked_add(1).filter(|_| value != 0)
+        })
+        .map_err(|_| {
+            app_detail(
+                "renderer Echo call",
+                "original numeric correlation exhausted",
+            )
+        })?;
+    Ok(CorrelationId(current))
 }
 
 pub(super) struct PendingNumericEcho {
@@ -119,6 +163,15 @@ impl PrimaryRouterHandle {
                     numeric_result: Some(storage),
                 }
             }
+            NumericTerminal::GuardRefusal(error) => RendererBridgeOutcome::Error {
+                webview,
+                navigation,
+                request,
+                code: error.code,
+                detail: error.message,
+                control: None,
+                numeric_result: Some(storage),
+            },
             NumericTerminal::Unavailable => RendererBridgeOutcome::Error {
                 webview,
                 navigation,
@@ -215,24 +268,26 @@ impl PrimaryRouterHandle {
                 NumericTerminal::Unavailable,
             );
         };
-        let policy = self
-            .fs
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| app_detail("renderer Echo call", "verified policy is absent"))?;
-        let correlation = CorrelationId(
-            compat
-                .next_numeric_correlation
-                .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-                    value.checked_add(1)
-                })
-                .map_err(|_| {
-                    app_detail(
-                        "renderer Echo call",
-                        "original numeric correlation exhausted",
-                    )
-                })?,
-        );
+        let Some(policy) = self.fs.as_ref().and_then(std::sync::Weak::upgrade) else {
+            return Self::publish_numeric_terminal(
+                &compat,
+                webview,
+                navigation,
+                local_request,
+                storage,
+                NumericTerminal::Unavailable,
+            );
+        };
+        let Ok(correlation) = mint_numeric_correlation(&compat.next_numeric_correlation) else {
+            return Self::publish_numeric_terminal(
+                &compat,
+                webview,
+                navigation,
+                local_request,
+                storage,
+                NumericTerminal::Unavailable,
+            );
+        };
         let deadline = Instant::now() + APP_LINK_IO_DEADLINE;
         let Some(target) = self.primary_writer_target(&caller)? else {
             return Self::publish_numeric_terminal(
@@ -276,6 +331,10 @@ impl PrimaryRouterHandle {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let mut prepared = Some(frame);
         let mut receipt = None;
+        // Derive the one grant literal from the generated wire channel table.
+        // This allocation precedes the final Runtime/Registry admission cut.
+        let echo_grant_channel = keld_ipc::channel_table::ECHO.wire_id().to_string();
+        let mut refused = None;
         with_primary_caller_locked(&self.current, &self.shutdown, &caller, |current| {
             let Some(windows) = self.windows.as_ref() else {
                 return Ok(());
@@ -296,41 +355,68 @@ impl PrimaryRouterHandle {
             {
                 return Ok(());
             }
-            let active = current.as_ref().ok_or_else(|| {
-                app_detail(
-                    "renderer Echo call",
-                    "current primary Runtime is unavailable",
-                )
-            })?;
-            let mut ledger = compat
-                .ledger
-                .lock()
-                .map_err(|_| app_detail("renderer Echo call", "numeric call ledger poisoned"))?;
-            if ledger.numeric.is_some() {
-                return Ok(()); // One original numeric application call at a time.
-            }
-            ledger.numeric = Some(PendingNumericEcho {
-                attempt: caller.attempt,
-                reader_stop: Arc::clone(&caller.reader_stop),
-                correlation,
-                reply: reply_tx.clone(),
-            });
-            match admit_locked(
-                active,
-                prepared.take().ok_or_else(|| {
-                    app_detail("renderer Echo call", "prepared original frame vanished")
-                })?,
-            ) {
-                Ok(admitted) => {
-                    receipt = Some(admitted);
+            // No numeric packet enters the primary writer without the same
+            // immutable channel permit used by the original Send path.
+            let guarded = dispatch_numeric_echo_granted(
+                policy.verified.manifest(),
+                webview,
+                document.stamp().observed_generation(),
+                route.source.window_key(),
+                &echo_grant_channel,
+                || {
+                    let active = current.as_ref().ok_or_else(|| {
+                        app_detail(
+                            "renderer Echo call",
+                            "current primary Runtime is unavailable",
+                        )
+                    })?;
+                    let mut ledger = compat.ledger.lock().map_err(|_| {
+                        app_detail("renderer Echo call", "numeric call ledger poisoned")
+                    })?;
+                    if ledger.numeric.is_some() {
+                        return Ok(()); // One original numeric application call at a time.
+                    }
+                    ledger.numeric = Some(PendingNumericEcho {
+                        attempt: caller.attempt,
+                        reader_stop: Arc::clone(&caller.reader_stop),
+                        correlation,
+                        reply: reply_tx.clone(),
+                    });
+                    match admit_locked(
+                        active,
+                        prepared.take().ok_or_else(|| {
+                            app_detail("renderer Echo call", "prepared original frame vanished")
+                        })?,
+                    ) {
+                        Ok(admitted) => {
+                            receipt = Some(admitted);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            ledger.numeric.take();
+                            Err(error)
+                        }
+                    }
+                },
+            );
+            match guarded {
+                Ok(result) => result,
+                Err(reason) => {
+                    refused = Some(CallError::from(&reason));
                     Ok(())
-                }
-                Err(error) => {
-                    ledger.numeric.take();
-                    Err(error)
                 }
             }
         })?;
+        if let Some(reason) = refused {
+            return Self::publish_numeric_terminal(
+                &compat,
+                webview,
+                navigation,
+                local_request,
+                storage,
+                NumericTerminal::GuardRefusal(reason),
+            );
+        }
         let terminal = if let Some(receipt) = receipt {
             match self.await_primary_write(&target, receipt, deadline, "renderer Echo call") {
                 Ok(()) => {
@@ -372,6 +458,121 @@ impl PrimaryRouterHandle {
 mod tests {
     use super::*;
     use crate::app_session::PrimaryLinkIdentity;
+
+    #[test]
+    fn numeric_echo_requires_the_exact_verified_window_grant_before_effect() {
+        let allowed = keld_guard::parse_manifest(
+            r#"{"windows":{"editor":{"channels":["el:1"]},"other":{}}}"#,
+        )
+        .expect("literal Echo grant");
+        let no_echo =
+            keld_guard::parse_manifest(r#"{"windows":{"editor":{"channels":["el:other"]}}}"#)
+                .expect("ungranted numeric fixture");
+        let channel = keld_ipc::channel_table::ECHO.wire_id().to_string();
+        assert_eq!(
+            channel, "1",
+            "grant must derive from the canonical Echo wire id"
+        );
+        let effects = std::cell::Cell::new(0_usize);
+        let mut effect = || effects.set(effects.get() + 1);
+        for (manifest, window, view, generation, candidate) in [
+            (
+                &no_echo,
+                "editor",
+                keld_wv::WebviewId(7),
+                3,
+                channel.as_str(),
+            ),
+            (
+                &allowed,
+                "other",
+                keld_wv::WebviewId(7),
+                3,
+                channel.as_str(),
+            ),
+            (
+                &allowed,
+                "missing",
+                keld_wv::WebviewId(7),
+                3,
+                channel.as_str(),
+            ),
+            (
+                &allowed,
+                "editor",
+                keld_wv::WebviewId(0),
+                3,
+                channel.as_str(),
+            ),
+            (
+                &allowed,
+                "editor",
+                keld_wv::WebviewId(7),
+                0,
+                channel.as_str(),
+            ),
+            (&allowed, "editor", keld_wv::WebviewId(7), 3, "el:1"),
+            (&allowed, "editor", keld_wv::WebviewId(7), 3, "2"),
+        ] {
+            let denied = dispatch_numeric_echo_granted(
+                manifest,
+                view,
+                generation,
+                window,
+                candidate,
+                &mut effect,
+            );
+            assert!(
+                matches!(denied, Err(DenyReason::ChannelForbidden { .. })),
+                "ungranted numeric channel must have an explicit Guard refusal: {denied:?}",
+            );
+            assert_eq!(effects.get(), 0, "a denied Invoke must write no frame");
+        }
+        assert!(
+            dispatch_numeric_echo_granted(
+                &allowed,
+                keld_wv::WebviewId(7),
+                3,
+                "editor",
+                &channel,
+                &mut effect,
+            )
+            .is_ok(),
+            "only the exact el:1 window grant may enter the primary writer",
+        );
+        assert_eq!(
+            effects.get(),
+            1,
+            "an allowed Invoke runs its effect exactly once"
+        );
+    }
+
+    #[test]
+    fn first_numeric_correlation_is_nonzero_and_exhaustion_never_wraps() {
+        let next = AtomicU32::new(1);
+        assert_eq!(
+            mint_numeric_correlation(&next)
+                .expect("first Core Echo correlation")
+                .0,
+            1,
+            "the first Host Echo must not use KIPC correlation zero",
+        );
+        assert_eq!(next.load(Ordering::Acquire), 2);
+        next.store(u32::MAX - 1, Ordering::Release);
+        assert_eq!(
+            mint_numeric_correlation(&next)
+                .expect("last valid correlation")
+                .0,
+            u32::MAX - 1,
+        );
+        assert!(mint_numeric_correlation(&next).is_err(), "must refuse wrap");
+        assert_eq!(next.load(Ordering::Acquire), u32::MAX);
+        next.store(0, Ordering::Release);
+        assert!(
+            mint_numeric_correlation(&next).is_err(),
+            "zero is never issued"
+        );
+    }
 
     #[test]
     fn bun_error_cannot_spoof_host_codes_or_exceed_native_result_prepaid_bounds() {
@@ -445,7 +646,9 @@ mod tests {
         );
         match rx.try_recv().expect("exact original terminal") {
             NumericTerminal::Reply(payload) => assert_eq!(payload, [4, 0, 255]),
-            NumericTerminal::ApplicationError(_) | NumericTerminal::Unavailable => {
+            NumericTerminal::ApplicationError(_)
+            | NumericTerminal::GuardRefusal(_)
+            | NumericTerminal::Unavailable => {
                 panic!("unexpected accepted error")
             }
         }
