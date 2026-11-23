@@ -117,8 +117,14 @@ fn r07_case_variant_resolver_configuration_is_not_skipped() {
 #[test]
 fn r07_case_variant_lock_shadow_is_refused() {
     for (path, name) in [
-        ("node_modules/consumer/NODE_MODULES/electron", "renamed-foreign"),
-        ("node_modules/consumer/node_modules/ElEcTrOn", "renamed-foreign"),
+        (
+            "node_modules/consumer/NODE_MODULES/electron",
+            "renamed-foreign",
+        ),
+        (
+            "node_modules/consumer/node_modules/ElEcTrOn",
+            "renamed-foreign",
+        ),
         ("NODE_MODULES/renamed-foreign", "electron"),
     ] {
         let fixture = fixture_with_entry();
