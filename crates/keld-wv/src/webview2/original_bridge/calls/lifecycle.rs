@@ -52,6 +52,39 @@ impl LocalCalls {
     }
 }
 
+impl PendingCall {
+    pub(super) fn service_preflight_abort(
+        &mut self,
+        sender: &SyncSender<RendererBridgeRequest>,
+        retired: bool,
+    ) -> Result<(), WvError> {
+        let abort = self.preflight_progress.sent
+            && (self.accepted == Some(true) || (retired && self.accepted.is_none()))
+            && !self.send_progress.handed_off
+            && self.send.is_none()
+            && (self.function.finished || self.cancelled || retired)
+            && !self.preflight_progress.abort_sent;
+        if abort && self.abort.is_none() && StorageSignal::reusable(&self.preflight_storage) {
+            let Some(token) = StorageToken::try_acquire(&self.preflight_storage) else {
+                return Err(failure("original abort lost exclusive input storage"));
+            };
+            let mut request = request_for_lease(
+                self.document.clone(),
+                self.input.call,
+                RendererBridgeOperation::PreflightAborted,
+                Vec::new(),
+            );
+            request.role_witness = Some(self.role.clone());
+            request.send_input = Some(token);
+            self.abort = Some(request);
+        }
+        if self.abort.is_some() && offer(sender, &mut self.abort)? {
+            self.preflight_progress.abort_sent = true;
+        }
+        Ok(())
+    }
+}
+
 impl OriginalBridge {
     /// Called outside native entry and callback guards, including after same
     /// controller Close. A full endpoint keeps the same request and token.
@@ -71,32 +104,7 @@ impl OriginalBridge {
                 if entry.send.is_some() && offer(&self.endpoint.requests, &mut entry.send)? {
                     entry.send_progress.handed_off = true;
                 }
-                let abort = entry.preflight_progress.sent
-                    && entry.accepted == Some(true)
-                    && !entry.send_progress.handed_off
-                    && entry.send.is_none()
-                    && (entry.function.finished || entry.cancelled || retired)
-                    && !entry.preflight_progress.abort_sent;
-                if abort
-                    && entry.abort.is_none()
-                    && StorageSignal::reusable(&entry.preflight_storage)
-                {
-                    let Some(token) = StorageToken::try_acquire(&entry.preflight_storage) else {
-                        return Err(failure("original abort lost exclusive input storage"));
-                    };
-                    let mut request = request_for_lease(
-                        entry.document.clone(),
-                        entry.input.call,
-                        RendererBridgeOperation::PreflightAborted,
-                        Vec::new(),
-                    );
-                    request.role_witness = Some(entry.role.clone());
-                    request.send_input = Some(token);
-                    entry.abort = Some(request);
-                }
-                if entry.abort.is_some() && offer(&self.endpoint.requests, &mut entry.abort)? {
-                    entry.preflight_progress.abort_sent = true;
-                }
+                entry.service_preflight_abort(&self.endpoint.requests, retired)?;
             }
             // Early inputs remain in the same prepaid LocalCalls record.
             // The exact paid route must exist before Core receives preflight.

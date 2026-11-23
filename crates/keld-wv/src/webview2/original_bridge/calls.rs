@@ -139,9 +139,20 @@ impl PendingCall {
             && self.preflight_progress.sent
             && !self.send_progress.result_returned
             && !(self.accepted == Some(false) && StorageSignal::reusable(&self.preflight_storage))
-            && !(self.preflight_progress.abort_sent
-                && self.abort.is_none()
-                && StorageSignal::reusable(&self.preflight_storage))
+            && !self.preflight_abort_disposed()
+    }
+
+    fn preflight_abort_disposed(&self) -> bool {
+        self.preflight_progress.abort_sent
+            && self.abort.is_none()
+            && StorageSignal::reusable(&self.preflight_storage)
+    }
+
+    fn preflight_decided(&self, closed: bool) -> bool {
+        self.accepted.is_some()
+            || !self.preflight_progress.sent
+            || self.preflight_abort_disposed()
+            || closed
     }
 
     fn disposal_ready(&self, bridge: &OriginalBridge, closed: bool) -> bool {
@@ -152,7 +163,7 @@ impl PendingCall {
             || self.send_progress.handed_off
             || self.preflight_progress.abort_sent
             || closed;
-        let decided = self.accepted.is_some() || !self.preflight_progress.sent || closed;
+        let decided = self.preflight_decided(closed);
         let local_done = retired
             || (self.cancelled && !self.publication.entered)
             || (self.publication.returned

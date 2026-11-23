@@ -272,3 +272,125 @@ fn queued_successor_waits_for_same_abort_input_to_be_physically_disposed() {
         .expect("physical abort disposal releases slot");
     assert_eq!(receiver.recv().expect("second preflight").request, 2);
 }
+
+#[test]
+fn retired_unanswered_preflight_aborts_before_same_view_successor() {
+    let (fixture, mut owner, document, role) = document();
+    let mut calls = LocalCalls {
+        entries: vec![call(&document, &role, 1, true)],
+        ..LocalCalls::default()
+    };
+    let (sender, receiver) = sync_channel(1);
+    calls
+        .offer_next_preflight(&sender)
+        .expect("original preflight");
+    let original = receiver.try_recv().expect("Core retains original input");
+    assert_eq!(calls.entries[0].accepted, None);
+    calls.entries[0]
+        .service_preflight_abort(&sender, false)
+        .expect("live unanswered request remains pending");
+    assert!(receiver.try_recv().is_err());
+
+    let source = fixture.source_arc();
+    let attempt = owner
+        .begin_host_load(source.source_id())
+        .expect("same view reload");
+    let stamp = owner
+        .commit_admitted(
+            attempt,
+            source.source_id(),
+            NativeCommitIdentity(NonZeroU64::new(174).expect("successor identity")),
+        )
+        .expect("modeled successor commit");
+    let successor = CheckedNativeDocumentLease(owner.lease_for(stamp).expect("successor lease"));
+    assert!(!document.is_current());
+    assert!(successor.is_current());
+    assert_eq!(document.stamp().view(), successor.stamp().view());
+    calls.entries.push(call(&successor, &role, 1, true));
+
+    calls.entries[0]
+        .service_preflight_abort(&sender, true)
+        .expect("retired input remains physically held");
+    calls
+        .offer_next_preflight(&sender)
+        .expect("successor stays queued");
+    assert!(receiver.try_recv().is_err());
+    assert!(!calls.entries[0].preflight_decided(false));
+    drop(original);
+
+    calls.entries[0]
+        .service_preflight_abort(&sender, true)
+        .expect("retirement uses existing abort");
+    let abort = receiver
+        .try_recv()
+        .expect("retired unanswered preflight must send its original abort");
+    assert!(matches!(
+        abort.operation,
+        RendererBridgeOperation::PreflightAborted
+    ));
+    assert_eq!(
+        abort.navigation,
+        u64::from(document.stamp().observed_generation())
+    );
+    assert_eq!(abort.request, 1);
+    calls
+        .offer_next_preflight(&sender)
+        .expect("held abort retains slot");
+    assert!(receiver.try_recv().is_err());
+    assert!(!calls.entries[0].preflight_decided(false));
+    drop(abort);
+
+    assert!(calls.entries[0].preflight_decided(false));
+    assert!(calls.entries[0].input_disposed());
+    calls
+        .offer_next_preflight(&sender)
+        .expect("same view successor progresses");
+    let next = receiver.try_recv().expect("successor preflight");
+    assert_eq!(
+        next.navigation,
+        u64::from(successor.stamp().observed_generation())
+    );
+    assert_eq!(next.request, 1);
+    assert!(matches!(
+        next.operation,
+        RendererBridgeOperation::Preflight { .. }
+    ));
+}
+
+#[test]
+fn unanswered_preflight_decision_requires_actual_abort_disposal() {
+    let (_fixture, _owner, document, role) = document();
+    let mut entry = call(&document, &role, 1, true);
+    let (sender, receiver) = sync_channel(1);
+    assert!(offer(&sender, &mut entry.preflight).expect("original handoff"));
+    entry.preflight_progress.sent = true;
+    drop(
+        receiver
+            .try_recv()
+            .expect("Core drops original input without outcome"),
+    );
+    assert!(!entry.preflight_decided(false));
+
+    let mut abort = request_for_lease(
+        document.clone(),
+        1,
+        RendererBridgeOperation::PreflightAborted,
+        Vec::new(),
+    );
+    abort.role_witness = Some(role.clone());
+    abort.send_input = StorageToken::try_acquire(&entry.preflight_storage);
+    assert!(abort.send_input.is_some());
+    entry.abort = Some(abort);
+    assert!(offer(&sender, &mut entry.abort).expect("abort handoff"));
+    entry.preflight_progress.abort_sent = true;
+    let retained = receiver.try_recv().expect("Core holds actual abort input");
+    assert!(!entry.preflight_decided(false));
+    assert!(!entry.input_disposed());
+    drop(retained);
+    assert!(
+        entry.preflight_decided(false),
+        "physical abort disposal settles the unanswered request"
+    );
+    assert!(entry.input_disposed());
+    assert!(!entry.holds_preflight());
+}
