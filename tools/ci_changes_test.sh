@@ -360,9 +360,9 @@ cli_source="$(result_for_paths crates/keld-cli/src/lib.rs)"
 expect_package_token "CLI source change still expands to keld-host" keld-host "$cli_source"
 expect_exact_output "CLI source change keeps the Ubuntu GTK selection" webkitgtk true "$cli_source"
 expect_exact_output "CLI source change selects exact observer dependency closure" packages \
-    "keld-cli keld-compat keld-core keld-host keld-runtime keld-update keld-updater-helper" "$cli_source"
+    "keld-cli keld-compat keld-core keld-host keld-runtime keld-update keld-updater-helper keld-wv" "$cli_source"
 expect_exact_output "CLI source change runs exact observer dependency closure on Ubuntu" ubuntu_packages \
-    "keld-cli keld-compat keld-core keld-host keld-runtime keld-update keld-updater-helper" "$cli_source"
+    "keld-cli keld-compat keld-core keld-host keld-runtime keld-update keld-updater-helper keld-wv" "$cli_source"
 expect_codeql "CLI source change selects CodeQL rust only" "$codeql_rust_only" "$cli_source"
 # (Negative control: reader_doc_pr above omits keld-host for the same reader.)
 
