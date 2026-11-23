@@ -131,6 +131,60 @@ impl Controller {
         writeln!(self.control.get_mut(), "{command}").expect("actual controlled Runtime request");
     }
 
+    /// A separate Windows process posts the real WM_CLOSE to the exact
+    /// process-owned top-level Tao window. Its HWND is retained for OS proof
+    /// after the authenticated Host Veto. This changes no native dispatch.
+    fn probe_native_close(&self, action: &str, hwnd: Option<i64>) -> i64 {
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/app_session/tests/fixtures/core_original_request_wm_close.ps1");
+        let mut command = std::process::Command::new("powershell.exe");
+        command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(script)
+            .arg("-Action")
+            .arg(action)
+            .arg("-OwnerPid")
+            .arg(std::process::id().to_string());
+        if let Some(hwnd) = hwnd {
+            command.arg("-Hwnd").arg(hwnd.to_string());
+        }
+        let result = command.output().expect("real Win32 WM_CLOSE helper launch");
+        assert!(
+            result.status.success(),
+            "real Win32 close helper failed: status={:?} stdout={} stderr={}",
+            result.status,
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let output = String::from_utf8(result.stdout).expect("Win32 helper output is UTF-8");
+        let prefix = match action {
+            "Post" => "KELD_WM_CLOSE_POSTED",
+            "Verify" => "KELD_WM_CLOSE_RETAINED",
+            _ => panic!("unknown physical WM_CLOSE fixture operation"),
+        };
+        let raw = output
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix("hwnd="))
+            .expect("Win32 helper reported exact HWND");
+        assert!(
+            output.contains(prefix),
+            "Win32 helper returned wrong operation: {output}"
+        );
+        let observed: i64 = raw.parse().expect("Win32 helper returned numeric HWND");
+        assert!(observed > 0, "Win32 reported a missing native HWND");
+        if let Some(expected) = hwnd {
+            assert_eq!(observed, expected, "dirty Cancel changed physical HWND");
+        }
+        println!("{prefix} hwnd={observed} owner={}", std::process::id());
+        observed
+    }
+
     fn subscribe(&mut self, name: &str) {
         self.command(name);
         assert_eq!(self.read_control(), format!("{name}-OK"));
@@ -274,7 +328,7 @@ impl Controller {
                 if let Some(observed) = self.request_roundtrip.as_mut() {
                     assert_eq!(observed.preflights.get(observed.accepted), Some(request));
                     assert!(*accepted, "request topic allowed by original Guard");
-                    assert!(observed.accepted < 2);
+                    assert!(observed.accepted < 1);
                     observed.accepted += 1;
                 } else {
                     let observed = self.roundtrip.as_mut().expect("only roundtrip preflight");
@@ -300,7 +354,7 @@ impl Controller {
             } => {
                 if let Some(observed) = self.request_roundtrip.as_mut() {
                     assert_eq!(observed.sends.get(observed.send_results), Some(request));
-                    assert!(observed.send_results < 2);
+                    assert!(observed.send_results < 1);
                     observed.send_results += 1;
                 } else {
                     let observed = self.roundtrip.as_mut().expect("only roundtrip SendResult");
@@ -500,9 +554,9 @@ impl Controller {
             match request.operation() {
                 RendererBridgeOperation::Preflight { channel } => {
                     let index = observed.preflights.len();
-                    let topic = ["rendererReq", "requestAck"]
+                    let topic = ["rendererReq"]
                         .get(index)
-                        .expect("exactly two real original calls");
+                        .expect("exactly one real original call");
                     assert_eq!(channel, topic);
                     observed.preflights.push(request.request());
                 }
@@ -511,9 +565,9 @@ impl Controller {
                     original_call,
                 } => {
                     let index = observed.sends.len();
-                    let topic = ["rendererReq", "requestAck"]
+                    let topic = ["rendererReq"]
                         .get(index)
-                        .expect("exactly two real original sends");
+                        .expect("exactly one real original send");
                     assert_eq!(channel, topic);
                     assert!(
                         observed.accepted > index,
@@ -606,13 +660,13 @@ impl Controller {
             .expect("attached compatibility ledger");
         let window = self.window.expect("Host-owned original Window pair");
         self.wait_until(
-            "two renderer sends, page callback ack and addressed native release",
+            "one renderer send, original page DOM callback and native release",
             |this| {
                 this.request_roundtrip.as_ref().is_some_and(|observed| {
-                    observed.preflights.len() == 2
-                        && observed.accepted == 2
-                        && observed.sends.len() == 2
-                        && observed.send_results == 2
+                    observed.preflights.len() == 1
+                        && observed.accepted == 1
+                        && observed.sends.len() == 1
+                        && observed.send_results == 1
                 }) && this.event_count == 1
                     && this.consumed_count == 1
                     && this.quiesced_count == 1
@@ -651,14 +705,22 @@ impl Controller {
             compat.native_storage_is_quiescent(window),
             "stale and wrong-view replies retain no native DATA"
         );
-        self.command("ROUTE_REQUEST_CANCEL_CLOSE");
+        self.command("ROUTE_ARM_NATIVE_WM_CLOSE");
+        assert_eq!(
+            self.read_control(),
+            "ROUTE_ARM_NATIVE_WM_CLOSE OK",
+            "real Electron close listener armed before the OS event"
+        );
+        let hwnd = self.probe_native_close("Post", None);
+        self.command("ROUTE_VERIFY_NATIVE_WM_CLOSE");
         let canceled = self.read_control();
         let close: Value = serde_json::from_str(
             canceled
-                .strip_prefix("ROUTE_REQUEST_CANCEL_CLOSE ")
-                .expect("public Electron facade native close receipt"),
+                .strip_prefix("ROUTE_VERIFY_NATIVE_WM_CLOSE ")
+                .expect("actual Tao WM_CLOSE to public Electron facade receipt"),
         )
         .expect("actual Host close-veto report");
+        self.probe_native_close("Verify", Some(hwnd));
         assert_eq!(close["close_callbacks"], 1);
         assert_eq!(close["host_destroyed"], false);
         assert_eq!(close["pending_close"], false);
@@ -669,7 +731,7 @@ impl Controller {
                 && compat.native_storage_is_quiescent(window)
         });
         println!(
-            "KELD_CORE_REQUEST_CANCEL_VETO_OBSERVED public_facade=true native_window_retained=true actual_host_veto_settled=true"
+            "KELD_CORE_REQUEST_CANCEL_VETO_OBSERVED physical_wm_close=true tao_close_requested=true public_facade=true native_window_retained=true actual_host_veto_settled=true"
         );
         self.command("ROUTE_REQUEST_REPORT");
         let line = self.read_control();
@@ -679,7 +741,6 @@ impl Controller {
         )
         .expect("actual real app report");
         assert_eq!(report["main_requests"], 1);
-        assert_eq!(report["page_acknowledgments"], 1);
         assert_eq!(report["local_reply_refusals"], 1);
         assert_eq!(report["req_id"], 1);
         assert_eq!(report["url"], self.uri);
@@ -690,7 +751,7 @@ impl Controller {
             window.incarnation.0.to_string()
         );
         println!(
-            "KELD_CORE_REQUEST_ROUNDTRIP_OBSERVED exact_renderer_request=1 actual_bun_ipc_main=1 original_main_resp_callback=1 callback_ack=1 stale_no_replay=2 actual_event_releases=1 native_quiescent=true"
+            "KELD_CORE_REQUEST_ROUNDTRIP_OBSERVED exact_renderer_request=1 actual_bun_ipc_main=1 original_main_resp_callback=1 native_verified_dom_callback=1 stale_no_replay=2 actual_event_releases=1 native_quiescent=true"
         );
     }
 

@@ -336,7 +336,7 @@ pub(in crate::app_session) fn run_main() {
     );
     if request_roundtrip {
         println!(
-            "KELD_CORE_REQUEST_ROUNDTRIP_DONE actual_request=true bun_ipc_main=true actual_main_resp=true original_page_callback=true stale_no_replay=true dirty_cancel_preserves_window=true ring_releases=1 all_owners_clean=true"
+            "KELD_CORE_REQUEST_ROUNDTRIP_DONE actual_request=true bun_ipc_main=true actual_main_resp=true original_page_callback=true stale_no_replay=true physical_wm_close_dirty_veto=true ring_releases=1 all_owners_clean=true"
         );
     } else if roundtrip {
         println!(

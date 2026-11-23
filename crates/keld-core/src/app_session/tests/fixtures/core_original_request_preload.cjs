@@ -11,7 +11,19 @@ ipcRenderer.on("mainResp", (_event, response) => {
   if (!pair) throw new Error("original request response has no live callback");
   pending.delete(response.reqId);
   if (response.error) pair.error(response.msg, response.e);
-  else pair.callback(response.data);
+  else {
+    pair.callback(response.data);
+    // The original page callback must update the real shared DOM. The native
+    // Consumed receipt is false if the callback is removed or returns early.
+    if (
+      document.documentElement.getAttribute("data-keld-request-receipt") !==
+      "original-callback-consumed:original-main-response"
+    ) {
+      throw new Error(
+        "original page callback did not finish the expected response",
+      );
+    }
+  }
 });
 contextBridge.exposeInMainWorld("electron", {
   request(message, callback, error) {

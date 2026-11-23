@@ -784,7 +784,7 @@ pub(in crate::app_session) fn prepared_original_route_source(
     let graph =
         bind(&fixture, Some(&qualification())).expect("admitted original route graph fixture");
     const NATIVE_POLICY: &[u8] = br#"{"profile":"legacy","windows":{"editor":{"channels":["el:nativeProbe"],"web":{"csp":"original-editor-offline"}}}}"#;
-    const REQUEST_POLICY: &[u8] = br#"{"profile":"legacy","windows":{"editor":{"channels":["el:rendererReq","el:mainResp","el:requestAck"],"web":{"csp":"original-editor-offline"}}}}"#;
+    const REQUEST_POLICY: &[u8] = br#"{"profile":"legacy","windows":{"editor":{"channels":["el:rendererReq","el:mainResp"],"web":{"csp":"original-editor-offline"}}}}"#;
     let policy_bytes = if request_roundtrip {
         REQUEST_POLICY
     } else {
