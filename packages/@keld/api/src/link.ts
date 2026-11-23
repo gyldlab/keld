@@ -80,6 +80,7 @@ import {
   linkError,
   isCallError,
   isLocalCallTimeout,
+  stateCallTerminalFailure,
   nativeFacadeBootSelected,
   runtimeProcessFactsSelected,
   windowsOriginalDevelopmentSelected,
@@ -557,10 +558,13 @@ export class LifecycleLink {
             );
         },
         (error: unknown) => {
-          // Ordinary Host ERR is also a bounded terminal denial. Only the
-          // transport's own abandoned deadline has a missing receipt.
-          if (isLocalCallTimeout(error)) this.#failCompatReceipt(error);
-          throw error;
+          // A Worker-validated bad receipt has no retained REPLY to decode.
+          // Only this exact link's local terminal rejection has that meaning:
+          // an earlier Host ERR (including code 022) keeps its own identity.
+          const terminal = stateCallTerminalFailure(this.#link, error);
+          if (isLocalCallTimeout(error) || terminal !== undefined)
+            this.#failCompatReceipt(terminal ?? error);
+          throw terminal ?? error;
         },
       );
   }
@@ -663,8 +667,9 @@ export class LifecycleLink {
   }
 
   #failCompatReceipt(error: unknown): void {
-    const operationFailure = isCallError(error)
-      ? error
+    const receiptFailure = stateCallTerminalFailure(this.#link, error) ?? error;
+    const operationFailure = isCallError(receiptFailure)
+      ? receiptFailure
       : linkError(
           "KELD-IPC-005",
           "Compat terminal receipt could not be confirmed.",

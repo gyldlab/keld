@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:2bcc843929ccbca5209502cc4fc78e8b763f54d04ed3af90247c53e189117061
+// @keld/kipc-transport sha256:d430141b2fae6bd9ae3606597d1d0494620ff3aa41e63f297ccc61541d74bd27
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -3973,6 +3973,9 @@ export class WorkerLink {
   #nextCorr = 1;
   #blockingInFlight = false;
   #applying = false;
+  // Weak provenance belongs to this link. A retained error must not retain a
+  // different/global WorkerLink, and Host ERR objects must never be branded.
+  readonly #localCallTerminals = stateWeakMap<object, true>();
   #blockingCorr = 0;
   #localCause: string | undefined;
   #workerCause: string | undefined;
@@ -4428,10 +4431,23 @@ export class WorkerLink {
 
   /** The error for the code `STATE` records, with the cause its recorder gave. */
   #terminalError(state: number): KeldCallError {
-    return terminalError(
+    const error = terminalError(
       state,
       this.#localCause ?? this.#readWorkerCause(state),
     );
+    stateWeakMapSet(this.#localCallTerminals, error, true);
+    return error;
+  }
+
+  /** @internal The first terminal cause only for a CALL error this exact link minted. */
+  terminalCallFailure(error: unknown): KeldCallError | undefined {
+    if (
+      typeof error !== "object" ||
+      error === null ||
+      stateWeakMapGet(this.#localCallTerminals, error) !== true
+    )
+      return undefined;
+    return this.#endError(atomicLoad(this.#ctrl, STATE));
   }
 
   #readWorkerCause(_state: number): string {
@@ -4974,6 +4990,14 @@ export class WorkerLink {
 // Capture the real method before application code can replace the prototype.
 const intrinsicCallBlocking = WorkerLink.prototype.callBlocking;
 const intrinsicCall = WorkerLink.prototype.call;
+const intrinsicTerminalCallFailure = WorkerLink.prototype.terminalCallFailure;
+/** @internal Read same-link terminal provenance without entering a state mutation. */
+export function stateCallTerminalFailure(
+  link: WorkerLink,
+  error: unknown,
+): KeldCallError | undefined {
+  return intrinsicApply(intrinsicTerminalCallFailure, link, [error]);
+}
 const intrinsicCallAdmission = intrinsicDescriptor(
   WorkerLink.prototype,
   "callAdmissionOpen",
@@ -5065,6 +5089,7 @@ class TransportWorker {
   readonly #compatTickets = new Uint32Array(20);
   #ingressTicket = -1;
   #opened = false;
+  #peerHello = false;
   readonly #pending = new Map<number, PendingCallEntry>();
   readonly #reader = new FrameReader();
   readonly #admitCompatHeader = (header: FrameHeader): void => {
@@ -5094,7 +5119,7 @@ class TransportWorker {
   #writes: WriteQueue | undefined;
   #lastWrite: Promise<void> = Promise.resolve();
   #abandoned = 0;
-  #ended = false;
+  #ended: false | "before-hello" | "after-hello" = false;
   #released = false;
 
   constructor(port: MessagePort, boot: WorkerLinkBoot) {
@@ -5155,7 +5180,6 @@ class TransportWorker {
       this.#onMessage(message),
     );
     let startupError: Error | undefined;
-    let peerHello = false;
     let resolveHello!: () => void;
     let rejectHello!: (error: Error) => void;
     const helloReceived = new Promise<void>((resolve, reject) => {
@@ -5167,17 +5191,17 @@ class TransportWorker {
       const { endpoint, token } = parseAppLink(link);
       this.#reader.consumeFrames({
         admitHeader: (header) => {
-          if (!peerHello)
+          if (!this.#peerHello)
             validateReceivedHeader(RECEIVE_POLICIES.clientAwaitHello, header);
           else this.#admitCompatHeader(header);
         },
         admitPrefix: (header, prefix) =>
-          !peerHello || this.#admitCompatPrefix(header, prefix),
+          !this.#peerHello || this.#admitCompatPrefix(header, prefix),
         frame: (frame) => {
-          if (!peerHello) {
+          if (!this.#peerHello) {
             if (!timingSafeEqual(frame.payload, token))
               throw kipcError("KELD-IPC-007", "HELLO session token mismatch");
-            peerHello = true;
+            this.#peerHello = true;
             resolveHello();
           } else {
             this.#onFrame(frame);
@@ -5185,17 +5209,21 @@ class TransportWorker {
           }
         },
         error: (error) => {
-          startupError ??= error;
-          rejectHello(error);
-          if (this.#opened) {
-            this.#end(STATE_CLOSED, errorText(error));
+          if (!this.#peerHello) {
+            startupError ??= error;
+            rejectHello(error);
+            this.#socket?.end();
+            return;
+          }
+          // The authenticated HELLO is already committed. Record a following
+          // fault in the existing terminal slot, including before open's
+          // Promise continuation runs; retained ring records keep their order.
+          this.#end(STATE_CLOSED, errorText(error));
+          if (this.#opened)
             void this.#lastWrite.then(
               () => process.exit(0),
               () => process.exit(0),
             );
-          } else {
-            this.#socket?.end();
-          }
         },
       });
       let helloWritten: Promise<void> | undefined;
@@ -5226,14 +5254,14 @@ class TransportWorker {
       await withIoDeadline(helloWritten);
       await withIoDeadline(helloReceived);
       if (startupError !== undefined) throw startupError;
-      if (this.#ended)
-        throw kipcError("KELD-IPC-001", "link ended before open publication");
+      if (this.#ended === "before-hello")
+        throw kipcError("KELD-IPC-001", "link ended before authentic HELLO");
     } catch (err) {
       this.#port.postMessage({
         t: "open-failed",
         message: errorText(err),
       } satisfies FromWorker);
-      this.#ended = true;
+      this.#ended ||= "before-hello";
       clearInterval(this.#heartbeat);
       this.#socket?.end();
       process.exit(0);
@@ -5241,7 +5269,10 @@ class TransportWorker {
     }
     this.#opened = true;
     this.#port.postMessage({ t: "open" } satisfies FromWorker);
-    if (Atomics.load(this.#ctrl, W_BYTES) !== Atomics.load(this.#ctrl, R_BYTES))
+    if (
+      Atomics.load(this.#ctrl, STATE) !== 0 ||
+      Atomics.load(this.#ctrl, W_BYTES) !== Atomics.load(this.#ctrl, R_BYTES)
+    )
       this.#kick();
   }
 
@@ -5322,7 +5353,7 @@ class TransportWorker {
       const response = validateCompatControlResponse(frame.payload);
       if (response !== this.#pending.get(header.corr)?.compatResponse)
         throw kipcError(
-          "KELD-IPC-005",
+          "KELD-IPC-003",
           "compat reply does not match its admitted operation",
         );
     } else {
@@ -5679,7 +5710,9 @@ class TransportWorker {
    */
   #end(state: number, detail: string): void {
     if (this.#ended) return;
-    this.#ended = true;
+    // Keep the phase of the first end, even if a late authentic HELLO is
+    // decoded before the startup Promise continuation resumes.
+    this.#ended = this.#peerHello ? "after-hello" : "before-hello";
     clearInterval(this.#heartbeat);
     const ctrl = this.#ctrl;
     if (typeof KELD_KIPC_RELEASE === "undefined") {

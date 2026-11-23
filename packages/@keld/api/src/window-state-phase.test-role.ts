@@ -211,6 +211,7 @@ if (mode === "view-custody") {
     DrainSignal,
     FrameKind,
     FrameReader,
+    HANDSHAKE_CHANNEL,
     WriteQueue,
     withIoDeadline,
     WORKER_LINK_TEST_WORDS,
@@ -253,7 +254,13 @@ if (mode === "view-custody") {
     const frame = await withIoDeadline(reader.readFrame());
     assert.equal(frame.header.kind, FrameKind.Hello);
     assert.deepEqual([...frame.payload], new Array(32).fill(0x72));
-    await writer!.writeFrame(FrameKind.Hello, 0, 0, 0, frame.payload);
+    await writer!.writeFrame(
+      FrameKind.Hello,
+      0,
+      HANDSHAKE_CHANNEL,
+      0,
+      frame.payload,
+    );
   })();
   const words = new nativeInt32(
     new SharedArrayBuffer(4 * WORKER_LINK_TEST_WORDS.LENGTH),

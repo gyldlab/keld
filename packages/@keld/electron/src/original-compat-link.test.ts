@@ -14,6 +14,7 @@ import {
   WriteQueue,
   withIoDeadline,
   encodeCallError,
+  encodeHeader,
 } from "@keld/kipc";
 import {
   decodeCompatControlRequest,
@@ -72,6 +73,8 @@ for (const mode of [
   "live",
   "receipt-timeout",
   "receipt-worker-first",
+  "receipt-malformed-first",
+  "receipt-host-022-first",
   "release-timeout",
   "release-mismatch",
   "release-error",
@@ -84,6 +87,12 @@ for (const mode of [
   "topic-retired",
 ] as const)
   test(`original SDK complete dispatcher and subscriptions: ${mode}`, async () => {
+    const terminalRace =
+      mode === "receipt-worker-first" ||
+      mode === "receipt-malformed-first" ||
+      mode === "receipt-host-022-first";
+    const terminalCode =
+      mode === "receipt-malformed-first" ? "KELD-IPC-003" : "KELD-IPC-005";
     const dir = mkdtempSync(join(tmpdir(), "keld-original-compat-"));
     const endpoint =
       process.platform === "win32" ? freshWin32AppLinkPipe() : join(dir, "s");
@@ -335,7 +344,7 @@ for (const mode of [
               released.header.corr,
               encodeCompatControlResponse({ variant: "Released" }),
             );
-            if (mode !== "receipt-timeout") {
+            if (mode !== "receipt-timeout" && !terminalRace) {
               const denial = {
                 code: "KELD-GUARD-003",
                 message: "Fixture topic is denied.",
@@ -345,7 +354,7 @@ for (const mode of [
                 0,
                 COMPAT_CONTROL_CHANNEL,
                 first.header.corr,
-                mode === "receipt-malformed" || mode === "receipt-worker-first"
+                mode === "receipt-malformed"
                   ? Uint8Array.of(255)
                   : mode === "receipt-mismatch"
                     ? encodeCompatControlResponse({ variant: "Released" })
@@ -357,16 +366,38 @@ for (const mode of [
                         }),
               );
             }
-            if (mode === "receipt-worker-first") {
-              // A real forbidden-channel frame records the Worker terminal;
-              // the fixture withholds main dispatch until that STATE is visible.
-              await writer.writeFrame(
-                FrameKind.Event,
-                0,
-                65535,
-                0,
-                Uint8Array.of(0),
+            if (terminalRace) {
+              const frame = (
+                kind: number,
+                channel: number,
+                corr: number,
+                payload: Uint8Array,
+              ): Uint8Array => {
+                const header = encodeHeader(kind, 0, channel, corr, payload.length);
+                const bytes = new Uint8Array(header.length + payload.length);
+                bytes.set(header);
+                bytes.set(payload, header.length);
+                return bytes;
+              };
+              const forbidden = frame(FrameKind.Event, 65535, 0, Uint8Array.of(0));
+              const receipt = frame(
+                mode === "receipt-host-022-first" ? FrameKind.Err : FrameKind.Reply,
+                COMPAT_CONTROL_CHANNEL,
+                first.header.corr,
+                mode === "receipt-host-022-first"
+                  ? encodeCallError("KELD-IPC-022", "Host receipt before later terminal")
+                  : Uint8Array.of(255),
               );
+              // Both terminal orders are explicit on the wire, while main
+              // dispatch is held. A valid earlier ERR022 is not a local close.
+              const ordered =
+                mode === "receipt-worker-first"
+                  ? [forbidden, receipt]
+                  : [receipt, forbidden];
+              const bytes = new Uint8Array(ordered[0].length + ordered[1].length);
+              bytes.set(ordered[0]);
+              bytes.set(ordered[1], ordered[0].length);
+              assert.equal(socket.write(bytes), bytes.length);
               role.send({ kind: "resume-terminal" });
             }
             assert.deepEqual(await message(), {
@@ -374,11 +405,13 @@ for (const mode of [
               code:
                 mode === "receipt-timeout"
                   ? "KELD-IPC-006"
-                  : mode === "receipt-malformed" ||
-                      mode === "receipt-worker-first" ||
-                      mode === "receipt-mismatch"
-                    ? "KELD-IPC-003"
-                    : "KELD-GUARD-003",
+                  : mode === "receipt-host-022-first"
+                    ? "KELD-IPC-022"
+                    : terminalRace
+                      ? terminalCode
+                      : mode === "receipt-malformed" || mode === "receipt-mismatch"
+                        ? "KELD-IPC-003"
+                        : "KELD-GUARD-003",
             });
             if (mode === "receipt-refused" || mode === "receipt-error") {
               const second = await next();
@@ -422,10 +455,10 @@ for (const mode of [
                 "failed receipt must retire without admitting a second CALL",
               );
               assert.equal((await message()).kind, "diagnostic");
-              if (mode === "receipt-worker-first")
+              if (terminalRace)
                 assert.deepEqual(await message(), {
                   kind: "canonical-terminal",
-                  code: "KELD-IPC-005",
+                  code: terminalCode,
                 });
               role.send({ kind: "stop" });
               assert.equal(await withIoDeadline(role.exited), 0);

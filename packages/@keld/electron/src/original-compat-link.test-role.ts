@@ -23,6 +23,13 @@ let ready = false;
 let consumed = 0;
 let sender: WebContents | undefined;
 const receipt = mode?.startsWith("receipt-") ?? false;
+const terminalRace =
+  mode === "receipt-worker-first" ||
+  mode === "receipt-malformed-first" ||
+  mode === "receipt-host-022-first";
+const terminalCode =
+  mode === "receipt-malformed-first" ? "KELD-IPC-003" : "KELD-IPC-005";
+let hostReceiptError: unknown;
 const topicCheck = mode?.startsWith("topic-") ?? false;
 const sentinel = new Error("original listener identity sentinel");
 let control: Int32Array | undefined;
@@ -34,7 +41,7 @@ let beforeReleaseRecords = 0;
 let beforeReleaseBytes = 0;
 let physicalReleases = 0;
 let exceptions = 0;
-if (mode === "listener-throw" || mode === "receipt-worker-first") {
+if (mode === "listener-throw" || terminalRace) {
   // Preserve the real allocator, Worker, pipe, and facade. The existing test
   // seam exposes only this link's actual physical control words.
   WorkerLink.open = async (options) => {
@@ -49,6 +56,27 @@ if (mode === "listener-throw" || mode === "receipt-worker-first") {
     });
     control = owned.control;
     worker = owned.link;
+    if (mode === "receipt-host-022-first") {
+      const call = owned.link.call.bind(owned.link);
+      owned.link.call = (...args) => {
+        const request =
+          args[0] === COMPAT_CONTROL_CHANNEL
+            ? decodeCompatControlRequest(args[1])
+            : undefined;
+        const result = call(...args);
+        return request?.variant === "DeliverToCurrentMain" && request.topic === "push"
+          ? result.catch((error: unknown) => {
+              hostReceiptError = error;
+              throw error;
+            })
+          : result;
+      };
+      owned.link.onEnd((error) => {
+        assert.equal(error.code, workerWinner?.code);
+        assert.equal(error.message, workerWinner?.message);
+        process.send?.({ kind: "canonical-terminal", code: error.code });
+      });
+    }
     if (mode !== "listener-throw") return owned.link;
     const call = owned.link.call.bind(owned.link);
     owned.link.call = (...args) => {
@@ -103,9 +131,14 @@ if (receipt) {
         (error as { code?: string }).code ??
         /^KELD-[A-Z]+-\d{3}/.exec(String((error as Error).message))?.[0],
     });
-    if (++diagnostics === 1)
+    if (++diagnostics === 1) {
+      if (mode === "receipt-host-022-first") {
+        assert.equal(error, hostReceiptError, "earlier Host ERR keeps its exact object");
+        assert.equal((error as { code?: string }).code, "KELD-IPC-022");
+        assert.match((error as Error).message, /Host receipt before later terminal/);
+      }
       assert.equal(sender!.send("after-receipt", { sequence: 2 }), undefined);
-    else if (mode === "receipt-worker-first") {
+    } else if (terminalRace && mode !== "receipt-host-022-first") {
       void apiApp.quit().then(
         () => {
           throw new Error(
@@ -145,7 +178,7 @@ process.on("message", (message: { kind: string }) => {
     } catch (error) {
       workerWinner = error as { code?: string; message: string };
     }
-    assert.equal(workerWinner?.code, "KELD-IPC-005");
+    assert.equal(workerWinner?.code, terminalCode);
     holdReceiptDispatch = false;
     const run = heldDispatch;
     heldDispatch = undefined;
@@ -213,7 +246,7 @@ try {
           throw sentinel;
         }
         if (receipt) {
-          if (mode === "receipt-worker-first") holdReceiptDispatch = true;
+          if (terminalRace) holdReceiptDispatch = true;
           assert.equal(event.sender.send("push", { from: "main" }), undefined);
           consumed += 1;
           return;
