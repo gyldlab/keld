@@ -3,7 +3,7 @@
 use super::{lifecycle_error, reap_owned_child_within_deadline, reject_spawn, run_live_group};
 use crate::macos_guardian::process_group::{observe_group_identity, terminate_attested_group};
 use nix::errno::Errno;
-use nix::sys::signal::{Signal, kill};
+use nix::sys::signal::kill;
 use nix::sys::wait::{WaitPidFlag, waitpid as native_waitpid};
 use nix::unistd::{Pid, getpgid, getpgrp, pipe};
 use std::fs::File;
@@ -113,12 +113,14 @@ impl Drop for PendingDirectChild {
 fn rejected_spawn_without_verified_group_reaps_its_exact_child_within_budget() {
     // The failed admission has a real retained direct Child but no attested
     // process group. An unbounded Child::wait cannot complete until this
-    // independently held /bin/sleep is rescued by the test.
+    // independently held stdin pipe is released by the test. The child can
+    // then exit by itself, with no test-side numeric PID or group signal.
     let mut owned = PendingDirectChild(Some(
-        Command::new("/bin/sleep")
-            .arg("30")
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg("IFS= read -r ignored || exit 0")
             .process_group(0)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -131,6 +133,13 @@ fn rejected_spawn_without_verified_group_reaps_its_exact_child_within_budget() {
         getpgrp(),
         "never signal the test runner"
     );
+    let rescue_writer = owned
+        .0
+        .as_mut()
+        .expect("retained child")
+        .stdin
+        .take()
+        .expect("retain private child gate");
     let (tx, rx) = mpsc::channel();
     let child = owned.take();
     let worker = std::thread::spawn(move || {
@@ -145,17 +154,15 @@ fn rejected_spawn_without_verified_group_reaps_its_exact_child_within_budget() {
     });
 
     // Independent OS oracle BEFORE any test rescue: completion alone is not
-    // proof the product reaped its exact child. A failure-case rescue operates
-    // on the test's own original PID, never on a discovered group.
+    // proof the product reaped its exact child. The failure-case rescue merely
+    // closes the test-owned stdin gate, allowing the child to exit itself.
     let early = rx.recv_timeout(Duration::from_millis(400));
     let absent_before_rescue = kill(Pid::from_raw(raw), None) == Err(Errno::ESRCH);
     let reaped_before_rescue = early
         .as_ref()
         .ok()
         .map(|_| native_waitpid(Pid::from_raw(raw), Some(WaitPidFlag::WNOHANG)));
-    if !absent_before_rescue {
-        let _ = kill(Pid::from_raw(raw), Signal::SIGKILL);
-    }
+    drop(rescue_writer);
     worker
         .join()
         .expect("join rejected-registration worker after rescue");
