@@ -199,7 +199,11 @@ impl WindowSession {
 
     #[cfg(windows)]
     pub(super) fn close_native_view_offers(&mut self, window: keld_ipc::window::WindowRef) -> bool {
-        self.registry.close_native_view_offers(window)
+        let closed = self.registry.close_native_view_offers(window);
+        if closed && let Some(compat) = &self.compat {
+            compat.cancel_closed_native_preflight(window);
+        }
+        closed
     }
     #[cfg(windows)]
     pub(super) fn note_native_registration(

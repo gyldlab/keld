@@ -310,6 +310,32 @@ pub struct RendererBridgeRequest {
 
 #[cfg(windows)]
 impl RendererBridgeRequest {
+    /// Actual retained native request capacities before any Core wire copy.
+    /// Inline payload/channel/fact/token metadata is counted once in Self.
+    /// This observes storage only; it supplies no source, role or Guard grant.
+    #[must_use]
+    pub fn retained_storage_bytes(&self) -> Option<usize> {
+        let channel = match &self.operation {
+            RendererBridgeOperation::Preflight { channel }
+            | RendererBridgeOperation::Send { channel, .. } => channel.capacity(),
+            _ => 0,
+        };
+        let facts = match &self.native_facts {
+            Some(facts) => facts.retained_storage_bytes()?,
+            None => 0,
+        };
+        let signals = usize::from(self.send_input.is_some())
+            .checked_add(usize::from(self.numeric_result.is_some()))?;
+        let witnesses = crate::original_call::queue::storage::allocation_bytes()
+            .ok()?
+            .checked_mul(signals)?;
+        std::mem::size_of::<Self>()
+            .checked_add(self.payload.capacity())?
+            .checked_add(channel)?
+            .checked_add(facts)?
+            .checked_add(witnesses)
+    }
+
     /// Observe the exact fixed-only Host completion shape before moving its
     /// existing storage into the same Core DATA record. This grants no role,
     /// document, native completion, or retirement authority.
@@ -426,6 +452,9 @@ pub enum RendererBridgeOutcome {
         request: u32,
         /// Whether actual current-role/grant/capacity admission succeeded.
         accepted: bool,
+        /// Same Core CONTROL record retained through native result disposal.
+        #[cfg(windows)]
+        control: Option<NativeControlReservation>,
     },
     /// Canonical one-way send terminal disposition; never manufactures a page response.
     SendResult {

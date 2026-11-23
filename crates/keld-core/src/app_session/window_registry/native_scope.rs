@@ -362,3 +362,34 @@ impl WindowRegistry {
         Some((joined, binding.committed_published))
     }
 }
+
+/// Trusted source mapping retained by the one existing physical Registry entry.
+/// Capturing it grants no later effect; final admission repeats the live cut.
+pub(in crate::app_session) struct NativeDeliveryRoute {
+    pub(in crate::app_session) window: WindowRef,
+    pub(in crate::app_session) document: CheckedNativeDocumentLease,
+    pub(in crate::app_session) source: Arc<keld_wv::resource_source::AdmittedWebAppSource>,
+}
+
+impl WindowRegistry {
+    pub(in crate::app_session) fn native_delivery_route(
+        &self,
+        caller: &PrimaryCallerContext,
+        view: WebviewId,
+    ) -> Option<NativeDeliveryRoute> {
+        let entry = self
+            .entries
+            .values()
+            .find(|entry| entry.view() == Some(view))?;
+        let binding = entry.original.as_ref()?;
+        let document = binding.joined_document()?;
+        if !self.native_route_is_joined(caller, entry.window, document) {
+            return None;
+        }
+        Some(NativeDeliveryRoute {
+            window: entry.window,
+            document: document.clone(),
+            source: Arc::clone(binding.source()),
+        })
+    }
+}

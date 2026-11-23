@@ -59,3 +59,25 @@ impl WindowSession {
                 .native_route_retirement_matches(caller, window, document)
     }
 }
+
+impl WindowSession {
+    pub(in crate::app_session) fn native_delivery_route(
+        &self,
+        caller: &PrimaryCallerContext,
+        view: keld_wv::WebviewId,
+    ) -> Option<crate::app_session::window_registry::NativeDeliveryRoute> {
+        let route = self.registry.native_delivery_route(caller, view)?;
+        self.native_route_is_ready(caller, route.window, &route.document)
+            .then_some(route)
+    }
+}
+
+impl WindowSession {
+    pub(in crate::app_session) fn compat_call_subscribed(
+        &self,
+        caller: &PrimaryCallerContext,
+    ) -> bool {
+        self.compat.is_some()
+            && self.compat_subscribed == Some(WindowOwner::new(caller.identity, caller.attempt))
+    }
+}

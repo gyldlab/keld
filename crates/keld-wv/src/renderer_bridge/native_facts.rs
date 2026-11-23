@@ -23,6 +23,12 @@ enum NativeMessageProvenance {
 }
 
 impl NativeMessageFacts {
+    /// Actual owned URL backing; inline metadata is part of its request owner.
+    #[cfg(windows)]
+    pub(crate) fn retained_storage_bytes(&self) -> Option<usize> {
+        self.url.retained_storage_bytes()
+    }
+
     /// Preserve the actual WK tuple and its existing source-qualified observed
     /// serialization. Only the checked Mac callback capture constructs this.
     #[cfg(target_os = "macos")]

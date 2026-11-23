@@ -126,6 +126,20 @@ struct NavigationUrlAllocation {
 }
 
 impl NativeNavigationUrl {
+    /// Requested retained backing of this actual URL allocation, including its
+    /// Arc header. The caller counts its inline carrier separately. Aliases
+    /// conservatively retain the complete same allocation; lengths are not used.
+    #[cfg(windows)]
+    pub(crate) fn retained_storage_bytes(&self) -> Option<usize> {
+        let (layout, _) = std::alloc::Layout::new::<[AtomicUsize; 2]>()
+            .extend(std::alloc::Layout::new::<NavigationUrlAllocation>())
+            .ok()?;
+        layout
+            .pad_to_align()
+            .size()
+            .checked_add(self.allocation.text.capacity())
+    }
+
     /// Borrow the qualified native metadata without allocating or releasing credit.
     #[must_use]
     pub fn as_str(&self) -> &str {
