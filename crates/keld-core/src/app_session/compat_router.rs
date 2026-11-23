@@ -2,7 +2,7 @@
 //! Native CONTROL is physical custody only. The Runtime and Window Registry
 //! keep the authority to admit the operation that holds it.
 
-mod native_control;
+pub(super) mod native_control;
 
 use super::primary_writer::PrimaryWriter;
 use super::renderer_dispatch::RendererOutcomes;
@@ -43,15 +43,21 @@ impl CompatSession {
 
     /// Wake the existing Core progress owner after the dispatcher retains its
     /// exact failure. This wake has no terminal, capacity or recovery authority.
-    pub(super) fn wake_renderer_failure(&self) {
+    pub(super) fn wake_renderer_progress(&self) {
         let _ = self.writer.completed_source_progress();
     }
 
-    fn forward_native_capacity(&self) -> Result<(), HostAppError> {
-        if let Some(owner) = self.renderer_outcomes.get().and_then(Weak::upgrade)
-            && self.backing_released.swap(false, Ordering::AcqRel)
-        {
-            owner.capacity()?;
+    pub(super) fn renderer_outcomes(&self) -> Option<Arc<RendererOutcomes>> {
+        self.renderer_outcomes.get().and_then(Weak::upgrade)
+    }
+
+    pub(super) fn forward_native_capacity(&self) -> Result<(), HostAppError> {
+        if let Some(owner) = self.renderer_outcomes.get().and_then(Weak::upgrade) {
+            if self.backing_released.swap(false, Ordering::AcqRel) {
+                owner.capacity()?;
+            } else {
+                owner.flush()?;
+            }
         }
         Ok(())
     }
@@ -77,6 +83,7 @@ impl PrimaryRouterHandle {
     }
 
     pub(super) fn service_renderer_native_capacity(&self) -> Result<(), HostAppError> {
+        self.service_renderer_routes()?;
         self.renderer_compat_session()?
             .map_or(Ok(()), |compat| compat.forward_native_capacity())
     }

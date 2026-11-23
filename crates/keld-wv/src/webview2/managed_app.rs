@@ -216,8 +216,15 @@ impl ManagedWindows {
             AppWindowCommand::LoadOriginal {
                 context,
                 query,
+                admission,
                 role,
-            } => self.load_original(context, &query, role, terminated || terminal_intent),
+            } => self.load_original(
+                context,
+                &query,
+                admission,
+                role,
+                terminated || terminal_intent,
+            ),
             AppWindowCommand::CreateWindow {
                 build,
                 width,

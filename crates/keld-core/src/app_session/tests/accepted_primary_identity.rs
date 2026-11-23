@@ -38,7 +38,7 @@ fn expect_original_desktop_binding(
 }
 
 /// Actual role coordinator owns every Bun child/restart/reap, including unwind.
-struct AcceptedRole {
+pub(in crate::app_session) struct AcceptedRole {
     supervisor: PrimaryRoleSupervisor,
     listener: TcpListener,
     finished: bool,
@@ -56,24 +56,28 @@ impl AcceptedRole {
         Self::start_with_config(config)
     }
 
-    fn start_with_config(config: PrimaryRoleConfig) -> Self {
+    fn controlled_config(config: PrimaryRoleConfig) -> (TcpListener, PrimaryRoleConfig) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("private fixture control");
         listener.set_nonblocking(true).expect("bounded accept poll");
         let script = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/app_session/tests/fixtures/accepted_primary_identity_role.ts");
-        let supervisor = PrimaryRoleSupervisor::start_with_bound_generations(
-            config
-                .arg(script)
-                .arg(
-                    listener
-                        .local_addr()
-                        .expect("owned port")
-                        .port()
-                        .to_string(),
-                )
-                .env_remove("KELD_KIPC_TEST_HOOKS"),
-        )
-        .expect("existing authenticated coordinator");
+        let config = config
+            .arg(script)
+            .arg(
+                listener
+                    .local_addr()
+                    .expect("owned port")
+                    .port()
+                    .to_string(),
+            )
+            .env_remove("KELD_KIPC_TEST_HOOKS");
+        (listener, config)
+    }
+
+    pub(in crate::app_session) fn start_with_config(config: PrimaryRoleConfig) -> Self {
+        let (listener, config) = Self::controlled_config(config);
+        let supervisor = PrimaryRoleSupervisor::start_with_bound_generations(config)
+            .expect("existing authenticated coordinator");
         Self {
             supervisor,
             listener,
@@ -81,7 +85,24 @@ impl AcceptedRole {
         }
     }
 
-    fn finish(&mut self) -> Option<keld_runtime::SupervisorOutcome> {
+    #[cfg(all(keld_core_native_renderer_main, windows))]
+    pub(in crate::app_session) fn start_gated_with_config(
+        config: PrimaryRoleConfig,
+    ) -> (
+        PrimaryRoleSupervisor,
+        keld_runtime::primary::PrimaryRecoveryGate,
+        BoundPrimaryGeneration,
+        BufReader<TcpStream>,
+    ) {
+        let (listener, config) = Self::controlled_config(config);
+        let (supervisor, recovery) =
+            PrimaryRoleSupervisor::start_with_bound_generations_gated(config)
+                .expect("actual gated Runtime owner");
+        let (bound, control) = Self::bind_control(&supervisor, &listener);
+        (supervisor, recovery, bound, control)
+    }
+
+    pub(in crate::app_session) fn finish(&mut self) -> Option<keld_runtime::SupervisorOutcome> {
         let deadline = Instant::now() + BOUND;
         self.supervisor.shutdown();
         loop {
@@ -96,11 +117,18 @@ impl AcceptedRole {
         }
     }
 
-    fn bind(&self) -> (BoundPrimaryGeneration, BufReader<TcpStream>) {
+    pub(in crate::app_session) fn bind(&self) -> (BoundPrimaryGeneration, BufReader<TcpStream>) {
+        Self::bind_control(&self.supervisor, &self.listener)
+    }
+
+    fn bind_control(
+        supervisor: &PrimaryRoleSupervisor,
+        listener: &TcpListener,
+    ) -> (BoundPrimaryGeneration, BufReader<TcpStream>) {
         let deadline = Instant::now() + BOUND;
         let stream = loop {
             assert!(Instant::now() < deadline, "actual child control absent");
-            match self.listener.accept() {
+            match listener.accept() {
                 Ok((stream, _)) => break stream,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => thread::yield_now(),
                 Err(error) => panic!("owned control accept: {error}"),
@@ -115,8 +143,7 @@ impl AcceptedRole {
         stream
             .set_write_timeout(Some(BOUND))
             .expect("bounded control write");
-        let bound = self
-            .supervisor
+        let bound = supervisor
             .recv_bound_generation(BOUND)
             .expect("actual HELLO accepted Bound");
         let mut control = BufReader::new(stream);

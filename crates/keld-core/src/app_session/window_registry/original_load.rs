@@ -179,24 +179,38 @@ impl WindowRegistry {
     ) -> bool {
         let owner = WindowOwner::new(caller.identity, caller.attempt);
         let Some(entry) = self.entries.values_mut().find(|entry| {
-            entry.owner_live
-                && entry.owner == owner
-                && entry.view() == Some(context.view())
-                && entry
-                    .original_load
-                    .as_ref()
-                    .is_some_and(|pending| pending.context == context)
+            entry.owner_live && entry.owner == owner && entry.view() == Some(context.view())
         }) else {
             return false;
         };
-        let (Some(binding), Some(pending)) =
-            (entry.original.as_ref(), entry.original_load.as_mut())
-        else {
+        let Some(binding) = entry.original.as_mut() else {
             return false;
         };
         if self.ending || !binding.owns_caller(caller) {
             return false;
         }
+        // A native revocation remains relevant after Loaded removed the call.
+        // The persistent binding, not a completed correlation, owns this lease.
+        let revoked = match &fact {
+            OriginalNavigationFact::Revoked {
+                previous: Some(previous),
+            } => binding
+                .committed_document
+                .as_ref()
+                .is_some_and(|document| document.stamp() == *previous && !document.is_current()),
+            _ => false,
+        };
+        if revoked {
+            binding.committed_document = None;
+            binding.committed_published = false;
+        }
+        let Some(pending) = entry
+            .original_load
+            .as_mut()
+            .filter(|pending| pending.context == context)
+        else {
+            return revoked;
+        };
         match fact {
             OriginalNavigationFact::Started { attempt }
                 if pending.attempt.is_none()
@@ -221,6 +235,8 @@ impl WindowRegistry {
                 && document.belongs_to_source(binding.source()) =>
             {
                 pending.attempt = Some(stamp.attempt());
+                binding.committed_document = Some(document.clone());
+                binding.committed_published = false;
                 pending.commit = Some(NavigationCommit {
                     document,
                     url: native_url,
@@ -260,7 +276,7 @@ impl WindowRegistry {
                 pending.terminal = Some(NavigationTerminal::Interrupted);
                 true
             }
-            _ => false,
+            _ => revoked,
         }
     }
 
@@ -378,5 +394,51 @@ impl WindowRegistry {
                 }
             }
         }
+    }
+}
+
+impl WindowRegistry {
+    /// Positive completion of this exact WINDOW commit, after its admission.
+    /// The pending publication flag only advances the source cursor; it does
+    /// not set this persistent route prerequisite.
+    pub(in crate::app_session) fn original_commit_written(
+        &mut self,
+        caller: &PrimaryCallerContext,
+        publication: NavigationPublication,
+    ) -> bool {
+        let NavigationPublicationKind::Commit(stamp) = publication.kind else {
+            return false;
+        };
+        if !self.current_original_binding(caller, publication.window) {
+            return false;
+        }
+        let Some(entry) = self.entries.get_mut(&publication.window.id.0) else {
+            return false;
+        };
+        let Some(pending) = entry.original_load.as_ref().filter(|pending| {
+            pending.context == publication.context
+                && pending.call.correlation == publication.correlation
+                && pending.call.owner == WindowOwner::new(caller.identity, caller.attempt)
+        }) else {
+            return false;
+        };
+        let Some(commit) = pending.commit.as_ref().filter(|commit| {
+            commit.published && commit.document.stamp() == stamp && commit.document.is_current()
+        }) else {
+            return false;
+        };
+        let Some(binding) = entry.original.as_mut().filter(|binding| {
+            binding
+                .committed_document
+                .as_ref()
+                .is_some_and(|document| document.same_binding(&commit.document))
+        }) else {
+            return false;
+        };
+        if binding.committed_published {
+            return false;
+        }
+        binding.committed_published = true;
+        true
     }
 }

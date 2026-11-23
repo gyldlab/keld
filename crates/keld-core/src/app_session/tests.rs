@@ -331,7 +331,7 @@ include!("tests/guarded_router_and_quit.rs");
 // reuses the same real Runtime/HELLO identity proof without any GUI claim.
 #[cfg(any(target_os = "linux", windows))]
 #[path = "tests/accepted_primary_identity.rs"]
-mod accepted_primary_identity_linux;
+pub(in crate::app_session) mod accepted_primary_identity_linux;
 include!("tests/linux_strict_test_flags.rs");
 include!("tests/role_shutdown_and_worker.rs");
 include!("tests/successor_single_flight.rs");

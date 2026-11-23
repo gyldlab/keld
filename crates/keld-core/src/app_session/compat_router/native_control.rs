@@ -8,9 +8,9 @@ use keld_wv::renderer_bridge::{NativeControlCharge, NativeControlReservation};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const CONTROL_RECORDS: usize = 4;
+pub(in crate::app_session) const CONTROL_RECORDS: usize = 4;
 const CONTROL_ACCOUNTED_BYTES: usize = 65_536;
-const CONTROL_RECORD_BYTES: usize = 1024;
+pub(in crate::app_session) const CONTROL_RECORD_BYTES: usize = 1024;
 
 struct ControlCharge {
     window: WindowRef,

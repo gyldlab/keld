@@ -109,6 +109,7 @@ impl ManagedWindows {
         &mut self,
         context: NativeNavigationContext,
         query: &OriginalEntryQuery,
+        admission: RendererRoleWitness,
         role: RendererRoleWitness,
         ending: bool,
     ) -> Result<(), WvError> {
@@ -121,7 +122,8 @@ impl ManagedWindows {
             Some(view) if !self.custody.contains(view.window.id()) => {
                 match view.original.as_mut() {
                     Some(original) if !ending => {
-                        let fact = original.load_on_ui(context, query, &role);
+                        let fact = original.load_on_ui(context, query, &admission, &role);
+                        drop(admission);
                         drop(role);
                         fact
                     }

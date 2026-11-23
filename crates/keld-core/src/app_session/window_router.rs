@@ -16,6 +16,8 @@ mod native_outcome;
 #[cfg(windows)]
 mod publication;
 #[cfg(windows)]
+mod renderer_route;
+#[cfg(windows)]
 pub(super) use publication::DesktopStartup;
 #[cfg(windows)]
 mod publication_turn;
@@ -536,6 +538,10 @@ impl PrimaryRouterHandle {
                 desktop.retire(retired);
             }
             session.registry.role_lost(retired, report_abandoned);
+            #[cfg(windows)]
+            if let Some(compat) = session.compat() {
+                compat.wake_renderer_progress();
+            }
         }
         Ok(())
     }

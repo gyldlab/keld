@@ -124,7 +124,8 @@ impl PrimaryRouterHandle {
 
 impl WindowEmitter<'_, '_> {
     /// The existing lifecycle writer supplies the actual correlated receipt.
-    /// No selected route or application dispatch is authorized by this ACK.
+    /// This completes only subscription; the route still requires the exact
+    /// current native commit and registration in the same Registry owner.
     fn subscribe_compat(&self, correlation: CorrelationId) -> PublicationResult<()> {
         let owner = self.owner();
         let eligible = |session: &super::super::WindowSession| {
@@ -138,12 +139,21 @@ impl WindowEmitter<'_, '_> {
             eligible,
             "compat Subscribe completion",
         )? {
-            self.with_registry("compat Subscribe commit", |session, _| {
-                if eligible(session) {
-                    session.compat_subscribed = Some(owner);
-                }
-                Ok(())
-            })?;
+            let changed = self
+                .with_registry("compat Subscribe commit", |session, _| {
+                    let changed = eligible(session) && session.compat_subscribed != Some(owner);
+                    if changed {
+                        session.compat_subscribed = Some(owner);
+                    }
+                    Ok(changed)
+                })?
+                .unwrap_or(false);
+            if changed {
+                self.router
+                    .primary_writer_owner()?
+                    .completed_source_progress()
+                    .map_err(|error| error.into_host_error("compat Subscribe progress"))?;
+            }
         }
         Ok(())
     }

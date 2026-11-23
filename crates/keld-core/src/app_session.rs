@@ -168,7 +168,11 @@ use keld_ipc::{
 };
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 use keld_native::auth::AuthConfiguration;
-#[cfg(all(test, target_os = "macos", not(keld_core_native_renderer_main)))]
+#[cfg(all(
+    test,
+    target_os = "macos",
+    not(all(keld_core_native_renderer_main, target_os = "macos"))
+))]
 use keld_native::fs::FsResponse;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use keld_native::fs::{FS_CHANNEL, FsBroker, FsPrepareError, FsRequest};
@@ -732,7 +736,7 @@ impl FsDispatchSession {
     }
 
     #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn admit(self: &Arc<Self>) -> Result<Option<FsInFlight>, HostAppError> {
         self.admit_with_pending(None)
     }
@@ -889,7 +893,7 @@ impl FsDispatchSession {
     }
 
     #[cfg(test)]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn observe_next_drain_wait(&self, observer: SyncSender<()>) {
         *self
             .drain_wait_observer
@@ -901,7 +905,7 @@ impl FsDispatchSession {
     /// releases the generation lock and before its lease drops, until the
     /// test resumes it.
     #[cfg(test)]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn hold_next_terminal_write(&self, written: SyncSender<()>, resume: Receiver<()>) {
         *self
             .terminal_write_hold
@@ -2610,26 +2614,26 @@ impl SessionShutdownState {
     }
 
     #[cfg(all(test, target_os = "macos"))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn claim_lifecycle_quit(&self) -> bool {
         self.claim(SESSION_LIFECYCLE_QUIT)
     }
 
     #[cfg(any(target_os = "linux", test))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn claim_cli_lease_lost(&self) -> bool {
         self.claim(SESSION_CLI_LEASE_LOST)
     }
 
     #[cfg(any(target_os = "linux", test))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn claim(&self, cause: u8) -> bool {
         let _transition = self.transition_guard();
         self.claim_guarded(cause)
     }
 
     #[cfg(any(target_os = "linux", windows, test))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn claim_guarded(&self, cause: u8) -> bool {
         self.reserve_guarded(cause) && self.accept_reserved_guarded(cause)
     }
@@ -8024,7 +8028,7 @@ impl PrimaryRouterHandle {
 
     /// Test hook: reports how the next post-Quit drain ended.
     #[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn observe_next_quit_drain_end(&self, end: SyncSender<QuitDrainEnd>) {
         self.quit_drain_hooks
             .lock()
@@ -8049,7 +8053,7 @@ impl PrimaryRouterHandle {
     /// the test resumes it, then gives it an idle deadline that has already
     /// passed, as a host stall longer than its idle backstop would.
     #[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn stall_next_quit_drain(&self, stalled: SyncSender<()>, resume: Receiver<()>) {
         self.quit_drain_hooks
             .lock()
@@ -8085,7 +8089,7 @@ impl PrimaryRouterHandle {
     }
 
     #[cfg(all(test, target_os = "macos"))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn begin_fs_call(
         &self,
         attempt: u32,
@@ -8683,7 +8687,7 @@ impl PrimaryRouterHandle {
     // Paired-stream regressions and historical non-macOS composition wait on
     // their calling thread. The macOS guardian actor never uses this adapter.
     #[cfg(any(test, not(target_os = "macos")))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn install_generation_with_identity(
         &self,
         attempt: u32,
@@ -8784,7 +8788,7 @@ impl PrimaryRouterHandle {
         self.install_prepared_generation_with_identity(attempt, stream, identity)
     }
 
-    #[cfg(all(test, not(keld_core_native_renderer_main)))]
+    #[cfg(all(test, not(all(keld_core_native_renderer_main, target_os = "macos"))))]
     fn install_generation(
         &self,
         attempt: u32,
@@ -9201,7 +9205,7 @@ impl FsWorker {
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl PrimaryRouter {
     #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn start(
         stream: BootstrapStream,
         window_commands: Sender<AppWindowCommand>,
@@ -9212,7 +9216,7 @@ impl PrimaryRouter {
     }
 
     #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn start_with_fs(
         stream: BootstrapStream,
         window_commands: Sender<AppWindowCommand>,
@@ -9337,7 +9341,7 @@ impl PrimaryRouter {
 
     #[cfg(feature = "fs-acceptance-observer")]
     keld_native::keld_native_fs_observer_items! {
-    #[cfg(all(test, target_os = "macos", not(keld_core_native_renderer_main)))]
+    #[cfg(all(test, target_os = "macos", not(all(keld_core_native_renderer_main, target_os = "macos"))))]
     fn start_bound_with_fs_test_gate(
         bound: BoundPrimaryGeneration,
         window_commands: Sender<AppWindowCommand>,
@@ -9584,7 +9588,7 @@ impl PrimaryRouter {
 }
 
 #[cfg(all(test, target_os = "macos"))]
-#[cfg(not(keld_core_native_renderer_main))]
+#[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
 fn prepare_fs_work(
     handle: &PrimaryRouterHandle,
     attempt: u32,
@@ -10431,6 +10435,11 @@ pub(crate) fn native_renderer_main_thread_entry() {
     native_renderer_main_entry::run_main();
 }
 
-#[cfg(not(keld_core_native_renderer_main))]
+#[cfg(all(test, keld_core_native_renderer_main, windows, debug_assertions))]
+pub(crate) fn native_renderer_main_thread_entry() {
+    renderer_dispatch::native_acceptance::run_main();
+}
+
+#[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
 #[cfg(test)]
 mod tests;
