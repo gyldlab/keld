@@ -14,7 +14,7 @@ struct OutcomeSource {
     sender: Option<SyncSender<RendererBridgeOutcome>>,
     // Every occupied position owns one of the SAME four session CONTROL slots.
     // Compaction preserves source order when a later offer follows Full.
-    pending: [Option<RendererBridgeOutcome>; CONTROL_RECORDS],
+    pending: [Option<RendererBridgeOutcome>; CONTROL_RECORDS + 1],
     capacity_pending: bool,
 }
 
@@ -48,6 +48,16 @@ impl RendererOutcomes {
             .lock()
             .map_err(|_| app_detail("renderer outcome", "outcome source lock poisoned"))?;
         if source.sender.is_none() {
+            return Ok(false);
+        }
+        if source
+            .pending
+            .iter()
+            .flatten()
+            .filter(|outcome| !data_outcome(outcome))
+            .count()
+            >= CONTROL_RECORDS
+        {
             return Ok(false);
         }
         let Some(slot) = source.pending.iter_mut().find(|slot| slot.is_none()) else {
@@ -171,4 +181,44 @@ impl RendererOutcomeProgress for RendererOutcomes {
 
 fn disconnected() -> HostAppError {
     app_detail("renderer outcome", "original native receiver disconnected")
+}
+
+/// Event bytes or its fixed release notice belong to the same existing DATA
+/// record. This classification does not create another queue or credit owner.
+fn data_outcome(outcome: &RendererBridgeOutcome) -> bool {
+    matches!(
+        outcome,
+        RendererBridgeOutcome::Event { .. } | RendererBridgeOutcome::EventReleased { .. }
+    )
+}
+
+impl RendererOutcomes {
+    /// Keep DATA and CONTROL in one original FIFO. prepare is called only when
+    /// its one DATA source position is vacant and must retain the same paid record.
+    pub(in crate::app_session) fn retain_data(
+        &self,
+        prepare: impl FnOnce() -> Option<RendererBridgeOutcome>,
+    ) -> Result<bool, HostAppError> {
+        let mut source = self
+            .source
+            .lock()
+            .map_err(|_| app_detail("renderer outcome", "outcome source lock poisoned"))?;
+        if source.sender.is_none() || source.pending.iter().flatten().any(data_outcome) {
+            return Ok(false);
+        }
+        let Some(slot) = source.pending.iter_mut().find(|slot| slot.is_none()) else {
+            return Ok(false);
+        };
+        let Some(outcome) = prepare() else {
+            return Ok(false);
+        };
+        if !data_outcome(&outcome) {
+            return Err(app_detail(
+                "renderer DATA",
+                "non-DATA outcome entered DATA custody",
+            ));
+        }
+        *slot = Some(outcome);
+        Ok(true)
+    }
 }

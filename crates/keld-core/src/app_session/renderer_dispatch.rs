@@ -171,12 +171,11 @@ fn run(
     while let Ok(request) = input.requests.recv() {
         input.active = Some(request);
         outcomes.capacity()?; // the original receiver physically dequeued a record
-        let request = input
-            .active
-            .as_ref()
-            .ok_or_else(|| app_detail("renderer dispatch", "dequeued request is unavailable"))?;
-        router.observe_registered_renderer(request)?;
-        drop(input.active.take()); // only after disposition on this same source
+        router.dispatch_renderer_delivery(&mut input.active)?;
+        router.release_renderer_input(&mut input.active)?;
+        if let Some(compat) = router.renderer_compat_session()? {
+            compat.wake_renderer_progress();
+        }
     }
     drop(input);
     outcomes.close()

@@ -7759,6 +7759,29 @@ impl PrimaryRouterHandle {
     }
 
     fn privileged_calls(&self) -> &'static [&'static keld_ipc::channel_table::ChannelEntry] {
+        #[cfg(windows)]
+        if self.windows.as_ref().is_some_and(|windows| {
+            windows
+                .lock()
+                .is_ok_and(|windows| windows.compat().is_some())
+        }) {
+            return match (self.fs.is_some(), self.dialog.is_some()) {
+                (true, true) => &[
+                    &keld_ipc::channel_table::FS,
+                    &keld_ipc::channel_table::DIALOG,
+                    &keld_ipc::channel_table::COMPAT_CONTROL,
+                ],
+                (true, false) => &[
+                    &keld_ipc::channel_table::FS,
+                    &keld_ipc::channel_table::COMPAT_CONTROL,
+                ],
+                (false, true) => &[
+                    &keld_ipc::channel_table::DIALOG,
+                    &keld_ipc::channel_table::COMPAT_CONTROL,
+                ],
+                (false, false) => &[&keld_ipc::channel_table::COMPAT_CONTROL],
+            };
+        }
         #[cfg(target_os = "macos")]
         if self.auth.is_some() {
             return match (self.fs.is_some(), self.dialog.is_some()) {
@@ -9844,6 +9867,16 @@ fn read_primary_frames(
             |entry, corr| {
                 #[cfg(not(target_os = "macos"))]
                 let _ = corr; // Auth correlation admission is macOS-only.
+                #[cfg(windows)]
+                if entry.id() == keld_ipc::channel_table::COMPAT_CONTROL.id() {
+                    return if handle.compat_call_subscribed(caller) {
+                        // Subtype classification stays in the one bounded decoder:
+                        // ReleaseConsumed must remain admitted while DATA is full.
+                        GuardedCallAdmission::Admit
+                    } else {
+                        GuardedCallAdmission::RejectSession
+                    };
+                }
                 if entry.id() == FS_CHANNEL {
                     return if handle.has_outstanding_fs_call(attempt) {
                         GuardedCallAdmission::RejectSession
@@ -9970,6 +10003,13 @@ fn read_primary_frames(
             continue;
         }
         match (header.kind(), header.channel()) {
+            #[cfg(windows)]
+            (FrameKind::Call, channel)
+                if channel == keld_ipc::channel_table::COMPAT_CONTROL.id()
+                    && handle.shutdown.is_running() =>
+            {
+                handle.dispatch_compat(caller, header.corr(), payload)?;
+            }
             #[cfg(target_os = "macos")]
             (FrameKind::Reply, ECHO_CHANNEL) => {
                 handle.finish_pending_echo(

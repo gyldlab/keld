@@ -11,7 +11,7 @@ use std::sync::Arc;
 impl PrimaryRouterHandle {
     /// Return once the original registration is stored or its exact owner no
     /// longer qualifies. No page or Bun result follows an identity notice.
-    pub(super) fn observe_registered_renderer(
+    pub(in crate::app_session) fn observe_registered_renderer(
         &self,
         request: &RendererBridgeRequest,
     ) -> Result<(), HostAppError> {

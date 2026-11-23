@@ -378,3 +378,97 @@ fn header_syntax_precedes_semantic_validation() {
     let err = read_validated_frame(&mut cursor, &policy).expect_err("bad magic must not admit");
     assert!(err.to_string().contains("KELD-IPC-002"), "{err}");
 }
+
+/// The primary router must explicitly select the existing compatibility
+/// carriage; a raw id never broadens the unselected authenticated receiver.
+#[test]
+fn selected_compat_primary_reader_preserves_pre_body_admission() {
+    use crate::compat_control::{CompatControlRequest, ConsumerDisposition, encode_request};
+    let payload = encode_request(&CompatControlRequest::ReleaseConsumed {
+        webview: 1,
+        navigation: 2,
+        message: 3,
+        disposition: ConsumerDisposition::Consumed,
+    })
+    .expect("canonical release");
+    let bytes = frame_bytes(
+        FrameKind::Call,
+        0,
+        crate::channel_table::COMPAT_CONTROL.wire_id(),
+        8,
+        &payload,
+    );
+    let stop = AtomicBool::new(false);
+
+    let mut unselected = std::io::Cursor::new(bytes.clone());
+    assert!(
+        read_primary_app_frame_interruptible_with_privileged_calls(
+            &mut unselected,
+            &stop,
+            || None,
+            &[],
+            |_, _| false,
+        )
+        .is_err()
+    );
+    assert_eq!(unselected.position(), HEADER_LEN as u64);
+
+    let mut selected = std::io::Cursor::new(bytes);
+    let (header, got) = read_primary_app_frame_interruptible_with_privileged_calls(
+        &mut selected,
+        &stop,
+        || None,
+        &[&crate::channel_table::COMPAT_CONTROL],
+        |entry, corr| {
+            assert_eq!(entry.id(), crate::channel_table::COMPAT_CONTROL.id());
+            assert_eq!(corr, CorrelationId(8));
+            false
+        },
+    )
+    .expect("selected canonical carriage")
+    .expect("one complete release");
+    assert_eq!(header.corr(), CorrelationId(8));
+    assert_eq!(got, payload);
+}
+
+#[test]
+fn selected_compat_primary_reader_still_rejects_hostile_headers_before_body() {
+    let stop = AtomicBool::new(false);
+    for (kind, flags, corr, len) in [
+        (FrameKind::Call, crate::frame::FLAG_RAW, 8, 64),
+        (FrameKind::Call, 0, 0, 64),
+        (FrameKind::Event, 0, 0, 64),
+        (FrameKind::Reply, 0, 8, 64),
+        (FrameKind::Ping, 0, 0, 0),
+        (
+            FrameKind::Call,
+            0,
+            8,
+            crate::compat_control::COMPAT_DATA_FRAME_BYTES + 1,
+        ),
+    ] {
+        let mut cursor = std::io::Cursor::new(frame_bytes(
+            kind,
+            flags,
+            crate::channel_table::COMPAT_CONTROL.wire_id(),
+            corr,
+            &vec![0xaa; len],
+        ));
+        assert!(
+            read_primary_app_frame_interruptible_with_privileged_calls(
+                &mut cursor,
+                &stop,
+                || None,
+                &[&crate::channel_table::COMPAT_CONTROL],
+                |_, _| false,
+            )
+            .is_err(),
+            "hostile header admitted: {kind:?}/{flags}/{corr}/{len}"
+        );
+        assert_eq!(
+            cursor.position(),
+            HEADER_LEN as u64,
+            "hostile body was read"
+        );
+    }
+}
