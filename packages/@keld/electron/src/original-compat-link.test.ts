@@ -346,7 +346,7 @@ for (const mode of [
             );
             if (mode !== "receipt-timeout" && !terminalRace) {
               const denial = {
-                code: "KELD-GUARD-003",
+                code: "KELD-GUARD003",
                 message: "Fixture topic is denied.",
               };
               await writer.writeFrame(
@@ -430,7 +430,7 @@ for (const mode of [
                       : mode === "receipt-malformed" ||
                           mode === "receipt-mismatch"
                         ? "KELD-IPC-003"
-                        : "KELD-GUARD-003",
+                        : "KELD-GUARD003",
             });
             if (mode === "receipt-refused" || mode === "receipt-error") {
               const second = await next();
