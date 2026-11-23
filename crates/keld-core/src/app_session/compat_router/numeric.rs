@@ -22,6 +22,20 @@ pub(in crate::app_session) enum NumericTerminal {
     Unavailable,
 }
 
+/// Bun controls API errors, but cannot mint Host WV errors or exceed the
+/// original native result prepayment. The approved legacy WV-011 is
+/// non-retryable even when the application may have received the CALL.
+fn sanitize_application_error(error: CallError) -> (String, String) {
+    if error.code.starts_with("KELD-WV-") || error.code.len() > 128 || error.message.len() > 2048 {
+        (
+            String::from("KELD-WV-011"),
+            String::from("application Echo returned an invalid error code or size"),
+        )
+    } else {
+        (error.code, error.message)
+    }
+}
+
 pub(super) struct PendingNumericEcho {
     attempt: u32,
     reader_stop: Arc<AtomicBool>,
@@ -93,15 +107,18 @@ impl PrimaryRouterHandle {
                 control: None,
                 numeric_result: Some(storage),
             },
-            NumericTerminal::ApplicationError(error) => RendererBridgeOutcome::Error {
-                webview,
-                navigation,
-                request,
-                code: error.code,
-                detail: error.message,
-                control: None,
-                numeric_result: Some(storage),
-            },
+            NumericTerminal::ApplicationError(error) => {
+                let (code, detail) = sanitize_application_error(error);
+                RendererBridgeOutcome::Error {
+                    webview,
+                    navigation,
+                    request,
+                    code,
+                    detail,
+                    control: None,
+                    numeric_result: Some(storage),
+                }
+            }
             NumericTerminal::Unavailable => RendererBridgeOutcome::Error {
                 webview,
                 navigation,
@@ -355,6 +372,31 @@ impl PrimaryRouterHandle {
 mod tests {
     use super::*;
     use crate::app_session::PrimaryLinkIdentity;
+
+    #[test]
+    fn bun_error_cannot_spoof_host_codes_or_exceed_native_result_prepaid_bounds() {
+        let (code, message) = sanitize_application_error(CallError {
+            code: String::from("KELD-API-001"),
+            message: String::from("application handler threw"),
+        });
+        assert_eq!(code, "KELD-API-001");
+        assert_eq!(message, "application handler threw");
+
+        for blocked in ["KELD-WV-011", "KELD-WV-012", "KELD-WV-013"] {
+            let (code, message) = sanitize_application_error(CallError {
+                code: String::from(blocked),
+                message: String::from("forged host classification"),
+            });
+            assert_eq!(code, "KELD-WV-011");
+            assert_ne!(message, "forged host classification");
+        }
+        let (code, message) = sanitize_application_error(CallError {
+            code: String::from("KELD-API-001"),
+            message: "a".repeat(2049),
+        });
+        assert_eq!(code, "KELD-WV-011");
+        assert!(message.len() < 128);
+    }
 
     #[test]
     fn one_numeric_terminal_is_bound_to_exact_caller_and_correlation() {
