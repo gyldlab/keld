@@ -750,6 +750,129 @@ mod tests {
     }
 
     #[test]
+    fn windows_numeric_reply_header_rejects_wrong_correlation_and_stale_roles() {
+        use keld_ipc::link::{read_primary_app_frame_interruptible_with_admission, write_frame};
+
+        let reader_stop = Arc::new(AtomicBool::new(false));
+        let caller = PrimaryCallerContext {
+            attempt: 41,
+            identity: PrimaryLinkIdentity::Fixture,
+            reader_stop: Arc::clone(&reader_stop),
+        };
+        let old_attempt = PrimaryCallerContext {
+            attempt: 40,
+            identity: PrimaryLinkIdentity::Fixture,
+            reader_stop: Arc::clone(&reader_stop),
+        };
+        let replacement_reader = PrimaryCallerContext {
+            attempt: 41,
+            identity: PrimaryLinkIdentity::Fixture,
+            reader_stop: Arc::new(AtomicBool::new(false)),
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut pending = PendingNumericEcho {
+            attempt: 41,
+            reader_stop: Arc::clone(&reader_stop),
+            correlation: CorrelationId(73),
+            reply: tx,
+            call_admitted: true,
+            terminal_received: false,
+        };
+        for (kind, correlation, owner) in [
+            (
+                crate::app_session::FrameKind::Reply,
+                CorrelationId(72),
+                &caller,
+            ),
+            (
+                crate::app_session::FrameKind::Err,
+                CorrelationId(74),
+                &caller,
+            ),
+            (
+                crate::app_session::FrameKind::Reply,
+                CorrelationId(73),
+                &old_attempt,
+            ),
+            (
+                crate::app_session::FrameKind::Err,
+                CorrelationId(73),
+                &replacement_reader,
+            ),
+        ] {
+            let mut bytes = Vec::new();
+            write_frame(
+                &mut bytes,
+                kind,
+                0,
+                keld_ipc::ECHO_CHANNEL,
+                correlation,
+                &[0x11, 0xff, 0x62],
+            )
+            .expect("bounded hostile Echo terminal frame");
+            let full = bytes.len() as u64;
+            let mut stream = std::io::Cursor::new(bytes);
+            let refused = read_primary_app_frame_interruptible_with_admission(
+                &mut stream,
+                &reader_stop,
+                || pending.reply_correlation_for(owner),
+                &[],
+                |_, _| panic!("a Reply/Err must not enter CALL admission"),
+            )
+            .expect_err("foreign Echo reply must fail at the KIPC header");
+            assert!(
+                matches!(refused, keld_ipc::IpcError::Protocol { .. }),
+                "{kind:?}/{correlation:?}: {refused:?}",
+            );
+            assert!(
+                stream.position() < full,
+                "rejected Echo must not consume its hostile body",
+            );
+            assert_eq!(
+                pending.reply_correlation_for(&caller),
+                Some(CorrelationId(73)),
+                "a rejected foreign terminal cannot retire the legitimate pending CALL",
+            );
+            assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        }
+
+        reader_stop.store(true, Ordering::Release);
+        assert_eq!(
+            pending.reply_correlation_for(&caller),
+            None,
+            "a retired Runtime must lose its previously valid correlation",
+        );
+        let mut bytes = Vec::new();
+        write_frame(
+            &mut bytes,
+            crate::app_session::FrameKind::Err,
+            0,
+            keld_ipc::ECHO_CHANNEL,
+            CorrelationId(73),
+            &[0xee, 0x00],
+        )
+        .expect("old authenticated peer frame");
+        let full = bytes.len() as u64;
+        let mut stream = std::io::Cursor::new(bytes);
+        let stale = read_primary_app_frame_interruptible_with_admission(
+            &mut stream,
+            &AtomicBool::new(false),
+            || pending.reply_correlation_for(&caller),
+            &[],
+            |_, _| panic!("stale Echo never enters CALL admission"),
+        )
+        .expect_err("retired generation must be rejected at KIPC header");
+        assert!(matches!(stale, keld_ipc::IpcError::Protocol { .. }));
+        assert!(stream.position() < full);
+        assert!(
+            !pending
+                .accept_terminal(&caller, CorrelationId(73), NumericTerminal::Unavailable)
+                .expect("retired terminal has no effect"),
+        );
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
     fn one_numeric_terminal_is_bound_to_exact_caller_and_correlation() {
         let stop = Arc::new(AtomicBool::new(false));
         let caller = PrimaryCallerContext {
