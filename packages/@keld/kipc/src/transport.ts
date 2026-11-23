@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:abc70a59086330f977cdc0992a6a31a8996d891f1880fcf0989b22ce5b4f7af4
+// @keld/kipc-transport sha256:c2f457dfd91a49a716ab3242c08e4647ecfcc578bb5f91c2e477f893329c83d2
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -2231,9 +2231,12 @@ const TERMINAL_DIAGNOSTIC_UNITS = 4096;
 const TERMINAL_DIAGNOSTIC_BYTES = 4 + TERMINAL_DIAGNOSTIC_UNITS * 2;
 const TERMINAL_DIAGNOSTIC_TRUNCATED = "\n[terminal diagnostic truncated]";
 
-function terminalDiagnosticOffset(replyBytes: number, ringBytes: number): number {
+function terminalDiagnosticOffset(
+  replyBytes: number,
+  ringBytes: number,
+): number {
   const afterRing = CONTROL_BYTES + replyBytes + ringBytes;
-  return afterRing + (4 - (afterRing % 4)) % 4;
+  return afterRing + ((4 - (afterRing % 4)) % 4);
 }
 
 /** Control-block word indices (§4.3). Words 2 and 15 are reserved and stay zero. */
@@ -3178,10 +3181,15 @@ export class WorkerLink {
       config.ringBytes,
     );
     this.#mask = config.ringBytes - 1;
-    const diagnosticOffset = terminalDiagnosticOffset(config.replyBytes, config.ringBytes);
+    const diagnosticOffset = terminalDiagnosticOffset(
+      config.replyBytes,
+      config.ringBytes,
+    );
     this.#diagnosticLength = new IntrinsicInt32Array(sab, diagnosticOffset, 1);
     this.#diagnostic = new IntrinsicUint16Array(
-      sab, diagnosticOffset + 4, TERMINAL_DIAGNOSTIC_UNITS,
+      sab,
+      diagnosticOffset + 4,
+      TERMINAL_DIAGNOSTIC_UNITS,
     );
     intrinsicDefineProperty(this, "stateFactCapacity", {
       __proto__: null,
@@ -3238,7 +3246,8 @@ export class WorkerLink {
     }
     workerLinkOpened = true;
     const sab = new IntrinsicSharedArrayBuffer(
-      terminalDiagnosticOffset(config.replyBytes, config.ringBytes) + TERMINAL_DIAGNOSTIC_BYTES,
+      terminalDiagnosticOffset(config.replyBytes, config.ringBytes) +
+        TERMINAL_DIAGNOSTIC_BYTES,
     );
     if (
       typeof KELD_KIPC_RELEASE === "undefined" &&
@@ -3588,7 +3597,9 @@ export class WorkerLink {
   #endError(state: number): KeldCallError {
     const cause = this.#localCause ?? this.#readWorkerCause(state);
     if (state === STATE_CLOSED && cause !== undefined) {
-      const code = intrinsicApply(intrinsicExec, /^KELD-[A-Z]+-\d{3}/, [cause])?.[0];
+      const code = intrinsicApply(intrinsicExec, /^KELD-[A-Z]+-\d{3}/, [
+        cause,
+      ])?.[0];
       if (
         code !== undefined &&
         code !== "KELD-IPC-001" &&
@@ -4222,10 +4233,15 @@ class TransportWorker {
     this.#ringBytes = boot.ringBytes;
     this.#ringRecords = boot.ringRecords;
     this.#replyBytes = boot.replyBytes;
-    const diagnosticOffset = terminalDiagnosticOffset(boot.replyBytes, boot.ringBytes);
+    const diagnosticOffset = terminalDiagnosticOffset(
+      boot.replyBytes,
+      boot.ringBytes,
+    );
     this.#diagnosticLength = new Int32Array(boot.sab, diagnosticOffset, 1);
     this.#diagnostic = new Uint16Array(
-      boot.sab, diagnosticOffset + 4, TERMINAL_DIAGNOSTIC_UNITS,
+      boot.sab,
+      diagnosticOffset + 4,
+      TERMINAL_DIAGNOSTIC_UNITS,
     );
     this.#table = inboundTable(boot.eventChannels, boot.callReceivers);
     this.#hooks =
@@ -4600,15 +4616,26 @@ class TransportWorker {
     const ctrl = this.#ctrl;
     if (typeof KELD_KIPC_RELEASE === "undefined") {
       detail = this.#hooks?.terminalCauseForTest ?? detail;
-      if (this.#hooks?.terminalBarrier === "before-state" && this.#words !== undefined) {
+      if (
+        this.#hooks?.terminalBarrier === "before-state" &&
+        this.#words !== undefined
+      ) {
         Atomics.store(this.#words, WORKER_LINK_TEST_WORDS.TERMINAL_BARRIER, 1);
         Atomics.notify(this.#words, WORKER_LINK_TEST_WORDS.TERMINAL_BARRIER);
-        Atomics.wait(this.#words, WORKER_LINK_TEST_WORDS.TERMINAL_RELEASE, 0, 10_000);
+        Atomics.wait(
+          this.#words,
+          WORKER_LINK_TEST_WORDS.TERMINAL_RELEASE,
+          0,
+          10_000,
+        );
       }
     }
     if (detail.length > TERMINAL_DIAGNOSTIC_UNITS) {
-      detail = detail.slice(0, TERMINAL_DIAGNOSTIC_UNITS - TERMINAL_DIAGNOSTIC_TRUNCATED.length) +
-        TERMINAL_DIAGNOSTIC_TRUNCATED;
+      detail =
+        detail.slice(
+          0,
+          TERMINAL_DIAGNOSTIC_UNITS - TERMINAL_DIAGNOSTIC_TRUNCATED.length,
+        ) + TERMINAL_DIAGNOSTIC_TRUNCATED;
     }
     for (let index = 0; index < detail.length; index++)
       this.#diagnostic[index] = detail.charCodeAt(index);
@@ -4617,11 +4644,19 @@ class TransportWorker {
       const code = TERMINAL_CODES.get(state)?.code ?? "KELD-IPC-005";
       console.error(`kipc transport Worker: ${code}: ${detail}`);
     }
-    if (typeof KELD_KIPC_RELEASE === "undefined" &&
-        this.#hooks?.terminalBarrier === "before-cause" && this.#words !== undefined) {
+    if (
+      typeof KELD_KIPC_RELEASE === "undefined" &&
+      this.#hooks?.terminalBarrier === "before-cause" &&
+      this.#words !== undefined
+    ) {
       Atomics.store(this.#words, WORKER_LINK_TEST_WORDS.TERMINAL_BARRIER, 1);
       Atomics.notify(this.#words, WORKER_LINK_TEST_WORDS.TERMINAL_BARRIER);
-      Atomics.wait(this.#words, WORKER_LINK_TEST_WORDS.TERMINAL_RELEASE, 0, 10_000);
+      Atomics.wait(
+        this.#words,
+        WORKER_LINK_TEST_WORDS.TERMINAL_RELEASE,
+        0,
+        10_000,
+      );
       // Hold the old asynchronous cause-delivery cut. The same terminal's
       // synchronous diagnostic is already available from the immutable slot.
     }
