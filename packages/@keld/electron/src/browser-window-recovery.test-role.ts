@@ -76,7 +76,9 @@ function becomeReady(): void {
 
 // The mock is only the host transport; WindowSource's wire decode, apply and
 // dispatch remain real. The subprocess prevents mocks leaking into other tests.
+const canonicalApp = await import("../../api/src/app.ts");
 mock.module("../../api/src/app.ts", () => ({
+  ...canonicalApp,
   isWindowsOriginalUnitPinchSelected: () => false,
   isCurrentUnitPinchFinish: () => false,
   // This role controls Host window facts, not lifecycle LastWindowClosed.

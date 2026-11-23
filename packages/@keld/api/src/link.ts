@@ -45,7 +45,17 @@ import {
   type SaveDialogOptions,
 } from "./dialog.generated.ts";
 import type { WindowRef } from "./window-codec.ts";
-import { attachMirror } from "./mirror.ts";
+import { attachMirror, type PendingMirror } from "./mirror.ts";
+import {
+  CompatSource,
+  type CompatConsumer,
+  type CompatFact,
+} from "./compat-source.ts";
+import {
+  decodeCompatControlResponse,
+  encodeCompatControlRequest,
+  type CompatControlRequest,
+} from "@keld/kipc/compat-control";
 import { WindowSource, type OriginalFinish } from "./window-source.ts";
 import {
   decodeWindowResponse,
@@ -60,6 +70,7 @@ import {
   ECHO_CHANNEL,
   FS_CHANNEL,
   AUTH_CHANNEL,
+  COMPAT_CONTROL_CHANNEL,
   DIALOG_CHANNEL,
   LIFECYCLE_CHANNEL,
   WINDOW_CHANNEL,
@@ -70,6 +81,11 @@ import {
   isCallError,
   isLocalCallTimeout,
   nativeFacadeBootSelected,
+  runtimeProcessFactsSelected,
+  windowsOriginalDevelopmentSelected,
+  hostLaunchFacts,
+  stateApply,
+  stateFreeze,
   windowsDesktopSnapshotSelected,
   quitAndCloseLink,
   stateByteLength,
@@ -80,6 +96,23 @@ import {
 // GH446: the selected caller has one absolute Subscribe deadline, separate
 // from native Init and the Host's aggregate writer settlement.
 const DESKTOP_SUBSCRIBE_DEADLINE_MS = 30_000;
+// GH540: missing terminal receipt retires this role; never renew or refund it.
+const COMPAT_RECEIPT_DEADLINE_MS = 5_000;
+
+/** Complete private dispatcher installed by the verified pre-user facade import. */
+export interface OriginalCompatDispatcher {
+  readonly captureSender: (window: Readonly<WindowRef>) => object | undefined;
+  readonly consume: CompatConsumer;
+}
+export type CompatDeliveryRequest = Exclude<
+  CompatControlRequest,
+  { variant: "ReleaseConsumed" }
+>;
+
+// Capture before original app code can replace a transport prototype method.
+const mutateState = WorkerLink.prototype?.runStateMutation;
+const closeWorker = WorkerLink.prototype?.close;
+const monotonicNow = performance.now.bind(performance);
 
 export type LifecycleEventName = "ready" | "last-window-closed";
 
@@ -137,6 +170,17 @@ const LIFECYCLE_RECEIVE: WorkerReceiveTable = {
 export class LifecycleLink {
   readonly #link: WorkerLink;
   readonly #windowSource: WindowSource | undefined;
+  #compatSource: CompatSource | undefined;
+  #compatPending: PendingMirror<CompatFact> | undefined;
+  #compatResolver: OriginalCompatDispatcher["captureSender"] | undefined;
+  #quitWait:
+    | {
+        resolve: (result: Promise<void>) => void;
+        reject: (error: unknown) => void;
+        until: number;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    | undefined;
   #closed = false;
   /** The error that ended the link without a local close: later quits rethrow it. */
   #dead: KeldCallError | undefined;
@@ -208,18 +252,33 @@ export class LifecycleLink {
     link: string,
     handlers: LifecycleHandler,
     runtimeInitPayload?: Uint8Array,
+    dispatcher?: OriginalCompatDispatcher,
   ): Promise<LifecycleLink> {
     // A verified schema-two Host sets the role hint before the Guardian spawns
     // Bun. This hint does not grant window authority: the existing authenticated
     // primary link, host Subscribe admission and per-window owner still do that.
     const facadeWindows = nativeFacadeBootSelected;
     const desktopSelected = windowsDesktopSnapshotSelected;
+    const originalSelected =
+      windowsOriginalDevelopmentSelected && hostLaunchFacts?.schema === 8;
+    if (
+      originalSelected &&
+      (!runtimeProcessFactsSelected ||
+        runtimeInitPayload === undefined ||
+        dispatcher === undefined)
+    )
+      throw linkError(
+        "KELD-IPC-005",
+        "Selected original delivery requires its verified facade dispatcher before Runtime Init.",
+      );
     const workerLink = await WorkerLink.open({
       link,
       receive: facadeWindows
         ? {
             ...LIFECYCLE_RECEIVE,
-            eventChannels: [LIFECYCLE_CHANNEL, WINDOW_CHANNEL],
+            eventChannels: originalSelected
+              ? [LIFECYCLE_CHANNEL, WINDOW_CHANNEL, COMPAT_CONTROL_CHANNEL]
+              : [LIFECYCLE_CHANNEL, WINDOW_CHANNEL],
           }
         : LIFECYCLE_RECEIVE,
     });
@@ -227,12 +286,48 @@ export class LifecycleLink {
       ? new WindowSource(
           (fact) => handlers.onWindowFact?.(fact),
           desktopSelected,
-          undefined,
+          originalSelected,
           handlers.onOriginalFinish,
         )
       : undefined;
     const session = new LifecycleLink(workerLink, windowSource);
     if (windowSource) attachMirror(workerLink, windowSource);
+    if (originalSelected && windowSource && dispatcher) {
+      session.#compatResolver = dispatcher.captureSender;
+      const source = new CompatSource(
+        COMPAT_CONTROL_CHANNEL,
+        windowSource,
+        dispatcher.captureSender,
+        dispatcher.consume,
+        (request) => {
+          if (session.#closed && session.#quitWait === undefined) return;
+          try {
+            void workerLink
+              .call(
+                COMPAT_CONTROL_CHANNEL,
+                encodeCompatControlRequest(request),
+                COMPAT_RECEIPT_DEADLINE_MS,
+              )
+              .then((raw) => {
+                if (decodeCompatControlResponse(raw).variant !== "Released")
+                  throw linkError(
+                    "KELD-IPC-003",
+                    "Compat ReleaseConsumed received a different operation's reply.",
+                  );
+                source.confirmRelease();
+                if (!source.hasPendingReleases) session.#sendWaitingQuit();
+              })
+              .catch((error: unknown) => session.#failCompatReceipt(error));
+          } catch (error) {
+            session.#failCompatReceipt(error);
+          }
+        },
+      );
+      session.#compatSource = source;
+      session.#compatPending = attachMirror(workerLink, source, (fact) =>
+        source.released(fact),
+      );
+    }
     let rawReady = false;
     let replayComplete = !facadeWindows;
     let readyFinished = false;
@@ -279,6 +374,10 @@ export class LifecycleLink {
       resolveEchoCall(ECHO_CHANNEL, payload, handlers.onApplicationCall),
     );
     workerLink.onEnd((err: KeldCallError) => {
+      session.#takeQuitWait()?.reject(err);
+      session.#compatSource?.end();
+      session.#compatResolver = undefined;
+      session.#compatPending = undefined;
       // onEnd follows the earlier-record drain even when local Quit already
       // marked the session closed. Always release the retained source here.
       windowSource?.end(err);
@@ -315,13 +414,16 @@ export class LifecycleLink {
         // writes every replayed Created fact before its Subscribed reply on
         // this same authenticated link; call() applies them before settling.
         const request = Uint8Array.of(1, ...encodeVarint(WINDOW_CHANNEL));
+        const subscribeBudget =
+          desktopSelected || originalSelected
+            ? DESKTOP_SUBSCRIBE_DEADLINE_MS
+            : APP_LINK_IO_DEADLINE_MS;
+        const subscribeUntil = monotonicNow() + subscribeBudget;
         let desktopAtReply = false;
         const reply = await workerLink.call(
           LIFECYCLE_CHANNEL,
           request,
-          desktopSelected
-            ? DESKTOP_SUBSCRIBE_DEADLINE_MS
-            : APP_LINK_IO_DEADLINE_MS,
+          subscribeBudget,
           desktopSelected
             ? () => {
                 desktopAtReply = windowSource.desktop() !== undefined;
@@ -345,6 +447,28 @@ export class LifecycleLink {
             "Host acknowledged selected desktop Subscribe before an available snapshot. Check the matched Host and SDK before restarting the role.",
           );
         }
+        if (originalSelected) {
+          const remaining = subscribeUntil - monotonicNow();
+          if (remaining <= 0)
+            throw linkError(
+              "KELD-IPC-006",
+              "Original subscription deadline expired.",
+            );
+          const compatReply = await workerLink.call(
+            LIFECYCLE_CHANNEL,
+            Uint8Array.of(1, ...encodeVarint(COMPAT_CONTROL_CHANNEL)),
+            remaining,
+          );
+          if (compatReply.length !== 1 || compatReply[0] !== 1)
+            throw compatReply.length === 2 && compatReply[0] === 2
+              ? linkError(
+                  "KELD-CORE-045",
+                  "Host refused original compat subscription (reason " +
+                    compatReply[1] +
+                    ").",
+                )
+              : linkError("KELD-IPC-003", "Invalid compat subscription reply.");
+        }
         replayComplete = true;
         const failure = maybePublishReady();
         if (failure !== undefined) throw failure;
@@ -354,6 +478,91 @@ export class LifecycleLink {
       }
     }
     return session;
+  }
+
+  /** Bind only genuine private registry contents before any creation callback. */
+  materializeCompatFacade(id: number, incarnation: bigint): void {
+    if (
+      typeof id !== "number" ||
+      id < 1 ||
+      id > 0xffff_ffff ||
+      id % 1 !== 0 ||
+      typeof incarnation !== "bigint" ||
+      incarnation < 1n ||
+      incarnation > 0xffff_ffff_ffff_ffffn
+    )
+      return;
+    const source = this.#compatSource,
+      pending = this.#compatPending;
+    const resolver = this.#compatResolver;
+    if (!source || !pending || !resolver) return;
+    const window = stateFreeze({ id, incarnation });
+    stateApply(mutateState, this.#link, [
+      () => {
+        try {
+          const sender = resolver(window);
+          if (sender === undefined) return;
+          pending.visitPending((fact) =>
+            source.bindPendingFacade(fact, window, sender),
+          );
+        } catch {
+          const failure = linkError(
+            "KELD-IPC-005",
+            "Original facade state binding failed.",
+          );
+          source.abort(failure);
+          throw failure;
+        }
+      },
+    ]);
+  }
+
+  /** One existing app-link call; Host rechecks exact role, target and topic grant. */
+  callCompatDelivery(
+    request: CompatDeliveryRequest,
+    current: () => boolean,
+  ): Promise<void> {
+    // Validate and copy synchronously, before application send returns.
+    const payload = encodeCompatControlRequest(request);
+    if (!this.windowAdmissionOpen || !this.#compatSource || !current())
+      return Promise.reject(
+        this.#dead ??
+          linkError(
+            "KELD-CORE-043",
+            "Original compat target is no longer current.",
+          ),
+      );
+    return this.#link
+      .call(COMPAT_CONTROL_CHANNEL, payload, COMPAT_RECEIPT_DEADLINE_MS)
+      .then(
+        (raw) => {
+          let response: ReturnType<typeof decodeCompatControlResponse>;
+          try {
+            response = decodeCompatControlResponse(raw);
+            if (response.variant !== "Deliver")
+              throw linkError(
+                "KELD-IPC-003",
+                "Compat delivery received a release reply.",
+              );
+          } catch (error) {
+            this.#failCompatReceipt(error);
+            throw error;
+          }
+          // A checked Host refusal settles this operation without poisoning
+          // healthy admission. It is not a missing or malformed receipt.
+          if (response.disposition.variant === "Refused")
+            throw linkError(
+              response.disposition.error.code,
+              response.disposition.error.message,
+            );
+        },
+        (error: unknown) => {
+          // Ordinary Host ERR is also a bounded terminal denial. Only the
+          // transport's own abandoned deadline has a missing receipt.
+          if (isLocalCallTimeout(error)) this.#failCompatReceipt(error);
+          throw error;
+        },
+      );
   }
 
   /** Synchronous Electron constructor/Destroy over the existing authenticated link. */
@@ -411,8 +620,71 @@ export class LifecycleLink {
       );
     }
     this.#closed = true;
-    this.#quitPromise = quitAndCloseLink(this.#link, APP_LINK_IO_DEADLINE_MS);
+    if (this.#compatSource?.hasPendingReleases) {
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      const until = monotonicNow() + APP_LINK_IO_DEADLINE_MS;
+      const timer = setTimeout(() => {
+        this.#failCompatReceipt(
+          linkError(
+            "KELD-IPC-006",
+            "Quit deadline expired waiting for compat release.",
+          ),
+        );
+      }, APP_LINK_IO_DEADLINE_MS);
+      this.#quitWait = { resolve, reject, until, timer };
+      this.#quitPromise = promise;
+    } else {
+      this.#quitPromise = quitAndCloseLink(this.#link, APP_LINK_IO_DEADLINE_MS);
+    }
     return this.#quitPromise;
+  }
+
+  #takeQuitWait() {
+    const waiting = this.#quitWait;
+    if (waiting) {
+      this.#quitWait = undefined;
+      clearTimeout(waiting.timer);
+    }
+    return waiting;
+  }
+
+  #sendWaitingQuit(): void {
+    const waiting = this.#takeQuitWait();
+    if (!waiting) return;
+    const remaining = waiting.until - monotonicNow();
+    if (remaining <= 0) {
+      waiting.reject(
+        linkError("KELD-IPC-006", "Quit release deadline expired."),
+      );
+      this.#link.close();
+      return;
+    }
+    waiting.resolve(quitAndCloseLink(this.#link, remaining));
+  }
+
+  #failCompatReceipt(error: unknown): void {
+    const operationFailure = isCallError(error)
+      ? error
+      : linkError(
+          "KELD-IPC-005",
+          "Compat terminal receipt could not be confirmed.",
+        );
+    let failure = operationFailure;
+    try {
+      // close owns the existing first-terminal CAS. The state mutation
+      // boundary returns that canonical winner even if the Worker won first.
+      stateApply(mutateState, this.#link, [
+        () => stateApply(closeWorker, this.#link, []),
+      ]);
+    } catch (terminal) {
+      if (isCallError(terminal)) failure = terminal;
+    }
+    failure = this.#dead ??= failure;
+    this.#compatSource?.abort(failure);
+    // A Quit already waiting for this release keeps its operation-specific
+    // receipt failure; later calls observe the shared canonical terminal.
+    this.#takeQuitWait()?.reject(operationFailure);
+    this.#closed = true;
   }
 
   /** Package-private outbound FS call, admitted only while this session is open. */

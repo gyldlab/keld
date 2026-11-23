@@ -11,12 +11,13 @@
  */
 
 import { app } from "./app";
-import { BrowserWindow } from "./browser-window";
+import { BrowserWindow, captureOriginalContents } from "./browser-window";
 import { dialog } from "./dialog";
 import { nativeTheme, screen } from "./desktop.ts";
 import { session } from "./session.ts";
 import { Menu } from "./menu.ts";
-import { ipcMain } from "./ipc-main.ts";
+import { ipcMain, consumeOriginalRendererMessage } from "./ipc-main.ts";
+import { installOriginalCompatDispatcher } from "@keld/api/internal/app";
 import {
   ClipboardItem,
   clipboard,
@@ -28,6 +29,10 @@ import { runtimeProcessFactsSelected } from "@keld/kipc";
 import { installMainProcessFacts } from "./process-facts.ts";
 
 installMainProcessFacts(process, runtimeProcessFactsSelected);
+installOriginalCompatDispatcher(
+  captureOriginalContents,
+  consumeOriginalRendererMessage,
+);
 
 export {
   app,
