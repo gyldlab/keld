@@ -52,7 +52,7 @@ impl StartupReceipt {
         self.document.same_binding(document)
     }
 
-    fn received(&self, binding: &OriginalBinding, owner: &NativeDocumentOwner) -> bool {
+    pub(super) fn received(&self, binding: &OriginalBinding, owner: &NativeDocumentOwner) -> bool {
         self.document.belongs_to_owner(owner)
             && binding.current(owner) == Some(self.document.0.stamp())
             && self.registered_post_returned

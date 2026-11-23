@@ -8,6 +8,28 @@ use crate::renderer_bridge::{NativeControlReservation, RendererRoleWitness};
 use crate::renderer_contract::CheckedNativeDocumentLease;
 use crate::wv_link::HostRendererMessage;
 
+/// One existing native position; startup and route controls cannot overlap.
+pub(super) enum NativeOperation {
+    Startup(StartupControl),
+    Route(super::route::RouteControl),
+}
+
+impl NativeOperation {
+    pub(super) fn dispose_if_quiescent(&mut self) -> Action {
+        match self {
+            Self::Startup(control) => control.dispose_if_quiescent(),
+            Self::Route(control) => control.dispose_if_quiescent(),
+        }
+    }
+
+    pub(super) fn drive(&mut self, bridge: &OriginalBridge) -> Result<Action, WvError> {
+        match self {
+            Self::Startup(control) => control.drive(bridge),
+            Self::Route(control) => control.drive(bridge),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum StartupKind {
     Bound(BoundEntry),
@@ -169,8 +191,9 @@ impl OriginalBridge {
             self.synchronize_commit()?;
             self.flush_registration()?;
             self.stage_control()?;
-            if !self.current.is_empty() {
-                self.current.drive(|control| control.drive(self))?;
+            if !self.current.is_empty() && self.current.drive(|control| control.drive(self))? {
+                // Actual disposal opens the same position for a retained Host outcome.
+                self.wake();
             }
             Ok(())
         })();
@@ -243,7 +266,7 @@ impl OriginalBridge {
             prepared: None,
             charge: Some(charge),
         });
-        if !self.current.attach(&mut pending, |value| value) {
+        if !self.current.attach(&mut pending, NativeOperation::Startup) {
             return Err(failure("startup control position became occupied"));
         }
         Ok(())

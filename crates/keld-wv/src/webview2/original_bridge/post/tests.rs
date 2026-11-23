@@ -286,3 +286,39 @@ fn physical_quiescence_never_frees_an_in_call_post() {
     assert!(PostPhase::OutcomeUnknown.physically_quiescent(true));
     assert!(PostPhase::Returned.physically_quiescent(false));
 }
+
+#[test]
+fn preparation_unwind_keeps_original_charge_for_caller_owned_disposal() {
+    struct PanickingCharge(Arc<Observation>);
+    impl NativeControlCharge for PanickingCharge {
+        fn try_extend(&self, _encoded: usize, _accounted: usize) -> bool {
+            panic!("must not select replacement accounting");
+        }
+        fn try_extend_storage(&self, _encoded: usize, _additional: usize) -> bool {
+            panic!("modeled preparation/accounting unwind");
+        }
+    }
+    impl Drop for PanickingCharge {
+        fn drop(&mut self) {
+            self.0.dropped.store(true, Ordering::Release);
+        }
+    }
+    let (_, document) = lease();
+    let observation = Arc::new(Observation::default());
+    let charge = NativeControlReservation::from_owner(PanickingCharge(Arc::clone(&observation)));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        PreparedControl::prepare(
+            &HostRendererMessage::RouteState { ready: true },
+            EPOCH,
+            document,
+            current_authority(),
+            charge,
+        )
+    }));
+    let Ok(Err(refused)) = result else {
+        panic!("preparation must return its SAME charge after a recoverable unwind");
+    };
+    assert!(!observation.dropped.load(Ordering::Acquire));
+    drop(refused);
+    assert!(observation.dropped.load(Ordering::Acquire));
+}

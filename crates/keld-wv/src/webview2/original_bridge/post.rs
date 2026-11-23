@@ -115,7 +115,14 @@ impl PreparedControl {
         authority: PostAuthority,
         charge: NativeControlReservation,
     ) -> Result<Self, PrepareFailure> {
-        let prepared = prepare_bytes(carrier, epoch, &authority, &charge);
+        // The caller retains the original outcome until preparation succeeds.
+        // Keep its SAME charge outside a recoverable encoder/accounting unwind.
+        let prepared = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            prepare_bytes(carrier, epoch, &authority, &charge)
+        })) {
+            Ok(result) => result,
+            Err(_) => Err("native CONTROL preparation unwound with custody retained"),
+        };
         match prepared {
             Ok((wide, epoch)) => Ok(Self {
                 wide,
