@@ -97,9 +97,11 @@ impl OriginalView {
     }
 
     fn is_drained(&self) -> bool {
+        // Even a closed bridge must cancel queued originals before its last
+        // owner drops. Their same Core storage charges may still be in flight.
         self.retired.get()
-            && self.release_drained_bridge()
             && self.creator.native_storage_is_quiescent()
+            && self.release_drained_bridge()
             && self
                 .resource
                 .as_ref()
@@ -118,3 +120,6 @@ impl OriginalView {
                 .is_none_or(NativeLoadCall::native_quiesced)
     }
 }
+
+#[cfg(all(test, feature = "media-acceptance"))]
+mod tests;

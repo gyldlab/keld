@@ -9,6 +9,7 @@ mod current;
 mod event;
 mod installer;
 mod post;
+mod route;
 mod startup;
 mod state;
 
@@ -31,7 +32,7 @@ use crate::renderer_bridge::{RendererBridgeEndpoint, RendererBridgeOutcome};
 use crate::resource_intake::RetainedByteCredit;
 use crate::resource_source::AdmittedWebAppSource;
 use crate::{WebviewId, WvError};
-use control::StartupControl;
+use control::NativeOperation;
 use current::NativePosition;
 use state::State;
 
@@ -45,7 +46,7 @@ pub(super) struct OriginalBridge {
     proxy: EventLoopProxy<WindowsLoopEvent>,
     state: RefCell<State>,
     budget: RefCell<LocalCallBudget>,
-    current: NativePosition<StartupControl>,
+    current: NativePosition<NativeOperation>,
     message_registration: Registration,
     dom_registration: Registration,
     install_attempted: Cell<bool>,

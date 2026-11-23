@@ -13,7 +13,8 @@ use super::{Instant, ManagedWindows, ProfileReleaseWait, Rc, WindowsLoopEvent, W
 use crate::ApplicationNameForUserAgent;
 use crate::preload_image::AppPreloadImage;
 use crate::renderer_bridge::{
-    RendererBridgeEndpoint, RendererBridgeOutcome, RendererBridgeRequest, RendererRoleWitness,
+    RendererBridgeEndpoint, RendererBridgeOutcome, RendererBridgeRequest, RendererOutcomeProgress,
+    RendererRoleWitness,
 };
 use crate::resource_source::AdmittedWebAppSource;
 use crate::{
@@ -31,6 +32,7 @@ pub(super) struct SelectedCreate {
 pub(in crate::webview2) struct SelectedRenderer {
     requests: Option<SyncSender<RendererBridgeRequest>>,
     outcomes: Receiver<RendererBridgeOutcome>,
+    outcome_progress: Option<Arc<dyn RendererOutcomeProgress>>,
     admitted_channel: u16,
     observe: Rc<SelectedNavigationObserver>,
     session: Option<Rc<ResourceSession>>,
@@ -48,10 +50,12 @@ impl SelectedRenderer {
             requests,
             outcomes,
             admitted_channel,
+            outcome_progress,
         } = endpoint;
         Some(Self {
             requests: Some(requests),
             outcomes: outcomes?,
+            outcome_progress,
             admitted_channel,
             observe,
             session: None,
@@ -78,7 +82,14 @@ impl SelectedRenderer {
             return Ok(());
         }
         match self.outcomes.try_recv() {
-            Ok(outcome) => self.pending = Some(outcome),
+            Ok(outcome) => {
+                self.pending = Some(outcome);
+                // Channel capacity returned, but the SAME value and charge are
+                // already retained before a fallible Core progress notification.
+                if let Some(progress) = &self.outcome_progress {
+                    progress.outcome_dequeued()?;
+                }
+            }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 self.outcomes_closed = true;
@@ -236,21 +247,36 @@ impl ManagedWindows {
         };
         renderer.receive_outcome()?;
         if let Some(outcome) = renderer.pending.as_ref() {
-            if !matches!(outcome, RendererBridgeOutcome::ControlCapacity) {
-                return Err(failure(
-                    "selected renderer outcome has no attached native delivery owner",
-                ));
-            }
-            for native in self.views.values() {
-                if let Some(view) = &native.original {
-                    view.observe_renderer_capacity(outcome)?;
+            let progressed = match outcome {
+                RendererBridgeOutcome::ControlCapacity => {
+                    for native in self.views.values() {
+                        if let Some(view) = &native.original {
+                            view.observe_renderer_capacity(outcome)?;
+                        }
+                    }
+                    // Capacity is a unit observation; no charged outcome is released.
+                    let _ = renderer.pending.take();
+                    true
                 }
+                RendererBridgeOutcome::RouteState { webview, .. } => {
+                    let view = self
+                        .views
+                        .get(&webview.0)
+                        .and_then(|native| native.original.as_ref())
+                        .ok_or_else(|| failure("route outcome has no retained original view"))?;
+                    view.try_attach_renderer_outcome(&mut renderer.pending)?
+                }
+                _ => {
+                    return Err(failure(
+                        "selected renderer outcome has no attached native delivery owner",
+                    ));
+                }
+            };
+            if progressed {
+                self.proxy
+                    .send_event(WindowsLoopEvent::OriginalWake)
+                    .map_err(|_| failure("selected outcome service wake failed"))?;
             }
-            // Capacity is a unit observation; no charged outcome is released.
-            let _ = renderer.pending.take();
-            self.proxy
-                .send_event(WindowsLoopEvent::OriginalWake)
-                .map_err(|_| failure("selected outcome service wake failed"))?;
         }
         if let Some(session) = &renderer.session {
             session.drain_ui()?;
@@ -373,5 +399,134 @@ mod tests {
         renderer.receive_outcome().unwrap();
         assert!(renderer.outcomes_closed);
         assert!(!renderer.retains_resources());
+    }
+
+    struct Progress {
+        calls: std::sync::atomic::AtomicUsize,
+        released: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        fail: bool,
+    }
+    impl crate::renderer_bridge::RendererOutcomeProgress for Progress {
+        fn outcome_dequeued(&self) -> Result<(), crate::WvError> {
+            use std::sync::atomic::Ordering;
+            assert_eq!(self.released.load(Ordering::Acquire), 0);
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            if self.fail {
+                Err(crate::WvError::RendererBridge {
+                    detail: "modeled source progress failure".into(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn outcome_dequeue_notifies_once_only_after_each_actual_receive() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let (requests, _) = sync_channel(1);
+        let (send, outcomes) = sync_channel(1);
+        let observer = Arc::new(Progress {
+            calls: AtomicUsize::new(0),
+            released: Arc::new(AtomicUsize::new(0)),
+            fail: false,
+        });
+        let endpoint = RendererBridgeEndpoint::new(requests.clone(), outcomes, 1)
+            .with_outcome_progress(observer.clone());
+        let shared = RendererBridgeEndpoint::shared_view(requests, 1);
+        assert!(shared.outcomes.is_none());
+        assert!(shared.outcome_progress.is_none());
+        let mut renderer = SelectedRenderer::new(endpoint, Rc::new(|_, _| Ok(()))).unwrap();
+        renderer.retire_by = Some(Instant::now());
+        renderer.receive_outcome().unwrap();
+        assert_eq!(observer.calls.load(Ordering::Acquire), 0);
+        send.try_send(RendererBridgeOutcome::ControlCapacity)
+            .unwrap();
+        renderer.receive_outcome().unwrap();
+        assert!(matches!(
+            renderer.pending,
+            Some(RendererBridgeOutcome::ControlCapacity)
+        ));
+        assert_eq!(observer.calls.load(Ordering::Acquire), 1);
+        send.try_send(RendererBridgeOutcome::ControlCapacity)
+            .unwrap();
+        renderer.receive_outcome().unwrap();
+        assert_eq!(observer.calls.load(Ordering::Acquire), 1);
+        drop(renderer.pending.take());
+        renderer.receive_outcome().unwrap();
+        assert_eq!(observer.calls.load(Ordering::Acquire), 2);
+        drop(renderer.pending.take());
+        renderer.receive_outcome().unwrap();
+        assert_eq!(observer.calls.load(Ordering::Acquire), 2);
+        drop(send);
+        renderer.receive_outcome().unwrap();
+        assert!(renderer.outcomes_closed);
+        assert_eq!(observer.calls.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn outcome_dequeue_observer_error_keeps_original_paid_value_and_charge() {
+        use crate::renderer_bridge::{
+            NativeControlCharge, NativeControlReservation, RendererRoleWitness,
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        struct Charge(Arc<AtomicUsize>);
+        impl NativeControlCharge for Charge {
+            fn try_extend(&self, _: usize, _: usize) -> bool {
+                panic!("dequeue cannot buy authority");
+            }
+            fn try_extend_storage(&self, _: usize, _: usize) -> bool {
+                panic!("dequeue cannot grow storage");
+            }
+        }
+        impl Drop for Charge {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        let (requests, _) = sync_channel(1);
+        let (send, outcomes) = sync_channel(1);
+        let released = Arc::new(AtomicUsize::new(0));
+        let observer = Arc::new(Progress {
+            calls: AtomicUsize::new(0),
+            released: released.clone(),
+            fail: true,
+        });
+        let endpoint = RendererBridgeEndpoint::new(requests, outcomes, 1)
+            .with_outcome_progress(observer.clone());
+        let mut renderer = SelectedRenderer::new(endpoint, Rc::new(|_, _| Ok(()))).unwrap();
+        send.try_send(RendererBridgeOutcome::RouteState {
+            webview: crate::WebviewId(7),
+            navigation: 1,
+            ready: true,
+            role: RendererRoleWitness::new(Arc::new(AtomicBool::new(false))),
+            retirement: None,
+            control: Some(NativeControlReservation::from_owner(Charge(
+                released.clone(),
+            ))),
+        })
+        .unwrap();
+        assert!(renderer.receive_outcome().is_err());
+        assert!(matches!(
+            renderer.pending,
+            Some(RendererBridgeOutcome::RouteState {
+                control: Some(_),
+                navigation: 1,
+                ..
+            })
+        ));
+        assert_eq!(observer.calls.load(Ordering::Acquire), 1);
+        assert_eq!(released.load(Ordering::Acquire), 0);
+        renderer.receive_outcome().unwrap();
+        assert_eq!(observer.calls.load(Ordering::Acquire), 1);
+        assert_eq!(released.load(Ordering::Acquire), 0);
+        drop(renderer.pending.take());
+        assert_eq!(released.load(Ordering::Acquire), 1);
     }
 }

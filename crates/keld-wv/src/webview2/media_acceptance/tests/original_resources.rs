@@ -216,3 +216,55 @@ fn drive(
         pump_message_or_handle(None, milliseconds_until(deadline)?)?;
     }
 }
+
+#[test]
+#[ignore = "real Windows original bridge, controller Close and queued CONTROL retirement"]
+fn windows_original_route_charge_remains_cancellable_after_close() -> Result<(), WvError> {
+    const CHILD: &str = "KELD_ROUTE_CLOSE_FIXTURE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return run_with_watchdog(FIXTURE_DEADLINE, || {
+            with_engine(|engine| {
+                let (send, received) = mpsc::channel();
+                let id = engine.create_app(&blank_spec(), send)?;
+                if !matches!(
+                    wait_with_pump(received).map_err(failure)?,
+                    AppWindowEvent::NavigationReady
+                ) {
+                    return Err(failure("route fixture preliminary navigation failed"));
+                }
+                // Ordinary same-environment release survives the explicit Close.
+                let release_witness = engine.create(&blank_spec())?;
+                crate::webview2::original_view::OriginalView::queued_route_close_fixture(
+                    engine, id,
+                )?;
+                if !engine.view(release_witness)?.close_custody.is_open() {
+                    return Err(failure("route fixture lost ordinary release witness"));
+                }
+                Ok(())
+            })
+        });
+    }
+    for label in ["queued-route-close", "queued-route-close-followup"] {
+        let output = std::process::Command::new(std::env::current_exe().map_err(failure)?)
+            .args([
+                "webview2::media_acceptance::tests::original_resources::windows_original_route_charge_remains_cancellable_after_close",
+                "--ignored",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .map_err(failure)?;
+        super::require_child_markers(
+            &output,
+            label,
+            &[
+                "KELD_ROUTE_CLOSE_CANCELLED_AND_DRAINED",
+                "KELD_PERMISSION_DEADLINE_CLEANED",
+            ],
+        )?;
+    }
+    println!("KELD_ROUTE_CLOSE_HEALTHY_FOLLOWUP");
+    Ok(())
+}

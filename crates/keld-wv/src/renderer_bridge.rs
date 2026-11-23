@@ -571,13 +571,38 @@ impl RendererBridgeOutcome {
     }
 }
 
+/// Core's existing source-progress wake after an actual native outcome dequeue.
+/// Notification supplies no publication, release, registration or Ready authority.
+#[cfg(windows)]
+pub trait RendererOutcomeProgress: Send + Sync {
+    /// Notify only after the same outcome is retained by its native receiver.
+    ///
+    /// # Errors
+    /// Returns the existing progress owner's failure. The receiver must retain
+    /// the outcome and its original charge even when notification fails.
+    fn outcome_dequeued(&self) -> Result<(), crate::WvError>;
+}
+
 /// Core-facing bounded request sender plus UI-facing terminal outcomes.
 #[cfg(windows)]
-#[derive(Debug)]
 pub struct RendererBridgeEndpoint {
     pub(crate) requests: SyncSender<RendererBridgeRequest>,
     pub(crate) outcomes: Option<Receiver<RendererBridgeOutcome>>,
     pub(crate) admitted_channel: u16,
+    pub(crate) outcome_progress: Option<Arc<dyn RendererOutcomeProgress>>,
+}
+
+#[cfg(windows)]
+impl std::fmt::Debug for RendererBridgeEndpoint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RendererBridgeEndpoint")
+            .field("requests", &self.requests)
+            .field("outcomes", &self.outcomes)
+            .field("admitted_channel", &self.admitted_channel)
+            .field("outcome_progress", &self.outcome_progress.is_some())
+            .finish()
+    }
 }
 
 #[cfg(windows)]
@@ -590,6 +615,7 @@ impl RendererBridgeEndpoint {
             requests,
             outcomes: None,
             admitted_channel,
+            outcome_progress: None,
         }
     }
 
@@ -608,7 +634,15 @@ impl RendererBridgeEndpoint {
             requests,
             outcomes: Some(outcomes),
             admitted_channel,
+            outcome_progress: None,
         }
+    }
+    /// Attach the existing Core source-progress observer to this sole receiver.
+    /// Shared per-view endpoints carry neither the receiver nor this observer.
+    #[must_use]
+    pub fn with_outcome_progress(mut self, observer: Arc<dyn RendererOutcomeProgress>) -> Self {
+        self.outcome_progress = Some(observer);
+        self
     }
 }
 
