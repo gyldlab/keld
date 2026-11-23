@@ -189,7 +189,10 @@ impl Controller {
                 payload,
                 numeric_result,
             } => {
-                assert_eq!(self.numeric, Some(NumericCase::Allow));
+                assert!(matches!(
+                    self.numeric,
+                    Some(NumericCase::Allow | NumericCase::HeldReply)
+                ));
                 let document = self
                     .committed
                     .as_ref()
@@ -599,6 +602,74 @@ impl Controller {
         }
     }
 
+    /// Observe a real admitted Echo CALL while the authenticated Bun handler
+    /// holds its reply. The other Runtime identities must not acquire the
+    /// current numeric receive predicate while that CALL remains live.
+    fn release_held_numeric_echo(&mut self) {
+        assert_eq!(self.numeric, Some(NumericCase::HeldReply));
+        self.wait_until(
+            "actual held Bun Echo call with accepted Core correlation",
+            |this| {
+                this.numeric_input_count == 1
+                    && this
+                        .handle
+                        .pending_numeric_reply_corr_for(&this.caller)
+                        .is_some()
+            },
+        );
+        let accepted = self
+            .handle
+            .pending_numeric_reply_corr_for(&self.caller)
+            .expect("one real admitted current Runtime correlation");
+        let foreign_role = PrimaryCallerContext {
+            identity: self.caller.identity,
+            attempt: self.caller.attempt,
+            reader_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let foreign_attempt = PrimaryCallerContext {
+            identity: self.caller.identity,
+            attempt: self.caller.attempt.checked_add(1).expect("fixture attempt"),
+            reader_stop: Arc::clone(&self.caller.reader_stop),
+        };
+        assert_eq!(
+            self.handle.pending_numeric_reply_corr_for(&foreign_role),
+            None,
+            "wrong Runtime reader allocation cannot receive the original Echo",
+        );
+        assert_eq!(
+            self.handle.pending_numeric_reply_corr_for(&foreign_attempt),
+            None,
+            "wrong generation attempt cannot receive the original Echo",
+        );
+        assert_eq!(
+            self.numeric_terminal_count, 0,
+            "no Core native outcome while the actual Bun Echo is withheld",
+        );
+        // Ask for the held witness only after the original Window Load
+        // response has been read; unsolicited lines could overtake that reply.
+        self.command("ROUTE_NUMERIC_WAIT_HELD");
+        assert_eq!(
+            self.read_control(),
+            "ROUTE_NUMERIC_HELD",
+            "Bun must independently report the original blocked Echo handler",
+        );
+        assert_eq!(
+            self.handle.pending_numeric_reply_corr_for(&self.caller),
+            Some(accepted),
+            "pending Echo correlation cannot change while the peer is held",
+        );
+        println!(
+            "KELD_CORE_NUMERIC_HELD_OBSERVED pending_corr_nonzero={} wrong_role_refused=true wrong_attempt_refused=true native_outcomes=0",
+            accepted.0 != 0
+        );
+        self.command("ROUTE_NUMERIC_RELEASE");
+        assert_eq!(
+            self.read_control(),
+            "ROUTE_NUMERIC_RELEASED",
+            "release the one original authenticated Bun response",
+        );
+    }
+
     fn finish_roundtrip(&mut self) {
         let compat = self
             .handle
@@ -771,8 +842,18 @@ impl Controller {
         );
 
         if self.roundtrip.is_some() {
+            if self.numeric == Some(NumericCase::HeldReply) {
+                self.release_held_numeric_echo();
+            }
             self.finish_roundtrip();
             if let Some(case) = self.numeric {
+                if case == NumericCase::HeldReply {
+                    assert_eq!(
+                        self.handle.pending_numeric_reply_corr_for(&self.caller),
+                        None,
+                        "the real Bun reply must retire receive admission before Close",
+                    );
+                }
                 self.command("ROUTE_NUMERIC_REPORT");
                 let line = self.read_control();
                 let observed: Value = serde_json::from_str(

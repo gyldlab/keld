@@ -38,6 +38,7 @@ enum NumericCase {
     Allow,
     Deny,
     ApplicationError,
+    HeldReply,
 }
 
 fn init_failed(error: &HostAppError) -> ! {
@@ -56,7 +57,8 @@ pub(in crate::app_session) fn run_main() {
         Some(value) if value == "allow" => Some(NumericCase::Allow),
         Some(value) if value == "deny" => Some(NumericCase::Deny),
         Some(value) if value == "error" => Some(NumericCase::ApplicationError),
-        Some(_) => panic!("numeric acceptance selector must be absent, allow, deny or error"),
+        Some(value) if value == "held" => Some(NumericCase::HeldReply),
+        Some(_) => panic!("numeric acceptance selector must be absent, allow, deny, error or held"),
     };
     let selected_roundtrip = match std::env::var_os("KELD_TEST_WINDOWS_CORE_ROUNDTRIP") {
         None => false,
@@ -84,6 +86,7 @@ pub(in crate::app_session) fn run_main() {
                 NumericCase::Allow => "allow",
                 NumericCase::Deny => "deny",
                 NumericCase::ApplicationError => "error",
+                NumericCase::HeldReply => "held",
             },
         ),
         None => prepared_original_route_source(name, early_listener, roundtrip),
@@ -118,6 +121,10 @@ pub(in crate::app_session) fn run_main() {
             .arg(format!(
                 "--define=__KELD_CORE_NUMERIC_ERROR_ACCEPTANCE__:{}",
                 numeric == Some(NumericCase::ApplicationError)
+            ))
+            .arg(format!(
+                "--define=__KELD_CORE_NUMERIC_HELD_ACCEPTANCE__:{}",
+                numeric == Some(NumericCase::HeldReply)
             ))
             .require_runtime_process_facts()
             .windows_primary_families(families.clone()),
