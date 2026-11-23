@@ -24,6 +24,8 @@ for (const mode of [
   "missing-policy",
   "invalidated",
   "late-import",
+  "subscription-near-deadline",
+  "subscription-expired",
 ]) {
   test(`Windows selected Session registration: ${mode}`, async () => {
     const child = Bun.spawn(
@@ -36,7 +38,8 @@ for (const mode of [
         `--define=__KELD_RUNTIME_PROCESS_FACTS__:${mode !== "wrong-profile"}`,
         ...(mode === "selected" ||
         mode === "invalidated" ||
-        mode === "late-import"
+        mode === "late-import" ||
+        mode.startsWith("subscription-")
           ? [`--define=__KELD_HOST_LAUNCH_FACTS__:${JSON.stringify(admitted)}`]
           : []),
         join(import.meta.dir, "windows-session.test-role.ts"),

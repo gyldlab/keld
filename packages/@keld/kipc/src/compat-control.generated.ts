@@ -61,6 +61,11 @@ function checkedText(value: string, max: number): Uint8Array {
   return bytes;
 }
 
+/** @internal Validate a local channel before target lookup without inventing authority. */
+export function validateCompatTopic(value: string): void {
+  checkedText(value, TOPIC_MAX);
+}
+
 function checkedBytes(value: Uint8Array): [Uint8Array, Uint8Array] {
   if (!(value instanceof Uint8Array) || value.byteLength > VALUE_MAX)
     return invalid("invalid compat endpoint value bytes");

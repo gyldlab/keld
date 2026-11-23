@@ -53,7 +53,9 @@ function fact(event: WindowEvent, dispatch = true): void {
   source.apply(decoded);
   if (dispatch) source.dispatch(decoded);
 }
+const canonicalApp = await import("../../api/src/app.ts");
 mock.module("../../api/src/app.ts", () => ({
+  ...canonicalApp,
   isWindowsOriginalUnitPinchSelected: () => false,
   isCurrentUnitPinchFinish: () => false,
   app: { isReady: () => true, whenReady: async () => {} },

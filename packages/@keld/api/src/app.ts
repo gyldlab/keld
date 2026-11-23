@@ -7,7 +7,12 @@ import { isMainThread, parentPort } from "node:worker_threads";
  * socket or reader.
  */
 import { dispatchApplicationCall } from "./channels.ts";
-import { LifecycleLink } from "./link.ts";
+import { validateCompatTopic } from "@keld/kipc/compat-control";
+import {
+  LifecycleLink,
+  type OriginalCompatDispatcher,
+  type CompatDeliveryRequest,
+} from "./link.ts";
 import type {
   DialogReplyV1,
   MessageOptions,
@@ -21,6 +26,8 @@ import {
   windowsOriginalDevelopmentSelected,
   windowsDesktopSnapshotSelected,
   stateMap,
+  stateApply,
+  stateFreeze,
   stateMapDelete,
   stateMapSet,
   stateMapValues,
@@ -39,7 +46,112 @@ import {
   encodeRuntimeProcessInit,
   snapshotRuntimeProcessFacts,
 } from "@keld/kipc/runtime-process-facts";
+const bindOriginalFacade = LifecycleLink.prototype?.materializeCompatFacade;
 let runtimeInitPayload: Uint8Array | undefined;
+let originalCompatDispatcher: OriginalCompatDispatcher | undefined;
+let originalCompatInstallationSpent = false;
+
+/** @internal Called once by the verified facade import, before Runtime Init. */
+export function installOriginalCompatDispatcher(
+  captureSender: OriginalCompatDispatcher["captureSender"],
+  consume: OriginalCompatDispatcher["consume"],
+): void {
+  if (!windowsOriginalDevelopmentSelected || hostLaunchFacts?.schema !== 8)
+    return;
+  if (
+    originalCompatInstallationSpent ||
+    linkPromise !== undefined ||
+    runtimeInitPayload !== undefined
+  )
+    throw linkError(
+      "KELD-IPC-005",
+      "Original facade dispatcher installation is already spent.",
+    );
+  originalCompatInstallationSpent = true;
+  if (typeof captureSender !== "function" || typeof consume !== "function")
+    throw linkError(
+      "KELD-IPC-005",
+      "Original facade requires its complete private dispatcher.",
+    );
+  originalCompatDispatcher = stateFreeze({ captureSender, consume });
+}
+
+/** @internal Primitive selector only; a caller cannot supply a sender object. */
+export function materializeOriginalCompatFacade(
+  id: number,
+  incarnation: bigint,
+): void {
+  if (originalCompatDispatcher === undefined || connectedLink === undefined)
+    return;
+  if (bindOriginalFacade === undefined)
+    throw linkError(
+      "KELD-IPC-005",
+      "Original facade requires the matched lifecycle owner.",
+    );
+  stateApply(bindOriginalFacade, connectedLink, [id, incarnation]);
+}
+
+/** @internal Sole selected link; request data never mints Host authority. */
+export function invokeOriginalCompat(
+  request: CompatDeliveryRequest,
+  current: () => boolean,
+): Promise<void> {
+  const session = connectedLink;
+  if (!hostReady || linkDead !== undefined || !session)
+    return Promise.reject(
+      linkDead ??
+        linkError("KELD-CORE-040", "Original compat requires Host Ready."),
+    );
+  return session.callCompatDelivery(request, current);
+}
+
+/** @internal Resolve the current observed view through the canonical Window mirror. */
+export function sendCurrentWindowEvent(
+  window: WindowRef,
+  topic: string,
+  payload: Uint8Array,
+): Promise<void> {
+  // Local channel validity is independent of the selected document's liveness.
+  validateCompatTopic(topic);
+  const session = connectedLink;
+  const snapshot = session?.windowSource?.get(window);
+  if (
+    !session ||
+    !hostReady ||
+    !snapshot?.webview ||
+    snapshot.host_destroyed ||
+    !snapshot.document?.current
+  )
+    return Promise.reject(
+      linkError("KELD-CORE-043", "Native document is no longer current."),
+    );
+  const webview = snapshot.webview,
+    navigation = snapshot.document.generation;
+  const current = (): boolean => {
+    if (
+      connectedLink !== session ||
+      linkDead !== undefined ||
+      !session.windowAdmissionOpen
+    )
+      return false;
+    try {
+      const observed = session.windowSource?.get(window);
+      return (
+        observed?.host_destroyed === false &&
+        observed.webview === webview &&
+        observed.document?.current === true &&
+        observed.document.generation === navigation
+      );
+    } catch {
+      return false;
+    }
+  };
+  return session.callCompatDelivery(
+    { variant: "DeliverToCurrentMain", webview, topic, payload },
+    current,
+  );
+}
+
 /** Internal cold preload entry: captures before any link attempt or user entry. */
 export function preloadRuntimeProcessFacts(versions: unknown): Promise<void> {
   if (!runtimeProcessFactsSelected)
@@ -247,6 +359,7 @@ function onLastWindowClosed(): void {
   }
 }
 function failReadyWaiters(err: Error): void {
+  originalCompatDispatcher = undefined;
   linkDead = err;
   const waiters = readyWaiters;
   readyWaiters = [];
@@ -287,9 +400,11 @@ function ensureLink(): Promise<LifecycleLink> {
       onLinkDead: failReadyWaiters,
     },
     runtimeInitPayload,
+    originalCompatDispatcher,
   ).catch((err: unknown) => {
     // The first connect failure is sticky: its typed error answers every
     // later `whenReady` and `quit`.
+    originalCompatDispatcher = undefined;
     if (err instanceof Error) linkDead ??= err;
     throw err;
   });
@@ -319,6 +434,7 @@ function sendQuit(): Promise<void> {
       ? connectedLink.quit()
       : ensureLink().then((link) => link.quit());
   const done = requested.finally(() => {
+    originalCompatDispatcher = undefined;
     // The Quit closed the link, which suppresses onLinkDead: a whenReady
     // still waiting can never see Ready, so it rejects with the close.
     if (!hostReady && linkDead === undefined) failReadyWaiters(closedByQuit());

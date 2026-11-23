@@ -565,6 +565,10 @@ export class WindowSource implements MirrorSource<SourceEvent> {
 
   /** A local read only; a wrong pair never observes a different incarnation. */
   get(window: WindowRef): WindowSnapshot | undefined {
+    return this.#get(window);
+  }
+
+  #get(window: WindowRef): WindowSnapshot | undefined {
     this.#requireLive();
     const value = stateMapGet(this.#windows, window.id);
     return value?.window.incarnation === window.incarnation ? value : undefined;
@@ -615,7 +619,7 @@ export class WindowSource implements MirrorSource<SourceEvent> {
 
   /** Invalidate only the exact already-observed native document. */
   retireNativeDocument(window: WindowRef, generation: number): void {
-    const previous = this.get(window);
+    const previous = this.#get(window);
     if (
       !previous ||
       previous.host_destroyed ||

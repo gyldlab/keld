@@ -1,47 +1,33 @@
 /**
- * Electron `ipcMain` registration facade: the GH-466 registration slice.
- *
- * This module owns two tables and nothing else: the main-process listener
- * registry (`on`, `once`, `addListener`, `off`, `removeListener`,
- * `removeAllListeners`) and the invoke-handler table (`handle`, `handleOnce`,
- * `removeHandler`). It delivers no message. No `IpcMainEvent` or
- * `IpcMainInvokeEvent` is minted here; there is no sender, no reply, no
- * `el:<channel>` grant evaluation and no invoke dispatch. A registered
- * listener or handler is therefore never invoked by Keld today, not because
- * it is dropped but because no sender exists yet. Delivery over the
- * host-routed grants is the GH-466 delivery slice (#541/#552 grants,
- * #542 navigation identity); invoke dispatch is GH-547.
- * Spec: docs/specs/gh466-ipcmain-registration.md.
- *
- * Reuse (Electron v44.4.5 `lib/browser/ipc-main-impl.ts` at
- * 694f45852a0f1726cd23bfd379854de489cccb65): Electron's own `IpcMainImpl`
- * is `EventEmitter` plus one `Map` of invoke handlers and a no-op `error`
- * listener. The listener registry is the runtime EventEmitter the
- * BrowserWindow facade already sits on; the handler table is the
- * framework-owned `stateMap` the app facade already uses. Neither
- * `@keld/api`'s single-handler channel map nor a second listener table is
- * introduced (GH540 §4.10).
+ * Electron ipcMain registration and the selected original-document consumer.
+ * The existing EventEmitter owns listeners; invoke handlers remain separate.
+ * Only the graph-verified pre-user facade import installs the canonical consumer.
+ * Core/native retain exact document, role and topic Guard authority.
  */
 import { EventEmitter } from "node:events";
-
 import { stateMap, stateMapDelete, stateMapHas, stateMapSet } from "@keld/kipc";
 import type { WebContents } from "./browser-window.ts";
+import type { OriginalCompatDispatcher } from "@keld/api/internal/link";
+import { invokeOriginalCompat } from "@keld/api/internal/app";
+import { encodeCompatControlRequest } from "@keld/kipc/compat-control";
+import {
+  CompatCodecError,
+  decodeEndpointArguments,
+  encodeEndpointArguments,
+} from "@keld/kipc/endpoint-value-codec";
+import { refuse } from "./unsupported.ts";
 
-/**
- * The `WebFrameMain` subset GH-466 names: the host-minted `url` and `origin`
- * of the navigation that admitted a message. No value of this type exists yet.
- */
+/** Native document metadata for the original admitted message. */
 export interface WebFrameMain {
   readonly url: string;
   readonly origin: string;
 }
 
 /**
- * Electron `IpcMainEvent` (`docs/api/structures/ipc-main-event.md` at the
- * pin), exported as a type only: this slice mints no instance and exports no
- * value binding. `processId` and `frameId` are host-provenance opaque ids,
- * never OS process ids. `returnValue` (GH-548) and `ports` (GH-468) belong to
- * other tickets and are deliberately absent until they land.
+ * Selected original-document event from the authenticated canonical source.
+ * processId/frameId remain typed refusals until native identities exist.
+ * Window, navigation and OS IDs never substitute for those fields.
+ * Synchronous returnValue and transferred ports remain outside this send slice.
  */
 export interface IpcMainEvent {
   readonly type: "frame";
@@ -132,3 +118,67 @@ class IpcMainImpl extends EventEmitter implements IpcMain {
 
 /** The one main-process `ipcMain`, shared by the named and default `electron` exports. */
 export const ipcMain: IpcMain = new IpcMainImpl();
+
+function reportDeliveryError(error: unknown): void {
+  try {
+    console.error("KELD ipcMain delivery failed:", error);
+  } catch {}
+}
+
+/** @internal Only the verified bootstrap installs this exact consumer. */
+export const consumeOriginalRendererMessage: OriginalCompatDispatcher["consume"] =
+  (event, window, capturedSender, current) => {
+    const sender = capturedSender as WebContents;
+    let args: unknown[];
+    try {
+      args = decodeEndpointArguments(event.payload);
+    } catch (error) {
+      const code =
+        error instanceof CompatCodecError ? error.code : "KELD-COMPAT-101";
+      return {
+        variant: "Refused",
+        error: {
+          code,
+          message:
+            code +
+            ": renderer arguments are invalid. Fix endpoint values or limits.",
+        },
+      };
+    }
+    const webview = event.webview,
+      navigation = event.navigation;
+    const url = event.url,
+      origin = event.origin;
+    const eligible = (): boolean => current(window, webview, navigation);
+    const hostEvent: IpcMainEvent = {
+      type: "frame",
+      sender,
+      get processId(): number {
+        return refuse("property", "IpcMainEvent.processId", "GH-466");
+      },
+      get frameId(): number {
+        return refuse("property", "IpcMainEvent.frameId", "GH-466");
+      },
+      get senderFrame(): WebFrameMain | null {
+        return eligible() ? { url, origin } : null;
+      },
+      reply(topic: string, ...values: unknown[]): void {
+        const payload = encodeEndpointArguments(values);
+        const request = {
+          variant: "DeliverToOriginalDocument" as const,
+          webview,
+          navigation,
+          topic,
+          payload,
+        };
+        // Validate local topic/shape even when the retained original is stale.
+        encodeCompatControlRequest(request);
+        if (!eligible()) return;
+        void invokeOriginalCompat(request, eligible).catch(reportDeliveryError);
+      },
+    };
+    if (ipcMain.listenerCount(event.topic) === 0)
+      return { variant: "NoListener" };
+    ipcMain.emit(event.topic, hostEvent, ...args);
+    return { variant: "Consumed" };
+  };
