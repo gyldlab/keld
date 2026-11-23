@@ -1118,3 +1118,100 @@ describe("deadline leftover I/O", () => {
     }
   });
 });
+
+describe("synchronous Worker ingress uses the canonical reader", () => {
+  test("a coalesced callback owns only its header before header refusal", () => {
+    const reader = new FrameReader();
+    let observed = -1;
+    let frames = 0;
+    let failure: Error | undefined;
+    reader.consumeFrames({
+      admitHeader: (header) => {
+        observed = reader.bufferedBytes();
+        validateReceivedHeader(eventReceiver(COMPAT_CONTROL_CHANNEL), header);
+      },
+      admitPrefix: () => true,
+      frame: () => {
+        frames += 1;
+      },
+      error: (error) => {
+        failure = error;
+      },
+    });
+    const callback = new Uint8Array(300_000);
+    callback.set(
+      encodeHeader(FrameKind.Event, 0, COMPAT_CONTROL_CHANNEL, 0, 16_385),
+    );
+    reader.push(callback);
+    expect(observed).toBe(HEADER_LEN);
+    expect(failure?.message).toContain("compat DATA exceeds");
+    expect(frames).toBe(0);
+    expect(reader.bufferedBytes()).toBe(0);
+  });
+
+  test("one callback is consumed in order without an owned remainder", () => {
+    const reader = new FrameReader();
+    const body = new Uint8Array(8192);
+    const frame = encodeFrame(FrameKind.Event, WINDOW_CHANNEL, 0, body);
+    const callback = new Uint8Array(frame.length * 40);
+    for (let index = 0; index < 40; index++) {
+      callback.set(frame, index * frame.length);
+      callback[index * frame.length + HEADER_LEN] = index;
+    }
+    const seen: number[] = [];
+    let failure: Error | undefined;
+    reader.consumeFrames({
+      admitHeader: (header) => {
+        validateReceivedHeader(eventReceiver(WINDOW_CHANNEL), header);
+      },
+      admitPrefix: () => true,
+      frame: (received) => {
+        expect(reader.bufferedBytes()).toBe(0);
+        seen.push(received.payload[0]);
+      },
+      error: (error) => {
+        failure = error;
+      },
+    });
+    reader.push(callback);
+    expect(failure).toBeUndefined();
+    expect(seen).toEqual(Array.from({ length: 40 }, (_, index) => index));
+    expect(reader.bufferedBytes()).toBe(0);
+    reader.fail(kipcError("KELD-IPC-001", "fixture complete"));
+  });
+
+  test("fragmented class prefix precedes exact body allocation and preserves overlong varints", () => {
+    const reader = new FrameReader();
+    const admittedAt: number[] = [];
+    let frames = 0;
+    let failure: Error | undefined;
+    reader.consumeFrames({
+      admitHeader: () => {},
+      admitPrefix: (_header, prefix) => {
+        if (prefix.length === 0 || (prefix[prefix.length - 1] & 0x80) !== 0)
+          return false;
+        expect(decodeVarint(prefix, 0)[0]).toBe(0);
+        admittedAt.push(reader.bufferedBytes());
+        return true;
+      },
+      frame: (frame) => {
+        expect(frame.payload).toEqual(Uint8Array.of(0x80, 0, 7));
+        frames += 1;
+      },
+      error: (error) => {
+        failure = error;
+      },
+    });
+    const wire = encodeFrame(
+      FrameKind.Event,
+      COMPAT_CONTROL_CHANNEL,
+      0,
+      Uint8Array.of(0x80, 0, 7),
+    );
+    for (const byte of wire) reader.push(Uint8Array.of(byte));
+    expect(failure).toBeUndefined();
+    expect(admittedAt).toEqual([HEADER_LEN + 2]);
+    expect(frames).toBe(1);
+    reader.fail(kipcError("KELD-IPC-001", "fixture complete"));
+  });
+});

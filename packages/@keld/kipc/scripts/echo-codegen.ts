@@ -1079,25 +1079,22 @@ function compatDecodeField(field: NativeField): string {
     case "String":
       return `readText(${index}, ${compatTextLimit(field.name)})`;
     case "Vec<u8>":
-      return `readBytes(${index})`;
+      return `readBytes(${index}, materialize)`;
     case "CallError":
       return `readDiagnostic(${index})`;
     case "ConsumerDisposition":
     case "TerminalDisposition":
     case "DispatchCertainty":
-      return `decode${field.rustType}At(${index})`;
+      return `decode${field.rustType}At(${index}, materialize)`;
     default:
       return fail("unsupported compat decode field type: " + field.rustType);
   }
 }
 
 const COMPAT_RUNTIME = `
-import {
-  COMPAT_CONTROL_FRAME_BYTES as CONTROL_MAX, COMPAT_DATA_FRAME_BYTES as DATA_MAX,
-  decodeCallError, decodePostcardStringAt, decodeVarint, encodeCallError,
-  encodePostcardString, encodeVarint, kipcError, stateByteCopy,
-  stateByteLength, stateByteView, stateIsUint8Array,
-} from "./transport.ts";
+const CONTROL_MAX = COMPAT_CONTROL_FRAME_BYTES;
+const DATA_MAX = COMPAT_DATA_FRAME_BYTES;
+const COMPAT_EMPTY_BYTES = new Uint8Array(0);
 
 type ErrorFields = ReturnType<typeof decodeCallError>;
 
@@ -1185,12 +1182,12 @@ function readText(bytes: Uint8Array, at: number, max: number): [string, number] 
   return decodePostcardStringAt(bytes, at);
 }
 
-function readBytes(bytes: Uint8Array, at: number): [Uint8Array, number] {
+function readBytes(bytes: Uint8Array, at: number, materialize: boolean): [Uint8Array, number] {
   const record = decodeVarint(bytes, at);
   const count = record[0], start = record[1];
   if (count > VALUE_MAX || count > stateByteLength(bytes) - start)
     return invalid("compat endpoint bytes exceed declared bound");
-  return [stateByteCopy(bytes, start, start + count), start + count];
+  return [materialize ? stateByteCopy(bytes, start, start + count) : COMPAT_EMPTY_BYTES, start + count];
 }
 
 function readDiagnostic(bytes: Uint8Array, at: number): [ErrorFields, number] {
@@ -1203,7 +1200,7 @@ function readDiagnostic(bytes: Uint8Array, at: number): [ErrorFields, number] {
 `;
 
 /** Projects the canonical compat DTOs and bounds into the TypeScript codec. */
-export function renderCompatControlBinding(rustSource: string): string {
+function renderCompatControlCodec(rustSource: string): string {
   const lines = rustSource.replaceAll("\r\n", "\n").split("\n");
   if (lines.some((line) => /^\s*#!\[/.test(line)))
     fail("native compat source-level attributes are not admitted");
@@ -1252,7 +1249,7 @@ export function renderCompatControlBinding(rustSource: string): string {
       "  }",
       "}",
       "",
-      `function decode${name}At(wireBytes: Uint8Array, start: number): [${name}, number] {`,
+      `function decode${name}At(wireBytes: Uint8Array, start: number, materialize: boolean): [${name} | null, number, ${name}["variant"]] {`,
       "  const tagRecord = decodeVarint(wireBytes, start);",
       "  const tag = tagRecord[0], afterTag = tagRecord[1];",
       "  switch (tag) {",
@@ -1268,14 +1265,15 @@ export function renderCompatControlBinding(rustSource: string): string {
       for (const field of variant.fields) {
         output.push(
           `      const decoded_${field.name} = ${compatDecodeField(field)};`,
-          `      const ${field.name} = decoded_${field.name}[0];`,
+          `      const ${field.name} = decoded_${field.name}[0]!;`,
           `      at = decoded_${field.name}[1];`,
         );
       }
       const fields = variant.fields.map((field) => ", " + field.name).join("");
       const end = variant.fields.length > 0 ? "at" : "afterTag";
       output.push(
-        `      return [{ variant: ${JSON.stringify(variant.name)}${fields} }, ${end}];`,
+        `      if (!materialize) return [null, ${end}, ${JSON.stringify(variant.name)}];`,
+        `      return [{ variant: ${JSON.stringify(variant.name)}${fields} }, ${end}, ${JSON.stringify(variant.name)}];`,
         "    }",
       );
     }
@@ -1290,15 +1288,57 @@ export function renderCompatControlBinding(rustSource: string): string {
         `export function decode${name}(payload: Uint8Array): ${name} {`,
         `  if (!stateIsUint8Array(payload) || stateByteLength(payload) > ${max})`,
         "    return invalid('invalid compat frame envelope');",
-        `  const decoded = decode${name}At(payload, 0);`,
+        `  const decoded = decode${name}At(payload, 0, true);`,
         "  if (decoded[1] !== stateByteLength(payload)) return invalid('trailing bytes after compat frame');",
-        "  return decoded[0];",
+        "  return decoded[0]!;",
+        "}",
+        "",
+        `/** Validate the same complete grammar without retaining DTOs or copying value bytes. */`,
+        `export function validate${name}(payload: Uint8Array): ${name}["variant"] {`,
+        `  if (!stateIsUint8Array(payload) || stateByteLength(payload) > ${max})`,
+        "    return invalid('invalid compat frame envelope');",
+        `  const decoded = decode${name}At(payload, 0, false);`,
+        "  if (decoded[1] !== stateByteLength(payload)) return invalid('trailing bytes after compat frame');",
+        "  return decoded[2];",
         "}",
         "",
       );
     }
   }
+  const events = parseNativeEnum(lines, "CompatControlEvent");
+  output.push(
+    "/** Provisional class only; a complete canonical body validation is still required. */",
+    'function compatEventClass(tag: number): "data" | "control" {',
+    "  switch (tag) {",
+  );
+  for (const [tag, variant] of events.entries()) {
+    const kind = variant.name === "RendererMessage" ? "data" : "control";
+    output.push(`    case ${tag}: return ${JSON.stringify(kind)};`);
+  }
+  output.push(
+    '    default: return invalid("unknown CompatControlEvent tag");',
+    "  }",
+    "}",
+  );
   return formatGenerated(output.join("\n"), compatGeneratedPath);
+}
+
+/** Public binding delegates to the one generated codec in the standalone transport. */
+export function renderCompatControlBinding(rustSource: string): string {
+  // Parse the owner even though this projection only publishes its named surface.
+  renderCompatControlCodec(rustSource);
+  const names = COMPAT_ENUMS.flatMap((name) => [
+    `type ${name}`,
+    ...(name.startsWith("CompatControl")
+      ? [`encode${name}`, `decode${name}`, `validate${name}`]
+      : []),
+  ]);
+  return formatGenerated(
+    "// @generated by packages/@keld/kipc/scripts/echo-codegen.ts.\n" +
+      "// Source: crates/keld-ipc/src/compat_control.rs. Do not edit by hand.\n" +
+      `export { ${names.join(", ")} } from "./transport.ts";\n`,
+    compatGeneratedPath,
+  );
 }
 
 /** Fails when the committed projection differs from the canonical Rust source. */
@@ -1790,6 +1830,30 @@ export function unstampedTransport(transportSource: string): string {
 
 const COMPAT_FRAME_REGION_BEGIN = "// @generated-begin compat-frame-limits";
 const COMPAT_FRAME_REGION_END = "// @generated-end compat-frame-limits";
+const COMPAT_CODEC_REGION_BEGIN = "// @generated-begin compat-codec";
+const COMPAT_CODEC_REGION_END = "// @generated-end compat-codec";
+
+function replaceCompatCodecRegion(
+  compatSource: string,
+  transportSource: string,
+): string {
+  const beginnings = transportSource.split(COMPAT_CODEC_REGION_BEGIN);
+  if (beginnings.length !== 2)
+    fail("transport.ts requires exactly one compat-codec begin marker");
+  const [beginning, priorRegion] = beginnings;
+  const endings = priorRegion.split(COMPAT_CODEC_REGION_END);
+  if (endings.length !== 2 || beginning.includes(COMPAT_CODEC_REGION_END))
+    fail("transport.ts requires exactly one compat-codec end marker");
+  return (
+    beginning +
+    COMPAT_CODEC_REGION_BEGIN +
+    "\n" +
+    renderCompatControlCodec(compatSource).trimEnd() +
+    "\n" +
+    COMPAT_CODEC_REGION_END +
+    endings[1]
+  );
+}
 
 function replaceCompatFrameRegion(
   compatSource: string,
@@ -1857,9 +1921,15 @@ export function regenerateTransport(
   const region = renderChannelTableRegion(rustSource);
   return stampTransport(
     replaceLaunchFactsRegion(
-      replaceCompatFrameRegion(
+      replaceCompatCodecRegion(
         compatSource,
-        replaceChannelTableRegion(unstampedTransport(transportSource), region),
+        replaceCompatFrameRegion(
+          compatSource,
+          replaceChannelTableRegion(
+            unstampedTransport(transportSource),
+            region,
+          ),
+        ),
       ),
       readFileSync(launchFactsSourcePath, "utf8"),
     ),
@@ -2315,6 +2385,8 @@ function check(): void {
   );
   if (replaceCompatFrameRegion(compatSource, transport) !== transport)
     fail("compat frame limits are stale; run bun run echo:generate");
+  if (replaceCompatCodecRegion(compatSource, transport) !== transport)
+    fail("compat codec is stale; run bun run echo:generate");
   if (
     replaceLaunchFactsRegion(
       transport,
