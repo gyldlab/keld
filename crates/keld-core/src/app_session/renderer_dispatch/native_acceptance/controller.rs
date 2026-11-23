@@ -310,7 +310,12 @@ impl Controller {
                 }
                 assert_eq!(
                     *disposition,
-                    keld_wv::wv_link::WvTerminalDisposition::Consumed
+                    keld_wv::wv_link::WvTerminalDisposition::Consumed,
+                    "physical renderer Send did not reach the Bun consumer: request={request} sent={:?} results={:?}",
+                    self.request_roundtrip.as_ref().map(|seen| &seen.sends),
+                    self.request_roundtrip
+                        .as_ref()
+                        .map(|seen| seen.send_results)
                 );
                 assert!(control.is_some(), "same paid SendResult CONTROL owner");
                 let document = self.committed.as_ref().expect("actual committed document");
@@ -625,8 +630,8 @@ impl Controller {
         .expect("native refusal report");
         for key in ["stale", "wrongView"] {
             assert_eq!(
-                negative[key], "HOST_SETTLED_STALE",
-                "Host returned its bounded no-effect stale result for {key}"
+                negative[key], "HOST_RECEIPT_SETTLED",
+                "Host settled the no-effect foreign-binding call for {key}"
             );
         }
         let code = negative["denied"]

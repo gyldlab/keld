@@ -7,7 +7,6 @@ import { app, BrowserWindow, ipcMain } from "../../../../../../packages/@keld/el
 import {
   preloadRuntimeProcessFacts,
   getWindowSnapshot,
-  hasObservedHostReady,
   invokeWindow,
   invokeOriginalCompat,
 } from "@keld/api/internal/app";
@@ -92,16 +91,17 @@ for await (const command of lines) {
     assert.ok(window && initialRequestId && actualSender);
     const document = getWindowSnapshot(window)?.document;
     assert.ok(document?.current);
+    assert.ok(document.generation > 1, "real navigation follows a previous generation");
     const checkedCurrent = () => getWindowSnapshot(window!)?.document?.current === true;
     const payload = encodeEndpointArguments([{ reqId: initialRequestId, data: "forbidden" }]);
     const stale = await invokeOriginalCompat({
       variant: "DeliverToOriginalDocument",
       webview: getWindowSnapshot(window)?.webview ?? 0,
-      navigation: document.generation + 1,
+      navigation: document.generation - 1,
       topic: "mainResp",
       payload,
     }, checkedCurrent).then(
-      () => "HOST_SETTLED_STALE",
+      () => "HOST_RECEIPT_SETTLED",
       (error: { code?: unknown }) => String(error.code),
     );
     const wrongView = await invokeOriginalCompat({
@@ -111,14 +111,14 @@ for await (const command of lines) {
       topic: "mainResp",
       payload,
     }, checkedCurrent).then(
-      () => "HOST_SETTLED_STALE",
+      () => "HOST_RECEIPT_SETTLED",
       (error: { code?: unknown }) => String(error.code),
     );
-    // Host returns TerminalDisposition::Stale for either foreign binding.
-    // The application adapter intentionally settles that no-effect receipt;
+    // The adapter settles the Host no-effect receipt for both foreign bindings;
+    // its public Promise does not expose the internal Stale disposition.
     // the physical oracle is no extra native response or page callback.
-    assert.equal(stale, "HOST_SETTLED_STALE");
-    assert.equal(wrongView, "HOST_SETTLED_STALE");
+    assert.equal(stale, "HOST_RECEIPT_SETTLED");
+    assert.equal(wrongView, "HOST_RECEIPT_SETTLED");
     // A valid current document still cannot receive a topic absent from
     // the verified manifest. This one must return a Host refusal.
     const denied = await invokeOriginalCompat({

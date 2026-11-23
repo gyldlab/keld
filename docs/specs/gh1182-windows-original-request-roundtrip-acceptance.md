@@ -27,7 +27,7 @@ physical writer `EventReleased` receipt, and quiescent retained DATA.
 
 - The same visible Runtime attempt with a foreign reader-stop allocation
   fails the original role's native admission witness.
-- A reply addressed to a future document generation, and one addressed to a
+- A reply addressed to the previous document generation, and one addressed to a
   different WebView, each receive the canonical Host **Stale** disposition.
   The application adapter completes the bounded receipt without surfacing
   the disposition; the native oracle proves neither request creates another
@@ -38,6 +38,10 @@ physical writer `EventReleased` receipt, and quiescent retained DATA.
   manifest with a typed `KELD-` refusal and no native event.
 - The callback and `requestAck` each execute once. A duplicate callback
   produces a failed assertion.
+- The public Electron `BrowserWindow.close()` requests an authenticated Host close.
+  The app calls `preventDefault()` for a dirty document. The Host applies Veto.
+  The original native window and document remain live after the close receipt.
+  This case does not post a physical Tao `WM_CLOSE` message.
 
 All original-window identity, stage-graph digests and launch process facts
 come from the existing verified producers. The test mode cannot bypass
@@ -65,7 +69,7 @@ Rust/Bun/WebView2 prerequisites:
 $env:CARGO_TARGET_DIR = 'D:\k8-app-request-w6-20261124\target-w6'
 $env:RUSTFLAGS = '--cfg keld_core_native_renderer_main'
 $env:KELD_TEST_WINDOWS_CORE_REQUEST_ROUNDTRIP = '1'
-cargo test -p keld-core --features native-renderer-acceptance --test native_renderer_joint_main --offline -- --ignored --exact actual_windows_core_original_route --nocapture --test-threads=1
+cargo test -p keld-core --features native-renderer-acceptance --test native_renderer_joint_main -- --ignored --exact actual_windows_core_original_route --nocapture --test-threads=1
 ```
 
 Successful physical acceptance includes
