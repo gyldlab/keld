@@ -646,6 +646,26 @@ impl Controller {
             compat.native_storage_is_quiescent(window),
             "stale and wrong-view replies retain no native DATA"
         );
+        self.command("ROUTE_REQUEST_CANCEL_CLOSE");
+        let canceled = self.read_control();
+        let close: Value = serde_json::from_str(
+            canceled
+                .strip_prefix("ROUTE_REQUEST_CANCEL_CLOSE ")
+                .expect("public Electron facade native close receipt"),
+        )
+        .expect("actual Host close-veto report");
+        assert_eq!(close["close_callbacks"], 1);
+        assert_eq!(close["host_destroyed"], false);
+        assert_eq!(close["pending_close"], false);
+        assert_eq!(close["facade_destroyed"], false);
+        assert_eq!(close["current_document"], true);
+        self.wait_until("dirty Cancel retains native document", |this| {
+            this.native_observation() == Some((true, true))
+                && compat.native_storage_is_quiescent(window)
+        });
+        println!(
+            "KELD_CORE_REQUEST_CANCEL_VETO_OBSERVED public_facade=true native_window_retained=true actual_host_veto_settled=true"
+        );
         self.command("ROUTE_REQUEST_REPORT");
         let line = self.read_control();
         let report: Value = serde_json::from_str(

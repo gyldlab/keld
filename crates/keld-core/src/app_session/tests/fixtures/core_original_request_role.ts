@@ -135,6 +135,44 @@ for await (const command of lines) {
     assert.equal(mainRequests, 1);
     assert.equal(pageAcknowledgments, 1);
     control.write("ROUTE_REQUEST_NEGATIVES " + encode({ stale, wrongView, denied }) + "\n");
+  } else if (command === "ROUTE_REQUEST_CANCEL_CLOSE") {
+    assert.ok(window);
+    const facade = BrowserWindow.getAllWindows().find((candidate) => candidate.id === window!.id);
+    assert.ok(facade, "real authenticated Host window retains its Electron facade");
+    let closeCallbacks = 0;
+    let killSwitch: ReturnType<typeof setTimeout> | undefined;
+    const observedClose = new Promise<void>((resolve, reject) => {
+      killSwitch = setTimeout(() => reject(new Error("bounded public close callback absent")), 10_000);
+      facade.once("close", (...args: unknown[]) => {
+        const event = args[0] as { preventDefault: () => void };
+        event.preventDefault(); // dirty Cancel, sent as the canonical Host Veto
+        closeCallbacks += 1;
+        resolve();
+      });
+    });
+    facade.close(); // public RequestClose; Core publishes its real CloseRequested
+    try {
+      await observedClose;
+    } finally {
+      if (killSwitch !== undefined) clearTimeout(killSwitch);
+    }
+    // Wait on the actual Host mirror's accepted CloseReply, not just the JS handler.
+    const deadline = Date.now() + 10_000;
+    while (getWindowSnapshot(window)?.pending_close != null) {
+      if (Date.now() > deadline) throw new Error("Host did not settle dirty Cancel");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    const stillLive = getWindowSnapshot(window);
+    assert.ok(stillLive && !stillLive.host_destroyed && stillLive.document?.current);
+    assert.equal(closeCallbacks, 1);
+    assert.equal(facade.isDestroyed(), false);
+    control.write("ROUTE_REQUEST_CANCEL_CLOSE " + encode({
+      close_callbacks: closeCallbacks,
+      host_destroyed: stillLive.host_destroyed,
+      pending_close: stillLive.pending_close != null,
+      facade_destroyed: facade.isDestroyed(),
+      current_document: stillLive.document?.current,
+    }) + "\n");
   } else if (command === "ROUTE_REQUEST_REPORT") {
     assert.equal(mainRequests, 1);
     assert.equal(pageAcknowledgments, 1);
