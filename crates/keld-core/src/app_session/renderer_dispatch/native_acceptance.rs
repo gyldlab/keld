@@ -47,8 +47,13 @@ pub(in crate::app_session) fn run_main() {
         Some(value) if value == "1" => true,
         Some(_) => panic!("roundtrip acceptance selector must be absent or 1"),
     };
+    let request_roundtrip = match std::env::var_os("KELD_TEST_WINDOWS_CORE_REQUEST_ROUNDTRIP") {
+        None => false,
+        Some(value) if value == "1" => true,
+        Some(_) => panic!("request-roundtrip selector must be absent or 1"),
+    };
     assert!(
-        !(early_listener && roundtrip),
+        (early_listener as u8 + roundtrip as u8 + request_roundtrip as u8) <= 1,
         "select one native fixture mode"
     );
     let refuse_terminal = match std::env::var_os("KELD_TEST_WINDOWS_CORE_TERMINAL_FENCE_REJECT") {
@@ -63,6 +68,7 @@ pub(in crate::app_session) fn run_main() {
             .expect("valid fixture application name"),
         early_listener,
         roundtrip,
+        request_roundtrip,
     );
     let code_root = preload
         .parent()
@@ -80,16 +86,47 @@ pub(in crate::app_session) fn run_main() {
             None,
         )
         .expect("qualified original entry URL");
-    let (supervisor, recovery, bound, control) = AcceptedRole::start_gated_with_config(
-        PrimaryRoleConfig::primary("bun")
-            .arg("--define=__KELD_RUNTIME_PROCESS_FACTS__:true")
-            .arg("--define=__KELD_CORE_ROUTE_ACCEPTANCE__:true")
+    let mut config = PrimaryRoleConfig::primary("bun")
+        .arg("--define=__KELD_RUNTIME_PROCESS_FACTS__:true")
+        .arg("--define=__KELD_CORE_ROUTE_ACCEPTANCE__:true")
+        .arg(format!(
+            "--define=__KELD_CORE_ROUNDTRIP_ACCEPTANCE__:{roundtrip}"
+        ))
+        .arg(format!(
+            "--define=__KELD_CORE_REQUEST_ROUNDTRIP_ACCEPTANCE__:{request_roundtrip}"
+        ))
+        .require_runtime_process_facts()
+        .windows_primary_families(families.clone());
+    if request_roundtrip {
+        let root = preload
+            .parent()
+            .expect("verified selected preload parent")
+            .parent()
+            .expect("verified staged original root")
+            .canonicalize()
+            .expect("retained Windows original graph root");
+        let launch_facts =
+            crate::app_session::windows_launch_facts::original_fixture_launch_argument(
+                &prepared, &root,
+            )
+            .expect("real selected Windows launch facts");
+        config = config
+            .source_recheck(prepared.launch_graph().clone())
+            .env_remove(keld_runtime::primary::BUN_OPTIONS_ENV)
+            .arg("--no-env-file")
+            .arg("--no-install")
             .arg(format!(
-                "--define=__KELD_CORE_ROUNDTRIP_ACCEPTANCE__:{roundtrip}"
+                "--tsconfig-override={}",
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("src/app_session/tests/fixtures/core_original_request_tsconfig.json")
+                    .display()
             ))
-            .require_runtime_process_facts()
-            .windows_primary_families(families.clone()),
-    );
+            .arg("--define=process.env.KELD_NATIVE_WINDOW_FACADE:\"1\"")
+            .arg("--define=__KELD_WINDOWS_HOST__:true")
+            .arg("--define=__KELD_WINDOWS_DESKTOP_SNAPSHOT__:true")
+            .arg(launch_facts);
+    }
+    let (supervisor, recovery, bound, control) = AcceptedRole::start_gated_with_config(config);
     let selected = prepared
         .bind_runtime(&bound)
         .expect("actual authenticated Runtime facts");
@@ -201,6 +238,7 @@ pub(in crate::app_session) fn run_main() {
         wake,
         early_listener || roundtrip,
         roundtrip,
+        request_roundtrip,
     );
     let controlled = thread::spawn(move || controller.run());
     let terminal_calls = Cell::new(0_u32);
@@ -296,7 +334,11 @@ pub(in crate::app_session) fn run_main() {
     println!(
         "KELD_CORE_TERMINAL_FENCE_DONE callback_calls=1 actual_native_release=true all_owners_clean=true"
     );
-    if roundtrip {
+    if request_roundtrip {
+        println!(
+            "KELD_CORE_REQUEST_ROUNDTRIP_DONE actual_request=true bun_ipc_main=true actual_main_resp=true original_page_callback=true stale_no_replay=true ring_releases=1 all_owners_clean=true"
+        );
+    } else if roundtrip {
         println!(
             "KELD_CORE_ROUNDTRIP_DONE actual_preflight=true actual_renderer_send=true actual_main_consumer=true addressed_native_reply=true actual_ring_release=true all_owners_clean=true"
         );

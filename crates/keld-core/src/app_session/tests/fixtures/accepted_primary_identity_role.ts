@@ -42,6 +42,15 @@ const routeAcceptance =
   typeof __KELD_CORE_ROUTE_ACCEPTANCE__ !== "undefined" &&
   __KELD_CORE_ROUTE_ACCEPTANCE__;
 
+// The request acceptance exercises the production Electron adapter and its
+// own canonical LifecycleLink. Keep the older manual probe roles independent.
+declare const __KELD_CORE_REQUEST_ROUNDTRIP_ACCEPTANCE__: boolean;
+const requestRoundtripAcceptance =
+  typeof __KELD_CORE_REQUEST_ROUNDTRIP_ACCEPTANCE__ !== "undefined" &&
+  __KELD_CORE_REQUEST_ROUNDTRIP_ACCEPTANCE__;
+if (requestRoundtripAcceptance) {
+  await import("./core_original_request_role.ts");
+} else {
 const control = createConnection({
   host: "127.0.0.1",
   port: Number(process.argv[2]),
@@ -189,4 +198,5 @@ for await (const command of lines) {
   } else {
     throw new Error("unknown identity fixture command");
   }
+}
 }

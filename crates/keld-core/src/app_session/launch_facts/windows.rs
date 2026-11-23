@@ -245,6 +245,27 @@ impl<'a> OriginalFacts<'a> {
     }
 }
 
+/// Test-only: derive the real BOOT8 record from the retained graph and
+/// actual Windows OS observations. The request acceptance has no invented
+/// launch identity, policy digest, principal or document binding.
+#[cfg(all(test, keld_core_native_renderer_main, windows))]
+pub(in crate::app_session) fn original_fixture_launch_argument(
+    source: &PreparedOriginalSource,
+    root: &Path,
+) -> Result<String, HostAppError> {
+    let selected = SelectedLaunch {
+        root,
+        entry: Path::new("main/app.mjs"),
+        name: "core-native-route/1.0",
+        version: None,
+        declaration: None,
+        source,
+    };
+    let mut facts = OriginalFacts::new(&selected)?;
+    facts.observe(native::capture()?)?;
+    facts.bun_argument()
+}
+
 fn valid_text(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_FIELD_BYTES && !value.contains('\0')
 }

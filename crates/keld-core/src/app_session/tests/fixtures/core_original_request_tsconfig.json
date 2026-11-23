@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "paths": {
+      "@keld/kipc": ["../../../../../../packages/@keld/kipc/src/transport.ts"],
+      "@keld/kipc/compat-control": ["../../../../../../packages/@keld/kipc/src/compat-control.generated.ts"],
+      "@keld/kipc/endpoint-value-codec": ["../../../../../../packages/@keld/kipc/src/endpoint-value-codec.ts"],
+      "@keld/kipc/runtime-process-facts": ["../../../../../../packages/@keld/kipc/src/runtime-process.generated.ts"],
+      "@keld/api": ["../../../../../../packages/@keld/api/src/index.ts"],
+      "@keld/api/internal/app": ["../../../../../../packages/@keld/api/src/app.ts"],
+      "@keld/api/internal/link": ["../../../../../../packages/@keld/api/src/link.ts"],
+      "@keld/api/internal/window-codec": ["../../../../../../packages/@keld/api/src/window-codec.ts"],
+      "@keld/api/internal/dialog-codec": ["../../../../../../packages/@keld/api/src/dialog.generated.ts"]
+    }
+  }
+}

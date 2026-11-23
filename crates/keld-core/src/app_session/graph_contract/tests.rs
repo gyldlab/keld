@@ -722,6 +722,7 @@ pub(in crate::app_session) fn prepared_original_route_source(
     name: keld_wv::ApplicationNameForUserAgent,
     early_listener: bool,
     roundtrip: bool,
+    request_roundtrip: bool,
 ) -> (
     tempfile::TempDir,
     std::sync::Arc<crate::app_session::original_webapp::PreparedOriginalSource>,
@@ -731,7 +732,9 @@ pub(in crate::app_session) fn prepared_original_route_source(
     use crate::app_session::original_webapp::PreparedOriginalSource;
     use std::sync::Arc;
 
-    let preload: &[u8] = if roundtrip {
+    let preload: &[u8] = if request_roundtrip {
+        include_bytes!("../tests/fixtures/core_original_request_preload.cjs")
+    } else if roundtrip {
         include_bytes!("../tests/fixtures/core_original_roundtrip_preload.cjs")
     } else if early_listener {
         include_bytes!("../tests/fixtures/core_original_early_listener_preload.cjs")
@@ -739,7 +742,18 @@ pub(in crate::app_session) fn prepared_original_route_source(
         include_bytes!("../tests/fixtures/core_original_route_preload.cjs")
     };
     let fixture = Fixture::with_preload(preload);
-    if roundtrip {
+    if request_roundtrip {
+        Fixture::write(
+            &fixture.root,
+            "client/assets/nested/editor.html",
+            b"<!doctype html><html><body>Original request<script src=\"request.js\"></script></body></html>\n",
+        );
+        Fixture::write(
+            &fixture.root,
+            "client/assets/nested/request.js",
+            include_bytes!("../tests/fixtures/core_original_request_page.js"),
+        );
+    } else if roundtrip {
         Fixture::write(
             &fixture.root,
             "client/assets/nested/editor.html",
@@ -769,13 +783,19 @@ pub(in crate::app_session) fn prepared_original_route_source(
     );
     let graph =
         bind(&fixture, Some(&qualification())).expect("admitted original route graph fixture");
-    const POLICY: &[u8] = br#"{"profile":"legacy","windows":{"editor":{"channels":["el:nativeProbe"],"web":{"csp":"original-editor-offline"}}}}"#;
+    const NATIVE_POLICY: &[u8] = br#"{"profile":"legacy","windows":{"editor":{"channels":["el:nativeProbe"],"web":{"csp":"original-editor-offline"}}}}"#;
+    const REQUEST_POLICY: &[u8] = br#"{"profile":"legacy","windows":{"editor":{"channels":["el:rendererReq","el:mainResp","el:requestAck"],"web":{"csp":"original-editor-offline"}}}}"#;
+    let policy_bytes = if request_roundtrip {
+        REQUEST_POLICY
+    } else {
+        NATIVE_POLICY
+    };
     let path = fixture.owned.path().join("verified-route-policy.json");
-    fs::write(&path, POLICY).expect("fixture-only exact channel grant");
+    fs::write(&path, policy_bytes).expect("fixture-only exact channel grant");
     let verified = keld_guard::verified_manifest::load_verified_manifest(
         File::open(&path).expect("retained route manifest"),
         path,
-        Sha256::digest(POLICY).into(),
+        Sha256::digest(policy_bytes).into(),
     )
     .expect("same digest-verified route policy");
     let policy = verified

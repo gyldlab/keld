@@ -11,6 +11,14 @@ struct RoundtripObservation {
     send_result: bool,
 }
 
+#[derive(Default)]
+struct RequestObservation {
+    preflights: Vec<u32>,
+    accepted: usize,
+    sends: Vec<u32>,
+    send_results: usize,
+}
+
 pub(super) struct Controller {
     handle: PrimaryRouterHandle,
     caller: PrimaryCallerContext,
@@ -31,6 +39,7 @@ pub(super) struct Controller {
     wake: RendererOutcomeWake,
     early_listener: bool,
     roundtrip: Option<RoundtripObservation>,
+    request_roundtrip: Option<RequestObservation>,
     window: Option<WindowRef>,
     committed: Option<CheckedNativeDocumentLease>,
     registered: Option<CheckedNativeDocumentLease>,
@@ -66,6 +75,7 @@ impl Controller {
         wake: RendererOutcomeWake,
         early_listener: bool,
         roundtrip: bool,
+        request_roundtrip: bool,
     ) -> Self {
         Self {
             handle,
@@ -87,6 +97,7 @@ impl Controller {
             wake,
             early_listener,
             roundtrip: roundtrip.then(RoundtripObservation::default),
+            request_roundtrip: request_roundtrip.then(RequestObservation::default),
             window: None,
             committed: None,
             registered: None,
@@ -100,7 +111,7 @@ impl Controller {
             consumed_count: 0,
             quiesced_count: 0,
             event_release_count: 0,
-            allow_event_release: roundtrip,
+            allow_event_release: roundtrip || request_roundtrip,
             completed: false,
         }
     }
@@ -224,7 +235,14 @@ impl Controller {
                     storage.is_some(),
                     "actual event retains its same paid DATA storage"
                 );
-                assert_eq!(channel, "nativeProbe");
+                // Renderer-to-main messages use Preflight/Send. This native
+                // Event is the main-to-original-document reply.
+                let expected_topic = if self.request_roundtrip.is_some() {
+                    "mainResp"
+                } else {
+                    "nativeProbe"
+                };
+                assert_eq!(channel, expected_topic);
                 assert!(document.same_binding(self.committed.as_ref().unwrap()));
                 assert_eq!(*webview, document.stamp().view());
                 assert_eq!(
@@ -233,7 +251,7 @@ impl Controller {
                 );
                 assert!(role.matches(&self.caller.reader_stop));
                 self.event_count += 1;
-                assert_eq!(self.event_count, 1);
+                assert_eq!(self.event_count, 1, "one physical addressed original reply");
             }
             RendererBridgeOutcome::EventReleased { .. } => {
                 assert!(
@@ -253,10 +271,18 @@ impl Controller {
                 accepted,
                 control,
             } => {
-                let observed = self.roundtrip.as_mut().expect("only roundtrip preflight");
-                assert_eq!(observed.preflight, Some(*request));
-                assert!(!observed.accepted, "one exact preflight result");
-                assert!(*accepted, "actual Guard/role/route preflight accepted");
+                if let Some(observed) = self.request_roundtrip.as_mut() {
+                    assert_eq!(observed.preflights.get(observed.accepted), Some(request));
+                    assert!(*accepted, "request topic allowed by original Guard");
+                    assert!(observed.accepted < 2);
+                    observed.accepted += 1;
+                } else {
+                    let observed = self.roundtrip.as_mut().expect("only roundtrip preflight");
+                    assert_eq!(observed.preflight, Some(*request));
+                    assert!(!observed.accepted, "one exact preflight result");
+                    assert!(*accepted, "actual Guard/role/route preflight accepted");
+                    observed.accepted = true;
+                }
                 assert!(control.is_some(), "same paid preflight CONTROL owner");
                 let document = self.committed.as_ref().expect("actual committed document");
                 assert_eq!(*webview, document.stamp().view());
@@ -264,7 +290,6 @@ impl Controller {
                     *navigation,
                     u64::from(document.stamp().observed_generation())
                 );
-                observed.accepted = true;
             }
             RendererBridgeOutcome::SendResult {
                 webview,
@@ -273,9 +298,16 @@ impl Controller {
                 disposition,
                 control,
             } => {
-                let observed = self.roundtrip.as_mut().expect("only roundtrip SendResult");
-                assert_eq!(observed.send, Some(*request));
-                assert!(!observed.send_result, "one exact SendResult");
+                if let Some(observed) = self.request_roundtrip.as_mut() {
+                    assert_eq!(observed.sends.get(observed.send_results), Some(request));
+                    assert!(observed.send_results < 2);
+                    observed.send_results += 1;
+                } else {
+                    let observed = self.roundtrip.as_mut().expect("only roundtrip SendResult");
+                    assert_eq!(observed.send, Some(*request));
+                    assert!(!observed.send_result, "one exact SendResult");
+                    observed.send_result = true;
+                }
                 assert_eq!(
                     *disposition,
                     keld_wv::wv_link::WvTerminalDisposition::Consumed
@@ -287,7 +319,6 @@ impl Controller {
                     *navigation,
                     u64::from(document.stamp().observed_generation())
                 );
-                observed.send_result = true;
             }
             _ => panic!("route/event fixture received an unrelated application outcome"),
         }
@@ -318,11 +349,12 @@ impl Controller {
                             );
                         }
                         RendererBridgeOperation::Consumed { disposition } => {
-                            let expected = if self.early_listener {
-                                keld_wv::wv_link::WvConsumerDisposition::Consumed
-                            } else {
-                                keld_wv::wv_link::WvConsumerDisposition::NoListener
-                            };
+                            let expected =
+                                if self.early_listener || self.request_roundtrip.is_some() {
+                                    keld_wv::wv_link::WvConsumerDisposition::Consumed
+                                } else {
+                                    keld_wv::wv_link::WvConsumerDisposition::NoListener
+                                };
                             assert_eq!(*disposition, expected);
                             self.consumed_count += 1;
                             assert_eq!(self.consumed_count, 1);
@@ -447,10 +479,6 @@ impl Controller {
             self.ready_count, 1,
             "no preflight or Send before paid route"
         );
-        let observed = self
-            .roundtrip
-            .as_mut()
-            .expect("only roundtrip effectful input");
         let document = self.committed.as_ref().expect("actual committed document");
         assert!(request.document_lease().unwrap().same_binding(document));
         assert!(
@@ -463,6 +491,38 @@ impl Controller {
         assert_eq!(request.origin(), Some("file://"));
         assert!(request.native_origin_tuple().is_none());
         assert_ne!(request.request(), 0);
+        if let Some(observed) = self.request_roundtrip.as_mut() {
+            match request.operation() {
+                RendererBridgeOperation::Preflight { channel } => {
+                    let index = observed.preflights.len();
+                    let topic = ["rendererReq", "requestAck"]
+                        .get(index)
+                        .expect("exactly two real original calls");
+                    assert_eq!(channel, topic);
+                    observed.preflights.push(request.request());
+                }
+                RendererBridgeOperation::Send {
+                    channel,
+                    original_call,
+                } => {
+                    let index = observed.sends.len();
+                    let topic = ["rendererReq", "requestAck"]
+                        .get(index)
+                        .expect("exactly two real original sends");
+                    assert_eq!(channel, topic);
+                    assert!(
+                        observed.accepted > index,
+                        "positive Guard before actual Send"
+                    );
+                    assert_eq!(observed.preflights.get(index), Some(original_call));
+                    observed.sends.push(request.request());
+                    assert!(!request.payload().is_empty());
+                }
+                _ => panic!("unexpected native request for application acceptance"),
+            }
+            return;
+        }
+        let observed = self.roundtrip.as_mut().expect("only one-way roundtrip");
         match request.operation() {
             RendererBridgeOperation::Preflight { channel } => {
                 assert_eq!(channel, "nativeProbe");
@@ -533,8 +593,88 @@ impl Controller {
         );
     }
 
+    fn finish_request_roundtrip(&mut self) {
+        let compat = self
+            .handle
+            .renderer_compat_session()
+            .expect("same compatibility owner")
+            .expect("attached compatibility ledger");
+        let window = self.window.expect("Host-owned original Window pair");
+        self.wait_until(
+            "two renderer sends, page callback ack and addressed native release",
+            |this| {
+                this.request_roundtrip.as_ref().is_some_and(|observed| {
+                    observed.preflights.len() == 2
+                        && observed.accepted == 2
+                        && observed.sends.len() == 2
+                        && observed.send_results == 2
+                }) && this.event_count == 1
+                    && this.consumed_count == 1
+                    && this.quiesced_count == 1
+                    && this.event_release_count == 1
+                    && compat.native_storage_is_quiescent(window)
+            },
+        );
+        self.command("ROUTE_REQUEST_NEGATIVES");
+        let negatives = self.read_control();
+        let negative: Value = serde_json::from_str(
+            negatives
+                .strip_prefix("ROUTE_REQUEST_NEGATIVES ")
+                .expect("real wrong-document replies"),
+        )
+        .expect("native refusal report");
+        for key in ["stale", "wrongView"] {
+            assert_eq!(
+                negative[key], "HOST_SETTLED_STALE",
+                "Host returned its bounded no-effect stale result for {key}"
+            );
+        }
+        let code = negative["denied"]
+            .as_str()
+            .expect("Host denied ungranted reply");
+        assert!(
+            code.starts_with("KELD-"),
+            "a live document with an ungranted topic must produce a typed Host refusal"
+        );
+        while self.pump() {}
+        assert_eq!(
+            self.event_count, 1,
+            "stale or denied reply cannot replay mainResp"
+        );
+        assert_eq!(self.event_release_count, 1, "stale reply cannot mint DATA");
+        assert!(
+            compat.native_storage_is_quiescent(window),
+            "stale and wrong-view replies retain no native DATA"
+        );
+        self.command("ROUTE_REQUEST_REPORT");
+        let line = self.read_control();
+        let report: Value = serde_json::from_str(
+            line.strip_prefix("ROUTE_REQUEST_REPORT ")
+                .expect("real Bun ipcMain and original callback report"),
+        )
+        .expect("actual real app report");
+        assert_eq!(report["main_requests"], 1);
+        assert_eq!(report["page_acknowledgments"], 1);
+        assert_eq!(report["local_reply_refusals"], 1);
+        assert_eq!(report["req_id"], 1);
+        assert_eq!(report["url"], self.uri);
+        assert_eq!(report["origin"], "file://");
+        assert_eq!(report["window_id"], window.id.0);
+        assert_eq!(
+            report["window_incarnation"],
+            window.incarnation.0.to_string()
+        );
+        println!(
+            "KELD_CORE_REQUEST_ROUNDTRIP_OBSERVED exact_renderer_request=1 actual_bun_ipc_main=1 original_main_resp_callback=1 callback_ack=1 stale_no_replay=2 actual_event_releases=1 native_quiescent=true"
+        );
+    }
+
     pub(super) fn run(mut self) {
-        self.subscribe("SUBSCRIBE_WINDOW");
+        // The selected Electron adapter owns its own canonical Window/Compat
+        // subscriptions during Runtime Init; the manual fixture subscribes here.
+        if self.request_roundtrip.is_none() {
+            self.subscribe("SUBSCRIBE_WINDOW");
+        }
         self.ready
             .recv_timeout(BOUND)
             .expect("actual selected desktop Ready");
@@ -560,7 +700,28 @@ impl Controller {
                     .expect("u64 incarnation"),
             ),
         });
-        self.subscribe("SUBSCRIBE_COMPAT");
+        if self.request_roundtrip.is_some() {
+            // A structural scope alone has no native authority. The actual
+            // role witness must reject a different reader allocation.
+            let foreign = PrimaryCallerContext {
+                reader_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                ..self.caller.clone()
+            };
+            let window = self.window.expect("real original Window pair");
+            let admitted = self
+                .handle
+                .renderer_role_scope(&foreign)
+                .map(|scope| scope.for_window(window));
+            assert!(
+                admitted.is_none_or(|witness| !witness.try_admit_native(&mut || {
+                    panic!("foreign Runtime reader acquired original native role");
+                })),
+                "foreign Runtime allocation reached original renderer route"
+            );
+        }
+        if self.request_roundtrip.is_none() {
+            self.subscribe("SUBSCRIBE_COMPAT");
+        }
         let load = json!({
             "variant": "LoadUrl", "window": created["window"], "uri": self.uri
         });
@@ -641,7 +802,9 @@ impl Controller {
                 },
             );
         }
-        self.subscribe("SUBSCRIBE_COMPAT");
+        if self.request_roundtrip.is_none() {
+            self.subscribe("SUBSCRIBE_COMPAT");
+        }
         self.handle
             .service_renderer_native_capacity()
             .expect("idempotent subscription source turn");
@@ -651,7 +814,9 @@ impl Controller {
             "KELD_CORE_NATIVE_ROUTE_DISPOSED paid_routes=1 native_storage_quiescent=true duplicate_subscribe_no_route=true"
         );
 
-        if self.roundtrip.is_some() {
+        if self.request_roundtrip.is_some() {
+            self.finish_request_roundtrip();
+        } else if self.roundtrip.is_some() {
             self.finish_roundtrip();
         } else {
             let (held, resume) = self
