@@ -40,9 +40,9 @@ impl WindowsDistributionQualification {
 
 /// Fixed `x86_64` Windows providers, independent of the exact Host-image receipt.
 /// The release owner enables this tuple only after its required acceptance receipts.
-/// Local draft: canonical SDK a3f70d52a2ae7f199106f4b4a6d59513bc8abc51;
-/// measured provider bytes only. Ordinary original-graph startup remains
-/// refused until independent native qualification and a fresh exact stage.
+/// Local candidate: canonical SDK 6f337967b33d4184822b85bcb696a34683c9c1fc;
+/// GH-528 approved original Create waiter restoration. Exact retained provider
+/// bytes were independently measured; native product qualification is separate.
 #[must_use]
 pub const fn qualified_windows_distribution() -> Option<WindowsDistributionQualification> {
     #[cfg(all(target_arch = "x86_64", target_env = "msvc"))]
@@ -56,9 +56,9 @@ pub const fn qualified_windows_distribution() -> Option<WindowsDistributionQuali
                     0xcc, 0xa3, 0x75, 0x10, 0x0c, 0xa8,
                 ],
                 [
-                    0xb9, 0x78, 0x93, 0x81, 0x57, 0xce, 0x21, 0xde, 0x17, 0xa8, 0x69, 0x44, 0x6a,
-                    0x0c, 0x64, 0x3e, 0x81, 0x9b, 0x4f, 0xdb, 0x63, 0xd0, 0x41, 0x35, 0xaa, 0xe9,
-                    0xfd, 0x4a, 0x5a, 0x44, 0xa6, 0x0b,
+                    0x34, 0xd4, 0x64, 0x89, 0x4b, 0x9b, 0x96, 0xd6, 0xed, 0x1c, 0x8a, 0x7b, 0x71,
+                    0xee, 0x64, 0xe2, 0x0b, 0x98, 0x58, 0xf2, 0x9d, 0x03, 0x4f, 0xe0, 0xc4, 0x04,
+                    0x97, 0x42, 0x46, 0xd4, 0xfc, 0x12,
                 ],
                 [
                     0xeb, 0x8e, 0x17, 0xc8, 0xf7, 0x28, 0x3f, 0xe3, 0x30, 0x95, 0x26, 0x49, 0x9d,
