@@ -69,17 +69,14 @@ const rendererMessage = encodeCompatControlEvent({
   topic: "roundtrip",
   payload: encodeEndpointArguments([{ request: 17 }]),
 });
-// Opt-in, knowingly RED until the independent reentrant transport owner
-// reviews the controlled authenticated peer result. Never silently weaken the
-// regular compatibility suite or claim a native HWND was exercised.
-const gh531Reentrant = process.env.KELD_TEST_GH531_REENTRANT === "1";
+// The controlled peer proves nested WorkerLink settlement and exact logical
+// tombstones. Native HWND retirement remains a separate physical test.
 for (const mode of [
   "accept",
   "refuse",
   "delivery",
-  ...(gh531Reentrant
-    ? (["reentrant-destroy", "reentrant-destroy-coalesced"] as const)
-    : []),
+  "reentrant-destroy",
+  "reentrant-destroy-coalesced",
   "live",
   "receipt-timeout",
   "receipt-worker-first",
@@ -505,13 +502,9 @@ for (const mode of [
             return;
           }
           if (mode === "delivery" || mode.startsWith("reentrant-destroy")) {
-            if (mode.startsWith("reentrant-destroy")) {
-              console.error("GH531_HOST_AWAIT_CALLBACK_ENTERED");
-              assert.deepEqual(await message(), {
-                kind: "reentrant-destroy-entered",
-              });
-              console.error("GH531_HOST_CALLBACK_ENTERED");
-            }
+            // The nested authenticated CALL is the causal witness. The role's
+            // diagnostic process.send() can be buffered while its main thread
+            // is parked. Never gate the Host reply on that side-channel.
             const destroy = await next();
             if (mode.startsWith("reentrant-destroy"))
               console.error("GH531_HOST_RECEIVED_DESTROY", destroy.header.corr);
@@ -588,6 +581,12 @@ for (const mode of [
                 console.error(
                   "GH531_HOST_WROTE_DESTROYED_AND_REPLY coalesced=false",
                 );
+            }
+            if (mode.startsWith("reentrant-destroy")) {
+              assert.deepEqual(await message(), {
+                kind: "reentrant-destroy-entered",
+              });
+              console.error("GH531_HOST_CALLBACK_ENTERED_AFTER_WIRE_REPLY");
             }
           } else if (mode === "live") {
             const sent = await next();

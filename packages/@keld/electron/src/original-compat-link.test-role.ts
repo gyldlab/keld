@@ -307,6 +307,7 @@ try {
             gh531TransportSnapshot("AFTER_TIMEOUT");
             throw error; // preserve real KELD-IPC-006; never fake success
           }
+          assert.equal(Atomics.load(words, WORKER_LINK_TEST_WORDS.CLAIMED), 1);
           assert.equal(owned.isDestroyed(), true);
           assert.equal(closedEvents, 1);
           assert.equal(originalContents?.isDestroyed(), false);
