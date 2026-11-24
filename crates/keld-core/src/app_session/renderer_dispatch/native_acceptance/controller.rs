@@ -43,6 +43,7 @@ pub(super) struct Controller {
     numeric: Option<NumericCase>,
     numeric_input_count: usize,
     numeric_terminal_count: usize,
+    replay_b_requested: bool,
     window: Option<WindowRef>,
     committed: Option<CheckedNativeDocumentLease>,
     registered: Option<CheckedNativeDocumentLease>,
@@ -105,6 +106,7 @@ impl Controller {
             numeric,
             numeric_input_count: 0,
             numeric_terminal_count: 0,
+            replay_b_requested: false,
             window: None,
             committed: None,
             registered: None,
@@ -220,7 +222,24 @@ impl Controller {
 
     fn observe_fact(&mut self, context: NativeNavigationContext, fact: OriginalNavigationFact) {
         if let OriginalNavigationFact::Committed { document, .. } = &fact {
-            assert!(self.committed.is_none(), "one actual fixture navigation");
+            if self.replay_b_requested {
+                let old = self.committed.as_ref().expect("A was genuinely committed");
+                assert!(!old.is_current(), "B's native commit revoked original A");
+                assert!(
+                    document.stamp().observed_generation() > old.stamp().observed_generation(),
+                    "B is a distinct actual native committed document",
+                );
+                println!(
+                    "KELD_CORE_NUMERIC_REPLAY_RECOMMITTED A_revoked=true A_gen={} B_gen={}",
+                    old.stamp().observed_generation(),
+                    document.stamp().observed_generation(),
+                );
+                self.registered = None;
+                self.finished = false;
+                self.writer_held = false;
+            } else {
+                assert!(self.committed.is_none(), "one actual fixture navigation");
+            }
             let (held, resume) = self
                 .handle
                 .primary_writer_owner()
@@ -256,7 +275,12 @@ impl Controller {
             } => {
                 assert!(matches!(
                     self.numeric,
-                    Some(NumericCase::Allow | NumericCase::HeldReply)
+                    Some(
+                        NumericCase::Allow
+                            | NumericCase::HeldReply
+                            | NumericCase::Replay
+                            | NumericCase::Iframe
+                    )
                 ));
                 let document = self
                     .committed
@@ -330,11 +354,19 @@ impl Controller {
                 retirement,
                 control,
             } => {
+                if self.numeric == Some(NumericCase::Replay) && !*ready {
+                    assert!(
+                        self.replay_b_requested,
+                        "retirement must follow the actual successor navigation",
+                    );
+                    println!("KELD_CORE_NUMERIC_REPLAY_ROUTE_RETIRED old_ready=false");
+                    return;
+                }
                 assert!(
                     self.allow_ready,
                     "ready route preceded the positive WINDOW commit receipt"
                 );
-                assert!(*ready, "first native route must be ready");
+                assert!(*ready, "native route must be ready");
                 assert!(retirement.is_none());
                 assert!(
                     control.is_some(),
@@ -351,8 +383,13 @@ impl Controller {
                 assert_eq!(self.native_observation(), Some((true, true)));
                 self.ready_count += 1;
                 assert_eq!(
-                    self.ready_count, 1,
-                    "duplicate readiness for the same document"
+                    self.ready_count,
+                    if self.numeric == Some(NumericCase::Replay) && self.replay_b_requested {
+                        2
+                    } else {
+                        1
+                    },
+                    "only one positive route may enter each actual document"
                 );
             }
             RendererBridgeOutcome::Event {
@@ -365,7 +402,10 @@ impl Controller {
                 channel,
                 ..
             } => {
-                assert_eq!(self.ready_count, 1);
+                assert_eq!(
+                    self.ready_count,
+                    if self.replay_b_requested { 2 } else { 1 }
+                );
                 assert_ne!(*request, 0);
                 assert!(
                     storage.is_some(),
@@ -480,7 +520,10 @@ impl Controller {
                         RendererBridgeOperation::Registered => {
                             let document =
                                 request.document_lease().expect("actual registration lease");
-                            assert!(self.registered.is_none(), "one actual Registered notice");
+                            assert!(
+                                self.registered.is_none(),
+                                "one Registered per actual native document"
+                            );
                             self.registered = Some(document.clone());
                             println!(
                                 "KELD_CORE_NATIVE_REGISTERED view={:?} generation={} current={}",
@@ -625,11 +668,38 @@ impl Controller {
             self.numeric.is_some(),
             "only numeric fixture can enter Invoke"
         );
-        assert_eq!(self.ready_count, 1, "numeric call needs registered route");
+        assert_eq!(
+            self.ready_count,
+            if self.replay_b_requested { 2 } else { 1 },
+            "numeric call needs the current registered native route",
+        );
         let document = self
             .committed
             .as_ref()
             .expect("actual native numeric document");
+        if self.numeric == Some(NumericCase::Replay) {
+            // B is held by the real paid-route Ready publication. The
+            // scheduler must have rejected saved A COM args in that SAME
+            // creating-STA turn, before B can enter any Core/Bun effect.
+            let (saved_a_generation, refused_on_b_generation) =
+                keld_wv::webview2::original_numeric_replay_observation_for_test();
+            assert!(
+                saved_a_generation != 0,
+                "real A native COM callback was not held"
+            );
+            assert_eq!(
+                refused_on_b_generation,
+                document.stamp().observed_generation(),
+                "B cannot enter before the scheduled saved-A callback was refused after its paid route",
+            );
+            assert_eq!(
+                self.numeric_input_count, 0,
+                "scheduled A must create no numeric Core effect",
+            );
+            println!(
+                "KELD_CORE_NUMERIC_REPLAY_B_INPUT_ORDER saved_A_refused_first=true B_paid_route=true one_B_effect=true"
+            );
+        }
         assert!(
             request
                 .document_lease()
@@ -657,8 +727,9 @@ impl Controller {
 
     fn observe_roundtrip_input(&mut self, request: &RendererBridgeRequest) {
         assert_eq!(
-            self.ready_count, 1,
-            "no preflight or Send before paid route"
+            self.ready_count,
+            if self.replay_b_requested { 2 } else { 1 },
+            "no preflight or Send before current paid route"
         );
         let document = self.committed.as_ref().expect("actual committed document");
         assert!(request.document_lease().unwrap().same_binding(document));
@@ -788,6 +859,100 @@ impl Controller {
             self.read_control(),
             "ROUTE_NUMERIC_RELEASED",
             "release the one original authenticated Bun response",
+        );
+    }
+
+    /// The same actual managed WebView2 receives a second Host LoadUrl, which
+    /// revokes A and commits B. No fixture constructs or edits a document
+    /// witness; all generations come from actual ContentLoading callbacks.
+    fn recommit_numeric_document_b(&mut self, window: &Value) {
+        assert_eq!(self.numeric, Some(NumericCase::Replay));
+        let old = self.committed.as_ref().expect("actual A committed").clone();
+        assert!(
+            old.is_current(),
+            "A was genuinely valid before the second load"
+        );
+        assert_eq!(self.ready_count, 1, "A had exactly one paid native route");
+        // A has already sent a REAL WebMessageReceived callback. The opt-in
+        // WV fixture retained its native COM args before they could enter Core.
+        let a_generation = old.stamp().observed_generation();
+        self.wait_until(
+            "actual A native COM callback held before navigation",
+            |_| {
+                keld_wv::webview2::original_numeric_replay_observation_for_test()
+                    == (a_generation, 0)
+            },
+        );
+        assert_eq!(
+            self.numeric_input_count, 0,
+            "held actual A caused no Core Echo"
+        );
+        self.replay_b_requested = true;
+        self.allow_ready = false;
+        self.finished = false;
+        self.writer_held = false;
+        // Same frozen graph entry, distinct test-only query. This is a
+        // genuine Host LoadUrl; the page selects B without relying on the
+        // browser preserving window.name across file-scheme navigation.
+        self.uri.push_str("?__keld_w1_replay_b=1");
+        let load = json!({
+            "variant": "LoadUrl",
+            "window": window,
+            "uri": self.uri,
+        });
+        self.command(&format!("ROUTE_WINDOW {load}"));
+        self.wait_until(
+            "second real native commit held before Window write",
+            |this| {
+                this.writer_held
+                    && this.committed.as_ref().is_some_and(|b| {
+                        b.stamp().observed_generation() > old.stamp().observed_generation()
+                    })
+                    && this.native_observation() == Some((true, false))
+            },
+        );
+        assert!(!old.is_current(), "A remained revoked across B");
+        assert!(
+            self.committed
+                .as_ref()
+                .expect("B actual lease")
+                .same_binding(self.registered.as_ref().expect("B actual Registered lease"))
+        );
+        self.handle
+            .service_renderer_native_capacity()
+            .expect("second real native route held before its Window receipt");
+        while self.pump() {}
+        assert_eq!(
+            self.ready_count, 1,
+            "B cannot publish a route before its own native Window receipt",
+        );
+        self.allow_ready = true;
+        self.resume
+            .take()
+            .expect("actual B writer held")
+            .send(())
+            .expect("release B receipt on original writer");
+        self.wait_until("second actual native Finished", |this| this.finished);
+        assert_eq!(self.window_reply()["variant"], "Loaded");
+        self.wait_until("second actual native paid route", |this| {
+            this.ready_count == 2
+        });
+        assert!(!old.is_current());
+        let b_generation = self
+            .committed
+            .as_ref()
+            .expect("real B document")
+            .stamp()
+            .observed_generation();
+        self.wait_until(
+            "saved actual A COM arguments refused after B paid route",
+            |_| {
+                keld_wv::webview2::original_numeric_replay_observation_for_test()
+                    == (a_generation, b_generation)
+            },
+        );
+        println!(
+            "KELD_CORE_NUMERIC_REPLAY_B_READY A_retired=true B_current=true B_registered=true B_paid_route_live=true paid_routes=2 scheduled_saved_A_refused_exactly=true new_generation=true"
         );
     }
 
@@ -1092,6 +1257,9 @@ impl Controller {
             "KELD_CORE_NATIVE_ROUTE_DISPOSED paid_routes=1 native_storage_quiescent=true duplicate_subscribe_no_route=true"
         );
 
+        if self.numeric == Some(NumericCase::Replay) {
+            self.recommit_numeric_document_b(&created["window"]);
+        }
         if self.request_roundtrip.is_some() {
             self.finish_request_roundtrip();
         } else if self.roundtrip.is_some() {

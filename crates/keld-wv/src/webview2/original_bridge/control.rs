@@ -238,6 +238,11 @@ impl OriginalBridge {
                 // Actual disposal opens the same position for a retained Host outcome.
                 self.wake();
             }
+            // Scheduled fixture replay is AFTER the actual B Registered
+            // native return and the live paid RouteState post. This same
+            // creating-STA turn completes before B can dispatch a new callback.
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            self.deliver_actual_a_after_b_for_test()?;
             Ok(())
         })();
         if result.is_err() {

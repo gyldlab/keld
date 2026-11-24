@@ -15,6 +15,8 @@ pub(in crate::app_session) fn prepared_numeric_route_source(
     PathBuf,
     GuardSnapshot,
 ) {
+    // A and B both use the SAME unchanged original preload and public Invoke.
+    // Only the separate qualified numeric page is a replay fixture.
     let fixture = Fixture::with_preload(include_bytes!(
         "../../tests/fixtures/core_original_roundtrip_preload.cjs"
     ));
@@ -30,8 +32,28 @@ pub(in crate::app_session) fn prepared_numeric_route_source(
     Fixture::write(
         &fixture.root,
         "client/assets/nested/numeric-echo.js",
-        include_bytes!("../../tests/fixtures/core_numeric_invoke_page.js"),
+        match numeric_case {
+            "replay" => {
+                include_bytes!("../../tests/fixtures/core_numeric_replay_page.js").as_slice()
+            }
+            "iframe" => {
+                include_bytes!("../../tests/fixtures/core_numeric_iframe_csp_page.js").as_slice()
+            }
+            _ => include_bytes!("../../tests/fixtures/core_numeric_invoke_page.js").as_slice(),
+        },
     );
+    if numeric_case == "iframe" {
+        Fixture::write(
+            &fixture.root,
+            "client/assets/nested/foreign-frame.html",
+            b"<!doctype html><html><body>Foreign frame<script src=\"foreign-frame.js\"></script></body></html>",
+        );
+        Fixture::write(
+            &fixture.root,
+            "client/assets/nested/foreign-frame.js",
+            include_bytes!("../../tests/fixtures/core_numeric_foreign_frame.js"),
+        );
+    }
     Fixture::write(
         &fixture.root,
         ORIGINAL_RUNTIME_ENTRY_PATH,

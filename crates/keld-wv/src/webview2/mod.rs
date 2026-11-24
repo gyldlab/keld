@@ -65,6 +65,8 @@ mod original_bootstrap;
 pub(crate) mod original_bridge;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 pub use original_bridge::original_local_call_observation_for_test;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+pub use original_bridge::original_numeric_replay_observation_for_test;
 mod original_callbacks;
 mod original_load;
 mod original_navigation;
