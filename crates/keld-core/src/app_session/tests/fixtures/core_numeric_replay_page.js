@@ -26,8 +26,12 @@
       return;
     }
 
-    // B's independent Host-minted epoch is automatically used by this
-    // unchanged public API. The old A COM message cannot create a Bun effect.
+    // B's public Invoke is HELD until the production paid-route Ready
+    // notification, not merely a native commit or a page timer. The native
+    // creating-STA completes the scheduled saved-A stale rejection before
+    // dispatching this new WebMessageReceived. Core explicitly rejects a B
+    // request if the scheduler's exact stale witness is not already set.
+    // No new page-visible Host grant or test-only numeric bypass is exposed.
     window.keld.invoke(1, bytes).then(
       (actual) => {
         if (

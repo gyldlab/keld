@@ -584,6 +584,29 @@ impl Controller {
             .committed
             .as_ref()
             .expect("actual native numeric document");
+        if self.numeric == Some(NumericCase::Replay) {
+            // B is held by the real paid-route Ready publication. The
+            // scheduler must have rejected saved A COM args in that SAME
+            // creating-STA turn, before B can enter any Core/Bun effect.
+            let (saved_a_generation, refused_on_b_generation) =
+                keld_wv::webview2::original_numeric_replay_observation_for_test();
+            assert!(
+                saved_a_generation != 0,
+                "real A native COM callback was not held"
+            );
+            assert_eq!(
+                refused_on_b_generation,
+                document.stamp().observed_generation(),
+                "B cannot enter before the scheduled saved-A callback was refused after its paid route",
+            );
+            assert_eq!(
+                self.numeric_input_count, 0,
+                "scheduled A must create no numeric Core effect",
+            );
+            println!(
+                "KELD_CORE_NUMERIC_REPLAY_B_INPUT_ORDER saved_A_refused_first=true B_paid_route=true one_B_effect=true"
+            );
+        }
         assert!(
             request
                 .document_lease()
@@ -800,12 +823,15 @@ impl Controller {
             .expect("real B document")
             .stamp()
             .observed_generation();
-        self.wait_until("held actual A callback refused after B commit", |_| {
-            keld_wv::webview2::original_numeric_replay_observation_for_test()
-                == (a_generation, b_generation)
-        });
+        self.wait_until(
+            "saved actual A COM arguments refused after B paid route",
+            |_| {
+                keld_wv::webview2::original_numeric_replay_observation_for_test()
+                    == (a_generation, b_generation)
+            },
+        );
         println!(
-            "KELD_CORE_NUMERIC_REPLAY_B_READY A_retired=true B_current=true paid_routes=2 actual_A_COM_refused_after_B=true new_generation=true"
+            "KELD_CORE_NUMERIC_REPLAY_B_READY A_retired=true B_current=true B_registered=true B_paid_route_live=true paid_routes=2 scheduled_saved_A_refused_exactly=true new_generation=true"
         );
     }
 

@@ -106,7 +106,7 @@ fn install_message(owner: &Rc<OriginalBridge>) -> windows::core::Result<()> {
                 // SAME production sender identity; no Host/Guard bypass.
                 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
                 if owner
-                    .hold_actual_a_callback_for_test(args)
+                    .hold_actual_a_callback_for_test(args, identity)
                     .map_err(|_| windows::core::Error::from(E_INVALIDARG))?
                 {
                     return Ok(());

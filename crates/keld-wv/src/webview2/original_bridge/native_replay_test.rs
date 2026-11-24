@@ -1,7 +1,7 @@
-//! Native-only debug fixture: retain one REAL A WebMessageReceived COM event
-//! until the same WebView2 has committed B. Never built into release products.
-//! The single production capture path still makes the eventual admission
-//! decision: no extra Host/Guard/Runtime authority or fabricated event args.
+//! Native-only debug fixture: schedule replay of SAVED genuine A COM args
+//! after B is registered, live, current, and has a paid route. This is NOT a
+//! spontaneous late OS callback. Never built into release products; normal
+//! production capture decides, with no added Host/Guard/Runtime authority.
 use super::super::native_text::read_task_text;
 use super::{OriginalBridge, WvError, failure};
 use crate::renderer_contract::CheckedNativeDocumentLease;
@@ -25,11 +25,51 @@ pub(super) struct HeldA {
     envelope: String,
     epoch: String,
     generation: u32,
+    sender_identity: usize,
     document: CheckedNativeDocumentLease,
 }
 
 fn enabled() -> bool {
     std::env::var_os("KELD_TEST_WINDOWS_CORE_NUMERIC").is_some_and(|v| v == "replay")
+}
+
+/// Strict failure oracle: a generic KELD-WV-011 is NOT evidence of the stale
+/// document/sequence check. Source, parser and lifecycle failures fail W3 P1.
+const EXACT_STALE_DETAIL: &str =
+    "numeric Invoke lacks its single current registered document or sequence";
+
+fn exact_stale_document_refusal(error: &WvError) -> bool {
+    matches!(
+        error,
+        WvError::RendererBridge { detail } if detail.as_str() == EXACT_STALE_DETAIL
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EXACT_STALE_DETAIL, exact_stale_document_refusal};
+    use crate::WvError;
+
+    #[test]
+    fn native_scheduled_a_replay_requires_exact_stale_reason_not_any_wv011() {
+        assert!(exact_stale_document_refusal(&WvError::RendererBridge {
+            detail: EXACT_STALE_DETAIL.into(),
+        }));
+        for unrelated in [
+            "numeric Invoke has no current authenticated Runtime route",
+            "native message URL is not the selected source document",
+            "numeric Invoke document owner is borrowed",
+            "retired selected bridge refuses native input",
+            "numeric Invoke lacks its single current registered document",
+        ] {
+            assert!(
+                !exact_stale_document_refusal(&WvError::RendererBridge {
+                    detail: unrelated.into(),
+                }),
+                "a nonstale KELD-WV-011 must not qualify delayed A replay",
+            );
+        }
+    }
 }
 
 /// The original COM sender identity has already passed the production
@@ -51,6 +91,7 @@ impl OriginalBridge {
     pub(super) fn hold_actual_a_callback_for_test(
         &self,
         args: &ICoreWebView2WebMessageReceivedEventArgs,
+        sender_identity: usize,
     ) -> Result<bool, WvError> {
         if !enabled() {
             return Ok(false);
@@ -108,76 +149,125 @@ impl OriginalBridge {
             envelope,
             epoch: epoch.to_owned(),
             generation,
+            sender_identity,
             document,
         });
         HELD_A_GENERATION.store(generation, Ordering::Release);
         println!(
-            "KELD_WV_REPLAY_HELD_ACTUAL_A_CALLBACK same_sender=true real_com_args=true A_gen={generation} pending_core_calls=0"
+            "KELD_WV_REPLAY_SAVED_A_CAPTURED real_native_callback=true sender_identity_retained=true real_com_args=true A_gen={generation} pending_core_calls=0"
         );
         Ok(true)
     }
 
-    /// Called only from the existing creating-STA service turn after the
-    /// genuine B commit. The original production capture must reject the
-    /// retained A COM callback; any acceptance or COM read failure is fatal.
+    /// Schedule the SAVED A COM arguments through the ordinary production
+    /// capture path only after B's actual Registered return and paid ready
+    /// RouteState post. This is NOT a spontaneous late WebView2 callback.
+    /// B's page uses the existing paid-route Ready event; the scheduler runs
+    /// in the same creating-STA turn before that queued JS event can post B.
     pub(super) fn deliver_actual_a_after_b_for_test(&self) -> Result<(), WvError> {
         if !enabled() || self.native_replay_held.borrow().is_none() {
             return Ok(());
         }
-        // Between Host begin-load and B's native commit, the original A
-        // lease is already revoked but no B lease exists. Keep the REAL A
-        // COM args retained throughout this legitimate gap.
-        let Some(current) = self
-            .navigation
-            .try_borrow()
-            .map_err(|_| failure("test B document borrowed"))?
-            .current_document()
-        else {
-            return Ok(());
-        };
         let old_generation = self
             .native_replay_held
             .borrow()
             .as_ref()
-            .ok_or_else(|| failure("test retained A record vanished"))?
+            .ok_or_else(|| failure("test saved A COM arguments vanished"))?
             .generation;
-        let new_generation = current.stamp().observed_generation();
-        if new_generation <= old_generation {
-            return Ok(());
-        }
+        // Begin-load revokes A before B exists. A plain B native commit is
+        // NOT sufficient: preserve the original COM arguments until B is
+        // Registered, its AppRegistered post returned, and paid route is live.
+        let (current, b_generation, current_epoch) = {
+            let nav = self
+                .navigation
+                .try_borrow()
+                .map_err(|_| failure("test B native owner borrowed"))?;
+            let Some(current) = nav.current_document() else {
+                return Ok(());
+            };
+            let b_generation = current.stamp().observed_generation();
+            if b_generation <= old_generation {
+                return Ok(());
+            }
+            let state = self
+                .state
+                .try_borrow()
+                .map_err(|_| failure("test B registered/role owner borrowed"))?;
+            let epoch = state.epoch()?;
+            let registered = state.binding.registered()
+                && state.binding.registration_notice().is_none()
+                && state.matches(nav.document(), &current, &epoch, true)
+                && state
+                    .startup
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.received(&state.binding, nav.document()));
+            let paid_role = nav.host_role().is_some_and(|creator| {
+                creator.is_live()
+                    && state.binding.route_role().is_some_and(|paid| {
+                        paid.is_live()
+                            && paid.same_role(creator)
+                            && state.binding.role_current(paid)
+                    })
+            });
+            if !current.is_current()
+                || !current.belongs_to_owner(nav.document())
+                || !registered
+                || !paid_role
+            {
+                return Ok(());
+            }
+            if state.numeric.is_some() || state.numeric_last != 0 {
+                return Err(failure(
+                    "test B numeric entered before scheduled A stale refusal",
+                ));
+            }
+            (current, b_generation, epoch)
+        };
         let held = self
             .native_replay_held
             .borrow_mut()
             .take()
-            .ok_or_else(|| failure("test retained COM callback was lost"))?;
+            .ok_or_else(|| failure("test saved A COM arguments lost at scheduling"))?;
         if held.document.is_current() || !current.is_current() {
-            return Err(failure("test native A/B document lifetime fence failed"));
+            return Err(failure("test saved A/B document lifetime fence failed"));
         }
-        let current_epoch = self
-            .state
-            .try_borrow()
-            .map_err(|_| failure("test B binding borrowed"))?
-            .epoch()?;
+        // The original event callback recorded this canonical sender only
+        // AFTER the ordinary WebMessageReceived sender-identity check. Compare
+        // that same pointer to this still-retained selected top-view identity.
+        let (_, current_sender_identity, _) = self.resource.original_post_target();
+        if held.sender_identity != current_sender_identity {
+            return Err(failure(
+                "test saved A callback changed native sender identity",
+            ));
+        }
         if &current_epoch[..] == held.epoch.as_bytes() {
             return Err(failure("test B reused A's Host-minted epoch"));
         }
         let (actual_source, actual_envelope) = read_actual(&held.args)?;
         if actual_source != held.source || actual_envelope != held.envelope {
-            return Err(failure(
-                "test original A COM arguments changed after B commit",
-            ));
+            return Err(failure("test saved A COM Source or payload changed"));
         }
-        // The actual callback Source belongs to A and the actual document epoch
-        // was valid for A. There is deliberately NO fixture-created replacement.
-        let refusal = self.receive_message_on_ui(&held.args);
-        let Err(error) = refusal else {
-            return Err(failure("old actual A COM callback entered B after commit"));
-        };
-        println!(
-            "KELD_WV_REPLAY_DELAYED_A_REFUSED actual_A_COM=true A_retired=true B_current=true A_gen={} B_gen={} no_core_entry=true cause={error}",
-            held.generation, new_generation,
-        );
-        REFUSED_ON_B_GENERATION.store(new_generation, Ordering::Release);
+        // Deliberately use the unchanged production receive admission. Only
+        // its EXACT typed KELD-WV-011 stale-document/sequence reason counts:
+        // no unrelated parser, Source, ownership, or native failure may pass.
+        match self.receive_message_on_ui(&held.args) {
+            Err(error) if exact_stale_document_refusal(&error) => {
+                println!(
+                    "KELD_WV_REPLAY_SCHEDULED_SAVED_A_REFUSED original_A_COM=true original_sender_identity=true B_registered=true B_paid_role_live=true B_current=true B_numeric_unentered=true exact_KELD_WV_011_stale=true A_gen={} B_gen={} no_core_entry=true",
+                    held.generation, b_generation,
+                );
+            }
+            Err(error) => {
+                eprintln!("KELD_WV_REPLAY_WRONG_REFUSAL expected_exact_stale=true actual={error}");
+                return Err(failure(
+                    "test saved A received a non-stale KELD-WV-011 refusal",
+                ));
+            }
+            Ok(()) => {
+                return Err(failure("test saved A callback entered registered B"));
+            }
+        }
+        REFUSED_ON_B_GENERATION.store(b_generation, Ordering::Release);
         Ok(())
     }
 
