@@ -43,6 +43,94 @@ pub(super) fn validate_windows_graph_preflight(
     Ok((profile, policy))
 }
 
+/// Local qualification of the owner-approved, bounded Legacy XML development
+/// slice. The exact BOOT8 bytes bind its selected entry, preload, app metadata,
+/// graph and policy. The graph and policy must also be the actual validated
+/// retained inputs, not hashes supplied by the application as authority.
+///
+/// Owner decisions: GH1184/6801094337, GH1185/6798699680, GH1187/6796682432.
+/// Reviewed plan 5e286fddd945a6ccad8a599d938421afaf14f5ea. Independent
+/// 2026-11-23 stage-qualification receipt SHA256
+/// 3a46ed255521e55275b285e3cb55c97a8b32b134d1a5b2a4259a5cfd5b6b83df.
+/// This is a development qualification candidate, not a release, Strict,
+/// installer, generic migration or arbitrary-app approval.
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LegacyGraphIdentity {
+    boot: [u8; 32],
+    graph: [u8; 32],
+    permissions: [u8; 32],
+}
+
+#[cfg(windows)]
+const QUALIFIED_LEGACY_XML_DEVELOPMENT: LegacyGraphIdentity = LegacyGraphIdentity {
+    boot: [
+        0x7e, 0x39, 0xc5, 0xdb, 0xfb, 0x9b, 0xa8, 0xef, 0x8e, 0xd4, 0x24, 0xc4, 0x7b, 0x87, 0xaa,
+        0x94, 0x86, 0xd5, 0x53, 0xc9, 0x12, 0xf5, 0x75, 0x21, 0xe9, 0xb3, 0xbf, 0x4c, 0x6f, 0x2b,
+        0x1d, 0xe1,
+    ],
+    graph: [
+        0x9c, 0x84, 0x95, 0x7a, 0xee, 0x7d, 0xe8, 0x57, 0x37, 0xb7, 0x09, 0xa9, 0x9a, 0xc2, 0x89,
+        0x34, 0x85, 0xc8, 0x78, 0x5a, 0x29, 0x59, 0x73, 0xa6, 0x4e, 0xd0, 0x01, 0x41, 0x27, 0x2b,
+        0x3b, 0xcc,
+    ],
+    permissions: [
+        0x47, 0xcc, 0xfd, 0x12, 0xd0, 0x81, 0x62, 0x75, 0xe8, 0x31, 0x22, 0x6a, 0xa4, 0x1b, 0xa0,
+        0xb1, 0x9a, 0x2c, 0x6a, 0x24, 0x14, 0x0e, 0x41, 0x4b, 0xe5, 0xe4, 0x8a, 0x9f, 0x88, 0xfc,
+        0x15, 0xf6,
+    ],
+};
+
+#[cfg(windows)]
+fn require_qualified_legacy_graph(identity: LegacyGraphIdentity) -> Result<(), HostAppError> {
+    if identity != QUALIFIED_LEGACY_XML_DEVELOPMENT {
+        return Err(super::app_detail(
+            "Windows development graph startup",
+            "the retained BOOT8, graph and permissions are outside the independently qualified Legacy XML development selection",
+        ));
+    }
+    Ok(())
+}
+
+/// Called only on a validated schema-8 development graph after explicit
+/// Legacy profile validation. The canonical graph owner and verified manifest
+/// supply these facts; neither the project nor an environment variable can
+/// select the qualification. This does not supply native or Runtime authority.
+#[cfg(windows)]
+pub(super) fn validate_qualified_legacy_graph(
+    boot_sha256: [u8; 32],
+    graph: &super::graph_contract::AdmittedStageGraph,
+    verified: &keld_guard::verified_manifest::VerifiedManifest,
+) -> Result<(), HostAppError> {
+    require_qualified_legacy_graph(LegacyGraphIdentity {
+        boot: boot_sha256,
+        graph: graph.graph_sha256(),
+        permissions: verified.verified_sha256(),
+    })
+}
+
+#[cfg(all(test, windows))]
+mod legacy_graph_qualification_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_graph_admission_requires_each_exact_qualification_identity() {
+        let approved = QUALIFIED_LEGACY_XML_DEVELOPMENT;
+        assert!(require_qualified_legacy_graph(approved).is_ok());
+
+        let mut wrong_boot = approved;
+        wrong_boot.boot[0] ^= 1;
+        let mut wrong_graph = approved;
+        wrong_graph.graph[0] ^= 1;
+        let mut wrong_policy = approved;
+        wrong_policy.permissions[0] ^= 1;
+        for changed in [wrong_boot, wrong_graph, wrong_policy] {
+            let result = require_qualified_legacy_graph(changed);
+            assert!(result.is_err(), "each identity independently gates startup");
+        }
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(super) fn validate_profile(
     schema: u8,
