@@ -15,6 +15,8 @@ pub(in crate::app_session) fn prepared_numeric_route_source(
     PathBuf,
     GuardSnapshot,
 ) {
+    // A and B both use the SAME unchanged original preload and public Invoke.
+    // Only the separate qualified numeric page is a replay fixture.
     let fixture = Fixture::with_preload(include_bytes!(
         "../../tests/fixtures/core_original_roundtrip_preload.cjs"
     ));
@@ -30,7 +32,11 @@ pub(in crate::app_session) fn prepared_numeric_route_source(
     Fixture::write(
         &fixture.root,
         "client/assets/nested/numeric-echo.js",
-        include_bytes!("../../tests/fixtures/core_numeric_invoke_page.js"),
+        if numeric_case == "replay" {
+            include_bytes!("../../tests/fixtures/core_numeric_replay_page.js").as_slice()
+        } else {
+            include_bytes!("../../tests/fixtures/core_numeric_invoke_page.js").as_slice()
+        },
     );
     Fixture::write(
         &fixture.root,

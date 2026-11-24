@@ -228,6 +228,8 @@ impl OriginalBridge {
                 return Err(failure("selected startup bridge is faulted"));
             }
             self.synchronize_commit()?;
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            self.deliver_actual_a_after_b_for_test()?;
             self.flush_registration()?;
             self.flush_pending_event()?;
             self.service_calls_on_ui()?;

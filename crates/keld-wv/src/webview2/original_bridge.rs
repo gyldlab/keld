@@ -12,11 +12,21 @@ mod calls;
 pub fn original_local_call_observation_for_test() -> Option<(u32, u32, u32, bool)> {
     calls::local_call_observation_for_test()
 }
+
+/// Test-only observation of an actual held A COM callback and its B refusal.
+/// Both values are zero for every unrelated application or test mode.
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+#[must_use]
+pub fn original_numeric_replay_observation_for_test() -> (u32, u32) {
+    native_replay_test::observation()
+}
 mod capture;
 mod control;
 mod current;
 mod event;
 mod installer;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+mod native_replay_test;
 mod numeric;
 mod post;
 mod route;
@@ -66,6 +76,8 @@ pub(super) struct OriginalBridge {
     driving: Cell<bool>,
     retired: Cell<bool>,
     faulted: Cell<bool>,
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    native_replay_held: RefCell<Option<native_replay_test::HeldA>>,
     _metadata: RetainedByteCredit,
 }
 
@@ -121,6 +133,8 @@ impl OriginalBridge {
             driving: Cell::new(false),
             retired: Cell::new(false),
             faulted: Cell::new(false),
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            native_replay_held: RefCell::new(None),
             _metadata: metadata,
         }))
     }
@@ -181,6 +195,8 @@ impl OriginalBridge {
 
     pub(super) fn retire_on_ui(&self) -> Result<(), WvError> {
         self.retired.set(true);
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        self.clear_replay_on_close_for_test();
         self.state
             .try_borrow_mut()
             .map_err(|_| failure("bridge retirement met retained state borrow"))?
@@ -194,6 +210,8 @@ impl OriginalBridge {
             return;
         }
         self.retired.set(true);
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        self.clear_replay_on_close_for_test();
         self.clear_closed_registrations();
         if !self.driving.get()
             && !self.current.is_empty()
@@ -236,6 +254,10 @@ impl OriginalBridge {
     }
 
     pub(super) fn is_drained(&self) -> bool {
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        if self.native_replay_held.borrow().is_some() {
+            return false;
+        }
         self.retired.get()
             && self.resource.actual_post_controller_closed()
             && !self.installing.get()

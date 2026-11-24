@@ -39,6 +39,7 @@ enum NumericCase {
     Deny,
     ApplicationError,
     HeldReply,
+    Replay,
 }
 
 fn init_failed(error: &HostAppError) -> ! {
@@ -58,7 +59,10 @@ pub(in crate::app_session) fn run_main() {
         Some(value) if value == "deny" => Some(NumericCase::Deny),
         Some(value) if value == "error" => Some(NumericCase::ApplicationError),
         Some(value) if value == "held" => Some(NumericCase::HeldReply),
-        Some(_) => panic!("numeric acceptance selector must be absent, allow, deny, error or held"),
+        Some(value) if value == "replay" => Some(NumericCase::Replay),
+        Some(_) => {
+            panic!("numeric acceptance selector must be absent, allow, deny, error, held or replay")
+        }
     };
     let selected_roundtrip = match std::env::var_os("KELD_TEST_WINDOWS_CORE_ROUNDTRIP") {
         None => false,
@@ -87,6 +91,7 @@ pub(in crate::app_session) fn run_main() {
                 NumericCase::Deny => "deny",
                 NumericCase::ApplicationError => "error",
                 NumericCase::HeldReply => "held",
+                NumericCase::Replay => "replay",
             },
         ),
         None => prepared_original_route_source(name, early_listener, roundtrip),

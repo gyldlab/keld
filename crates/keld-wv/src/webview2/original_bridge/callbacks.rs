@@ -102,6 +102,15 @@ fn install_message(owner: &Rc<OriginalBridge>) -> windows::core::Result<()> {
                     owner.fail("message callback has a foreign native sender");
                     return Err(E_INVALIDARG.into());
                 }
+                // Test-only: retain the genuine A COM args after checking the
+                // SAME production sender identity; no Host/Guard bypass.
+                #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+                if owner
+                    .hold_actual_a_callback_for_test(args)
+                    .map_err(|_| windows::core::Error::from(E_INVALIDARG))?
+                {
+                    return Ok(());
+                }
                 // Canonical malformed/credential/capacity refusal is bounded
                 // pre-entry rejection. Custody faults latch at their owner.
                 owner
