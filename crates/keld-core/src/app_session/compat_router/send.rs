@@ -551,11 +551,11 @@ impl PrimaryRouterHandle {
                     None
                 }
                 Some(Some(failure)) => {
-                    // Preserve the first terminal while still reporting the
-                    // actual writer failure to its original failure owner.
-                    record.select_refusal_once(WvTerminalDisposition::RouteRetired {
-                        certainty: WvDispatchCertainty::OutcomeUnknown,
-                    });
+                    // An early consumer is not proof the physical EVENT
+                    // reached its peer. Select this real write failure even
+                    // after consumer arrival, without overriding an already
+                    // chosen refusal/result or hiding the writer fault.
+                    record.select_failed_writer_retirement();
                     Some(failure)
                 }
                 None => None,

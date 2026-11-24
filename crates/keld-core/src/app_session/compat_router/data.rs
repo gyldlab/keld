@@ -354,6 +354,35 @@ mod tests {
         assert!(!send_reclaimable(true, true, false, true, false));
         assert!(send_reclaimable(true, true, false, true, true));
     }
+
+    #[test]
+    fn actual_writer_failure_after_early_consumer_must_not_wait_on_successful_write() {
+        // The original primary writer supplies this only after a real
+        // RetainedWrite::take_completed(Some(failure)); it does not imply
+        // any forged EVENT receipt, and an early consumer cannot prove
+        // whether the peer ever received the written bytes.
+        assert!(may_record_actual_renderer_consumer(true, false));
+        assert!(!send_completion_ready(
+            false, true, false, false, false, true
+        ));
+        assert_eq!(
+            failed_writer_disposition(false, false),
+            Some(WvTerminalDisposition::RouteRetired {
+                certainty: WvDispatchCertainty::OutcomeUnknown,
+            })
+        );
+        assert!(send_completion_ready(false, true, false, true, false, true));
+        // A prior native-close refusal still wins; the write failure
+        // remains visible separately through report_primary_write_failure.
+        assert_eq!(failed_writer_disposition(false, true), None);
+        assert_eq!(failed_writer_disposition(true, false), None);
+        // The genuine admitted consumer already arrived: after native Send
+        // result, physical DATA reclamation may proceed exactly once.
+        assert!(send_reclaimable(true, true, false, true, true));
+        // The opposite sequence still requires the eventual actual peer
+        // receipt before any admitted DATA storage can be reclaimed.
+        assert!(!send_reclaimable(true, true, false, true, false));
+    }
 }
 
 pub(super) struct PreflightAdmission {
@@ -403,6 +432,19 @@ pub(super) fn may_record_actual_renderer_consumer(admitted: bool, already_seen: 
     admitted && !already_seen
 }
 
+/// RetainedWrite::take_completed reported a physical write failure. A
+/// consumer callback may have run already, but it does not certify that
+/// EVENT's bytes were successfully written. Existing selected refusal and
+/// already-offered terminal are never replaced.
+fn failed_writer_disposition(
+    send_result_offered: bool,
+    previous_refusal: bool,
+) -> Option<WvTerminalDisposition> {
+    (!send_result_offered && !previous_refusal).then_some(WvTerminalDisposition::RouteRetired {
+        certainty: WvDispatchCertainty::OutcomeUnknown,
+    })
+}
+
 pub(super) struct RendererDelivery {
     pub(super) window: WindowRef,
     pub(super) caller: PrimaryCallerContext,
@@ -445,14 +487,27 @@ fn send_reclaimable(
 }
 
 impl RendererDelivery {
-    /// One logical terminal only. A later native close, Guard result,
-    /// retired route or failed write cannot overwrite the first selection.
-    /// Write failure reporting is still performed by the original caller.
+    /// One logical terminal only. A later native close, Guard refusal or
+    /// ordinary route retirement cannot overwrite the first selection.
+    /// A failed physical EVENT write uses its separate stronger selector.
     pub(super) fn select_refusal_once(&mut self, refusal: WvTerminalDisposition) -> bool {
         if self.send_result_offered || self.refused.is_some() || self.consumer.is_some() {
             return false;
         }
         self.refused = Some(refusal);
+        true
+    }
+
+    /// A failed physical writer is stronger than an early consumer callback:
+    /// the latter does not prove the EVENT was actually written. Preserve a
+    /// previously selected refusal/result but never hide the real write fault.
+    pub(super) fn select_failed_writer_retirement(&mut self) -> bool {
+        let Some(terminal) =
+            failed_writer_disposition(self.send_result_offered, self.refused.is_some())
+        else {
+            return false;
+        };
+        self.refused = Some(terminal);
         true
     }
 
