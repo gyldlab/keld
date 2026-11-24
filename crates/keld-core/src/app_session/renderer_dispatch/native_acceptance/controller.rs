@@ -40,6 +40,9 @@ pub(super) struct Controller {
     early_listener: bool,
     roundtrip: Option<RoundtripObservation>,
     request_roundtrip: Option<RequestObservation>,
+    numeric: Option<NumericCase>,
+    numeric_input_count: usize,
+    numeric_terminal_count: usize,
     window: Option<WindowRef>,
     committed: Option<CheckedNativeDocumentLease>,
     registered: Option<CheckedNativeDocumentLease>,
@@ -76,6 +79,7 @@ impl Controller {
         early_listener: bool,
         roundtrip: bool,
         request_roundtrip: bool,
+        numeric: Option<NumericCase>,
     ) -> Self {
         Self {
             handle,
@@ -98,6 +102,9 @@ impl Controller {
             early_listener,
             roundtrip: roundtrip.then(RoundtripObservation::default),
             request_roundtrip: request_roundtrip.then(RequestObservation::default),
+            numeric,
+            numeric_input_count: 0,
+            numeric_terminal_count: 0,
             window: None,
             committed: None,
             registered: None,
@@ -240,6 +247,81 @@ impl Controller {
     fn inspect_outcome(&mut self, outcome: &RendererBridgeOutcome) {
         match outcome {
             RendererBridgeOutcome::ControlCapacity => {}
+            RendererBridgeOutcome::Reply {
+                webview,
+                navigation,
+                request,
+                payload,
+                numeric_result,
+            } => {
+                assert!(matches!(
+                    self.numeric,
+                    Some(NumericCase::Allow | NumericCase::HeldReply)
+                ));
+                let document = self
+                    .committed
+                    .as_ref()
+                    .expect("actual native Echo document");
+                assert_eq!(*webview, document.stamp().view());
+                assert_eq!(
+                    *navigation,
+                    u64::from(document.stamp().observed_generation())
+                );
+                assert!(numeric_result.as_ref().is_some_and(|token| {
+                    token.matches_request(*webview, *navigation, *request, document)
+                }));
+                assert_eq!(
+                    payload,
+                    &[
+                        14, 110, 97, 116, 105, 118, 101, 45, 101, 99, 104, 111, 45, 111, 107, 18
+                    ],
+                    "only authenticated Bun Echo response bytes may be published"
+                );
+                self.numeric_terminal_count += 1;
+                assert_eq!(self.numeric_terminal_count, 1);
+                println!(
+                    "KELD_CORE_NUMERIC_NATIVE_REPLY exact_view=true prepaid=true raw_response=true"
+                );
+            }
+            RendererBridgeOutcome::Error {
+                webview,
+                navigation,
+                request,
+                code,
+                numeric_result,
+                ..
+            } => {
+                assert!(matches!(
+                    self.numeric,
+                    Some(NumericCase::Deny | NumericCase::ApplicationError)
+                ));
+                let document = self
+                    .committed
+                    .as_ref()
+                    .expect("actual native Echo document");
+                assert_eq!(*webview, document.stamp().view());
+                assert_eq!(
+                    *navigation,
+                    u64::from(document.stamp().observed_generation())
+                );
+                assert!(numeric_result.as_ref().is_some_and(|token| {
+                    token.matches_request(*webview, *navigation, *request, document)
+                }));
+                assert_eq!(
+                    code,
+                    if self.numeric == Some(NumericCase::Deny) {
+                        "KELD-GUARD003"
+                    } else {
+                        "KELD-API-001"
+                    }
+                );
+                self.numeric_terminal_count += 1;
+                assert_eq!(self.numeric_terminal_count, 1);
+                println!(
+                    "KELD_CORE_NUMERIC_NATIVE_ERROR case={:?} code={code} exact_view=true prepaid=true",
+                    self.numeric
+                );
+            }
             RendererBridgeOutcome::RouteState {
                 webview,
                 navigation,
@@ -408,12 +490,14 @@ impl Controller {
                             );
                         }
                         RendererBridgeOperation::Consumed { disposition } => {
-                            let expected =
-                                if self.early_listener || self.request_roundtrip.is_some() {
-                                    keld_wv::wv_link::WvConsumerDisposition::Consumed
-                                } else {
-                                    keld_wv::wv_link::WvConsumerDisposition::NoListener
-                                };
+                            let expected = if self.early_listener
+                                || self.request_roundtrip.is_some()
+                                || self.numeric.is_some()
+                            {
+                                keld_wv::wv_link::WvConsumerDisposition::Consumed
+                            } else {
+                                keld_wv::wv_link::WvConsumerDisposition::NoListener
+                            };
                             assert_eq!(*disposition, expected);
                             self.consumed_count += 1;
                             assert_eq!(self.consumed_count, 1);
@@ -426,6 +510,9 @@ impl Controller {
                         RendererBridgeOperation::Preflight { .. }
                         | RendererBridgeOperation::Send { .. } => {
                             self.observe_roundtrip_input(&request);
+                        }
+                        RendererBridgeOperation::Invoke => {
+                            self.observe_numeric_input(&request);
                         }
                         RendererBridgeOperation::Retired => {
                             assert!(!request.document_lease().unwrap().is_current());
@@ -533,6 +620,41 @@ impl Controller {
         }
     }
 
+    fn observe_numeric_input(&mut self, request: &RendererBridgeRequest) {
+        assert!(
+            self.numeric.is_some(),
+            "only numeric fixture can enter Invoke"
+        );
+        assert_eq!(self.ready_count, 1, "numeric call needs registered route");
+        let document = self
+            .committed
+            .as_ref()
+            .expect("actual native numeric document");
+        assert!(
+            request
+                .document_lease()
+                .is_some_and(|lease| lease.same_binding(document))
+        );
+        assert!(
+            request
+                .role_witness()
+                .is_some_and(|role| role.matches(&self.caller.reader_stop))
+        );
+        assert_eq!(request.url(), Some(self.uri.as_str()));
+        assert_eq!(request.origin(), Some("file://"));
+        assert_eq!(request.channel(), keld_ipc::channel_table::ECHO.wire_id());
+        assert_eq!(
+            request.payload(),
+            &[11, 110, 97, 116, 105, 118, 101, 45, 101, 99, 104, 111, 17],
+            "numeric page input was copied without altering Echo bytes"
+        );
+        self.numeric_input_count += 1;
+        assert_eq!(self.numeric_input_count, 1);
+        println!(
+            "KELD_CORE_NUMERIC_NATIVE_INPUT exact_source=true role=true epoch=true bytes=true"
+        );
+    }
+
     fn observe_roundtrip_input(&mut self, request: &RendererBridgeRequest) {
         assert_eq!(
             self.ready_count, 1,
@@ -601,6 +723,74 @@ impl Controller {
         }
     }
 
+    /// Observe a real admitted Echo CALL while the authenticated Bun handler
+    /// holds its reply. The other Runtime identities must not acquire the
+    /// current numeric receive predicate while that CALL remains live.
+    fn release_held_numeric_echo(&mut self) {
+        assert_eq!(self.numeric, Some(NumericCase::HeldReply));
+        self.wait_until(
+            "actual held Bun Echo call with accepted Core correlation",
+            |this| {
+                this.numeric_input_count == 1
+                    && this
+                        .handle
+                        .pending_numeric_reply_corr_for(&this.caller)
+                        .is_some()
+            },
+        );
+        let accepted = self
+            .handle
+            .pending_numeric_reply_corr_for(&self.caller)
+            .expect("one real admitted current Runtime correlation");
+        let foreign_role = PrimaryCallerContext {
+            identity: self.caller.identity,
+            attempt: self.caller.attempt,
+            reader_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let foreign_attempt = PrimaryCallerContext {
+            identity: self.caller.identity,
+            attempt: self.caller.attempt.checked_add(1).expect("fixture attempt"),
+            reader_stop: Arc::clone(&self.caller.reader_stop),
+        };
+        assert_eq!(
+            self.handle.pending_numeric_reply_corr_for(&foreign_role),
+            None,
+            "wrong Runtime reader allocation cannot receive the original Echo",
+        );
+        assert_eq!(
+            self.handle.pending_numeric_reply_corr_for(&foreign_attempt),
+            None,
+            "wrong generation attempt cannot receive the original Echo",
+        );
+        assert_eq!(
+            self.numeric_terminal_count, 0,
+            "no Core native outcome while the actual Bun Echo is withheld",
+        );
+        // Ask for the held witness only after the original Window Load
+        // response has been read; unsolicited lines could overtake that reply.
+        self.command("ROUTE_NUMERIC_WAIT_HELD");
+        assert_eq!(
+            self.read_control(),
+            "ROUTE_NUMERIC_HELD",
+            "Bun must independently report the original blocked Echo handler",
+        );
+        assert_eq!(
+            self.handle.pending_numeric_reply_corr_for(&self.caller),
+            Some(accepted),
+            "pending Echo correlation cannot change while the peer is held",
+        );
+        println!(
+            "KELD_CORE_NUMERIC_HELD_OBSERVED pending_corr_nonzero={} wrong_role_refused=true wrong_attempt_refused=true native_outcomes=0",
+            accepted.0 != 0
+        );
+        self.command("ROUTE_NUMERIC_RELEASE");
+        assert_eq!(
+            self.read_control(),
+            "ROUTE_NUMERIC_RELEASED",
+            "release the one original authenticated Bun response",
+        );
+    }
+
     fn finish_roundtrip(&mut self) {
         let compat = self
             .handle
@@ -614,6 +804,8 @@ impl Controller {
                 this.roundtrip
                     .as_ref()
                     .is_some_and(|observed| observed.send_result)
+                    && (this.numeric.is_none()
+                        || (this.numeric_input_count == 1 && this.numeric_terminal_count == 1))
                     && this.event_count == 1
                     && this.consumed_count == 1
                     && this.quiesced_count == 1
@@ -903,7 +1095,35 @@ impl Controller {
         if self.request_roundtrip.is_some() {
             self.finish_request_roundtrip();
         } else if self.roundtrip.is_some() {
+            if self.numeric == Some(NumericCase::HeldReply) {
+                self.release_held_numeric_echo();
+            }
             self.finish_roundtrip();
+            if let Some(case) = self.numeric {
+                if case == NumericCase::HeldReply {
+                    assert_eq!(
+                        self.handle.pending_numeric_reply_corr_for(&self.caller),
+                        None,
+                        "the real Bun reply must retire receive admission before Close",
+                    );
+                }
+                self.command("ROUTE_NUMERIC_REPORT");
+                let line = self.read_control();
+                let observed: Value = serde_json::from_str(
+                    line.strip_prefix("ROUTE_NUMERIC ")
+                        .expect("authenticated Bun numeric report"),
+                )
+                .expect("bounded numeric Echo counter JSON");
+                assert_eq!(
+                    observed["echo_calls"],
+                    if case == NumericCase::Deny { 0 } else { 1 },
+                    "only a granted numeric channel reaches the Bun Echo handler"
+                );
+                println!(
+                    "KELD_CORE_NUMERIC_RUNTIME_REPORT case={case:?} exact_bun_calls={} renderer_promise_settled=true",
+                    observed["echo_calls"]
+                );
+            }
         } else {
             let (held, resume) = self
                 .handle

@@ -168,6 +168,9 @@ impl OriginalBridge {
             return Ok(false);
         }
         match pending.as_ref() {
+            Some(RendererBridgeOutcome::Reply { .. } | RendererBridgeOutcome::Error { .. }) => {
+                self.attach_numeric_outcome(pending)
+            }
             Some(
                 RendererBridgeOutcome::Preflight { .. } | RendererBridgeOutcome::SendResult { .. },
             ) => self.offer_call_outcome(pending),

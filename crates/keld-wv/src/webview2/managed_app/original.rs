@@ -260,7 +260,9 @@ impl ManagedWindows {
                     let _ = renderer.pending.take();
                     true
                 }
-                RendererBridgeOutcome::RouteState { webview, .. }
+                RendererBridgeOutcome::Reply { webview, .. }
+                | RendererBridgeOutcome::Error { webview, .. }
+                | RendererBridgeOutcome::RouteState { webview, .. }
                 | RendererBridgeOutcome::Preflight { webview, .. }
                 | RendererBridgeOutcome::SendResult { webview, .. }
                 | RendererBridgeOutcome::Event { webview, .. }
@@ -271,11 +273,6 @@ impl ManagedWindows {
                         .and_then(|native| native.original.as_ref())
                         .ok_or_else(|| failure("route outcome has no retained original view"))?;
                     view.try_attach_renderer_outcome(&mut renderer.pending)?
-                }
-                _ => {
-                    return Err(failure(
-                        "selected renderer outcome has no attached native delivery owner",
-                    ));
                 }
             };
             if progressed {

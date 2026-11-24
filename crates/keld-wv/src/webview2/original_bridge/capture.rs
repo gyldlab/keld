@@ -158,6 +158,10 @@ impl OriginalBridge {
     }
 
     #[allow(unsafe_code)] // Exact attached callback Source and WebMessageAsJson task strings.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The one original callback captures Source once and exhaustively dispatches all bounded envelope variants under the same native credit."
+    )]
     fn capture_startup(
         &self,
         args: &ICoreWebView2WebMessageReceivedEventArgs,
@@ -208,6 +212,28 @@ impl OriginalBridge {
                 let facts = retained_facts(document)?;
                 self.capture_app_call(call, document.clone(), facts, credit)?;
             }
+            AppWvLinkEnvelope::Transport(WvLinkEnvelope::Invoke {
+                document,
+                request,
+                channel,
+                payload,
+            }) => {
+                let captured = captured
+                    .as_ref()
+                    .ok_or_else(|| failure("numeric Invoke lacks its native document"))?;
+                let facts = retained_facts(captured)?;
+                self.capture_numeric_invoke(
+                    super::numeric::NumericInvoke {
+                        credential: document,
+                        request,
+                        channel,
+                        payload,
+                    },
+                    captured.clone(),
+                    facts,
+                    credit,
+                )?;
+            }
             AppWvLinkEnvelope::Transport(WvLinkEnvelope::Send {
                 document,
                 message,
@@ -257,11 +283,6 @@ impl OriginalBridge {
             }) => {
                 self.observe_event_consumed(&document, delivery.get(), disposition)?;
                 self.wake();
-            }
-            AppWvLinkEnvelope::Transport(_) => {
-                return Err(failure(
-                    "selected input has no attached application call owner",
-                ));
             }
         }
         Ok(())

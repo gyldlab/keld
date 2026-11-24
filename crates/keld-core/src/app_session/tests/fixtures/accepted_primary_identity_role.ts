@@ -16,6 +16,8 @@ import {
   snapshotRuntimeProcessFacts,
 } from "../../../../../../packages/@keld/kipc/src/runtime-process.generated.ts";
 import { encodeDialogRequest } from "../../../../../../packages/@keld/api/src/dialog.generated.ts";
+import { echoChannel } from "../../../../../../packages/@keld/api/src/channels.ts";
+import { resolveEchoCall } from "../../../../../../packages/@keld/api/src/echo-call.ts";
 import {
   encodeEchoRequest,
   decodeEchoResponse,
@@ -35,12 +37,24 @@ import { encodeEndpointArguments } from "../../../../../../packages/@keld/kipc/s
 
 declare const __KELD_CORE_ROUTE_ACCEPTANCE__: boolean;
 declare const __KELD_CORE_ROUNDTRIP_ACCEPTANCE__: boolean;
+declare const __KELD_CORE_NUMERIC_ACCEPTANCE__: boolean;
+declare const __KELD_CORE_NUMERIC_ERROR_ACCEPTANCE__: boolean;
+declare const __KELD_CORE_NUMERIC_HELD_ACCEPTANCE__: boolean;
 const roundtripAcceptance =
   typeof __KELD_CORE_ROUNDTRIP_ACCEPTANCE__ !== "undefined" &&
   __KELD_CORE_ROUNDTRIP_ACCEPTANCE__;
 const routeAcceptance =
   typeof __KELD_CORE_ROUTE_ACCEPTANCE__ !== "undefined" &&
   __KELD_CORE_ROUTE_ACCEPTANCE__;
+const numericAcceptance =
+  typeof __KELD_CORE_NUMERIC_ACCEPTANCE__ !== "undefined" &&
+  __KELD_CORE_NUMERIC_ACCEPTANCE__;
+const numericErrorAcceptance =
+  typeof __KELD_CORE_NUMERIC_ERROR_ACCEPTANCE__ !== "undefined" &&
+  __KELD_CORE_NUMERIC_ERROR_ACCEPTANCE__;
+const numericHeldAcceptance =
+  typeof __KELD_CORE_NUMERIC_HELD_ACCEPTANCE__ !== "undefined" &&
+  __KELD_CORE_NUMERIC_HELD_ACCEPTANCE__;
 
 // The request acceptance exercises the production Electron adapter and its
 // own canonical LifecycleLink. Keep the older manual probe roles independent.
@@ -66,9 +80,40 @@ if (requestRoundtripAcceptance) {
       eventChannels: routeAcceptance
         ? [LIFECYCLE_CHANNEL, WINDOW_CHANNEL, COMPAT_CONTROL_CHANNEL]
         : [LIFECYCLE_CHANNEL],
-      callReceivers: [],
+      callReceivers: numericAcceptance ? [{ policy: "echoReceiver" }] : [],
     },
   });
+  let numericEchoCalls = 0;
+  let releaseNumericEcho: (() => void) | undefined;
+  let markNumericHeld: (() => void) | undefined;
+  const numericHeldReady = new Promise<void>((resolve) => {
+    markNumericHeld = resolve;
+  });
+  if (numericAcceptance) {
+    link.setCallHandler(ECHO_CHANNEL, (payload) =>
+      resolveEchoCall(ECHO_CHANNEL, payload, async (channel, raw) => {
+        if (channel !== ECHO_CHANNEL) throw new Error("foreign numeric Echo");
+        const request = echoChannel.decodeRequest(raw);
+        if (request.message !== "native-echo" || request.count !== 17)
+          throw new Error(
+            "numeric Echo payload changed before the Bun handler",
+          );
+        numericEchoCalls += 1;
+        if (numericHeldAcceptance) {
+          await new Promise<void>((resolve) => {
+            releaseNumericEcho = resolve;
+            markNumericHeld?.();
+          });
+        }
+        if (numericErrorAcceptance)
+          throw new Error("test-selected real Echo handler failure");
+        return echoChannel.encodeResponse({
+          message: "native-echo-ok",
+          count: 18,
+        });
+      }),
+    );
+  }
   if (runtimeProcessFactsSelected) {
     decodeRuntimeInitialized(
       await link.call(
@@ -137,6 +182,22 @@ if (requestRoundtripAcceptance) {
     } else if (roundtrip && command === "ROUTE_ROUNDTRIP_REPORT") {
       control.write(
         "ROUTE_ROUNDTRIP " + JSON.stringify(await roundtrip.report()) + "\n",
+      );
+    } else if (numericHeldAcceptance && command === "ROUTE_NUMERIC_WAIT_HELD") {
+      await numericHeldReady;
+      control.write("ROUTE_NUMERIC_HELD\n");
+    } else if (numericHeldAcceptance && command === "ROUTE_NUMERIC_RELEASE") {
+      const release = releaseNumericEcho;
+      if (!release)
+        throw new Error("no observed held numeric Echo request to release");
+      releaseNumericEcho = undefined;
+      release();
+      control.write("ROUTE_NUMERIC_RELEASED\n");
+    } else if (numericAcceptance && command === "ROUTE_NUMERIC_REPORT") {
+      control.write(
+        "ROUTE_NUMERIC " +
+          JSON.stringify({ echo_calls: numericEchoCalls }) +
+          "\n",
       );
     } else if (command === "ECHO") {
       const response = decodeEchoResponse(

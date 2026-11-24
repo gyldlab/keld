@@ -32,6 +32,7 @@ pub(super) struct CompatLedger {
     pub(super) main_data: Option<super::data::MainDelivery>,
     pub(super) renderer_data: Option<super::data::RendererDelivery>,
     pub(super) preflight: Option<super::data::PreflightAdmission>,
+    pub(super) numeric: Option<super::numeric::PendingNumericEcho>,
 }
 
 impl CompatLedger {

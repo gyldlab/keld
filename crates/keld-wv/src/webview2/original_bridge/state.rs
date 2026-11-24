@@ -11,6 +11,8 @@ use crate::renderer_contract::{CheckedNativeDocumentLease, NativeAttemptObservat
 pub(super) struct State {
     pub(super) binding: OriginalBinding,
     pub(super) calls: super::calls::LocalCalls,
+    pub(super) numeric: Option<super::numeric::NumericCall>,
+    pub(super) numeric_last: u32,
     pub(super) startup: Option<StartupReceipt>,
     pub(super) registration_ack_pending: bool,
     pub(super) pending_event: Option<super::event::NativeEvent>,
@@ -105,6 +107,7 @@ impl OriginalBridge {
             state.startup =
                 Some(StartupReceipt::new(nav.document(), lease, qualified_at).map_err(failure)?);
             state.registration_ack_pending = false;
+            state.numeric_last = 0;
         }
         Ok(())
     }

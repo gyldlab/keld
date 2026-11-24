@@ -376,6 +376,7 @@ impl PrimaryRouterHandle {
             .as_ref()
             .ok_or_else(|| app_detail("renderer DATA", "original request is unavailable"))?;
         match request.operation() {
+            RendererBridgeOperation::Invoke => return self.dispatch_numeric_invoke(input),
             RendererBridgeOperation::Registered => {
                 return self.observe_registered_renderer(request);
             }
