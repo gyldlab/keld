@@ -2850,6 +2850,8 @@ fn compat_wrong_reply_operation_cannot_consume_the_pending_call() {
     long_reads(&stream);
     let (call, request) = read_call(&mut stream);
     assert_eq!(request, [2, 1, 2, 3, 0]);
+    // The SDK retains the codec cause of this well-formed wrong response variant.
+    // The link must still terminate with IPC-022; the later valid reply cannot settle the call.
     host_reply(&mut stream, call, &[0, 0]); // Deliver::Consumed cannot answer ReleaseConsumed.
     let _ = write_frame(
         &mut stream,
@@ -2865,7 +2867,7 @@ fn compat_wrong_reply_operation_cannot_consume_the_pending_call() {
         &[
             ("compat-operation-code", "KELD-IPC-022"),
             ("compat-operation-returned", "false"),
-            ("compat-operation-cause-005", "true"),
+            ("compat-operation-cause-003", "true"),
         ],
     );
 }
