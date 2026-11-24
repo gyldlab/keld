@@ -57,10 +57,17 @@ impl AcceptedRole {
     }
 
     fn controlled_config(config: PrimaryRoleConfig) -> (TcpListener, PrimaryRoleConfig) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("private fixture control");
-        listener.set_nonblocking(true).expect("bounded accept poll");
         let script = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/app_session/tests/fixtures/accepted_primary_identity_role.ts");
+        Self::controlled_config_for_script(config, &script)
+    }
+
+    fn controlled_config_for_script(
+        config: PrimaryRoleConfig,
+        script: &Path,
+    ) -> (TcpListener, PrimaryRoleConfig) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("private fixture control");
+        listener.set_nonblocking(true).expect("bounded accept poll");
         let config = config
             .arg(script)
             .arg(
@@ -98,6 +105,27 @@ impl AcceptedRole {
         let (supervisor, recovery) =
             PrimaryRoleSupervisor::start_with_bound_generations_gated(config)
                 .expect("actual gated Runtime owner");
+        let (bound, control) = Self::bind_control(&supervisor, &listener);
+        (supervisor, recovery, bound, control)
+    }
+
+    /// The native B2 test runs the exact graph-retained packed application
+    /// module as its sole primary entry. This supplies no new authentication:
+    /// the same Runtime supervisor and HELLO bind the generation.
+    #[cfg(all(keld_core_native_renderer_main, windows))]
+    pub(in crate::app_session) fn start_gated_with_script(
+        config: PrimaryRoleConfig,
+        script: &Path,
+    ) -> (
+        PrimaryRoleSupervisor,
+        keld_runtime::primary::PrimaryRecoveryGate,
+        BoundPrimaryGeneration,
+        BufReader<TcpStream>,
+    ) {
+        let (listener, config) = Self::controlled_config_for_script(config, script);
+        let (supervisor, recovery) =
+            PrimaryRoleSupervisor::start_with_bound_generations_gated(config)
+                .expect("same actual authenticated Runtime owner");
         let (bound, control) = Self::bind_control(&supervisor, &listener);
         (supervisor, recovery, bound, control)
     }

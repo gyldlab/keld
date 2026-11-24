@@ -40,6 +40,7 @@ pub(super) struct Controller {
     early_listener: bool,
     roundtrip: Option<RoundtripObservation>,
     request_roundtrip: Option<RequestObservation>,
+    packed_request: bool,
     numeric: Option<NumericCase>,
     numeric_input_count: usize,
     numeric_terminal_count: usize,
@@ -79,6 +80,7 @@ impl Controller {
         early_listener: bool,
         roundtrip: bool,
         request_roundtrip: bool,
+        packed_request: bool,
         numeric: Option<NumericCase>,
     ) -> Self {
         Self {
@@ -102,6 +104,7 @@ impl Controller {
             early_listener,
             roundtrip: roundtrip.then(RoundtripObservation::default),
             request_roundtrip: request_roundtrip.then(RequestObservation::default),
+            packed_request,
             numeric,
             numeric_input_count: 0,
             numeric_terminal_count: 0,
@@ -942,6 +945,9 @@ impl Controller {
             report["window_incarnation"],
             window.incarnation.0.to_string()
         );
+        if self.packed_request {
+            super::packed_observation::assert_packed_imports(&self.preload, &report);
+        }
         println!(
             "KELD_CORE_REQUEST_ROUNDTRIP_OBSERVED exact_renderer_request=1 actual_bun_ipc_main=1 original_main_resp_callback=1 native_verified_dom_callback=1 stale_no_replay=2 actual_event_releases=1 native_quiescent=true"
         );
