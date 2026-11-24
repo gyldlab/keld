@@ -3,6 +3,7 @@
 use super::{RendererDispatch, RendererInput, RendererOutcomes};
 use crate::app_session::graph_contract::tests::{
     prepared_numeric_route_source, prepared_original_route_source,
+    prepared_packed_original_request_source, prepared_public_original_request_source,
 };
 use crate::app_session::tests::accepted_primary_identity_linux::AcceptedRole;
 use crate::app_session::{
@@ -28,6 +29,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod controller;
+mod packed_observation;
 use controller::Controller;
 
 const BOUND: Duration = Duration::from_secs(35);
@@ -78,6 +80,28 @@ pub(in crate::app_session) fn run_main() {
         Some(value) if value == "1" => true,
         Some(_) => panic!("request-roundtrip selector must be absent or 1"),
     };
+    // Opt-in acceptance-only join of the real native request with the exact
+    // prior B2 independently qualified packed SDK; no production boot selector.
+    let packed_request = match std::env::var_os("KELD_TEST_WINDOWS_CORE_REQUEST_PACKED") {
+        None => false,
+        Some(value) if value == "1" => true,
+        Some(_) => panic!("packed-request selector must be absent or 1"),
+    };
+    assert!(
+        !packed_request || request_roundtrip,
+        "packed requires actual request acceptance"
+    );
+    // Separate opt-in public SDK test only; no production grant or implicit
+    // fallback to the old B2 packaged providers/tsconfig override.
+    let public_sdk = match std::env::var_os("KELD_TEST_WINDOWS_CORE_REQUEST_PUBLIC_SDK") {
+        None => false,
+        Some(value) if value == "1" => true,
+        Some(_) => panic!("public SDK test selector must be absent or 1"),
+    };
+    assert!(
+        !public_sdk || (request_roundtrip && !packed_request),
+        "public SDK mode requires the real request lane without old B2 fallback"
+    );
     let roundtrip = selected_roundtrip || numeric.is_some();
     assert!(
         u8::from(early_listener)
@@ -96,19 +120,38 @@ pub(in crate::app_session) fn run_main() {
     let families = WindowsPrimaryFamilies::new();
     let name = ApplicationNameForUserAgent::new(String::from("core-native-route/1.0"))
         .expect("valid fixture application name");
-    let (_stage, prepared, preload, guard) = match numeric {
-        Some(case) => prepared_numeric_route_source(
-            name,
-            match case {
-                NumericCase::Allow => "allow",
-                NumericCase::Deny => "deny",
-                NumericCase::ApplicationError => "error",
-                NumericCase::HeldReply => "held",
-                NumericCase::Replay => "replay",
-                NumericCase::Iframe => "iframe",
-            },
-        ),
-        None => prepared_original_route_source(name, early_listener, roundtrip, request_roundtrip),
+    let (_stage, prepared, preload, guard, packed_role) = if public_sdk {
+        let provider_root = std::env::var_os("KELD_TEST_PINNED_WINDOWS_PUBLIC_PROVIDERS")
+            .map(PathBuf::from)
+            .expect("new W6 independently rehashed public provider root must be explicit");
+        let (stage, source, preload, guard, role) =
+            prepared_public_original_request_source(name, &provider_root);
+        (stage, source, preload, guard, Some(role))
+    } else if packed_request {
+        let provider_root = std::env::var_os("KELD_TEST_PINNED_WINDOWS_PROVIDERS")
+            .map(PathBuf::from)
+            .expect("exact old B2 provider root must be explicit");
+        let (stage, source, preload, guard, role) =
+            prepared_packed_original_request_source(name, &provider_root);
+        (stage, source, preload, guard, Some(role))
+    } else {
+        let (stage, source, preload, guard) = match numeric {
+            Some(case) => prepared_numeric_route_source(
+                name,
+                match case {
+                    NumericCase::Allow => "allow",
+                    NumericCase::Deny => "deny",
+                    NumericCase::ApplicationError => "error",
+                    NumericCase::HeldReply => "held",
+                    NumericCase::Replay => "replay",
+                    NumericCase::Iframe => "iframe",
+                },
+            ),
+            None => {
+                prepared_original_route_source(name, early_listener, roundtrip, request_roundtrip)
+            }
+        };
+        (stage, source, preload, guard, None)
     };
     let code_root = preload
         .parent()
@@ -154,13 +197,16 @@ pub(in crate::app_session) fn run_main() {
             .source_recheck(prepared.launch_graph().clone())
             .env_remove(keld_runtime::primary::BUN_OPTIONS_ENV)
             .arg("--no-env-file")
-            .arg("--no-install")
-            .arg(format!(
+            .arg("--no-install");
+        if !packed_request && !public_sdk {
+            config = config.arg(format!(
                 "--tsconfig-override={}",
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("src/app_session/tests/fixtures/core_original_request_tsconfig.json")
                     .display()
-            ))
+            ));
+        }
+        config = config
             .arg("--define=process.env.KELD_NATIVE_WINDOW_FACADE:\"1\"")
             .arg("--define=__KELD_WINDOWS_HOST__:true")
             .arg("--define=__KELD_WINDOWS_DESKTOP_SNAPSHOT__:true")
@@ -179,7 +225,11 @@ pub(in crate::app_session) fn run_main() {
             "--define=__KELD_CORE_NUMERIC_HELD_ACCEPTANCE__:{}",
             numeric == Some(NumericCase::HeldReply)
         ));
-    let (supervisor, recovery, bound, control) = AcceptedRole::start_gated_with_config(config);
+    let (supervisor, recovery, bound, control) = if let Some(script) = packed_role.as_deref() {
+        AcceptedRole::start_gated_with_script(config, script)
+    } else {
+        AcceptedRole::start_gated_with_config(config)
+    };
     let selected = prepared
         .bind_runtime(&bound)
         .expect("actual authenticated Runtime facts");
@@ -292,6 +342,8 @@ pub(in crate::app_session) fn run_main() {
         early_listener || selected_roundtrip,
         roundtrip,
         request_roundtrip,
+        packed_request || public_sdk,
+        public_sdk,
         numeric,
     );
     let controlled = thread::spawn(move || controller.run());
@@ -405,6 +457,16 @@ pub(in crate::app_session) fn run_main() {
         println!(
             "KELD_CORE_REQUEST_ROUNDTRIP_DONE actual_request=true bun_ipc_main=true actual_main_resp=true original_page_callback=true stale_no_replay=true physical_wm_close_dirty_veto=true ring_releases=1 all_owners_clean=true"
         );
+        if packed_request || public_sdk {
+            println!(
+                "KELD_CORE_B2_NATIVE_PACKED_DONE provider_graph_bound=true packed_main_imports=true packed_transport_in_main=true worker_import_requires_separate_b2_witness=true actual_webview_request=true real_native_source_nonce_role=true clean_shutdown=true release_gate_unchanged=true"
+            );
+        }
+        if public_sdk {
+            println!(
+                "KELD_CORE_B2_PUBLIC_SDK_NATIVE_DONE actual_public_constructor=true actual_public_loadURL=true loaded_after_real_native_finish=true local_refusal_no_effect=true host_refusal_no_effect=true spoof_event_no_settlement=true original_callback=true actual_event_released=true all_owners_clean=true test_only=true"
+            );
+        }
     } else if roundtrip {
         println!(
             "KELD_CORE_ROUNDTRIP_DONE actual_preflight=true actual_renderer_send=true actual_main_consumer=true addressed_native_reply=true actual_ring_release=true all_owners_clean=true"

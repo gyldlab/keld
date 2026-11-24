@@ -40,6 +40,8 @@ pub(super) struct Controller {
     early_listener: bool,
     roundtrip: Option<RoundtripObservation>,
     request_roundtrip: Option<RequestObservation>,
+    packed_request: bool,
+    public_sdk: bool,
     numeric: Option<NumericCase>,
     numeric_input_count: usize,
     numeric_terminal_count: usize,
@@ -80,6 +82,8 @@ impl Controller {
         early_listener: bool,
         roundtrip: bool,
         request_roundtrip: bool,
+        packed_request: bool,
+        public_sdk: bool,
         numeric: Option<NumericCase>,
     ) -> Self {
         Self {
@@ -103,6 +107,8 @@ impl Controller {
             early_listener,
             roundtrip: roundtrip.then(RoundtripObservation::default),
             request_roundtrip: request_roundtrip.then(RequestObservation::default),
+            packed_request,
+            public_sdk,
             numeric,
             numeric_input_count: 0,
             numeric_terminal_count: 0,
@@ -201,11 +207,25 @@ impl Controller {
 
     fn window_reply(&mut self) -> Value {
         let line = self.read_control();
+        let prefix = if self.public_sdk {
+            "ROUTE_PUBLIC_WINDOW "
+        } else {
+            "ROUTE_WINDOW "
+        };
         serde_json::from_str(
-            line.strip_prefix("ROUTE_WINDOW ")
-                .expect("actual Window reply"),
+            line.strip_prefix(prefix)
+                .expect("actual correlated Window reply"),
         )
         .expect("canonical decoded Window response")
+    }
+
+    fn window_command(&mut self, value: &Value) {
+        let prefix = if self.public_sdk {
+            "ROUTE_PUBLIC_WINDOW"
+        } else {
+            "ROUTE_WINDOW"
+        };
+        self.command(&format!("{prefix} {value}"));
     }
 
     fn native_observation(&self) -> Option<(bool, bool)> {
@@ -1107,6 +1127,26 @@ impl Controller {
             report["window_incarnation"],
             window.incarnation.0.to_string()
         );
+        if self.packed_request {
+            super::packed_observation::assert_packed_imports(&self.preload, &report);
+        }
+        if self.public_sdk {
+            for field in [
+                "b2_public_created",
+                "b2_public_loaded",
+                "b2_public_local_refusal",
+                "b2_public_host_refusal",
+                "b2_public_event_not_authority",
+            ] {
+                assert_eq!(
+                    report[field], true,
+                    "actual new public BrowserWindow contract absent: {field}"
+                );
+            }
+            println!(
+                "KELD_CORE_B2_PUBLIC_SDK_REPORT real_constructor=true correlated_loaded=true local_wrong_url_no_effect=true host_wrong_url_no_effect=true spoofed_event_no_effect=true"
+            );
+        }
         println!(
             "KELD_CORE_REQUEST_ROUNDTRIP_OBSERVED exact_renderer_request=1 actual_bun_ipc_main=1 original_main_resp_callback=1 native_verified_dom_callback=1 stale_no_replay=2 actual_event_releases=1 native_quiescent=true"
         );
@@ -1127,9 +1167,16 @@ impl Controller {
             "preload_absolute": self.preload.to_str().expect("source-qualified preload"),
             "additional_arguments": []
         });
-        self.command(&format!("ROUTE_WINDOW {create}"));
+        self.window_command(&create);
         let created = self.window_reply();
         assert_eq!(created["variant"], "Created");
+        if self.public_sdk {
+            assert_eq!(created["public_api"], "BrowserWindow.constructor");
+            assert_eq!(created["missing_preload_refused_before_host"], true);
+            println!(
+                "KELD_CORE_B2_PUBLIC_CREATE observed_real_window=true missing_preload_refusal_zero_effect=true"
+            );
+        }
         self.window = Some(WindowRef {
             id: WindowId(
                 u32::try_from(created["window"]["id"].as_u64().expect("actual Window id"))
@@ -1168,7 +1215,7 @@ impl Controller {
         let load = json!({
             "variant": "LoadUrl", "window": created["window"], "uri": self.uri
         });
-        self.command(&format!("ROUTE_WINDOW {load}"));
+        self.window_command(&load);
         self.wait_until(
             "physical commit and registration with held Window write",
             |this| this.writer_held && this.native_observation() == Some((true, false)),
@@ -1220,7 +1267,16 @@ impl Controller {
             .send(())
             .expect("resume same writer");
         self.wait_until("actual native Finished", |this| this.finished);
-        assert_eq!(self.window_reply()["variant"], "Loaded");
+        let loaded = self.window_reply();
+        assert_eq!(loaded["variant"], "Loaded");
+        if self.public_sdk {
+            assert_eq!(loaded["public_api"], "BrowserWindow.loadURL");
+            assert_eq!(loaded["exact_correlated_native_loaded"], true);
+            assert_eq!(loaded["no_optimistic_or_event_shortcut"], true);
+            println!(
+                "KELD_CORE_B2_PUBLIC_LOADED native_finished_before_public_promise=true no_event_shortcut=true"
+            );
+        }
         let compat = self
             .handle
             .renderer_compat_session()
