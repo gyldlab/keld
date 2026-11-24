@@ -96,6 +96,13 @@ function expectThrow(key: string, fn: () => unknown): string {
     ) {
       report(`${key}-cause-005`, true);
     }
+    if (
+      err instanceof Error &&
+      err.message.includes("KELD-IPC-003") &&
+      code !== "KELD-IPC-003"
+    ) {
+      report(`${key}-cause-003`, true);
+    }
     return code;
   }
 }
