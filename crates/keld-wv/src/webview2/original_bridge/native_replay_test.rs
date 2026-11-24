@@ -45,33 +45,6 @@ fn exact_stale_document_refusal(error: &WvError) -> bool {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{EXACT_STALE_DETAIL, exact_stale_document_refusal};
-    use crate::WvError;
-
-    #[test]
-    fn native_scheduled_a_replay_requires_exact_stale_reason_not_any_wv011() {
-        assert!(exact_stale_document_refusal(&WvError::RendererBridge {
-            detail: EXACT_STALE_DETAIL.into(),
-        }));
-        for unrelated in [
-            "numeric Invoke has no current authenticated Runtime route",
-            "native message URL is not the selected source document",
-            "numeric Invoke document owner is borrowed",
-            "retired selected bridge refuses native input",
-            "numeric Invoke lacks its single current registered document",
-        ] {
-            assert!(
-                !exact_stale_document_refusal(&WvError::RendererBridge {
-                    detail: unrelated.into(),
-                }),
-                "a nonstale KELD-WV-011 must not qualify delayed A replay",
-            );
-        }
-    }
-}
-
 /// The original COM sender identity has already passed the production
 /// `canonical_webview_identity` check. Read only bounded actual event arguments.
 #[allow(unsafe_code)] // Actual AddRef-owned WebView2 COM event on its creating STA.
@@ -273,5 +246,32 @@ impl OriginalBridge {
 
     pub(super) fn clear_replay_on_close_for_test(&self) {
         self.native_replay_held.borrow_mut().take();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EXACT_STALE_DETAIL, exact_stale_document_refusal};
+    use crate::WvError;
+
+    #[test]
+    fn native_scheduled_a_replay_requires_exact_stale_reason_not_any_wv011() {
+        assert!(exact_stale_document_refusal(&WvError::RendererBridge {
+            detail: EXACT_STALE_DETAIL.into(),
+        }));
+        for unrelated in [
+            "numeric Invoke has no current authenticated Runtime route",
+            "native message URL is not the selected source document",
+            "numeric Invoke document owner is borrowed",
+            "retired selected bridge refuses native input",
+            "numeric Invoke lacks its single current registered document",
+        ] {
+            assert!(
+                !exact_stale_document_refusal(&WvError::RendererBridge {
+                    detail: unrelated.into(),
+                }),
+                "a nonstale KELD-WV-011 must not qualify delayed A replay",
+            );
+        }
     }
 }
