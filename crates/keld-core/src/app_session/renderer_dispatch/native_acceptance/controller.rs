@@ -275,8 +275,21 @@ impl Controller {
                 document.is_current(),
             );
         }
-        if matches!(fact, OriginalNavigationFact::Finished { .. }) {
-            self.finished = true;
+        match &fact {
+            OriginalNavigationFact::FinishedUnitPinchV1 { proof } => {
+                let document = self.committed.as_ref().expect("actual selected commit");
+                assert!(document.is_current());
+                assert_eq!(proof.stamp(), document.stamp());
+                assert!(
+                    !self.finished,
+                    "one native qualified finish per selected document"
+                );
+                self.finished = true;
+            }
+            OriginalNavigationFact::Finished { .. } => {
+                panic!("selected original fixture received an unqualified native finish")
+            }
+            _ => {}
         }
         self.handle
             .capture_original_navigation_fact(context, fact)

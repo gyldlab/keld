@@ -152,11 +152,19 @@ impl OriginalView {
                 .callbacks
                 .as_ref()
                 .expect("attached callbacks")
-                .install_on_ui(Rc::new(move |_, fact| match fact {
-                    OriginalNavigationFact::Finished { .. } => finish_observer.set(Some(true)),
-                    OriginalNavigationFact::Failed { .. } => finish_observer.set(Some(false)),
-                    _ => {}
-                }))
+                .install_on_ui(
+                    Rc::new(move |_, fact| match fact {
+                        OriginalNavigationFact::Finished { .. } => finish_observer.set(Some(true)),
+                        OriginalNavigationFact::Failed { .. } => finish_observer.set(Some(false)),
+                        OriginalNavigationFact::FinishedUnitPinchV1 { .. } => {
+                            panic!(
+                                "unselected lifecycle fixture received selected unit-pinch proof"
+                            )
+                        }
+                        _ => {}
+                    }),
+                    None,
+                )
                 .map_err(|_| failure("fixture navigation subscription failed"))?;
             let bridge = OriginalBridge::prepare(
                 Rc::clone(resource),
