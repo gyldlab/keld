@@ -20,13 +20,30 @@ pub use keld_core::prepare_webview_process;
 const NATIVE_RENDERER_CASE: &str = "actual_renderer_native_held_same_document_recovers_g2";
 #[cfg(windows)]
 const NATIVE_RENDERER_CASE: &str = "actual_windows_core_original_route";
+#[cfg(windows)]
+const GH459_NATIVE_WRITER_CASE: &str = "windows_original_native_unit_finish_reaches_primary_writer";
+
+fn requested_case(args: &[String]) -> &'static str {
+    #[cfg(windows)]
+    if args.iter().any(|arg| arg == GH459_NATIVE_WRITER_CASE) {
+        return GH459_NATIVE_WRITER_CASE;
+    }
+    let _ = args;
+    NATIVE_RENDERER_CASE
+}
 
 fn select_native_renderer_case(args: &[String]) -> Result<bool, &'static str> {
+    let case = requested_case(args);
     if args.iter().any(|arg| arg == "--list") {
         println!("{NATIVE_RENDERER_CASE}: test");
+        #[cfg(windows)]
+        println!("{GH459_NATIVE_WRITER_CASE}: test");
         let terse = args.iter().any(|arg| arg == "--format=terse")
             || args.windows(2).any(|pair| pair == ["--format", "terse"]);
         if !terse {
+            #[cfg(windows)]
+            println!("\n2 tests, 0 benchmarks");
+            #[cfg(not(windows))]
             println!("\n1 test, 0 benchmarks");
         }
         return Ok(false);
@@ -34,7 +51,7 @@ fn select_native_renderer_case(args: &[String]) -> Result<bool, &'static str> {
     let exact = args.iter().any(|arg| arg == "--exact");
     let ignored = args.iter().any(|arg| arg == "--ignored");
     let selected = args.iter().enumerate().any(|(index, arg)| {
-        arg == NATIVE_RENDERER_CASE
+        arg == case
             && (index == 0
                 || !matches!(
                     args[index - 1].as_str(),
@@ -46,9 +63,9 @@ fn select_native_renderer_case(args: &[String]) -> Result<bool, &'static str> {
     }
     let skip_matches = |pattern: &str| {
         if exact {
-            pattern == NATIVE_RENDERER_CASE
+            pattern == case
         } else {
-            NATIVE_RENDERER_CASE.contains(pattern)
+            case.contains(pattern)
         }
     };
     let skipped = args
@@ -59,7 +76,7 @@ fn select_native_renderer_case(args: &[String]) -> Result<bool, &'static str> {
             .any(|arg| arg.strip_prefix("--skip=").is_some_and(skip_matches));
     if skipped || !selected || !ignored {
         println!(
-            "{NATIVE_RENDERER_CASE} ... ignored, explicit physical joint lane\ntest result: ok. 0 passed; 0 failed; 1 ignored;"
+            "{case} ... ignored, explicit physical joint lane\ntest result: ok. 0 passed; 0 failed; 1 ignored;"
         );
         return Ok(false);
     }
@@ -67,8 +84,8 @@ fn select_native_renderer_case(args: &[String]) -> Result<bool, &'static str> {
         || !args.iter().all(|arg| {
             matches!(
                 arg.as_str(),
-                NATIVE_RENDERER_CASE | "--exact" | "--ignored" | "--nocapture" | "--test-threads=1"
-            )
+                "--exact" | "--ignored" | "--nocapture" | "--test-threads=1"
+            ) || arg == case
         })
     {
         return Err(
@@ -79,9 +96,7 @@ fn select_native_renderer_case(args: &[String]) -> Result<bool, &'static str> {
 }
 
 fn main() -> std::process::ExitCode {
-    // `std::env::args()` panics on non-Unicode argv; refuse it through the
-    // shared KELD-CLI-051 decoder with the same exit 2 as the `keld` and
-    // `keld-host` binaries.
+    // Refuse non-Unicode argv with the shared KELD-CLI-051 decoder.
     let args = match keld_core::unicode_args(std::env::args_os()) {
         Ok(args) => args,
         Err(error) => {
@@ -89,6 +104,7 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    let case = requested_case(args.get(1..).unwrap_or_default());
     match select_native_renderer_case(args.get(1..).unwrap_or_default()) {
         Ok(false) => return std::process::ExitCode::SUCCESS,
         Ok(true) => {}
@@ -103,8 +119,24 @@ fn main() -> std::process::ExitCode {
         debug_assertions
     ))]
     {
+        #[cfg(windows)]
+        if case == GH459_NATIVE_WRITER_CASE {
+            #[cfg(all(test, feature = "native-renderer-acceptance"))]
+            {
+                app_session::windows_unit_pinch_writer::run();
+                return std::process::ExitCode::SUCCESS;
+            }
+            #[cfg(not(all(test, feature = "native-renderer-acceptance")))]
+            {
+                eprintln!(
+                    "KELD-TEST-MAIN: GH459 native writer needs checked opt-in main and native-renderer-acceptance feature."
+                );
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+        let _ = case;
         app_session::native_renderer_main_thread_entry();
-        std::process::ExitCode::SUCCESS
+        return std::process::ExitCode::SUCCESS;
     }
     #[cfg(not(all(
         keld_core_native_renderer_main,
@@ -112,8 +144,9 @@ fn main() -> std::process::ExitCode {
         debug_assertions
     )))]
     {
+        let _ = case;
         eprintln!(
-            "KELD-TEST-MAIN: missing checked platform debug acceptance-target identity. Build the exact opt-in test with --cfg keld_core_native_renderer_main and its registered check-cfg; ordinary Cargo/libtest is not the main-thread runner."
+            "KELD-TEST-MAIN: missing checked platform debug acceptance-target identity. Build exact opt-in process main with --cfg keld_core_native_renderer_main. The GH459 case also requires native-renderer-acceptance and a qualified Windows manifest."
         );
         std::process::ExitCode::FAILURE
     }

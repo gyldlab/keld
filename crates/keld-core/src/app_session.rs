@@ -10745,3 +10745,12 @@ pub(crate) fn native_renderer_main_thread_entry() {
 #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(
+    test,
+    windows,
+    debug_assertions,
+    feature = "native-renderer-acceptance"
+))]
+#[path = "app_session/tests/windows_unit_pinch_writer.rs"]
+pub(crate) mod windows_unit_pinch_writer;
