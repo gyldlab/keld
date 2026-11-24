@@ -22,6 +22,10 @@ let entered = false;
 let ready = false;
 let consumed = 0;
 let sender: WebContents | undefined;
+let originalWindow: BrowserWindow | undefined;
+let originalContents: WebContents | undefined;
+let closedEvents = 0;
+let destroyedContentsEvents = 0;
 const receipt = mode?.startsWith("receipt-") ?? false;
 const terminalRace =
   mode === "receipt-worker-first" ||
@@ -33,7 +37,29 @@ let hostReceiptError: unknown;
 const topicCheck = mode?.startsWith("topic-") ?? false;
 const sentinel = new Error("original listener identity sentinel");
 let control: Int32Array | undefined;
+let words: Int32Array | undefined;
 let worker: WorkerLink | undefined;
+
+function gh531TransportSnapshot(phase: string): void {
+  const c = control;
+  const w = words;
+  assert.ok(
+    c && w,
+    "only original authenticated test link owns these controls",
+  );
+  const value = {
+    W_BYTES: Atomics.load(c, WORKER_LINK_CONTROL.W_BYTES) >>> 0,
+    R_BYTES: Atomics.load(c, WORKER_LINK_CONTROL.R_BYTES) >>> 0,
+    W_RECS: Atomics.load(c, WORKER_LINK_CONTROL.W_RECS) >>> 0,
+    R_RECS: Atomics.load(c, WORKER_LINK_CONTROL.R_RECS) >>> 0,
+    BLOCKING: Atomics.load(c, WORKER_LINK_CONTROL.BLOCKING) >>> 0,
+    REPLY_READY: Atomics.load(c, WORKER_LINK_CONTROL.REPLY_READY),
+    HEARTBEAT: Atomics.load(c, WORKER_LINK_CONTROL.HEARTBEAT) >>> 0,
+    STATE: Atomics.load(c, WORKER_LINK_CONTROL.STATE),
+    CLAIMED: Atomics.load(w, WORKER_LINK_TEST_WORDS.CLAIMED),
+  };
+  console.error("GH531_TRANSPORT_" + phase + " " + JSON.stringify(value));
+}
 let holdReceiptDispatch = false;
 let heldDispatch: (() => void) | undefined;
 let workerWinner: { code?: string; message: string } | undefined;
@@ -41,14 +67,19 @@ let beforeReleaseRecords = 0;
 let beforeReleaseBytes = 0;
 let physicalReleases = 0;
 let exceptions = 0;
-if (mode === "listener-throw" || terminalRace) {
+if (
+  mode === "listener-throw" ||
+  terminalRace ||
+  mode?.startsWith("reentrant-destroy")
+) {
   // Preserve the real allocator, Worker, pipe, and facade. The existing test
   // seam exposes only this link's actual physical control words.
   WorkerLink.open = async (options) => {
+    words = new Int32Array(
+      new SharedArrayBuffer(WORKER_LINK_TEST_WORDS.LENGTH * 4),
+    );
     const owned = await openWorkerLinkForTest(options, {
-      words: new Int32Array(
-        new SharedArrayBuffer(WORKER_LINK_TEST_WORDS.LENGTH * 4),
-      ),
+      words,
       deferDispatch(run) {
         if (holdReceiptDispatch) heldDispatch = run;
         else run();
@@ -192,6 +223,15 @@ process.on("message", (message: { kind: string }) => {
     heldDispatch = undefined;
     run?.();
   }
+  if (message.kind === "probe-native-reentrant-destroy") {
+    assert.equal(originalWindow?.isDestroyed(), true);
+    assert.equal(originalContents?.isDestroyed(), true);
+    process.send?.({
+      kind: "native-destroy-tombstones",
+      closed: closedEvents,
+      contentsDestroyed: destroyedContentsEvents,
+    });
+  }
   if (message.kind === "quit-request") void quit();
   if (message.kind === "stop") process.exit(0);
 });
@@ -245,6 +285,36 @@ try {
           });
         assert.throws(() => event.processId, /KELD-COMPAT-013/);
         assert.throws(() => event.frameId, /KELD-COMPAT-013/);
+        if (mode?.startsWith("reentrant-destroy")) {
+          // This is the original *real* WorkerLink RendererMessage callback,
+          // not a simulated ipcMain.emit or a forged Consumed acknowledgment.
+          // The controlled authenticated peer supplies an encoded Destroyed
+          // fact/REPLY, not an actual native HWND. The SDK must still verify
+          // its exact tombstone order; ReleaseConsumed follows callback return.
+          const owned = originalWindow;
+          assert.ok(owned, "real Created original facade must exist");
+          assert.equal(event.sender, originalContents);
+          // Earlier original Create already claimed its legitimate reply.
+          // Reset ONLY the opt-in TEST observer's sticky CLAIMED word so a
+          // later 1 proves this nested Destroy reply was newly claimed.
+          assert.ok(words);
+          Atomics.store(words, WORKER_LINK_TEST_WORDS.CLAIMED, 0);
+          process.send?.({ kind: "reentrant-destroy-entered" });
+          gh531TransportSnapshot("BEFORE_DESTROY");
+          try {
+            owned.destroy();
+          } catch (error) {
+            gh531TransportSnapshot("AFTER_TIMEOUT");
+            throw error; // preserve real KELD-IPC-006; never fake success
+          }
+          assert.equal(Atomics.load(words, WORKER_LINK_TEST_WORDS.CLAIMED), 1);
+          assert.equal(owned.isDestroyed(), true);
+          assert.equal(closedEvents, 1);
+          assert.equal(originalContents?.isDestroyed(), false);
+          consumed += 1;
+          process.send?.({ kind: "consumed", consumed });
+          return;
+        }
         if (mode === "listener-throw") {
           beforeReleaseRecords =
             Atomics.load(control!, WORKER_LINK_CONTROL.R_RECS) >>> 0;
@@ -327,10 +397,28 @@ try {
       ) => {
         sender = contents;
       }) as never);
+      if (mode?.startsWith("reentrant-destroy")) {
+        // Prevent the default last-window Quit from racing the exact
+        // ReleaseConsumed receipt; this is an ordinary app-owned listener.
+        app.on("window-all-closed", () => {});
+      }
       app.on("browser-window-created", ((
         _event: unknown,
         window: BrowserWindow,
       ) => {
+        if (mode?.startsWith("reentrant-destroy")) {
+          originalWindow = window;
+          originalContents = window.webContents;
+          window.on("closed", () => {
+            assert.equal(window.isDestroyed(), true);
+            assert.equal(originalContents?.isDestroyed(), false);
+            closedEvents += 1;
+          });
+          originalContents.on("destroyed", () => {
+            assert.equal(originalContents?.isDestroyed(), true);
+            destroyedContentsEvents += 1;
+          });
+        }
         if (mode === "delivery") window.destroy();
       }) as never);
       new BrowserWindow({

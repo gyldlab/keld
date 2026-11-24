@@ -38,6 +38,8 @@ type Message = {
   entered?: boolean;
   ready?: boolean;
   consumed?: number;
+  closed?: number;
+  contentsDestroyed?: number;
   code?: string;
 };
 const facts = {
@@ -67,10 +69,14 @@ const rendererMessage = encodeCompatControlEvent({
   topic: "roundtrip",
   payload: encodeEndpointArguments([{ request: 17 }]),
 });
+// The controlled peer proves nested WorkerLink settlement and exact logical
+// tombstones. Native HWND retirement remains a separate physical test.
 for (const mode of [
   "accept",
   "refuse",
   "delivery",
+  "reentrant-destroy",
+  "reentrant-destroy-coalesced",
   "live",
   "receipt-timeout",
   "receipt-worker-first",
@@ -495,23 +501,93 @@ for (const mode of [
             assert.equal(connections, 1);
             return;
           }
-          if (mode === "delivery") {
+          if (mode === "delivery" || mode.startsWith("reentrant-destroy")) {
+            // The nested authenticated CALL is the causal witness. The role's
+            // diagnostic process.send() can be buffered while its main thread
+            // is parked. Never gate the Host reply on that side-channel.
             const destroy = await next();
+            if (mode.startsWith("reentrant-destroy"))
+              console.error("GH531_HOST_RECEIVED_DESTROY", destroy.header.corr);
             assert.equal(destroy.header.channel, WINDOW_CHANNEL);
-            await writer.writeFrame(
-              FrameKind.Event,
-              0,
-              WINDOW_CHANNEL,
-              0,
-              encodeWindowCarrierEvent({ variant: "Destroyed", window }),
-            );
-            await writer.writeFrame(
-              FrameKind.Reply,
-              0,
-              WINDOW_CHANNEL,
-              destroy.header.corr,
-              encodeWindowResponse({ variant: "Destroyed" }),
-            );
+            assert.ok(destroy.header.corr !== 0);
+            assert.deepEqual(decodeWindowRequest(destroy.payload), {
+              variant: "Destroy",
+              window,
+            });
+            // This controlled peer sends the protocol's genuine encoded
+            // Destroyed EVENT and correlated REPLY while the callback retains
+            // DATA. It does not prove a native HWND was physically released.
+            // Only the WorkerLink itself may issue genuine ReleaseConsumed.
+            const eventPayload = encodeWindowCarrierEvent({
+              variant: "Destroyed",
+              window,
+            });
+            const replyPayload = encodeWindowResponse({
+              variant: "Destroyed",
+            });
+            if (mode === "reentrant-destroy-coalesced") {
+              // Same authenticated peer, ONE real socket write. Falsifies a
+              // claim that two separate await/writeFrame turns caused RED.
+              const eventHeader = encodeHeader(
+                FrameKind.Event,
+                0,
+                WINDOW_CHANNEL,
+                0,
+                eventPayload.length,
+              );
+              const replyHeader = encodeHeader(
+                FrameKind.Reply,
+                0,
+                WINDOW_CHANNEL,
+                destroy.header.corr,
+                replyPayload.length,
+              );
+              const joined = new Uint8Array(
+                eventHeader.length +
+                  eventPayload.length +
+                  replyHeader.length +
+                  replyPayload.length,
+              );
+              let cursor = 0;
+              for (const part of [
+                eventHeader,
+                eventPayload,
+                replyHeader,
+                replyPayload,
+              ]) {
+                joined.set(part, cursor);
+                cursor += part.length;
+              }
+              assert.equal(socket.write(joined), joined.length);
+              console.error(
+                "GH531_HOST_WROTE_DESTROYED_AND_REPLY coalesced=true",
+              );
+            } else {
+              await writer.writeFrame(
+                FrameKind.Event,
+                0,
+                WINDOW_CHANNEL,
+                0,
+                eventPayload,
+              );
+              await writer.writeFrame(
+                FrameKind.Reply,
+                0,
+                WINDOW_CHANNEL,
+                destroy.header.corr,
+                replyPayload,
+              );
+              if (mode.startsWith("reentrant-destroy"))
+                console.error(
+                  "GH531_HOST_WROTE_DESTROYED_AND_REPLY coalesced=false",
+                );
+            }
+            if (mode.startsWith("reentrant-destroy")) {
+              assert.deepEqual(await message(), {
+                kind: "reentrant-destroy-entered",
+              });
+              console.error("GH531_HOST_CALLBACK_ENTERED_AFTER_WIRE_REPLY");
+            }
           } else if (mode === "live") {
             const sent = await next();
             assert.equal(sent.header.channel, COMPAT_CONTROL_CHANNEL);
@@ -620,7 +696,16 @@ for (const mode of [
             release.header.corr,
             encodeCompatControlResponse({ variant: "Released" }),
           );
-          if (mode === "listener-throw") role.send({ kind: "quit-request" });
+          if (mode.startsWith("reentrant-destroy")) {
+            role.send({ kind: "probe-native-reentrant-destroy" });
+            assert.deepEqual(await message(), {
+              kind: "native-destroy-tombstones",
+              closed: 1,
+              contentsDestroyed: 1,
+            });
+          }
+          if (mode === "listener-throw" || mode.startsWith("reentrant-destroy"))
+            role.send({ kind: "quit-request" });
           const quit = await next();
           assert.equal(quit.header.channel, LIFECYCLE_CHANNEL);
           assert.deepEqual([...quit.payload], [0]);
