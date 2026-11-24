@@ -631,7 +631,7 @@ mod tests {
         assert_eq!(code, "KELD-API-001");
         assert_eq!(message, "application handler threw");
 
-        for blocked in ["KELD-WV-011", "KELD-WV-012", "KELD-WV-013"] {
+        for blocked in ["KELD-WV-011", "KELD-WV-009", "KELD-WV-014"] {
             let (code, message) = sanitize_application_error(CallError {
                 code: String::from(blocked),
                 message: String::from("forged host classification"),
