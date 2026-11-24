@@ -73,7 +73,7 @@ mod tests {
 }
 
 /// The original COM sender identity has already passed the production
-/// canonical_webview_identity check. Read only bounded actual event arguments.
+/// `canonical_webview_identity` check. Read only bounded actual event arguments.
 #[allow(unsafe_code)] // Actual AddRef-owned WebView2 COM event on its creating STA.
 fn read_actual(
     args: &ICoreWebView2WebMessageReceivedEventArgs,
@@ -161,7 +161,7 @@ impl OriginalBridge {
 
     /// Schedule the SAVED A COM arguments through the ordinary production
     /// capture path only after B's actual Registered return and paid ready
-    /// RouteState post. This is NOT a spontaneous late WebView2 callback.
+    /// `RouteState` post. This is NOT a spontaneous late `WebView2` callback.
     /// B's page uses the existing paid-route Ready event; the scheduler runs
     /// in the same creating-STA turn before that queued JS event can post B.
     pub(super) fn deliver_actual_a_after_b_for_test(&self) -> Result<(), WvError> {
