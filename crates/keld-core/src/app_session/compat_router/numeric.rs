@@ -527,7 +527,7 @@ mod tests {
             "grant must derive from the canonical Echo wire id"
         );
         let effects = std::cell::Cell::new(0_usize);
-        let mut effect = || effects.set(effects.get() + 1);
+        let effect = || effects.set(effects.get() + 1);
         for (manifest, window, view, generation, candidate) in [
             (
                 &no_echo,
@@ -568,12 +568,7 @@ mod tests {
             (&allowed, "editor", keld_wv::WebviewId(7), 3, "2"),
         ] {
             let denied = dispatch_numeric_echo_granted(
-                manifest,
-                view,
-                generation,
-                window,
-                candidate,
-                &mut effect,
+                manifest, view, generation, window, candidate, effect,
             );
             assert!(
                 matches!(denied, Err(DenyReason::ChannelForbidden { .. })),
@@ -588,7 +583,7 @@ mod tests {
                 3,
                 "editor",
                 &channel,
-                &mut effect,
+                effect,
             )
             .is_ok(),
             "only the exact el:1 window grant may enter the primary writer",
@@ -836,9 +831,19 @@ mod tests {
             assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
         }
 
-        reader_stop.store(true, Ordering::Release);
+        assert_retired_numeric_header_refused(&mut pending, &caller, &rx);
+    }
+
+    fn assert_retired_numeric_header_refused(
+        pending: &mut PendingNumericEcho,
+        caller: &PrimaryCallerContext,
+        rx: &mpsc::Receiver<NumericTerminal>,
+    ) {
+        use keld_ipc::link::{read_primary_app_frame_interruptible_with_admission, write_frame};
+
+        pending.reader_stop.store(true, Ordering::Release);
         assert_eq!(
-            pending.reply_correlation_for(&caller),
+            pending.reply_correlation_for(caller),
             None,
             "a retired Runtime must lose its previously valid correlation",
         );
@@ -857,7 +862,7 @@ mod tests {
         let stale = read_primary_app_frame_interruptible_with_admission(
             &mut stream,
             &AtomicBool::new(false),
-            || pending.reply_correlation_for(&caller),
+            || pending.reply_correlation_for(caller),
             &[],
             |_, _| panic!("stale Echo never enters CALL admission"),
         )
@@ -866,7 +871,7 @@ mod tests {
         assert!(stream.position() < full);
         assert!(
             !pending
-                .accept_terminal(&caller, CorrelationId(73), NumericTerminal::Unavailable)
+                .accept_terminal(caller, CorrelationId(73), NumericTerminal::Unavailable)
                 .expect("retired terminal has no effect"),
         );
         assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
