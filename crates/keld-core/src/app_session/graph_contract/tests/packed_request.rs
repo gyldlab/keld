@@ -88,16 +88,50 @@ const b2PackedImports = [
 /// This reuses the real retained source/Guard gates, the same digest-pinned
 /// provider-tree copies as the prior authenticated B2 witness, and the W6
 /// original request page/preload. No test-only principal or policy bypass.
-pub(in crate::app_session) fn prepared_packed_original_request_source(
-    name: ApplicationNameForUserAgent,
-    provider_root: &Path,
-) -> (
+type PreparedRequest = (
     tempfile::TempDir,
     Arc<PreparedOriginalSource>,
     PathBuf,
     GuardSnapshot,
     PathBuf,
-) {
+);
+
+pub(in crate::app_session) fn prepared_packed_original_request_source(
+    name: ApplicationNameForUserAgent,
+    provider_root: &Path,
+) -> PreparedRequest {
+    prepare_request_source(name, provider_root, false)
+}
+
+/// Separate opt-in public API test fixture: the *new* W6 independently
+/// measured three-tree tuple is fixed in test source. Nothing updates or
+/// reclassifies the existing old B2 or production distribution pins.
+pub(in crate::app_session) fn prepared_public_original_request_source(
+    name: ApplicationNameForUserAgent,
+    provider_root: &Path,
+) -> PreparedRequest {
+    prepare_request_source(name, provider_root, true)
+}
+
+fn prepare_request_source(
+    name: ApplicationNameForUserAgent,
+    provider_root: &Path,
+    public_sdk: bool,
+) -> PreparedRequest {
+    if public_sdk {
+        let selected = Path::new(
+            r"E:\k8-w6-pack-requalification-20261124\fresh-drawio31-a3f70d52a2ae\node_modules",
+        );
+        assert_eq!(
+            provider_root
+                .canonicalize()
+                .expect("real public SDK provider root"),
+            selected
+                .canonicalize()
+                .expect("W6 selected new provider root"),
+            "public SDK fixture must use exactly the independent W6 selected stage"
+        );
+    }
     let preload = include_bytes!("../../tests/fixtures/core_original_request_preload.cjs");
     let mut fixture = Fixture::with_preload(preload);
     fixture.root = fixture.root.canonicalize().expect("real staged root");
@@ -106,7 +140,7 @@ pub(in crate::app_session) fn prepared_packed_original_request_source(
             &provider_root.join(member),
             &fixture.root.join("node_modules").join(member),
         )
-        .expect("copy the already qualified B2 provider tree without replacing hashes");
+        .expect("copy exact selected packed provider trees without changing pinned hashes");
     }
     Fixture::write(
         &fixture.root,
@@ -118,11 +152,13 @@ pub(in crate::app_session) fn prepared_packed_original_request_source(
         "client/assets/nested/request.js",
         include_bytes!("../../tests/fixtures/core_original_request_page.js"),
     );
-    Fixture::write(
-        &fixture.root,
-        PACKED_ROLE,
-        stage_packed_original_request_role().as_bytes(),
-    );
+    let source = stage_packed_original_request_role();
+    let role = if public_sdk {
+        super::public_original_request::stage_public_request_role(&source)
+    } else {
+        source
+    };
+    Fixture::write(&fixture.root, PACKED_ROLE, role.as_bytes());
     Fixture::write(
         &fixture.root,
         ORIGINAL_RUNTIME_ENTRY_PATH,
@@ -130,7 +166,11 @@ pub(in crate::app_session) fn prepared_packed_original_request_source(
     );
 
     let mut expected = approved();
-    expected.expected_package_trees = b2_witness_provider_trees();
+    expected.expected_package_trees = if public_sdk {
+        b2_public_sdk_provider_trees()
+    } else {
+        b2_witness_provider_trees()
+    };
     let qualification = WindowsDistributionQualification {
         target: windows_graph_target(),
         provider_trees: expected.expected_package_trees,

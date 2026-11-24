@@ -39,41 +39,61 @@ TypeScript-handler literal using Bun's transpiler and confirms an
 invalid-syntax mutant fails. This is NOT an execution of new packed SDK
 or the real original WebView2 window.
 
-## Required next owner action and engineering seam
+## Exact W6 new staged provider and independent test-only verification
 
-W6's inspected frozen-stage-provider-fingerprint.json has kind
-W6_UNPACKED_PROVIDER_MEASUREMENT_NOT_APPROVAL, while its
-frozen-archive-lock-receipt.json has kind
-W6_EXISTING_FROZEN_PACKED_LOCK_CONSISTENCY_NOT_AUTHORITY.
-Neither authorizes a new a3f70d52 packed-provider qualification.
-The newer W6 PRIME-a3f70d52-PACK-SCOPE.json authorizes only canonical
-PACK preparation; independent W3 stage review, compiled Core provider
-selection and new Host/CLI image qualification are expressly NOT CLAIMED.
-W6-K10-SDK-REQUALIFICATION-HANDOFF.txt confirms no new tarball, stage,
-installed provider root or exact reviewed new tree digests have been
-produced yet. This fixture therefore cannot enter physical public mode.
+W6 has produced a canonical fresh a3f70d52 stage, separate from the
+old 26ce93e4 B2 source and packaged providers:
 
-Before physical new-public-SDK mode, the accountable W6 provider owner
-must independently publish and review:
-1. Exact new packed node_modules root and canonical producer, source
-   commit, package/lock/archive provenance and immutable NEW three-tree
-   fingerprints (including new Electron implementation).
-2. Approved Host/BOOT8 graph/provider distribution authority, separate
-   from the old B2 test fixture. Do not derive expected hashes from
-   the runtime's own observed tree.
-3. Connect this transformed role under a DISTINCT public SDK selector
-   and ROUTE_PUBLIC_WINDOW native controller branch. The controller must
-   check actual Created WindowRef, committed current native Source and
-   Runtime role, correlated Loaded, and all five b2_public_* reports.
-4. Physical wrong-URL/no-effect or early-settlement RED mutation and
-   restored positive result, native EventReleased, terminal cleanup and
-   no-descendant census.
+    E:\k8-w6-pack-requalification-20261124\fresh-drawio31-a3f70d52a2ae\node_modules
 
-DO NOT activate this candidate using old SHA pins or the measured
-unreviewed W6 fingerprint. W1 exclusive foreground-UI handoff is also
-required. No installer/signing, protected Guard/permission, wire or
-production runtime change is included. KELD-CORE-037 remains.
-The old 26ce93e4 physical PASS stays separate and unchanged.
+Selection receipt:
+
+    E:\k8-w6-pack-requalification-20261124\W6-NEW-A3F70D52-REQUALIFICATION-SELECTION-RECEIPT.json
+
+Its classification is W6_A3F70D52_INDEPENDENT_PACK_STAGE_GRAPH_DATA_FOR_W3_W1_REVIEW_NOT_AUTHORITY.
+It explicitly says independent_framework_grant=false and marks
+compiled_core_match=false for the changed Electron package. This is
+not a production Host/CLI approval or full original draw.io acceptance.
+
+The separate W4 Python implementation
+tools/gh1184_b2_new_provider_verify.py independently hashes the exact
+stage package/lock/graph/config files, canonical vendor tarballs and
+all three installed provider trees, comparing against FIXED public
+selected-input digests. It does not rewrite W6 stage or approve
+production. New selected test-only tree pins are:
+
+- electron: 7b53619f4b2ca4ded3cb0fdf83fb1da66b390e7c347596a5c446cca375100ca8
+- api: b978938157ce21de17a869446a0c643e819b4fdb63d04135aae9fd4a5a44a60b
+- kipc: eb8e17c8f7283fe3309526499d95f6997feb44b452f98ee17dd9945f2cae8bd6
+
+The old B2/production pins remain in their original fixtures.
+The public SDK selected tuple is used ONLY through the separate
+KELD_TEST_WINDOWS_CORE_REQUEST_PUBLIC_SDK=1 acceptance selector.
+
+## Physical native controller proof and remaining gate
+
+The new public SDK test-only source is staged under the existing
+retained graph with the separately selected provider tuple and normal
+BOOT8/Guard/Runtime admission. Its controller sends ROUTE_PUBLIC_WINDOW
+to the actual Bun role, not manual raw Host Create/LoadUrl. It requires:
+
+1. Actual public constructor -> one Created WindowRef and absence of
+   any missing-preload side effect.
+2. Local invalid URL refusal, real Host wrong-source refusal, and no
+   premature completion from a forged did-finish-load EventEmitter.
+3. Real WebView2 native original committed Source/epoch/registration,
+   current authenticated role and exact correlated Loaded before the
+   public Promise is reported complete.
+4. The unchanged rendererReq/mainResp original page callback, stale
+   foreign-view/document negatives, typed ungranted reply, WM_CLOSE
+   dirty veto, one actual EventReleased, all owners joining and
+   no remaining child processes.
+
+Execution is explicitly test-only. The selected W6 stage and checked
+module SHAs do not convey a production distribution grant. Prime/W1/W3
+still own production Host/CLI qualification and ordinary draw.io app
+workflows; no installer/signing or policy change belongs to this lane.
+KELD-CORE-037 remains the ordinary unqualified startup refusal.
 
 ## Focused no-UI checks on K10 Ramani
 
