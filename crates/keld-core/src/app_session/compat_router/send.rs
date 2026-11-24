@@ -440,7 +440,9 @@ impl PrimaryRouterHandle {
                 message: String::from("renderer channel was refused by the immutable Host policy"),
             }
         };
-        record.refused = Some(WvTerminalDisposition::Refused {
+        // A concurrent exact native close may already have selected the
+        // first logical terminal. Keep its native retirement disposition.
+        record.select_refusal_once(WvTerminalDisposition::Refused {
             code: error.code,
             message: error.message,
         });
@@ -457,7 +459,7 @@ impl PrimaryRouterHandle {
             .as_mut()
             .filter(|record| record.matches_request(request))
             .ok_or_else(ledger_error)?;
-        record.refused = Some(WvTerminalDisposition::RouteRetired {
+        record.select_refusal_once(WvTerminalDisposition::RouteRetired {
             certainty: WvDispatchCertainty::NotDispatched,
         });
         Ok(())
@@ -518,9 +520,12 @@ impl PrimaryRouterHandle {
             }) else {
                 return Ok(());
             };
-            if record.consumer.is_none() && record.refused.is_none() {
-                record.consumer = Some(disposition);
-            }
+            // A native close can select RouteRetired before the real
+            // ReleaseConsumed reaches this authenticated reader. Retain its
+            // exact paid consumer once even after logical retirement, or
+            // the admitted EVENT's physical DATA slot can never reclaim.
+            // An unadmitted EVENT owes no fabricated consumer receipt.
+            record.record_actual_consumer(disposition);
             Ok(())
         })?;
         self.service_renderer_send()
@@ -546,7 +551,9 @@ impl PrimaryRouterHandle {
                     None
                 }
                 Some(Some(failure)) => {
-                    record.refused = Some(WvTerminalDisposition::RouteRetired {
+                    // Preserve the first terminal while still reporting the
+                    // actual writer failure to its original failure owner.
+                    record.select_refusal_once(WvTerminalDisposition::RouteRetired {
                         certainty: WvDispatchCertainty::OutcomeUnknown,
                     });
                     Some(failure)
@@ -564,16 +571,13 @@ impl PrimaryRouterHandle {
                     .caller
                     .reader_stop
                     .load(std::sync::atomic::Ordering::Acquire)
-                && record.refused.is_none()
-                && record.consumer.is_none()
             {
-                record.refused = Some(WvTerminalDisposition::RouteRetired {
-                    certainty: if record.event_progress.admitted {
-                        WvDispatchCertainty::OutcomeUnknown
-                    } else {
-                        WvDispatchCertainty::NotDispatched
-                    },
-                });
+                let certainty = if record.event_progress.admitted {
+                    WvDispatchCertainty::OutcomeUnknown
+                } else {
+                    WvDispatchCertainty::NotDispatched
+                };
+                record.select_refusal_once(WvTerminalDisposition::RouteRetired { certainty });
             }
         }
         let Some(outcomes) = compat.renderer_outcomes() else {

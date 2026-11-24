@@ -11,6 +11,7 @@ use keld_wv::renderer_bridge::{
     NativeDataCharge, NativeDataReservation, RendererRoleWitness, RetainedRendererEventFailure,
 };
 use keld_wv::renderer_contract::CheckedNativeDocumentLease;
+use keld_wv::wv_link::{WvDispatchCertainty, WvTerminalDisposition};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -244,6 +245,115 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn native_close_retirement_requires_exact_original_window_and_first_terminal() {
+        use keld_ipc::window::{WindowGeneration, WindowId};
+        let exact = WindowRef {
+            id: WindowId(7),
+            incarnation: WindowGeneration(300),
+        };
+        let stale_incarnation = WindowRef {
+            incarnation: WindowGeneration(299),
+            ..exact
+        };
+        let other_window = WindowRef {
+            id: WindowId(8),
+            ..exact
+        };
+        for foreign in [stale_incarnation, other_window] {
+            assert_eq!(
+                closed_native_send_retirement(exact, foreign, false, false, false, true),
+                None,
+                "a different original WindowRef cannot retire this native DATA"
+            );
+        }
+        assert_eq!(
+            closed_native_send_retirement(exact, exact, false, false, false, false),
+            Some(WvTerminalDisposition::RouteRetired {
+                certainty: WvDispatchCertainty::NotDispatched,
+            }),
+            "before native EVENT admission no effect was dispatched"
+        );
+        assert_eq!(
+            closed_native_send_retirement(exact, exact, false, false, false, true),
+            Some(WvTerminalDisposition::RouteRetired {
+                certainty: WvDispatchCertainty::OutcomeUnknown,
+            }),
+            "an admitted EVENT retains uncertain effects after its native route closes"
+        );
+        for (offered, consumer, refused) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            assert_eq!(
+                closed_native_send_retirement(exact, exact, offered, consumer, refused, true),
+                None,
+                "a later native close may not replace an existing terminal"
+            );
+        }
+    }
+
+    #[test]
+    fn native_close_must_not_refund_admitted_data_without_real_consumer() {
+        // Held original native input OR held EVENT writer prevents even a
+        // selected logical RouteRetired from freeing its CONTROL token.
+        assert!(!send_completion_ready(
+            false, false, false, true, false, false
+        ));
+        assert!(!send_completion_ready(
+            false, true, true, true, false, false
+        ));
+        assert!(send_completion_ready(false, true, false, true, true, false));
+
+        // The real SendResult has left native ownership, but one admitted
+        // peer EVENT still owes its exact authenticated ReleaseConsumed.
+        assert!(!send_reclaimable(true, true, false, true, false));
+        assert!(!send_reclaimable(true, false, false, true, true));
+        assert!(!send_reclaimable(true, true, true, true, true));
+        assert!(may_record_actual_renderer_consumer(true, false));
+        assert!(send_reclaimable(true, true, false, true, true));
+        assert!(!may_record_actual_renderer_consumer(true, true));
+        assert!(!may_record_actual_renderer_consumer(false, false));
+
+        // An unadmitted EVENT can release without manufacturing an app
+        // callback. Native write/input custody is still required.
+        assert!(send_reclaimable(true, true, false, false, false));
+    }
+
+    #[test]
+    fn consumer_before_close_or_before_native_result_preserves_normal_precedence() {
+        use keld_ipc::window::{WindowGeneration, WindowId};
+        let current = WindowRef {
+            id: WindowId(17),
+            incarnation: WindowGeneration(41),
+        };
+        // Actual matched consumer before close: the normal terminal wins.
+        assert!(may_record_actual_renderer_consumer(true, false));
+        assert_eq!(
+            closed_native_send_retirement(current, current, false, true, false, true),
+            None
+        );
+        assert!(send_completion_ready(false, true, false, false, true, true));
+        // Close first, then genuine ReleaseConsumed before SendResult: the
+        // close's uncertain-effects terminal wins, but disposal is counted.
+        let close_first =
+            closed_native_send_retirement(current, current, false, false, false, true);
+        assert!(matches!(
+            close_first,
+            Some(WvTerminalDisposition::RouteRetired {
+                certainty: WvDispatchCertainty::OutcomeUnknown,
+            })
+        ));
+        assert!(may_record_actual_renderer_consumer(true, false));
+        assert!(send_completion_ready(false, true, false, true, true, true));
+        // Already-offered SendResult followed by exact peer receipt: logical
+        // completion stays once, while the physical DATA record becomes free.
+        assert!(!send_completion_ready(true, true, false, true, true, true));
+        assert!(!send_reclaimable(true, true, false, true, false));
+        assert!(send_reclaimable(true, true, false, true, true));
+    }
 }
 
 pub(super) struct PreflightAdmission {
@@ -263,6 +373,36 @@ pub(super) struct RendererEventProgress {
     pub(super) admitted: bool,
 }
 
+/// Only the Registry's already-closed *exact* original WindowRef may retire
+/// the current logical Send. Neither the event writer nor the genuine
+/// consumer's physical release is thereby completed or synthesized.
+pub(super) fn closed_native_send_retirement(
+    offered_window: WindowRef,
+    closed_window: WindowRef,
+    send_result_offered: bool,
+    has_consumer: bool,
+    has_refusal: bool,
+    event_admitted: bool,
+) -> Option<WvTerminalDisposition> {
+    if offered_window != closed_window || send_result_offered || has_consumer || has_refusal {
+        return None;
+    }
+    Some(WvTerminalDisposition::RouteRetired {
+        certainty: if event_admitted {
+            WvDispatchCertainty::OutcomeUnknown
+        } else {
+            WvDispatchCertainty::NotDispatched
+        },
+    })
+}
+
+/// An actual authenticated ReleaseConsumed may arrive after native close
+/// selected logical RouteRetired. Capture it once for physical DATA reclamation
+/// without overriding that earlier terminal; unadmitted EVENTs owe no receipt.
+pub(super) fn may_record_actual_renderer_consumer(admitted: bool, already_seen: bool) -> bool {
+    admitted && !already_seen
+}
+
 pub(super) struct RendererDelivery {
     pub(super) window: WindowRef,
     pub(super) caller: PrimaryCallerContext,
@@ -278,7 +418,74 @@ pub(super) struct RendererDelivery {
     pub(super) refused: Option<keld_wv::wv_link::WvTerminalDisposition>,
     pub(super) control: Option<keld_wv::renderer_bridge::NativeControlReservation>,
 }
+// These are read-only cuts of the ONE paid renderer DATA record. Native
+// completion and authenticated peer disposal never substitute for each other.
+fn send_completion_ready(
+    result_offered: bool,
+    input_released: bool,
+    event_write_pending: bool,
+    has_refusal: bool,
+    event_written: bool,
+    has_consumer: bool,
+) -> bool {
+    !result_offered
+        && input_released
+        && !event_write_pending
+        && (has_refusal || (event_written && has_consumer))
+}
+
+fn send_reclaimable(
+    result_offered: bool,
+    input_released: bool,
+    event_write_pending: bool,
+    event_admitted: bool,
+    has_consumer: bool,
+) -> bool {
+    result_offered && input_released && !event_write_pending && (!event_admitted || has_consumer)
+}
+
 impl RendererDelivery {
+    /// One logical terminal only. A later native close, Guard result,
+    /// retired route or failed write cannot overwrite the first selection.
+    /// Write failure reporting is still performed by the original caller.
+    pub(super) fn select_refusal_once(&mut self, refusal: WvTerminalDisposition) -> bool {
+        if self.send_result_offered || self.refused.is_some() || self.consumer.is_some() {
+            return false;
+        }
+        self.refused = Some(refusal);
+        true
+    }
+
+    /// The Registry already certified that THIS full WindowRef has closed
+    /// native offers. No additional scope or admission check is minted here.
+    pub(super) fn retire_closed_native_offers(&mut self, window: WindowRef) -> bool {
+        let Some(retired) = closed_native_send_retirement(
+            self.window,
+            window,
+            self.send_result_offered,
+            self.consumer.is_some(),
+            self.refused.is_some(),
+            self.event_progress.admitted,
+        ) else {
+            return false;
+        };
+        self.select_refusal_once(retired)
+    }
+
+    /// Only the authenticated reader can call this with the exact original
+    /// caller/view/document/message. Keep a genuine admitted consumer even
+    /// after a previous logical retirement, without changing its priority.
+    pub(super) fn record_actual_consumer(&mut self, consumer: ConsumerDisposition) -> bool {
+        if !may_record_actual_renderer_consumer(
+            self.event_progress.admitted,
+            self.consumer.is_some(),
+        ) {
+            return false;
+        }
+        self.consumer = Some(consumer);
+        true
+    }
+
     pub(super) fn matches_request(
         &self,
         request: &keld_wv::renderer_bridge::RendererBridgeRequest,
@@ -295,16 +502,23 @@ impl RendererDelivery {
     }
 
     pub(super) fn completion_ready(&self) -> bool {
-        !self.send_result_offered
-            && self.input_released
-            && self.event_write.is_none()
-            && (self.refused.is_some() || (self.event_progress.written && self.consumer.is_some()))
+        send_completion_ready(
+            self.send_result_offered,
+            self.input_released,
+            self.event_write.is_some(),
+            self.refused.is_some(),
+            self.event_progress.written,
+            self.consumer.is_some(),
+        )
     }
 
     pub(super) fn reclaimable(&self) -> bool {
-        self.send_result_offered
-            && self.input_released
-            && self.event_write.is_none()
-            && (!self.event_progress.admitted || self.consumer.is_some())
+        send_reclaimable(
+            self.send_result_offered,
+            self.input_released,
+            self.event_write.is_some(),
+            self.event_progress.admitted,
+            self.consumer.is_some(),
+        )
     }
 }
