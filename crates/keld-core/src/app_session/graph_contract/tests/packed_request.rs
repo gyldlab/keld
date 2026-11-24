@@ -13,7 +13,7 @@ const PACKED_ROLE: &str = "main/b2-original-request-role.ts";
 /// Preserve the original W6 request logic verbatim and replace only the
 /// imports that resolve to the independently qualified B2 package trees.
 /// The resulting bytes are written BEFORE graph capture and source admission.
-fn stage_packed_original_request_role() -> String {
+pub(super) fn stage_packed_original_request_role() -> String {
     let mut source = include_str!("../../tests/fixtures/core_original_request_role.ts").to_owned();
     for (from, to) in [
         (

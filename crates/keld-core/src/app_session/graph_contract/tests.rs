@@ -10,6 +10,9 @@ pub(in crate::app_session) use numeric_source::prepared_numeric_route_source;
 #[path = "tests/packed_request.rs"]
 mod packed_request;
 #[cfg(all(windows, keld_core_native_renderer_main))]
+#[path = "tests/public_original_request.rs"]
+mod public_original_request;
+#[cfg(all(windows, keld_core_native_renderer_main))]
 pub(in crate::app_session) use packed_request::prepared_packed_original_request_source;
 
 use super::windows_boot::bind_with_qualification;
