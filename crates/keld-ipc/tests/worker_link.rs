@@ -2518,7 +2518,7 @@ fn source_replay(scenario: &str) -> (BootstrapStream, Role, keld_ipc::window::Wi
 /// GH-528 AC1: real Windows KIPC named-pipe authentication, one role,
 /// one correlated original Window CALL and a HOST-WRITTEN actual reply after
 /// the five-second generic waiter would already have expired. This exercises
-/// WorkerLink's real blocking transport, not a mocked LifecycleLink method.
+/// `WorkerLink`'s real blocking transport, not a mocked `LifecycleLink` method.
 /// The host intentionally does NOT create an HWND or qualify a real graph:
 /// those independent duties belong to the native application acceptance.
 #[cfg(windows)]
