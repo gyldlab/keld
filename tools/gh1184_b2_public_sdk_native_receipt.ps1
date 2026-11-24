@@ -51,17 +51,42 @@ $env:KELD_TEST_WINDOWS_CORE_REQUEST_ROUNDTRIP = '1'
 $env:KELD_TEST_WINDOWS_T2_OBSERVE = '1'
 $env:RUST_BACKTRACE = '1'
 $started = [DateTime]::UtcNow.ToString('o')
-$process = Start-Process -FilePath $bin -ArgumentList @(
-    '--ignored', '--exact', 'actual_windows_core_original_route',
-    '--nocapture', '--test-threads=1'
-) -WorkingDirectory $root -RedirectStandardOutput $outFile -RedirectStandardError $errFile -PassThru
-$timedOut = -not $process.WaitForExit(90000)
-if ($timedOut) {
-    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-    $process.WaitForExit(10000) | Out-Null
+# PowerShell 5.1 Start-Process -PassThru with redirected logs returns a
+# NULL ExitCode after WaitForExit; witnessed for harmless exit 0 AND exit 17.
+# Use the real .NET Process handle and stream byte copies instead. The native
+# UI still launches normally; only the observer changes, never Host authority.
+$info = New-Object System.Diagnostics.ProcessStartInfo
+$info.FileName = $bin
+$info.Arguments = '--ignored --exact actual_windows_core_original_route --nocapture --test-threads=1'
+$info.WorkingDirectory = $root
+$info.UseShellExecute = $false
+$info.RedirectStandardOutput = $true
+$info.RedirectStandardError = $true
+$info.CreateNoWindow = $false
+$process = New-Object System.Diagnostics.Process
+$process.StartInfo = $info
+$outSink = [System.IO.File]::Create($outFile)
+$errSink = [System.IO.File]::Create($errFile)
+try {
+    if (-not $process.Start()) { throw 'OS refused native test process start' }
+    $outTask = $process.StandardOutput.BaseStream.CopyToAsync($outSink)
+    $errTask = $process.StandardError.BaseStream.CopyToAsync($errSink)
+    $timedOut = -not $process.WaitForExit(90000)
+    if ($timedOut) {
+        $process.Kill()
+        $process.WaitForExit(10000) | Out-Null
+    }
+    $copiesComplete = ($outTask.Wait(10000) -and $errTask.Wait(10000))
+    if (-not $copiesComplete) { throw 'Native stdout/stderr byte copies did not quiesce' }
+    $process.Refresh()
+    $exitCode = if ($timedOut) { -1 } else { [int]$process.ExitCode }
+}
+finally {
+    $outSink.Dispose()
+    $errSink.Dispose()
+    $process.Dispose()
 }
 $finished = [DateTime]::UtcNow.ToString('o')
-$exitCode = if ($timedOut) { -1 } else { $process.ExitCode }
 $raw = [System.IO.File]::ReadAllText($outFile) + [Environment]::NewLine + [System.IO.File]::ReadAllText($errFile)
 $required = @(
     'KELD_CORE_B2_PUBLIC_CREATE',
