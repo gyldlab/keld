@@ -8,7 +8,7 @@ import {
 } from "@keld/kipc";
 import { Worker, MessagePort } from "node:worker_threads";
 import { WorkerLink, FrameKind } from "@keld/kipc";
-import type { WindowEvent } from "./window-codec.ts";
+import type { WindowEvent, WindowRequest } from "./window-codec.ts";
 
 const mode = process.argv[2];
 const ref = { id: 7, incarnation: 300n };
@@ -262,8 +262,62 @@ async function earlierAnswer(): Promise<void> {
   report("done", true);
 }
 
+/** GH-528 AC1: actual authenticated Windows WorkerLink/BootstrapListener.
+ * The Host writes the real correlated REPLY only after a measured >5s hold.
+ * This is a transport/caller test, not a simulated native HWND or Guard grant.
+ */
+async function delayedAuthenticatedCreate(): Promise<void> {
+  assert.ok(
+    mode === "source-delayed-original-create" ||
+      mode === "source-delayed-generic-create",
+  );
+  let session: LifecycleLink | undefined;
+  const connected = await LifecycleLink.connect(process.env.KELD_APP_LINK!, {
+    onConnected(value) {
+      session = value;
+    },
+    onReady() {},
+    onLastWindowClosed() {},
+    onLinkDead(error) {
+      // A generic timeout closes this link; it cannot retry unknown effects.
+      if (mode !== "source-delayed-generic-create") throw error;
+    },
+  });
+  assert.equal(session, connected, "same authenticated subscribed source");
+  const bounds = { width: 640, height: 480, x: null, y: null };
+  const request: WindowRequest =
+    mode === "source-delayed-original-create"
+      ? {
+          variant: "CreateWithPreload",
+          ...bounds,
+          preload_absolute: "C:/original/verified/preload.cjs",
+          additional_arguments: [],
+        }
+      : { variant: "Create", ...bounds };
+  report("authenticated-original-create-call", "entered");
+  try {
+    const reply = connected.callWindowBlocking(request);
+    assert.equal(mode, "source-delayed-original-create");
+    assert.deepEqual(reply, { variant: "Created", window: ref });
+    report("after-five-second-held-reply", "Created");
+  } catch (error) {
+    if (mode !== "source-delayed-generic-create") throw error;
+    assert.ok(isCallError(error), "generic Create must fail with typed KIPC");
+    assert.equal(error.code, "KELD-IPC-006");
+    report("generic-five-second-timeout", true);
+  } finally {
+    connected.close();
+  }
+  report("done", true);
+}
+
 try {
-  if (mode === "source-earlier-answer") await earlierAnswer();
+  if (
+    mode === "source-delayed-original-create" ||
+    mode === "source-delayed-generic-create"
+  )
+    await delayedAuthenticatedCreate();
+  else if (mode === "source-earlier-answer") await earlierAnswer();
   else if (mode === "source-close-drain" || mode === "source-nested-destroy")
     await lifecycleDrain();
   else throw new Error(`unknown Source scenario: ${mode}`);

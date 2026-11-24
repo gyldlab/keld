@@ -2515,6 +2515,113 @@ fn source_replay(scenario: &str) -> (BootstrapStream, Role, keld_ipc::window::Wi
     (stream, role, window)
 }
 
+/// GH-528 AC1: real Windows KIPC named-pipe authentication, one role,
+/// one correlated original Window CALL and a HOST-WRITTEN actual reply after
+/// the five-second generic waiter would already have expired. This exercises
+/// WorkerLink's real blocking transport, not a mocked LifecycleLink method.
+/// The host intentionally does NOT create an HWND or qualify a real graph:
+/// those independent duties belong to the native application acceptance.
+#[cfg(windows)]
+fn gh528_authenticated_delayed_original_create(mode: &str, original: bool) {
+    use keld_ipc::codec::{decode, encode};
+    use keld_ipc::window::{WindowRequest, WindowResponse};
+    let (mut stream, mut role, original_window) = source_replay(mode);
+    let (call, payload) = read_call(&mut stream);
+    assert_eq!(call.channel, keld_ipc::channel_table::WINDOW.id());
+    assert_ne!(
+        call.corr,
+        CorrelationId(0),
+        "original CALL has a real correlation"
+    );
+    let request = decode::<WindowRequest>(&payload).expect("actual authenticated Window request");
+    if original {
+        assert!(matches!(
+            request,
+            WindowRequest::CreateWithPreload {
+                width: 640,
+                height: 480,
+                x: None,
+                y: None,
+                ref preload_absolute,
+                ref additional_arguments,
+            } if preload_absolute == "C:/original/verified/preload.cjs"
+                && additional_arguments.is_empty()
+        ));
+    } else {
+        assert!(matches!(
+            request,
+            WindowRequest::Create {
+                width: 640,
+                height: 480,
+                x: None,
+                y: None,
+            }
+        ));
+    }
+
+    // The real Bun Worker has sent the authenticated CALL. The host keeps
+    // that exact corr pending beyond 5 seconds; no synthetic reply, clock
+    // adjustment, replacement socket or extra auth role enters. The fixed
+    // test hold itself is load generation, not a scheduling/retry authority.
+    let held_from = Instant::now();
+    thread::sleep(Duration::from_millis(5_800));
+    let measured = held_from.elapsed();
+    assert!(
+        measured > Duration::from_secs(5),
+        "host hold missed AC1 cutoff"
+    );
+
+    if original {
+        assert!(
+            role.child
+                .as_mut()
+                .expect("same live role")
+                .try_wait()
+                .expect("check role alive during host hold")
+                .is_none(),
+            "a 5-second timeout retired the authenticated original Create before its real REPLY",
+        );
+        host_reply(
+            &mut stream,
+            call,
+            &encode(&WindowResponse::Created {
+                window: original_window,
+            })
+            .expect("original WindowResponse codec"),
+        );
+    }
+    let output = role.finish();
+    assert!(output.status.success(), "{}", output.diagnostics());
+    expect_report(
+        &output,
+        if original {
+            &[
+                ("authenticated-original-create-call", "entered"),
+                ("after-five-second-held-reply", "Created"),
+                ("done", "true"),
+            ]
+        } else {
+            &[
+                ("authenticated-original-create-call", "entered"),
+                ("generic-five-second-timeout", "true"),
+                ("done", "true"),
+            ]
+        },
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn gh528_windows_original_blocking_create_accepts_authenticated_reply_after_five_seconds() {
+    gh528_authenticated_delayed_original_create("source-delayed-original-create", true);
+}
+
+#[cfg(windows)]
+#[test]
+fn gh528_other_window_blocking_create_keeps_generic_five_second_timeout() {
+    gh528_authenticated_delayed_original_create("source-delayed-generic-create", false);
+}
+
 #[test]
 fn source_close_before_deferred_dispatch_drains_before_end() {
     use keld_ipc::codec::{decode, encode};
