@@ -72,7 +72,8 @@ mock.module("../../api/src/app.ts", () => ({
   },
   invokeWindow: async () => ({ variant: "ReplyApplied" }),
   invokeWindowBlocking: (request: WindowRequest) => {
-    if (request.variant !== "Create") throw new Error("unexpected host call");
+    if (request.variant !== (selected ? "CreateWithPreload" : "Create"))
+      throw new Error("unexpected host call");
     const window = { id: nextId++, incarnation: 1n };
     snapshots.set(window.id, {
       window,
@@ -96,8 +97,11 @@ mock.module("../../api/src/app.ts", () => ({
 }));
 mock.module("./app.ts", () => ({ emitNativeAppEvent: () => {} }));
 const { BrowserWindow } = await import("./browser-window.ts");
-const first = new BrowserWindow();
-const second = new BrowserWindow();
+const originalOptions = {
+  webPreferences: { preload: "C:/selected/preload.js" },
+};
+const first = new BrowserWindow(originalOptions);
+const second = new BrowserWindow(originalOptions);
 selected = false;
 const ordinary = new BrowserWindow();
 assert.equal("setVisualZoomLevelLimits" in ordinary.webContents, false);

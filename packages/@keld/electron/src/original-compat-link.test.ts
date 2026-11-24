@@ -27,6 +27,7 @@ import {
 } from "@keld/kipc/endpoint-value-codec";
 import { decodeRuntimeProcessInit } from "@keld/kipc/runtime-process-facts";
 import {
+  decodeWindowRequest,
   encodeWindowCarrierEvent,
   encodeWindowResponse,
 } from "@keld/api/internal/window-codec";
@@ -267,6 +268,15 @@ for (const mode of [
         else {
           const create = await next();
           assert.equal(create.header.channel, WINDOW_CHANNEL);
+          assert.deepEqual(decodeWindowRequest(create.payload), {
+            variant: "CreateWithPreload",
+            width: 800,
+            height: 600,
+            x: null,
+            y: null,
+            preload_absolute: "D:/retained-stage/fixture-preload.js",
+            additional_arguments: [],
+          });
           const window = { id: 7, incarnation: 300n };
           const state = {
             bounds: { x: 0, y: 0, width: 640, height: 480 },

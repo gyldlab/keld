@@ -60,6 +60,13 @@ export function checkWindowListenerTypes(window: BrowserWindow): void {
   // @ts-expect-error off accepts the same callback tuple as on.
   window.off("close", (_event, _extra: string) => {});
 
+  const load: Promise<void> = window.loadURL("file:///selected/index.html");
+  void load;
+  // @ts-expect-error A caller cannot supply arbitrary native request options.
+  window.loadURL("file:///selected/index.html", { extraHeaders: "x: y" });
+  // @ts-expect-error Load selectors are strings, not coercible objects.
+  window.loadURL({ href: "file:///selected/index.html" });
+
   const contents: WebContents = window.webContents;
   contents
     .on("destroyed", () => {})

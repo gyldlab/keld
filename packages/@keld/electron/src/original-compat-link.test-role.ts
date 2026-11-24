@@ -333,7 +333,9 @@ try {
       ) => {
         if (mode === "delivery") window.destroy();
       }) as never);
-      new BrowserWindow();
+      new BrowserWindow({
+        webPreferences: { preload: "D:/retained-stage/fixture-preload.js" },
+      });
       assert.equal(
         consumed,
         0,
