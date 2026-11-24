@@ -40,12 +40,17 @@ if (
   !compiled.includes("publicWindow.loadURL") ||
   !compiled.includes("ROUTE_PUBLIC_WINDOW")
 ) {
-  throw new Error("public constructor/loadURL disappeared from transpiled role");
+  throw new Error(
+    "public constructor/loadURL disappeared from transpiled role",
+  );
 }
 let mutantRefused = false;
 try {
   parser.transformSync(
-    scaffold.replace("const pending = publicWindow.loadURL(request.uri);", "const pending = ;"),
+    scaffold.replace(
+      "const pending = publicWindow.loadURL(request.uri);",
+      "const pending = ;",
+    ),
   );
 } catch {
   mutantRefused = true;
@@ -53,4 +58,6 @@ try {
 if (!mutantRefused) {
   throw new Error("invalid public loadURL syntax mutant escaped parser");
 }
-console.log("B2_PUBLIC_SDK_HANDLER_PARSE=PASS syntactic_mutant=RED native_auth=false");
+console.log(
+  "B2_PUBLIC_SDK_HANDLER_PARSE=PASS syntactic_mutant=RED native_auth=false",
+);
