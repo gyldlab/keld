@@ -22,6 +22,10 @@ let entered = false;
 let ready = false;
 let consumed = 0;
 let sender: WebContents | undefined;
+let originalWindow: BrowserWindow | undefined;
+let originalContents: WebContents | undefined;
+let closedEvents = 0;
+let destroyedContentsEvents = 0;
 const receipt = mode?.startsWith("receipt-") ?? false;
 const terminalRace =
   mode === "receipt-worker-first" ||
@@ -192,6 +196,15 @@ process.on("message", (message: { kind: string }) => {
     heldDispatch = undefined;
     run?.();
   }
+  if (message.kind === "probe-native-reentrant-destroy") {
+    assert.equal(originalWindow?.isDestroyed(), true);
+    assert.equal(originalContents?.isDestroyed(), true);
+    process.send?.({
+      kind: "native-destroy-tombstones",
+      closed: closedEvents,
+      contentsDestroyed: destroyedContentsEvents,
+    });
+  }
   if (message.kind === "quit-request") void quit();
   if (message.kind === "stop") process.exit(0);
 });
@@ -245,6 +258,24 @@ try {
           });
         assert.throws(() => event.processId, /KELD-COMPAT-013/);
         assert.throws(() => event.frameId, /KELD-COMPAT-013/);
+        if (mode === "reentrant-destroy") {
+          // This is the original *real* WorkerLink RendererMessage callback,
+          // not a simulated ipcMain.emit or a forged Consumed acknowledgment.
+          // The controlled authenticated peer supplies an encoded Destroyed
+          // fact/REPLY, not an actual native HWND. The SDK must still verify
+          // its exact tombstone order; ReleaseConsumed follows callback return.
+          const owned = originalWindow;
+          assert.ok(owned, "real Created original facade must exist");
+          assert.equal(event.sender, originalContents);
+          process.send?.({ kind: "reentrant-destroy-entered" });
+          owned.destroy();
+          assert.equal(owned.isDestroyed(), true);
+          assert.equal(closedEvents, 1);
+          assert.equal(originalContents?.isDestroyed(), false);
+          consumed += 1;
+          process.send?.({ kind: "consumed", consumed });
+          return;
+        }
         if (mode === "listener-throw") {
           beforeReleaseRecords =
             Atomics.load(control!, WORKER_LINK_CONTROL.R_RECS) >>> 0;
@@ -327,10 +358,28 @@ try {
       ) => {
         sender = contents;
       }) as never);
+      if (mode === "reentrant-destroy") {
+        // Prevent the default last-window Quit from racing the exact
+        // ReleaseConsumed receipt; this is an ordinary app-owned listener.
+        app.on("window-all-closed", () => {});
+      }
       app.on("browser-window-created", ((
         _event: unknown,
         window: BrowserWindow,
       ) => {
+        if (mode === "reentrant-destroy") {
+          originalWindow = window;
+          originalContents = window.webContents;
+          window.on("closed", () => {
+            assert.equal(window.isDestroyed(), true);
+            assert.equal(originalContents?.isDestroyed(), false);
+            closedEvents += 1;
+          });
+          originalContents.on("destroyed", () => {
+            assert.equal(originalContents?.isDestroyed(), true);
+            destroyedContentsEvents += 1;
+          });
+        }
         if (mode === "delivery") window.destroy();
       }) as never);
       new BrowserWindow({

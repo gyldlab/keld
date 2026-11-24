@@ -38,6 +38,8 @@ type Message = {
   entered?: boolean;
   ready?: boolean;
   consumed?: number;
+  closed?: number;
+  contentsDestroyed?: number;
   code?: string;
 };
 const facts = {
@@ -67,10 +69,15 @@ const rendererMessage = encodeCompatControlEvent({
   topic: "roundtrip",
   payload: encodeEndpointArguments([{ request: 17 }]),
 });
+// Opt-in, knowingly RED until the independent reentrant transport owner
+// reviews the controlled authenticated peer result. Never silently weaken the
+// regular compatibility suite or claim a native HWND was exercised.
+const gh531Reentrant = process.env.KELD_TEST_GH531_REENTRANT === "1";
 for (const mode of [
   "accept",
   "refuse",
   "delivery",
+  ...(gh531Reentrant ? (["reentrant-destroy"] as const) : []),
   "live",
   "receipt-timeout",
   "receipt-worker-first",
@@ -495,9 +502,27 @@ for (const mode of [
             assert.equal(connections, 1);
             return;
           }
-          if (mode === "delivery") {
+          if (mode === "delivery" || mode === "reentrant-destroy") {
+            if (mode === "reentrant-destroy") {
+              console.error("GH531_HOST_AWAIT_CALLBACK_ENTERED");
+              assert.deepEqual(await message(), {
+                kind: "reentrant-destroy-entered",
+              });
+              console.error("GH531_HOST_CALLBACK_ENTERED");
+            }
             const destroy = await next();
+            if (mode === "reentrant-destroy")
+              console.error("GH531_HOST_RECEIVED_DESTROY", destroy.header.corr);
             assert.equal(destroy.header.channel, WINDOW_CHANNEL);
+            assert.ok(destroy.header.corr !== 0);
+            assert.deepEqual(decodeWindowRequest(destroy.payload), {
+              variant: "Destroy",
+              window,
+            });
+            // This controlled peer sends the protocol's genuine encoded
+            // Destroyed EVENT and correlated REPLY while the callback retains
+            // DATA. It does not prove a native HWND was physically released.
+            // Only the WorkerLink itself may issue genuine ReleaseConsumed.
             await writer.writeFrame(
               FrameKind.Event,
               0,
@@ -512,6 +537,8 @@ for (const mode of [
               destroy.header.corr,
               encodeWindowResponse({ variant: "Destroyed" }),
             );
+            if (mode === "reentrant-destroy")
+              console.error("GH531_HOST_WROTE_DESTROYED_AND_REPLY");
           } else if (mode === "live") {
             const sent = await next();
             assert.equal(sent.header.channel, COMPAT_CONTROL_CHANNEL);
@@ -620,7 +647,16 @@ for (const mode of [
             release.header.corr,
             encodeCompatControlResponse({ variant: "Released" }),
           );
-          if (mode === "listener-throw") role.send({ kind: "quit-request" });
+          if (mode === "reentrant-destroy") {
+            role.send({ kind: "probe-native-reentrant-destroy" });
+            assert.deepEqual(await message(), {
+              kind: "native-destroy-tombstones",
+              closed: 1,
+              contentsDestroyed: 1,
+            });
+          }
+          if (mode === "listener-throw" || mode === "reentrant-destroy")
+            role.send({ kind: "quit-request" });
           const quit = await next();
           assert.equal(quit.header.channel, LIFECYCLE_CHANNEL);
           assert.deepEqual([...quit.payload], [0]);
