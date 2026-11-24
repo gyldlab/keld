@@ -509,6 +509,7 @@ enum WindowsBootMode {
 #[cfg(windows)]
 #[derive(Debug)]
 struct WindowsGraphSelection {
+    boot_sha256: [u8; 32],
     graph: Arc<AdmittedStageGraph>,
     version: Option<String>,
     single_instance: Option<crate::SingleInstanceDeclaration>,
@@ -1714,6 +1715,10 @@ fn validate_windows_boot_files_from(
             &selected.source,
         )?;
         WindowsBootMode::DevelopmentGraph(Box::new(WindowsGraphSelection {
+            boot_sha256: {
+                use sha2::Digest as _;
+                sha2::Sha256::digest(&boot_bytes).into()
+            },
             graph: Arc::new(graph),
             version: selected.version,
             single_instance: selected.single_instance,
@@ -2340,6 +2345,11 @@ fn run_guarded_windows(
         WindowsBootMode::DevelopmentGraph(selection) => {
             let (profile, policy) =
                 profile_preflight::validate_windows_graph_preflight(schema, &verified)?;
+            profile_preflight::validate_qualified_legacy_graph(
+                selection.boot_sha256,
+                &selection.graph,
+                &verified,
+            )?;
             let source = original_webapp::PreparedOriginalSource::prepare(
                 Arc::clone(&selection.graph),
                 policy,
@@ -2360,11 +2370,9 @@ fn run_guarded_windows(
     profile_preflight::disclose_profile(profile, false)?;
     let guard_snapshot = GuardSnapshot::prepare_uncontained(verified, profile)
         .map_err(|source| HostAppError::fs_prepare(&source))?;
-    // The selected launch must have its entire verified provider and UI
-    // route before the public no-flag entry may dispatch it.
-    if matches!(&app.mode, WindowsBootMode::DevelopmentGraph(_)) {
-        return Err(windows_graph_view_error().into());
-    }
+    // The bounded graph qualification above cannot replace the existing
+    // selected-source, live dev lease, authenticated Runtime, native support
+    // and ordered retirement checks in the ordinary direct owner.
     let mut retained = None;
     let result = run_app_direct(
         app,

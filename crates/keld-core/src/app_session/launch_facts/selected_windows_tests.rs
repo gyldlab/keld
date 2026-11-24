@@ -202,6 +202,7 @@ fn app_session_binds_only_the_boot_selected_prepared_graph() {
     );
     let declaration = serde_json::from_str(r#"{"id":"con.example"}"#).expect("boot declaration");
     let validated = WindowsGraphSelection {
+        boot_sha256: [0; 32],
         graph: Arc::clone(source.launch_graph()),
         version: Some(String::from("31.7.0-selected")),
         single_instance: Some(declaration),
