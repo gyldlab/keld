@@ -188,6 +188,25 @@ mod tests {
     #![allow(clippy::expect_used)]
     use super::*;
 
+    fn terminal_facts(
+        result_offered: bool,
+        has_consumer: bool,
+        has_refusal: bool,
+    ) -> SendTerminalFacts {
+        SendTerminalFacts {
+            result_offered,
+            has_consumer,
+            has_refusal,
+        }
+    }
+
+    fn storage_facts(input_released: bool, event_write_pending: bool) -> SendStorageFacts {
+        SendStorageFacts {
+            input_released,
+            event_write_pending,
+        }
+    }
+
     #[test]
     fn data_storage_has_a_separate_byte_bound_and_disposal_is_not_completion() {
         let storage = DataStorage::new(RECORD_BYTES).expect("fixed DATA metadata");
@@ -263,20 +282,25 @@ mod tests {
         };
         for foreign in [stale_incarnation, other_window] {
             assert_eq!(
-                closed_native_send_retirement(exact, foreign, false, false, false, true),
+                closed_native_send_retirement(
+                    exact,
+                    foreign,
+                    terminal_facts(false, false, false),
+                    true
+                ),
                 None,
                 "a different original WindowRef cannot retire this native DATA"
             );
         }
         assert_eq!(
-            closed_native_send_retirement(exact, exact, false, false, false, false),
+            closed_native_send_retirement(exact, exact, terminal_facts(false, false, false), false),
             Some(WvTerminalDisposition::RouteRetired {
                 certainty: WvDispatchCertainty::NotDispatched,
             }),
             "before native EVENT admission no effect was dispatched"
         );
         assert_eq!(
-            closed_native_send_retirement(exact, exact, false, false, false, true),
+            closed_native_send_retirement(exact, exact, terminal_facts(false, false, false), true),
             Some(WvTerminalDisposition::RouteRetired {
                 certainty: WvDispatchCertainty::OutcomeUnknown,
             }),
@@ -288,7 +312,12 @@ mod tests {
             (false, false, true),
         ] {
             assert_eq!(
-                closed_native_send_retirement(exact, exact, offered, consumer, refused, true),
+                closed_native_send_retirement(
+                    exact,
+                    exact,
+                    terminal_facts(offered, consumer, refused),
+                    true
+                ),
                 None,
                 "a later native close may not replace an existing terminal"
             );
@@ -300,26 +329,54 @@ mod tests {
         // Held original native input OR held EVENT writer prevents even a
         // selected logical RouteRetired from freeing its CONTROL token.
         assert!(!send_completion_ready(
-            false, false, false, true, false, false
+            terminal_facts(false, false, true),
+            storage_facts(false, false),
+            false
         ));
         assert!(!send_completion_ready(
-            false, true, true, true, false, false
+            terminal_facts(false, false, true),
+            storage_facts(true, true),
+            false
         ));
-        assert!(send_completion_ready(false, true, false, true, true, false));
+        assert!(send_completion_ready(
+            terminal_facts(false, false, true),
+            storage_facts(true, false),
+            true
+        ));
 
         // The real SendResult has left native ownership, but one admitted
         // peer EVENT still owes its exact authenticated ReleaseConsumed.
-        assert!(!send_reclaimable(true, true, false, true, false));
-        assert!(!send_reclaimable(true, false, false, true, true));
-        assert!(!send_reclaimable(true, true, true, true, true));
+        assert!(!send_reclaimable(
+            terminal_facts(true, false, false),
+            storage_facts(true, false),
+            true
+        ));
+        assert!(!send_reclaimable(
+            terminal_facts(true, true, false),
+            storage_facts(false, false),
+            true
+        ));
+        assert!(!send_reclaimable(
+            terminal_facts(true, true, false),
+            storage_facts(true, true),
+            true
+        ));
         assert!(may_record_actual_renderer_consumer(true, false));
-        assert!(send_reclaimable(true, true, false, true, true));
+        assert!(send_reclaimable(
+            terminal_facts(true, true, false),
+            storage_facts(true, false),
+            true
+        ));
         assert!(!may_record_actual_renderer_consumer(true, true));
         assert!(!may_record_actual_renderer_consumer(false, false));
 
         // An unadmitted EVENT can release without manufacturing an app
         // callback. Native write/input custody is still required.
-        assert!(send_reclaimable(true, true, false, false, false));
+        assert!(send_reclaimable(
+            terminal_facts(true, false, false),
+            storage_facts(true, false),
+            false
+        ));
     }
 
     #[test]
@@ -332,14 +389,27 @@ mod tests {
         // Actual matched consumer before close: the normal terminal wins.
         assert!(may_record_actual_renderer_consumer(true, false));
         assert_eq!(
-            closed_native_send_retirement(current, current, false, true, false, true),
+            closed_native_send_retirement(
+                current,
+                current,
+                terminal_facts(false, true, false),
+                true
+            ),
             None
         );
-        assert!(send_completion_ready(false, true, false, false, true, true));
+        assert!(send_completion_ready(
+            terminal_facts(false, true, false),
+            storage_facts(true, false),
+            true
+        ));
         // Close first, then genuine ReleaseConsumed before SendResult: the
         // close's uncertain-effects terminal wins, but disposal is counted.
-        let close_first =
-            closed_native_send_retirement(current, current, false, false, false, true);
+        let close_first = closed_native_send_retirement(
+            current,
+            current,
+            terminal_facts(false, false, false),
+            true,
+        );
         assert!(matches!(
             close_first,
             Some(WvTerminalDisposition::RouteRetired {
@@ -347,12 +417,28 @@ mod tests {
             })
         ));
         assert!(may_record_actual_renderer_consumer(true, false));
-        assert!(send_completion_ready(false, true, false, true, true, true));
+        assert!(send_completion_ready(
+            terminal_facts(false, true, true),
+            storage_facts(true, false),
+            true
+        ));
         // Already-offered SendResult followed by exact peer receipt: logical
         // completion stays once, while the physical DATA record becomes free.
-        assert!(!send_completion_ready(true, true, false, true, true, true));
-        assert!(!send_reclaimable(true, true, false, true, false));
-        assert!(send_reclaimable(true, true, false, true, true));
+        assert!(!send_completion_ready(
+            terminal_facts(true, true, true),
+            storage_facts(true, false),
+            true
+        ));
+        assert!(!send_reclaimable(
+            terminal_facts(true, false, false),
+            storage_facts(true, false),
+            true
+        ));
+        assert!(send_reclaimable(
+            terminal_facts(true, true, false),
+            storage_facts(true, false),
+            true
+        ));
     }
 
     #[test]
@@ -363,7 +449,9 @@ mod tests {
         // whether the peer ever received the written bytes.
         assert!(may_record_actual_renderer_consumer(true, false));
         assert!(!send_completion_ready(
-            false, true, false, false, false, true
+            terminal_facts(false, true, false),
+            storage_facts(true, false),
+            false
         ));
         assert_eq!(
             failed_writer_disposition(false, false),
@@ -371,17 +459,29 @@ mod tests {
                 certainty: WvDispatchCertainty::OutcomeUnknown,
             })
         );
-        assert!(send_completion_ready(false, true, false, true, false, true));
+        assert!(send_completion_ready(
+            terminal_facts(false, true, true),
+            storage_facts(true, false),
+            false
+        ));
         // A prior native-close refusal still wins; the write failure
         // remains visible separately through report_primary_write_failure.
         assert_eq!(failed_writer_disposition(false, true), None);
         assert_eq!(failed_writer_disposition(true, false), None);
         // The genuine admitted consumer already arrived: after native Send
         // result, physical DATA reclamation may proceed exactly once.
-        assert!(send_reclaimable(true, true, false, true, true));
+        assert!(send_reclaimable(
+            terminal_facts(true, true, false),
+            storage_facts(true, false),
+            true
+        ));
         // The opposite sequence still requires the eventual actual peer
         // receipt before any admitted DATA storage can be reclaimed.
-        assert!(!send_reclaimable(true, true, false, true, false));
+        assert!(!send_reclaimable(
+            terminal_facts(true, false, false),
+            storage_facts(true, false),
+            true
+        ));
     }
 }
 
@@ -402,18 +502,35 @@ pub(super) struct RendererEventProgress {
     pub(super) admitted: bool,
 }
 
-/// Only the Registry's already-closed *exact* original WindowRef may retire
-/// the current logical Send. Neither the event writer nor the genuine
-/// consumer's physical release is thereby completed or synthesized.
-pub(super) fn closed_native_send_retirement(
-    offered_window: WindowRef,
-    closed_window: WindowRef,
-    send_result_offered: bool,
+/// Read-only facts from the existing logical Send terminal owner.
+#[derive(Clone, Copy)]
+struct SendTerminalFacts {
+    result_offered: bool,
     has_consumer: bool,
     has_refusal: bool,
+}
+
+/// Independent native backing and physical EVENT writer custody.
+#[derive(Clone, Copy)]
+struct SendStorageFacts {
+    input_released: bool,
+    event_write_pending: bool,
+}
+
+/// Only the Registry's already-closed *exact* original `WindowRef` may retire
+/// the current logical Send. Neither the event writer nor the genuine
+/// consumer's physical release is thereby completed or synthesized.
+fn closed_native_send_retirement(
+    offered_window: WindowRef,
+    closed_window: WindowRef,
+    terminal: SendTerminalFacts,
     event_admitted: bool,
 ) -> Option<WvTerminalDisposition> {
-    if offered_window != closed_window || send_result_offered || has_consumer || has_refusal {
+    if offered_window != closed_window
+        || terminal.result_offered
+        || terminal.has_consumer
+        || terminal.has_refusal
+    {
         return None;
     }
     Some(WvTerminalDisposition::RouteRetired {
@@ -425,14 +542,14 @@ pub(super) fn closed_native_send_retirement(
     })
 }
 
-/// An actual authenticated ReleaseConsumed may arrive after native close
-/// selected logical RouteRetired. Capture it once for physical DATA reclamation
+/// An actual authenticated `ReleaseConsumed` may arrive after native close
+/// selected logical `RouteRetired`. Capture it once for physical DATA reclamation
 /// without overriding that earlier terminal; unadmitted EVENTs owe no receipt.
 pub(super) fn may_record_actual_renderer_consumer(admitted: bool, already_seen: bool) -> bool {
     admitted && !already_seen
 }
 
-/// RetainedWrite::take_completed reported a physical write failure. A
+/// `RetainedWrite::take_completed` reported a physical write failure. A
 /// consumer callback may have run already, but it does not certify that
 /// EVENT's bytes were successfully written. Existing selected refusal and
 /// already-offered terminal are never replaced.
@@ -463,30 +580,43 @@ pub(super) struct RendererDelivery {
 // These are read-only cuts of the ONE paid renderer DATA record. Native
 // completion and authenticated peer disposal never substitute for each other.
 fn send_completion_ready(
-    result_offered: bool,
-    input_released: bool,
-    event_write_pending: bool,
-    has_refusal: bool,
+    terminal: SendTerminalFacts,
+    storage: SendStorageFacts,
     event_written: bool,
-    has_consumer: bool,
 ) -> bool {
-    !result_offered
-        && input_released
-        && !event_write_pending
-        && (has_refusal || (event_written && has_consumer))
+    !terminal.result_offered
+        && storage.input_released
+        && !storage.event_write_pending
+        && (terminal.has_refusal || (event_written && terminal.has_consumer))
 }
 
 fn send_reclaimable(
-    result_offered: bool,
-    input_released: bool,
-    event_write_pending: bool,
+    terminal: SendTerminalFacts,
+    storage: SendStorageFacts,
     event_admitted: bool,
-    has_consumer: bool,
 ) -> bool {
-    result_offered && input_released && !event_write_pending && (!event_admitted || has_consumer)
+    terminal.result_offered
+        && storage.input_released
+        && !storage.event_write_pending
+        && (!event_admitted || terminal.has_consumer)
 }
 
 impl RendererDelivery {
+    fn terminal_facts(&self) -> SendTerminalFacts {
+        SendTerminalFacts {
+            result_offered: self.send_result_offered,
+            has_consumer: self.consumer.is_some(),
+            has_refusal: self.refused.is_some(),
+        }
+    }
+
+    fn storage_facts(&self) -> SendStorageFacts {
+        SendStorageFacts {
+            input_released: self.input_released,
+            event_write_pending: self.event_write.is_some(),
+        }
+    }
+
     /// One logical terminal only. A later native close, Guard refusal or
     /// ordinary route retirement cannot overwrite the first selection.
     /// A failed physical EVENT write uses its separate stronger selector.
@@ -511,15 +641,13 @@ impl RendererDelivery {
         true
     }
 
-    /// The Registry already certified that THIS full WindowRef has closed
+    /// The Registry already certified that THIS full `WindowRef` has closed
     /// native offers. No additional scope or admission check is minted here.
     pub(super) fn retire_closed_native_offers(&mut self, window: WindowRef) -> bool {
         let Some(retired) = closed_native_send_retirement(
             self.window,
             window,
-            self.send_result_offered,
-            self.consumer.is_some(),
-            self.refused.is_some(),
+            self.terminal_facts(),
             self.event_progress.admitted,
         ) else {
             return false;
@@ -558,22 +686,17 @@ impl RendererDelivery {
 
     pub(super) fn completion_ready(&self) -> bool {
         send_completion_ready(
-            self.send_result_offered,
-            self.input_released,
-            self.event_write.is_some(),
-            self.refused.is_some(),
+            self.terminal_facts(),
+            self.storage_facts(),
             self.event_progress.written,
-            self.consumer.is_some(),
         )
     }
 
     pub(super) fn reclaimable(&self) -> bool {
         send_reclaimable(
-            self.send_result_offered,
-            self.input_released,
-            self.event_write.is_some(),
+            self.terminal_facts(),
+            self.storage_facts(),
             self.event_progress.admitted,
-            self.consumer.is_some(),
         )
     }
 }

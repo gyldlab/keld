@@ -150,7 +150,7 @@ impl CompatSession {
 }
 
 impl CompatSession {
-    /// Registry has irreversibly closed the exact native WindowRef's offers.
+    /// Registry has irreversibly closed the exact native `WindowRef`'s offers.
     /// Cancel unentered preflight and select logical retirement for a pending
     /// native Send, but keep its EVENT write, actual consumer, CONTROL and
     /// storage in the one ledger until their existing physical owners settle.

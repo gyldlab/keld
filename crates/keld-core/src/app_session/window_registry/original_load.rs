@@ -106,6 +106,28 @@ impl PendingOriginalLoad {
     }
 }
 
+fn clear_revoked_document(
+    binding: &mut super::native_scope::OriginalWindowBinding,
+    fact: &OriginalNavigationFact,
+) -> bool {
+    // A native revocation remains relevant after Loaded removed the call.
+    // The persistent binding, not a completed correlation, owns this lease.
+    let revoked = match fact {
+        OriginalNavigationFact::Revoked {
+            previous: Some(previous),
+        } => binding
+            .committed_document
+            .as_ref()
+            .is_some_and(|document| document.stamp() == *previous && !document.is_current()),
+        _ => false,
+    };
+    if revoked {
+        binding.committed_document = None;
+        binding.committed_published = false;
+    }
+    revoked
+}
+
 impl WindowRegistry {
     /// Qualify the caller and selected entry before retaining native work.
     pub(in crate::app_session) fn prepare_original_load(
@@ -202,21 +224,7 @@ impl WindowRegistry {
         if self.ending || !binding.owns_caller(caller) {
             return false;
         }
-        // A native revocation remains relevant after Loaded removed the call.
-        // The persistent binding, not a completed correlation, owns this lease.
-        let revoked = match &fact {
-            OriginalNavigationFact::Revoked {
-                previous: Some(previous),
-            } => binding
-                .committed_document
-                .as_ref()
-                .is_some_and(|document| document.stamp() == *previous && !document.is_current()),
-            _ => false,
-        };
-        if revoked {
-            binding.committed_document = None;
-            binding.committed_published = false;
-        }
+        let revoked = clear_revoked_document(binding, &fact);
         let Some(pending) = entry
             .original_load
             .as_mut()
