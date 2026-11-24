@@ -873,6 +873,74 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_duplicate_numeric_terminals_compete_for_one_ledger_acceptance() {
+        use std::sync::{Barrier, Mutex};
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let caller = PrimaryCallerContext {
+            attempt: 55,
+            identity: PrimaryLinkIdentity::Fixture,
+            reader_stop: Arc::clone(&stop),
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        let pending = Arc::new(Mutex::new(PendingNumericEcho {
+            attempt: 55,
+            reader_stop: Arc::clone(&stop),
+            correlation: CorrelationId(81),
+            reply: tx,
+            call_admitted: true,
+            terminal_received: false,
+        }));
+        let gate = Arc::new(Barrier::new(3));
+        let accepted = std::thread::scope(|scope| {
+            let mut tasks = Vec::new();
+            for value in [7_u8, 8_u8] {
+                let slot = Arc::clone(&pending);
+                let start = Arc::clone(&gate);
+                let reader_stop = Arc::clone(&stop);
+                tasks.push(scope.spawn(move || {
+                    let caller = PrimaryCallerContext {
+                        attempt: 55,
+                        identity: PrimaryLinkIdentity::Fixture,
+                        reader_stop,
+                    };
+                    start.wait();
+                    slot.lock()
+                        .expect("one original ledger lock")
+                        .accept_terminal(
+                            &caller,
+                            CorrelationId(81),
+                            NumericTerminal::Reply(vec![value]),
+                        )
+                        .is_ok()
+                }));
+            }
+            gate.wait();
+            tasks
+                .into_iter()
+                .map(|task| task.join().expect("joined terminal producer"))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            accepted.iter().filter(|&&admitted| admitted).count(),
+            1,
+            "even simultaneous authenticated terminal producers can settle only one ledger slot",
+        );
+        assert!(matches!(
+            rx.try_recv().expect("one original result"),
+            NumericTerminal::Reply(ref payload) if payload == &[7] || payload == &[8],
+        ));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        let mut slot = pending.lock().expect("retained original ledger");
+        assert_eq!(slot.reply_correlation_for(&caller), None);
+        assert!(
+            slot.accept_terminal(&caller, CorrelationId(81), NumericTerminal::Unavailable)
+                .is_err(),
+            "after the receiver drained the first result, the old sender cannot reopen it",
+        );
+    }
+
+    #[test]
     fn one_numeric_terminal_is_bound_to_exact_caller_and_correlation() {
         let stop = Arc::new(AtomicBool::new(false));
         let caller = PrimaryCallerContext {
