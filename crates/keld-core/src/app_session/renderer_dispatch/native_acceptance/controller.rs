@@ -210,7 +210,12 @@ impl Controller {
             } => {
                 assert!(matches!(
                     self.numeric,
-                    Some(NumericCase::Allow | NumericCase::HeldReply | NumericCase::Replay)
+                    Some(
+                        NumericCase::Allow
+                            | NumericCase::HeldReply
+                            | NumericCase::Replay
+                            | NumericCase::Iframe
+                    )
                 ));
                 let document = self
                     .committed
