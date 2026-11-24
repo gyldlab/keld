@@ -590,6 +590,12 @@ pub enum OriginalNavigationFact {
         /// Actual matched committed observation.
         stamp: crate::renderer_contract::NativeDocumentStamp,
     },
+    /// The first selected Windows view finished with the unit-pinch policy
+    /// applied and its current document's visual scale confirmed.
+    FinishedUnitPinchV1 {
+        /// Checked native observation, minted by the selected view owner.
+        proof: crate::renderer_contract::NativeUnitPinchFinish,
+    },
     /// A real admitted attempt failed or its native load return was absent.
     Failed {
         /// Actual native attempt whose operation failed.

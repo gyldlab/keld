@@ -15,6 +15,7 @@ crates/keld-wv/AGENTS.md	always	4096	webview-invariants	path:crates/keld-wv
 crates/keld-wv/src/webview2/AGENTS.md	always	1536	webview-windows	path:crates/keld-wv/src/webview2
 crates/keld-wv/src/webview2/desktop_sample/AGENTS.md	always	1536	webview-windows-desktop	path:crates/keld-wv/src/webview2/desktop_sample
 crates/keld-wv/src/webview2/original_bridge/AGENTS.md	always	1024	webview-windows-original-bridge	path:crates/keld-wv/src/webview2/original_bridge
+crates/keld-wv/src/webview2/original_callbacks/AGENTS.md	always	512	webview-windows-original-callbacks	path:crates/keld-wv/src/webview2/original_callbacks
 .agents/index.md	routed	4096	task-router	root:instruction-loading
 .agents/ci.md	routed	4096	ci-keldbot-policy	route:ci
 .agents/coordination.md	routed	5120	coordination-templates	route:coordination

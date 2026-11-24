@@ -32,6 +32,7 @@ impl NavigationCallbacks {
             starting: Registration::new(),
             loading: Registration::new(),
             completed: Registration::new(),
+            measurement_custody: Rc::new(()),
             install_attempted: Cell::new(false),
             installing: Cell::new(false),
             retired: Cell::new(false),
@@ -42,6 +43,7 @@ impl NavigationCallbacks {
     pub(in crate::webview2) fn install_on_ui(
         &self,
         observe: Observation,
+        unit_pinch: Option<tao::event_loop::EventLoopProxy<super::super::WindowsLoopEvent>>,
     ) -> windows::core::Result<()> {
         if self.install_attempted.replace(true) {
             return Err(E_UNEXPECTED.into());
@@ -52,7 +54,7 @@ impl NavigationCallbacks {
             let identity = canonical_webview_identity(&self.view)?;
             install_starting(self, identity, Rc::clone(&observe))?;
             install_loading(self, identity, Rc::clone(&observe))?;
-            install_completed(self, identity, observe)?;
+            install_completed(self, identity, observe, unit_pinch)?;
             self.require_live()
         });
         self.installing.set(false);
@@ -113,6 +115,9 @@ impl NavigationCallbacks {
     /// Root additionally requires the retained `ResourceSession`'s successful
     /// retire/drain Result. Its permanent fault is never a release receipt.
     pub(in crate::webview2) fn is_drained(&self) -> bool {
-        self.retired.get() && self.controller_closed.get() && self.calls_quiescent()
+        self.retired.get()
+            && self.controller_closed.get()
+            && self.calls_quiescent()
+            && super::unit_pinch::physically_drained(&self.measurement_custody)
     }
 }

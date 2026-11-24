@@ -21,7 +21,9 @@ use crate::resource_intake::TaskTicket;
 use crate::resource_source::AdmittedWebAppSource;
 
 mod prepared;
+mod unit_pinch;
 pub(super) use prepared::PreparedLoad;
+use unit_pinch::FinishState;
 
 /// Exact header owned by the Host-created GET request, never a page credential.
 pub(super) const HOST_ATTEMPT_HEADER: &str = "X-Keld-Host-Attempt";
@@ -33,6 +35,7 @@ struct HostAttempt {
     role: Option<RendererRoleWitness>,
     qualified_at: Option<Instant>,
     finish_observed: bool,
+    unit_pinch: FinishState,
     deadline: Instant,
     native_id: Option<NonZeroU64>,
     requested: Option<TaskTicket>,
@@ -49,6 +52,7 @@ pub(super) struct OriginalNavigation {
     callback_depth: u32,
     posting: bool,
     reentry_failed: bool,
+    unit_pinch: bool,
 }
 
 impl OriginalNavigation {
@@ -65,6 +69,7 @@ impl OriginalNavigation {
         source: Arc<AdmittedWebAppSource>,
         renderer: Option<crate::native_document::RendererLifetime>,
     ) -> Result<Self, NativeNavigationRefusal> {
+        let unit_pinch = renderer.is_some();
         let mut document = NativeDocumentOwner::for_windows_renderer(view, renderer);
         document
             .bind_source(&source)
@@ -77,11 +82,17 @@ impl OriginalNavigation {
             callback_depth: 0,
             posting: false,
             reentry_failed: false,
+            unit_pinch,
         })
     }
 
     pub(super) fn source(&self) -> &Arc<AdmittedWebAppSource> {
         &self.source
+    }
+
+    /// This existing first-view owner alone selects native unit-pinch handling.
+    pub(super) const fn requires_unit_pinch(&self) -> bool {
+        self.unit_pinch
     }
 
     /// All allocation/entropy/native request construction precedes `begin_load`.
@@ -189,6 +200,11 @@ impl OriginalNavigation {
             role,
             qualified_at: None,
             finish_observed: false,
+            unit_pinch: if self.unit_pinch {
+                FinishState::Awaiting
+            } else {
+                FinishState::Unselected
+            },
             deadline,
             native_id: None,
             requested: None,
@@ -425,7 +441,7 @@ impl OriginalNavigation {
     pub(super) fn next_deadline(&self) -> Option<Instant> {
         self.active
             .as_ref()
-            .filter(|active| !active.finish_observed)
+            .filter(|active| !active.finish_observed || active.unit_pinch.pending())
             .map(|active| active.deadline)
     }
 

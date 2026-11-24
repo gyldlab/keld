@@ -34,6 +34,21 @@ impl NativeDocumentStamp {
     }
 }
 
+/// Native observation that the selected Windows document finished with its
+/// previously applied unit-pinch policy and current visual scale confirmed.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeUnitPinchFinish(pub(crate) NativeDocumentStamp);
+
+#[cfg(windows)]
+impl NativeUnitPinchFinish {
+    /// Exact committed document measured by the native owner.
+    #[must_use]
+    pub const fn stamp(self) -> NativeDocumentStamp {
+        self.0
+    }
+}
+
 /// A host-started native navigation attempt, without a committed document.
 /// No IPC or page authority can derive from this value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
