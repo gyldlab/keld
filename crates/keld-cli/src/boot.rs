@@ -452,6 +452,26 @@ pub fn compile_installed_graph_boot_descriptor_bytes(
     graph_bytes: &[u8],
     selected: &keld_core::app_session::SelectedRendererSource,
 ) -> Result<Vec<u8>, BootCompileError> {
+    compile_installed_graph_boot_descriptor_bytes_for_schema::<6>(
+        config_source,
+        name,
+        main_entry,
+        permissions_bytes,
+        graph_bytes,
+        selected,
+    )
+}
+
+// Only the existing schema-6 entry point is exposed outside private tests.
+#[cfg(target_os = "macos")]
+fn compile_installed_graph_boot_descriptor_bytes_for_schema<const SCHEMA: u8>(
+    config_source: &str,
+    name: &str,
+    main_entry: &str,
+    permissions_bytes: &[u8],
+    graph_bytes: &[u8],
+    selected: &keld_core::app_session::SelectedRendererSource,
+) -> Result<Vec<u8>, BootCompileError> {
     use keld_core::LiteralConfigValue;
 
     require_installed_graph_boot_inputs(name, main_entry, graph_bytes)?;
@@ -507,7 +527,7 @@ pub fn compile_installed_graph_boot_descriptor_bytes(
     let graph_sha256 = Sha256::digest(graph_bytes);
     let preload_sha256 = encode_installed_graph_preload_sha256(selected);
     let mut descriptor = serde_json::json!({
-        "schema": 6,
+        "schema": SCHEMA,
         "name": name,
         "entry": main_entry,
         "permissions": {
@@ -553,6 +573,73 @@ mod installed_graph_boot_tests {
             "bootstrap/original-preload.cjs",
             [0xab; 32],
         )?)
+    }
+
+    #[test]
+    fn gh451_private_compiler_boot7_only_changes_schema() -> Result<(), Box<dyn std::error::Error>>
+    {
+        installed_graph_boot_six_binds_known_bytes_and_has_no_other_authority_fields()?;
+        let source = selected()?;
+        let old = compile_installed_graph_boot_descriptor_bytes(
+            CONFIG,
+            "Demo",
+            "src/main.ts",
+            PERMISSIONS,
+            GRAPH,
+            &source,
+        )?;
+        let proposed = compile_installed_graph_boot_descriptor_bytes_for_schema::<7>(
+            CONFIG,
+            "Demo",
+            "src/main.ts",
+            PERMISSIONS,
+            GRAPH,
+            &source,
+        )?;
+        let old_text = String::from_utf8(old.clone())?;
+        assert_eq!(old_text.matches("\"schema\":6").count(), 1);
+        assert_eq!(
+            proposed,
+            old_text
+                .replacen("\"schema\":6", "\"schema\":7", 1)
+                .into_bytes()
+        );
+        assert_eq!(
+            old,
+            compile_installed_graph_boot_descriptor_bytes(
+                CONFIG,
+                "Demo",
+                "src/main.ts",
+                PERMISSIONS,
+                GRAPH,
+                &source,
+            )?
+        );
+        for policy in [b"{}".as_slice(), br#"{"profile":"strict"}"#.as_slice()] {
+            assert!(
+                compile_installed_graph_boot_descriptor_bytes_for_schema::<7>(
+                    CONFIG,
+                    "Demo",
+                    "src/main.ts",
+                    policy,
+                    GRAPH,
+                    &source,
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            compile_installed_graph_boot_descriptor_bytes_for_schema::<7>(
+                CONFIG,
+                "Demo",
+                "src/main.ts",
+                PERMISSIONS,
+                b"",
+                &source,
+            )
+            .is_err()
+        );
+        Ok(())
     }
 
     #[test]

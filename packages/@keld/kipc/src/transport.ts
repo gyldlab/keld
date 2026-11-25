@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:1d12fb54f4d7a65334eeb37fb5ddf162113a5cf2485440b0f18372340b2986be
+// @keld/kipc-transport sha256:13f30ea486778565e9f843088fb38186b3ebbf73c282b550cc345c3b219cef16
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -110,11 +110,27 @@ export interface InstalledOriginalHostLaunchFacts {
   readonly originalResourcePolicy: HostOriginalResourcePolicy;
 }
 
+/** Closed candidate descriptor; only independently verified Host/Guardian pairing
+ * can select the feature. This data shape never authorizes a call. */
+export interface HostMenuQuitCapability {
+  readonly contract: "gh451-menu-only/v1";
+  readonly pairSha256: string;
+  readonly permissionsSha256: string;
+}
+export interface InstalledMenuOnlyHostLaunchFacts extends Omit<
+  InstalledOriginalHostLaunchFacts,
+  "schema"
+> {
+  readonly schema: 9;
+  readonly menuQuitCapability: HostMenuQuitCapability;
+}
+
 /** Data only. Neither a path nor a packaged-state fact grants access. */
 export type HostLaunchFacts =
   | DevelopmentHostLaunchFacts
   | InstalledHostLaunchFacts
-  | InstalledOriginalHostLaunchFacts;
+  | InstalledOriginalHostLaunchFacts
+  | InstalledMenuOnlyHostLaunchFacts;
 
 function invalidLaunchFacts(): never {
   throw Object.assign(
@@ -147,17 +163,20 @@ export function captureHostLaunchFacts(
   // Decide the closed variant from an own data descriptor. A missing schema
   // must not read a prototype accessor before the required-key refusal below.
   const schema = Object.getOwnPropertyDescriptor(value, "schema")?.value;
-  const installed = schema === 6 || schema === 7;
+  const menuOnly = schema === 9;
+  const graphInstalled = schema === 7 || menuOnly;
+  const installed = schema === 6 || graphInstalled;
   const required = installed
     ? [
         ...baseKeys,
         "version",
         "resourcesRoot",
-        ...(schema === 7 ? ["paths", "originalResourcePolicy"] : []),
+        ...(graphInstalled ? ["paths", "originalResourcePolicy"] : []),
+        ...(menuOnly ? ["menuQuitCapability"] : []),
       ]
     : baseKeys;
   const allowed = installed
-    ? [...required, ...(schema === 7 ? ["locale", "singleInstance"] : [])]
+    ? [...required, ...(graphInstalled ? ["locale", "singleInstance"] : [])]
     : [
         ...baseKeys,
         "version",
@@ -215,7 +234,7 @@ export function captureHostLaunchFacts(
   let locale: string | undefined;
   if (keys.includes("locale")) {
     if (
-      (schema !== 3 && schema !== 4 && schema !== 5 && schema !== 7) ||
+      (schema !== 3 && schema !== 4 && schema !== 5 && !graphInstalled) ||
       !validText(record.locale)
     )
       return invalidLaunchFacts();
@@ -246,7 +265,7 @@ export function captureHostLaunchFacts(
       if (
         !validText(path) ||
         !path.startsWith("/") ||
-        (schema === 7 && !canonicalPath(path))
+        (graphInstalled && !canonicalPath(path))
       )
         return invalidLaunchFacts();
       copied[key] = path;
@@ -257,7 +276,7 @@ export function captureHostLaunchFacts(
   if (keys.includes("singleInstance")) {
     const input = record.singleInstance;
     if (
-      (schema !== 4 && schema !== 5 && schema !== 7) ||
+      (schema !== 4 && schema !== 5 && !graphInstalled) ||
       input === null ||
       typeof input !== "object" ||
       Array.isArray(input) ||
@@ -279,7 +298,7 @@ export function captureHostLaunchFacts(
   }
   let originalResourcePolicy: HostOriginalResourcePolicy | undefined;
   if (
-    (schema === 5 || schema === 7) !== keys.includes("originalResourcePolicy")
+    (schema === 5 || graphInstalled) !== keys.includes("originalResourcePolicy")
   )
     return invalidLaunchFacts();
   if (keys.includes("originalResourcePolicy")) {
@@ -322,7 +341,7 @@ export function captureHostLaunchFacts(
       copied.contract !== "gh473-original-editor-offline/v1" ||
       (copied.selector !== "original-editor-offline" &&
         !(
-          schema === 7 &&
+          graphInstalled &&
           copied.selector === "original-editor-offline-empty-style"
         )) ||
       !/^sha256:[0-9a-f]{64}$/.test(copied.graphSha256) ||
@@ -334,6 +353,38 @@ export function captureHostLaunchFacts(
     ) as HostOriginalResourcePolicy;
   }
 
+  let menuQuitCapability: HostMenuQuitCapability | undefined;
+  if (menuOnly) {
+    const input = record.menuQuitCapability;
+    if (
+      input === null ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      isLaunchFactsProxy(input)
+    )
+      return invalidLaunchFacts();
+    const fields = ["contract", "pairSha256", "permissionsSha256"] as const;
+    if (Reflect.ownKeys(input).length !== fields.length)
+      return invalidLaunchFacts();
+    const copy = Object.create(null) as Record<(typeof fields)[number], string>;
+    for (const key of fields) {
+      const descriptor = Object.getOwnPropertyDescriptor(input, key);
+      if (
+        !descriptor ||
+        !Object.hasOwn(descriptor, "value") ||
+        typeof descriptor.value !== "string"
+      )
+        return invalidLaunchFacts();
+      copy[key] = descriptor.value;
+    }
+    if (
+      copy.contract !== "gh451-menu-only/v1" ||
+      !/^sha256:[0-9a-f]{64}$/.test(copy.pairSha256) ||
+      !/^sha256:[0-9a-f]{64}$/.test(copy.permissionsSha256)
+    )
+      return invalidLaunchFacts();
+    menuQuitCapability = Object.freeze(copy) as HostMenuQuitCapability;
+  }
   let captured: HostLaunchFacts;
   if (installed) {
     if (
@@ -350,7 +401,7 @@ export function captureHostLaunchFacts(
       version,
       resourcesRoot: record.resourcesRoot,
     };
-    if (schema === 7) {
+    if (graphInstalled) {
       if (
         paths === undefined ||
         originalResourcePolicy === undefined ||
@@ -370,14 +421,19 @@ export function captureHostLaunchFacts(
             (paths.appData === "/" ? "/" : paths.appData + "/") + record.name)
       )
         return invalidLaunchFacts();
-      captured = {
-        schema: 7,
+      const graphFacts = {
         ...metadata,
         paths,
         ...(locale === undefined ? {} : { locale }),
         ...(singleInstance === undefined ? {} : { singleInstance }),
         originalResourcePolicy,
       };
+      if (menuOnly) {
+        if (!menuQuitCapability) return invalidLaunchFacts();
+        captured = { schema: 9, ...graphFacts, menuQuitCapability };
+      } else {
+        captured = { schema: 7, ...graphFacts };
+      }
     } else {
       captured = { schema: 6, ...metadata };
     }
@@ -417,6 +473,9 @@ export const hostLaunchFacts = captureHostLaunchFacts(
 // never invoke a saved method through mutable Function.prototype methods.
 const intrinsicApply = Reflect.apply;
 const IntrinsicError = Error;
+const IntrinsicPromise = Promise;
+const intrinsicSetTimeout = setTimeout;
+const intrinsicClearTimeout = clearTimeout;
 const IntrinsicUint8Array = Uint8Array;
 const IntrinsicInt32Array = Int32Array;
 const IntrinsicSharedArrayBuffer = SharedArrayBuffer;
@@ -2986,7 +3045,7 @@ export class WorkerLink {
   readonly #causePort: MessagePort;
   readonly #table: InboundTable;
   readonly #hooks: WorkerLinkTestHooks | undefined;
-  readonly #pending = new Map<number, PendingAsyncCall>();
+  readonly #pending = stateMap<number, PendingAsyncCall>();
   readonly #appliers = stateMap<number, (payload: Uint8Array) => void>();
   readonly #listeners = new Map<number, Set<(payload: Uint8Array) => void>>();
   /** One framework consumer whose receipt follows this ring's physical release. */
@@ -3169,7 +3228,7 @@ export class WorkerLink {
       transferList: [port2],
     });
     const link = new WorkerLink(sab, config, worker, port1, hooks);
-    return new Promise((resolve, reject) => {
+    return new IntrinsicPromise((resolve, reject) => {
       link.#opened = { resolve, reject };
     });
   }
@@ -3222,22 +3281,22 @@ export class WorkerLink {
       requireOutboundFrame(channel, payload);
       this.#throwIfTerminal();
     } catch (err) {
-      return Promise.reject(err);
+      return new IntrinsicPromise((_, reject) => reject(err));
     }
     const corr = this.#allocateCorr();
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (this.#pending.get(corr)?.timer !== timer) return;
+    return new IntrinsicPromise((resolve, reject) => {
+      const timer = intrinsicSetTimeout(() => {
+        if (stateMapGet(this.#pending, corr)?.timer !== timer) return;
         // A reply retained in the ring before this decision is the call's
         // answer, whichever task the event loop ran first after a park (§4.6):
         // run the dispatch step first, exactly as the dispatch task would.
         this.#drainRing();
-        if (this.#pending.get(corr)?.timer !== timer) return;
+        if (stateMapGet(this.#pending, corr)?.timer !== timer) return;
         // The link already ended: every end path requests a dispatch task,
         // whose finalize rejects this call with the code STATE records (§4.6),
         // never 006, and no abandon goes to an ended Worker.
         if (atomicLoad(this.#ctrl, STATE) !== 0) return;
-        this.#pending.delete(corr);
+        stateMapDelete(this.#pending, corr);
         this.#post({ t: "abandon", corr });
         reject(
           linkError(
@@ -3246,7 +3305,7 @@ export class WorkerLink {
           ),
         );
       }, deadlineMs);
-      this.#pending.set(corr, { resolve, reject, timer });
+      stateMapSet(this.#pending, corr, { resolve, reject, timer });
       this.#post({ t: "call", corr, channel, payload, blocking: false });
     });
   }
@@ -3389,7 +3448,8 @@ export class WorkerLink {
     for (;;) {
       const corr = this.#nextCorr;
       this.#nextCorr = corr === 0xffff_ffff ? 1 : corr + 1;
-      if (corr !== this.#blockingCorr && !this.#pending.has(corr)) return corr;
+      if (corr !== this.#blockingCorr && !stateMapHas(this.#pending, corr))
+        return corr;
     }
   }
 
@@ -3763,10 +3823,10 @@ export class WorkerLink {
         case FrameKind.Reply:
         case FrameKind.Err: {
           release();
-          const waiter = this.#pending.get(header.corr);
+          const waiter = stateMapGet(this.#pending, header.corr);
           if (waiter === undefined) break; // already rejected at its deadline
-          this.#pending.delete(header.corr);
-          clearTimeout(waiter.timer);
+          stateMapDelete(this.#pending, header.corr);
+          intrinsicClearTimeout(waiter.timer);
           if (header.kind === FrameKind.Reply) waiter.resolve(payload);
           else waiter.reject(this.#callErrorOrFail(payload));
           break;
@@ -3852,10 +3912,10 @@ export class WorkerLink {
   #finalize(state: number): void {
     if (this.#finalized) return;
     this.#finalized = true;
-    const pending = [...this.#pending.values()];
-    this.#pending.clear();
+    const pending = stateMapValues(this.#pending);
+    stateMapClear(this.#pending);
     for (const waiter of pending) {
-      clearTimeout(waiter.timer);
+      intrinsicClearTimeout(waiter.timer);
       waiter.reject(this.#terminalError(state));
     }
     // In a later task, so every pending call's rejection handlers ran first.

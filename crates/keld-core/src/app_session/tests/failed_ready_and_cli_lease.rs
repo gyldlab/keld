@@ -19,6 +19,8 @@ fn failed_initial_ready_write_denies_recovery_before_successor() {
             reader_stop: Arc::new(AtomicBool::new(false)),
             #[cfg(target_os = "macos")]
             dialog_nonce_high_water: 0,
+            #[cfg(target_os = "macos")]
+            menu_quit: None,
             pending_quit: None,
         }))),
         readers: Arc::new(Mutex::new(HashMap::new())),

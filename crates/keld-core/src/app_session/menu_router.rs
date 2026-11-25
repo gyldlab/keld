@@ -5,6 +5,7 @@
 use std::io::Write as _;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use keld_guard::{Principal, capability, verified_manifest::VerifiedManifest};
 use keld_ipc::guard_dispatch::dispatch_privileged;
@@ -44,10 +45,106 @@ struct InstalledOwner {
     caller: PrimaryCallerContext,
     generation: u64,
 }
+const MENU_INTENT_LIFETIME: Duration = Duration::from_secs(5);
+
+struct UnboundQuitIntent {
+    owner: InstalledOwner,
+    stamp: MenuActivation,
+    id: u64,
+    expires: Instant,
+}
+
 #[derive(Default)]
 struct MenuState {
     pending: Option<MenuWork>,
     installed: Option<InstalledOwner>,
+    last_quit_intent: u64,
+    unbound_quit_intent: Option<UnboundQuitIntent>,
+}
+impl MenuState {
+    fn expire_intent(&mut self, now: Instant) {
+        if self
+            .unbound_quit_intent
+            .as_ref()
+            .is_some_and(|n| now >= n.expires)
+        {
+            self.unbound_quit_intent = None;
+        }
+    }
+
+    fn take_intent(&mut self, caller: &PrimaryCallerContext, id: u64, now: Instant) -> bool {
+        self.expire_intent(now);
+        let eligible = self.unbound_quit_intent.as_ref().is_some_and(|n| {
+            n.id == id
+                && same_caller(&n.owner.caller, caller)
+                && self.installed.as_ref().is_some_and(|installed| {
+                    same_caller(&installed.caller, caller)
+                        && installed.generation == n.owner.generation
+                        && n.stamp.generation == installed.generation
+                })
+        });
+        if eligible {
+            self.unbound_quit_intent = None;
+        }
+        eligible
+    }
+
+    // An invalid bind may retire only that exact still-unbound N. Accepted N
+    // already belongs exclusively to the current transaction ledger.
+    fn retire_intent(&mut self, caller: &PrimaryCallerContext, id: u64) {
+        if self
+            .unbound_quit_intent
+            .as_ref()
+            .is_some_and(|n| n.id == id && same_caller(&n.owner.caller, caller))
+        {
+            self.unbound_quit_intent = None;
+        }
+    }
+
+    // Caller holds transition/current/menu and final Guard/native activation
+    // checks. Each accepted native invocation has one new identity. Never
+    // overwrite an outstanding N or forward an old unit QuitRequested.
+    fn publish_intent(
+        &mut self,
+        active: &mut ActivePrimaryGeneration,
+        owner: &InstalledOwner,
+        stamp: MenuActivation,
+    ) -> Result<bool, IpcError> {
+        self.expire_intent(Instant::now());
+        if self.unbound_quit_intent.is_some() {
+            return Ok(false);
+        }
+        let id = self
+            .last_quit_intent
+            .checked_add(1)
+            .ok_or(IpcError::Protocol {
+                detail: "native MenuOnly intent sequence exhausted",
+            })?;
+        self.last_quit_intent = id;
+        let payload = encode(&LifecycleEvent::MenuQuitIntent { native_intent: id })?;
+        write_frame(
+            &mut active.writer,
+            FrameKind::Event,
+            0,
+            LIFECYCLE_CHANNEL,
+            CorrelationId(0),
+            &payload,
+        )?;
+        // Publication is the successful write, not when the AppKit target was invoked.
+        let expires =
+            Instant::now()
+                .checked_add(MENU_INTENT_LIFETIME)
+                .ok_or(IpcError::Protocol {
+                    detail: "MenuOnly intent clock exhausted",
+                })?;
+        self.unbound_quit_intent = Some(UnboundQuitIntent {
+            owner: owner.clone(),
+            stamp,
+            id,
+            expires,
+        });
+        Ok(true)
+    }
 }
 
 /// Immutable shared Guard snapshot and one bounded main-thread handoff slot.
@@ -152,12 +249,42 @@ impl MenuSession {
         if installed {
             state.installed = None;
         }
+        if state
+            .unbound_quit_intent
+            .as_ref()
+            .is_some_and(|n| window_owner(&n.owner.caller) == retired)
+        {
+            state.unbound_quit_intent = None;
+        }
         drop(state);
         if pending || installed {
             let _ = self.wake.send(AppWindowCommand::MacAuthWake);
         }
         Ok(())
     }
+    // Existing menu owner lock; caller holds current-generation fence.
+    pub(super) fn consume_menu_only_intent(&self, caller: &PrimaryCallerContext, id: u64) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|mut state| state.take_intent(caller, id, Instant::now()))
+    }
+
+    pub(super) fn retire_unbound_menu_only_intent(&self, caller: &PrimaryCallerContext, id: u64) {
+        if let Ok(mut state) = self.state.lock() {
+            state.retire_intent(caller, id);
+        }
+    }
+
+    pub(super) fn expire_menu_only_intent(&self, now: Instant) {
+        if let Ok(mut state) = self.state.lock() {
+            state.expire_intent(now);
+        }
+    }
+
+    pub(super) fn menu_only_work_clear(&self) -> bool {
+        self.state.lock().is_ok_and(|state| state.pending.is_none())
+    }
+
     /// A duplicate outstanding correlation is terminal; distinct fresh calls
     /// remain decodable so the route can emit one typed/captured capacity ERR.
     pub(super) fn admission(
@@ -379,7 +506,10 @@ impl PrimaryRouterHandle {
         let Some(active) = current.as_ref() else {
             return Ok(());
         };
-        if active.attempt != source_attempt || active.reader_stop.load(super::Ordering::Acquire) {
+        if active.menu_quit.is_some()
+            || active.attempt != source_attempt
+            || active.reader_stop.load(super::Ordering::Acquire)
+        {
             return Ok(());
         }
         let attempt = active.attempt;
@@ -558,6 +688,7 @@ impl MenuMainOwner {
                 .lock()
                 .map_err(|_| app_detail("menu shutdown", "menu lock poisoned"))?;
             state.installed = None;
+            state.unbound_quit_intent = None;
             if let Some(work) = state.pending.take() {
                 report_retired_install(
                     &CallError::generation_retired(),
@@ -613,6 +744,8 @@ impl MenuMainOwner {
                         MenuFault::NativeFailure.fix(),
                     ),
                     Ok(Ok(receipt)) => {
+                        // An intent from the replaced native menu is no longer bindable.
+                        state.unbound_quit_intent = None;
                         state.installed = Some(InstalledOwner {
                             caller: work.caller,
                             generation: receipt.generation,
@@ -673,9 +806,12 @@ impl MenuMainOwner {
                 }
                 // Selection is queried only for Quit, before the menu-state
                 // lock; no new window lock/dependency is added to native Edit.
-                let original_selected =
-                    matches!(action, Ok(MenuAction::NativeRole(MenuRole::Quit)))
-                        && router.original_menu_quit_selected(&owner.caller)?;
+                let (menu_only_selected, original_selected) = quit_route(
+                    router,
+                    &owner,
+                    active,
+                    matches!(action, Ok(MenuAction::NativeRole(MenuRole::Quit))),
+                )?;
                 let mut state = self
                     .session
                     .state
@@ -694,10 +830,17 @@ impl MenuMainOwner {
                 let mut quit_write_failure = None;
                 let outcome = self.session.authorize(|| {
                     let outcome = self.native.dispatch(activation, request_close)?;
-                    if outcome == MacMenuOutcome::UnsupportedQuit && original_selected {
-                        match publish_quit_requested(active) {
-                            Ok(()) => quit_requested = true,
-                            Err(source) => quit_write_failure = Some(source),
+                    if outcome == MacMenuOutcome::UnsupportedQuit {
+                        if menu_only_selected {
+                            match state.publish_intent(active, &owner, activation) {
+                                Ok(published) => quit_requested = published,
+                                Err(source) => quit_write_failure = Some(source),
+                            }
+                        } else if original_selected {
+                            match publish_quit_requested(active) {
+                                Ok(()) => quit_requested = true,
+                                Err(source) => quit_write_failure = Some(source),
+                            }
                         }
                     }
                     Ok::<_, IpcError>(outcome)
@@ -731,6 +874,21 @@ impl MenuMainOwner {
         result
     }
 }
+fn quit_route(
+    router: &PrimaryRouterHandle,
+    owner: &InstalledOwner,
+    active: &ActivePrimaryGeneration,
+    native_quit: bool,
+) -> Result<(bool, bool), HostAppError> {
+    if !native_quit {
+        Ok((false, false))
+    } else if active.menu_quit.is_some() {
+        Ok((router.menu_only_native_selected(&owner.caller)?, false))
+    } else {
+        Ok((false, router.original_menu_quit_selected(&owner.caller)?))
+    }
+}
+
 fn discard_invalid_activation(
     native: &mut MacApplicationMenu,
     owner: &InstalledOwner,

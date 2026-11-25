@@ -9,6 +9,10 @@ use std::sync::mpsc;
 #[path = "publication_tests.rs"]
 mod publication;
 
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[path = "b2_boundary_candidate.rs"]
+mod b2_boundary_candidate;
+
 fn with_manifest(
     source: &str,
 ) -> (

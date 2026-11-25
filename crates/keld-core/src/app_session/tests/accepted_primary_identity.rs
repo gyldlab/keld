@@ -132,6 +132,7 @@ fn accepted_app_bound_identity_is_refused_by_primary_admission() {
             presentation: None,
             facade_windows: false,
             original_selection: None,
+            menu_only_launch_facts: None,
             renderer_outcomes: None,
         },
     );
@@ -177,6 +178,7 @@ fn accepted_primary_identity_fences_caller_context_before_healthy_echo() {
             presentation: None,
             facade_windows: false,
             original_selection: None,
+            menu_only_launch_facts: None,
             renderer_outcomes: None,
         },
     )

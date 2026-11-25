@@ -16,6 +16,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::frame::ChannelId;
+use crate::window::WindowRef;
 
 /// Channel handle for host lifecycle `Event` / `Call` frames: the
 /// [`crate::channel_table::LIFECYCLE`] entry.
@@ -23,7 +24,7 @@ pub const LIFECYCLE_CHANNEL: ChannelId = crate::channel_table::LIFECYCLE.id();
 
 /// Host → app-process notifications on [`LIFECYCLE_CHANNEL`].
 ///
-/// Encoded as a postcard unit enum (varint discriminant). Pinned in tests:
+/// Encoded as a postcard enum (varint discriminant). Legacy unit bytes pinned in tests:
 /// `Ready` is `0x00`, `LastWindowClosed` is `0x01`, scoped `QuitRequested` is `0x02`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LifecycleEvent {
@@ -34,6 +35,11 @@ pub enum LifecycleEvent {
     /// An already-authorized native menu Quit intent for the qualified original
     /// composition. The app still owns veto/preflight; this is not termination.
     QuitRequested,
+    /// Candidate, qualified `MenuOnly` intent; not an `AppKit` terminate obligation.
+    MenuQuitIntent {
+        /// Host-minted current native activation identity.
+        native_intent: u64,
+    },
 }
 
 /// App-process → host requests on [`LIFECYCLE_CHANNEL`].
@@ -53,6 +59,11 @@ pub enum LifecycleRequest {
     Init {
         /// Non-authority metadata captured in the role main realm before app code.
         runtime_process_facts: RuntimeProcessFacts,
+    },
+    /// Candidate qualified `MenuOnly` transaction operation.
+    MenuOnly {
+        /// Closed operation; current link supplies all role authority.
+        operation: MenuQuitOperation,
     },
 }
 
@@ -84,6 +95,417 @@ pub enum LifecycleResponse {
     /// The generation admission owner retained its qualified runtime facts.
     /// This acknowledgment is not native UI readiness or a permission grant.
     Initialized,
+    /// Candidate qualified `MenuOnly` reply with current phase and retained receipt.
+    MenuOnly {
+        /// Exact client transaction sequence, never a credential.
+        sequence: u64,
+        /// Current Host phase, distinct from a historical receipt.
+        phase: MenuQuitPhase,
+        /// Exact native intent bound to the active transaction, if any.
+        native_intent: Option<u64>,
+        /// Selected operation receipt; no receipt is not success.
+        receipt: MenuQuitReceipt,
+    },
+}
+
+/// Private allocation proposal for `MenuQuitOperation`; no runtime dispatch enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MenuQuitOperation {
+    /// Begin under the current authenticated `MenuOnly` transaction.
+    Begin {
+        /// Nonzero contiguous transaction sequence.
+        sequence: u64,
+        /// Exact Host-minted native intent; absence is explicit.
+        native_intent: Option<u64>,
+    },
+    /// `BindNative` under the current authenticated `MenuOnly` transaction.
+    BindNative {
+        /// Nonzero contiguous transaction sequence.
+        sequence: u64,
+        /// Exact Host-minted native intent; absence is explicit.
+        native_intent: u64,
+    },
+    /// `SweepClose` under the current authenticated `MenuOnly` transaction.
+    SweepClose {
+        /// Nonzero contiguous transaction sequence.
+        sequence: u64,
+        /// Existing Host-minted window and incarnation.
+        window: WindowRef,
+    },
+    /// Prepare under the current authenticated `MenuOnly` transaction.
+    Prepare {
+        /// Nonzero contiguous transaction sequence.
+        sequence: u64,
+    },
+    /// Cancel under the current authenticated `MenuOnly` transaction.
+    Cancel {
+        /// Nonzero contiguous transaction sequence.
+        sequence: u64,
+        /// Exact Host-minted prepare token; absence is explicit where admitted.
+        prepared: Option<u64>,
+    },
+    /// Commit under the current authenticated `MenuOnly` transaction.
+    Commit {
+        /// Nonzero contiguous transaction sequence.
+        sequence: u64,
+        /// Exact Host-minted prepare token; absence is explicit where admitted.
+        prepared: u64,
+    },
+    /// Query under the current authenticated `MenuOnly` transaction.
+    Query {
+        /// Nonzero contiguous transaction sequence.
+        sequence: u64,
+        /// Select the one retained operation receipt to recover.
+        receipt_kind: MenuQuitReceiptKind,
+    },
+    /// Settle under the current authenticated `MenuOnly` transaction.
+    Settle {
+        /// Nonzero contiguous transaction sequence.
+        sequence: u64,
+        /// Closed definitive settlement kind.
+        outcome: MenuQuitSettledOutcome,
+    },
+    /// `RetireUnadmitted` under the current authenticated `MenuOnly` transaction.
+    RetireUnadmitted {
+        /// Nonzero contiguous transaction sequence.
+        sequence: u64,
+    },
+}
+
+/// Private allocation proposal for `MenuQuitReceiptKind`; no runtime dispatch enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MenuQuitReceiptKind {
+    /// Begin under the current authenticated `MenuOnly` transaction.
+    Begin,
+    /// `BindNative` under the current authenticated `MenuOnly` transaction.
+    BindNative,
+    /// `SweepClose` under the current authenticated `MenuOnly` transaction.
+    SweepClose,
+    /// Prepare under the current authenticated `MenuOnly` transaction.
+    Prepare,
+    /// Cancel under the current authenticated `MenuOnly` transaction.
+    Cancel,
+    /// Commit under the current authenticated `MenuOnly` transaction.
+    Commit,
+    /// Settle under the current authenticated `MenuOnly` transaction.
+    Settle,
+    /// `RetireUnadmitted` under the current authenticated `MenuOnly` transaction.
+    RetireUnadmitted,
+}
+
+/// Private allocation proposal for `MenuQuitSettledOutcome`; no runtime dispatch enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MenuQuitSettledOutcome {
+    /// Canceled under the current authenticated `MenuOnly` transaction.
+    Canceled,
+    /// Retained under the current authenticated `MenuOnly` transaction.
+    Retained,
+    /// `RetiredUnadmitted` under the current authenticated `MenuOnly` transaction.
+    RetiredUnadmitted,
+}
+
+/// Private allocation proposal for `MenuQuitPhase`; no runtime dispatch enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MenuQuitPhase {
+    /// `NotAdmitted` under the current authenticated `MenuOnly` transaction.
+    NotAdmitted,
+    /// Begun under the current authenticated `MenuOnly` transaction.
+    Begun,
+    /// Sweeping under the current authenticated `MenuOnly` transaction.
+    Sweeping,
+    /// Prepared under the current authenticated `MenuOnly` transaction.
+    Prepared {
+        /// Exact Host-minted prepare token; absence is explicit where admitted.
+        prepared: u64,
+    },
+    /// Invalidated under the current authenticated `MenuOnly` transaction.
+    Invalidated {
+        /// Exact Host-minted prepare token; absence is explicit where admitted.
+        prepared: u64,
+    },
+    /// `CommitDraining` under the current authenticated `MenuOnly` transaction.
+    CommitDraining {
+        /// Exact Host-minted prepare token; absence is explicit where admitted.
+        prepared: u64,
+    },
+    /// Canceled under the current authenticated `MenuOnly` transaction.
+    Canceled,
+    /// Retained under the current authenticated `MenuOnly` transaction.
+    Retained,
+    /// Committed under the current authenticated `MenuOnly` transaction.
+    Committed,
+    /// Accepted under the current authenticated `MenuOnly` transaction.
+    Accepted,
+    /// `TerminalFailed` under the current authenticated `MenuOnly` transaction.
+    TerminalFailed,
+    /// Settled under the current authenticated `MenuOnly` transaction.
+    Settled {
+        /// Closed definitive settlement kind.
+        outcome: MenuQuitSettledOutcome,
+    },
+    /// Stale under the current authenticated `MenuOnly` transaction.
+    Stale,
+}
+
+/// Private allocation proposal for `MenuQuitReceipt`; no runtime dispatch enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MenuQuitReceipt {
+    /// `NoReceipt` under the current authenticated `MenuOnly` transaction.
+    NoReceipt,
+    /// Begun under the current authenticated `MenuOnly` transaction.
+    Begun {
+        /// Exact original operation input, retained with the receipt.
+        native_intent: Option<u64>,
+    },
+    /// `NativeBound` under the current authenticated `MenuOnly` transaction.
+    NativeBound {
+        /// Exact Host-minted native intent; absence is explicit.
+        native_intent: u64,
+    },
+    /// `CloseRequested` under the current authenticated `MenuOnly` transaction.
+    CloseRequested {
+        /// Existing Host-minted window and incarnation.
+        window: WindowRef,
+        /// Existing GH531 close sequence.
+        close_seq: u64,
+    },
+    /// `CloseMerged` under the current authenticated `MenuOnly` transaction.
+    CloseMerged {
+        /// Existing Host-minted window and incarnation.
+        window: WindowRef,
+        /// Existing GH531 close sequence.
+        close_seq: u64,
+    },
+    /// Prepared under the current authenticated `MenuOnly` transaction.
+    Prepared {
+        /// Exact Host-minted prepare token; absence is explicit where admitted.
+        prepared: u64,
+    },
+    /// Canceled under the current authenticated `MenuOnly` transaction.
+    Canceled {
+        /// Exact original operation input, retained with the receipt.
+        prepared: Option<u64>,
+    },
+    /// Retained under the current authenticated `MenuOnly` transaction.
+    Retained {
+        /// Exact original operation input, retained with the receipt.
+        prepared: Option<u64>,
+    },
+    /// Accepted under the current authenticated `MenuOnly` transaction.
+    Accepted {
+        /// Exact original operation input, retained with the receipt.
+        prepared: u64,
+    },
+    /// Settled under the current authenticated `MenuOnly` transaction.
+    Settled {
+        /// Closed definitive settlement kind.
+        outcome: MenuQuitSettledOutcome,
+    },
+    /// `RetiredUnadmitted` under the current authenticated `MenuOnly` transaction.
+    RetiredUnadmitted,
+    /// Refused under the current authenticated `MenuOnly` transaction.
+    Refused {
+        /// Closed no-effect refusal reason.
+        reason: MenuQuitRefusal,
+    },
+}
+
+/// Private allocation proposal for `MenuQuitRefusal`; no runtime dispatch enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MenuQuitRefusal {
+    /// Sequence under the current authenticated `MenuOnly` transaction.
+    Sequence,
+    /// Conflict under the current authenticated `MenuOnly` transaction.
+    Conflict,
+    /// `IntentUnavailable` under the current authenticated `MenuOnly` transaction.
+    IntentUnavailable,
+    /// Phase under the current authenticated `MenuOnly` transaction.
+    Phase,
+    /// Token under the current authenticated `MenuOnly` transaction.
+    Token,
+    /// Expired under the current authenticated `MenuOnly` transaction.
+    Expired,
+    /// `CloseUnavailable` under the current authenticated `MenuOnly` transaction.
+    CloseUnavailable,
+    /// Busy under the current authenticated `MenuOnly` transaction.
+    Busy,
+    /// `SettlementMismatch` under the current authenticated `MenuOnly` transaction.
+    SettlementMismatch,
+}
+
+/// Bounded candidate extension only; legacy Init and other payloads retain their own bounds.
+pub const MAX_MENU_ONLY_PAYLOAD: usize = 64;
+
+fn menu_wire_error() -> crate::IpcError {
+    crate::IpcError::Codec(postcard::Error::DeserializeBadEncoding)
+}
+
+fn menu_nonzero_optional(value: Option<u64>) -> bool {
+    value.is_none_or(|value| value != 0)
+}
+
+fn menu_window_valid(window: WindowRef) -> bool {
+    window.id.0 != 0 && window.incarnation.0 != 0
+}
+
+impl MenuQuitOperation {
+    /// Shape and semantic domain only. Host current-role and Q/P/N checks are separate.
+    #[must_use]
+    pub fn valid_wire(self) -> bool {
+        use MenuQuitOperation::{
+            Begin, BindNative, Cancel, Commit, Prepare, Query, RetireUnadmitted, Settle, SweepClose,
+        };
+        match self {
+            Begin {
+                sequence,
+                native_intent,
+            } => sequence != 0 && menu_nonzero_optional(native_intent),
+            BindNative {
+                sequence,
+                native_intent,
+            } => sequence != 0 && native_intent != 0,
+            SweepClose { sequence, window } => sequence != 0 && menu_window_valid(window),
+            Prepare { sequence } | Query { sequence, .. } | RetireUnadmitted { sequence } => {
+                sequence != 0
+            }
+            Cancel { sequence, prepared } => sequence != 0 && menu_nonzero_optional(prepared),
+            Commit { sequence, prepared } => sequence != 0 && prepared != 0,
+            Settle { sequence, outcome } => {
+                sequence != 0 && outcome != MenuQuitSettledOutcome::RetiredUnadmitted
+            }
+        }
+    }
+}
+
+fn menu_reply_valid(
+    sequence: u64,
+    phase: MenuQuitPhase,
+    native_intent: Option<u64>,
+    receipt: MenuQuitReceipt,
+) -> bool {
+    use MenuQuitPhase as P;
+    use MenuQuitReceipt as R;
+    if sequence == 0 || !menu_nonzero_optional(native_intent) {
+        return false;
+    }
+    let token = match phase {
+        P::Prepared { prepared } | P::Invalidated { prepared } | P::CommitDraining { prepared } => {
+            Some(prepared)
+        }
+        _ => None,
+    };
+    if !menu_nonzero_optional(token) {
+        return false;
+    }
+    if matches!(phase, P::NotAdmitted | P::Stale | P::Settled { .. }) && native_intent.is_some() {
+        return false;
+    }
+    match (phase, receipt) {
+        (P::NotAdmitted | P::Stale | P::Settled { .. }, R::NoReceipt | R::Refused { .. })
+        | (
+            P::Settled {
+                outcome: MenuQuitSettledOutcome::RetiredUnadmitted,
+            },
+            R::RetiredUnadmitted,
+        ) => true,
+        (P::Settled { outcome }, R::Settled { outcome: received }) => outcome == received,
+        (P::NotAdmitted | P::Stale | P::Settled { .. }, _) => false,
+        (_, R::NoReceipt | R::Refused { .. }) => true,
+        (
+            _,
+            R::Begun {
+                native_intent: original,
+            },
+        ) => menu_nonzero_optional(original) && (original.is_none() || original == native_intent),
+        (
+            _,
+            R::NativeBound {
+                native_intent: received,
+            },
+        ) => received != 0 && native_intent == Some(received),
+        (_, R::CloseRequested { window, close_seq } | R::CloseMerged { window, close_seq }) => {
+            menu_window_valid(window) && close_seq != 0
+        }
+        (_, R::Prepared { prepared }) => prepared != 0 && token.is_none_or(|p| p == prepared),
+        (P::Canceled, R::Canceled { prepared }) | (P::Retained, R::Retained { prepared }) => {
+            menu_nonzero_optional(prepared)
+        }
+        (P::Accepted | P::TerminalFailed, R::Accepted { prepared }) => prepared != 0,
+        _ => false,
+    }
+}
+
+/// Strict extension decode. The caller must separately establish the qualified
+/// `MenuOnly` contract and current authenticated admission before invoking this path.
+///
+/// # Errors
+/// Returns an IPC codec error for invalid, oversized or noncanonical payloads.
+pub fn decode_menu_only_request(payload: &[u8]) -> Result<MenuQuitOperation, crate::IpcError> {
+    if payload.len() > MAX_MENU_ONLY_PAYLOAD {
+        return Err(menu_wire_error());
+    }
+    let decoded: LifecycleRequest = crate::codec::decode(payload)?;
+    let LifecycleRequest::MenuOnly { operation } = decoded else {
+        return Err(menu_wire_error());
+    };
+    if !operation.valid_wire() {
+        return Err(menu_wire_error());
+    }
+    let mut storage = [0_u8; MAX_MENU_ONLY_PAYLOAD];
+    if crate::codec::encode_into(&decoded, &mut storage)? != payload {
+        return Err(menu_wire_error());
+    }
+    Ok(operation)
+}
+
+/// Strict extension reply decode; does not confer terminal or callback authority.
+///
+/// # Errors
+/// Returns an IPC codec error for invalid, oversized or noncanonical payloads.
+pub fn decode_menu_only_reply(payload: &[u8]) -> Result<LifecycleResponse, crate::IpcError> {
+    if payload.len() > MAX_MENU_ONLY_PAYLOAD {
+        return Err(menu_wire_error());
+    }
+    let decoded: LifecycleResponse = crate::codec::decode(payload)?;
+    let LifecycleResponse::MenuOnly {
+        sequence,
+        phase,
+        native_intent,
+        receipt,
+    } = decoded
+    else {
+        return Err(menu_wire_error());
+    };
+    if !menu_reply_valid(sequence, phase, native_intent, receipt) {
+        return Err(menu_wire_error());
+    }
+    let mut storage = [0_u8; MAX_MENU_ONLY_PAYLOAD];
+    if crate::codec::encode_into(&decoded, &mut storage)? != payload {
+        return Err(menu_wire_error());
+    }
+    Ok(decoded)
+}
+
+/// Strict correlated menu intent decode; old unit `QuitRequested` stays unchanged.
+///
+/// # Errors
+/// Returns an IPC codec error for invalid, oversized or noncanonical payloads.
+pub fn decode_menu_only_intent(payload: &[u8]) -> Result<u64, crate::IpcError> {
+    if payload.len() > MAX_MENU_ONLY_PAYLOAD {
+        return Err(menu_wire_error());
+    }
+    let decoded: LifecycleEvent = crate::codec::decode(payload)?;
+    let LifecycleEvent::MenuQuitIntent { native_intent } = decoded else {
+        return Err(menu_wire_error());
+    };
+    if native_intent == 0 {
+        return Err(menu_wire_error());
+    }
+    let mut storage = [0_u8; MAX_MENU_ONLY_PAYLOAD];
+    if crate::codec::encode_into(&decoded, &mut storage)? != payload {
+        return Err(menu_wire_error());
+    }
+    Ok(native_intent)
 }
 
 /// Maximum encoded body for the private first post-HELLO Init CALL.
@@ -472,3 +894,6 @@ mod tests {
         assert_ne!(LIFECYCLE_CHANNEL, crate::ECHO_CHANNEL);
     }
 }
+
+#[cfg(test)]
+mod menu_only_tests;

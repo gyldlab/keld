@@ -15,6 +15,10 @@ pub mod macos_file;
 #[cfg(target_os = "macos")]
 pub mod macos_message;
 
+// Isolated GH1404 prototype: no production route or permission.
+#[cfg(all(target_os = "macos", test))]
+mod b2_candidate;
+
 use std::collections::HashSet;
 use std::fmt;
 use std::marker::PhantomData;

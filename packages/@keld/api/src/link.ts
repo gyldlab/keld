@@ -42,6 +42,13 @@ export {
 import {
   decodeRuntimeInitialized,
   decodeLifecycleEvent as decodeEvent,
+  decodeMenuQuitIntent,
+  decodeMenuQuitReply,
+  encodeMenuQuitRequest,
+  validateMenuQuitReplyForRequest,
+  validateMenuQuitQueryReply,
+  type MenuQuitOperation,
+  type MenuQuitReply,
 } from "@keld/kipc/runtime-process-facts";
 import { resolveEchoCall } from "./echo-call.ts";
 import {
@@ -56,6 +63,10 @@ import {
 import type { WindowRef } from "./window-codec.ts";
 import { attachMirror } from "./mirror.ts";
 import { WindowSource } from "./window-source.ts";
+import {
+  MenuQuitCloseObservation,
+  type MenuQuitCloseFact,
+} from "./menu-quit-close-observation.ts";
 import { CompatSource, type CompatConsumer } from "./compat-source.ts";
 import {
   decodeCompatControlResponse,
@@ -86,6 +97,9 @@ import {
   kipcError,
   linkError,
   nativeFacadeBootSelected,
+  runtimeProcessFactsSelected,
+  hostLaunchFacts,
+  isCallError,
   quitAndCloseLink,
   stateApply,
   stateFreeze,
@@ -104,6 +118,8 @@ export type LifecycleHandler = {
   onLastWindowClosed: (session: LifecycleLink) => void;
   /** Scoped Host intent; the captured live session is rechecked by the consumer. */
   onQuitRequested?: (session: LifecycleLink) => void;
+  /** Actual authenticated correlated native MenuOnly intent. */
+  onMenuQuitIntent?: (session: LifecycleLink, intent: bigint) => void;
   /** The singleton belongs to @keld/api before a Ready callback may construct. */
   onConnected?: (session: LifecycleLink) => void;
   /** Host-owned window facts, dispatched only after the mirror applied them. */
@@ -150,6 +166,12 @@ export class LifecycleLink {
   #appliedLastWindowClosed = 0;
   #dispatchedLastWindowClosed = 0;
   #handledLastWindowClosed = 0;
+  readonly #menuSelected = hostLaunchFacts?.schema === 9;
+  #menuTerminal = false;
+  #menuUnresolved = false;
+  #menuCallBusy = false;
+  #menuUncertain: Exclude<MenuQuitOperation, { variant: "Query" }> | undefined;
+  #menuClose: MenuQuitCloseObservation | undefined;
 
   private constructor(link: WorkerLink, windowSource?: WindowSource) {
     this.#link = link;
@@ -167,6 +189,7 @@ export class LifecycleLink {
       !this.#closed &&
       this.#dead === undefined &&
       this.#quitPromise === undefined &&
+      !this.#menuTerminal &&
       this.#windowSource !== undefined &&
       this.#link.callAdmissionOpen
     );
@@ -206,6 +229,16 @@ export class LifecycleLink {
     // Bun. This hint does not grant window authority: the existing authenticated
     // primary link, host Subscribe admission and per-window owner still do that.
     const facadeWindows = nativeFacadeBootSelected;
+    if (
+      hostLaunchFacts?.schema === 9 &&
+      (!facadeWindows ||
+        !runtimeProcessFactsSelected ||
+        runtimeInitPayload === undefined)
+    )
+      throw linkError(
+        "KELD-IPC-005",
+        "MenuOnly requires qualified pre-app native facade admission",
+      );
     const workerLink = await WorkerLink.open({
       link,
       receive: facadeWindows
@@ -220,16 +253,35 @@ export class LifecycleLink {
         : LIFECYCLE_RECEIVE,
     });
     const windowSource = facadeWindows
-      ? new WindowSource((fact) => handlers.onWindowFact?.(fact))
+      ? new WindowSource((fact) => {
+          session.#menuClose?.observe(fact);
+          handlers.onWindowFact?.(fact);
+        })
       : undefined;
     const session = new LifecycleLink(workerLink, windowSource);
+    const lifecycleEvent = (payload: Uint8Array) => {
+      if (session.#menuSelected && payload[0] === 3)
+        return {
+          kind: "menu-intent" as const,
+          intent: decodeMenuQuitIntent(payload),
+        };
+      const kind = decodeEvent(payload);
+      if (session.#menuSelected && kind === "quit-requested")
+        throw linkError(
+          "KELD-IPC-003",
+          "legacy native Quit intent is invalid for MenuOnly",
+        );
+      return { kind };
+    };
     if (windowSource) attachMirror(workerLink, windowSource);
     if (windowSource) {
-      const compatSource = new CompatSource(
+      const compatSource: CompatSource = new CompatSource(
         COMPAT_CONTROL_CHANNEL,
         windowSource,
-        (event, current) =>
-          handlers.onCompatEvent?.(event, current) ?? { variant: "NoListener" },
+        (event, current, retained) =>
+          handlers.onCompatEvent?.(event, current, retained) ?? {
+            variant: "NoListener",
+          },
         (request) => {
           if (session.#closed) return;
           void workerLink
@@ -255,6 +307,8 @@ export class LifecycleLink {
               }
             });
         },
+        () =>
+          session.windowAdmissionOpen && session.#compatSource === compatSource,
       );
       session.#compatSource = compatSource;
       attachMirror(workerLink, compatSource);
@@ -270,12 +324,18 @@ export class LifecycleLink {
     // A lifecycle EVENT this role cannot decode ends the link (a throwing
     // applier, §4.6) before any listener runs; the listener then dispatches it.
     workerLink.setStateApplier(LIFECYCLE_CHANNEL, (payload) => {
-      if (decodeEvent(payload) === "last-window-closed") {
+      if (lifecycleEvent(payload).kind === "last-window-closed") {
         session.#appliedLastWindowClosed += 1;
       }
     });
     workerLink.onEvent(LIFECYCLE_CHANNEL, (payload) => {
-      const event = decodeEvent(payload);
+      const value = lifecycleEvent(payload);
+      if (value.kind === "menu-intent") {
+        if (readyPublished && session.menuOnlyAdmissionOpen)
+          handlers.onMenuQuitIntent?.(session, value.intent);
+        return;
+      }
+      const event = value.kind;
       if (event === "ready") {
         rawReady = true;
         maybePublishReady();
@@ -303,6 +363,7 @@ export class LifecycleLink {
     );
     workerLink.onEnd((err: KeldCallError) => {
       session.#compatSource?.end();
+      session.#menuClose?.end();
       // onEnd follows the earlier-record drain even when local Quit already
       // marked the session closed. Always release the retained source here.
       windowSource?.end(err);
@@ -533,6 +594,166 @@ export class LifecycleLink {
     ) as Promise<WindowResponse>;
   }
 
+  /** Immutable Host selection plus the existing authenticated live window link. */
+  get menuOnlyAdmissionOpen(): boolean {
+    return (
+      this.#menuSelected &&
+      !this.#menuUnresolved &&
+      runtimeProcessFactsSelected &&
+      nativeFacadeBootSelected &&
+      this.windowAdmissionOpen
+    );
+  }
+
+  /** Caller owns this role's current GH531 observation. Not a window grant. */
+  noteMenuQuitVeto(window: WindowRef, closeSeq: bigint): void {
+    this.#menuClose?.vetoApplied(window, closeSeq);
+  }
+
+  observeMenuQuitClose(
+    sequence: bigint,
+    window: WindowRef,
+    closeSeq: bigint,
+  ): Promise<MenuQuitCloseFact> {
+    const observation = this.#menuClose;
+    if (!observation || !this.menuOnlyAdmissionOpen)
+      return Promise.resolve("Unknown");
+    return observation.wait(sequence, window, closeSeq);
+  }
+
+  /** One bounded Call through the existing WorkerLink. Never probe an old peer. */
+  async callMenuQuit(
+    operation: Exclude<MenuQuitOperation, { variant: "Query" }>,
+  ): Promise<MenuQuitReply> {
+    if (
+      !this.menuOnlyAdmissionOpen ||
+      this.#menuCallBusy ||
+      this.#menuUncertain
+    )
+      throw linkError(
+        "KELD-IPC-005",
+        "MenuOnly call is not admitted or a prior outcome is unresolved",
+      );
+    const payload = encodeMenuQuitRequest(operation);
+    if (operation.variant === "SweepClose") {
+      const prior = this.#menuClose;
+      if (
+        prior &&
+        (prior.sequence !== operation.sequence ||
+          prior.window.id !== operation.window.id ||
+          prior.window.incarnation !== operation.window.incarnation)
+      )
+        throw linkError(
+          "KELD-IPC-005",
+          "another exact MenuOnly sweep owns observation",
+        );
+      this.#menuClose ??= new MenuQuitCloseObservation(
+        operation.sequence,
+        operation.window,
+      );
+    }
+    this.#menuCallBusy = true;
+    try {
+      let raw: Uint8Array;
+      try {
+        raw = await this.#link.call(
+          LIFECYCLE_CHANNEL,
+          payload,
+          APP_LINK_IO_DEADLINE_MS,
+        );
+      } catch (error) {
+        // WorkerLink posts CALL then abandon on its one FIFO. The Worker
+        // never removes a queued write on abandon. WriteQueue poisons on
+        // partial failure. A subsequent same-link Query reply therefore
+        // follows the original write, or this link fails closed.
+        if (
+          this.menuOnlyAdmissionOpen &&
+          isCallError(error) &&
+          error.code === "KELD-IPC-006" &&
+          error.origin !== "peer"
+        )
+          this.#menuUncertain = operation;
+        throw error;
+      }
+      const reply = decodeMenuQuitReply(raw);
+      validateMenuQuitReplyForRequest(operation, reply);
+      // A direct no-admission Begin receipt is not the Core owner's ordered
+      // absence barrier. Retain the exact operation for one explicit Query.
+      if (
+        operation.variant === "Begin" &&
+        reply.phase.variant === "NotAdmitted"
+      )
+        this.#menuUncertain = operation;
+      this.#acceptMenuQuitReply(operation, reply);
+      return reply;
+    } finally {
+      this.#menuCallBusy = false;
+    }
+  }
+
+  /** One ordered, read-only reconciliation after a local Call timeout or exact unadmitted Begin receipt. */
+  async queryMenuQuit(
+    original: Exclude<MenuQuitOperation, { variant: "Query" }>,
+    query: Extract<MenuQuitOperation, { variant: "Query" }>,
+  ): Promise<MenuQuitReply> {
+    if (
+      !this.menuOnlyAdmissionOpen ||
+      this.#menuCallBusy ||
+      this.#menuUncertain !== original ||
+      query.sequence !== original.sequence ||
+      query.receipt_kind.variant !== original.variant
+    )
+      throw linkError(
+        "KELD-IPC-005",
+        "no exact ordered MenuOnly reconciliation is available",
+      );
+    this.#menuCallBusy = true;
+    // Spend the sole Query before yielding, retain the uncertainty on failure.
+    this.#menuUncertain = undefined;
+    try {
+      const raw = await this.#link.call(
+        LIFECYCLE_CHANNEL,
+        encodeMenuQuitRequest(query),
+        APP_LINK_IO_DEADLINE_MS,
+      );
+      const reply = decodeMenuQuitReply(raw);
+      validateMenuQuitQueryReply(original, query, reply);
+      this.#acceptMenuQuitReply(original, reply);
+      return reply;
+    } catch (error) {
+      // Do not make an unresolved original replayable or start another Query.
+      // Unknown menu outcome is not proof of a terminal reserve.
+      this.#menuUnresolved = true;
+      this.#menuClose?.end();
+      throw error;
+    } finally {
+      this.#menuCallBusy = false;
+    }
+  }
+
+  #acceptMenuQuitReply(
+    operation: Exclude<MenuQuitOperation, { variant: "Query" }>,
+    reply: MenuQuitReply,
+  ): void {
+    if (
+      (operation.variant === "Settle" ||
+        operation.variant === "RetireUnadmitted") &&
+      reply.phase.variant === "Settled"
+    ) {
+      this.#menuClose?.end();
+      this.#menuClose = undefined;
+    }
+    if (
+      operation.variant === "Commit" &&
+      reply.phase.variant === "Accepted" &&
+      reply.receipt.variant === "Accepted"
+    ) {
+      // Host owns the terminal tail and natural exit. Never close or kill it here.
+      this.#menuTerminal = true;
+      this.#menuClose?.end();
+    }
+  }
+
   /** One bounded guarded install, with the actual Host generation as its receipt. */
   callMenu(request: MenuRequestV1): Promise<MenuInstallReceipt> {
     if (this.#closed || this.#quitPromise !== undefined) {
@@ -555,6 +776,10 @@ export class LifecycleLink {
    * share one Quit.
    */
   quit(): Promise<void> {
+    if (this.#menuSelected)
+      return Promise.reject(
+        linkError("KELD-IPC-005", "legacy Quit is forbidden for MenuOnly"),
+      );
     if (this.#quitPromise) return this.#quitPromise;
     if (this.#closed) {
       return Promise.reject(
@@ -708,6 +933,7 @@ export class LifecycleLink {
     if (this.#closed) return;
     this.#closed = true;
     this.#compatSource?.end();
+    this.#menuClose?.end();
     this.#link.close();
   }
 }

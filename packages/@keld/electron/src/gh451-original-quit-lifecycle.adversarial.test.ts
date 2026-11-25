@@ -61,6 +61,8 @@ const selectedWindow = { id: 7, incarnation: 258n };
 let windowFactCallback = () => {};
 function onWindowFactApplied(callback) { windowFactCallback = callback; }
 const stateDefineProperty = Object.defineProperty;
+// This extracted source fixture exercises the legacy/unnegotiated route.
+const hostLaunchFacts = undefined;
 const nativeFacadeBootSelected = true;
 function observeWindowCreateActivity() { return { epoch: 0n, pending: 0 }; }
 const apiApp = {

@@ -117,6 +117,15 @@ impl AuthSession {
         Ok(())
     }
 
+    // A completed leader retains its original capacity until physical Drained.
+    // Read under the existing transition/current fence; zero pending alone is
+    // insufficient while native work still owns the reservation.
+    pub(super) fn menu_only_work_clear(&self) -> bool {
+        !self.ownership_fault.load(Ordering::Acquire)
+            && self.used.load(Ordering::Acquire) == 0
+            && self.pending.lock().is_ok_and(|pending| pending.is_empty())
+    }
+
     pub(super) fn pending_for(
         &self,
         attempt: u32,

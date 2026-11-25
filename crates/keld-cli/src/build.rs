@@ -93,6 +93,21 @@ fn require_local_legacy_profile(
     }
 }
 
+/// Refuse selected qualification before the ordinary build can consume permissions,
+/// compile boot bytes, or enter Pack. The closed request carries no authority.
+#[cfg(target_os = "macos")]
+fn require_ordinary_graph_build(build: &config::LocalBuildConfig) -> Result<(), BuildError> {
+    if build.graph_source.as_ref().is_some_and(|graph| {
+        graph.qualification == config::GraphQualificationRequest::MenuOnlyStaticV1
+    }) {
+        return Err(BuildError::input(
+            "graph source qualification",
+            "menu-only-static-v1 qualification is not enabled for normal builds",
+        ));
+    }
+    Ok(())
+}
+
 /// The application source and its complete build-only graph expectations must
 /// appear together. Missing information never silently selects an ordinary
 /// renderer or an unqualified native facade.
@@ -315,6 +330,7 @@ fn run_macos_native() -> Result<(), BuildError> {
     let build_source = read_authoring(&root, "keld.build.ts")?;
     let app = config::parse_app(&app_source)?;
     let build = config::parse_build(&build_source)?;
+    require_ordinary_graph_build(&build)?;
     require_graph_pairing(&app, &build)?;
     let permissions = boot::capture_required_packaging_permissions(&root)
         .map_err(|error| BuildError::input("keld.permissions.jsonc", error))?;

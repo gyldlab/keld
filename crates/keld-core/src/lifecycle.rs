@@ -233,6 +233,11 @@ where
                             detail: "runtime Init is accepted only by authenticated role admission",
                         });
                     }
+                    LifecycleRequest::MenuOnly { .. } => {
+                        return Err(IpcError::Protocol {
+                            detail: "MenuOnly requires the qualified authenticated primary owner",
+                        });
+                    }
                     LifecycleRequest::Quit => LifecycleResponse::Quit,
                     // This standalone service owns no event source or subscription
                     // state; the registry-backed primary router is the owner.

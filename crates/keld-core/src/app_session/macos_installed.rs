@@ -455,6 +455,113 @@ impl ValidatedMacLocalBundle {
         }
     }
 
+    fn verified_original_policy(
+        &self,
+        schema: u8,
+    ) -> Result<keld_guard::ResolvedWindowCsp, HostAppError> {
+        let policy = self
+            .policy
+            .try_clone()
+            .map_err(|error| admission_error("Guardian permissions handle", error))?;
+        let verified = keld_guard::verified_manifest::load_verified_manifest(
+            policy,
+            self.app_root().join(PERMISSIONS_FILE),
+            self.policy_digest,
+        )
+        .map_err(HostAppError::manifest)?;
+        super::profile_preflight::validate_installed_profile(schema, &verified)?;
+        verified
+            .resolve_unique_original_window_csp()
+            .map_err(HostAppError::manifest)
+    }
+
+    /// Select capability only from separately approved provenance. Neither
+    /// the app's signed metadata nor a Host role argument selects it.
+    pub(super) fn select_menu_only_pair(
+        &self,
+        policy: &keld_guard::ResolvedWindowCsp,
+    ) -> Result<Option<super::launch_facts::menu_only_pair::VerifiedMenuOnlyPair>, HostAppError>
+    {
+        use super::launch_facts::menu_only_pair::{self, MenuOnlyRuntimePins};
+        let Some(approval) = menu_only_pair::selected_approval() else {
+            return Ok(None);
+        };
+
+        // Reuse current-process origin and the retained verified graph. The
+        // installed Guardian is the same executable, not a second file.
+        self.revalidate_generation()?;
+        let graph = self.graph().ok_or_else(|| {
+            admission_error(
+                "MenuOnly graph",
+                "independently selected pair requires an installed graph",
+            )
+        })?;
+        let package = graph.menu_only_package_pins()?;
+        let [electron_tree, api_tree, kipc_tree] = package.providers;
+        if policy.verified_sha256() != self.policy_digest {
+            return Err(admission_error(
+                "MenuOnly policy",
+                "resolved policy differs from retained manifest",
+            ));
+        }
+        let permissions =
+            hash_bounded_file(&self.policy, MAX_LOCAL_POLICY_BYTES, "MenuOnly permissions")?;
+        let boot_descriptor = hash_bounded_file(&self.boot, MAX_BOOT_BYTES, "MenuOnly boot")?;
+        let bun = hash_bun(&self.bun)?;
+        if permissions != self.policy_digest
+            || boot_descriptor != self.integrity_pins().boot
+            || bun != self.metadata.bun_sha256
+        {
+            return Err(admission_error(
+                "MenuOnly pair",
+                "retained bundle input differs from its seal",
+            ));
+        }
+        let host = hash_local_executable(
+            &self.host,
+            "MenuOnly Host executable",
+            [
+                "Host size is outside the supported local executable bound",
+                "Host shrank during hashing",
+                "Host changed during hashing",
+            ],
+        )?;
+        let bootstrap = self.menu_only_bootstrap_digest()?;
+        let actual = MenuOnlyRuntimePins {
+            host,
+            guardian: host,
+            bun,
+            bootstrap,
+            boot_descriptor,
+            graph: graph.graph_sha256(),
+            package_manifest: package.package_manifest,
+            npm_lock: package.npm_lock,
+            electron_tree,
+            api_tree,
+            kipc_tree,
+            permissions,
+            resource_policy: policy.verified_sha256(),
+        };
+        self.revalidate_generation()?;
+        let verified = approval.qualify_runtime(&actual).ok_or_else(|| {
+            admission_error(
+                "MenuOnly pair",
+                "actual retained inputs differ from independent qualification",
+            )
+        })?;
+        Ok(Some(verified))
+    }
+
+    fn menu_only_bootstrap_digest(&self) -> Result<[u8; 32], HostAppError> {
+        if self.graph().is_none() {
+            return Err(admission_error(
+                "MenuOnly bootstrap",
+                "missing installed graph",
+            ));
+        }
+        hash_menu_only_bootstrap(&self.launch_bootstrap)
+    }
+
     /// Refreshes Apple's full seal and each retained filesystem identity.
     ///
     /// The Host retains this origin for the whole session. A Guardian derives
@@ -750,20 +857,7 @@ impl MacLocalGuardianFacts {
                 "local-bundle-v2 requires the sealed installed graph",
             )
         })?;
-        let policy = origin
-            .policy
-            .try_clone()
-            .map_err(|error| admission_error("Guardian permissions handle", error))?;
-        let verified = keld_guard::verified_manifest::load_verified_manifest(
-            policy,
-            origin.app_root().join(PERMISSIONS_FILE),
-            origin.policy_digest,
-        )
-        .map_err(HostAppError::manifest)?;
-        super::profile_preflight::validate_installed_profile(parsed.schema, &verified)?;
-        let selected_policy = verified
-            .resolve_unique_original_window_csp()
-            .map_err(HostAppError::manifest)?;
+        let selected_policy = origin.verified_original_policy(parsed.schema)?;
         let launch_facts = LaunchFacts::from_authenticated_installed(
             text,
             &origin,
@@ -929,7 +1023,15 @@ impl MacLocalGuardianFacts {
     ///
     /// A changed on-disk identity causes a generation admission failure.
     pub fn revalidate_generation(&self) -> Result<(), HostAppError> {
-        self.origin.revalidate_generation()
+        self.origin.revalidate_generation()?;
+        if self.launch_facts.menu_only_record_present() {
+            let parsed = parse_installed_boot_bytes(&self.origin.boot_bytes)?;
+            let policy = self.origin.verified_original_policy(parsed.schema)?;
+            let expected = self.origin.select_menu_only_pair(&policy)?;
+            self.launch_facts
+                .revalidate_menu_only_pair(expected.as_ref())?;
+        }
+        Ok(())
     }
 }
 
@@ -1073,32 +1175,78 @@ fn hash_bounded_file(
     Ok(output)
 }
 
-fn hash_bun(file: &File) -> Result<[u8; 32], HostAppError> {
-    let before = FileIdentity::of(file, "bundled Bun")?;
-    if before.size == 0 || before.size > MAX_LOCAL_BUN_BYTES {
+// Four exact compiled bootstrap leaves in owner order. Domain-separated
+// digest of raw SHA256 values; retained identities fence every read.
+fn hash_menu_only_bootstrap(bootstrap: &[(File, FileIdentity)]) -> Result<[u8; 32], HostAppError> {
+    if bootstrap.len() != macos_local_launch_bootstrap_sources().len() {
         return Err(admission_error(
-            "bundled Bun",
-            "bundled Bun size is outside the supported local executable bound",
+            "MenuOnly bootstrap",
+            "missing graph bootstrap leaves",
         ));
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"keld-gh451-menu-only-bootstrap/v1\0");
+    for (file, retained) in bootstrap {
+        if FileIdentity::of(file, "MenuOnly bootstrap")? != *retained {
+            return Err(admission_error(
+                "MenuOnly bootstrap",
+                "retained leaf changed",
+            ));
+        }
+        // The bound is the size of the exact compiled leaf admitted by
+        // open_launch_bootstrap, not an untrusted manifest limit.
+        let maximum = usize::try_from(retained.size)
+            .map_err(|error| admission_error("MenuOnly bootstrap", error))?;
+        hash.update(hash_bounded_file(file, maximum, "MenuOnly bootstrap")?);
+        if FileIdentity::of(file, "MenuOnly bootstrap")? != *retained {
+            return Err(admission_error(
+                "MenuOnly bootstrap",
+                "retained leaf changed during hashing",
+            ));
+        }
+    }
+    Ok(hash.finalize().into())
+}
+
+fn hash_bun(file: &File) -> Result<[u8; 32], HostAppError> {
+    hash_local_executable(
+        file,
+        "bundled Bun",
+        [
+            "bundled Bun size is outside the supported local executable bound",
+            "Bun shrank during hashing",
+            "Bun changed during hashing",
+        ],
+    )
+}
+
+fn hash_local_executable(
+    file: &File,
+    kind: &'static str,
+    details: [&'static str; 3],
+) -> Result<[u8; 32], HostAppError> {
+    let before = FileIdentity::of(file, kind)?;
+    if before.size == 0 || before.size > MAX_LOCAL_BUN_BYTES {
+        return Err(admission_error(kind, details[0]));
     }
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 64 * 1024].into_boxed_slice();
     let mut offset = 0_u64;
     while offset < before.size {
         let remaining = usize::try_from((before.size - offset).min(buffer.len() as u64))
-            .map_err(|error| admission_error("bundled Bun", error))?;
+            .map_err(|error| admission_error(kind, error))?;
         match file.read_at(&mut buffer[..remaining], offset) {
-            Ok(0) => return Err(admission_error("bundled Bun", "Bun shrank during hashing")),
+            Ok(0) => return Err(admission_error(kind, details[1])),
             Ok(read) => {
                 hasher.update(&buffer[..read]);
                 offset += read as u64;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(admission_error("bundled Bun", error)),
+            Err(error) => return Err(admission_error(kind, error)),
         }
     }
-    if FileIdentity::of(file, "bundled Bun")? != before {
-        return Err(admission_error("bundled Bun", "Bun changed during hashing"));
+    if FileIdentity::of(file, kind)? != before {
+        return Err(admission_error(kind, details[2]));
     }
     let mut digest = [0_u8; 32];
     digest.copy_from_slice(&hasher.finalize());
@@ -1116,6 +1264,33 @@ mod tests {
         MacLocalIntegrityPins, hash_bounded_file, open_absolute_directory, open_launch_bootstrap,
         path_is_local_app_candidate, read_bounded_at,
     };
+
+    #[test]
+    fn menu_only_bootstrap_measurement_checks_order_count_and_retained_identity() {
+        use super::{FileIdentity, hash_menu_only_bootstrap};
+        use sha2::{Digest, Sha256};
+        let fixture = tempfile::tempdir().expect("owned fixture");
+        let mut leaves = Vec::new();
+        let mut expected = Sha256::new();
+        expected.update(b"keld-gh451-menu-only-bootstrap/v1\0");
+        for i in 0_u8..4 {
+            let path = fixture.path().join(i.to_string());
+            let bytes = [b'a' + i; 3];
+            fs::write(&path, bytes).expect("write owned fixture");
+            expected.update(Sha256::digest(bytes));
+            let file = fs::File::open(path).expect("retained file");
+            let identity = FileIdentity::of(&file, "test leaf").expect("retained identity");
+            leaves.push((file, identity));
+        }
+        let digest: [u8; 32] = expected.finalize().into();
+        assert_eq!(hash_menu_only_bootstrap(&leaves).unwrap(), digest);
+        assert!(hash_menu_only_bootstrap(&leaves[..3]).is_err());
+        leaves.swap(0, 1);
+        assert_ne!(hash_menu_only_bootstrap(&leaves).unwrap(), digest);
+        leaves.swap(0, 1);
+        fs::write(fixture.path().join("0"), b"zzz").expect("same-size owned fixture mutation");
+        assert!(hash_menu_only_bootstrap(&leaves).is_err());
+    }
 
     #[test]
     fn graph_four_and_ordinary_three_leaves_refuse_remove_and_same_size_tamper() {

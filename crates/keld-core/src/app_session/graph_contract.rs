@@ -350,6 +350,13 @@ mod selected_source_tests {
     }
 }
 
+/// Actual package inputs of a rechecked retained installed graph.
+pub(super) struct MenuOnlyGraphPins {
+    pub(super) package_manifest: [u8; 32],
+    pub(super) npm_lock: [u8; 32],
+    pub(super) providers: [[u8; 32]; 3],
+}
+
 /// A graph admitted against exact copied or installed inputs and retained root.
 /// Private fields prevent callers from minting an admitted graph from bare data.
 #[derive(Debug)]
@@ -1689,6 +1696,36 @@ impl AdmittedStageGraph {
     #[must_use]
     pub fn graph_sha256(&self) -> [u8; 32] {
         self.graph_sha256
+    }
+
+    /// Measure the existing graph owner's package inputs for independent
+    /// `MenuOnly` qualification. A self-consistent graph is not approval.
+    /// Recheck every retained file before using the same canonical subtree
+    /// fingerprint that the reviewed staging owner uses.
+    pub(super) fn menu_only_package_pins(&self) -> Result<MenuOnlyGraphPins, HostAppError> {
+        self.selected_source()?;
+        self.recheck()?;
+        let row_digest = |name: &str| -> Result<[u8; 32], HostAppError> {
+            let row = self
+                .graph
+                .files
+                .iter()
+                .find(|row| row.path == name)
+                .ok_or_else(|| graph_error("MenuOnly graph input", name))?;
+            parse_sha(&row.sha256)
+        };
+        let mut providers = [[0; 32]; 3];
+        for (index, (prefix, _)) in PACKAGES.iter().enumerate() {
+            providers[index] = package_tree_fingerprint(&self.graph, prefix)?;
+        }
+        if root_identity(&self.root, &self.retained_root)? != self.root_identity {
+            return Err(graph_error("MenuOnly graph", "retained root changed"));
+        }
+        Ok(MenuOnlyGraphPins {
+            package_manifest: row_digest("package.json")?,
+            npm_lock: row_digest("package-lock.json")?,
+            providers,
+        })
     }
 
     fn checked_selected_member_identity(

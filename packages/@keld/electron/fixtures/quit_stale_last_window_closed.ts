@@ -25,6 +25,10 @@ mock.module("../../api/src/app.ts", () => ({
     },
   },
   hasObservedHostReady: () => true,
+  registerMenuOnlyQuitFacade: () => {
+    throw new Error("unnegotiated fixture cannot register MenuOnly");
+  },
+  menuOnlyQuitClosing: () => false,
   onNativeQuitRequested: () => () => {},
   onWindowFactApplied: () => () => {},
   // This ordinary replacement-window fixture has no qualified original source.

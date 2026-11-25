@@ -68,11 +68,27 @@ export interface InstalledOriginalHostLaunchFacts {
   readonly originalResourcePolicy: HostOriginalResourcePolicy;
 }
 
+/** Closed candidate descriptor; only independently verified Host/Guardian pairing
+ * can select the feature. This data shape never authorizes a call. */
+export interface HostMenuQuitCapability {
+  readonly contract: "gh451-menu-only/v1";
+  readonly pairSha256: string;
+  readonly permissionsSha256: string;
+}
+export interface InstalledMenuOnlyHostLaunchFacts extends Omit<
+  InstalledOriginalHostLaunchFacts,
+  "schema"
+> {
+  readonly schema: 9;
+  readonly menuQuitCapability: HostMenuQuitCapability;
+}
+
 /** Data only. Neither a path nor a packaged-state fact grants access. */
 export type HostLaunchFacts =
   | DevelopmentHostLaunchFacts
   | InstalledHostLaunchFacts
-  | InstalledOriginalHostLaunchFacts;
+  | InstalledOriginalHostLaunchFacts
+  | InstalledMenuOnlyHostLaunchFacts;
 
 function invalidLaunchFacts(): never {
   throw Object.assign(
@@ -105,17 +121,20 @@ export function captureHostLaunchFacts(
   // Decide the closed variant from an own data descriptor. A missing schema
   // must not read a prototype accessor before the required-key refusal below.
   const schema = Object.getOwnPropertyDescriptor(value, "schema")?.value;
-  const installed = schema === 6 || schema === 7;
+  const menuOnly = schema === 9;
+  const graphInstalled = schema === 7 || menuOnly;
+  const installed = schema === 6 || graphInstalled;
   const required = installed
     ? [
         ...baseKeys,
         "version",
         "resourcesRoot",
-        ...(schema === 7 ? ["paths", "originalResourcePolicy"] : []),
+        ...(graphInstalled ? ["paths", "originalResourcePolicy"] : []),
+        ...(menuOnly ? ["menuQuitCapability"] : []),
       ]
     : baseKeys;
   const allowed = installed
-    ? [...required, ...(schema === 7 ? ["locale", "singleInstance"] : [])]
+    ? [...required, ...(graphInstalled ? ["locale", "singleInstance"] : [])]
     : [
         ...baseKeys,
         "version",
@@ -173,7 +192,7 @@ export function captureHostLaunchFacts(
   let locale: string | undefined;
   if (keys.includes("locale")) {
     if (
-      (schema !== 3 && schema !== 4 && schema !== 5 && schema !== 7) ||
+      (schema !== 3 && schema !== 4 && schema !== 5 && !graphInstalled) ||
       !validText(record.locale)
     )
       return invalidLaunchFacts();
@@ -204,7 +223,7 @@ export function captureHostLaunchFacts(
       if (
         !validText(path) ||
         !path.startsWith("/") ||
-        (schema === 7 && !canonicalPath(path))
+        (graphInstalled && !canonicalPath(path))
       )
         return invalidLaunchFacts();
       copied[key] = path;
@@ -215,7 +234,7 @@ export function captureHostLaunchFacts(
   if (keys.includes("singleInstance")) {
     const input = record.singleInstance;
     if (
-      (schema !== 4 && schema !== 5 && schema !== 7) ||
+      (schema !== 4 && schema !== 5 && !graphInstalled) ||
       input === null ||
       typeof input !== "object" ||
       Array.isArray(input) ||
@@ -237,7 +256,7 @@ export function captureHostLaunchFacts(
   }
   let originalResourcePolicy: HostOriginalResourcePolicy | undefined;
   if (
-    (schema === 5 || schema === 7) !== keys.includes("originalResourcePolicy")
+    (schema === 5 || graphInstalled) !== keys.includes("originalResourcePolicy")
   )
     return invalidLaunchFacts();
   if (keys.includes("originalResourcePolicy")) {
@@ -280,7 +299,7 @@ export function captureHostLaunchFacts(
       copied.contract !== "gh473-original-editor-offline/v1" ||
       (copied.selector !== "original-editor-offline" &&
         !(
-          schema === 7 &&
+          graphInstalled &&
           copied.selector === "original-editor-offline-empty-style"
         )) ||
       !/^sha256:[0-9a-f]{64}$/.test(copied.graphSha256) ||
@@ -292,6 +311,38 @@ export function captureHostLaunchFacts(
     ) as HostOriginalResourcePolicy;
   }
 
+  let menuQuitCapability: HostMenuQuitCapability | undefined;
+  if (menuOnly) {
+    const input = record.menuQuitCapability;
+    if (
+      input === null ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      isLaunchFactsProxy(input)
+    )
+      return invalidLaunchFacts();
+    const fields = ["contract", "pairSha256", "permissionsSha256"] as const;
+    if (Reflect.ownKeys(input).length !== fields.length)
+      return invalidLaunchFacts();
+    const copy = Object.create(null) as Record<(typeof fields)[number], string>;
+    for (const key of fields) {
+      const descriptor = Object.getOwnPropertyDescriptor(input, key);
+      if (
+        !descriptor ||
+        !Object.hasOwn(descriptor, "value") ||
+        typeof descriptor.value !== "string"
+      )
+        return invalidLaunchFacts();
+      copy[key] = descriptor.value;
+    }
+    if (
+      copy.contract !== "gh451-menu-only/v1" ||
+      !/^sha256:[0-9a-f]{64}$/.test(copy.pairSha256) ||
+      !/^sha256:[0-9a-f]{64}$/.test(copy.permissionsSha256)
+    )
+      return invalidLaunchFacts();
+    menuQuitCapability = Object.freeze(copy) as HostMenuQuitCapability;
+  }
   let captured: HostLaunchFacts;
   if (installed) {
     if (
@@ -308,7 +359,7 @@ export function captureHostLaunchFacts(
       version,
       resourcesRoot: record.resourcesRoot,
     };
-    if (schema === 7) {
+    if (graphInstalled) {
       if (
         paths === undefined ||
         originalResourcePolicy === undefined ||
@@ -328,14 +379,19 @@ export function captureHostLaunchFacts(
             (paths.appData === "/" ? "/" : paths.appData + "/") + record.name)
       )
         return invalidLaunchFacts();
-      captured = {
-        schema: 7,
+      const graphFacts = {
         ...metadata,
         paths,
         ...(locale === undefined ? {} : { locale }),
         ...(singleInstance === undefined ? {} : { singleInstance }),
         originalResourcePolicy,
       };
+      if (menuOnly) {
+        if (!menuQuitCapability) return invalidLaunchFacts();
+        captured = { schema: 9, ...graphFacts, menuQuitCapability };
+      } else {
+        captured = { schema: 7, ...graphFacts };
+      }
     } else {
       captured = { schema: 6, ...metadata };
     }

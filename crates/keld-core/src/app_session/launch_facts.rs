@@ -16,6 +16,9 @@ use super::macos_installed::ValidatedMacLocalBundle;
 use super::original_webapp::PreparedOriginalSource;
 use super::single_instance::SingleInstanceVerdict;
 
+pub(super) mod menu_only_pair;
+use menu_only_pair::VerifiedMenuOnlyPair;
+
 const MAX_RECORD_BYTES: usize = 16 * 1024;
 const MAX_FIELD_BYTES: usize = 4096;
 const ORIGINAL_RESOURCE_POLICY_CONTRACT: &str = "gh473-original-editor-offline/v1";
@@ -130,6 +133,8 @@ impl DevelopmentLaunchFacts {
             resources_root: None,
             single_instance: None,
             original_resource_policy: None,
+            menu_quit_capability: None,
+            menu_only_qualification: None,
         };
         facts.validate(root)?;
         facts.private_argument()?;
@@ -211,6 +216,58 @@ pub(super) struct LaunchFacts {
         deserialize_with = "deserialize_present_object"
     )]
     original_resource_policy: Option<OriginalResourcePolicyDescriptor>,
+    #[serde(
+        default,
+        rename = "menuQuitCapability",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_object"
+    )]
+    menu_quit_capability: Option<MenuQuitCapabilityDescriptor>,
+    // Never serialized or deserialized. A closed schema9 object is only a
+    // description until this process independently verifies the actual pair.
+    #[serde(skip)]
+    menu_only_qualification: Option<VerifiedMenuOnlyPair>,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MenuQuitCapabilityDescriptor {
+    contract: String,
+    pair_sha256: String,
+    permissions_sha256: String,
+}
+
+impl MenuQuitCapabilityDescriptor {
+    fn from_verified_pair(pair: &VerifiedMenuOnlyPair) -> Self {
+        fn digest_text(bytes: [u8; 32]) -> String {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut text = String::from("sha256:");
+            for byte in bytes {
+                text.push(char::from(HEX[usize::from(byte >> 4)]));
+                text.push(char::from(HEX[usize::from(byte & 15)]));
+            }
+            text
+        }
+        Self {
+            contract: String::from("gh451-menu-only/v1"),
+            pair_sha256: digest_text(pair.pair_sha256()),
+            permissions_sha256: digest_text(pair.permissions_sha256()),
+        }
+    }
+
+    fn validate(&self) -> Result<(), HostAppError> {
+        self.validate_contract("gh451-menu-only/v1")
+    }
+
+    fn validate_contract(&self, expected_contract: &str) -> Result<(), HostAppError> {
+        if self.contract != expected_contract
+            || super::boot_contract::decode_digest(&self.pair_sha256).is_err()
+            || super::boot_contract::decode_digest(&self.permissions_sha256).is_err()
+        {
+            return Err(invalid("invalid MenuOnly capability descriptor"));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -466,6 +523,8 @@ impl LaunchFacts {
             resources_root: Some(path_text(origin.resources_root())?),
             single_instance: None,
             original_resource_policy: None,
+            menu_quit_capability: None,
+            menu_only_qualification: None,
         };
         // Use the one closed codec even for the trusted local constructor.
         Self::from_private_argument(&facts.private_argument()?, origin.app_root())
@@ -487,10 +546,14 @@ impl LaunchFacts {
         facts.locale = NSLocale::preferredLanguages()
             .firstObject()
             .map(|language| language.to_string());
+        let policy = prepared.source().resolved_window_policy();
         facts.original_resource_policy = Some(OriginalResourcePolicyDescriptor::from_verified(
             prepared.graph_sha256(),
-            prepared.source().resolved_window_policy(),
+            policy,
         ));
+        // Only independently approved and retained inputs can mint this
+        // capability. Absence preserves the existing schema7 constructor.
+        facts.install_selected_menu_only(origin.select_menu_only_pair(policy)?)?;
         facts.validate(origin.app_root())?;
         Ok(facts)
     }
@@ -503,7 +566,7 @@ impl LaunchFacts {
         &mut self,
         verdict: SingleInstanceVerdict,
     ) -> Result<(), HostAppError> {
-        if self.schema != 7 || self.single_instance.is_some() {
+        if (self.schema != 7 && !self.menu_only_selected()) || self.single_instance.is_some() {
             return Err(invalid(
                 "single-instance verdict requires one installed original facts owner",
             ));
@@ -522,9 +585,9 @@ impl LaunchFacts {
         policy: &keld_guard::ResolvedWindowCsp,
         single_instance_declared: bool,
     ) -> Result<Self, HostAppError> {
-        let facts = Self::from_private_argument(text, origin.app_root())?;
+        let mut facts = Self::from_private_argument(text, origin.app_root())?;
         let expected = OriginalResourcePolicyDescriptor::from_verified(graph_sha256, policy);
-        if facts.schema != 7
+        if !matches!(facts.schema, 7 | 9)
             || facts.name != origin.app_name()
             || facts.version.as_deref() != Some(origin.app_version())
             || facts.resources_root.as_deref().map(Path::new) != Some(origin.resources_root())
@@ -535,7 +598,105 @@ impl LaunchFacts {
             ));
         }
         facts.validate_single_instance_declaration(single_instance_declared)?;
+        // Independently repeat the existing installed owner qualification.
+        // The authenticated parent text cannot select the capability.
+        facts.bind_authenticated_menu_only(origin.select_menu_only_pair(policy)?)?;
         Ok(facts)
+    }
+
+    fn install_selected_menu_only(
+        &mut self,
+        selected: Option<VerifiedMenuOnlyPair>,
+    ) -> Result<(), HostAppError> {
+        if self.schema != 7
+            || self.menu_quit_capability.is_some()
+            || self.menu_only_qualification.is_some()
+        {
+            return Err(invalid(
+                "MenuOnly selection requires an unselected installed graph",
+            ));
+        }
+        if let Some(pair) = selected.as_ref() {
+            self.schema = 9;
+            self.menu_quit_capability =
+                Some(MenuQuitCapabilityDescriptor::from_verified_pair(pair));
+        }
+        self.bind_authenticated_menu_only(selected)
+    }
+
+    fn check_menu_only_descriptor(
+        &self,
+        selected: Option<&VerifiedMenuOnlyPair>,
+    ) -> Result<(), HostAppError> {
+        match (self.schema, selected) {
+            (7, None) if self.menu_quit_capability.is_none() => Ok(()),
+            (9, Some(pair)) => {
+                let capability = self
+                    .menu_quit_capability
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing MenuOnly capability descriptor"))?;
+                let policy = self
+                    .original_resource_policy
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing MenuOnly structural graph policy"))?;
+                capability.validate()?;
+                policy.validate()?;
+                let decode = super::boot_contract::decode_digest;
+                if !pair.matches_descriptor(
+                    decode(&capability.pair_sha256)?,
+                    decode(&capability.permissions_sha256)?,
+                    decode(&policy.graph_sha256)?,
+                    decode(&policy.policy_sha256)?,
+                ) {
+                    return Err(invalid(
+                        "MenuOnly descriptor differs from independently qualified exact inputs",
+                    ));
+                }
+                Ok(())
+            }
+            _ => Err(invalid(
+                "MenuOnly launch schema differs from independently selected capability",
+            )),
+        }
+    }
+
+    fn bind_authenticated_menu_only(
+        &mut self,
+        selected: Option<VerifiedMenuOnlyPair>,
+    ) -> Result<(), HostAppError> {
+        if self.menu_only_qualification.is_some() {
+            return Err(invalid("MenuOnly qualification already bound"));
+        }
+        self.check_menu_only_descriptor(selected.as_ref())?;
+        self.menu_only_qualification = selected;
+        Ok(())
+    }
+
+    /// This Host-owned observation, not the deserialized schema number or
+    /// descriptor, selects the capability for the existing generation owner.
+    pub(super) fn menu_only_selected(&self) -> bool {
+        self.schema == 9
+            && self.menu_only_qualification.is_some()
+            && self
+                .check_menu_only_descriptor(self.menu_only_qualification.as_ref())
+                .is_ok()
+    }
+
+    /// A record's presence only triggers stricter revalidation; it is never
+    /// an authorization predicate. A corrupt proof must not skip a recheck.
+    pub(super) fn menu_only_record_present(&self) -> bool {
+        self.schema == 9 || self.menu_only_qualification.is_some()
+    }
+
+    pub(super) fn revalidate_menu_only_pair(
+        &self,
+        selected: Option<&VerifiedMenuOnlyPair>,
+    ) -> Result<(), HostAppError> {
+        self.check_menu_only_descriptor(selected)?;
+        if self.menu_only_qualification.as_ref() != selected {
+            return Err(invalid("MenuOnly qualification changed after admission"));
+        }
+        Ok(())
     }
 
     fn validate_single_instance_declaration(&self, declared: bool) -> Result<(), HostAppError> {
@@ -548,6 +709,12 @@ impl LaunchFacts {
     }
 
     fn from_private_argument(text: &str, expected_root: &Path) -> Result<Self, HostAppError> {
+        let facts = Self::decode_private_argument(text)?;
+        facts.validate(expected_root)?;
+        Ok(facts)
+    }
+
+    fn decode_private_argument(text: &str) -> Result<Self, HostAppError> {
         if text.len() > MAX_RECORD_BYTES {
             return Err(invalid("Host launch facts exceed 16 KiB"));
         }
@@ -557,11 +724,19 @@ impl LaunchFacts {
         decoder
             .end()
             .map_err(|source| invalid(format!("Host launch facts trailing input: {source}")))?;
-        facts.validate(expected_root)?;
         Ok(facts)
     }
 
     pub(super) fn private_argument(&self) -> Result<String, HostAppError> {
+        // Structural parsing is intentionally possible before Guardian
+        // verification. It must not be sufficient to emit a schema9 record.
+        if (self.schema == 9 && !self.menu_only_selected())
+            || (self.schema != 9 && self.menu_only_qualification.is_some())
+        {
+            return Err(invalid(
+                "MenuOnly launch facts have no retained qualification",
+            ));
+        }
         let text = serde_json::to_string(self)
             .map_err(|source| invalid(format!("Host launch facts encoding: {source}")))?;
         if text.len() > MAX_RECORD_BYTES {
@@ -578,6 +753,14 @@ impl LaunchFacts {
     }
 
     fn validate(&self, expected_root: &Path) -> Result<(), HostAppError> {
+        self.validate_with_menu_contract(expected_root, "gh451-menu-only/v1")
+    }
+
+    fn validate_with_menu_contract(
+        &self,
+        expected_root: &Path,
+        expected_contract: &str,
+    ) -> Result<(), HostAppError> {
         if !valid_text(&self.name)
             || !valid_path(&self.root)
             || Path::new(&self.root) != expected_root
@@ -588,6 +771,12 @@ impl LaunchFacts {
             || self.locale.as_ref().is_some_and(|value| !valid_text(value))
         {
             return Err(invalid("invalid launch facts or mismatched verified root"));
+        }
+        if (self.schema == 9) != self.menu_quit_capability.is_some() {
+            return Err(invalid("MenuOnly capability requires closed schema9"));
+        }
+        if let Some(capability) = &self.menu_quit_capability {
+            capability.validate_contract(expected_contract)?;
         }
         match self.schema {
             1..=3 => {
@@ -623,7 +812,7 @@ impl LaunchFacts {
                     return Err(invalid("installed fields do not match their closed schema"));
                 }
             }
-            7 => {
+            7 | 9 => {
                 require_safe_installed_name(&self.name)?;
                 let resources = self
                     .resources_root
@@ -680,6 +869,58 @@ mod tests {
     const ORIGINAL_FIXTURE: &str = include_str!(
         "../../../../packages/@keld/kipc/test/fixtures/installed-launch-facts-v7.json"
     );
+
+    #[test]
+    fn gh451_private_schema9_new_tag_has_no_authority() {
+        const NEW_TAG: &str = "gh451-menu-only-static-qualification/v1";
+        let mut record: serde_json::Value =
+            serde_json::from_str(ORIGINAL_FIXTURE).expect("ordinary fixture");
+        let root_text = record["root"].as_str().expect("root").to_owned();
+        let root = Path::new(&root_text);
+        let ordinary =
+            LaunchFacts::from_private_argument(ORIGINAL_FIXTURE, root).expect("old schema7");
+        assert!(ordinary.validate_with_menu_contract(root, NEW_TAG).is_ok());
+        record["schema"] = serde_json::json!(9);
+        record["menuQuitCapability"] = serde_json::json!({
+            "contract": NEW_TAG,
+            "pairSha256": format!("sha256:{}", "12".repeat(32)),
+            "permissionsSha256": format!("sha256:{}", "34".repeat(32))
+        });
+        let parse = |text: &str| {
+            let facts = LaunchFacts::decode_private_argument(text)?;
+            facts.validate_with_menu_contract(root, NEW_TAG)?;
+            Ok::<_, super::HostAppError>(facts)
+        };
+        let mut facts = parse(&record.to_string()).expect("private candidate shape");
+        assert!(!facts.menu_only_selected());
+        assert!(facts.private_argument().is_err());
+        assert!(facts.bun_define_argument().is_err());
+        assert!(facts.bind_authenticated_menu_only(None).is_err());
+        // Existing shipping codec is unchanged and does not admit the new tag.
+        assert!(LaunchFacts::from_private_argument(&record.to_string(), root).is_err());
+        let mut old = record.clone();
+        old["menuQuitCapability"]["contract"] = serde_json::json!("gh451-menu-only/v1");
+        assert!(parse(&old.to_string()).is_err());
+        for key in ["menuQuitCapability", "originalResourcePolicy", "paths"] {
+            let mut missing = record.clone();
+            missing.as_object_mut().expect("object").remove(key);
+            assert!(parse(&missing.to_string()).is_err(), "{key}");
+        }
+        let mut mixed = record.clone();
+        mixed["schema"] = serde_json::json!(7);
+        assert!(parse(&mixed.to_string()).is_err());
+        let mut extra = record.clone();
+        extra["menuQuitCapability"]["historicalCli"] =
+            serde_json::json!("not a runtime measurement");
+        assert!(parse(&extra.to_string()).is_err());
+        let mut invalid = record.clone();
+        invalid["menuQuitCapability"]["pairSha256"] = serde_json::json!("sha256:BAD");
+        assert!(parse(&invalid.to_string()).is_err());
+        let duplicate = record
+            .to_string()
+            .replace("\"schema\":9", "\"schema\":9,\"schema\":9");
+        assert!(parse(&duplicate).is_err());
+    }
 
     #[test]
     fn installed_original_literal_entry_is_deterministic_and_rejects_url_authority() {
@@ -1144,3 +1385,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod menu_only_tests;

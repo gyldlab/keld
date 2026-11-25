@@ -16,10 +16,13 @@ import {
   observeWindowCreateActivity,
   onWindowFactApplied,
   onNativeQuitRequested,
+  registerMenuOnlyQuitFacade,
+  menuOnlyQuitClosing,
 } from "@keld/api/internal/app";
 
 import {
   nativeFacadeBootSelected,
+  hostLaunchFacts,
   linkError,
   stateApply,
   stateDefineProperty,
@@ -27,6 +30,7 @@ import {
   stateMapDelete,
   stateMapGet,
   stateMapSet,
+  stateFreeze,
 } from "@keld/kipc";
 
 import {
@@ -192,6 +196,7 @@ function removeAppListener(event: string, listener: AppListener): void {
 // delivers this event and ends the application session 10 s later if it has not
 // requested quit by then (KEL-53 §4 "Profile handover", the quit deadline D).
 function onLastWindowClosed(): void {
+  if (hostLaunchFacts?.schema === 9 && menuOnlyQuitClosing()) return;
   const original = pendingOriginalQuitClose;
   if (original) {
     // The actual Host LastWindowClosed, with no surviving native window, is
@@ -427,6 +432,7 @@ function createRacedWithQuit(epochAtStart: bigint): boolean {
 }
 
 function quit(): Promise<void> {
+  if (hostLaunchFacts?.schema === 9) return apiApp.quit();
   // Capture before user `before-quit` handlers: they may send an asynchronous
   // Create that Core already admits as Opening before its Source publishes it.
   const createEpochAtStart = nativeFacadeBootSelected
@@ -548,6 +554,14 @@ function quit(): Promise<void> {
 }
 
 apiApp.onLastWindowClosed(onLastWindowClosed);
+if (hostLaunchFacts?.schema === 9)
+  registerMenuOnlyQuitFacade({
+    beforeQuit: () => emitCancelable("before-quit"),
+    willQuit: () => emitCancelable("will-quit"),
+    quit: (exitCode) => {
+      emit("quit", stateFreeze({}), exitCode);
+    },
+  });
 onWindowFactApplied((fact) => {
   const claim = pendingOriginalQuitClose;
   if (!claim || fact.variant === "DesktopSnapshot") return;

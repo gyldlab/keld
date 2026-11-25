@@ -55,6 +55,8 @@ pub(in crate::app_session) fn initial_ready_router_with_window_loop() -> (
             reader_stop: Arc::new(AtomicBool::new(false)),
             #[cfg(target_os = "macos")]
             dialog_nonce_high_water: 0,
+            #[cfg(target_os = "macos")]
+            menu_quit: None,
             pending_quit: None,
         }))),
         readers: Arc::new(Mutex::new(HashMap::new())),
@@ -298,6 +300,8 @@ fn failed_bound_restart_rejects_unowned_or_terminal_transitions() {
                     reader_stop: Arc::new(AtomicBool::new(false)),
                     #[cfg(target_os = "macos")]
                     dialog_nonce_high_water: 0,
+                    #[cfg(target_os = "macos")]
+                    menu_quit: None,
                     pending_quit: None,
                 });
                 if case != "successor" {

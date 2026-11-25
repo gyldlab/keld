@@ -148,6 +148,8 @@ fn fs_worker_reply_write_failure_retires_generation_and_notifies_owner() {
         writer: server,
         reader_stop: Arc::clone(&reader_stop),
         dialog_nonce_high_water: 0,
+        #[cfg(target_os = "macos")]
+        menu_quit: None,
         pending_quit: None,
     })));
     let (guardian_tx, guardian_rx) = mpsc::channel();
@@ -294,6 +296,8 @@ fn successor_install_does_not_wait_for_retired_fs_recovery_ack() {
         writer: g1_server,
         reader_stop: Arc::clone(&reader_stop),
         dialog_nonce_high_water: 0,
+        #[cfg(target_os = "macos")]
+        menu_quit: None,
         pending_quit: None,
     })));
     let (guardian_tx, guardian_rx) = mpsc::channel();

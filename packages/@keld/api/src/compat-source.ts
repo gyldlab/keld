@@ -8,6 +8,9 @@ import {
   stateMapSize,
   stateMapValues,
   stateFreeze,
+  stateWeakMap,
+  stateWeakMapGet,
+  stateWeakMapSet,
 } from "@keld/kipc";
 import {
   decodeCompatControlEvent,
@@ -26,11 +29,17 @@ type RendererMessage = Extract<
   CompatControlEvent,
   { variant: "RendererMessage" }
 >;
+/** @internal Source-owned local observation, not a native lease or grant.
+ * Its identity is never serialized or exposed to an application event. */
+export interface RetainedCompatDocument {
+  readonly current: () => boolean;
+}
 type DocumentObservation = {
-  webview: number;
-  windowId: number;
-  incarnation: bigint;
-  navigation: number;
+  readonly webview: number;
+  readonly windowId: number;
+  readonly incarnation: bigint;
+  readonly navigation: number;
+  readonly retained: RetainedCompatDocument;
   lastDispatchedMessage: number;
 };
 /** One bounded decoded ring fact, including its endpoint-only consumer outcome. */
@@ -42,6 +51,7 @@ export interface CompatFact {
 export type CompatConsumer = (
   event: CompatControlEvent,
   current: () => boolean,
+  retained?: RetainedCompatDocument,
 ) => ConsumerDisposition;
 
 /**
@@ -51,7 +61,14 @@ export type CompatConsumer = (
  */
 export class CompatSource implements MirrorSource<CompatFact> {
   readonly #windows: WindowSource;
+  readonly #ownerCurrent: () => boolean;
   readonly #documents = stateMap<number, DocumentObservation>();
+  // A weak association with the existing ring-owned applied fact, not an
+  // additional document registry. Never reconstruct it at dispatch.
+  readonly #applied = stateWeakMap<
+    CompatFact,
+    RetainedCompatDocument | undefined
+  >();
   #consumer: CompatConsumer | undefined;
   #release: ((request: CompatControlRequest) => void) | undefined;
   #ended = false;
@@ -60,15 +77,18 @@ export class CompatSource implements MirrorSource<CompatFact> {
     windows: WindowSource,
     consumer: CompatConsumer,
     release: (request: CompatControlRequest) => void,
+    ownerCurrent: () => boolean = () => false,
   ) {
     this.#windows = windows;
+    this.#ownerCurrent = ownerCurrent;
     this.#consumer = consumer;
     this.#release = release;
   }
   decode(payload: Uint8Array): CompatFact {
-    return { event: decodeCompatControlEvent(payload) };
+    return { event: stateFreeze(decodeCompatControlEvent(payload)) };
   }
   apply(fact: CompatFact): void {
+    stateWeakMapSet(this.#applied, fact, undefined);
     if (this.#ended) return;
     const event = fact.event;
     const previous = stateMapGet(this.#documents, event.webview);
@@ -112,26 +132,59 @@ export class CompatSource implements MirrorSource<CompatFact> {
           "compat native view changed its WindowRef",
         );
       // These are comparisons of native-owned values, never a JS epoch mint.
-      if (event.navigation <= previous.navigation) return;
-      previous.navigation = event.navigation;
-      previous.lastDispatchedMessage = 0;
-    } else {
-      if (stateMapSize(this.#documents) >= PROPOSED_MAX_CUMULATIVE_WINDOW_IDS)
-        throw linkError(
-          "KELD-IPC-005",
-          "compat source exceeds the existing window census",
-        );
-      stateMapSet(this.#documents, event.webview, {
-        webview: event.webview,
-        windowId: event.window_id,
-        incarnation: event.window_incarnation,
-        navigation: event.navigation,
-        lastDispatchedMessage: 0,
-      });
+      if (event.navigation <= previous.navigation) {
+        if (
+          event.variant === "RendererMessage" &&
+          event.navigation === previous.navigation
+        )
+          stateWeakMapSet(this.#applied, fact, previous.retained);
+        return;
+      }
+    } else if (
+      stateMapSize(this.#documents) >= PROPOSED_MAX_CUMULATIVE_WINDOW_IDS
+    ) {
+      throw linkError(
+        "KELD-IPC-005",
+        "compat source exceeds the existing window census",
+      );
     }
+    // The existing observation allocation, not a copied numeric tuple, is
+    // retained across distinct DATA events. A later native commit replaces
+    // this allocation. Do not mutate its identity or resurrect an old one.
+    const webview = event.webview;
+    const windowId = event.window_id;
+    const incarnation = event.window_incarnation;
+    const navigation = event.navigation;
+    const retained: RetainedCompatDocument = stateFreeze({
+      current: (): boolean => {
+        if (
+          !this.#ownerCurrent() ||
+          stateMapGet(this.#documents, webview)?.retained !== retained ||
+          !this.#isCurrent(webview, navigation)
+        )
+          return false;
+        return (
+          this.#uniqueCurrentForWindow({ id: windowId, incarnation })
+            ?.retained === retained
+        );
+      },
+    });
+    stateMapSet(this.#documents, webview, {
+      webview,
+      windowId,
+      incarnation,
+      navigation,
+      retained,
+      lastDispatchedMessage: 0,
+    });
+    if (event.variant === "RendererMessage")
+      stateWeakMapSet(this.#applied, fact, retained);
   }
   /** Local observation only; the Host must independently recheck before an effect. */
   isCurrent(webview: number, navigation: number): boolean {
+    return this.#isCurrent(webview, navigation);
+  }
+  #isCurrent(webview: number, navigation: number): boolean {
     if (this.#ended) return false;
     const record = stateMapGet(this.#documents, webview);
     if (!record || record.navigation !== navigation) return false;
@@ -154,30 +207,37 @@ export class CompatSource implements MirrorSource<CompatFact> {
    * The same bounded native-view ledger is the sole owner of this lookup.
    * A missing or ambiguous binding cannot authorize main-to-renderer delivery.
    */
-  captureForWindow(
+  #uniqueCurrentForWindow(
     ref: Readonly<WindowRef>,
-  ):
-    | Readonly<{ webview: number; navigation: number; current(): boolean }>
-    | undefined {
+  ): DocumentObservation | undefined {
     if (this.#ended) return undefined;
     let selected: DocumentObservation | undefined;
     for (const record of stateMapValues(this.#documents)) {
       if (
         record.windowId !== ref.id ||
         record.incarnation !== ref.incarnation ||
-        !this.isCurrent(record.webview, record.navigation)
+        !this.#isCurrent(record.webview, record.navigation)
       )
         continue;
       if (selected) return undefined;
       selected = record;
     }
+    return selected;
+  }
+  captureForWindow(
+    ref: Readonly<WindowRef>,
+  ):
+    | Readonly<{ webview: number; navigation: number; current(): boolean }>
+    | undefined {
+    const selected = this.#uniqueCurrentForWindow(ref);
     if (!selected) return undefined;
     const { webview, navigation, windowId, incarnation } = selected;
     const current = (): boolean => {
       // Recheck unique ownership after async handoff. A second current native
       // view for this window cannot inherit the already-captured delivery.
-      const unique = this.captureForWindow({ id: windowId, incarnation });
-      return unique?.webview === webview && unique.navigation === navigation;
+      return (
+        this.#uniqueCurrentForWindow({ id: windowId, incarnation }) === selected
+      );
     };
     return stateFreeze({ webview, navigation, current });
   }
@@ -199,8 +259,21 @@ export class CompatSource implements MirrorSource<CompatFact> {
     const webview = event.webview,
       navigation = event.navigation;
     try {
-      fact.disposition = this.#consumer?.(event, () =>
-        this.isCurrent(webview, navigation),
+      // A retained observation accompanies only the matching source fact.
+      // Existing reply/destroy eligibility stays unchanged; comparison is
+      // separately fail-closed and cannot grant or perform an effect.
+      const applied = stateWeakMapGet(this.#applied, fact);
+      const retained =
+        applied === record.retained &&
+        record.windowId === event.window_id &&
+        record.incarnation === event.window_incarnation &&
+        record.navigation === navigation
+          ? applied
+          : undefined;
+      fact.disposition = this.#consumer?.(
+        event,
+        () => this.isCurrent(webview, navigation),
+        retained,
       ) ?? { variant: "NoListener" };
     } catch {
       fact.disposition = {

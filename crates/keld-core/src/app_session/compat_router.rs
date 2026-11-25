@@ -366,6 +366,11 @@ impl CompatSession {
             ledger: CompatLedger::new(),
         }
     }
+    pub(super) fn menu_only_work_clear(&self) -> bool {
+        self.ledger.data.iter().all(Option::is_none)
+            && self.ledger.controls.iter().all(Option::is_none)
+            && self.ledger.preflight.is_none()
+    }
     fn send(&self, outcome: RendererBridgeOutcome) -> Result<(), HostAppError> {
         self.outcomes
             .send(outcome)

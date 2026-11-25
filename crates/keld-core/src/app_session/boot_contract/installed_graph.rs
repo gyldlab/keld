@@ -94,13 +94,19 @@ pub(in crate::app_session) fn parse_installed_boot_bytes(
     if probe.schema != 6 {
         return parse_development_shape(text, probe);
     }
+    parse_closed_installed_graph::<6>(text)
+}
+
+// The shipping caller continues to instantiate only schema 6. The proposed
+// allocation is exercised in the private tests below, not in installed boot.
+fn parse_closed_installed_graph<const SCHEMA: u8>(text: &str) -> Result<ParsedBoot, HostAppError> {
     let document: InstalledDocument = serde_json::from_str(text).map_err(|error| {
         boot_error(
             format!("closed installed graph boot was rejected: {error}"),
             "Use the exact installed boot-6 compiler; do not add renderer, auth, profile, duplicate or unknown fields.",
         )
     })?;
-    if document.schema != 6
+    if document.schema != SCHEMA
         || document.name.is_empty()
         || document.name.contains('\0')
         || document.permissions.file != PERMISSIONS_FILE
@@ -119,7 +125,7 @@ pub(in crate::app_session) fn parse_installed_boot_bytes(
     )?;
     super::super::graph_contract::validate_graph_relative_path(&document.entry)?;
     Ok(ParsedBoot {
-        schema: 6,
+        schema: SCHEMA,
         name: document.name,
         entry: validate_relative_path("entry", &document.entry)?,
         initial: InitialWindow::None,
@@ -136,9 +142,26 @@ pub(in crate::app_session) fn parse_installed_boot_bytes(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_installed_boot_bytes;
+    use super::{
+        HostAppError, ParsedBoot, boot_error, parse_closed_installed_graph,
+        parse_installed_boot_bytes, probe_boot_bytes,
+    };
     use crate::app_session::boot_contract::{InitialWindow, parse_boot_bytes};
+    use sha2::{Digest as _, Sha256};
     use std::path::Path;
+
+    // Private syntax candidate only. It cannot create an admitted boot,
+    // independent qualification, or historical CLI evidence.
+    fn parse_private_boot7(bytes: &[u8]) -> Result<ParsedBoot, HostAppError> {
+        let (text, probe) = probe_boot_bytes(bytes)?;
+        if probe.schema != 7 {
+            return Err(boot_error(
+                "private boot7 candidate requires schema 7",
+                "Use the exact selected fixture.",
+            ));
+        }
+        parse_closed_installed_graph::<7>(text)
+    }
 
     fn document() -> serde_json::Value {
         // Literal independent application values: no production compiler oracle.
@@ -149,6 +172,97 @@ mod tests {
             "rendererSource": {"root": "client/assets", "entry": "nested/editor.html"},
             "preload": {"path": "runtime/preload.cjs", "content_sha256": format!("sha256:{}", "33".repeat(32))}
         })
+    }
+
+    #[test]
+    fn gh451_private_boot7_closed_and_disabled() {
+        let ordinary = document();
+        let ordinary_bytes = ordinary.to_string();
+        let old = parse_installed_boot_bytes(ordinary_bytes.as_bytes()).expect("existing boot6");
+        let mut candidate = ordinary.clone();
+        candidate["schema"] = serde_json::json!(7);
+        let bytes = candidate.to_string();
+        let parsed = parse_private_boot7(bytes.as_bytes()).expect("private structural boot7");
+        assert_eq!(parsed.schema, 7);
+        assert_eq!(parsed.name, old.name);
+        assert_eq!(parsed.entry, old.entry);
+        assert_eq!(parsed.permissions_digest, old.permissions_digest);
+        let graph = parsed.installed_graph.expect("required graph");
+        let old_graph = old.installed_graph.expect("ordinary graph");
+        assert_eq!(graph.graph_sha256, old_graph.graph_sha256);
+        assert_eq!(graph.source, old_graph.source);
+        assert!(
+            parse_installed_boot_bytes(bytes.as_bytes()).is_err(),
+            "shipping selection stays disabled"
+        );
+        assert!(
+            parse_boot_bytes(bytes.as_bytes()).is_err(),
+            "development must not admit boot7"
+        );
+        assert!(parse_private_boot7(ordinary_bytes.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn gh451_private_boot7_refuses_malformed_and_unqualified() {
+        let mut candidate = document();
+        candidate["schema"] = serde_json::json!(7);
+        for key in ["graph", "permissions", "rendererSource", "preload"] {
+            let mut missing = candidate.clone();
+            missing.as_object_mut().expect("object").remove(key);
+            assert!(
+                parse_private_boot7(missing.to_string().as_bytes()).is_err(),
+                "{key}"
+            );
+        }
+        for key in [
+            "qualification",
+            "key",
+            "receipt",
+            "grant",
+            "profile",
+            "auth",
+        ] {
+            let mut added = candidate.clone();
+            added[key] = serde_json::json!({});
+            assert!(
+                parse_private_boot7(added.to_string().as_bytes()).is_err(),
+                "{key}"
+            );
+        }
+        let bytes = candidate.to_string();
+        for malformed in [
+            bytes.replace("\"schema\":7", "\"schema\":7,\"schema\":7"),
+            bytes.replace("client/assets", "../escape"),
+            bytes.replace("sha256:", "sha512:"),
+            format!("{bytes} {{}}"),
+        ] {
+            assert_ne!(malformed, bytes);
+            assert!(parse_private_boot7(malformed.as_bytes()).is_err());
+        }
+        // Use the actual profile preflight and actual retained manifest. A
+        // syntactically valid selected boot cannot enter the existing launch
+        // path. This is a component refusal, not a native launch test.
+        let root = tempfile::tempdir().expect("fixture");
+        let path = root.path().join("policy.jsonc");
+        let policy_bytes = br#"{"profile":"legacy"}"#;
+        std::fs::write(&path, policy_bytes).expect("fixture policy");
+        let verified = keld_guard::verified_manifest::load_verified_manifest(
+            std::fs::File::open(&path).expect("retained fixture policy"),
+            path,
+            Sha256::digest(policy_bytes).into(),
+        )
+        .expect("verified policy");
+        let parsed = parse_private_boot7(bytes.as_bytes()).expect("closed syntax");
+        assert!(
+            crate::app_session::profile_preflight::validate_installed_profile(
+                parsed.schema,
+                &verified
+            )
+            .is_err()
+        );
+        assert!(
+            crate::app_session::profile_preflight::validate_installed_profile(6, &verified).is_ok()
+        );
     }
 
     #[test]

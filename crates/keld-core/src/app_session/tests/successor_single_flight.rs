@@ -135,6 +135,8 @@ fn successor_drain_test_router(
             writer: g1_server,
             reader_stop: Arc::new(AtomicBool::new(false)),
             dialog_nonce_high_water: 0,
+            #[cfg(target_os = "macos")]
+            menu_quit: None,
             pending_quit: None,
         }))),
         readers: Arc::new(Mutex::new(HashMap::new())),

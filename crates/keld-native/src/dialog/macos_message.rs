@@ -269,6 +269,58 @@ impl MacMessagePanel {
     }
 }
 
+// Isolated B2 candidate. Existing MacMessagePanel remains the sole native
+// sheet/callback owner. No non-test build can reach this method.
+#[cfg(test)]
+impl MacMessagePanel {
+    pub(super) fn attach_b2_readonly_page(
+        &mut self,
+        main: MainThreadMarker,
+        body: &str,
+    ) -> Result<(), IpcError> {
+        use objc2::MainThreadOnly as _;
+        use objc2_app_kit::{NSScrollView, NSTextView};
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        if self.state != PanelState::Prepared
+            || body.is_empty()
+            || body.len() > 112 * 1024
+            || body
+                .bytes()
+                .any(|b| b != b'\n' && !(0x20..=0x7e).contains(&b))
+        {
+            return Err(invalid("invalid bounded B2 native inspection page"));
+        }
+        let scroll = NSScrollView::initWithFrame(
+            NSScrollView::alloc(main),
+            NSRect::new(NSPoint::new(0., 0.), NSSize::new(600., 260.)),
+        );
+        let text = NSTextView::initWithFrame(
+            NSTextView::alloc(main),
+            NSRect::new(NSPoint::new(0., 0.), NSSize::new(580., 260.)),
+        );
+        text.setEditable(false);
+        // Host-local inspection does not authorize clipboard export.
+        text.setSelectable(false);
+        text.setRichText(false);
+        text.setImportsGraphics(false);
+        text.setAutomaticLinkDetectionEnabled(false);
+        text.setAutomaticDataDetectionEnabled(false);
+        text.setAutomaticQuoteSubstitutionEnabled(false);
+        text.setAutomaticDashSubstitutionEnabled(false);
+        text.setAutomaticTextReplacementEnabled(false);
+        text.setAllowsUndo(false);
+        text.setVerticallyResizable(true);
+        text.setHorizontallyResizable(false);
+        text.setMinSize(NSSize::new(0., 260.));
+        text.setMaxSize(NSSize::new(580., 200_000.));
+        text.setString(&NSString::from_str(body));
+        scroll.setHasVerticalScroller(true);
+        scroll.setDocumentView(Some(&text));
+        self.alert.setAccessoryView(Some(&scroll));
+        Ok(())
+    }
+}
+
 impl Drop for MacMessagePanel {
     fn drop(&mut self) {
         // A normal caller must retain this owner through `quiescent()`. The

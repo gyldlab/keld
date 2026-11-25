@@ -14,6 +14,7 @@ import {
   destroyOriginalIpcDocument,
   awaitOriginalIpcCloseVeto,
   isCurrentOriginalIpcDocument,
+  sameRetainedOriginalDocument,
   type IpcMainEvent,
 } from "./ipc-main.ts";
 import type { WebContents } from "./browser-window.ts";
@@ -361,18 +362,22 @@ test("original veto continuation rechecks retirement after the actual async owne
   expect(destroyed).toEqual([]);
   expect(isCurrentOriginalIpcDocument(event!)).toBe(false);
 });
-test("private export shares the three existing IPC capabilities and the original recovery owner", async () => {
+test("private export shares the existing IPC capabilities, comparator and original recovery owner", async () => {
   const internal = await import("./original-ipc.ts");
   expect(Object.keys(internal).sort()).toEqual([
     "awaitOriginalIpcCloseVeto",
     "consumeOriginalRecoveryStartup",
     "destroyOriginalIpcDocument",
     "isCurrentOriginalIpcDocument",
+    "sameRetainedOriginalDocument",
   ]);
   expect(internal.destroyOriginalIpcDocument).toBe(destroyOriginalIpcDocument);
   expect(internal.awaitOriginalIpcCloseVeto).toBe(awaitOriginalIpcCloseVeto);
   expect(internal.isCurrentOriginalIpcDocument).toBe(
     isCurrentOriginalIpcDocument,
+  );
+  expect(internal.sameRetainedOriginalDocument).toBe(
+    sameRetainedOriginalDocument,
   );
   const { BrowserWindow, consumeOriginalRecoveryStartup } =
     await import("./browser-window.ts");

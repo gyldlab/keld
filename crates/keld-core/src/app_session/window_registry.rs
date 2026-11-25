@@ -828,6 +828,31 @@ impl WindowRegistry {
             _ => Err(WindowError::StaleWindow),
         }
     }
+    /// Disabled B2 component observation only; never an admission or close disposition.
+    #[cfg(all(test, target_os = "macos", debug_assertions))]
+    pub(super) fn observe_b2_open_document(
+        &self,
+        owner: WindowOwner,
+        window: WindowRef,
+        expected: &keld_wv::wkwebview::MacNativeDocumentLease,
+    ) -> Result<keld_wv::wkwebview::MacNativeDocumentLease, WindowError> {
+        let view = match self.checked_entry(owner, window)?.phase {
+            Phase::Open(native) => native.view,
+            _ => return Err(WindowError::StaleWindow),
+        };
+        let stamp = expected.stamp();
+        if view != stamp.view() {
+            return Err(WindowError::StaleWindow);
+        }
+        let route = self.renderer_route(owner, view, Some(stamp.observed_generation()))?;
+        if route.window != window
+            || !route.document.same_binding(expected)
+            || !expected.is_current()
+        {
+            return Err(WindowError::StaleWindow);
+        }
+        Ok(route.document)
+    }
     /// Resolve the authentic current native view to the existing Host pair.
     /// Inspecting an IPC sender never consumes the recovery adoption mark.
     #[cfg(any(target_os = "macos", test))]
@@ -1699,6 +1724,11 @@ impl WindowRegistry {
             destroy_calls,
         }
     }
+    #[cfg(target_os = "macos")]
+    pub(super) fn menu_quit_zero(&self) -> bool {
+        self.ready && !self.ending && !self.has_live_windows()
+    }
+
     fn has_live_windows(&self) -> bool {
         self.entries
             .values()

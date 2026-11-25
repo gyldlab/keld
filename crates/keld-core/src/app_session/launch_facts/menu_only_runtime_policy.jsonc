@@ -1,0 +1,13 @@
+{
+  "profile": "legacy",
+  "app": {
+    "system": ["menu", "dialog"]
+  },
+  "windows": {
+    "main": {
+      "web": {
+        "csp": "original-editor-offline"
+      }
+    }
+  }
+}

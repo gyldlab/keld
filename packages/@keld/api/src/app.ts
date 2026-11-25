@@ -44,10 +44,17 @@ import type { DesktopSnapshot, WindowSnapshot } from "./window-source.ts";
 export type { DesktopSnapshot } from "./window-source.ts";
 import { WindowCloseReceipts } from "./window-close-receipts.ts";
 import {
+  createMenuOnlyClient,
+  type MenuOnlyEvents,
+} from "./menu-quit-client.ts";
+import { stateDefineProperty } from "@keld/kipc";
+import {
   encodeCompatControlRequest,
   type CompatControlRequest,
 } from "@keld/kipc/compat-control";
 import type { CompatConsumer } from "./compat-source.ts";
+/** @internal Type-only delivery observation; no constructor or authority. */
+export type { RetainedCompatDocument } from "./compat-source.ts";
 
 import {
   encodeRuntimeProcessInit,
@@ -207,6 +214,93 @@ let readyWaiters: ReadyWaiter[] = [];
  */
 let linkPromise: Promise<LifecycleLink> | undefined;
 let connectedLink: LifecycleLink | undefined;
+let menuOnlyEvents: MenuOnlyEvents | undefined;
+let menuOnlyClient: ReturnType<typeof createMenuOnlyClient> | undefined;
+
+/** Only the existing Electron facade registers listeners. This is not Host authority. */
+export function registerMenuOnlyQuitFacade(events: MenuOnlyEvents): void {
+  if (hostLaunchFacts?.schema !== 9) return;
+  if (menuOnlyEvents !== undefined)
+    throw linkError("KELD-IPC-005", "MenuOnly facade already registered");
+  menuOnlyEvents = stateFreeze({
+    beforeQuit: events.beforeQuit,
+    willQuit: events.willQuit,
+    quit: events.quit,
+  });
+}
+
+/** The same current link owns the narrow negotiated lifecycle. */
+function currentMenuOnlyClient():
+  ReturnType<typeof createMenuOnlyClient> | undefined {
+  const session = connectedLink;
+  if (
+    hostLaunchFacts?.schema !== 9 ||
+    !hostReady ||
+    linkDead !== undefined ||
+    !session?.menuOnlyAdmissionOpen ||
+    !menuOnlyEvents
+  )
+    return undefined;
+  if (menuOnlyClient) return menuOnlyClient;
+  const current = () =>
+    connectedLink === session &&
+    hostReady &&
+    linkDead === undefined &&
+    session.menuOnlyAdmissionOpen;
+  menuOnlyClient = createMenuOnlyClient(
+    {
+      isCurrent: current,
+      ownsGeneration: () => connectedLink === session,
+      call: (operation) => session.callMenuQuit(operation),
+      orderedQuery: (original, query) => session.queryMenuQuit(original, query),
+      liveWindows: () => {
+        if (!current() || !session.windowSource)
+          throw linkError(
+            "KELD-CORE-045",
+            "MenuOnly has no current window source",
+          );
+        const source = session.windowSource.all();
+        const result: WindowRef[] = [];
+        for (let index = 0; index < source.length; index += 1) {
+          const record = source[index];
+          if (!record)
+            throw linkError("KELD-CORE-045", "MenuOnly census is incomplete");
+          if (!record.host_destroyed)
+            stateDefineProperty(result, result.length, {
+              __proto__: null,
+              value: record.window,
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            } as PropertyDescriptor);
+        }
+        return stateFreeze(result);
+      },
+      observeClose: (sequence, window, closeSeq) =>
+        session.observeMenuQuitClose(sequence, window, closeSeq),
+    },
+    menuOnlyEvents,
+  );
+  return menuOnlyClient;
+}
+export function menuOnlyQuitClosing(): boolean {
+  return menuOnlyClient?.closing() === true;
+}
+function onHostMenuQuitIntent(session: LifecycleLink, intent: bigint): void {
+  if (connectedLink !== session) return;
+  const client = currentMenuOnlyClient();
+  if (!client) return; // no fallback or invented intent; Host expiry owns unbound intent
+  void stateApply(trustedWindowPromiseThen, client.nativeIntent(intent), [
+    undefined,
+    (error: unknown) => {
+      try {
+        console.error("KELD MenuOnly intent failed:", error);
+      } catch {
+        /* diagnostic only */
+      }
+    },
+  ]);
+}
 
 let nextListenerId = 1;
 type ObservedLifecycleEvent = "last-window-closed" | "quit-requested";
@@ -386,13 +480,14 @@ function ensureLink(): Promise<LifecycleLink> {
       onReady: onHostReady,
       onLastWindowClosed,
       onQuitRequested: onHostQuitRequested,
+      onMenuQuitIntent: onHostMenuQuitIntent,
       onConnected: (session) => {
         connectedLink = session;
       },
       onWindowFact,
       onApplicationCall: dispatchApplicationCall,
-      onCompatEvent: (event, current) =>
-        compatConsumer?.(event, current) ?? { variant: "NoListener" },
+      onCompatEvent: (event, current, retained) =>
+        compatConsumer?.(event, current, retained) ?? { variant: "NoListener" },
       onCompatError: (error) => {
         try {
           console.error("KELD compat link failed:", error);
@@ -423,6 +518,17 @@ function closedByQuit(): Error {
 }
 
 function sendQuit(): Promise<void> {
+  if (hostLaunchFacts?.schema === 9) {
+    const client = currentMenuOnlyClient();
+    return client
+      ? client.quit()
+      : Promise.reject(
+          linkError(
+            "KELD-IPC-005",
+            "MenuOnly requires its current qualified facade and link",
+          ),
+        );
+  }
   // The already-Ready role owns one connected LifecycleLink. Close its public
   // admission *synchronously* before returning from app.quit(). Waiting on a
   // resolved `ensureLink().then(...)` inserts a microtask in which app code
@@ -783,6 +889,13 @@ function acceptHostCloseReply(
 ): void {
   if (request.variant !== "CloseReply" || response.variant !== "ReplyApplied")
     return;
+  if (
+    hostLaunchFacts?.schema === 9 &&
+    connectedLink === session &&
+    linkDead === undefined &&
+    request.verdict === "Veto"
+  )
+    session.noteMenuQuitVeto(request.window, request.close_seq);
   if (
     session.windowSource?.acceptHostCloseReply(
       request.window,

@@ -54,6 +54,8 @@ function setup() {
 // This VM runs the exact extracted handoff logic without module imports.
 // Native captured-intrinsic behavior is exercised by native_quit_requested.
 const stateDefineProperty = Object.defineProperty;
+// This extracted source fixture exercises the legacy/unnegotiated route.
+const hostLaunchFacts = undefined;
 let beforeCalls=0;
 function emit() { beforeCalls++; return false; }
 const trace=[], lateErrors=[];

@@ -23,6 +23,10 @@ const { LifecycleLink } = await import("@keld/api/internal/link");
 const { WindowSource } = await import(
   new URL("./window-source.js", apiEntry).href
 );
+const { CompatSource } = await import(
+  new URL("./compat-source.js", apiEntry).href
+);
+const { encodeCompatControlEvent } = await import("@keld/kipc/compat-control");
 const { encodeWindowEvent } = await import("@keld/api/internal/window-codec");
 const { encodeEndpointArguments, decodeEndpointArguments } =
   await import("@keld/kipc/endpoint-value-codec");
@@ -155,6 +159,7 @@ try {
     "consumeOriginalRecoveryStartup",
     "destroyOriginalIpcDocument",
     "isCurrentOriginalIpcDocument",
+    "sameRetainedOriginalDocument",
   ]);
   assert.equal(typeof internal.consumeOriginalRecoveryStartup, "function");
   assert.strictEqual(electron.ipcMain, electron.default.ipcMain);
@@ -205,6 +210,64 @@ try {
   assert.deepEqual(event.senderFrame, { url, origin });
   assert.deepEqual(argument, { action: "isFullscreen", reqId: 73 });
   assert.equal(internal.isCurrentOriginalIpcDocument(event), true);
+  // The direct controlled delivery above lacks an applied local source fact.
+  // It must not acquire comparison evidence merely from a live sender.
+  assert.equal(internal.sameRetainedOriginalDocument(event, event), false);
+  const mirror = new CompatSource(
+    22,
+    source,
+    (fact, predicate, retained) =>
+      handlers.onCompatEvent(fact, predicate, retained),
+    () => {},
+    current,
+  );
+  function applied(fact) {
+    const decoded = mirror.decode(encodeCompatControlEvent(fact));
+    mirror.apply(decoded);
+    return decoded;
+  }
+  applied({
+    variant: "DocumentBound",
+    webview: 1,
+    navigation: 2,
+    window_id: ref.id,
+    window_incarnation: ref.incarnation,
+  });
+  function localEvent(sequence) {
+    let retained;
+    electron.ipcMain.once("rendererReq", (received) => {
+      retained = received;
+    });
+    const fact = applied({ ...message, message: sequence });
+    mirror.dispatch(fact);
+    assert.deepEqual(fact.disposition, { variant: "Consumed" });
+    mirror.released(fact);
+    assert.ok(retained);
+    return retained;
+  }
+  const firstRetained = localEvent(4);
+  const secondRetained = localEvent(5);
+  assert.notStrictEqual(firstRetained, secondRetained);
+  assert.equal(
+    internal.sameRetainedOriginalDocument(firstRetained, secondRetained),
+    true,
+  );
+  assert.equal(
+    internal.sameRetainedOriginalDocument(event, firstRetained),
+    false,
+  );
+  assert.equal(
+    internal.sameRetainedOriginalDocument(
+      firstRetained,
+      Object.create(secondRetained),
+    ),
+    false,
+  );
+  mirror.end();
+  assert.equal(
+    internal.sameRetainedOriginalDocument(firstRetained, secondRetained),
+    false,
+  );
   for (const forged of [{}, Object.create(event)]) {
     assert.equal(internal.isCurrentOriginalIpcDocument(forged), false);
     await assert.rejects(internal.awaitOriginalIpcCloseVeto(forged), {

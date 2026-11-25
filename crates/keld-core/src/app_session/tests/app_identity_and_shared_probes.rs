@@ -135,6 +135,8 @@ fn stale_and_foreign_link_contexts_are_inert_before_echo_decode() {
         writer,
         reader_stop: Arc::clone(&current_stop),
         dialog_nonce_high_water: 0,
+        #[cfg(target_os = "macos")]
+        menu_quit: None,
         pending_quit: None,
     }));
     let shutdown = SessionShutdownState::new();
@@ -172,6 +174,8 @@ fn current_g2_context_dispatches_original_echo_and_stopped_context_is_inert() {
         writer,
         reader_stop: Arc::clone(&stop),
         dialog_nonce_high_water: 0,
+        #[cfg(target_os = "macos")]
+        menu_quit: None,
         pending_quit: None,
     }));
     let caller = PrimaryCallerContext {

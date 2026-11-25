@@ -28,6 +28,14 @@ pub(super) struct RendererSourceConfig {
     pub(super) entry: String,
 }
 
+/// Closed build request only; selecting a value grants no qualification authority.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GraphQualificationRequest {
+    Ordinary,
+    MenuOnlyStaticV1,
+}
+
 /// Data-only expected provider and original preload identities.
 /// A KELD-qualified original release still needs separate source receipts.
 #[cfg(target_os = "macos")]
@@ -38,6 +46,7 @@ pub(super) struct GraphSourceConfig {
     /// Canonical GH499 order: electron, @keld/api, @keld/kipc.
     pub(super) provider_trees: [[u8; 32]; 3],
     pub(super) preload: PreloadPin,
+    pub(super) qualification: GraphQualificationRequest,
 }
 
 /// An exact app-relative preload path and build-selected expected digest.
@@ -211,12 +220,23 @@ fn parse_graph_source(source: &mut Fields) -> Result<Option<GraphSourceConfig>, 
     validate_graph_path(&path, phase)?;
     let sha256 = required_digest(&mut preload, "sha256", phase)?;
     closed(&preload, phase)?;
+    let qualification = match optional_text(&mut graph, "qualification", phase)?.as_deref() {
+        None => GraphQualificationRequest::Ordinary,
+        Some("menu-only-static-v1") => GraphQualificationRequest::MenuOnlyStaticV1,
+        Some(_) => {
+            return Err(invalid(
+                phase,
+                "qualification must be exactly 'menu-only-static-v1'",
+            ));
+        }
+    };
     closed(&graph, phase)?;
     Ok(Some(GraphSourceConfig {
         package_sha256,
         lock_sha256,
         provider_trees,
         preload: PreloadPin { path, sha256 },
+        qualification,
     }))
 }
 
@@ -578,6 +598,97 @@ mod tests {
         );
         assert_eq!(expected.preload.path, "bootstrap/app-preload.cjs");
         assert_eq!(expected.preload.sha256, [0xff; 32]);
+        assert_eq!(expected.qualification, GraphQualificationRequest::Ordinary);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn qualification_literal_is_recognized_only_inside_the_closed_graph_source() {
+        let ordinary = graph_build();
+        let selected = ordinary.replace(
+            "graphSource:{",
+            "graphSource:{qualification:'menu-only-static-v1',",
+        );
+        assert!(
+            parse_build(&ordinary).is_ok(),
+            "ordinary graph remains valid"
+        );
+        let selected_config = parse_build(&selected).expect("exact selected literal must parse");
+        let expected = selected_config.graph_source.expect("selected graph source");
+        assert_eq!(
+            expected.qualification,
+            GraphQualificationRequest::MenuOnlyStaticV1
+        );
+        assert_eq!(expected.package_sha256, [0xaa; 32]);
+        assert_eq!(expected.lock_sha256, [0xbb; 32]);
+        assert_eq!(
+            expected.provider_trees,
+            [[0xcc; 32], [0xdd; 32], [0xee; 32]]
+        );
+        assert_eq!(expected.preload.path, "bootstrap/app-preload.cjs");
+        assert_eq!(expected.preload.sha256, [0xff; 32]);
+        for declaration in [
+            "qualification:''",
+            "qualification:null",
+            "qualification:true",
+            "qualification:42",
+            "qualification:[]",
+            "qualification:{}",
+            "qualification:'Menu-only-static-v1'",
+            "qualification:'menu-only-static-v1 '",
+            "qualification:'ordinary'",
+            "qualification:process.env.QUALIFICATION",
+            "qualification:'menu-only-static-v1',qualification:'menu-only-static-v1'",
+            "qualification:'menu-only-static-v1',schema:7",
+        ] {
+            let source =
+                ordinary.replace("graphSource:{", &format!("graphSource:{{{declaration},"));
+            assert!(parse_build(&source).is_err(), "accepted {declaration}");
+        }
+        for source in [
+            ordinary.replace(
+                "graphSource:{",
+                "qualification:'menu-only-static-v1',graphSource:{",
+            ),
+            build().replace("outDir:", "qualification:'menu-only-static-v1',outDir:"),
+            selected.replace("packageSha256:", "packageHash:"),
+        ] {
+            assert!(parse_build(&source).is_err(), "accepted {source}");
+        }
+        for source in [
+            GRAPH_APP.replace(
+                "rendererSource:",
+                "qualification:'menu-only-static-v1',rendererSource:",
+            ),
+            GRAPH_APP.replace(
+                "rendererSource:{",
+                "rendererSource:{qualification:'menu-only-static-v1',",
+            ),
+        ] {
+            assert!(parse_app(&source).is_err(), "accepted {source}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn normal_build_gate_rejects_selected_request_and_preserves_ordinary_requests() {
+        for source in [build(), graph_build()] {
+            let ordinary = parse_build(&source).expect("ordinary input");
+            super::super::require_ordinary_graph_build(&ordinary).expect("ordinary gate");
+        }
+        let selected = graph_build().replace(
+            "graphSource:{",
+            "graphSource:{qualification:'menu-only-static-v1',",
+        );
+        let selected = parse_build(&selected).expect("selected request syntax");
+        let refusal = super::super::require_ordinary_graph_build(&selected)
+            .expect_err("normal build must refuse selected qualification");
+        assert_eq!(refusal.exit_code(), 1);
+        assert!(
+            refusal
+                .to_string()
+                .contains("menu-only-static-v1 qualification is not enabled for normal builds")
+        );
     }
 
     #[cfg(target_os = "macos")]

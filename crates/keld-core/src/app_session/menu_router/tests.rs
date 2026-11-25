@@ -457,3 +457,139 @@ fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_cur
         "retired caller cannot publish"
     );
 }
+
+/// Controlled native-stamp inputs reach the actual menu custody/writer and
+/// transaction ledger. This is not a physical `AppKit` activation proof.
+#[test]
+fn menu_only_native_stamp_is_bound_once_and_expired_intent_cannot_be_reused() {
+    use super::super::menu_quit::{MenuQuit, Refusal};
+    use super::{InstalledOwner, MENU_INTENT_LIFETIME};
+    use keld_native::menu::macos::MenuActivation;
+    use std::io::Read as _;
+    use std::time::Instant;
+    let (handle, mut peer, _guardian, _ui) = app::tests::initial_ready_router_with_window_loop();
+    let (menu, _wake, _temp) = session(r#"{"app":{"system":["menu"]}}"#);
+    let who = caller(&handle);
+    let owner = InstalledOwner {
+        caller: who.clone(),
+        generation: 19,
+    };
+    let first = MenuActivation {
+        generation: 19,
+        command: 3,
+        sequence: 1,
+    };
+    let second = MenuActivation {
+        sequence: 2,
+        ..first
+    };
+    let mut foreign = who.clone();
+    foreign.reader_stop = Arc::new(AtomicBool::new(false));
+    with_primary_caller_locked(&handle.current, &handle.shutdown, &who, |current| {
+        let active = current.as_mut().expect("actual writer");
+        let mut state = menu.state.lock().expect("custody lock");
+        state.installed = Some(owner.clone());
+        assert!(
+            menu.authorize(|| state.publish_intent(active, &owner, first))
+                .unwrap()
+                .unwrap()
+        );
+        assert!(
+            !menu
+                .authorize(|| state.publish_intent(active, &owner, second))
+                .unwrap()
+                .unwrap()
+        );
+        let now = Instant::now();
+        assert!(!state.take_intent(&foreign, 1, now));
+        state.retire_intent(&foreign, 1);
+        assert!(state.unbound_quit_intent.is_some());
+        let mut ledger = MenuQuit::<u32>::new();
+        assert!(
+            ledger
+                .begin(1, Some(1), now, |n| state.take_intent(&who, n, now))
+                .is_ok()
+        );
+        assert!(!state.take_intent(&who, 1, now));
+        assert!(
+            ledger
+                .begin(1, Some(1), now, |_| panic!(
+                    "duplicate Begin consumed a native N twice"
+                ))
+                .is_ok()
+        );
+        assert_eq!(
+            ledger.bind_native(1, 2, now, |_| panic!("conflict touched native owner")),
+            Err(Refusal::Conflict)
+        );
+        assert!(
+            menu.authorize(|| state.publish_intent(active, &owner, second))
+                .unwrap()
+                .unwrap()
+        );
+        let expiry = state
+            .unbound_quit_intent
+            .as_ref()
+            .expect("fresh unbound N")
+            .expires;
+        assert!(expiry >= now + MENU_INTENT_LIFETIME);
+        assert!(!state.take_intent(&who, 2, expiry));
+        assert!(state.unbound_quit_intent.is_none());
+        assert_eq!(state.last_quit_intent, 2);
+        Ok(())
+    })
+    .expect("same generation transition/current fence");
+    for expected in [1, 2] {
+        let (header, body) = read_frame(&mut peer).expect("actual socket native-intent frame");
+        assert_eq!(
+            (header.kind, header.channel, header.corr),
+            (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+        );
+        assert_eq!(
+            keld_ipc::lifecycle::decode_menu_only_intent(&body).unwrap(),
+            expected
+        );
+        assert_ne!(body, [2], "no legacy unit event in MenuOnly");
+    }
+    peer.set_nonblocking(true).unwrap();
+    assert!(matches!(peer.read(&mut [0]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+}
+
+#[test]
+fn menu_only_native_stamp_cannot_publish_without_literal_menu_guard() {
+    use super::InstalledOwner;
+    use keld_native::menu::macos::MenuActivation;
+    use std::io::Read as _;
+    let (handle, mut peer, _guardian, _ui) = app::tests::initial_ready_router_with_window_loop();
+    let (menu, _wake, _temp) = session(r#"{"app":{"system":["dialog"]}}"#);
+    let who = caller(&handle);
+    with_primary_caller_locked(&handle.current, &handle.shutdown, &who, |current| {
+        let active = current.as_mut().expect("actual writer");
+        let mut state = menu.state.lock().expect("custody lock");
+        let owner = InstalledOwner {
+            caller: who.clone(),
+            generation: 19,
+        };
+        state.installed = Some(owner.clone());
+        let denied = menu
+            .authorize(|| {
+                state.publish_intent(
+                    active,
+                    &owner,
+                    MenuActivation {
+                        generation: 19,
+                        command: 3,
+                        sequence: 1,
+                    },
+                )
+            })
+            .expect_err("dialog is not menu authority");
+        assert_eq!(denied.code, "KELD-GUARD001");
+        assert_eq!(state.last_quit_intent, 0);
+        assert!(state.unbound_quit_intent.is_none());
+        Ok(())
+    })
+    .expect("same caller fence");
+    peer.set_nonblocking(true).unwrap();
+    assert!(matches!(peer.read(&mut [0]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+}

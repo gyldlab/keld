@@ -24,7 +24,7 @@ function section(source: string, start: string, end: string): string {
 const linkWindow = section(
   linkSource,
   "  callWindow(request: WindowRequest): Promise<WindowResponse> {",
-  "\n  /** One bounded guarded install",
+  "\n  /** Immutable Host selection plus the existing authenticated live window link. */",
 )
   .replace("  callWindow(", "function linkWindow(")
   .replaceAll("this.#closed", "false")

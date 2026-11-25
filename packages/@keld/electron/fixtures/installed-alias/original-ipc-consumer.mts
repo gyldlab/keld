@@ -5,6 +5,7 @@ import {
   consumeOriginalRecoveryStartup,
   destroyOriginalIpcDocument,
   isCurrentOriginalIpcDocument,
+  sameRetainedOriginalDocument,
 } from "electron/internal/original-ipc";
 
 type OriginalEvent = Parameters<typeof destroyOriginalIpcDocument>[0];
@@ -12,6 +13,7 @@ declare const event: OriginalEvent;
 declare const candidate: unknown;
 
 const current: boolean = isCurrentOriginalIpcDocument(event);
+const same: boolean = sameRetainedOriginalDocument(event, event);
 const consumeStartup: (candidate: unknown) => boolean =
   consumeOriginalRecoveryStartup;
 const recoveredStartup: boolean = consumeStartup(candidate);
@@ -25,6 +27,7 @@ event.sender.on("destroyed", () => {});
 event.reply("mainResp", { success: true, reqId: 73 });
 void [
   current,
+  same,
   recoveredStartup,
   veto,
   destroyed,
@@ -35,6 +38,10 @@ void [
 
 // @ts-expect-error A plain object lacks the required retained-event shape.
 isCurrentOriginalIpcDocument({});
+// @ts-expect-error Comparison needs two retained-event arguments.
+sameRetainedOriginalDocument(event);
+// @ts-expect-error The comparator cannot accept a plain object.
+sameRetainedOriginalDocument(event, {});
 // @ts-expect-error Veto accepts the event, not a caller-selected numeric ID.
 awaitOriginalIpcCloseVeto(7);
 // @ts-expect-error Conditional destruction requires the event argument.

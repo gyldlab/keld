@@ -22,6 +22,8 @@ mod close_failures;
 mod close_policy;
 #[cfg(target_os = "macos")]
 mod desktop;
+#[cfg(target_os = "macos")]
+mod menu_quit_owner;
 
 #[cfg(any(target_os = "linux", windows))]
 use super::super::DirectPrimaryOwnerCommand as OwnerCommand;
@@ -1343,6 +1345,8 @@ mod authenticated_tests;
 #[cfg(target_os = "macos")]
 mod original_load;
 
+#[cfg(all(target_os = "macos", debug_assertions))]
+mod b2_open_observation;
 #[cfg(all(target_os = "macos", debug_assertions))]
 mod original_document_destroy;
 

@@ -12,6 +12,8 @@ mod dialog_custody_contract;
 mod dialog_session;
 mod error;
 #[cfg(target_os = "macos")]
+mod menu_quit;
+#[cfg(target_os = "macos")]
 mod menu_router;
 #[cfg(target_os = "macos")]
 mod original_webapp;
@@ -314,6 +316,10 @@ struct SessionShutdownState {
     /// The claimant's tail has ended, with or without success. Cleared by the reserve
     /// that starts a tail; the main thread awaits it after the loop has returned.
     tail_ended: Arc<AtomicBool>,
+    /// `MenuOnly` metadata only. The terminal claim remains `reserved_cause`.
+    /// Set at the actual reserve cut, retained through generation retirement.
+    #[cfg(target_os = "macos")]
+    menu_only_tail_deadline: Arc<OnceLock<Instant>>,
     /// The direct path's handover instants; macOS runs no handover.
     #[cfg(any(target_os = "linux", windows))]
     handover_clock: Arc<HandoverClock>,
@@ -837,6 +843,50 @@ impl FsDispatchSession {
             let _ = written.send(());
             let _ = resume.recv_timeout(Duration::from_secs(5));
         }
+    }
+
+    /// `MenuOnly`'s reversible wait. The reader pauses; existing FS leases can
+    /// still publish their terminal frame and drop normally. This does not
+    /// quiesce admission, cancel work, or reserve shutdown.
+    #[cfg(target_os = "macos")]
+    fn menu_quit_drain_until(&self, deadline: Instant) -> Result<(), HostAppError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| app_detail("filesystem drain", "in-flight lock poisoned"))?;
+        while state.in_flight != 0 {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            let (next, result) = self
+                .drained
+                .wait_timeout(state, remaining)
+                .map_err(|_| app_detail("filesystem drain", "in-flight lock poisoned"))?;
+            state = next;
+            if result.timed_out() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sample only under the transition/current fence. All actual FS Calls
+    /// enter under that fence and hold their lease through terminal writes.
+    #[cfg(target_os = "macos")]
+    fn menu_quit_fs_settled(&self, attempt: u32) -> Result<bool, HostAppError> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| app_detail("filesystem drain", "in-flight lock poisoned"))?;
+        Ok(state.accepting
+            && state.prepared_attempt == Some(attempt)
+            && state.in_flight == 0
+            && !state.call_outstanding
+            && state.pending_call.is_none()
+            && state.failed_write_attempt.is_none())
     }
 
     fn drain(&self) -> Result<(), HostAppError> {
@@ -2264,6 +2314,8 @@ impl SessionShutdownState {
             tail_started: Arc::new(AtomicBool::new(false)),
             handover_requested: Arc::new(AtomicBool::new(false)),
             tail_ended: Arc::new(AtomicBool::new(false)),
+            #[cfg(target_os = "macos")]
+            menu_only_tail_deadline: Arc::new(OnceLock::new()),
             #[cfg(any(target_os = "linux", windows))]
             handover_clock: Arc::new(HandoverClock::default()),
             #[cfg(any(target_os = "linux", windows))]
@@ -2455,6 +2507,29 @@ impl SessionShutdownState {
             self.changed.notify_all();
         }
         claimed
+    }
+
+    #[cfg(target_os = "macos")]
+    fn reserve_menu_only_guarded(&self) -> bool {
+        let Some(deadline) = Instant::now().checked_add(Duration::from_secs(60)) else {
+            return false;
+        };
+        if self.menu_only_tail_deadline.get().is_some()
+            || !self.reserve_guarded(SESSION_LIFECYCLE_QUIT)
+        {
+            return false;
+        }
+        // transition excludes every other reserve; this metadata cannot
+        // reset the cause or reopen an accepted session.
+        let _ = self.menu_only_tail_deadline.set(deadline);
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    fn menu_only_tail_overdue(&self) -> bool {
+        self.menu_only_tail_deadline.get().is_some_and(|deadline| {
+            !self.tail_ended.load(Ordering::Acquire) && Instant::now() >= *deadline
+        })
     }
 
     fn accept_reserved_guarded(&self, cause: u8) -> bool {
@@ -2786,6 +2861,21 @@ fn run_app(
         })
         .transpose()?;
 
+    // The retained Host record was sent only through the existing authenticated
+    // Guardian admission. The Guardian independently checks W2's exact pair
+    // before any bound generation. Keep the actual qualified record, not a
+    // caller Boolean. A corrupt schema9 never falls back to legacy.
+    let menu_only_launch_facts = match installed_launch_facts {
+        Some(facts) if facts.menu_only_selected() => Some(facts),
+        Some(facts) if facts.menu_only_record_present() => {
+            return Err(app_detail(
+                "MenuOnly launch admission",
+                "installed launch record has no retained exact-pair qualification",
+            )
+            .into());
+        }
+        _ => None,
+    };
     let (window_commands_tx, window_commands_rx) = mpsc::channel();
     let main_thread = objc2::MainThreadMarker::new().ok_or_else(|| {
         app_detail(
@@ -2819,6 +2909,7 @@ fn run_app(
             presentation: Some(presentation_port),
             facade_windows: ready_trigger == AppReadyTrigger::HostInitialized,
             original_selection,
+            menu_only_launch_facts,
             renderer_outcomes: Some(renderer_outcomes_tx.clone()),
         },
     )?;
@@ -5806,6 +5897,19 @@ impl GuardianOwner {
                             }
                         }
                     }
+                    if let Some(router) = &router {
+                        router.expire_menu_only_guarded();
+                    }
+                    if shutdown.menu_only_tail_overdue() {
+                        // Existing owner reports failure, not a success-by-kill.
+                        // No additional timer, authority or session claimant.
+                        guardian.deny_recovery();
+                        let _ = window_commands.send(AppWindowCommand::Fatal);
+                        return Err(app_detail(
+                            "MenuOnly terminal cutoff",
+                            "accepted shutdown did not settle within its 60-second budget",
+                        ));
+                    }
                     if let Err(source) = guardian.poll_fatal() {
                         let _ = window_commands.send(AppWindowCommand::Fatal);
                         return Err(app_guardian_fatal("guardian watcher", &source));
@@ -6824,6 +6928,17 @@ enum QuitDrainEnd {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[derive(Clone, Copy)]
+enum QuitTailReply<'a> {
+    Legacy(&'a [u8]),
+    #[cfg(target_os = "macos")]
+    MenuOnly {
+        sequence: u64,
+        prepared: u64,
+    },
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 type PrimaryReader = JoinHandle<Result<(), HostAppError>>;
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -6867,6 +6982,11 @@ struct ActivePrimaryGeneration {
     /// The dialog effect owner must not copy or independently advance it.
     #[cfg(target_os = "macos")]
     dialog_nonce_high_water: u64,
+    /// This private candidate is inert until the exact G1/G2 `MenuOnly` launch
+    /// fact and codec are admitted. The current generation owns the sole
+    /// ledger; retirement drops its precommit authority.
+    #[cfg(target_os = "macos")]
+    menu_quit: Option<menu_quit::MenuQuit<keld_ipc::window::WindowRef>>,
     /// Correlation id of this generation's accepted-but-unanswered `Quit`
     /// while it waits for its FS drain (GH-527 §4.9). Set and cleared under
     /// the generation lock, so retirement answers it at most once and never
@@ -6939,10 +7059,11 @@ impl PrimaryRouterHandle {
         let mut session = windows
             .lock()
             .map_err(|_| app_detail("native OS Quit Ready", "window registry lock poisoned"))?;
-        let selected = session.original_menu_quit_selected(window_registry::WindowOwner::new(
-            active.identity,
-            active.attempt,
-        ));
+        let selected = active.menu_quit.is_none()
+            && session.original_menu_quit_selected(window_registry::WindowOwner::new(
+                active.identity,
+                active.attempt,
+            ));
         session.native_quit_ready_attempt = active.attempt;
         session
             .native_quit_source_attempt
@@ -7659,6 +7780,20 @@ impl PrimaryRouterHandle {
                 "filesystem Call belongs to a stale primary generation",
             ));
         }
+        // MenuOnly Commit pauses the same reader. The existing admission
+        // fence also rejects any independently entered call before acquiring a
+        // new FS lease, without touching existing terminal writes.
+        #[cfg(target_os = "macos")]
+        if current
+            .as_ref()
+            .and_then(|active| active.menu_quit.as_ref())
+            .is_some_and(menu_quit::MenuQuit::blocks_fs_admission)
+        {
+            return Err(app_detail(
+                "filesystem admission",
+                "MenuOnly commit is draining existing filesystem work",
+            ));
+        }
         let fs = self.fs.as_ref().and_then(Weak::upgrade).ok_or_else(|| {
             app_detail(
                 "filesystem admission",
@@ -7929,6 +8064,51 @@ impl PrimaryRouterHandle {
         let _ = quit_frame;
         drop(current_guard);
         drop(transition);
+        self.lifecycle_quit_reserved_tail(
+            attempt,
+            correlation,
+            QuitTailReply::Legacy(reply),
+            reader,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn menu_only_reserved_tail(
+        &self,
+        attempt: u32,
+        sequence: u64,
+        prepared: u64,
+        correlation: CorrelationId,
+        reader: &mut BootstrapStream,
+    ) -> Result<(), HostAppError> {
+        let result = self.lifecycle_quit_reserved_tail(
+            attempt,
+            correlation,
+            QuitTailReply::MenuOnly { sequence, prepared },
+            reader,
+        );
+        if result.is_err() {
+            // The actual reserve is irreversible even when preparation,
+            // publication or cleanup fails. Do not recover this generation.
+            let _transition = self.shutdown.transition_guard();
+            if let Ok(mut current) = self.current.lock()
+                && let Some(active) = current.as_mut().filter(|active| active.attempt == attempt)
+                && let Some(ledger) = active.menu_quit.as_mut()
+            {
+                ledger.fail_after_reserve(sequence);
+            }
+            let _ = self.window_commands.send(AppWindowCommand::Fatal);
+        }
+        result
+    }
+
+    fn lifecycle_quit_reserved_tail(
+        &self,
+        attempt: u32,
+        correlation: CorrelationId,
+        reply: QuitTailReply<'_>,
+        reader: &mut BootstrapStream,
+    ) -> Result<(), HostAppError> {
         // Ends the tail on every return below, so a main thread awaiting it after a
         // handover never waits past this claimant's failure.
         let _tail = self.shutdown.tail_run();
@@ -7939,11 +8119,27 @@ impl PrimaryRouterHandle {
         self.guardian.prepare_accepted_shutdown()?;
         let (quit_reply, window_end) = {
             let _transition = self.shutdown.transition_guard();
+            #[cfg(target_os = "macos")]
+            if matches!(&reply, QuitTailReply::MenuOnly { .. })
+                && self.shutdown.menu_only_tail_overdue()
+            {
+                return Err(app_detail(
+                    "MenuOnly terminal cutoff",
+                    "reserved terminal acceptance exceeded its deadline",
+                ));
+            }
             if !self
                 .shutdown
                 .accept_reserved_guarded(SESSION_LIFECYCLE_QUIT)
                 || !self.shutdown.begin_tail()
             {
+                #[cfg(target_os = "macos")]
+                if matches!(&reply, QuitTailReply::MenuOnly { .. }) {
+                    return Err(app_detail(
+                        "MenuOnly terminal acceptance",
+                        "reserved terminal claimant could not acquire its tail",
+                    ));
+                }
                 return Ok(());
             }
             // Attempt the owed reply before native commands, then always end
@@ -8032,7 +8228,7 @@ impl PrimaryRouterHandle {
     fn write_quit_reply(
         &self,
         correlation: CorrelationId,
-        reply: &[u8],
+        reply: QuitTailReply<'_>,
     ) -> Result<(), HostAppError> {
         let mut current_guard = self
             .current
@@ -8044,6 +8240,55 @@ impl PrimaryRouterHandle {
                 "current primary generation disappeared before the reply",
             )
         })?;
+        #[cfg(target_os = "macos")]
+        let mut scratch = [0_u8; keld_ipc::lifecycle::MAX_MENU_ONLY_PAYLOAD];
+        let bytes = match reply {
+            QuitTailReply::Legacy(bytes) => bytes,
+            #[cfg(target_os = "macos")]
+            QuitTailReply::MenuOnly { sequence, prepared } => {
+                use keld_ipc::lifecycle::{MenuQuitPhase, MenuQuitReceipt};
+                if active.pending_quit != Some(correlation) {
+                    return Err(app_detail(
+                        "MenuOnly accepted",
+                        "pending commit correlation disappeared",
+                    ));
+                }
+                let ledger = active.menu_quit.as_mut().ok_or_else(|| {
+                    app_detail("MenuOnly accepted", "qualified transaction disappeared")
+                })?;
+                let Ok(menu_quit::Query::Active(snapshot)) = ledger.status(sequence) else {
+                    return Err(app_detail(
+                        "MenuOnly accepted",
+                        "current transaction disappeared",
+                    ));
+                };
+                if snapshot.commit_input != Some(prepared)
+                    || snapshot.phase != menu_quit::Phase::Committed
+                {
+                    return Err(app_detail(
+                        "MenuOnly accepted",
+                        "exact reserve receipt unavailable",
+                    ));
+                }
+                ledger.terminal(sequence, true).map_err(|_| {
+                    app_detail(
+                        "MenuOnly accepted",
+                        "terminal disposition was already decided",
+                    )
+                })?;
+                let response = LifecycleResponse::MenuOnly {
+                    sequence,
+                    phase: MenuQuitPhase::Accepted,
+                    native_intent: snapshot.bound_native,
+                    receipt: MenuQuitReceipt::Accepted { prepared },
+                };
+                let bytes = keld_ipc::codec::encode_into(&response, &mut scratch)
+                    .map_err(|e| app_ipc("MenuOnly accepted encode", &e))?;
+                keld_ipc::lifecycle::decode_menu_only_reply(bytes)
+                    .map_err(|e| app_ipc("MenuOnly accepted shape", &e))?;
+                bytes
+            }
+        };
         active.pending_quit = None;
         write_frame(
             &mut active.writer,
@@ -8051,7 +8296,7 @@ impl PrimaryRouterHandle {
             0,
             LIFECYCLE_CHANNEL,
             correlation,
-            reply,
+            bytes,
         )
         .map_err(|source| app_ipc("lifecycle Quit reply", &source))?;
         drop(current_guard);
@@ -8375,6 +8620,30 @@ impl PrimaryRouterHandle {
         )
     }
 
+    #[cfg(target_os = "macos")]
+    fn new_menu_quit_ledger(
+        &self,
+        identity: PrimaryLinkIdentity,
+    ) -> Result<Option<menu_quit::MenuQuit<keld_ipc::window::WindowRef>>, PrimaryGenerationFailure>
+    {
+        let selected = self.windows.as_ref().map_or(Ok(false), |windows| {
+            windows
+                .lock()
+                .map_err(|_| {
+                    app_detail("MenuOnly launch admission", "window registry lock poisoned")
+                })?
+                .menu_only_qualified()
+        })?;
+        if selected && !matches!(identity, PrimaryLinkIdentity::Role(_)) {
+            return Err(app_detail(
+                "MenuOnly launch admission",
+                "qualified mode requires an authenticated runtime role",
+            )
+            .into());
+        }
+        Ok(selected.then(menu_quit::MenuQuit::new))
+    }
+
     fn install_prepared_generation_with_identity(
         &self,
         attempt: u32,
@@ -8423,6 +8692,8 @@ impl PrimaryRouterHandle {
                 )
                 .into());
             }
+            #[cfg(target_os = "macos")]
+            let menu_quit = self.new_menu_quit_ledger(identity)?;
             reader_stop = self.shutdown.register_generation_reader();
             *current = Some(ActivePrimaryGeneration {
                 attempt,
@@ -8431,6 +8702,8 @@ impl PrimaryRouterHandle {
                 reader_stop: Arc::clone(&reader_stop),
                 #[cfg(target_os = "macos")]
                 dialog_nonce_high_water: 0,
+                #[cfg(target_os = "macos")]
+                menu_quit,
                 pending_quit: None,
             });
             drop(current);
@@ -8582,6 +8855,7 @@ struct MacBoundStart {
     presentation: Option<keld_native::auth::AsWorkerPort>,
     facade_windows: bool,
     original_selection: Option<original_webapp::OriginalLoadSelection>,
+    menu_only_launch_facts: Option<launch_facts::LaunchFacts>,
     renderer_outcomes: Option<Sender<RendererBridgeOutcome>>,
 }
 
@@ -8593,6 +8867,8 @@ struct BoundSetup {
     window_native_support: Option<bool>,
     #[cfg(target_os = "macos")]
     original_selection: Option<original_webapp::OriginalLoadSelection>,
+    #[cfg(target_os = "macos")]
+    menu_only_launch_facts: Option<launch_facts::LaunchFacts>,
     #[cfg(target_os = "macos")]
     renderer_outcomes: Option<Sender<RendererBridgeOutcome>>,
     #[cfg(target_os = "macos")]
@@ -8772,6 +9048,7 @@ impl PrimaryRouter {
             BoundSetup {
                 window_native_support: mac_start.facade_windows.then_some(true),
                 original_selection: mac_start.original_selection,
+                menu_only_launch_facts: mac_start.menu_only_launch_facts,
                 renderer_outcomes: mac_start.renderer_outcomes,
                 auth_startup: fs.map(|snapshot| {
                     (
@@ -8898,6 +9175,21 @@ impl PrimaryRouter {
             #[cfg(target_os = "macos")]
             options.original_selection,
         )?;
+        #[cfg(target_os = "macos")]
+        if let Some(facts) = options.menu_only_launch_facts {
+            let windows = router.handle.windows.as_ref().ok_or_else(|| {
+                app_detail(
+                    "MenuOnly launch admission",
+                    "managed window owner unavailable",
+                )
+            })?;
+            windows
+                .lock()
+                .map_err(|_| {
+                    app_detail("MenuOnly launch admission", "window registry lock poisoned")
+                })?
+                .install_menu_only_launch_facts(facts)?;
+        }
         router
             .handle
             .install_prepared_generation_with_identity(attempt, stream, identity)?;
@@ -9509,11 +9801,35 @@ fn read_primary_frames(
             }
             (FrameKind::Call, LIFECYCLE_CHANNEL) => {
                 let mut request = None;
-                with_primary_caller_writer(&handle.current, &handle.shutdown, caller, |_| {
-                    request = Some(
-                        decode::<LifecycleRequest>(&payload)
-                            .map_err(|source| app_ipc("lifecycle request", &source))?,
-                    );
+                with_primary_caller_locked(&handle.current, &handle.shutdown, caller, |current| {
+                    let decoded = decode::<LifecycleRequest>(&payload)
+                        .map_err(|source| app_ipc("lifecycle request", &source))?;
+                    #[cfg(target_os = "macos")]
+                    {
+                        let selected = current
+                            .as_ref()
+                            .is_some_and(|active| active.menu_quit.is_some());
+                        if matches!(decoded, LifecycleRequest::MenuOnly { .. }) && !selected
+                            || matches!(decoded, LifecycleRequest::Quit) && selected
+                        {
+                            return Err(app_ipc(
+                                "lifecycle request",
+                                &IpcError::Protocol {
+                                    detail: "lifecycle operation differs from authenticated exact-pair mode",
+                                },
+                            ));
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    if matches!(decoded, LifecycleRequest::MenuOnly { .. }) {
+                        return Err(app_ipc(
+                            "lifecycle request",
+                            &IpcError::Protocol {
+                                detail: "MenuOnly is unavailable for this lifecycle owner",
+                            },
+                        ));
+                    }
+                    request = Some(decoded);
                     Ok(())
                 })?;
                 let Some(request) = request else {
@@ -9534,6 +9850,19 @@ fn read_primary_frames(
                             continue;
                         }
                         handle.subscribe_window(caller, header.corr(), channel)?;
+                    }
+                    LifecycleRequest::MenuOnly { .. } => {
+                        #[cfg(target_os = "macos")]
+                        if handle.dispatch_menu_only(caller, header.corr(), &payload, reader)? {
+                            return Ok(());
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        return Err(app_ipc(
+                            "lifecycle request",
+                            &IpcError::Protocol {
+                                detail: "MenuOnly is unavailable for this lifecycle owner",
+                            },
+                        ));
                     }
                     LifecycleRequest::Quit => {
                         let reply = encode(&LifecycleResponse::Quit)

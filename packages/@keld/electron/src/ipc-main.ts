@@ -20,6 +20,7 @@ import {
 } from "@keld/kipc";
 import type { WebContents } from "./browser-window.ts";
 import type { WindowRef, WindowRequest } from "@keld/api/internal/window-codec";
+import type { RetainedCompatDocument } from "@keld/api/internal/app";
 import type {
   CompatControlEvent,
   CompatControlRequest,
@@ -142,6 +143,7 @@ export interface IpcMainDeliveryOwner {
     consumer: (
       event: CompatControlEvent,
       current: () => boolean,
+      retained?: RetainedCompatDocument,
     ) => ConsumerDisposition,
   ): void;
   findSender(ref: WindowRef): WebContents | undefined;
@@ -159,6 +161,8 @@ export interface IpcMainDeliveryOwner {
   report(error: unknown): void;
 }
 interface OriginalIpcDocumentOperation {
+  readonly retained?: RetainedCompatDocument;
+  comparisonCurrent(): boolean;
   current(): boolean;
   awaitCloseVeto(): Promise<void>;
   destroy(): Promise<void>;
@@ -190,6 +194,28 @@ export function isCurrentOriginalIpcDocument(event: IpcMainEvent): boolean {
     return false;
   }
 }
+/** @internal Compare two retained local delivery observations only.
+ * Neither equality nor currentness grants native authority or proves an
+ * eventual Consumed terminal. Core must still check its actual native lease. */
+export function sameRetainedOriginalDocument(
+  left: IpcMainEvent,
+  right: IpcMainEvent,
+): boolean {
+  try {
+    const a = stateWeakMapGet(originalDocumentDestroy, left);
+    const b = stateWeakMapGet(originalDocumentDestroy, right);
+    return (
+      a !== undefined &&
+      b !== undefined &&
+      a.retained !== undefined &&
+      a.retained === b.retained &&
+      a.comparisonCurrent() === true &&
+      b.comparisonCurrent() === true
+    );
+  } catch {
+    return false;
+  }
+}
 /** @internal Await this original document's actual close-verdict settlement.
  * The per-window owner supplies its exact correlated Veto promise. */
 export function awaitOriginalIpcCloseVeto(event: IpcMainEvent): Promise<void> {
@@ -206,6 +232,7 @@ export function installIpcMainDelivery(owner: IpcMainDeliveryOwner): void {
   const consume = (
     event: CompatControlEvent,
     current: () => boolean,
+    retained?: RetainedCompatDocument,
   ): ConsumerDisposition => {
     if (event.variant !== "RendererMessage" || !current())
       return { variant: "NoListener" };
@@ -312,18 +339,28 @@ export function installIpcMainDelivery(owner: IpcMainDeliveryOwner): void {
       vetoWait = waiting;
       return waiting;
     };
+    // A refused dispatch may leave an event retained by an earlier listener.
+    // It may not continue to serve as a positive comparison observation.
+    // Existing close/reply predicates are deliberately not changed.
+    let comparisonLive = true;
     stateWeakMapSet(originalDocumentDestroy, hostEvent, {
+      ...(retained === undefined ? {} : { retained }),
+      comparisonCurrent: () =>
+        comparisonLive && eligible() && retained?.current() === true,
       current: eligible,
       awaitCloseVeto,
       destroy,
     });
-    if (!eligible() || ipcMain.listenerCount(event.topic) === 0)
+    if (!eligible() || ipcMain.listenerCount(event.topic) === 0) {
+      comparisonLive = false;
       return { variant: "NoListener" };
+    }
     try {
       // EventEmitter owns duplicates/once/reentrancy. Returned Promises are not replies.
       ipcMain.emit(event.topic, hostEvent, ...args);
       return { variant: "Consumed" };
     } catch (error) {
+      comparisonLive = false;
       owner.report(error);
       return {
         variant: "Refused",

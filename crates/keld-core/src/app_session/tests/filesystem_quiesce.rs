@@ -301,3 +301,74 @@ fn stage_directory_mode_is_mandatory() {
     let mode_error = must_err(validate_from_root(&root), "mode must be exact 0700");
     assert!(mode_error.to_string().contains("0o700"), "{mode_error}");
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+fn menu_only_reversible_fs_wait_preserves_admitted_lease_at_cutoff() {
+    use sha2::{Digest as _, Sha256};
+    let temp = tempfile::tempdir().expect("FS reversible drain root");
+    let text = "{}\n";
+    let manifest = temp.path().join(PERMISSIONS_FILE);
+    fs::write(&manifest, text).expect("manifest");
+    let digest: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+    let verified = load_verified_manifest(
+        File::open(&manifest).expect("open manifest"),
+        manifest,
+        digest,
+    )
+    .expect("verified manifest");
+    let snapshot = GuardSnapshot::prepare(verified).expect("FS owner");
+    let pending = PendingFsCall {
+        attempt: 1,
+        correlation: CorrelationId(77),
+    };
+    let lease = snapshot
+        .fs
+        .begin_call(pending)
+        .expect("call admission")
+        .expect("lease");
+    assert!(
+        !snapshot
+            .fs
+            .menu_quit_fs_settled(1)
+            .expect("current FS state")
+    );
+    lease
+        .retire_pending_call()
+        .expect("terminal correlation retired");
+    // Even after terminal metadata is removed, the terminal-write lease still
+    // holds the actual effect. No quiesce, timeout cancellation, or decrement.
+    snapshot
+        .fs
+        .menu_quit_drain_until(Instant::now())
+        .expect("expired reversible wait");
+    assert!(
+        !snapshot
+            .fs
+            .menu_quit_fs_settled(1)
+            .expect("lease still held")
+    );
+    assert_eq!(snapshot.fs.state.lock().expect("FS state").in_flight, 1);
+    assert!(snapshot.fs.state.lock().expect("FS state").accepting);
+    drop(lease);
+    snapshot
+        .fs
+        .menu_quit_drain_until(Instant::now())
+        .expect("settled reversible wait");
+    assert!(
+        snapshot
+            .fs
+            .menu_quit_fs_settled(1)
+            .expect("actual terminal release")
+    );
+    assert!(
+        snapshot
+            .fs
+            .begin_call(PendingFsCall {
+                attempt: 1,
+                correlation: CorrelationId(78)
+            })
+            .expect("re-admit")
+            .is_some()
+    );
+}

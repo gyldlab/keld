@@ -219,7 +219,13 @@ type NativeEnumName =
   | "LifecycleEvent"
   | "LifecycleRequest"
   | "LifecycleResponse"
-  | "SubscribeRefusal";
+  | "SubscribeRefusal"
+  | "MenuQuitOperation"
+  | "MenuQuitReceiptKind"
+  | "MenuQuitSettledOutcome"
+  | "MenuQuitPhase"
+  | "MenuQuitReceipt"
+  | "MenuQuitRefusal";
 type NativeFieldType =
   | "String"
   | "Vec<u8>"
@@ -242,7 +248,13 @@ type NativeFieldType =
   | "Option<DesktopFacts>"
   | "u16"
   | "RuntimeProcessFacts"
-  | "SubscribeRefusal";
+  | "SubscribeRefusal"
+  | "MenuQuitOperation"
+  | "MenuQuitReceiptKind"
+  | "MenuQuitSettledOutcome"
+  | "MenuQuitPhase"
+  | "MenuQuitReceipt"
+  | "MenuQuitRefusal";
 interface NativeField {
   name: string;
   rustType: NativeFieldType;
@@ -256,17 +268,91 @@ type NativeSchema = Readonly<
 >;
 
 const NATIVE_SCHEMAS: Readonly<Record<NativeEnumName, NativeSchema>> = {
-  LifecycleEvent: { Ready: {}, LastWindowClosed: {}, QuitRequested: {} },
+  LifecycleEvent: {
+    Ready: {},
+    LastWindowClosed: {},
+    QuitRequested: {},
+    MenuQuitIntent: { native_intent: "u64" },
+  },
   LifecycleRequest: {
     Quit: {},
     Subscribe: { channel: "u16" },
     Init: { runtime_process_facts: "RuntimeProcessFacts" },
+    MenuOnly: { operation: "MenuQuitOperation" },
   },
   LifecycleResponse: {
     Quit: {},
     Subscribed: {},
     SubscribeRefused: { reason: "SubscribeRefusal" },
     Initialized: {},
+    MenuOnly: {
+      sequence: "u64",
+      phase: "MenuQuitPhase",
+      native_intent: "Option<u64>",
+      receipt: "MenuQuitReceipt",
+    },
+  },
+  MenuQuitOperation: {
+    Begin: { sequence: "u64", native_intent: "Option<u64>" },
+    BindNative: { sequence: "u64", native_intent: "u64" },
+    SweepClose: { sequence: "u64", window: "WindowRef" },
+    Prepare: { sequence: "u64" },
+    Cancel: { sequence: "u64", prepared: "Option<u64>" },
+    Commit: { sequence: "u64", prepared: "u64" },
+    Query: { sequence: "u64", receipt_kind: "MenuQuitReceiptKind" },
+    Settle: { sequence: "u64", outcome: "MenuQuitSettledOutcome" },
+    RetireUnadmitted: { sequence: "u64" },
+  },
+  MenuQuitReceiptKind: {
+    Begin: {},
+    BindNative: {},
+    SweepClose: {},
+    Prepare: {},
+    Cancel: {},
+    Commit: {},
+    Settle: {},
+    RetireUnadmitted: {},
+  },
+  MenuQuitSettledOutcome: { Canceled: {}, Retained: {}, RetiredUnadmitted: {} },
+  MenuQuitPhase: {
+    NotAdmitted: {},
+    Begun: {},
+    Sweeping: {},
+    Prepared: { prepared: "u64" },
+    Invalidated: { prepared: "u64" },
+    CommitDraining: { prepared: "u64" },
+    Canceled: {},
+    Retained: {},
+    Committed: {},
+    Accepted: {},
+    TerminalFailed: {},
+    Settled: { outcome: "MenuQuitSettledOutcome" },
+    Stale: {},
+  },
+  MenuQuitReceipt: {
+    NoReceipt: {},
+    Begun: { native_intent: "Option<u64>" },
+    NativeBound: { native_intent: "u64" },
+    CloseRequested: { window: "WindowRef", close_seq: "u64" },
+    CloseMerged: { window: "WindowRef", close_seq: "u64" },
+    Prepared: { prepared: "u64" },
+    Canceled: { prepared: "Option<u64>" },
+    Retained: { prepared: "Option<u64>" },
+    Accepted: { prepared: "u64" },
+    Settled: { outcome: "MenuQuitSettledOutcome" },
+    RetiredUnadmitted: {},
+    Refused: { reason: "MenuQuitRefusal" },
+  },
+  MenuQuitRefusal: {
+    Sequence: {},
+    Conflict: {},
+    IntentUnavailable: {},
+    Phase: {},
+    Token: {},
+    Expired: {},
+    CloseUnavailable: {},
+    Busy: {},
+    SettlementMismatch: {},
   },
   SubscribeRefusal: {
     UnknownChannel: {},
@@ -437,6 +523,7 @@ function parseNativeEnum(
         name === "TerminalDisposition" ||
         name === "DispatchCertainty" ||
         name.startsWith("Lifecycle") ||
+        name.startsWith("MenuQuit") ||
         name === "SubscribeRefusal";
       if (
         !(name.startsWith("Window")
@@ -500,6 +587,7 @@ function parseNativeEnum(
       if (
         name.startsWith("Window") ||
         name.startsWith("Lifecycle") ||
+        name.startsWith("MenuQuit") ||
         name === "SubscribeRefusal"
       ) {
         const expectedVariants = Object.keys(schema);
@@ -551,7 +639,7 @@ function parseNativeEnum(
         )
           continue;
         const field =
-          /^        ([A-Za-z_][A-Za-z0-9_]*): (String|Vec<u8>|Vec<String>|Option<String>|Option<Vec<String>>|u64|u32|CallError|ConsumerDisposition|TerminalDisposition|DispatchCertainty|WindowRef|WindowState|Rect|bool|Option<i32>|CloseVerdict|Option<u64>|Option<DesktopFacts>|u16|RuntimeProcessFacts|SubscribeRefusal),$/.exec(
+          /^        ([A-Za-z_][A-Za-z0-9_]*): (String|Vec<u8>|Vec<String>|Option<String>|Option<Vec<String>>|u64|u32|CallError|ConsumerDisposition|TerminalDisposition|DispatchCertainty|WindowRef|WindowState|Rect|bool|Option<i32>|CloseVerdict|Option<u64>|Option<DesktopFacts>|u16|RuntimeProcessFacts|SubscribeRefusal|MenuQuitOperation|MenuQuitReceiptKind|MenuQuitSettledOutcome|MenuQuitPhase|MenuQuitReceipt|MenuQuitRefusal),$/.exec(
             fieldLine,
           );
         if (!field)
@@ -2084,6 +2172,130 @@ export function renderWindowCodecBinding(
   );
 }
 
+const MENU_QUIT_PRIMITIVES =
+  '\n// Private candidate payloads; a separate authenticated exact-pair owner must\n// authorize using them. These codecs do not select a role or capability.\nexport const MAX_MENU_ONLY_PAYLOAD = 64;\nexport interface MenuQuitWindowRef { readonly id:number; readonly incarnation:bigint }\nconst menuOwnKeys=Reflect.ownKeys;\nconst menuDescriptor=Object.getOwnPropertyDescriptor;\nconst menuHasOwn=Object.hasOwn;\nconst menuCreate=Object.create;\nconst menuFreeze=Object.freeze;\nconst MenuBytes=Uint8Array;\nconst menuInteger=Number.isInteger;\nconst menuArray=Array.isArray;\nconst menuBigInt=BigInt;\nfunction menuInvalid():never { throw kipcError("KELD-IPC-003","invalid bounded MenuOnly lifecycle payload"); }\nfunction menuObject(value:unknown):object {\n  if(value===null || typeof value!=="object" || isProxy(value) || menuArray(value)) return menuInvalid();\n  return value;\n}\nfunction menuOwn(value:object,key:string):unknown {\n const d=menuDescriptor(value,key);\n if(!d || !menuHasOwn(d,"value")) return menuInvalid();\n return d.value;\n}\nfunction menuVariant(value:unknown):unknown {return menuOwn(menuObject(value),"variant");}\nfunction menuRecord(value:unknown, fields:readonly string[]):Record<string,unknown> {\n const object=menuObject(value);\n if(menuOwnKeys(object).length!==fields.length) return menuInvalid();\n const copy=menuCreate(null) as Record<string,unknown>;\n for(let i=0;i<fields.length;i++){const key=fields[i]!; copy[key]=menuOwn(object,key);}\n return copy;\n}\nfunction menuU64(value:unknown):bigint {\n if(typeof value!=="bigint" || value<=0n || value>0xffffffffffffffffn) return menuInvalid();\n return value;\n}\nfunction menuU32(value:unknown):number {\n if(typeof value!=="number" || !menuInteger(value) || value<=0 || value>0xffffffff) return menuInvalid();\n return value;\n}\nfunction menuWidth(value:bigint):number {let n=1; while(value>=128n){value >>= 7n;n++;}return n;}\nclass MenuWriter {\n private readonly bytes=new MenuBytes(MAX_MENU_ONLY_PAYLOAD);\n private at=0;\n private put(part:Uint8Array):void {\n  const n=stateByteLength(part);\n  if(this.at+n>MAX_MENU_ONLY_PAYLOAD) return menuInvalid();\n  for(let i=0;i<n;i++) this.bytes[this.at++]=part[i]!;\n }\n tag(v:number):void {\n  const part=encodeVarint(v);const [decoded,end]=decodeVarint(part,0);\n  if(decoded!==v || end!==stateByteLength(part) || end!==menuWidth(menuBigInt(v))) return menuInvalid();\n  this.put(part);\n }\n u64(value:unknown):void {\n  const v=menuU64(value), part=encodeU64Varint(v);\n  const [decoded,end]=decodeU64Varint(part,0);\n  if(decoded!==v || end!==stateByteLength(part) || end!==menuWidth(v)) return menuInvalid();\n  this.put(part);\n }\n optional(value:unknown):void { if(value===null){this.tag(0);return;} this.tag(1);this.u64(value); }\n window(value:unknown):void {const r=menuRecord(value,["id","incarnation"]);this.tag(menuU32(r.id));this.u64(r.incarnation);}\n finish():Uint8Array {const out=new MenuBytes(this.at);for(let i=0;i<this.at;i++)out[i]=this.bytes[i]!;return out;}\n}\nclass MenuReader {\n private at=0;\n private readonly bytes:Uint8Array;\n constructor(value:Uint8Array){\n  if(isProxy(value)||!stateIsUint8Array(value))menuInvalid();\n  const n=stateByteLength(value); if(n===0 || n>MAX_MENU_ONLY_PAYLOAD) menuInvalid();\n  this.bytes=new MenuBytes(n);for(let i=0;i<n;i++)this.bytes[i]=value[i]!;\n }\n tag():number {const start=this.at; const [v,end]=decodeVarint(this.bytes,start);if(end-start!==menuWidth(menuBigInt(v)))return menuInvalid(); this.at=end;return v;}\n u64():bigint {const start=this.at;const [v,end]=decodeU64Varint(this.bytes,start);if(end-start!==menuWidth(v))return menuInvalid();this.at=end;return menuU64(v);}\n optional():bigint|null {const tag=this.tag();if(tag===0)return null;if(tag===1)return this.u64();return menuInvalid();}\n window():MenuQuitWindowRef {return menuFreeze({id:menuU32(this.tag()),incarnation:this.u64()});}\n end():void {if(this.at!==stateByteLength(this.bytes))return menuInvalid();}\n}\n';
+const MENU_QUIT_ENVELOPES =
+  '\nexport interface MenuQuitReply {\n readonly sequence:bigint;\n readonly phase:MenuQuitPhase;\n readonly native_intent:bigint|null;\n readonly receipt:MenuQuitReceipt;\n}\nfunction checkMenuOperation(value:MenuQuitOperation):void {\n if(value.variant==="Settle" && value.outcome.variant==="RetiredUnadmitted") return menuInvalid();\n}\nfunction checkMenuReply(value:MenuQuitReply):void {\n const p=value.phase, r=value.receipt;\n if(p.variant==="NotAdmitted" || p.variant==="Stale"){\n  if(value.native_intent!==null || (r.variant!=="NoReceipt" && r.variant!=="Refused"))return menuInvalid();\n  return;\n }\n if(p.variant==="Settled"){\n  if(value.native_intent!==null)return menuInvalid();\n  if(r.variant==="Settled" && p.outcome.variant===r.outcome.variant)return;\n  if(r.variant==="RetiredUnadmitted" && p.outcome.variant==="RetiredUnadmitted")return;\n  if(r.variant==="NoReceipt" || r.variant==="Refused")return;\n  return menuInvalid();\n }\n switch(r.variant){\n  case "NoReceipt": case "Refused": case "CloseRequested": case "CloseMerged": return;\n  case "Begun": if(r.native_intent===null || r.native_intent===value.native_intent)return;break;\n  case "NativeBound": if(value.native_intent===r.native_intent)return; break;\n  case "Prepared":\n   if((p.variant==="Prepared" || p.variant==="Invalidated" || p.variant==="CommitDraining") && p.prepared!==r.prepared)break;\n   return;\n  case "Canceled": if(p.variant==="Canceled")return;break;\n  case "Retained": if(p.variant==="Retained")return;break;\n  case "Accepted": if(p.variant==="Accepted" || p.variant==="TerminalFailed")return;break;\n }\n return menuInvalid();\n}\nexport function encodeMenuQuitIntent(nativeIntent:bigint):Uint8Array {\n const w=new MenuWriter();w.tag(__EVENT_TAG__);w.u64(nativeIntent);return w.finish();\n}\nexport function decodeMenuQuitIntent(payload:Uint8Array):bigint {\n const r=new MenuReader(payload);if(r.tag()!==__EVENT_TAG__)return menuInvalid();const n=r.u64();r.end();return n;\n}\nexport function encodeMenuQuitRequest(value:MenuQuitOperation):Uint8Array {\n const w=new MenuWriter();w.tag(__REQUEST_TAG__);writeMenuQuitOperation(w,value);\n const b=w.finish();decodeMenuQuitRequest(b);return b;\n}\nexport function decodeMenuQuitRequest(payload:Uint8Array):MenuQuitOperation {\n const r=new MenuReader(payload);if(r.tag()!==__REQUEST_TAG__)return menuInvalid();\n const v=readMenuQuitOperation(r);r.end();checkMenuOperation(v);return v;\n}\nexport function encodeMenuQuitReply(value:MenuQuitReply):Uint8Array {\n const v=menuRecord(value,["sequence","phase","native_intent","receipt"]);\n const w=new MenuWriter();w.tag(__REPLY_TAG__);w.u64(v.sequence);writeMenuQuitPhase(w,v.phase);w.optional(v.native_intent);writeMenuQuitReceipt(w,v.receipt);\n const b=w.finish();decodeMenuQuitReply(b);return b;\n}\nexport function decodeMenuQuitReply(payload:Uint8Array):MenuQuitReply {\n const r=new MenuReader(payload);if(r.tag()!==__REPLY_TAG__)return menuInvalid();\n const value=menuFreeze({sequence:r.u64(),phase:readMenuQuitPhase(r),native_intent:r.optional(),receipt:readMenuQuitReceipt(r)});\n r.end();checkMenuReply(value);return value;\n}\n/** Correlation is necessary but never proves current generation or admission. */\nexport function validateMenuQuitReplyForRequest(request:MenuQuitOperation,reply:MenuQuitReply):void {\n // Re-snapshot both inputs through exact closed codecs; no caller getters or extras.\n const q=decodeMenuQuitRequest(encodeMenuQuitRequest(request));\n const v=decodeMenuQuitReply(encodeMenuQuitReply(reply));\n if(q.sequence!==v.sequence)return menuInvalid();\n const r=v.receipt;\n if(r.variant==="Refused" || r.variant==="NoReceipt")return;\n const k=q.variant==="Query"?q.receipt_kind.variant:q.variant;\n const matches =\n  k==="Begin" && r.variant==="Begun" ||\n  k==="BindNative" && r.variant==="NativeBound" ||\n  k==="SweepClose" && (r.variant==="CloseRequested"||r.variant==="CloseMerged"||r.variant==="Retained") ||\n  k==="Prepare" && (r.variant==="Prepared"||r.variant==="Retained") ||\n  k==="Cancel" && (r.variant==="Canceled"||r.variant==="Retained") ||\n  k==="Commit" && (r.variant==="Accepted"||r.variant==="Retained"||r.variant==="Canceled") ||\n  k==="Settle" && r.variant==="Settled" ||\n  k==="RetireUnadmitted" && (r.variant==="RetiredUnadmitted"||r.variant==="Settled");\n if(!matches)return menuInvalid();\n if(q.variant==="Begin" && r.variant==="Begun" && q.native_intent!==r.native_intent)return menuInvalid();\n if(q.variant==="BindNative" && r.variant==="NativeBound" && q.native_intent!==r.native_intent)return menuInvalid();\n if(q.variant==="SweepClose" && (r.variant==="CloseRequested"||r.variant==="CloseMerged") &&\n    (q.window.id!==r.window.id||q.window.incarnation!==r.window.incarnation))return menuInvalid();\n if((q.variant==="Prepare"||q.variant==="SweepClose") && r.variant==="Retained" && r.prepared!==null)return menuInvalid();\n if(q.variant==="Cancel" && (r.variant==="Canceled"||r.variant==="Retained") && q.prepared!==r.prepared)return menuInvalid();\n if(q.variant==="Commit" && (r.variant==="Accepted"||r.variant==="Retained"||r.variant==="Canceled") && q.prepared!==r.prepared)return menuInvalid();\n if(q.variant==="Settle" && r.variant==="Settled" && q.outcome.variant!==r.outcome.variant)return menuInvalid();\n // A duplicate retirement at H returns the actual settled outcome, not proof of nonadmission.\n}\n\n/** A Query receipt is historical. Compare with the original immutable operation,\n * then inspect the current phase independently before any callback/effect. */\nexport function validateMenuQuitQueryReply(original:MenuQuitOperation, query:MenuQuitOperation, reply:MenuQuitReply):void {\n const o=decodeMenuQuitRequest(encodeMenuQuitRequest(original));\n const q=decodeMenuQuitRequest(encodeMenuQuitRequest(query));\n if(q.variant!=="Query" || o.variant==="Query" || q.sequence!==o.sequence || q.receipt_kind.variant!==o.variant) return menuInvalid();\n validateMenuQuitReplyForRequest(q,reply);\n validateMenuQuitReplyForRequest(o,reply);\n}\n';
+/** Render closed private MenuOnly proposal from the same Rust enum declaration ledger. */
+export function renderMenuQuitBinding(rustSource: string): string {
+  const lines = rustSource.split(/\r?\n/);
+  const enums = [
+    "MenuQuitOperation",
+    "MenuQuitReceiptKind",
+    "MenuQuitSettledOutcome",
+    "MenuQuitPhase",
+    "MenuQuitReceipt",
+    "MenuQuitRefusal",
+  ] as const;
+  const eventTag = parseNativeEnum(lines, "LifecycleEvent").findIndex(
+    (v) => v.name === "MenuQuitIntent",
+  );
+  const requestTag = parseNativeEnum(lines, "LifecycleRequest").findIndex(
+    (v) => v.name === "MenuOnly",
+  );
+  const replyTag = parseNativeEnum(lines, "LifecycleResponse").findIndex(
+    (v) => v.name === "MenuOnly",
+  );
+  const maxMatches = [
+    ...rustSource.matchAll(
+      /pub const MAX_MENU_ONLY_PAYLOAD: usize = ([0-9]+);/g,
+    ),
+  ];
+  if (maxMatches.length !== 1 || Number(maxMatches[0][1]) !== 64)
+    fail("MenuOnly requires its exact bounded envelope");
+  if (eventTag < 0 || requestTag < 0 || replyTag < 0)
+    fail("MenuOnly missing owner envelope");
+  const typeOf = (f: NativeField): string => {
+    if (f.rustType === "u64") return "bigint";
+    if (f.rustType === "Option<u64>") return "bigint | null";
+    if (f.rustType === "WindowRef") return "MenuQuitWindowRef";
+    if (f.rustType.startsWith("MenuQuit")) return f.rustType;
+    return fail("unsupported MenuOnly field " + f.rustType);
+  };
+  const write = (f: NativeField): string => {
+    const call =
+      f.rustType === "u64"
+        ? "w.u64"
+        : f.rustType === "Option<u64>"
+          ? "w.optional"
+          : f.rustType === "WindowRef"
+            ? "w.window"
+            : "write" + f.rustType;
+    const args = f.rustType.startsWith("MenuQuit") ? "w, " : "";
+    return call + "(" + args + "record." + f.name + ");";
+  };
+  const read = (f: NativeField): string => {
+    if (f.rustType === "u64") return "r.u64()";
+    if (f.rustType === "Option<u64>") return "r.optional()";
+    if (f.rustType === "WindowRef") return "r.window()";
+    return "read" + f.rustType + "(r)";
+  };
+  let generated = "";
+  for (const name of enums) {
+    const variants = parseNativeEnum(lines, name);
+    generated +=
+      "export type " +
+      name +
+      " = " +
+      variants
+        .map(
+          (v) =>
+            "{ readonly variant: " +
+            JSON.stringify(v.name) +
+            v.fields
+              .map((f) => "; readonly " + f.name + ": " + typeOf(f))
+              .join("") +
+            " }",
+        )
+        .join(" | ") +
+      ";\n";
+    generated +=
+      "function write" +
+      name +
+      "(w:MenuWriter,value:unknown):void { switch(menuVariant(value)){\n";
+    generated += variants
+      .map(
+        (v, i) =>
+          "case " +
+          JSON.stringify(v.name) +
+          ": { const record=menuRecord(value," +
+          JSON.stringify(["variant", ...v.fields.map((f) => f.name)]) +
+          "); w.tag(" +
+          i +
+          "); " +
+          v.fields.map(write).join(" ") +
+          " return; }",
+      )
+      .join("\n");
+    generated += "\ndefault: return menuInvalid(); } }\n";
+    generated +=
+      "function read" +
+      name +
+      "(r:MenuReader):" +
+      name +
+      " { switch(r.tag()){\n";
+    generated += variants
+      .map(
+        (v, i) =>
+          "case " +
+          i +
+          ": return menuFreeze({variant:" +
+          JSON.stringify(v.name) +
+          v.fields.map((f) => ", " + f.name + ":" + read(f)).join("") +
+          "});",
+      )
+      .join("\n");
+    generated += "\ndefault: return menuInvalid(); } }\n";
+  }
+  return (
+    MENU_QUIT_PRIMITIVES +
+    generated +
+    MENU_QUIT_ENVELOPES.replaceAll("__EVENT_TAG__", String(eventTag))
+      .replaceAll("__REQUEST_TAG__", String(requestTag))
+      .replaceAll("__REPLY_TAG__", String(replyTag))
+  );
+}
+
 /** Generate the private cold Init codec from the owning lifecycle declarations. */
 export function renderRuntimeProcessBinding(rustSource: string): string {
   const lines = rustSource.split(/\r?\n/);
@@ -2094,9 +2306,10 @@ export function renderRuntimeProcessBinding(rustSource: string): string {
     QuitRequested: "quit-requested",
   };
   const eventCases = events
-    .map(
-      (event, index) =>
-        `case ${index}: return ${JSON.stringify(eventNames[event.name])};`,
+    .flatMap((event, index) =>
+      event.fields.length === 0
+        ? [`case ${index}: return ${JSON.stringify(eventNames[event.name])};`]
+        : [],
     )
     .join("\n");
   const requests = parseNativeEnum(lines, "LifecycleRequest");
@@ -2126,7 +2339,7 @@ export function renderRuntimeProcessBinding(rustSource: string): string {
     ack = responses.findIndex((v) => v.name === "Initialized");
   return formatGenerated(
     `// @generated by echo-codegen.ts from keld-ipc/src/lifecycle.rs; do not edit.
-import { decodeVarint, decodePostcardStringAt, encodeVarint, encodePostcardString, kipcError, stateByteLength } from "@keld/kipc";
+import { decodeVarint, decodeU64Varint, decodePostcardStringAt, encodeVarint, encodeU64Varint, encodePostcardString, kipcError, stateByteLength, stateIsUint8Array } from "@keld/kipc";
 import { isProxy } from "node:util/types";
 export type LifecycleEventName = "ready" | "last-window-closed" | "quit-requested";
 /** Strict owning unit enum; source order alone owns postcard discriminants. */
@@ -2192,6 +2405,7 @@ export function decodeRuntimeProcessInit(payload:Uint8Array):RuntimeProcessFacts
 export function decodeRuntimeInitialized(payload:Uint8Array):void {
  if(payload.byteLength!==1 || payload[0]!==INITIALIZED) invalid();
 }
+${renderMenuQuitBinding(rustSource)}
 `,
     runtimeGeneratedPath,
   );

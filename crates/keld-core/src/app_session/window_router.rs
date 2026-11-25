@@ -32,6 +32,9 @@ use super::{
     collapse_app_results, decode, encode, with_primary_caller_locked, write_frame,
 };
 
+#[cfg(target_os = "macos")]
+mod menu_only;
+
 // Current maximum payloads: WindowEvent Created = 50 bytes, WindowResponse
 // Created/Adopted = 16, LifecycleResponse SubscribeRefused = 2. The literal
 // codec vectors and maximum Created socket test qualify the current schema.
@@ -149,6 +152,13 @@ fn original_refusal_detail(error: keld_wv::NativeNavigationRefusal) -> &'static 
     }
 }
 
+#[cfg(target_os = "macos")]
+enum MenuQuitSweep {
+    New(CloseOutcome),
+    Replay(super::menu_quit::Sweep<keld_ipc::window::WindowRef>),
+    Retained,
+}
+
 /// One optional facade service for the whole app session. None in the parent is
 /// the permanent renderer mode; current production boot constructors pass None.
 pub(super) struct WindowSession {
@@ -162,6 +172,10 @@ pub(super) struct WindowSession {
     pub(super) native_quit_ready_attempt: u32,
     #[cfg(target_os = "macos")]
     original_selection: Option<std::sync::Arc<super::original_webapp::OriginalLoadSelection>>,
+    /// Retain the actual W2 Host-qualified launch facts, not a schema number,
+    /// renderer field, provider name or copied permission assertion.
+    #[cfg(target_os = "macos")]
+    menu_only_launch_facts: Option<super::launch_facts::LaunchFacts>,
     // The one subscription owner is this live link, not the window instances.
     subscribed: Option<WindowOwner>,
     #[cfg(target_os = "macos")]
@@ -189,6 +203,8 @@ impl WindowSession {
             native_quit_ready_attempt: 0,
             #[cfg(target_os = "macos")]
             original_selection: None,
+            #[cfg(target_os = "macos")]
+            menu_only_launch_facts: None,
             subscribed: None,
             #[cfg(target_os = "macos")]
             desktop_required: false,
@@ -233,6 +249,44 @@ impl WindowSession {
     pub(super) fn original_menu_quit_selected(&self, owner: WindowOwner) -> bool {
         self.native_supported && self.original_selection.is_some() && self.subscribed == Some(owner)
     }
+    #[cfg(target_os = "macos")]
+    pub(super) fn install_menu_only_launch_facts(
+        &mut self,
+        facts: super::launch_facts::LaunchFacts,
+    ) -> Result<(), HostAppError> {
+        if !self.native_supported
+            || self.menu_only_launch_facts.is_some()
+            || !facts.menu_only_selected()
+        {
+            return Err(app_detail(
+                "MenuOnly launch admission",
+                "qualified installed launch facts and managed native facade required",
+            ));
+        }
+        self.menu_only_launch_facts = Some(facts);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn menu_only_qualified(&self) -> Result<bool, HostAppError> {
+        match &self.menu_only_launch_facts {
+            None => Ok(false),
+            Some(facts) if facts.menu_only_selected() => Ok(true),
+            Some(_) => Err(app_detail(
+                "MenuOnly launch admission",
+                "retained qualification became inconsistent",
+            )),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn menu_only_selected(&self, owner: WindowOwner) -> bool {
+        // ActivePrimaryGeneration's ledger is initialized only from the
+        // retained W2 launch qualification at actual authenticated binding.
+        // The resource graph can exist on the exact MenuOnly fixture.
+        self.native_supported && self.subscribed == Some(owner)
+    }
+
     /// A later generation cannot silently change the canonical versions already
     /// captured in the original immutable preload image/source selection.
     #[cfg(target_os = "macos")]
@@ -283,6 +337,18 @@ impl WindowSession {
     ) -> Result<super::window_registry::RendererRoute, WindowError> {
         self.admitted_renderer_window(owner, view)?;
         self.registry.renderer_route(owner, view, navigation)
+    }
+    /// Test-only observation through the existing subscribed session and registry.
+    #[cfg(all(test, target_os = "macos", debug_assertions))]
+    pub(super) fn observe_b2_open_document(
+        &self,
+        owner: WindowOwner,
+        window: keld_ipc::window::WindowRef,
+        expected: &keld_wv::wkwebview::MacNativeDocumentLease,
+    ) -> Result<keld_wv::wkwebview::MacNativeDocumentLease, WindowError> {
+        self.admitted_renderer_window(owner, expected.stamp().view())?;
+        self.registry
+            .observe_b2_open_document(owner, window, expected)
     }
     #[cfg(target_os = "macos")]
     pub(super) fn note_renderer_registered(
@@ -1028,6 +1094,7 @@ impl PrimaryRouterHandle {
         &self,
         caller: &PrimaryCallerContext,
         channel: u16,
+        menu_only: bool,
     ) -> Result<(), HostAppError> {
         // The real Ready and correlated Subscribe may arrive in either order.
         // The last completing one arms the source while the writer lock is held.
@@ -1040,6 +1107,12 @@ impl PrimaryRouterHandle {
         let session = windows
             .lock()
             .map_err(|_| app_detail("native Quit subscription", "registry lock poisoned"))?;
+        if menu_only {
+            session
+                .native_quit_source_attempt
+                .store(0, Ordering::Release);
+            return Ok(());
+        }
         if session.native_quit_ready_attempt == caller.attempt
             && session
                 .original_menu_quit_selected(WindowOwner::new(caller.identity, caller.attempt))
@@ -1141,8 +1214,15 @@ impl PrimaryRouterHandle {
                 )
             })();
             #[cfg(target_os = "macos")]
-            let result =
-                result.and_then(|()| self.arm_native_quit_on_window_subscribe(caller, channel));
+            let result = result.and_then(|()| {
+                self.arm_native_quit_on_window_subscribe(
+                    caller,
+                    channel,
+                    current
+                        .as_ref()
+                        .is_some_and(|active| active.menu_quit.is_some()),
+                )
+            });
             self.finish_window_write(current, failed, result)
         });
         if let Some(attempt) = failed {
@@ -1223,6 +1303,134 @@ impl PrimaryRouterHandle {
             result
         }
     }
+    /// New wire admission is deliberately absent. The G1/G2 dispatcher must
+    /// hold the same shutdown/current/windows fence as `window_request_locked`.
+    /// Use the existing registry and its exact physical close sequence.
+    #[cfg(target_os = "macos")]
+    fn menu_quit_sweep_locked(
+        session: &mut WindowSession,
+        active: &mut ActivePrimaryGeneration,
+        sequence: u64,
+        window: keld_ipc::window::WindowRef,
+    ) -> Result<MenuQuitSweep, super::menu_quit::Refusal> {
+        use super::menu_quit::{Refusal, Sweep, SweepAdmission};
+        let caller = owner(active);
+        if !session.native_supported || session.subscribed != Some(caller) {
+            return Err(Refusal::OwnerUnavailable);
+        }
+        let ledger = active.menu_quit.as_mut().ok_or(Refusal::OwnerUnavailable)?;
+        match ledger.sweep_admission(sequence, window, std::time::Instant::now())? {
+            SweepAdmission::Replay(receipt) => Ok(MenuQuitSweep::Replay(receipt)),
+            SweepAdmission::Retained => Ok(MenuQuitSweep::Retained),
+            SweepAdmission::Admit => {
+                let outcome = session
+                    .registry
+                    .request_close(caller, window)
+                    .map_err(|_| Refusal::CloseUnavailable)?;
+                match outcome {
+                    CloseOutcome::Requested {
+                        close_seq,
+                        fact: Some(_),
+                    } => {
+                        ledger.record_sweep(sequence, Sweep { window, close_seq })?;
+                        // Existing ordered window publication owner emits this
+                        // actual fact before the new lifecycle response.
+                        Ok(MenuQuitSweep::New(outcome))
+                    }
+                    CloseOutcome::Merged { .. } | CloseOutcome::AlreadyClosing => {
+                        ledger.retain_unowned_close(sequence, window)?;
+                        Ok(MenuQuitSweep::Retained)
+                    }
+                    _ => Err(Refusal::CloseUnavailable),
+                }
+            }
+        }
+    }
+
+    /// Same lock cut. Native-owner eligibility is a private fact from the
+    /// qualified G2 native owner, not a caller/wire Boolean. Do not enable
+    /// `MenuOnly` until that owner is wired and its quiescence proof exists.
+    #[cfg(target_os = "macos")]
+    fn menu_quit_prepare_locked(
+        session: &WindowSession,
+        active: &mut ActivePrimaryGeneration,
+        sequence: u64,
+        native_work_clear: bool,
+    ) -> Result<super::menu_quit::Snapshot<keld_ipc::window::WindowRef>, super::menu_quit::Refusal>
+    {
+        use super::menu_quit::Refusal;
+        if !session.native_supported || session.subscribed != Some(owner(active)) {
+            return Err(Refusal::OwnerUnavailable);
+        }
+        active
+            .menu_quit
+            .as_mut()
+            .ok_or(Refusal::OwnerUnavailable)?
+            .prepare(
+                sequence,
+                native_work_clear && session.registry.menu_quit_zero(),
+                std::time::Instant::now(),
+            )
+    }
+
+    /// Called by the authenticated Commit reader after its reversible FS wait,
+    /// or the independently progressing cutoff owner. The closure must observe
+    /// existing native-owner eligibility at this lock cut. No new wire/native
+    /// dispatch is activated until the owner review admits it.
+    #[cfg(target_os = "macos")]
+    fn menu_quit_reserve_cut(
+        &self,
+        caller: &PrimaryCallerContext,
+        sequence: u64,
+        prepared: u64,
+        native_work_clear: impl FnOnce(&ActivePrimaryGeneration, &WindowSession) -> bool,
+    ) -> Result<super::menu_quit::Phase, super::menu_quit::Refusal> {
+        use super::menu_quit::Refusal;
+        let _transition = self.shutdown.transition_guard();
+        if !self.shutdown.is_running() {
+            return Err(Refusal::OwnerUnavailable);
+        }
+        let mut current = self.current.lock().map_err(|_| Refusal::OwnerUnavailable)?;
+        let active = current
+            .as_mut()
+            .filter(|active| {
+                active.attempt == caller.attempt
+                    && active.identity == caller.identity
+                    && std::sync::Arc::ptr_eq(&active.reader_stop, &caller.reader_stop)
+                    && !caller.reader_stop.load(Ordering::Acquire)
+            })
+            .ok_or(Refusal::OwnerUnavailable)?;
+        let windows = self.windows.as_ref().ok_or(Refusal::OwnerUnavailable)?;
+        let session = windows.lock().map_err(|_| Refusal::OwnerUnavailable)?;
+        if !session.native_supported || session.subscribed != Some(owner(active)) {
+            return Err(Refusal::OwnerUnavailable);
+        }
+        let census_zero = session.registry.menu_quit_zero() && native_work_clear(active, &session);
+        let fs_drained = match self.fs.as_ref() {
+            None => true,
+            Some(weak) => weak
+                .upgrade()
+                .ok_or(Refusal::OwnerUnavailable)?
+                .menu_quit_fs_settled(active.attempt)
+                .map_err(|_| Refusal::OwnerUnavailable)?,
+        };
+        let ledger = active.menu_quit.as_mut().ok_or(Refusal::OwnerUnavailable)?;
+        ledger.finish_commit(
+            sequence,
+            prepared,
+            std::time::Instant::now(),
+            super::menu_quit::CommitCut {
+                running: true,
+                census_zero,
+                fs_drained,
+            },
+            || self.shutdown.reserve_menu_only_guarded(),
+        )
+        // A Committed result owns the actual existing irreversible reserve.
+        // G2 must enter the shared existing post-reserve tail exactly once;
+        // do not call legacy lifecycle_quit again or emit Accepted here.
+    }
+
     fn window_request_locked(
         &self,
         session: &mut WindowSession,
@@ -1446,6 +1654,12 @@ impl PrimaryRouterHandle {
                 let _ = registry;
             },
         );
+        #[cfg(target_os = "macos")]
+        if matches!(outcome, Ok(CloseOutcome::Vetoed))
+            && let Some(ledger) = active.menu_quit.as_mut()
+        {
+            ledger.veto_applied(super::menu_quit::Sweep { window, close_seq });
+        }
         #[cfg(not(target_os = "macos"))]
         let availability = Ok(());
         #[cfg(target_os = "macos")]
@@ -1927,6 +2141,15 @@ impl PrimaryRouterHandle {
         #[cfg(not(target_os = "macos"))] _resources: WindowBuildResources,
         failed: &mut Option<u32>,
     ) -> Result<(), HostAppError> {
+        // Both Create and CreateWithPreload converge here after admission
+        // under transition/current/registry, including adoption. A later
+        // build failure must never restore this attempt's Prepare token.
+        #[cfg(target_os = "macos")]
+        if outcome.is_ok()
+            && let Some(ledger) = active.menu_quit.as_mut()
+        {
+            ledger.create_admitted();
+        }
         match outcome {
             Ok(CreateOutcome::Build {
                 build,
@@ -2149,6 +2372,15 @@ impl PrimaryRouterHandle {
             }
             AppWindowEvent::WindowReleased { view } => {
                 let outcome = session.registry.native_released(view);
+                #[cfg(target_os = "macos")]
+                if let Some(fact) = outcome.fact.as_ref()
+                    && let WindowEvent::Destroyed { window } = &fact.event
+                    && let Some(active) = current.as_mut()
+                    && owner(active) == fact.owner
+                    && let Some(ledger) = active.menu_quit.as_mut()
+                {
+                    ledger.physical_release(*window);
+                }
                 window_released_locked(
                     current,
                     subscribed,

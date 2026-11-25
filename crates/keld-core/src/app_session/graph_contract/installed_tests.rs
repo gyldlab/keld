@@ -622,3 +622,19 @@ fn retained_graph_parser_is_closed_and_does_not_normalize_duplicate_or_unsorted_
         );
     }
 }
+
+#[test]
+fn menu_only_measurement_reuses_independent_graph_receipts_and_rejects_mutation() {
+    let fixture = Fixture::new();
+    let graph = fixture.admitted();
+    let expected = approved();
+    let actual = graph
+        .menu_only_package_pins()
+        .expect("rechecked actual graph inputs");
+    assert_eq!(actual.package_manifest, expected.expected_package_sha256);
+    assert_eq!(actual.npm_lock, expected.expected_lock_sha256);
+    assert_eq!(actual.providers, expected.expected_package_trees);
+    // A retained graph cannot mint a new measured tuple from a changed file.
+    fs::write(fixture.root.join("package-lock.json"), b"changed").expect("owned fixture mutation");
+    assert!(graph.menu_only_package_pins().is_err());
+}

@@ -46,6 +46,9 @@ block2 = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+# GH1404 private test-only compilation: no shipping feature or dependency change.
+nix = { workspace = true }
+objc2-app-kit = { workspace = true, features = ["NSScrollView", "NSTextView", "NSText"] }
 # Actual Foundation metadata fixtures reuse the existing workspace pin; test-only constructor feature.
 objc2-foundation = { workspace = true, features = ["NSDictionary"] }
 

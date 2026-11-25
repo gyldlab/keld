@@ -172,3 +172,40 @@ fn original_graph_config_rejects_noncanonical_source_before_any_packaging() {
         .expect("write complete expected data");
     refused_without_output(source.path(), "keld.config.ts rendererSource");
 }
+
+#[test]
+fn selected_static_qualification_refuses_before_permissions_or_output() {
+    for selected in [false, true] {
+        let fixture = tempfile::tempdir().expect("isolated graph project");
+        let root = fixture.path();
+        write_inputs(root);
+        fs::write(root.join("keld.config.ts"), renderer_source_app()).expect("write graph app");
+        let ordinary = graph_source_build();
+        let source = if selected {
+            ordinary.replace(
+                "graphSource:{",
+                "graphSource:{qualification:'menu-only-static-v1',",
+            )
+        } else {
+            ordinary
+        };
+        fs::write(root.join("keld.build.ts"), source).expect("write graph build");
+        // The missing policy is an independent observable of the next ordinary boundary.
+        fs::remove_file(root.join("keld.permissions.jsonc")).expect("remove policy");
+        let expected = if selected {
+            "menu-only-static-v1 qualification is not enabled for normal builds"
+        } else {
+            "no default policy is synthesized"
+        };
+        refused_without_output(root, expected);
+        let mut entries = fs::read_dir(root)
+            .expect("read fixture after refusal")
+            .map(|entry| entry.expect("fixture entry").file_name())
+            .collect::<Vec<_>>();
+        entries.sort();
+        assert_eq!(
+            entries,
+            ["keld.build.ts", "keld.config.ts"].map(std::ffi::OsString::from)
+        );
+    }
+}
