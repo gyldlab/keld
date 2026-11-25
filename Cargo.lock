@@ -1558,6 +1558,7 @@ name = "keld-core"
 version = "0.0.1"
 dependencies = [
  "core-foundation",
+ "ed25519-dalek",
  "getrandom 0.4.3",
  "keld-guard",
  "keld-ipc",
@@ -1569,6 +1570,7 @@ dependencies = [
  "nix",
  "objc2",
  "objc2-foundation",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
