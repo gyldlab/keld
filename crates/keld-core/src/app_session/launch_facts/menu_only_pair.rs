@@ -3,6 +3,10 @@
 //! and separately approved expected pins; caller facts are never a trust root.
 use sha2::{Digest, Sha256};
 
+// Disabled C1 verification extraction. No installed admission or reader route.
+#[cfg(test)]
+mod c1_verifier;
+
 /// Fixed digest order for a versioned, non-self-referential pairing receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app_session) struct MenuOnlyPairPins {
