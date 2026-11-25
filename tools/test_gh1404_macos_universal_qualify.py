@@ -145,6 +145,26 @@ class QualificationContracts(unittest.TestCase):
         self.native.on_bun_verify = lambda: self.bun.write_bytes(b"replaced after input pin")
         self.assert_refusal("changed during native preflight")
 
+    def test_same_byte_leaf_link_during_preflight_refused(self) -> None:
+        def mutate() -> None:
+            retained = self.root / "retained-bun"
+            self.bun.rename(retained)
+            self.bun.symlink_to(retained)
+        self.native.on_bun_verify = mutate
+        self.assert_refusal("symlink")
+
+    def test_executable_mode_removal_during_preflight_refused(self) -> None:
+        self.native.on_bun_verify = lambda: self.bun.chmod(0o644)
+        self.assert_refusal("not executable")
+
+    def test_same_byte_parent_link_during_preflight_refused(self) -> None:
+        def mutate() -> None:
+            retained = self.root / "retained-helpers"
+            self.bun.parent.rename(retained)
+            self.bun.parent.symlink_to(retained, target_is_directory=True)
+        self.native.on_bun_verify = mutate
+        self.assert_refusal("parent is linked")
+
     def test_self_consistent_plist_digest_is_insufficient(self) -> None:
         foreign = "ef" * 32
         self.write_plist(signed_bun=foreign)

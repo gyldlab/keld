@@ -169,6 +169,15 @@ def _archs(file: Path, runner: Callable[..., subprocess.CompletedProcess[bytes]]
     return sorted(tokens)
 
 
+def _require_bundle_shape(app: Path, host: Path, bun: Path, info: Path) -> None:
+    require(app.name.endswith(".app") and app.is_dir() and not app.is_symlink(), "invalid .app root")
+    for parent in (app / "Contents", host.parent, bun.parent):
+        require(parent.is_dir() and not parent.is_symlink(),
+                f"bundle executable parent is linked or missing: {parent.name}")
+    for file, executable in ((host, True), (bun, True), (info, False)):
+        _pin_regular(file, executable=executable)
+
+
 def verify_bundle(app: Path, receipt: Mapping[str, object], source_commit: str,
                   runner: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run) -> dict[str, object]:
     """Compare signed output to qualified external pins; no application execution."""
@@ -177,11 +186,7 @@ def verify_bundle(app: Path, receipt: Mapping[str, object], source_commit: str,
     host = app / "Contents/MacOS/keld-host"
     bun = app / "Contents/Helpers/bun"
     info = app / "Contents/Info.plist"
-    for parent in (app / "Contents", host.parent, bun.parent):
-        require(parent.is_dir() and not parent.is_symlink(),
-                f"bundle executable parent is linked or missing: {parent.name}")
-    for file, executable in ((host, True), (bun, True), (info, False)):
-        _pin_regular(file, executable=executable)
+    _require_bundle_shape(app, host, bun, info)
     # Core's strict XML parser and Apple Security.framework are still authoritative.
     with info.open("rb") as stream:
         document = stream.read(65537)
@@ -223,9 +228,14 @@ def verify_bundle(app: Path, receipt: Mapping[str, object], source_commit: str,
     require(bool(entitlements), "Bun lacks independently pinned entitlements")
     require(hashlib.sha256(entitlements).hexdigest() == receipt["bunEntitlementsSha256"],
             "Bun entitlements differ from qualified signed input")
+    # Recheck path shape as well as content: equal bytes alone do not preserve
+    # executable mode or the no-symlink contract. These observations still
+    # require an independently controlled, stable app copy.
+    _require_bundle_shape(app, host, bun, info)
     require(_digest(host) == host_hash and _digest(bun) == bun_hash
             and _digest(info) == metadata_hash,
             "signed bundle files changed during native preflight")
+    _require_bundle_shape(app, host, bun, info)
     return {"status": "signed-bundle-preflight-only", "target": receipt["target"],
             "sourceCommit": source_commit,
             "hostInputSha256": receipt["hostInputSha256"],
