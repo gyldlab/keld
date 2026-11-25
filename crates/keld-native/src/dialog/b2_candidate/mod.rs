@@ -1,16 +1,32 @@
-//! Private compilation/fixture candidate, excluded from every non-test build.
-//! Host authentication and proposed purpose-specific authority are not active.
+//! Private compilation/fixture candidate. Only the fixed inert observation
+//! crosses crates in explicitly eligible debug fixtures; no authority is active.
 #![forbid(unsafe_code)]
 #![allow(dead_code)] // The AppKit adapters compile; no panel is presented in tests.
+#[cfg(all(
+    feature = "b2-composition-test",
+    debug_assertions,
+    keld_native_b2_composition_eligible
+))]
+mod composition_fixture;
 mod frame;
 mod retained;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
 mod ui;
+#[cfg(all(
+    feature = "b2-composition-test",
+    debug_assertions,
+    keld_native_b2_composition_eligible
+))]
+pub use composition_fixture::observe_b2_composition_fixture;
 
+#[cfg(test)]
 use super::{DialogReplyV1, macos_file::MacFilePanel};
 use frame::{MAX_PAYLOAD, digest};
-use keld_ipc::{IpcError, frame::CorrelationId, window::WindowRef};
+#[cfg(test)]
+use keld_ipc::IpcError;
+use keld_ipc::{frame::CorrelationId, window::WindowRef};
 use retained::{
     Capture, CreatedOrdinary, Effect, Lineage, MAX_RECOVERIES, MAX_RETAINED_FRAME_BYTES,
     ObjectDisplay, PreparedExisting,
@@ -142,6 +158,7 @@ enum Discovery {
     Hint(PathBuf),
 }
 
+#[cfg(test)]
 fn native_error() -> IpcError {
     IpcError::Protocol {
         detail: "B2 candidate discovery invalid",
@@ -150,6 +167,7 @@ fn native_error() -> IpcError {
 
 // Adapter for exact existing MacFilePanel. The only source of a native discovery
 // is its existing physical-drain outcome. This is deliberately path-only.
+#[cfg(test)]
 fn poll_picker(panel: &mut MacFilePanel, purpose: Purpose) -> Result<Option<Discovery>, IpcError> {
     let Some(reply) = panel.poll_outcome()? else {
         return Ok(None);

@@ -1,5 +1,5 @@
 //! Nonselected Core-side observation proof. No B2 admission or effect route.
-//! The real Native machine remains private to its own crate's unit tests.
+//! Native's separate fixed model fixture exposes no effect or authentication API.
 //! A document fixture models a native lease; it is not OS acceptance.
 
 use super::{options, original, with_manifest};
@@ -180,4 +180,14 @@ fn b2_core_boundary_retirement_waits_for_matching_modeled_drain()
     );
     assert!(session.fully_drained());
     Ok(())
+}
+
+// This is a cross-crate linkage test of the same private Native Machine, not
+// a positive Core admission. The actual fixture caller still refuses above.
+#[test]
+fn b2_core_links_only_the_inert_native_observation_fixture() {
+    assert_eq!(
+        keld_native::dialog::observe_b2_composition_fixture(),
+        Ok(())
+    );
 }

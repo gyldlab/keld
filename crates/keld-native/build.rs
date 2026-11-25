@@ -1,11 +1,13 @@
-//! Registers the native acceptance-observer cfg and admits only explicit macOS
-//! dev-profile builds; Rust debug assertions separately gate operational support.
+//! Registers private native fixture cfgs for explicit macOS dev-profile builds.
+//! Rust debug assertions separately gate availability.
 
 #[cfg(not(test))]
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(keld_native_fs_observer_eligible)");
+    println!("cargo:rustc-check-cfg=cfg(keld_native_b2_composition_eligible)");
     for name in [
         "CARGO_FEATURE_FS_ACCEPTANCE_OBSERVER",
+        "CARGO_FEATURE_B2_COMPOSITION_TEST",
         "CARGO_CFG_TARGET_OS",
         "PROFILE",
     ] {
@@ -17,6 +19,13 @@ fn main() {
         std::env::var("PROFILE").ok().as_deref(),
     ) {
         println!("cargo:rustc-cfg=keld_native_fs_observer_eligible");
+    }
+    if eligible(
+        std::env::var_os("CARGO_FEATURE_B2_COMPOSITION_TEST").is_some(),
+        std::env::var("CARGO_CFG_TARGET_OS").ok().as_deref(),
+        std::env::var("PROFILE").ok().as_deref(),
+    ) {
+        println!("cargo:rustc-cfg=keld_native_b2_composition_eligible");
     }
 }
 

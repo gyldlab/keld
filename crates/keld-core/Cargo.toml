@@ -54,6 +54,10 @@ keld-update = { workspace = true }
 windows-permissions = { workspace = true }
 windows-sys = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# GH1404: observation only, with the Native owner's explicit debug eligibility.
+keld-native = { workspace = true, features = ["b2-composition-test"] }
+
 [dev-dependencies]
 # #528 T5: the guarded router tests digest their permissions manifest on every
 # OS. `sha2` is already in each OS's build graph (keld-guard, keld-ipc), and is

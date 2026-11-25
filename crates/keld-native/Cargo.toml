@@ -11,6 +11,8 @@ authors.workspace = true
 [features]
 default = []
 fs-acceptance-observer = []
+# GH1404: private no-effect composition fixture, never forwarded by shipping targets.
+b2-composition-test = ["dep:nix"]
 
 [dependencies]
 cap-fs-ext = { workspace = true }
@@ -30,6 +32,8 @@ serde_json.workspace = true
 windows-sys = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Existing pin, only for the explicitly eligible private B2 Machine fixture.
+nix = { workspace = true, optional = true }
 objc2-authentication-services = { workspace = true, features = ["std", "ASFoundation", "ASWebAuthenticationSession", "ASWebAuthenticationSessionCallback", "block2"] }
 # GH478 uses the already pinned typed AppKit package for a real retained
 # NSAlert sheet, never dynamic selectors/another native framework or crate.

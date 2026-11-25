@@ -15,9 +15,39 @@ pub mod macos_file;
 #[cfg(target_os = "macos")]
 pub mod macos_message;
 
-// Isolated GH1404 prototype: no production route or permission.
-#[cfg(all(target_os = "macos", test))]
+// A request for the fixture outside the reviewed profile fails closed.
+#[cfg(all(
+    feature = "b2-composition-test",
+    not(all(
+        target_os = "macos",
+        debug_assertions,
+        keld_native_b2_composition_eligible
+    ))
+))]
+compile_error!("b2-composition-test requires an explicit macOS dev-profile debug build");
+
+// The Machine remains private; only its fixed no-effect fixture may cross crates.
+#[cfg(all(
+    target_os = "macos",
+    any(
+        test,
+        all(
+            feature = "b2-composition-test",
+            debug_assertions,
+            keld_native_b2_composition_eligible
+        )
+    )
+))]
 mod b2_candidate;
+
+#[doc(hidden)]
+#[cfg(all(
+    target_os = "macos",
+    feature = "b2-composition-test",
+    debug_assertions,
+    keld_native_b2_composition_eligible
+))]
+pub use b2_candidate::observe_b2_composition_fixture;
 
 use std::collections::HashSet;
 use std::fmt;
