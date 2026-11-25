@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use keld_core::{LiteralConfigValue, literal_config_from_ts};
 
-use super::BuildError;
+use super::{BuildError, LOCAL_BUILD_TARGET};
 
 /// Values captured once from the application's shared authoring source.
 #[derive(Debug)]
@@ -378,14 +378,8 @@ pub(super) fn parse_build(source: &str) -> Result<LocalBuildConfig, BuildError> 
     let phase = "keld.build.ts";
     let mut root = fields(source, phase)?;
     let target = required_text(&mut root, "target", phase)?;
-    if !matches!(
-        target.as_str(),
-        "macos-arm64" | "macos-x64" | "macos-universal"
-    ) {
-        return Err(invalid(
-            phase,
-            "target must be macos-arm64, macos-x64 or macos-universal",
-        ));
+    if target != LOCAL_BUILD_TARGET {
+        return Err(invalid(phase, "target must be exactly macos-arm64"));
     }
     if required_text(&mut root, "signing", phase)? != "adhoc-local" {
         return Err(invalid(phase, "signing must be exactly 'adhoc-local'"));
@@ -493,8 +487,8 @@ mod tests {
         assert_eq!(parsed.resources.len(), 0);
         for target in ["macos-x64", "macos-universal"] {
             assert!(
-                parse_build(&build().replace("macos-arm64", target)).is_ok(),
-                "supported target {target} must parse as inert pinned input"
+                parse_build(&build().replace("macos-arm64", target)).is_err(),
+                "target {target} is outside approved local build scope"
             );
         }
         for source in [

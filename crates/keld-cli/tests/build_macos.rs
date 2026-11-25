@@ -3,10 +3,15 @@
 #![cfg(target_os = "macos")]
 #![allow(clippy::expect_used)] // Integration fixture setup failures must fail the test.
 
+#[cfg(target_arch = "aarch64")]
 use std::fs;
+#[cfg(target_arch = "aarch64")]
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
+#[cfg(target_arch = "aarch64")]
+use std::process::Output;
 
+#[cfg(target_arch = "aarch64")]
 fn build_source() -> String {
     format!(
         "export default {{target:'macos-arm64',signing:'adhoc-local',bundleVersion:'2',minimumSystemVersion:'14.0',resources:[],host:{{path:'host',sha256:'{}',version:'1'}},bun:{{path:'bun',sha256:'{}',version:'2'}},outDir:'output'}} as const;",
@@ -15,6 +20,7 @@ fn build_source() -> String {
     )
 }
 
+#[cfg(target_arch = "aarch64")]
 fn write_inputs(root: &Path) {
     fs::write(
         root.join("keld.config.ts"),
@@ -29,10 +35,12 @@ fn write_inputs(root: &Path) {
     .expect("write permission authoring");
 }
 
+#[cfg(target_arch = "aarch64")]
 fn renderer_source_app() -> &'static str {
     "export default {name:'Demo',id:'dev.example.demo',version:'1.2.3',entry:'src/main.ts',initialWindow:'none',rendererSource:{root:'client/views',entry:'editor/main.html'}} as const;"
 }
 
+#[cfg(target_arch = "aarch64")]
 fn graph_source_build() -> String {
     let declaration = format!(
         "graphSource:{{packageSha256:'{}',lockSha256:'{}',providerTrees:{{electron:'{}',api:'{}',kipc:'{}'}},preload:{{path:'startup/verified-preload.js',sha256:'{}'}}}},",
@@ -46,6 +54,7 @@ fn graph_source_build() -> String {
     build_source().replace("outDir:'output'", &(declaration + "outDir:'output'"))
 }
 
+#[cfg(target_arch = "aarch64")]
 fn build(root: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_keld"))
         .args(["build", "--target", "macos-arm64"])
@@ -55,23 +64,40 @@ fn build(root: &Path) -> Output {
 }
 
 #[test]
-fn closed_cli_target_and_inert_authoring_target_must_match_before_any_runtime_io() {
-    let mismatch = tempfile::tempdir().expect("isolated mismatched-target project");
-    write_inputs(mismatch.path());
-    let result = Command::new(env!("CARGO_BIN_EXE_keld"))
-        .args(["build", "--target", "macos-x64"])
-        .current_dir(mismatch.path())
-        .output()
-        .expect("native build CLI");
-    assert_eq!(result.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&result.stderr).contains("command target and keld.build.ts target"),
-        "target disagreement must refuse: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert!(!mismatch.path().join("output").exists());
+fn nonapproved_command_targets_refuse_before_authoring_or_output() {
+    let root = tempfile::tempdir().expect("isolated target refusal project");
+    for target in ["macos-x64", "macos-universal"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_keld"))
+            .args(["build", "--target", target])
+            .current_dir(root.path())
+            .output()
+            .expect("native build CLI");
+        assert_eq!(result.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&result.stderr)
+                .contains("unsupported macOS architecture target")
+        );
+        assert!(!root.path().join("output").exists());
+        assert!(!root.path().join(".keld/dev").exists());
+    }
 }
 
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn nonapproved_authoring_targets_refuse_before_output() {
+    for target in ["macos-x64", "macos-universal"] {
+        let root = tempfile::tempdir().expect("isolated target refusal project");
+        write_inputs(root.path());
+        fs::write(
+            root.path().join("keld.build.ts"),
+            build_source().replace("macos-arm64", target),
+        )
+        .expect("write nonapproved target");
+        refused_without_output(root.path(), "target must be exactly macos-arm64");
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
 fn refused_without_output(root: &Path, expected: &str) {
     let result = build(root);
     assert_eq!(
@@ -92,6 +118,7 @@ fn refused_without_output(root: &Path, expected: &str) {
     );
 }
 
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn missing_or_nonliteral_config_refuses_before_output_and_dev_staging() {
     let missing = tempfile::tempdir().expect("tempdir");
@@ -109,6 +136,7 @@ fn missing_or_nonliteral_config_refuses_before_output_and_dev_staging() {
     refused_without_output(dynamic.path(), "KELD-CORE-035");
 }
 
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn invalid_canonical_app_id_and_explicit_strict_refuse_before_pack() {
     let id = tempfile::tempdir().expect("tempdir");
@@ -130,6 +158,7 @@ fn invalid_canonical_app_id_and_explicit_strict_refuse_before_pack() {
     refused_without_output(strict.path(), "Strict containment");
 }
 
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn absent_profile_refuses_and_does_not_default_to_legacy_or_stage_dev() {
     let missing = tempfile::tempdir().expect("tempdir");
@@ -139,6 +168,7 @@ fn absent_profile_refuses_and_does_not_default_to_legacy_or_stage_dev() {
     refused_without_output(missing.path(), "explicit root /profile");
 }
 
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn missing_policy_and_unsupported_signing_refuse_without_mutation() {
     let missing = tempfile::tempdir().expect("tempdir");
@@ -156,6 +186,7 @@ fn missing_policy_and_unsupported_signing_refuse_without_mutation() {
     refused_without_output(signing.path(), "adhoc-local");
 }
 
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn graph_source_must_be_paired_before_pack_writes_an_artifact() {
     let app_only = tempfile::tempdir().expect("isolated source-only project");
@@ -177,6 +208,7 @@ fn graph_source_must_be_paired_before_pack_writes_an_artifact() {
     refused_without_output(build_only.path(), "must be provided together");
 }
 
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn original_graph_config_rejects_noncanonical_source_before_any_packaging() {
     let source = tempfile::tempdir().expect("isolated noncanonical source");
@@ -189,4 +221,19 @@ fn original_graph_config_rejects_noncanonical_source_before_any_packaging() {
     fs::write(source.path().join("keld.build.ts"), graph_source_build())
         .expect("write complete expected data");
     refused_without_output(source.path(), "keld.config.ts rendererSource");
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[test]
+fn unsupported_native_host_refuses_arm64_before_authoring() {
+    let root = tempfile::tempdir().expect("isolated unsupported host project");
+    let result = Command::new(env!("CARGO_BIN_EXE_keld"))
+        .args(["build", "--target", "macos-arm64"])
+        .current_dir(root.path())
+        .output()
+        .expect("native build CLI");
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("native macOS tooling on arm64"));
+    assert!(!root.path().join("output").exists());
+    assert!(!root.path().join(".keld/dev").exists());
 }
