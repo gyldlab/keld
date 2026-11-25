@@ -646,7 +646,9 @@ impl std::error::Error for ManifestError {}
 /// Parsed `keld.permissions.jsonc`.
 ///
 /// The optional root `profile` declares strict or legacy; it grants no capability.
-/// Unrelated unknown keys stay ignored. Reserved window `web` metadata accepts
+/// Unrelated unknown keys stay ignored. The build-only `qualification` field
+/// is refused at the root, app, named window and named role policy locations.
+/// Reserved window `web` metadata accepts
 /// only the closed named CSP selector; unknown web capabilities are refused.
 /// v0 evaluate reads
 /// `app.<group>.<action>` string arrays as path/host scopes.
@@ -728,7 +730,8 @@ pub fn json_pointer_for(capability: &str) -> String {
 /// Returns [`ManifestError::TooLarge`] when `text` exceeds 64 KiB, or
 /// [`ManifestError::Parse`] when the comment-stripped text is ambiguous,
 /// malformed, not a JSON object, or contains an invalid/misplaced explicit
-/// security-profile declaration. Returns [`ManifestError::InvalidAuthScope`]
+/// security-profile declaration, or a reserved build-only qualification field.
+/// Returns [`ManifestError::InvalidAuthScope`]
 /// for auth issuer grants containing `**` or C0/DEL/C1 controls.
 pub fn parse_manifest(text: &str) -> Result<PermissionsManifest, ManifestError> {
     ensure_manifest_size(text.len(), None)?;

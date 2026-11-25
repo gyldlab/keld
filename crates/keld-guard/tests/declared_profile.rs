@@ -164,3 +164,84 @@ fn unrelated_profile_names_and_missing_declaration_remain_accepted() {
         parse_manifest(input).expect("unrelated fields and identifiers must not become overrides");
     }
 }
+
+#[test]
+fn qualification_is_reserved_for_build_authoring() {
+    for input in [
+        r#"{"profile":"legacy","qualification":"menu-only-static-v1"}"#,
+        r#"{"qualification":null}"#,
+        r#"{"qualification":false}"#,
+        r#"{"qualification":{}}"#,
+        r#"{"qualification":"ordinary"}"#,
+        r#"{/* reserved field */"qualification":[]}"#,
+    ] {
+        let error = parse_manifest(input).expect_err("qualification is not a permission field");
+        assert!(
+            matches!(error, ManifestError::Parse { .. }),
+            "{input}: {error:?}"
+        );
+        assert_eq!(error.code(), "KELD-GUARD005", "{input}");
+        assert!(
+            error.to_string().contains("graphSource.qualification"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn qualification_is_refused_at_app_policy_location() {
+    assert_reserved_qualification(r#"{"app":{"qualification":null}}"#);
+}
+
+#[test]
+fn qualification_is_refused_at_window_policy_location() {
+    assert_reserved_qualification(r#"{"windows":{"main":{"qualification":false}}}"#);
+}
+
+#[test]
+fn qualification_is_refused_at_role_policy_location() {
+    assert_reserved_qualification(
+        r#"{"roles":{"primary":{"qualification":"menu-only-static-v1"}}}"#,
+    );
+}
+
+fn assert_reserved_qualification(input: &str) {
+    let result = parse_manifest(input);
+    assert!(
+        matches!(&result, Err(ManifestError::Parse { .. })),
+        "{input}: {result:?}"
+    );
+    assert!(
+        result.is_err_and(|error| error.code() == "KELD-GUARD005"
+            && error.to_string().contains("graphSource.qualification")),
+        "{input}: expected reserved-field diagnostic"
+    );
+}
+
+#[test]
+fn ordinary_permissions_and_unrelated_metadata_remain_accepted() {
+    for (input, expected) in [
+        ("{}", None),
+        (
+            r#"{"windows":{"qualification":{}},"roles":{"qualification":{}}}"#,
+            None,
+        ),
+        (r#"{"app":{"auth":{"description":"qualification"}}}"#, None),
+        (r#"{"unknown":{"qualification":true}}"#, None),
+        (
+            r#"{"profile":"legacy","unknown":true}"#,
+            Some(DeclaredProfile::Legacy),
+        ),
+        (
+            r#"{"profile":"strict","metadata":{"qualification":"unrelated"}}"#,
+            Some(DeclaredProfile::Strict),
+        ),
+    ] {
+        assert_eq!(
+            parse_manifest(input)
+                .expect("ordinary policy")
+                .declared_profile(),
+            expected
+        );
+    }
+}

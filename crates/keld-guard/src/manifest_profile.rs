@@ -55,35 +55,50 @@ pub(super) fn validate_root(value: &Value) -> Result<(), &'static str> {
             "the permissions manifest must be a JSON object, not a positional array or scalar",
         );
     };
-    if root
-        .get("app")
-        .and_then(Value::as_object)
-        .is_some_and(|app| app.contains_key("profile"))
-    {
-        return Err("/app/profile is not a security-profile location; use only root /profile");
+    // This exact selector belongs to build authoring, not permission policy.
+    // Refuse its presence before Serde can discard an unknown root field.
+    if root.contains_key("qualification") {
+        return Err(
+            "root /qualification is not a permissions field; use only keld.build.ts graphSource.qualification",
+        );
     }
-    for (collection, detail) in [
+    if let Some(app) = root.get("app").and_then(Value::as_object) {
+        if app.contains_key("profile") {
+            return Err("/app/profile is not a security-profile location; use only root /profile");
+        }
+        if app.contains_key("qualification") {
+            return Err(
+                "/app/qualification is not a permissions field; use only keld.build.ts graphSource.qualification",
+            );
+        }
+    }
+    for (collection, profile_detail, qualification_detail) in [
         (
             "windows",
             "/windows/<window>/profile is not a security-profile location; use only root /profile",
+            "/windows/<window>/qualification is not a permissions field; use only keld.build.ts graphSource.qualification",
         ),
         (
             "roles",
             "/roles/<role>/profile is not a security-profile location; use only root /profile",
+            "/roles/<role>/qualification is not a permissions field; use only keld.build.ts graphSource.qualification",
         ),
     ] {
-        if root
-            .get(collection)
-            .and_then(Value::as_object)
-            .is_some_and(|members| {
-                members.values().any(|member| {
-                    member
-                        .as_object()
-                        .is_some_and(|object| object.contains_key("profile"))
-                })
-            })
-        {
-            return Err(detail);
+        if let Some(members) = root.get(collection).and_then(Value::as_object) {
+            if members.values().any(|member| {
+                member
+                    .as_object()
+                    .is_some_and(|object| object.contains_key("profile"))
+            }) {
+                return Err(profile_detail);
+            }
+            if members.values().any(|member| {
+                member
+                    .as_object()
+                    .is_some_and(|object| object.contains_key("qualification"))
+            }) {
+                return Err(qualification_detail);
+            }
         }
     }
     Ok(())

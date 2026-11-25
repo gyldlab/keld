@@ -236,3 +236,25 @@ fn verified_loader_reuses_bounded_unique_parser() {
     fs::remove_file(oversized_path).expect("remove oversized fixture");
     fs::remove_file(duplicate_path).expect("remove duplicate fixture");
 }
+
+#[test]
+fn digest_verified_permission_authoring_refuses_reserved_qualification() {
+    let bytes = br#"{"profile":"legacy","qualification":"menu-only-static-v1"}"#;
+    let (file, path) = opened_file("qualification", bytes);
+    let expected = digest("7a682cc89e56b9a42aacfa1cbce0b097609142b4a2ae7e6cb6c4960b2ab34ab2");
+    let direct = keld_guard::load_manifest(&path);
+    let verified = load_verified_manifest(file, path.clone(), expected);
+    fs::remove_file(&path).expect("remove qualification fixture");
+    let direct = direct.expect_err("ordinary loader must refuse reserved field");
+    let verified = verified.expect_err("matching digest cannot authorize invalid authoring");
+    for error in [direct, verified] {
+        assert_eq!(error.code(), "KELD-GUARD005");
+        assert!(
+            matches!(error, ManifestError::Parse { path: Some(ref source), .. } if source == &path)
+        );
+        assert!(
+            error.to_string().contains("graphSource.qualification"),
+            "{error}"
+        );
+    }
+}
