@@ -99,6 +99,62 @@ fn captured_source(handle: &PrimaryRouterHandle) -> u32 {
 }
 
 #[test]
+fn native_os_quit_ready_renderer_declared_boot_stays_cancel_only() {
+    let (router, mut peer, guardian, ui_commands) =
+        app::tests::initial_ready_router_with_window_loop();
+    assert!(
+        router.windows.is_none(),
+        "renderer-declared boot has no registry"
+    );
+    let source = router
+        .native_os_quit_source()
+        .expect("legacy native source");
+    assert_eq!(source.load(Ordering::Acquire), 0);
+    peer.set_app_link_deadlines(Some(Duration::from_secs(3)))
+        .expect("bounded Ready read");
+    ready(&router, &mut peer, guardian);
+    assert!(router.window_ready.load(Ordering::Acquire));
+    assert_eq!(
+        source.load(Ordering::Acquire),
+        0,
+        "Ready cannot grant legacy veto authority"
+    );
+    peer.set_app_link_deadlines(Some(Duration::from_millis(100)))
+        .expect("bounded native intent observation");
+    for attempt in [source.load(Ordering::Acquire), caller(&router).attempt] {
+        router
+            .native_os_quit_requested(attempt)
+            .expect("legacy native Quit cancels");
+        no_quit_frame(&mut peer);
+        assert!(
+            ui_commands.try_recv().is_err(),
+            "native intent cannot enqueue UI teardown"
+        );
+        assert!(
+            router.shutdown.is_running(),
+            "native intent cannot reserve terminal shutdown"
+        );
+        assert!(!router.last_window_closed.load(Ordering::Acquire));
+    }
+    // A read timeout by itself could hide a closed link. The existing legacy
+    // close notification still writes a real frame on this same connection.
+    peer.set_app_link_deadlines(Some(Duration::from_secs(3)))
+        .expect("bounded liveness read");
+    router
+        .signal_last_window_closed()
+        .expect("existing legacy close notification");
+    let (header, bytes) = read_frame(&mut peer).expect("same link remains usable");
+    assert_eq!(
+        (header.kind, header.channel, header.corr),
+        (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+    );
+    assert_eq!(
+        decode::<LifecycleEvent>(&bytes).expect("legacy close event"),
+        LifecycleEvent::LastWindowClosed
+    );
+}
+
+#[test]
 fn native_os_quit_arms_after_ready_then_original_subscription() {
     let (mut router, mut peer, guardian, _ui) = app::tests::initial_ready_router_with_window_loop();
     peer.set_app_link_deadlines(Some(Duration::from_millis(100)))
