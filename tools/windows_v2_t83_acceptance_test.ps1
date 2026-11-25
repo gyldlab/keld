@@ -1,6 +1,6 @@
 # KEL-270 T83 native PowerShell 5.1 source-only negative controls.
 # No Keld installer, Host, CLI, provider or recovery role is launched.
-# The signed Git and Windows catalog images are third-party OS witnesses only;
+# The signed Git, x86 SDK and Windows catalog images are third-party OS witnesses only;
 # they cannot commission a Keld publisher or create a positive T83 receipt.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -101,12 +101,28 @@ $sha = (Get-FileHash -LiteralPath $git -Algorithm SHA256).Hash
 $thumbprint = $sig.SignerCertificate.Thumbprint
 $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 
+# NSIS 3.13's pinned toolchain emits an x86 PE32 wrapper. Use a real,
+# independently verified embedded-signed x86 SDK witness for this read-only
+# image boundary; neither the witness nor the Git binary is an installer.
+$x86 = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x86\cert2spc.exe'
+if (-not (Test-Path -LiteralPath $x86 -PathType Leaf)) {
+    throw 'KEL270-T83-TEST needs the existing signed Windows SDK x86 witness'
+}
+$x86Sig = Get-AuthenticodeSignature -LiteralPath $x86
+if ($x86Sig.Status.ToString() -cne 'Valid' -or
+    $x86Sig.SignatureType.ToString() -cne 'Authenticode' -or
+    $null -eq $x86Sig.SignerCertificate) {
+    throw 'KEL270-T83-TEST SDK witness must have a valid embedded signature'
+}
+$x86Sha = (Get-FileHash -LiteralPath $x86 -Algorithm SHA256).Hash
+$x86Thumbprint = $x86Sig.SignerCertificate.Thumbprint
+
 $application = @('-ApplicationHost', $git, '-ApplicationSha256', $sha,
     '-ApplicationSignerThumbprint', $thumbprint)
 $recovery = @('-RecoveryHost', $git, '-RecoverySha256', $sha,
     '-RecoverySignerThumbprint', $thumbprint)
-$installer = @('-InstallerExe', $git, '-InstallerSha256', $sha,
-    '-InstallerSignerThumbprint', $thumbprint)
+$installer = @('-InstallerExe', $x86, '-InstallerSha256', $x86Sha,
+    '-InstallerSignerThumbprint', $x86Thumbprint)
 $installed = @('-ExpectedOrdinarySid', $currentSid,
     '-InstalledRoot', (Split-Path -Parent $git),
     '-InstallerExecutionEvidence', $git)
@@ -117,6 +133,34 @@ Assert-Refuses 'missing-installer-execution-evidence' (
     $application + $recovery + $installer +
     @('-ExpectedOrdinarySid', $currentSid, '-InstalledRoot', (Split-Path -Parent $git))
 ) 'missing required InstallerExecutionEvidence'
+
+# The architecture admission must reach the existing digest check for the
+# x86 wrapper. No actual executable is launched and no authority is granted.
+$wrongInstallerHash = @('-InstallerExe', $x86, '-InstallerSha256', ('0' * 64),
+    '-InstallerSignerThumbprint', $x86Thumbprint)
+Assert-Refuses 'x86-installer-reaches-digest-check' (
+    $application + $recovery + $wrongInstallerHash + $installed
+) 'InstallerExe differs from independently supplied SHA256'
+$wrongInstallerSigner = @('-InstallerExe', $x86, '-InstallerSha256', $x86Sha,
+    '-InstallerSignerThumbprint', ('0' * 40))
+Assert-Refuses 'x86-installer-still-requires-signer-pin' (
+    $application + $recovery + $wrongInstallerSigner + $installed
+) 'InstallerExe differs from independently supplied signer thumbprint'
+$x64Installer = @('-InstallerExe', $git, '-InstallerSha256', $sha,
+    '-InstallerSignerThumbprint', $thumbprint)
+Assert-Refuses 'wrong-wrapper-architecture' (
+    $application + $recovery + $x64Installer + $installed
+) 'InstallerExe is not an x86 PE32 image'
+$x86Application = @('-ApplicationHost', $x86, '-ApplicationSha256', $x86Sha,
+    '-ApplicationSignerThumbprint', $x86Thumbprint)
+Assert-Refuses 'x86-is-not-application-host' (
+    $x86Application + $recovery + $installer + $installed
+) 'ApplicationHost is not an AMD64 PE32+ image'
+$x86Recovery = @('-RecoveryHost', $x86, '-RecoverySha256', $x86Sha,
+    '-RecoverySignerThumbprint', $x86Thumbprint)
+Assert-Refuses 'x86-is-not-recovery-host' (
+    $application + $x86Recovery + $installer + $installed
+) 'RecoveryHost is not an AMD64 PE32+ image'
 
 $catalog = Join-Path $PSHOME 'powershell.exe'
 $catalogSig = Get-AuthenticodeSignature -LiteralPath $catalog
@@ -161,7 +205,7 @@ if (($currentSid -match '^S-1-5-21-(?:[0-9]+-){3}[0-9]+$') -and
 } else {
     Write-Output 'KEL270_T83_NEGATIVE_NOT_RUN case=filtered-admin-token owner=distinct-admin-account'
     # If this is an actual ordinary medium-integrity token, all three real
-    # embedded-signed input reads succeed and the reused-role gate must refuse.
+    # embedded-signed input reads succeed and the reused APP/RECOVERY role gate must refuse.
     # An unadmitted token itself is also a valid refusal but not role coverage.
     $roleArgs = $application + $recovery + $installer + $installed
     # Catch the actual terminating exception in the child, before console
