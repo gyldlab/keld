@@ -399,7 +399,21 @@ fn rejects_modified_source_native_resource_and_overlapping_output() {
         b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01",
     )
     .expect("native resource");
-    must_fail_before_publication(&request);
+    // Planning inventories the resource. The retained-file copy boundary owns
+    // the native-code refusal, including on a host that cannot produce an app.
+    let capture = Capture::plan(&request).expect("native resource has a valid capture plan");
+    let target = request.project_root.join("materialized");
+    create_0755_directory(&target).expect("private capture destination");
+    let expected = "KELD-PACK-014: macOS local packaging failed during resource native code: unclassified native code is not an inert resource: assets/native.node";
+    let error = capture
+        .materialize(&target)
+        .expect_err("native resource must refuse during copy");
+    assert_scope_error(&error, expected);
+    if !refuses_unsupported_host(&request) {
+        let error = produce_macos_local(&request).expect_err("native resource producer refusal");
+        assert_scope_error(&error, expected);
+        assert_no_publication(&request.project_root);
+    }
 
     let dir = TempDir::new().expect("temporary project");
     request = fixture(dir.path());

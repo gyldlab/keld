@@ -68,13 +68,7 @@ where
     )
 }
 
-fn produce_transaction<F>(
-    input: &MacosPackageInput,
-    finalize: Option<F>,
-) -> Result<ProducedMacosLocal, MacosPackError>
-where
-    F: FnOnce(&Path, &File, &[FileReceipt]) -> Result<MacosGraphCompiled, MacosPackError>,
-{
+fn require_approved_local_target(metadata: &MacosBundleMetadata) -> Result<(), MacosPackError> {
     // The shared producer owns the approved local cell, regardless of caller.
     // Broader metadata and scanner support is preparatory, not admission.
     if !cfg!(target_arch = "aarch64") {
@@ -83,12 +77,23 @@ where
             "native arm64 macOS host is required",
         ));
     }
-    if input.metadata.target != MACOS_LOCAL_TARGET {
+    if metadata.target != MACOS_LOCAL_TARGET {
         return Err(MacosPackError::new(
             "local target",
             "target must be exactly macos-arm64",
         ));
     }
+    Ok(())
+}
+
+fn produce_transaction<F>(
+    input: &MacosPackageInput,
+    finalize: Option<F>,
+) -> Result<ProducedMacosLocal, MacosPackError>
+where
+    F: FnOnce(&Path, &File, &[FileReceipt]) -> Result<MacosGraphCompiled, MacosPackError>,
+{
+    require_approved_local_target(&input.metadata)?;
     input
         .metadata
         .validate()
