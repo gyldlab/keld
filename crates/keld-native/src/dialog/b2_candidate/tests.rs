@@ -27,10 +27,8 @@ fn fixture() -> PathBuf {
     fs::create_dir(&dir).unwrap();
     dir
 }
-fn owner() -> Owner {
-    Owner {
-        primary: [1; 16],
-        attempt: 4,
+fn observed_owner() -> OwnerObservation {
+    OwnerObservation {
         window: WindowRef {
             id: WindowId(5),
             incarnation: WindowGeneration(6),
@@ -39,13 +37,26 @@ fn owner() -> Owner {
         generation: [8; 16],
     }
 }
-fn key(purpose: Purpose, sequence: u64) -> Key {
+fn fixture_session(observed: OwnerObservation) -> (Machine, Owner) {
+    let mut machine = Machine::new().expect("bounded native fixture session");
+    let owner = machine.admit(observed).expect("modeled admission");
+    (machine, owner)
+}
+fn key(owner: Owner, purpose: Purpose, sequence: u64) -> Key {
     Key {
-        owner: owner(),
+        owner,
         operation: [u8::try_from(sequence).expect("bounded fixture sequence"); 16],
         sequence,
         purpose,
     }
+}
+fn fixture_key(purpose: Purpose, sequence: u64) -> (Machine, Key) {
+    let (machine, owner) = fixture_session(observed_owner());
+    (machine, key(owner, purpose, sequence))
+}
+fn new_session_for(key: Key) -> (Machine, Key) {
+    let (machine, owner) = fixture_session(key.owner.observation());
+    (machine, Key { owner, ..key })
 }
 fn start(m: &mut Machine, k: Key, hint: &Path, now: Instant, payload: Option<Vec<u8>>) -> Stamp {
     let picker = m
@@ -153,8 +164,7 @@ fn three_event_open_immutable_bytes_and_exact_page_correlation() {
     bytes.extend_from_slice(b"--></mxGraphModel>");
     fs::write(&file, &bytes).unwrap();
     let now = Instant::now();
-    let k = key(Purpose::Open, 1);
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = fixture_key(Purpose::Open, 1);
     let picker = start(&mut m, k, &file, now, None);
     assert_eq!(m.stage, Stage::Object);
     assert!(m.bytes.is_none()); // first event never reads file contents
@@ -171,7 +181,7 @@ fn three_event_open_immutable_bytes_and_exact_page_correlation() {
     bad.key.operation = [99; 16];
     assert!(!m.review_drained(bad, Choice::Confirm, now));
     bad = object.stamp;
-    bad.key.owner.attempt += 1;
+    bad.key.owner.attachment.ordinal += 1;
     assert!(!m.review_drained(bad, Choice::Confirm, now));
     bad = object.stamp;
     bad.key.owner.window.incarnation.0 += 1;
@@ -183,7 +193,7 @@ fn three_event_open_immutable_bytes_and_exact_page_correlation() {
     bad.key.owner.generation[0] ^= 1;
     assert!(!m.review_drained(bad, Choice::Confirm, now));
     bad = object.stamp;
-    bad.key.owner.primary[0] ^= 1;
+    bad.key.owner.attachment.session ^= 1;
     assert!(!m.review_drained(bad, Choice::Confirm, now));
     bad = object.stamp;
     bad.presentation[0] ^= 1;
@@ -238,22 +248,20 @@ fn object_cancel_timeout_and_substitution_are_pre_read() {
     let file = dir.join("sample.drawio");
     fs::write(&file, XML).unwrap();
     let now = Instant::now();
-    let k = key(Purpose::Open, 1);
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = fixture_key(Purpose::Open, 1);
     start(&mut m, k, &file, now, None);
     let view = show(&mut m, 2, now);
     assert!(!m.review_drained(view.stamp, Choice::Cancel, now));
     assert!(m.capture.is_none() && m.bytes.is_none());
     assert_eq!(m.stage, Stage::Revoked);
-    let k = key(Purpose::Open, 2);
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = fixture_key(Purpose::Open, 2);
     start(&mut m, k, &file, now, None);
     let view = show(&mut m, 2, now);
     fs::rename(&file, dir.join("previous")).unwrap();
     fs::write(&file, b"substituted").unwrap();
     assert!(!m.review_drained(view.stamp, Choice::Confirm, now));
     assert!(m.bytes.is_none() && m.capture.is_none());
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = new_session_for(k);
     start(&mut m, k, &file, now, None);
     let view = show(&mut m, 2, now);
     assert!(!m.review_drained(view.stamp, Choice::Confirm, now + DEADLINE));
@@ -264,8 +272,7 @@ fn fresh_save_requires_actual_confirmation_and_refuses_collision() {
     let dir = fixture();
     let new = dir.join("new.drawio");
     let now = Instant::now();
-    let k = key(Purpose::Fresh, 1);
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = fixture_key(Purpose::Fresh, 1);
     start(&mut m, k, &new, now, Some(XML.to_vec()));
     assert!(!new.exists());
     assert!(m.take_fresh(k, now).is_none());
@@ -289,9 +296,8 @@ fn fresh_save_requires_actual_confirmation_and_refuses_collision() {
     assert!(!m.complete_fresh(&mut terminal, now));
     assert!(terminal.stamp.is_none());
     assert_eq!(fs::read(&new).unwrap(), XML);
-    let k = key(Purpose::Fresh, 2);
     let path = dir.join("collision.drawio");
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = fixture_key(Purpose::Fresh, 2);
     start(&mut m, k, &path, now, Some(XML.to_vec()));
     let view = show(&mut m, 2, now);
     assert!(m.review_drained(view.stamp, Choice::Confirm, now));
@@ -309,29 +315,21 @@ fn fresh_directory_rename_and_owner_revocation_preserve_namespace() {
     fs::create_dir(&dir).unwrap();
     let file = dir.join("new.drawio");
     let now = Instant::now();
-    let k = key(Purpose::Fresh, 1);
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = fixture_key(Purpose::Fresh, 1);
     start(&mut m, k, &file, now, Some(XML.to_vec()));
     let review = show(&mut m, 2, now);
     fs::rename(&dir, root.join("moved")).unwrap();
     fs::create_dir(&dir).unwrap();
     assert!(!m.review_drained(review.stamp, Choice::Confirm, now));
     assert!(!file.exists() && !root.join("moved/new.drawio").exists());
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = new_session_for(k);
     start(&mut m, k, &file, now, Some(XML.to_vec()));
     let review = show(&mut m, 2, now);
     assert!(m.review_drained(review.stamp, Choice::Confirm, now));
-    assert!(m.owner_changed(
-        Owner {
-            navigation: 8,
-            generation: [9; 16],
-            ..k.owner
-        },
-        2,
-    ));
+    assert!(m.retire_attachment(k.owner));
     assert!(m.take_fresh(k, now).is_none());
     assert!(!file.exists());
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = new_session_for(k);
     start(&mut m, k, &file, now, Some(XML.to_vec()));
     let review = show(&mut m, 2, now);
     assert!(m.review_drained(review.stamp, Choice::Confirm, now));
@@ -346,7 +344,7 @@ fn fresh_directory_rename_and_owner_revocation_preserve_namespace() {
     assert!(owned.capture.close());
     assert!(
         m.begin(
-            key(Purpose::Fresh, 2),
+            key(k.owner, Purpose::Fresh, 2),
             3,
             CorrelationId(13),
             now,
@@ -406,8 +404,7 @@ fn preview_and_owner_bounds() {
             .contains("\\x3c\\x78\\x6d\\x6c\\x3e\\x00\\x1b\\x58")
     );
     let now = Instant::now();
-    let k = key(Purpose::Open, 1);
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = fixture_key(Purpose::Open, 1);
     assert!(
         m.begin(k, 0, CorrelationId(1), now, now + DEADLINE, None)
             .is_none()
@@ -448,22 +445,14 @@ fn w9_object_drift_after_confirm_and_navigation_prevent_inspection() {
     fs::write(&file, XML).unwrap();
     let now = Instant::now();
     for seq in [1, 2, 3] {
-        let k = key(Purpose::Open, seq);
-        let mut m = Machine::new(k.owner);
+        let (mut m, k) = fixture_key(Purpose::Open, seq);
         start(&mut m, k, &file, now, None);
         let view = show(&mut m, 2, now);
         assert!(m.review_drained(view.stamp, Choice::Confirm, now));
         assert_eq!(m.stage, Stage::InspectReady);
         assert!(m.bytes.is_none() && m.inspection_reads == 0);
         if seq == 1 {
-            assert!(m.owner_changed(
-                Owner {
-                    navigation: 99,
-                    generation: [9; 16],
-                    ..k.owner
-                },
-                2,
-            ));
+            assert!(m.retire_attachment(k.owner));
         } else if seq == 2 {
             // Size/owner metadata displayed before consent must remain current.
             fs::write(&file, b"new different size").unwrap();
@@ -484,8 +473,7 @@ fn w9_final_witness_rejects_observed_content_and_alias_changes() {
     fs::write(dir.join("prior.drawio"), b"preserved").unwrap();
     for (seq, alias) in [(1, false), (2, true)] {
         let path = dir.join(format!("new-{seq}.drawio"));
-        let k = key(Purpose::Fresh, seq);
-        let mut m = Machine::new(k.owner);
+        let (mut m, k) = fixture_key(Purpose::Fresh, seq);
         start(&mut m, k, &path, now, Some(XML.to_vec()));
         let view = show(&mut m, 2, now);
         assert!(m.review_drained(view.stamp, Choice::Confirm, now));
@@ -515,20 +503,12 @@ fn revoked_transferred_work_does_not_start_fresh_effect() {
     let dir = fixture();
     let file = dir.join("new.drawio");
     let now = Instant::now();
-    let k = key(Purpose::Fresh, 1);
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = fixture_key(Purpose::Fresh, 1);
     start(&mut m, k, &file, now, Some(XML.to_vec()));
     let view = show(&mut m, 2, now);
     assert!(m.review_drained(view.stamp, Choice::Confirm, now));
     let work = m.take_fresh(k, now).unwrap();
-    assert!(m.owner_changed(
-        Owner {
-            navigation: 99,
-            generation: [9; 16],
-            ..k.owner
-        },
-        2,
-    ));
+    assert!(m.retire_attachment(k.owner));
     assert!(
         m.execute_fresh(work, now, || panic!("must not execute"))
             .is_none()
@@ -567,8 +547,7 @@ fn open_final_release_requires_explicit_semantic_format_predicate() {
     let file = dir.join("sample.drawio");
     fs::write(&file, b"not an admitted diagram").unwrap();
     let now = Instant::now();
-    let k = key(Purpose::Open, 1);
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = fixture_key(Purpose::Open, 1);
     start(&mut m, k, &file, now, None);
     let object = show(&mut m, 2, now);
     assert!(m.review_drained(object.stamp, Choice::Confirm, now));
@@ -586,27 +565,30 @@ fn w9_retired_native_sheet_blocks_new_owner_until_exact_physical_drain() {
     let file = dir.join("sample.drawio");
     fs::write(&file, XML).unwrap();
     let now = Instant::now();
-    let k = key(Purpose::Open, 1);
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = fixture_key(Purpose::Open, 1);
     start(&mut m, k, &file, now, None);
     let view = show(&mut m, 2, now);
-    let next_owner = Owner {
+    let next_observed = OwnerObservation {
         navigation: 99,
         generation: [9; 16],
-        ..k.owner
+        ..k.owner.observation()
     };
-    let next = Key {
-        owner: next_owner,
-        ..key(Purpose::Open, 2)
-    };
-    assert!(m.owner_changed(next_owner, 2));
+    assert!(m.retire_attachment(k.owner));
+    assert!(m.admit(next_observed).is_none());
     assert_eq!(m.stage, Stage::Draining);
     assert_eq!(m.pending, Some(view.stamp));
     assert!(m.bytes.is_none());
     assert_eq!(m.inspection_reads, 0);
     assert!(
-        m.begin(next, 3, CorrelationId(13), now, now + DEADLINE, None)
-            .is_none()
+        m.begin(
+            key(k.owner, Purpose::Open, 2),
+            3,
+            CorrelationId(13),
+            now,
+            now + DEADLINE,
+            None
+        )
+        .is_none()
     );
     let mut wrong = view.stamp;
     wrong.correlation = CorrelationId(77);
@@ -618,6 +600,11 @@ fn w9_retired_native_sheet_blocks_new_owner_until_exact_physical_drain() {
     assert_eq!(m.stage, Stage::Revoked);
     assert!(m.pending.is_none());
     assert!(m.bytes.is_none());
+    assert!(m.settle_attachment_retirement(k.owner));
+    let next_owner = m
+        .admit(next_observed)
+        .expect("new modeled owner after drain");
+    let next = key(next_owner, Purpose::Open, 2);
     assert!(
         m.begin(next, 3, CorrelationId(13), now, now + DEADLINE, None)
             .is_some()
@@ -627,8 +614,7 @@ fn w9_retired_native_sheet_blocks_new_owner_until_exact_physical_drain() {
 fn w9_overall_deadline_is_sixty_seconds_and_picker_timeout_retains_drain_stamp() {
     assert_eq!(DEADLINE, Duration::from_secs(60));
     let now = Instant::now();
-    let k = key(Purpose::Open, 1);
-    let mut m = Machine::new(k.owner);
+    let (mut m, k) = fixture_key(Purpose::Open, 1);
     assert!(
         m.begin(
             k,
@@ -646,7 +632,7 @@ fn w9_overall_deadline_is_sixty_seconds_and_picker_timeout_retains_drain_stamp()
     m.timeout(now + DEADLINE);
     assert_eq!(m.stage, Stage::Draining);
     assert_eq!(m.pending, Some(picker));
-    let next = key(Purpose::Open, 2);
+    let next = key(k.owner, Purpose::Open, 2);
     assert!(
         m.begin(
             next,
@@ -683,17 +669,15 @@ const LINEAGE_B: &[u8] = b"<mxGraphModel><root><mxCell id='B'/></root></mxGraphM
 fn lineage_diagram(s: &str) -> bool {
     [LINEAGE_A, LINEAGE_B, XML].contains(&s.as_bytes())
 }
-fn lineage_owner(n: u8) -> Owner {
-    let mut o = owner();
+fn lineage_owner(n: u8) -> OwnerObservation {
+    let mut o = observed_owner();
     o.generation = [n; 16];
     o.navigation = u64::from(n) + 10;
     o.window.incarnation.0 = u64::from(n) + 20;
     o
 }
 fn lineage_key(o: Owner, purpose: Purpose, sequence: u64) -> Key {
-    let mut k = key(purpose, sequence);
-    k.owner = o;
-    k
+    key(o, purpose, sequence)
 }
 fn next_correlation(m: &Machine) -> (u64, CorrelationId) {
     let n = m.high_water + 1;
@@ -749,7 +733,7 @@ fn lineage_save_review(m: &mut Machine, k: Key) -> Option<Review> {
 }
 fn lineage_park(m: &mut Machine) {
     let (n, c) = next_correlation(m);
-    assert!(m.park_after_native_close(m.current, n, c));
+    assert!(m.park_after_native_close(m.current.expect("current attachment"), n, c));
 }
 fn actual_prior(m: &Machine, dir: &Path) -> (String, Vec<u8>) {
     let leaf = m.ordinary.as_ref().unwrap().prior_leaves().pop().unwrap();
@@ -764,7 +748,7 @@ fn continuous_fresh_native_reopen_save_preserves_independent_frame_and_identity(
     let first = lineage_owner(31);
     let second = lineage_owner(32);
     let third = lineage_owner(33);
-    let mut m = Machine::new(first);
+    let (mut m, first) = fixture_session(first);
     lineage_fresh(&mut m, lineage_key(first, Purpose::Fresh, 1), &file);
     let identity = m.ordinary.as_ref().unwrap().identity();
     assert_eq!(m.custody_stats(), (1, 0, 0));
@@ -772,7 +756,9 @@ fn continuous_fresh_native_reopen_save_preserves_independent_frame_and_identity(
     assert!(m.ordinary.is_none());
     assert_eq!(m.custody_stats().0, 1);
     assert!(lineage_save_review(&mut m, lineage_key(first, Purpose::Existing, 2)).is_none());
-    assert!(m.owner_changed(second, 2));
+    let second = m
+        .admit(second)
+        .expect("modeled attachment after exact close");
     assert_eq!(
         lineage_open(&mut m, lineage_key(second, Purpose::Open, 2), &file),
         LINEAGE_A
@@ -817,7 +803,9 @@ fn continuous_fresh_native_reopen_save_preserves_independent_frame_and_identity(
             .is_none()
     );
     lineage_park(&mut m);
-    assert!(m.owner_changed(third, 3));
+    let third = m
+        .admit(third)
+        .expect("modeled attachment after exact close");
     assert_eq!(
         lineage_open(&mut m, lineage_key(third, Purpose::Open, 4), &file),
         LINEAGE_B
@@ -835,7 +823,7 @@ fn lineage_native_open_alone_restart_and_substitution_cannot_mint_write_provenan
     let file = dir.join("plan.drawio");
     let first = lineage_owner(34);
     let second = lineage_owner(35);
-    let mut m = Machine::new(first);
+    let (mut m, first) = fixture_session(first);
     fs::write(&file, LINEAGE_A).unwrap();
     assert_eq!(
         lineage_open(&mut m, lineage_key(first, Purpose::Open, 1), &file),
@@ -848,7 +836,9 @@ fn lineage_native_open_alone_restart_and_substitution_cannot_mint_write_provenan
     lineage_park(&mut m);
     fs::rename(&file, dir.join("original-retained")).unwrap();
     fs::write(&file, LINEAGE_A).unwrap();
-    assert!(m.owner_changed(second, 2));
+    let second = m
+        .admit(second)
+        .expect("modeled attachment after exact close");
     assert_eq!(
         lineage_open(&mut m, lineage_key(second, Purpose::Open, 3), &file),
         LINEAGE_A
@@ -857,7 +847,7 @@ fn lineage_native_open_alone_restart_and_substitution_cannot_mint_write_provenan
     assert_eq!(m.custody_stats().0, 1); // mismatch cannot evict old D
     assert!(lineage_save_review(&mut m, lineage_key(second, Purpose::Existing, 4)).is_none());
     assert!(m.retire_provenance(second));
-    let mut restarted = Machine::new(second);
+    let (mut restarted, second) = fixture_session(second.observation());
     assert_eq!(
         lineage_open(&mut restarted, lineage_key(second, Purpose::Open, 1), &file),
         LINEAGE_A
@@ -872,10 +862,8 @@ fn lineage_cancel_and_bun_generation_retirement_keep_prior_but_revoke_old_effect
     let dir = fixture();
     let file = dir.join("plan.drawio");
     let first = lineage_owner(36);
-    let mut second = lineage_owner(37);
-    second.attempt += 1;
-    second.primary = [9; 16];
-    let mut m = Machine::new(first);
+    let second = lineage_owner(37);
+    let (mut m, first) = fixture_session(first);
     lineage_fresh(&mut m, lineage_key(first, Purpose::Fresh, 1), &file);
     let k = lineage_key(first, Purpose::Existing, 2);
     let cancel = lineage_save_review(&mut m, k).unwrap();
@@ -885,7 +873,9 @@ fn lineage_cancel_and_bun_generation_retirement_keep_prior_but_revoke_old_effect
     assert_eq!(fs::read(dir.join(&leaf)).unwrap(), frame);
     let k2 = lineage_key(first, Purpose::Existing, 3);
     let pending = lineage_save_review(&mut m, k2).unwrap();
-    assert!(m.owner_changed(second, 2));
+    assert!(m.retire_attachment(first));
+    assert!(m.admit(second).is_none());
+    assert!(!m.settle_attachment_retirement(first));
     assert_eq!(m.stage, Stage::Draining);
     assert_eq!(m.custody_stats().0, 1);
     assert_eq!(m.custody_stats().1, 2);
@@ -895,6 +885,10 @@ fn lineage_cancel_and_bun_generation_retirement_keep_prior_but_revoke_old_effect
         m.execute_existing(k2, Instant::now(), || panic!("retired"), false)
             .is_none()
     );
+    assert!(m.settle_attachment_retirement(first));
+    let second = m
+        .admit(second)
+        .expect("new modeled attachment after matching drain");
     assert_eq!(
         lineage_open(&mut m, lineage_key(second, Purpose::Open, 4), &file),
         LINEAGE_A
@@ -909,7 +903,7 @@ fn lineage_unknown_recovery_inventory_is_retained_and_never_evicted_for_save() {
     let dir = fixture();
     let file = dir.join("plan.drawio");
     let o = lineage_owner(38);
-    let mut m = Machine::new(o);
+    let (mut m, o) = fixture_session(o);
     lineage_fresh(&mut m, lineage_key(o, Purpose::Fresh, 1), &file);
     let unknown = dir.join(".$plan.drawio_legacy.dtmp");
     fs::write(&unknown, b"unverified recovery").unwrap();
@@ -931,7 +925,7 @@ fn lineage_late_ordinary_alias_and_partial_write_fence_and_preserve_prior() {
         let dir = fixture();
         let file = dir.join("plan.drawio");
         let o = lineage_owner(n);
-        let mut m = Machine::new(o);
+        let (mut m, o) = fixture_session(o);
         lineage_fresh(&mut m, lineage_key(o, Purpose::Fresh, 1), &file);
         let k = lineage_key(o, Purpose::Existing, 2);
         let confirm = lineage_save_review(&mut m, k).unwrap();
@@ -969,14 +963,12 @@ fn lineage_late_ordinary_alias_and_partial_write_fence_and_preserve_prior() {
 #[test]
 fn lineage_caps_are_host_global_without_eviction() {
     let root = fixture();
-    let first = lineage_owner(41);
-    let mut m = Machine::new(first);
+    let mut m = Machine::new().expect("empty bounded session");
     for i in 0..MAX_ORDINARY {
         let n = u8::try_from(41 + i).unwrap();
-        let o = lineage_owner(n);
-        if i > 0 {
-            assert!(m.owner_changed(o, u64::try_from(i + 1).unwrap()));
-        }
+        let o = m
+            .admit(lineage_owner(n))
+            .expect("modeled attachment after exact close");
         let dir = root.join(format!("d{i}"));
         fs::create_dir(&dir).unwrap();
         lineage_fresh(
@@ -987,8 +979,9 @@ fn lineage_caps_are_host_global_without_eviction() {
         lineage_park(&mut m);
     }
     assert_eq!(m.custody_stats().0, MAX_ORDINARY);
-    let next = lineage_owner(73);
-    assert!(m.owner_changed(next, 33));
+    let next = m
+        .admit(lineage_owner(73))
+        .expect("modeled attachment after exact close");
     let k = lineage_key(next, Purpose::Fresh, 33);
     let (n, c) = next_correlation(&m);
     let now = Instant::now();
@@ -1012,12 +1005,12 @@ fn lineage_protected_cap_is_global_across_parked_ordinary_objects() {
     let root = fixture();
     let first = lineage_owner(74);
     let second = lineage_owner(75);
-    let mut m = Machine::new(first);
+    let mut m = Machine::new().expect("empty bounded session");
     let mut sequence = 0u64;
-    for o in [first, second] {
-        if o != first {
-            assert!(m.owner_changed(o, 2));
-        }
+    for observed in [first, second] {
+        let o = m
+            .admit(observed)
+            .expect("modeled attachment after exact close");
         let dir = root.join(format!("protected-{}", o.navigation));
         fs::create_dir(&dir).unwrap();
         let file = dir.join("plan.drawio");
@@ -1030,10 +1023,11 @@ fn lineage_protected_cap_is_global_across_parked_ordinary_objects() {
             assert!(!m.review_drained(review.stamp, Choice::Cancel, Instant::now()));
         }
         assert_eq!(fs::read(&file).unwrap(), LINEAGE_A);
-        if o == first {
+        if observed == first {
             lineage_park(&mut m);
         }
     }
+    let second = m.current.expect("second current attachment");
     assert_eq!(m.custody_stats().0, 2);
     assert_eq!(m.custody_stats().1, MAX_RECOVERIES);
     sequence += 1;
@@ -1054,16 +1048,23 @@ fn lineage_protected_cap_is_global_across_parked_ordinary_objects() {
 
 #[test]
 fn retired_generations_never_reactivate_even_with_a_new_sequence() {
-    let first = lineage_owner(76);
-    let second = lineage_owner(77);
-    let third = lineage_owner(78);
-    let mut m = Machine::new(first);
-    assert!(m.owner_changed(second, 2));
-    assert!(m.owner_changed(third, 3));
-    assert!(!m.owner_changed(first, 4));
-    assert_eq!(m.current, third);
-    assert!(!m.current_live);
-    assert_eq!(m.stage, Stage::Fenced);
+    let first_observed = lineage_owner(76);
+    let second_observed = lineage_owner(77);
+    let third_observed = lineage_owner(78);
+    let (mut m, first) = fixture_session(first_observed);
+    assert!(m.admit(second_observed).is_none());
+    assert_eq!(m.admit(first_observed), Some(first));
+    assert!(m.retire_attachment(first));
+    assert!(m.settle_attachment_retirement(first));
+    let second = m.admit(second_observed).unwrap();
+    assert!(m.retire_attachment(second));
+    assert!(m.settle_attachment_retirement(second));
+    let third = m.admit(third_observed).unwrap();
+    assert!(m.admit(first_observed).is_none());
+    assert_eq!(m.current, Some(third));
+    assert!(m.current_live);
+    assert_eq!(m.admit(third_observed), Some(third));
+    assert_eq!(m.admission_high_water, 3);
     let now = Instant::now();
     let (nonce, correlation) = next_correlation(&m);
     assert!(
@@ -1073,14 +1074,21 @@ fn retired_generations_never_reactivate_even_with_a_new_sequence() {
             correlation,
             now,
             now + DEADLINE,
-            None,
+            None
         )
         .is_none()
     );
-    let mut stale = Machine::new(first);
-    assert!(!stale.owner_changed(second, 1));
-    assert!(!stale.current_live);
-    assert_eq!(stale.stage, Stage::Fenced);
+    assert!(
+        m.begin(
+            lineage_key(third, Purpose::Open, 1),
+            nonce,
+            correlation,
+            now,
+            now + DEADLINE,
+            None
+        )
+        .is_some()
+    );
 }
 
 #[test]
@@ -1088,7 +1096,7 @@ fn host_retirement_retains_witnesses_until_exact_native_drain() {
     let dir = fixture();
     let file = dir.join("plan.drawio");
     let o = lineage_owner(79);
-    let mut m = Machine::new(o);
+    let (mut m, o) = fixture_session(o);
     lineage_fresh(&mut m, lineage_key(o, Purpose::Fresh, 1), &file);
     let pending = lineage_save_review(&mut m, lineage_key(o, Purpose::Existing, 2)).unwrap();
     let custody = m.custody_stats();
@@ -1129,9 +1137,8 @@ fn expired_file_dispatch_refuses_inspection_and_final_open_release() {
     let dir = fixture();
     let file = dir.join("plan.drawio");
     fs::write(&file, LINEAGE_A).unwrap();
-    let o = lineage_owner(80);
+    let (mut m, o) = fixture_session(lineage_owner(80));
     let k = lineage_key(o, Purpose::Open, 1);
-    let mut m = Machine::new(o);
     lineage_start(&mut m, k, &file, None);
     let object = lineage_review(&mut m);
     assert!(m.review_drained(object.stamp, Choice::Confirm, Instant::now()));
@@ -1142,7 +1149,7 @@ fn expired_file_dispatch_refuses_inspection_and_final_open_release() {
     assert_eq!(m.inspection_reads, 0);
     assert!(m.bytes.is_none() && m.capture.is_none());
 
-    let mut m = Machine::new(o);
+    let (mut m, k) = new_session_for(k);
     lineage_start(&mut m, k, &file, None);
     let object = lineage_review(&mut m);
     assert!(m.review_drained(object.stamp, Choice::Confirm, Instant::now()));
@@ -1158,9 +1165,8 @@ fn expired_file_dispatch_refuses_inspection_and_final_open_release() {
 fn late_fresh_terminal_never_mints_ordinary_authority() {
     let dir = fixture();
     let file = dir.join("plan.drawio");
-    let o = lineage_owner(81);
+    let (mut m, o) = fixture_session(lineage_owner(81));
     let k = lineage_key(o, Purpose::Fresh, 1);
-    let mut m = Machine::new(o);
     lineage_start(&mut m, k, &file, Some(LINEAGE_A.to_vec()));
     let review = lineage_review(&mut m);
     assert!(m.review_drained(review.stamp, Choice::Confirm, Instant::now()));
@@ -1192,13 +1198,15 @@ fn parked_recovery_receipts_are_rechecked_before_existing_save() {
     let second = lineage_owner(83);
     let first_file = first_dir.join("plan.drawio");
     let second_file = second_dir.join("plan.drawio");
-    let mut m = Machine::new(first);
+    let (mut m, first) = fixture_session(first);
     lineage_fresh(&mut m, lineage_key(first, Purpose::Fresh, 1), &first_file);
     let review = lineage_save_review(&mut m, lineage_key(first, Purpose::Existing, 2)).unwrap();
     let (prior, _) = actual_prior(&m, &first_dir);
     assert!(!m.review_drained(review.stamp, Choice::Cancel, Instant::now()));
     lineage_park(&mut m);
-    assert!(m.owner_changed(second, 2));
+    let second = m
+        .admit(second)
+        .expect("modeled attachment after exact close");
     lineage_fresh(&mut m, lineage_key(second, Purpose::Fresh, 3), &second_file);
     let custody = m.custody_stats();
     // External mutation of a disposable, separately protected fixture.
@@ -1214,7 +1222,7 @@ fn prime_existing_save_cannot_renew_expired_admitted_budget_across_consent() {
     let dir = fixture();
     let file = dir.join("plan.drawio");
     let owner = lineage_owner(91);
-    let mut machine = Machine::new(owner);
+    let (mut machine, owner) = fixture_session(owner);
     lineage_fresh(&mut machine, lineage_key(owner, Purpose::Fresh, 1), &file);
     let save = lineage_key(owner, Purpose::Existing, 2);
     let admitted = Instant::now();
@@ -1259,7 +1267,7 @@ fn prime_existing_save_cannot_renew_expired_admitted_budget_after_consent() {
     let dir = fixture();
     let file = dir.join("plan.drawio");
     let owner = lineage_owner(92);
-    let mut machine = Machine::new(owner);
+    let (mut machine, owner) = fixture_session(owner);
     lineage_fresh(&mut machine, lineage_key(owner, Purpose::Fresh, 1), &file);
     let save = lineage_key(owner, Purpose::Existing, 2);
     let admitted = Instant::now();
@@ -1297,4 +1305,128 @@ fn prime_existing_save_cannot_renew_expired_admitted_budget_after_consent() {
         ordinary_unchanged,
         "same confirmed Save crossed the five-second budget and mutated ordinary bytes"
     );
+}
+
+// Inert fixture only: no main authentication, OS lease, file or UI is implied.
+#[test]
+fn owner_contract_empty_session_idempotent_attachment_and_foreign_refusal() {
+    let mut m = Machine::new().expect("empty fixture session");
+    assert_eq!(m.current, None);
+    assert_eq!(m.admission_high_water, 0);
+    assert_eq!(m.operation_high_water, 0);
+    assert!(!m.current_live);
+    let mut invalid = observed_owner();
+    invalid.generation = [0; 16];
+    assert!(m.admit(invalid).is_none());
+    let observed = observed_owner();
+    let owner = m.admit(observed).expect("modeled current attachment");
+    assert_eq!(owner.attachment.ordinal, 1);
+    assert_eq!(m.admit(observed), Some(owner));
+    assert_eq!(m.admission_high_water, 1);
+    let mut other = observed;
+    other.navigation += 1;
+    assert!(m.admit(other).is_none());
+    other.generation = [9; 16];
+    assert!(m.admit(other).is_none());
+    assert_eq!(m.admit(observed), Some(owner));
+    let (mut foreign, foreign_owner) = fixture_session(observed);
+    assert_ne!(owner, foreign_owner);
+    assert!(!m.retire_attachment(foreign_owner));
+    assert!(!foreign.retire_attachment(owner));
+    let now = Instant::now();
+    assert!(
+        m.begin(
+            key(foreign_owner, Purpose::Open, 1),
+            1,
+            CorrelationId(1),
+            now,
+            now + DEADLINE,
+            None
+        )
+        .is_none()
+    );
+    assert_eq!(m.operation_high_water, 0);
+    assert!(m.current_live);
+    assert!(m.retire_attachment(owner));
+    assert!(m.settle_attachment_retirement(owner));
+    assert!(m.admit(observed).is_none());
+    let fresh = m.admit(other).expect("modeled successor");
+    assert_eq!(fresh.attachment.ordinal, 2);
+}
+
+#[test]
+fn owner_contract_ordinals_and_exact_modeled_drain() {
+    let (mut m, first) = fixture_session(observed_owner());
+    let now = Instant::now();
+    let first_key = key(first, Purpose::Open, 7);
+    let stamp = m
+        .begin(first_key, 1, CorrelationId(1), now, now + DEADLINE, None)
+        .expect("modeled reservation");
+    assert_eq!(stamp.operation_ordinal, 1);
+    assert_eq!(m.operation_high_water, 1);
+    assert_eq!(m.current_sequence, 7);
+    let second_observed = OwnerObservation {
+        generation: [9; 16],
+        ..first.observation()
+    };
+    assert!(m.retire_attachment(first));
+    assert!(!m.settle_attachment_retirement(first));
+    assert!(m.admit(second_observed).is_none());
+    let wrong = Stamp {
+        operation_ordinal: 2,
+        ..stamp
+    };
+    assert!(!m.picker_drained(wrong, Discovery::Cancel, now));
+    assert_eq!(m.pending, Some(stamp));
+    assert!(m.admit(second_observed).is_none());
+    assert!(!m.picker_drained(stamp, Discovery::Cancel, now));
+    assert!(m.pending.is_none());
+    assert!(m.settle_attachment_retirement(first));
+    let second = m.admit(second_observed).unwrap();
+    assert_eq!(m.current_sequence, 0);
+    assert_eq!(second.attachment.ordinal, 2);
+    assert!(
+        m.begin(first_key, 2, CorrelationId(2), now, now + DEADLINE, None)
+            .is_none()
+    );
+    let second_key = key(second, Purpose::Open, 1);
+    let next = m
+        .begin(second_key, 2, CorrelationId(2), now, now + DEADLINE, None)
+        .unwrap();
+    assert_eq!(next.operation_ordinal, 2);
+    assert!(!m.picker_drained(stamp, Discovery::Cancel, now));
+    assert_eq!(m.pending, Some(next));
+    assert!(!m.picker_drained(next, Discovery::Cancel, now));
+    assert!(
+        m.begin(second_key, 3, CorrelationId(3), now, now + DEADLINE, None)
+            .is_none()
+    );
+    assert_eq!(m.operation_high_water, 2);
+}
+
+#[test]
+fn owner_contract_exhaustion_refuses_without_wrapping_or_minting() {
+    let mut m = Machine::new().unwrap();
+    m.admission_high_water = u64::MAX;
+    assert!(m.admit(observed_owner()).is_none());
+    assert_eq!(m.current, None);
+    assert!(m.seen_generations.is_empty());
+    let (mut m, owner) = fixture_session(observed_owner());
+    m.operation_high_water = u64::MAX;
+    let now = Instant::now();
+    assert!(
+        m.begin(
+            key(owner, Purpose::Open, 1),
+            1,
+            CorrelationId(1),
+            now,
+            now + DEADLINE,
+            None
+        )
+        .is_none()
+    );
+    assert!(m.pending.is_none());
+    assert!(m.key.is_none());
+    assert_eq!(m.current_sequence, 0);
+    assert_eq!(m.operation_high_water, u64::MAX);
 }

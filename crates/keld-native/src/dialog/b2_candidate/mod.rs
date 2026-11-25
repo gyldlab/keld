@@ -19,6 +19,7 @@ use std::{
     collections::HashSet,
     fmt::Write as _,
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -43,24 +44,47 @@ enum Purpose {
     Existing,
 }
 
+// Private modeled observations. G/window/navigation are correlation, not
+// credentials. The actual opaque principal and native lease stay in Core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OwnerObservation {
+    window: WindowRef,
+    navigation: u64,
+    generation: [u8; 16],
+}
+impl OwnerObservation {
+    fn valid(self) -> bool {
+        self.window.id.0 != 0
+            && self.window.incarnation.0 != 0
+            && self.navigation != 0
+            && self.generation != [0; 16]
+    }
+}
+
+// Native-local, nonserialized fixture identity. A checked session identity
+// scopes attachment ordinals to the Machine that minted them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Attachment {
+    session: u64,
+    ordinal: u64,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Owner {
-    // Opaque private projection of actual Core PrimaryLinkIdentity. Core
-    // mapping/authentication is not part of this compile-only candidate.
-    primary: [u8; 16],
-    attempt: u32,
+    attachment: Attachment,
     window: WindowRef,
     navigation: u64,
     generation: [u8; 16],
 }
 impl Owner {
+    fn observation(self) -> OwnerObservation {
+        OwnerObservation {
+            window: self.window,
+            navigation: self.navigation,
+            generation: self.generation,
+        }
+    }
     fn valid(self) -> bool {
-        self.primary != [0; 16]
-            && self.attempt != 0
-            && self.window.id.0 != 0
-            && self.window.incarnation.0 != 0
-            && self.navigation != 0
-            && self.generation != [0; 16]
+        self.attachment.session != 0 && self.attachment.ordinal != 0 && self.observation().valid()
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +122,7 @@ enum Stage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Stamp {
     key: Key,
+    operation_ordinal: u64,
     nonce: u64,
     correlation: CorrelationId,
     stage: Stage,
@@ -262,11 +287,13 @@ impl Review {
 }
 
 struct Machine {
-    current: Owner,
+    session: u64,
+    current: Option<Owner>,
     admission_high_water: u64,
     seen_generations: HashSet<[u8; 16]>,
     high_water: u64,
     operation_high_water: u64,
+    current_sequence: u64,
     stage: Stage,
     key: Option<Key>,
     pending: Option<Stamp>,
@@ -291,13 +318,19 @@ struct Machine {
     existing: Option<PreparedExisting>,
 }
 impl Machine {
-    fn new(current: Owner) -> Self {
-        Self {
-            current,
-            admission_high_water: 1,
-            seen_generations: HashSet::from([current.generation]),
+    fn new() -> Option<Self> {
+        static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+        let session = NEXT_SESSION
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .ok()?;
+        Some(Self {
+            session,
+            current: None,
+            admission_high_water: 0,
+            seen_generations: HashSet::new(),
             high_water: 0,
             operation_high_water: 0,
+            current_sequence: 0,
             stage: Stage::Idle,
             key: None,
             pending: None,
@@ -314,16 +347,16 @@ impl Machine {
             ordinary: None,
             parked: Vec::new(),
             retired: false,
-            current_live: current.valid(),
+            current_live: false,
             close_fault: false,
             issued_fresh: None,
             existing: None,
-        }
+        })
     }
     fn is_current(&self, now: Instant) -> bool {
         !self.retired
             && self.current_live
-            && self.key.is_some_and(|key| key.owner == self.current)
+            && self.key.is_some_and(|key| Some(key.owner) == self.current)
             && self
                 .deadline
                 .is_some_and(|end| now.max(Instant::now()) < end)
@@ -423,31 +456,87 @@ impl Machine {
         self.parked.push(d);
         true
     }
-    // Private trusted-admission seam. The real Core owner must supply its
-    // independently authenticated, monotonically fresh admission sequence.
-    fn owner_changed(&mut self, owner: Owner, admission: u64) -> bool {
-        if self.retired
-            || !owner.valid()
-            || admission <= self.admission_high_water
-            || self.seen_generations.contains(&owner.generation)
+    // Fixture only. The real main/Guard admission cut is absent. A modeled
+    // observation can neither replace a live attachment nor settle old work.
+    fn admit(&mut self, observed: OwnerObservation) -> Option<Owner> {
+        if self.retired || !observed.valid() {
+            return None;
+        }
+        if self.current_live {
+            return self.current.filter(|owner| owner.observation() == observed);
+        }
+        if self.pending.is_some()
+            || self.running.is_some()
+            || self.existing.is_some()
+            || self.issued_fresh.is_some()
+            || self.ordinary.is_some()
+            || self.close_fault
+            || !matches!(self.stage, Stage::Idle | Stage::Done | Stage::Revoked)
+            || self.seen_generations.contains(&observed.generation)
             || self.seen_generations.len() >= MAX_OWNER_ADMISSIONS
         {
-            self.current_live = false;
-            self.revoke();
-            self.stage = Stage::Fenced;
+            return None;
+        }
+        let ordinal = self.admission_high_water.checked_add(1)?;
+        let owner = Owner {
+            attachment: Attachment {
+                session: self.session,
+                ordinal,
+            },
+            window: observed.window,
+            navigation: observed.navigation,
+            generation: observed.generation,
+        };
+        self.current = Some(owner);
+        self.admission_high_water = ordinal;
+        self.seen_generations.insert(observed.generation);
+        self.current_sequence = 0;
+        self.current_live = true;
+        Some(owner)
+    }
+
+    // Exact modeled retirement intent; it does not stand for physical drain.
+    fn retire_attachment(&mut self, owner: Owner) -> bool {
+        if self.retired || !self.current_live || self.current != Some(owner) {
             return false;
         }
-        let previous = self.current;
+        self.current_live = false;
         self.revoke();
-        if self.ordinary.is_some() && !self.park_active(previous) {
-            self.stage = Stage::Fenced;
-        }
-        self.current = owner;
-        self.admission_high_water = admission;
-        self.seen_generations.insert(owner.generation);
-        self.current_live = true;
         true
     }
+
+    // The existing matching callback clears pending custody. Only then can
+    // an exact retired attachment park its retained provenance.
+    fn settle_attachment_retirement(&mut self, owner: Owner) -> bool {
+        if self.retired
+            || self.current_live
+            || self.current != Some(owner)
+            || self.pending.is_some()
+            || self.running.is_some()
+            || self.existing.is_some()
+            || self.issued_fresh.is_some()
+            || self.close_fault
+            || !matches!(self.stage, Stage::Idle | Stage::Done | Stage::Revoked)
+        {
+            return false;
+        }
+        self.ordinary.is_none() || self.park_active(owner)
+    }
+
+    // App sequence is per-attachment correlation, not a Host-wide ordinal.
+    fn reserve_operation(&mut self, key: Key) -> bool {
+        if key.sequence <= self.current_sequence {
+            return false;
+        }
+        let Some(ordinal) = self.operation_high_water.checked_add(1) else {
+            return false;
+        };
+        self.operation_high_water = ordinal;
+        self.current_sequence = key.sequence;
+        self.key = Some(key);
+        true
+    }
+
     // Test-only trusted close-completion seam. Core must provide the exact
     // physically observed document close event; this is not an app-visible token.
     fn park_after_native_close(
@@ -457,7 +546,8 @@ impl Machine {
         correlation: CorrelationId,
     ) -> bool {
         if self.retired
-            || owner != self.current
+            || !self.current_live
+            || Some(owner) != self.current
             || !matches!(self.stage, Stage::Done | Stage::Revoked)
             || self.pending.is_some()
             || self.running.is_some()
@@ -478,7 +568,7 @@ impl Machine {
     // Final Host retirement, never an ordinary G/Bun/window transition.
     // An undrained operation remains fenced and cannot report settled retirement.
     fn retire_provenance(&mut self, owner: Owner) -> bool {
-        if owner != self.current {
+        if Some(owner) != self.current {
             return false;
         }
         self.revoke();
@@ -531,6 +621,7 @@ impl Machine {
         self.sheets += 1;
         let stamp = Stamp {
             key,
+            operation_ordinal: self.operation_high_water,
             nonce,
             correlation,
             stage: self.stage,
@@ -553,10 +644,10 @@ impl Machine {
             || !self.current_live
             || self.pending.is_some()
             || !matches!(self.stage, Stage::Idle | Stage::Done | Stage::Revoked)
-            || key.owner != self.current
+            || Some(key.owner) != self.current
             || !key.owner.valid()
             || key.operation == [0; 16]
-            || key.sequence <= self.operation_high_water
+            || key.sequence <= self.current_sequence
             || nonce <= self.high_water
             || correlation.0 == 0
             || deadline <= now
@@ -571,8 +662,9 @@ impl Machine {
         {
             return None;
         }
-        self.operation_high_water = key.sequence;
-        self.key = Some(key);
+        if !self.reserve_operation(key) {
+            return None;
+        }
         self.deadline = Some(deadline);
         self.stage = Stage::Picker;
         self.ready = None;
@@ -603,10 +695,10 @@ impl Machine {
         if self.retired
             || !self.current_live
             || key.purpose != Purpose::Existing
-            || key.owner != self.current
+            || Some(key.owner) != self.current
             || !key.owner.valid()
             || key.operation == [0; 16]
-            || key.sequence <= self.operation_high_water
+            || key.sequence <= self.current_sequence
             || self.pending.is_some()
             || self.running.is_some()
             || !matches!(self.stage, Stage::Done | Stage::Revoked)
@@ -622,8 +714,9 @@ impl Machine {
         {
             return None;
         }
-        self.operation_high_water = key.sequence;
-        self.key = Some(key);
+        if !self.reserve_operation(key) {
+            return None;
+        }
         self.deadline = Some(deadline);
         self.stage = Stage::Existing;
         self.ready = None;
