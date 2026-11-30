@@ -860,9 +860,8 @@ describe("layout resource ownership on failure", () => {
   test("descendant cleanup keeps a failed assertion ahead of runner and cleanup errors", async () => {
     const primary = new Error("primary assertion");
     const runner = new Error("runner result");
-    const operation = Promise.reject<Awaited<ReturnType<typeof runLayout>>>(
-      runner,
-    );
+    const operation =
+      Promise.reject<Awaited<ReturnType<typeof runLayout>>>(runner);
     void operation.catch(() => {});
     const audit = "retained descendant audit";
     const retainedLayout = { disposed: false };
