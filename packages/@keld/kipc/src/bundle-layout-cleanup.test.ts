@@ -78,6 +78,39 @@ async function finishLayoutTestOperation(
   }
 }
 
+/** Preserve the failed assertion and ownership across every descendant cleanup step. */
+async function finishDescendantProbe(
+  cleanup: () => Promise<void>,
+  primary: unknown,
+  runnerFailure: unknown,
+  operation: ReturnType<typeof runLayout> | undefined,
+  audit: string,
+): Promise<void> {
+  try {
+    await cleanup();
+  } catch (error) {
+    const retained = [error, runnerFailure].find(
+      (item): item is AggregateError & { retainedLayout: unknown } =>
+        item instanceof AggregateError && "retainedLayout" in item,
+    );
+    const ordered = [...new Set([primary, runnerFailure, error])].filter(
+      (item) => item !== undefined,
+    );
+    throw Object.assign(
+      new AggregateError(ordered, "descendant cleanup remains unverified", {
+        cause: ordered[0],
+      }),
+      {
+        layoutOperation: operation,
+        retainedAudit: audit,
+        ...(retained?.retainedLayout === undefined
+          ? {}
+          : { retainedLayout: retained.retainedLayout }),
+      },
+    );
+  }
+}
+
 interface RetainedFailure extends AggregateError {
   retainedLayout: {
     root: string;
@@ -791,40 +824,83 @@ describe("layout resource ownership on failure", () => {
       // The writer remains alive past the test deadline. Release it only after
       // the verdict, then join the original operation and disposal owner.
       // No numeric PID is ever cleanup authority.
-      await Bun.write(releasePath, "release");
-      const previousOwner =
-        failure instanceof LayoutCleanupError ||
-        failure instanceof LayoutDisposalError
-          ? failure.retainedLayout
-          : undefined;
-      await finishLayoutTestOperation(operation, previousOwner, testFailure);
-      // On Unix, the live descendant must acknowledge the release. Windows
-      // can instead reap it with the direct parent; read-only PID observation
-      // and an outcome recheck distinguish that from a successful writer.
-      // Publish acknowledgement atomically before removing its release gate.
-      let acknowledgement:
-        Awaited<ReturnType<typeof observeNativeWriter>> | undefined;
-      try {
-        acknowledgement = await observeNativeWriter(readyPath, completedPath);
-      } catch (error) {
-        throw Object.assign(
-          new AggregateError(
-            [failure, error].filter((item) => item !== undefined),
-            "descendant release remains unverified",
-            { cause: failure ?? error },
-          ),
-          { layoutOperation: operation, retainedAudit: audit },
-        );
-      }
-      if (acknowledgement.kind === "reaped") {
-        expect(process.platform).toBe("win32");
-        expectExited(acknowledgement.pid);
-      } else {
-        expect(acknowledgement.result).toBe("released");
-      }
-      rmSync(audit, { recursive: true, force: true });
+      await finishDescendantProbe(
+        async () => {
+          await Bun.write(releasePath, "release");
+          const previousOwner =
+            failure instanceof LayoutCleanupError ||
+            failure instanceof LayoutDisposalError
+              ? failure.retainedLayout
+              : undefined;
+          await finishLayoutTestOperation(operation, previousOwner);
+          // On Unix, the live descendant must acknowledge the release. Windows
+          // can instead reap it with the direct parent; read-only PID observation
+          // and an outcome recheck distinguish that from a successful writer.
+          // Publish acknowledgement atomically before removing its release gate.
+          const acknowledgement = await observeNativeWriter(
+            readyPath,
+            completedPath,
+          );
+          if (acknowledgement.kind === "reaped") {
+            expect(process.platform).toBe("win32");
+            expectExited(acknowledgement.pid);
+          } else {
+            expect(acknowledgement.result).toBe("released");
+          }
+          rmSync(audit, { recursive: true, force: true });
+        },
+        testFailure,
+        failure,
+        operation,
+        audit,
+      );
     }
   }, 25_000);
+
+  test("descendant cleanup keeps a failed assertion ahead of runner and cleanup errors", async () => {
+    const primary = new Error("primary assertion");
+    const runner = new Error("runner result");
+    const operation = Promise.reject<Awaited<ReturnType<typeof runLayout>>>(
+      runner,
+    );
+    void operation.catch(() => {});
+    const audit = "retained descendant audit";
+    const retainedLayout = { disposed: false };
+    const cleanupError = Object.assign(
+      new AggregateError([new Error("disposal pending")], "cleanup failed"),
+      { retainedLayout },
+    );
+    const error = await rejected(
+      finishDescendantProbe(
+        async () => {
+          throw cleanupError;
+        },
+        primary,
+        runner,
+        operation,
+        audit,
+      ),
+    );
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).errors).toEqual([
+      primary,
+      runner,
+      cleanupError,
+    ]);
+    expect((error as AggregateError).cause).toBe(primary);
+    expect(error).toHaveProperty("layoutOperation", operation);
+    expect(error).toHaveProperty("retainedAudit", audit);
+    expect(error).toHaveProperty("retainedLayout", retainedLayout);
+    expect(
+      await finishDescendantProbe(
+        async () => {},
+        primary,
+        runner,
+        operation,
+        audit,
+      ),
+    ).toBeUndefined();
+  });
 
   test("stderr cancellation completion is required even after its reader reaches EOF", async () => {
     let release!: () => void;
