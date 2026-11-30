@@ -2894,7 +2894,9 @@ screencast on Wayland) on Linux, with portal-first behavior so sandboxed formats
   absence check and never `killpg`. A repeated `fail_current_generation`
   after a delivered signal is a no-op. Later fail-safe probes wait only
   until the first attempt's reap deadline, plus at most one poll interval
-  once it has passed, and one shutdown makes at most one native call.
+  once it has passed. Shutdown makes at most one native group-signal
+  attempt per retained generation. Read-only absence probes do not count
+  as signal attempts.
   KGC1 admits one `SPAWNED` per attempt: a duplicate is refused as an
   invalid transition even after a host fail-safe has spent and released
   that generation, so it can never re-arm the signal through the
