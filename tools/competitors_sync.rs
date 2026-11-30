@@ -89,10 +89,13 @@ fn run(root: &Path, dry_run: bool, force: bool) -> Result<(), String> {
     for repo in &repos {
         validate_reference_inputs(repo)?;
         let dest = resolve_path(root, repo)?;
-        if destinations
-            .iter()
-            .any(|prior: &PathBuf| dest.starts_with(prior) || prior.starts_with(&dest))
-        {
+        // Use case-insensitive comparison keys for portable checkout names.
+        // Keep component boundaries and the original paths for Git operations.
+        let dest_key = PathBuf::from(dest.to_string_lossy().to_lowercase());
+        if destinations.iter().any(|prior: &PathBuf| {
+            let prior_key = PathBuf::from(prior.to_string_lossy().to_lowercase());
+            dest_key.starts_with(&prior_key) || prior_key.starts_with(&dest_key)
+        }) {
             return Err(format!(
                 "repo `{}`: destination `{}` overlaps an earlier checkout. Give each repo a distinct path.",
                 repo.name,
@@ -879,10 +882,13 @@ sha = "main:refs/heads/unexpected"
     #[test]
     fn rejects_late_bad_or_overlapping_paths_before_any_clone() {
         let temp = isolated_temp_dir();
-        for path in [
-            "competitors/../outside",
-            "competitors/first",
-            "competitors/first/nested",
+        for (path, expected) in [
+            ("competitors/../outside", Some("normalized")),
+            ("competitors/first", Some("overlaps")),
+            ("competitors/first/nested", Some("overlaps")),
+            ("competitors/FIRST", Some("overlaps")),
+            ("competitors/FIRST/nested", Some("overlaps")),
+            ("competitors/FIRST-other", None),
         ] {
             let lock = format!(
                 r#"
@@ -891,21 +897,24 @@ name = "first"
 kind = "competitor"
 url = "missing-local-origin"
 branch = "main"
+sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 [[repo]]
 name = "second"
 kind = "competitor"
 url = "missing-local-origin"
 branch = "main"
+sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 path = "{path}"
 "#
             );
             fs::write(temp.0.join("competitors.lock.toml"), lock).expect("write lockfile");
-            let err = run(&temp.0, false, true).expect_err("invalid checkout destination");
-            assert!(
-                err.contains("normalized") || err.contains("overlaps"),
-                "path={path:?}: {err}"
-            );
+            if let Some(expected) = expected {
+                let err = run(&temp.0, false, true).expect_err("invalid checkout destination");
+                assert!(err.contains(expected), "path={path:?}: {err}");
+            } else {
+                run(&temp.0, true, true).expect("distinct destination");
+            }
             assert!(
                 !temp.0.join("competitors").exists(),
                 "path={path:?}: must reject before cloning any checkout"
