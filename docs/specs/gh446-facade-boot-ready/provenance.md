@@ -4,6 +4,13 @@ Owns: Delegated decisions, approval provenance, historical decisions and unrun e
 
 ## 10. Open questions, blockers & unknowns
 
+### B-1: Independent approval of the final split specification is pending
+
+- **Status:** open
+- **Owner:** GH-446 specification owner and independent reviewer
+- **Impact:** T-1 must not start. The historical approval remains valid for its original bytes only.
+- **Check:** Record the final split commit, its base, all applicable specification blob IDs, and the independent review's identity, URL, state and submission time. Verify that the review approves those exact bytes.
+
 **Owner choice resolved on 2026-10-23.** In the active user session, the repository
 owner explicitly delegated decisions and requested publication in the appropriate
 repository and issue trackers under the agent instructions. ChatGPT made the scoped

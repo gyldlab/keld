@@ -35,7 +35,7 @@ Owns: Allowed implementation paths and the ordered implementation task.
 
 ### T-1: Schema-2 facade boot vertical slice
 
-- **Blocked by:** Both prerequisites below must pass before T-1 starts.
+- **Blocked by:** B-1
 - **External gate:** #445 must land.
 - **Review gate (pending):** Independently review the final split head and bind
   approval to its specification blobs as required by §10. The historical

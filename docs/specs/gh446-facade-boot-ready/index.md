@@ -90,7 +90,7 @@ destination for historical PR, issue and review references.
 
 ## Current blockers
 
-none
+- B-1
 
 ## 8. Review gates triggered
 
