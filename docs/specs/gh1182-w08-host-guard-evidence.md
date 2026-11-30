@@ -25,9 +25,9 @@ Non-goals:
 - FACT: KEL-102 owns one immutable host-session policy snapshot and the sole production Guard evaluation and privileged dispatch boundary. Source: `docs/specs/kel102-host-guard-enforcement.md:84-90,212-218@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
 - FACT: Architecture 02 binds lifecycle traffic to an authenticated generation. A replacement receives Ready only after fresh HELLO. The old endpoint is revoked before successor acceptance. Source: `docs/architecture/02-ipc.md:169-176@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
 - FACT: Architecture 02 defines the existing lifecycle channel and its I/O deadlines. It does not select a W08 diagnostic receiver. Source: `docs/architecture/02-ipc.md:314-331@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
-- FACT: The prior P1 Host/Guard/independent council reviewed packet SHA-256 `202a39dae69e9c66cc64102e0edd1d9100113295236d7ad107a5e7682592208a`. Its decision selects a prospective logical reporter-to-receiver shape only. See [KEL-102 decision](https://linear.app/gyldlab-keld/issue/KEL-102#comment-da02c3f9-0dd7-4178-a79f-f2e909339a3c).
-- FACT: The existing KEL-96 owner request requires a concrete source seam, independent attempt-scoped receiver, eligible cold scheduling boundary, measured cadence, and consumer mapping. See [KEL-96 owner request](https://linear.app/gyldlab-keld/issue/KEL-96#comment-f986e989-9e40-4dd8-87af-0feaa2be5ffd).
-- FACT: GH446 requires separate producer, attributable receiver, and actual consumer evidence. It rejects producer-side success as proof of consumption. See [GH446 A04 handoff](https://github.com/gyldlab/keld/issues/446#issuecomment-7181775532).
+- FACT: The prior P1 Host/Guard/independent council reviewed packet SHA-256 `202a39dae69e9c66cc64102e0edd1d9100113295236d7ad107a5e7682592208a`. Its decision selects a prospective logical reporter-to-receiver shape only. [KEL-102 decision](https://linear.app/gyldlab-keld/issue/KEL-102#comment-da02c3f9-0dd7-4178-a79f-f2e909339a3c), retrieved 2026-11-30: “This is not selection or admission of an actual native endpoint.”
+- FACT: The [KEL-96 review handoff](https://linear.app/gyldlab-keld/issue/KEL-96#comment-f986e989-9e40-4dd8-87af-0feaa2be5ffd), retrieved 2026-11-30, lists open implementation decisions: “actual collection interface and responsible owner, finite sampling lifetime/cadence, independent cutoff attribution, and consumer receipt mapping.” The KEL-102 decision above separately requires an independently qualified, attempt-scoped receiver and a measured existing cold scheduling opportunity.
+- FACT: GH446 requires separate producer, attributable receiver, and actual consumer evidence. It rejects producer-side success as proof of consumption. [GH446 A04 handoff](https://github.com/gyldlab/keld/issues/446#issuecomment-7181775532), retrieved 2026-11-30: “A producer-side success alone is not proof of consumption.”
 - UNKNOWN: No source-reviewed, owner-selected W08 receiver or measured cold cadence is recorded in these references. This specification therefore selects no implementation seam.
 
 ## 3. Acceptance criteria
@@ -135,9 +135,10 @@ Candidate for owner review:
 
 1. Existing Host-owned native readiness events and their Core publication path. The owner must show where a sample can be attributed without changing Ready behavior.
 
-The existing app-link is NOT a W08 receiver candidate. Its contract carries endpoint and possession secret.
-Its Host router serves echo and lifecycle traffic. KEL-72 exposes Ready, LastWindowClosed, and Quit.
-No approved contract defines a W08 diagnostic payload. No independent W08 consumer is defined.
+**FACT:** The existing app-link contract carries endpoint and possession secret. Its Host router serves echo and lifecycle traffic. KEL-72 exposes Ready, LastWindowClosed, and Quit.
+**FACT:** The pinned app-link contract below defines no W08 diagnostic payload.
+**UNKNOWN:** No independent W08 consumer or approved receiver contract is evidenced by the Section 2 references.
+The existing app-link is NOT a W08 receiver candidate.
 MUST NOT repurpose lifecycle frames. MUST NOT add diagnostic payloads to lifecycle events.
 MUST NOT infer W08 delivery from echo.
 Source: `docs/architecture/02-ipc.md:43-49,72-87,169-178,314-331@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
@@ -190,7 +191,9 @@ No wall-clock conversion, guessed offset, unmeasured calibration, or fresh timer
 
 ### D-4: Preserve combined bounded observation and existing scheduling
 
-The accepted P1 limits are 64 retained slots, 66 emitted frames, 887 bytes, and at most 66 observation opportunities. The slot, frame, and opportunity limits apply together to one attempt. The 887-byte scope remains unselected. These limits are not independent allowances.
+**FACT:** The P1 decision cited in Section 2 retains the 64-slot, 66-frame, and 887-byte limits and recommends at most 66 observation opportunities. This draft applies the slot, frame, and opportunity limits together to one attempt. These limits are not independent allowances.
+
+**UNKNOWN:** The 887-byte scope remains unselected.
 
 Before approval, the source owner MUST define one combined worst-case ledger.
 It MUST enumerate every record kind, observation, receiver receipt, consumer receipt, and terminal frame.
@@ -207,7 +210,7 @@ It MUST NOT exceed a limit to report exhaustion. No byte-scope choice is inferre
 The owner MUST provide a worst-case composition for all resources.
 It MUST include 66 opportunities, retained slots, all frames, and all encoded bytes.
 The composition MUST demonstrate maximum combined use and remaining headroom, if any.
-The current P1 summary lacks this accounting. Per-kind encoding and slot ownership remain UNKNOWN.
+**UNKNOWN:** The cited P1 decision does not define this accounting. Per-kind encoding and slot ownership remain unverified.
 The source owner must record them. No new cap or allowance is inferred here.
 
 The owner MUST measure the existing cold scheduling cadence on the exact supported Windows build. The measurement must bind the source commit, Host image, schedule, sample count, and raw observations. A synthetic clock or a model cannot qualify the Windows cadence.
