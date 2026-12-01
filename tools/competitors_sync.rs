@@ -278,6 +278,10 @@ fn sync_one(repo: &Repo, dest: &Path, force: bool) -> Result<(), String> {
 }
 
 fn clone_new(repo: &Repo, dest: &Path) -> Result<(), String> {
+    let branch_ref = format!("refs/heads/{}", repo.branch);
+    if repo.sha.is_none() {
+        require_remote_branch(repo, &branch_ref)?;
+    }
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             format!(
@@ -291,6 +295,10 @@ fn clone_new(repo: &Repo, dest: &Path) -> Result<(), String> {
     if let Some(sha) = &repo.sha {
         // Fresh clone is clean; force is irrelevant.
         fetch_reset_sha(dest, sha, true)?;
+    } else {
+        // The remote can change between discovery and clone. A tag fallback
+        // leaves HEAD detached and must never count as a successful branch clone.
+        require_cloned_branch(dest, &branch_ref)?;
     }
     println!(
         "competitors-sync: cloned {} → {}",
@@ -298,6 +306,54 @@ fn clone_new(repo: &Repo, dest: &Path) -> Result<(), String> {
         dest.display()
     );
     Ok(())
+}
+
+fn require_remote_branch(repo: &Repo, branch_ref: &str) -> Result<(), String> {
+    let output = git_command()
+        .args(["ls-remote", "--heads", "--", &repo.url, branch_ref])
+        .output()
+        .map_err(|error| {
+            format!(
+                "list branches for {}: failed to spawn git: {error}",
+                repo.name
+            )
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "list branches for {}: git failed ({}). {stderr}",
+            repo.name, output.status
+        ));
+    }
+    // ls-remote patterns also match slash-delimited suffixes. Check the
+    // full returned ref rather than treating any match as the requested head.
+    if String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+        line.split_once('\t')
+            .is_some_and(|(_, name)| name == branch_ref)
+    }) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: remote branch {branch_ref} does not exist",
+            repo.name
+        ))
+    }
+}
+
+fn require_cloned_branch(dest: &Path, branch_ref: &str) -> Result<(), String> {
+    let output = git_command()
+        .current_dir(dest)
+        .args(["symbolic-ref", "--quiet", "HEAD"])
+        .output()
+        .map_err(|error| format!("verify cloned branch: failed to spawn git: {error}"))?;
+    if output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == branch_ref {
+        Ok(())
+    } else {
+        Err(format!(
+            "clone did not check out {branch_ref} at `{}`. Restore the remote branch or correct the lockfile, then retry.",
+            dest.display()
+        ))
+    }
 }
 
 fn clone_command(repo: &Repo, dest: &Path) -> Command {
@@ -1012,6 +1068,64 @@ path = "{path}"
         git(&checkout, &["fetch", "--", "origin", &first]);
         reset_to_commit(&checkout, &second, "reset captured object").expect("immutable reset");
         assert_eq!(git(&checkout, &["rev-parse", "HEAD"]).trim(), second);
+    }
+
+    #[test]
+    fn unpinned_clone_and_update_require_a_literal_remote_branch() {
+        let temp = isolated_temp_dir();
+        let origin = temp.0.join("origin");
+        let checkout = temp.0.join("checkout");
+        fs::create_dir(&origin).expect("origin directory");
+        git(&origin, &["init", "--initial-branch=main"]);
+        git(&origin, &["config", "--local", "commit.gpgSign", "false"]);
+        let commit = |message| {
+            git(
+                &origin,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    message,
+                ],
+            );
+            git(&origin, &["rev-parse", "HEAD"]).trim().to_owned()
+        };
+        let initial = commit("initial");
+        git(&origin, &["tag", "--no-sign", "release"]);
+        // ls-remote patterns can also match the tail of an unrelated ref.
+        git(&origin, &["branch", "other/refs/heads/release"]);
+        let mut repo = sample_repos().remove(0);
+        repo.url = origin.to_str().expect("UTF-8 origin").to_owned();
+        repo.branch = "release".into();
+        repo.sha = None;
+
+        let error = sync_one(&repo, &checkout, false).expect_err("tag-only clone");
+        assert!(error.contains("refs/heads/release"), "{error}");
+        assert!(
+            !checkout.exists(),
+            "rejected clone must not leave a checkout"
+        );
+
+        git(&origin, &["switch", "-c", "release"]);
+        let branch_tip = commit("release branch");
+        sync_one(&repo, &checkout, false).expect("clone branch with same-named tag");
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]).trim(), branch_tip);
+        assert_eq!(
+            git(&checkout, &["symbolic-ref", "HEAD"]).trim(),
+            "refs/heads/release"
+        );
+        let next = commit("new release tip");
+        sync_one(&repo, &checkout, false).expect("update release branch");
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]).trim(), next);
+
+        let pinned = temp.0.join("pinned");
+        repo.sha = Some(initial.clone());
+        sync_one(&repo, &pinned, false).expect("clone pinned commit");
+        assert_eq!(git(&pinned, &["rev-parse", "HEAD"]).trim(), initial);
     }
 
     fn sample_repos() -> Vec<Repo> {
