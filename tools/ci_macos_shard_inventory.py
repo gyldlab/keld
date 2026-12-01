@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify exact coverage of the experimental Nextest slices."""
+"""Verify exact coverage of the production Nextest slices."""
 
 import hashlib
 import json
@@ -35,9 +35,9 @@ def verify(inventory, shard):
         raise ValueError(f"coverage mismatch: missing {sorted(full - seen)}, extra {sorted(seen - full)}")
     digest = hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
     sizes = [len(cases) for cases in parts.values()]
-    print(f"MACOS_PILOT_PARITY full={len(full)} sizes={sizes} manifest_sha256={digest}")
+    print(f"MACOS_SHARD_PARITY full={len(full)} sizes={sizes} manifest_sha256={digest}")
     for name in parts[shard]:
-        print(f"MACOS_PILOT_SELECTED {name}")
+        print(f"MACOS_SHARD_SELECTED {name}")
 
 
 if __name__ == "__main__":
