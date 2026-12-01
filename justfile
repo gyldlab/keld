@@ -309,6 +309,7 @@ hygiene:
 ci-router-test:
     tools/ci_changes_test.sh
     {{python_command}} -B tools/test_ci_local.py ExecutorTests
+    {{python_command}} -B tools/test_ci_macos_shard_inventory.py
 
 # KEL-159: checkout hooks must never execute code from the incoming revision.
 hooks-test:
