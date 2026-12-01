@@ -325,7 +325,7 @@ No product performance change is proposed. The diagnostic keeps 66 opportunities
 
 ### Q-1: Which existing Host-owned cold scheduling opportunity can carry the observation?
 
-Options are the existing native readiness path, the authenticated app-link lifecycle path, or NO-REUSE. Recommendation: NO-REUSE until the KEL-96 owner proves source ownership, independent receipt, matching-generation consumption, and measured cadence. No option is selected by this draft.
+The existing native readiness path remains subject to review. The authenticated app-link lifecycle path is excluded by D-1 and D-5. The retained technical recommendation is NO-REUSE. Source ownership, independent receipt, matching-generation consumption, and measured cadence remain unproved. This draft selects no receiver.
 
 ### B-1: Host source and cold scheduling boundary are unselected
 
