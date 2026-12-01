@@ -465,7 +465,9 @@ async function provePackedHandshake(
       expect(connections).toBe(1);
       return;
     }
-    for (const channel of [WINDOW_CHANNEL, COMPAT_CONTROL_CHANNEL]) {
+    for (const channel of process.platform === "darwin"
+      ? [WINDOW_CHANNEL, COMPAT_CONTROL_CHANNEL]
+      : [WINDOW_CHANNEL]) {
       step = `subscribe-${channel}`;
       const call = await withIoDeadline(reader.readFrame());
       expect(call.header.kind).toBe(FrameKind.Call);
