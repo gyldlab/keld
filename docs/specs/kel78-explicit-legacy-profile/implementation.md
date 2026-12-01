@@ -35,7 +35,9 @@ No new production unsafe operation or dependency is required by this design. If 
 | Later independent integration | Build/release and X02 migration owners | Real build/release disclosure and migration acceptance UX | Actual commands consume contract; no stub accepted as completion |
 
 P1 is atomic across producer, consumer, and disclosure: do not ship parser acceptance while the runtime silently ignores the request, or an active legacy mode before its required visible forfeiture exists. P1 and P2 may be separate reviewed PRs, but the macOS runtime portion of #588 is not complete until both land and the live required
-surfaces pass. Neither #588 nor KEL-78 T6 may claim its original full build/reporting acceptance complete from the local packaging command alone. On Apple Silicon macOS, `keld build --target macos-arm64` is implemented; qualifying installed build/reporting evidence is still required. Any approved milestone split must be recorded explicitly on the owning tracker; a runtime milestone is not silent closure of the deferred command requirement.
+surfaces pass. Neither #588 nor KEL-78 T6 may claim its original full build/reporting acceptance complete from the local packaging command alone.
+On Apple Silicon macOS, `keld build --target macos-arm64` is implemented; qualifying installed build/reporting evidence is still required.
+Any approved milestone split must be recorded explicitly on the owning tracker; a runtime milestone is not silent closure of the deferred command requirement.
 
 A coherent launch/admission/disclosure draft can be prepared and tested while #587 is pending, but it remains draft/do-not-merge and cannot satisfy full P1 or P2. The renderer/profile proof does not qualify schema 4: facade/profile activation additionally needs the accepted GH #446 consumer and the cross-combination tests in §4.4. No
 parser-only, receipt-shaped log, or placeholder collector completes either boundary.
