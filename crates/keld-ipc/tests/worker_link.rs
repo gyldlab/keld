@@ -189,7 +189,8 @@ impl Role {
     fn wait_for_report(&mut self, expected: &str, timeout: Duration) {
         let started = Instant::now();
         loop {
-            let line = self.lines
+            let line = self
+                .lines
                 .recv_timeout(timeout.saturating_sub(started.elapsed()))
                 .unwrap_or_else(|err| panic!("waiting for {expected}: {err}; saw {:?}", self.seen));
             let matched = line == expected;
