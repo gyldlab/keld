@@ -185,6 +185,21 @@ impl Role {
         self.collect(status)
     }
 
+    /// Observes a role report without losing it from final diagnostics.
+    fn wait_for_report(&mut self, expected: &str, timeout: Duration) {
+        let started = Instant::now();
+        loop {
+            let line = self.lines
+                .recv_timeout(timeout.saturating_sub(started.elapsed()))
+                .unwrap_or_else(|err| panic!("waiting for {expected}: {err}; saw {:?}", self.seen));
+            let matched = line == expected;
+            self.seen.push(line);
+            if matched {
+                return;
+            }
+        }
+    }
+
     /// Writes one line to the role's stdin: the host's observable "go" for a
     /// role that must outlive a host-side observation.
     fn release(&mut self) {
@@ -597,21 +612,24 @@ fn mirror_values(scenario: &str, reentrant: bool, duplicate: bool) {
 /// Main consumer completion cannot impersonate physical read-counter release.
 #[test]
 fn event_receipt_follows_physical_ring_release_after_reentrant_call() {
-    let (mut stream, role) = start("after-ring-release");
+    let (mut stream, mut role) = start("after-ring-release");
     long_reads(&stream);
     let first = read_call_named(&mut stream, "after-ring");
     host_event(&mut stream, 0, 8);
-    host_reply(&mut stream, first, b"first-reply");
     let nested = read_call_named(&mut stream, "ring-nested");
+    // The blocking reply uses its separate slot, not the event ring.
     host_reply(&mut stream, nested, b"nested-reply");
+    // Keep the ordinary reply out of the ring until the EVENT has been measured.
+    role.wait_for_report("KELD_WL ring-bytes-released=24", Duration::from_secs(10));
+    host_reply(&mut stream, first, b"first-reply");
     let healthy = read_call_named(&mut stream, "ring-healthy");
     host_reply(&mut stream, healthy, b"healthy-reply");
     expect_report(
         &role.finish(),
         &[
             ("ring-before-receipt", "0"),
-            ("ring-after-receipt", "true"),
-            ("ring-bytes-released", "true"),
+            ("ring-after-receipt", "1"),
+            ("ring-bytes-released", "24"),
             ("ring-dispatch-count", "1"),
             ("ring-first", "first-reply"),
             ("ring-nested", "nested-reply"),

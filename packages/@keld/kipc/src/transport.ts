@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:1d12fb54f4d7a65334eeb37fb5ddf162113a5cf2485440b0f18372340b2986be
+// @keld/kipc-transport sha256:2d728fd820f9d12d74b278fc0d79420afdf41b3b81239b07ed09586623409da0
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -3724,12 +3724,13 @@ export class WorkerLink {
           let afterRelease: (() => void) | undefined;
           if (dispatch !== undefined) {
             try {
-              afterRelease = dispatch(payload);
-              if (typeof afterRelease !== "function")
+              const candidate = dispatch(payload);
+              if (typeof candidate !== "function")
                 throw linkError(
                   "KELD-IPC-005",
                   "EVENT consumer returned no release callback",
                 );
+              afterRelease = candidate;
             } catch (err) {
               if (!failed) {
                 failed = true;

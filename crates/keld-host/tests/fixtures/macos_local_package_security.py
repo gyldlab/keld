@@ -3,7 +3,8 @@
 
 The original app and installed copy are never modified. Every mutation uses a new
 owned copy. A valid signature is explicitly required for semantic controls, so a
-broken seal cannot accidentally satisfy an identity/profile rejection assertion.
+broken seal cannot explain refusal in a validly re-signed copy. Generic rows
+do not establish which admission check caused the refusal.
 """
 
 from __future__ import annotations
@@ -110,6 +111,19 @@ def mutate(app: Path, kind: str) -> bool:
     return False
 
 
+def refusal_scope(kind: str, status: int, stdout: str, stderr: str) -> str:
+    smoke.require(status != 0, f"{kind}: invalid bundle returned success")
+    smoke.require("KELD-CORE-" in stderr or "KELD-GUARD-" in stderr or "KELD-GUARD008:" in stderr,
+                  f"{kind}: no typed refusal: {stderr[-2000:]}")
+    if kind == "strict-rehashed-policy":
+        smoke.require("KELD-GUARD008:" in stderr
+                      and "required strict primitive" in stderr
+                      and "[startup-resource-attempts listener=0 child=0 window=0]" in stderr,
+                      "Strict must fail at the existing pre-resource Guard boundary")
+    smoke.require("ipc-echo ok:" not in stdout + stderr, f"{kind}: application main ran")
+    return "strict_pre_resource" if kind == "strict-rehashed-policy" else "generic_non_success"
+
+
 def refusal(evidence: smoke.Evidence, app: Path, kind: str, hostile_path: Path) -> dict[str, object]:
     host = app / "Contents/MacOS/keld-host"
     app_root = app / "Contents/Resources/app"
@@ -137,22 +151,15 @@ def refusal(evidence: smoke.Evidence, app: Path, kind: str, hostile_path: Path) 
                                          stderr=subprocess.DEVNULL)
             except PermissionError:
                 evidence.record(step=kind, outcome="OS_EXECUTE_PERMISSION_REFUSAL")
-                return {"case": kind, "pass": True, "oracle": "PermissionError before execution"}
+                return {"case": kind, "pass": True, "oracle_scope": "os_execute_permission",
+                        "oracle": "PermissionError before execution"}
             child.kill()
             child.wait(timeout=5)
             raise RuntimeError("non-executable Host unexpectedly started")
         status, stdout, stderr = evidence.command(
             kind + "-launch", arguments, cwd=Path("/"), env=environment,
             stdin=pipe_read, timeout=15, expect_success=False)
-        smoke.require(status != 0, f"{kind}: invalid bundle returned success")
-        smoke.require("KELD-CORE-" in stderr or "KELD-GUARD-" in stderr or "KELD-GUARD008:" in stderr,
-                      f"{kind}: no typed refusal: {stderr[-2000:]}")
-        if kind == "strict-rehashed-policy":
-            smoke.require("KELD-GUARD008:" in stderr
-                          and "required strict primitive" in stderr
-                          and "[startup-resource-attempts listener=0 child=0 window=0]" in stderr,
-                          "Strict must fail at the existing pre-resource Guard boundary")
-        smoke.require("ipc-echo ok:" not in stdout + stderr, f"{kind}: application main ran")
+        oracle_scope = refusal_scope(kind, status, stdout, stderr)
         if pipe_read is not None:
             actual_flags = fcntl.fcntl(pipe_read, fcntl.F_GETFL)
             smoke.require(actual_flags == before_flags,
@@ -161,6 +168,7 @@ def refusal(evidence: smoke.Evidence, app: Path, kind: str, hostile_path: Path) 
         observed = exact_census(app)
         smoke.require(not observed, f"{kind}: executable survived or candidate identity is unverified: {observed}")
         return {"case": kind, "pass": True, "exit_code": status, "stderr": stderr,
+                "oracle_scope": oracle_scope,
                 "owned_processes_after": observed}
     finally:
         for descriptor in (pipe_read, pipe_write):
@@ -218,7 +226,7 @@ def main() -> int:
             row = refusal(evidence, copied, kind, hostile_path)
             smoke.require(not marker.exists(), f"{kind}: inherited PATH selected unauthorized Bun")
             results.append({**row, "signature_valid": intact, "outer_resigned": re_sign})
-            evidence.record(step="negative-control-passed", **results[-1])
+            evidence.record(step="refusal-observed", **results[-1])
             smoke.require(copied.lstat().st_ino == owned_inode and not copied.is_symlink()
                           and copied.parent == variants, "owned disposable copy identity changed")
             shutil.rmtree(copied)
@@ -226,7 +234,8 @@ def main() -> int:
                       "original Host changed during negative controls")
         smoke.require(smoke.file_hash(app / "Contents/Helpers/bun") == expected_bun,
                       "original Bun changed during negative controls")
-        result = {"state": "PASS", "scope": "actual installed Host code, signature, identity, profile, mode and private-boot refusal",
+        result = {"state": "PASS", "scope": ("installed Host non-success observations; only the existing OS execute "
+                      "permission and strict pre-resource oracles identify specific boundaries"),
                   "source_app": str(app), "source_host_sha256": expected_host,
                   "controls": results, "unrun": "authenticated denied capability, Bun/Host crash matrix, original draw.io and second Mac"}
         evidence.write_result(result)
