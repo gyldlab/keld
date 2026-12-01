@@ -5,6 +5,7 @@ import {
   encodeCompatControlEvent,
   type CompatControlEvent,
 } from "./compat-control.generated.ts";
+import { encodePostcardString, encodeVarint } from "./transport.ts";
 
 type Bound = Extract<CompatControlEvent, { variant: "DocumentBound" }>;
 const bound: Bound = {
@@ -203,4 +204,71 @@ test("compat byte ownership preserves a nonzero-offset wire window", () => {
   expect(decoded.payload).toEqual(Uint8Array.of(0, 255, 42));
   decoded.payload[0] = 8;
   expect(wire[wire.length - 3]).toBe(0);
+});
+
+test("compat text and payload bounds count wire bytes", () => {
+  const event: CompatControlEvent = {
+    variant: "RendererMessage",
+    webview: 1,
+    navigation: 2,
+    message: 3,
+    window_id: 7,
+    window_incarnation: 258n,
+    url: "\uFEFF" + "a".repeat(4093),
+    origin: "é".repeat(512),
+    topic: "é".repeat(128),
+    payload: new Uint8Array(4096).fill(42),
+  };
+  const encoded = encodeCompatControlEvent(event);
+  expect(decodeCompatControlEvent(encoded)).toEqual(event);
+  // Independently assemble the wire fields to check the decoder, rather than
+  // using the production encoder to reject the over-limit value first.
+  function wire(
+    url: string,
+    origin: string,
+    topic: string,
+    payload: Uint8Array,
+  ) {
+    return Uint8Array.of(
+      0,
+      1,
+      2,
+      3,
+      7,
+      0x82,
+      2,
+      ...encodePostcardString(url),
+      ...encodePostcardString(origin),
+      ...encodePostcardString(topic),
+      ...encodeVarint(payload.length),
+      ...payload,
+    );
+  }
+  expect(wire(event.url, event.origin, event.topic, event.payload)).toEqual(
+    new Uint8Array(encoded),
+  );
+  for (const input of [
+    wire(event.url + "a", event.origin, event.topic, event.payload),
+    wire(event.url, event.origin + "a", event.topic, event.payload),
+    wire(event.url, event.origin, event.topic + "a", event.payload),
+    wire(event.url, event.origin, event.topic, new Uint8Array(4097)),
+  ]) {
+    expect(() => decodeCompatControlEvent(input)).toThrow("KELD-IPC-003");
+  }
+});
+
+test("compat decoder uses the canonical framework-owned operations", async () => {
+  const source = await Bun.file(
+    new URL("./compat-control.generated.ts", import.meta.url),
+  ).text();
+  for (const match of source.matchAll(
+    /function (?:read|decode|validCode)\w*\([\s\S]*?\n}/g,
+  )) {
+    expect(match[0]).not.toMatch(
+      /\bconst \[|\binstanceof\b|\.byteLength\b|\bnew TextEncoder\b|\.test\(/,
+    );
+  }
+  expect(source).toContain("stateIsUint8Array(payload)");
+  expect(source).toContain("stateByteLength(payload)");
+  expect(source).toContain("decodePostcardStringAt(bytes, at)");
 });
