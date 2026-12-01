@@ -307,6 +307,8 @@ const requiredRustInstallerJobs = [
   "router-contracts",
   "fmt",
   "check",
+  "macos-gui",
+  "macos-router",
   "windows-media",
   "doctest",
   "linux-gui-smoke",
@@ -3286,7 +3288,9 @@ test("existing Rust CLI invokes semantic admission and preserves its refusal", (
       });
     };
     const original = run(source);
-    expect(original.exitCode).toBe(0);
+    expect(original.exitCode, new TextDecoder().decode(original.stderr)).toBe(
+      0,
+    );
     // The CLI also refuses a pull_request_target workflow that runs shell code.
     const keldbotPath = join(checkoutRoot, ".github/workflows/keldbot.yml");
     writeFileSync(
@@ -3372,3 +3376,41 @@ test("existing Rust CLI invokes semantic admission and preserves its refusal", (
   // kill switch expired during Git staging in full CI (GH1091); bound the full
   // cold-tool fixture while retaining every acceptance and refusal assertion.
 }, 120_000);
+
+test("macOS test splitting retains exact jobs and is independently required", () => {
+  const f = fixture();
+  expect(f.jobs.required!.needs).toContain("macos-gui");
+  expect(f.jobs.required!.needs).toContain("macos-router");
+
+  const noShard = fixture();
+  const gui = noShard.jobs["macos-gui"]! as unknown as {
+    strategy: { matrix: { shard: number[] } };
+  };
+  gui.strategy.matrix.shard.pop();
+  expect(() => check(noShard)).toThrow(
+    "reviewed macOS routing and execution contract",
+  );
+
+  const noCli = fixture();
+  step(noCli, "macos-gui", "Build sibling KELD CLI on this runner").run =
+    "true";
+  expect(() => check(noCli)).toThrow(
+    "reviewed macOS routing and execution contract",
+  );
+
+  const missingResult = fixture();
+  const gate = step(missingResult, "required", "Verify required CI results")
+    .env as Step;
+  delete gate.KELD_RESULT_MACOS_GUI;
+  expect(() => check(missingResult)).toThrow(
+    "CI required evaluator environment",
+  );
+
+  const noRequired = fixture();
+  noRequired.jobs.required!.needs = (
+    noRequired.jobs.required!.needs as string[]
+  ).filter((job) => job !== "macos-gui");
+  expect(() => check(noRequired)).toThrow(
+    "must depend on every reviewed routed",
+  );
+});
