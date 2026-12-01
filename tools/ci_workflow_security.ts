@@ -439,6 +439,101 @@ function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
   }
 }
 
+/** GH-502: the installed-package oracle must run on one pinned, uncached Node. */
+function checkGH502NodeOracle(
+  jobs: Mapping,
+  stepsByJob: Map<string, Mapping[]>,
+): void {
+  const label = "GH502 Node oracle";
+  const bunAction =
+    "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6";
+  const nodeAction =
+    "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1";
+  for (const [jobName, steps] of stepsByJob) {
+    const nodeSteps = steps.filter(
+      (step) =>
+        typeof step.uses === "string" &&
+        actionName(step.uses) === "actions/setup-node",
+    );
+    if (jobName !== "bun-test") {
+      if (nodeSteps.length) {
+        fail(`${label} must not run outside the reviewed bun-test lane.`);
+      }
+      continue;
+    }
+    if (nodeSteps.length !== 1) {
+      fail(`${label} setup must appear exactly once in bun-test.`);
+    }
+    const nodeStep = nodeSteps[0]!;
+    exactKeys(nodeStep, ["uses", "with"], label);
+    if (nodeStep.uses !== nodeAction) {
+      fail(`${label} must use the exact reviewed setup-node action SHA.`);
+    }
+    inputsMatch(
+      mapping(nodeStep.with, `${label} inputs`),
+      {
+        "node-version": "26.10.0",
+        "check-latest": "false",
+        "package-manager-cache": "false",
+      },
+      label,
+    );
+    const index = steps.indexOf(nodeStep);
+    if (
+      index < 1 ||
+      steps[index - 1]?.uses !== bunAction ||
+      steps[index + 1]?.name !== "frozen install, typecheck, and bun test"
+    ) {
+      fail(
+        `${label} must run immediately after pinned Bun setup and before the installed-package oracle.`,
+      );
+    }
+  }
+  // The Node setup is not an oracle if the next named step is replaced by a
+  // no-op, made conditional, or given NODE_OPTIONS/PATH from an extra job env.
+  // Freeze both the selected lane's routing and its complete parsed executable
+  // inventory, not just the immediate neighbors' action/name fields.
+  const bunJob = mapping(jobs["bun-test"], "jobs.bun-test");
+  exactKeys(
+    bunJob,
+    ["name", "runs-on", "timeout-minutes", "needs", "strategy", "if", "steps"],
+    label,
+  );
+  if (
+    bunJob.name !== "bun test (TypeScript, ${{ matrix.os }})" ||
+    bunJob["runs-on"] !== "${{ matrix.os }}" ||
+    scalar(bunJob["timeout-minutes"]) !== "10" ||
+    bunJob.needs !== "changes" ||
+    bunJob.if !== "needs.changes.outputs.ts == 'true'"
+  ) {
+    fail(`${label} must retain its reviewed runner, router and timeout.`);
+  }
+  const strategy = mapping(bunJob.strategy, `${label} strategy`);
+  exactKeys(strategy, ["fail-fast", "matrix"], label);
+  const matrix = mapping(strategy.matrix, `${label} platform matrix`);
+  exactKeys(matrix, ["os"], label);
+  if (
+    strategy["fail-fast"] !== false ||
+    !Array.isArray(matrix.os) ||
+    JSON.stringify(matrix.os) !==
+      JSON.stringify(["ubuntu-latest", "macos-latest", "windows-latest"])
+  ) {
+    fail(`${label} must run its complete reviewed three-platform matrix.`);
+  }
+  const reviewedBunTestStepsSha256 =
+    "a2bd372debbfd1a0349bf49939acc108b8c25b1bd179386b40ed662da4254eeb";
+  const bunSteps = stepsByJob.get("bun-test");
+  if (
+    !bunSteps ||
+    createHash("sha256").update(JSON.stringify(bunSteps)).digest("hex") !==
+      reviewedBunTestStepsSha256
+  ) {
+    fail(
+      `${label} must preserve the full reviewed Bun test-step inventory, commands, environment and ordering.`,
+    );
+  }
+}
+
 /** The CodeQL languages, each analysed by its own job `codeql-<language>`. */
 export const codeqlLanguages = [
   "rust",
@@ -449,7 +544,7 @@ export const codeqlLanguages = [
 // Both actions must use the same *reviewed* immutable revision. Merely
 // requiring equal 40-hex SHAs would allow all six init/analyze uses to drift
 // together to an unreviewed action while the security admission stays green.
-const approvedCodeqlActionSha = "6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee"; // v4.39.0
+const approvedCodeqlActionSha = "1bd86f2fdb4b86187fa4059f16f31a3202acc9ea"; // v4.39.4
 
 /**
  * One language's job condition: its router output (tools/ci_changes.sh), or a
@@ -1138,10 +1233,14 @@ const reviewedWorkflowActionRefs = new Set([
   "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
   "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
   "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
-  "taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91",
+  // The installed-package oracle needs Node 26 (GH-502) and the hosted runner
+  // ships Node 24. This SHA is the commit actions/setup-node v7.1.0 resolves to
+  // (verified against the tag), pinned the same way as setup-bun above.
+  "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+  "taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c",
   `github/codeql-action/init@${approvedCodeqlActionSha}`,
   `github/codeql-action/analyze@${approvedCodeqlActionSha}`,
-  "actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294",
+  "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec",
 ]);
 
 function reviewedWorkflowActionUse(value: string): boolean {
@@ -1839,6 +1938,7 @@ export function checkWorkflowSecurity(source: string): void {
   // Globally reject unknown Actions SHAs before checking approved Bun cache
   // owners. This preserves the upstream unreviewed-action failure diagnostic.
   checkB3BunCachePolicy(stepsByJob);
+  checkGH502NodeOracle(jobs, stepsByJob);
   // This broad safety net runs AFTER the narrower, previously reviewed
   // executable-step checks. That keeps their deterministic negative-control
   // diagnostics while also rejecting an otherwise permitted earlier step
@@ -1871,14 +1971,14 @@ export function checkWorkflowSecurity(source: string): void {
   const reviewedStepInventories: Record<string, string> = {
     fmt: "5021013ee751a651b110df9c3f45d96425b8a51ca5f6b7e13ce107c4a0042ea9",
     "windows-media":
-      "f4c3b6794e4f21428201253a5cf0af3ceb3fc1abf7e47a008c96682c4cf2f68f",
-    check: "5036a881d6e2cb4f1801926ff49520c3fc483368d810974029ec45dc94514817",
+      "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
+    check: "a6e4d4606a79c1773ad5651e31b9d9a77f9cdd125b24edc9f862faf3392f9452",
     "codeql-rust":
-      "8f4dd53774b6cc05b37eab2a04b65da5580d0ff8f352be0aae481dcc8e8f2889",
+      "da8e54955d9bcb1c05aaa4997a20140227df4404a1a4840d827730b556ca4be1",
     "codeql-javascript-typescript":
-      "94618e798d1743171d548d8a5e45b6cc891fa0f0fa2eb44e08bdbed0de2d63f8",
+      "f87bc837ae1dd88971d5a598b5b5a76010c3bfd4d684277bccddc65b615b0530",
     "codeql-actions":
-      "d074515becad551aef170eaf595df0daa69eec27474654ec3cd0cb2d12847c17",
+      "d98ce82f27cec13050298cb0e8ee85a35ea396fc4860643257c5d7f0a59d01a7",
   };
   for (const [jobName, digest] of Object.entries(reviewedStepInventories)) {
     const steps = stepsByJob.get(jobName);
