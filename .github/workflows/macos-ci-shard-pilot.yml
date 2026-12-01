@@ -1,0 +1,97 @@
+# Temporary benchmark. Keep the existing required CI unchanged.
+name: macOS CI shard pilot
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+jobs:
+  gui:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'agent/macos-ci-shard-pilot-20261201'
+    name: macOS GUI pilot (${{ matrix.shard }}/3)
+    runs-on: macos-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: "1.4.4"
+          no-cache: true
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          save-if: false
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c
+        with:
+          tool: nextest@0.9.149
+          fallback: none
+      - name: Install JS workspace links
+        shell: bash
+        run: |
+          set -euo pipefail
+          for package in kipc api electron; do
+            (cd "packages/@keld/$package" && bun install --frozen-lockfile)
+          done
+      - name: Build and verify exact test inventory
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          cargo nextest --version | grep -E '^cargo-nextest 0[.]9[.]149 [(]'
+          inventory="$RUNNER_TEMP/macos-pilot"
+          mkdir -p "$inventory"
+          args=(-p keld-host --test no_flag_macos --profile ci --message-format json)
+          cargo nextest list "${args[@]}" > "$inventory/full.json"
+          for shard in 1 2 3; do
+            cargo nextest list "${args[@]}" --partition "slice:$shard/3" > "$inventory/$shard.json"
+          done
+          python3 tools/ci_macos_pilot_parity.py "$inventory" "$SHARD"
+      - name: Run native GUI shard serially
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          cargo nextest run -p keld-host --test no_flag_macos --profile ci \
+            --partition "slice:$SHARD/3" --test-threads 1 --no-tests=fail --status-level pass
+  router:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'agent/macos-ci-shard-pilot-20261201'
+    name: macOS router pilot
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: "1.4.4"
+          no-cache: true
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c
+        with:
+          tool: just@1.58.0
+          fallback: none
+      - name: Router and formatter-order contracts with system Bash
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="/bin:$PATH"
+          /bin/bash tools/fmt_included.sh test
+          /bin/bash tools/fmt_included.sh --check
+          just --shell /bin/bash ci-router-test
