@@ -400,7 +400,13 @@ function checkB3RustCacheWritePolicy(stepsByJob: Map<string, Mapping[]>): void {
 
 /** B3: the pinned setup-bun post hook must not save on PR or untrusted pushes. */
 function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
-  const bunOwners = new Set(["check", "bun-test", "hygiene"]);
+  const bunOwners = new Set([
+    "check",
+    "bun-test",
+    "hygiene",
+    "macos-gui",
+    "macos-router",
+  ]);
   const noCacheForUntrustedEvents =
     "${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}";
   for (const [jobName, steps] of stepsByJob) {
@@ -432,7 +438,10 @@ function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
       mapping(bunSetup.with, `jobs.${jobName} Bun setup inputs`),
       {
         "bun-version": "1.4.4",
-        "no-cache": noCacheForUntrustedEvents,
+        "no-cache":
+          jobName === "macos-gui" || jobName === "macos-router"
+            ? "true"
+            : noCacheForUntrustedEvents,
       },
       "B3 Bun cache must be disabled outside protected-main pushes",
     );
@@ -893,6 +902,8 @@ const rustToolchainInstallerJobs = new Set([
   "router-contracts",
   "fmt",
   "check",
+  "macos-gui",
+  "macos-router",
   "windows-media",
   "doctest",
   "linux-gui-smoke",
@@ -949,6 +960,13 @@ const reviewedRequiredResultBindings: Record<string, string> = {
 };
 
 const reviewedRequiredResultNames = Object.keys(reviewedRequiredResultBindings);
+const reviewedRequiredMacosBindings = {
+  KELD_MACOS_PACKAGES: "${{ needs.changes.outputs.packages }}",
+  KELD_RESULT_MACOS_GUI: "${{ needs['macos-gui'].result }}",
+  KELD_RESULT_MACOS_ROUTER: "${{ needs['macos-router'].result }}",
+};
+const reviewedRequiredMacosRun =
+  'tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER"';
 const reviewedRequiredRun =
   [
     "tools/ci_required.sh test",
@@ -960,6 +978,7 @@ const reviewedRequiredRun =
         '"' +
         (index + 1 === reviewedRequiredResultNames.length ? "" : " \\"),
     ),
+    reviewedRequiredMacosRun,
   ].join("\n") + "\n";
 
 function refuseRustupToolchainOverride(env: unknown, label: string): void {
@@ -1394,13 +1413,15 @@ export function checkWorkflowSecurity(source: string): void {
       if (identity === "taiki-e/install-action") {
         // An approved action SHA alone cannot protect its binary trust policy:
         // checksum:false or fallback:cargo-install bypasses reviewed defaults.
-        // These are the only two reviewed invocations and tool selections.
+        // Only the exact reviewed job-specific tool sets are admitted.
         const tool =
           jobName === "check"
             ? "nextest@0.9.149,just@1.58.0"
-            : jobName === "windows-media"
+            : jobName === "windows-media" || jobName === "macos-gui"
               ? "nextest@0.9.149"
-              : undefined;
+              : jobName === "macos-router"
+                ? "just@1.58.0"
+                : undefined;
         if (!tool)
           fail(`${label} taiki installer is not approved in jobs.${jobName}.`);
         exactKeys(
@@ -1457,6 +1478,13 @@ export function checkWorkflowSecurity(source: string): void {
   for (const [jobName, consumers] of [
     ["check", ["Worktree cache tool provenance test", "test"]],
     ["windows-media", ["Windows media guard acceptance (KEL-132)"]],
+    [
+      "macos-gui",
+      [
+        "Build and verify exact test inventory",
+        "Run native GUI shard serially",
+      ],
+    ],
   ] as const) {
     const steps = stepsByJob.get(jobName);
     if (!steps) fail(`jobs.${jobName} must exist to run its native tests.`);
@@ -1588,7 +1616,7 @@ export function checkWorkflowSecurity(source: string): void {
     ],
     [
       "test",
-      'packages="$KELD_CI_PACKAGES"\nif [ "${{ matrix.os }}" = ubuntu-latest ]; then\n  packages="$KELD_CI_UBUNTU_PACKAGES"\nfi\nfor package in $packages; do\n  if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then\n    xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass\n  else\n    cargo nextest run -p "$package" --profile ci --no-tests=pass\n  fi\ndone\n',
+      'packages="$KELD_CI_PACKAGES"\nif [ "${{ matrix.os }}" = ubuntu-latest ]; then\n  packages="$KELD_CI_UBUNTU_PACKAGES"\nfi\nfor package in $packages; do\n  if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then\n    xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass\n  elif [ "${{ matrix.os }}" = macos-latest ] && [ "$package" = keld-host ]; then\n    # The required macos-gui matrix owns this exact binary.\n    cargo nextest run -p "$package" --profile ci --no-tests=pass -E \'!binary(=no_flag_macos)\'\n  else\n    cargo nextest run -p "$package" --profile ci --no-tests=pass\n  fi\ndone\n',
     ],
   ] as const) {
     const selected = namedStep(nativeSteps, name);
@@ -1761,6 +1789,24 @@ export function checkWorkflowSecurity(source: string): void {
   // Perform the B3 cache-owner/write-policy pass after the formatter-specific
   // negative controls, preserving their established fail-closed diagnostics.
   checkB3RustCacheWritePolicy(stepsByJob);
+  // Freeze the routed runner eligibility, matrix count and complete executable
+  // order for both jobs that now own required macOS work.
+  for (const [name, digest] of Object.entries({
+    "macos-gui":
+      "538f852df55a02c0faa631c272c5e2e03664d7e2b698e19e72e756ceaa53c70f",
+    "macos-router":
+      "615e08614db396ee84b02cec68abcecc73866bb8d3e2f51f91141d5133a6fcd8",
+  })) {
+    if (
+      !jobs[name] ||
+      createHash("sha256").update(JSON.stringify(jobs[name])).digest("hex") !==
+        digest
+    ) {
+      fail(
+        `jobs.${name} must match the reviewed macOS routing and execution contract.`,
+      );
+    }
+  }
   const required = stepsByJob.get("required");
   if (!required) fail("CI required job must exist.");
   const requiredJob = mapping(jobs.required, "jobs.required");
@@ -1810,6 +1856,8 @@ export function checkWorkflowSecurity(source: string): void {
     "workspace-contracts",
     "doctest",
     "windows-media",
+    "macos-gui",
+    "macos-router",
   ];
   const actualNeeds = requiredJob.needs;
   if (
@@ -1855,12 +1903,12 @@ export function checkWorkflowSecurity(source: string): void {
   }
   inputsMatch(
     mapping(evaluator.env, "CI required evaluator environment"),
-    reviewedRequiredResultBindings,
+    { ...reviewedRequiredResultBindings, ...reviewedRequiredMacosBindings },
     "CI required evaluator environment",
   );
   if (evaluator.run !== reviewedRequiredRun) {
     fail(
-      "CI required evaluator must run exact reviewed script with all 35 results and no injected commands.",
+      "CI required evaluator must run exact reviewed script with the 35 core inputs, macOS applicability and results, and no injected commands.",
     );
   }
   const review = requiredAction(
@@ -1972,7 +2020,7 @@ export function checkWorkflowSecurity(source: string): void {
     fmt: "5021013ee751a651b110df9c3f45d96425b8a51ca5f6b7e13ce107c4a0042ea9",
     "windows-media":
       "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
-    check: "a6e4d4606a79c1773ad5651e31b9d9a77f9cdd125b24edc9f862faf3392f9452",
+    check: "965fcfc88f5b876dd631569ab2b0cd6229a99e721abb70465afeddc989c4c1b1",
     "codeql-rust":
       "da8e54955d9bcb1c05aaa4997a20140227df4404a1a4840d827730b556ca4be1",
     "codeql-javascript-typescript":

@@ -149,6 +149,57 @@ require_check_os() {
     esac
 }
 
+# Derive the new lanes from the existing, independently validated routing
+# values. A routed matrix succeeds only when every member succeeds.
+check_macos_results() {
+    if [[ "$#" -ne 5 ]]; then
+        fail "expected Rust route, OS route, package list, GUI matrix result and macOS router result, got $#."
+        return 1
+    fi
+    local mac=false gui=false
+    case "$1:$2" in
+        "true:$ALL_CHECK_OS") mac=true ;;
+        "true:$DOCUMENTATION_CHECK_OS" | "false:$ALL_CHECK_OS") ;;
+        *)
+            fail "invalid macOS routed OS selection '$1:$2'."
+            return 1
+            ;;
+    esac
+    if [[ "$mac" == true ]]; then
+        if [[ -z "${3// /}" ]]; then
+            fail "macOS Rust selection must include a nonempty routed package list."
+            return 1
+        fi
+        if [[ " $3 " == *" keld-host "* ]]; then gui=true; fi
+    fi
+    require_routed_result "macOS native GUI shards" "$4" "$gui" || return 1
+    require_routed_result "macOS router and formatter contracts" "$5" "$mac" || return 1
+}
+
+macos_shard_self_test() {
+    check_macos_results true "$ALL_CHECK_OS" "keld-cli keld-host" success success
+    check_macos_results true "$ALL_CHECK_OS" "keld-host-extra keld-cli" skipped success
+    check_macos_results true "$DOCUMENTATION_CHECK_OS" keld-host skipped skipped
+    check_macos_results false "$ALL_CHECK_OS" "" skipped skipped
+    local result
+    for result in skipped cancelled failure missing ''; do
+        if check_macos_results true "$ALL_CHECK_OS" keld-host "$result" success >/dev/null 2>&1 ||
+            check_macos_results true "$ALL_CHECK_OS" keld-host success "$result" >/dev/null 2>&1; then
+            fail "selected macOS lane accepted '$result'."
+            return 1
+        fi
+    done
+    if check_macos_results true "$ALL_CHECK_OS" keld-host-extra success success >/dev/null 2>&1 ||
+        check_macos_results true "$DOCUMENTATION_CHECK_OS" keld-host skipped success >/dev/null 2>&1 ||
+        check_macos_results true "$ALL_CHECK_OS" "" skipped success >/dev/null 2>&1 ||
+        check_macos_results true '[]' keld-host skipped skipped >/dev/null 2>&1 ||
+        check_macos_results true "$ALL_CHECK_OS" keld-host success >/dev/null 2>&1; then
+        fail "invalid macOS route or missing result was accepted."
+        return 1
+    fi
+    echo "ok: macOS native shards and router must pass exactly when selected"
+}
+
 # Older self-test rows predate Mermaid (18 arguments) and per-language CodeQL
 # routing (20 arguments, one always-selected CodeQL result). Widen them with
 # the meaning they had then; check_results accepts only the current 35.
@@ -487,6 +538,7 @@ self_test() {
     doctest_self_test
     windows_media_self_test
     router_contract_self_test
+    macos_shard_self_test
 
     echo "ci-required contract tests ok"
 }
@@ -497,6 +549,10 @@ case "${1:-}" in
         check_results "$@"
         echo "ci-required ok"
         ;;
+    check-macos)
+        shift
+        check_macos_results "$@"
+        ;;
     test)
         if [[ "$#" -ne 1 ]]; then
             fail "test takes no additional arguments. Run 'tools/ci_required.sh test'."
@@ -505,7 +561,7 @@ case "${1:-}" in
         self_test
         ;;
     *)
-        fail "unknown or missing command '${1:-}'. Use 'check' with the $CHECK_ARGUMENT_COUNT arguments documented above check_results, or 'test'."
+        fail "unknown or missing command '${1:-}'. Use 'check' with the $CHECK_ARGUMENT_COUNT arguments documented above check_results, 'check-macos', or 'test'."
         exit 1
         ;;
 esac
