@@ -59,6 +59,7 @@ fn cli_tail_known_codes(path: &Path) -> Vec<String> {
         return Vec::new();
     };
     let mut codes = BTreeSet::new();
+    let identifier_byte = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     for prefix in [
         b"KELD-CLI-".as_slice(),
         b"KELD-CORE-",
@@ -73,9 +74,10 @@ fn cli_tail_known_codes(path: &Path) -> Vec<String> {
         for (index, window) in tail.windows(prefix.len() + 3).enumerate() {
             if !window.starts_with(prefix)
                 || !window[prefix.len()..].iter().all(u8::is_ascii_digit)
+                || (index > 0 && identifier_byte(tail[index - 1]))
                 || tail
                     .get(index + prefix.len() + 3)
-                    .is_some_and(|next| next.is_ascii_alphanumeric() || *next == b'_')
+                    .is_some_and(|next| identifier_byte(*next))
             {
                 continue;
             }
@@ -197,6 +199,21 @@ mod tests {
         assert_eq!(
             cli_tail_known_codes(&log),
             ["KELD-CORE-033".to_owned(), "KELD-IPC-022".to_owned()]
+        );
+    }
+
+    #[test]
+    fn bounded_cli_codes_require_a_leading_identifier_boundary() {
+        let temp = tempfile::tempdir().expect("private diagnostic boundary fixture");
+        let log = temp.path().join("cli.stderr");
+        std::fs::write(
+            &log,
+            b"KELD-IPC-022 printf example\nwordKELD-CORE-033 WORD_KELD-CLI-031 7KELD-WV-014 (KELD-AUTH-001)\n",
+        )
+        .expect("ordinary fixture text");
+        assert_eq!(
+            cli_tail_known_codes(&log),
+            ["KELD-AUTH-001".to_owned(), "KELD-IPC-022".to_owned()]
         );
     }
 }

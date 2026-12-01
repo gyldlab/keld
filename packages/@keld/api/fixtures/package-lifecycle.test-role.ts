@@ -132,8 +132,9 @@ try {
     subscribe.header.corr,
     Uint8Array.of(1),
   );
-  // The same current link now installs the named compat reader as a separate
-  // subscription. A window-only ACK must not complete connect or publish Ready.
+  // Observe the compat reader's separate subscription on the current link.
+  // This fixture awaits connect after both replies; it does not check whether
+  // connect was still pending before the compat reply or observe Ready.
   const compatSubscribe = await withIoDeadline(reader.readFrame(), 1500);
   assert.equal(compatSubscribe.header.kind, FrameKind.Call);
   assert.equal(compatSubscribe.header.channel, LIFECYCLE_CHANNEL);

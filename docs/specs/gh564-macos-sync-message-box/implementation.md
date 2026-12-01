@@ -120,7 +120,7 @@ unqualified as stated; no source-only result flips full compatibility.
   - **Positive observable:** Unmodified draw.io dirty text survives Cancel/failed Save; correlate app Save-success ACK to destruction, then independently reopen the saved file and compare modified bytes
   - **Independent negative control:** Treat the app ACK as disk proof, omit immediate preventDefault, cross-bind stale Save or skip the independent file read: fail
 - **AC:** S11
-  - **Positive observable:** GH566 corpus flips only on real Mac pass, frozen lifecycle unchanged
+  - **Positive observable:** The mapped GH477 synchronous cell flips only on a real macOS pass; the GH566 validator and frozen lifecycle manifest remain unchanged
   - **Independent negative control:** Remove mapped test/keep implementing ticket after pass; validator fails
 - **AC:** S12
   - **Positive observable:** exact existing Host/Guardian/link limits, no global buffer growth

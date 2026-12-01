@@ -234,7 +234,7 @@ Use the existing typed request/effective-state owners. Reports consume their res
 | Runtime/dev launch | Source location, requested profile, actual admitted state, forfeiture for legacy | #588 must add real path |
 | Doctor text | Validated declaration and whether runtime admission was observed; never claim strict from config alone | Live command, new finding needed |
 | Doctor JSON and MCP | Keep existing top-level array of `DoctorFinding`; add security-profile finding, use existing typed error envelope | Existing shape must remain compatible |
-| Build | Declare request; attach qualified effective state only when supported by exact artifact/platform evidence; print legacy forfeiture | Reserved today; acceptance remains pending until real build exists |
+| Build | Declare request; attach qualified effective state only when supported by exact artifact/platform evidence; print legacy forfeiture | Local packaging is implemented on Apple Silicon macOS (`keld build --target macos-arm64`); installed reporting acceptance still requires exact artifact/platform evidence |
 | Release metadata | Bind declaration/permissions digest, platform/artifact, effective state and matching receipt; renderer separate | KEL-78 T6 integration remains open |
 | Compatibility scoreboard | Use `Scoreboard::authority_profile()` and `AuthorityProfile::as_str()`; print legacy forfeiture beside legacy result | Existing scorer, product qualification pending |
 
@@ -259,7 +259,7 @@ Scoring rules remain:
 - The empty committed-product list currently prevents product percentages. A profile declaration does not register a corpus.
 - Preserve the separately governed conformance-harness legacy label; it is not proof of a declared product launch.
 
-A shared formatter test is not proof that the reserved build command works. Keep its existing error until the real build implementation consumes this contract. Never return success from a profile-only build stub. [S3], [S9], [S10], [S11]
+A shared formatter test is not evidence that a built artifact satisfies the reporting contract. The implemented local macOS arm64 packaging command does not by itself prove installed effective state. Unsupported build targets must still return a typed failure. Never return success from a profile-only build stub. [S3], [S9], [S10], [S11]
 
 ### 4.8 Migration and user acceptance
 
