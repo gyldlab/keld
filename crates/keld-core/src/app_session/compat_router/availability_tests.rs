@@ -10,6 +10,7 @@ use super::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod delivery_retirement;
 #[cfg(debug_assertions)]
 mod original_recovery;
 

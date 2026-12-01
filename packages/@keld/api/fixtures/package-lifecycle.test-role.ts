@@ -132,24 +132,26 @@ try {
     subscribe.header.corr,
     Uint8Array.of(1),
   );
-  // Observe the compat reader's separate subscription on the current link.
-  // This fixture awaits connect after both replies; it does not check whether
-  // connect was still pending before the compat reply or observe Ready.
-  const compatSubscribe = await withIoDeadline(reader.readFrame(), 1500);
-  assert.equal(compatSubscribe.header.kind, FrameKind.Call);
-  assert.equal(compatSubscribe.header.channel, LIFECYCLE_CHANNEL);
-  assert.notEqual(compatSubscribe.header.corr, subscribe.header.corr);
-  assert.deepEqual(
-    compatSubscribe.payload,
-    Uint8Array.of(1, COMPAT_CONTROL_CHANNEL),
-  );
-  await writer.writeFrame(
-    FrameKind.Reply,
-    0,
-    LIFECYCLE_CHANNEL,
-    compatSubscribe.header.corr,
-    Uint8Array.of(1),
-  );
+  // The macOS facade has a separate compatibility subscription. On other
+  // platforms connect must complete after window replay alone; the subsequent
+  // echo also proves that no extra subscription was left on the link.
+  if (process.platform === "darwin") {
+    const compatSubscribe = await withIoDeadline(reader.readFrame(), 1500);
+    assert.equal(compatSubscribe.header.kind, FrameKind.Call);
+    assert.equal(compatSubscribe.header.channel, LIFECYCLE_CHANNEL);
+    assert.notEqual(compatSubscribe.header.corr, subscribe.header.corr);
+    assert.deepEqual(
+      compatSubscribe.payload,
+      Uint8Array.of(1, COMPAT_CONTROL_CHANNEL),
+    );
+    await writer.writeFrame(
+      FrameKind.Reply,
+      0,
+      LIFECYCLE_CHANNEL,
+      compatSubscribe.header.corr,
+      Uint8Array.of(1),
+    );
+  }
   const connected = await withIoDeadline(connect, 1500);
   assert.equal(connected, session);
   assert.ok(connected.windowSource);
