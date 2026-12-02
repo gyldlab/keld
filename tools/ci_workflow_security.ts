@@ -1245,12 +1245,67 @@ export function checkRustToolchainPins(
   }
 }
 
+// The installer selects a reviewed exact version, never a mutable range,
+// unreviewed mirror, or ambient interpreter. The local pin must agree.
+const approvedPythonAction =
+  "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0";
+const approvedPythonVersion = "3.15.2";
+const pythonInstallerPositions = new Map([
+  ["changes", 2],
+  ["router-contracts", 2],
+  ["workspace-contracts", 1],
+  ["hygiene", 2],
+  ["macos-gui", 2],
+  ["macos-router", 2],
+]);
+
+export function checkPythonToolchainPin(pin: string): void {
+  if (pin !== `${approvedPythonVersion}\n`)
+    fail(
+      `.python-version must contain exactly ${approvedPythonVersion} and a newline.`,
+    );
+}
+
+function checkPythonInstallers(stepsByJob: Map<string, Mapping[]>): void {
+  const seen = new Set<string>();
+  for (const [jobName, steps] of stepsByJob) {
+    for (const [index, step] of steps.entries()) {
+      if (
+        typeof step.uses !== "string" ||
+        actionName(step.uses) !== "actions/setup-python"
+      )
+        continue;
+      const label = `jobs.${jobName} Python installer`;
+      if (
+        pythonInstallerPositions.get(jobName) !== index ||
+        seen.has(jobName) ||
+        step.uses !== approvedPythonAction
+      )
+        fail(
+          `${label} must be the single reviewed immutable setup in the required position.`,
+        );
+      exactKeys(step, ["uses", "with"], label);
+      inputsMatch(
+        mapping(step.with, `${label}.with`),
+        { "python-version": approvedPythonVersion },
+        label,
+      );
+      seen.add(jobName);
+    }
+  }
+  for (const jobName of pythonInstallerPositions.keys()) {
+    if (!seen.has(jobName))
+      fail(`jobs.${jobName} requires its exact Python installer.`);
+  }
+}
+
 // Only these source-reviewed, immutable Actions may execute in the privileged
 // CI workflow. An arbitrary 40-hex action or mutable docker://image:tag is
 // still unreviewed code; the SHA syntax check alone is not an allowlist.
 const reviewedWorkflowActionRefs = new Set([
   "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
   approvedRustToolchainAction,
+  approvedPythonAction,
   "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
   "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
   "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
@@ -1691,7 +1746,7 @@ export function checkWorkflowSecurity(source: string): void {
   }
   const routerSteps = stepsByJob.get("router-contracts")!;
   if (
-    routerSteps.length !== 3 ||
+    routerSteps.length !== 4 ||
     actionName(actionRef(routerSteps[0]!.uses, "router contracts checkout")) !==
       "actions/checkout" ||
     scalar(
@@ -1703,7 +1758,7 @@ export function checkWorkflowSecurity(source: string): void {
       "dtolnay/rust-toolchain"
   ) {
     fail(
-      "router contract regression job must have full-history checkout, reviewed Rust toolchain and exact test in that order.",
+      "router contract regression job must have full-history checkout, reviewed Rust and Python toolchains and exact test in that order.",
     );
   }
   directRunStep(
@@ -1713,7 +1768,7 @@ export function checkWorkflowSecurity(source: string): void {
     "independent router contract regression tests",
   );
   if (
-    routerSteps[2]!.name !== "Router contract tests" ||
+    routerSteps[3]!.name !== "Router contract tests" ||
     changes.some(
       (step) =>
         step.name === "Router contract tests" ||
@@ -1796,9 +1851,9 @@ export function checkWorkflowSecurity(source: string): void {
   // order for both jobs that now own required macOS work.
   for (const [name, digest] of Object.entries({
     "macos-gui":
-      "d0f5168b8b61cd1cb4ef8f2b706bd652c3b799fec15b297f6381337343642501",
+      "90dab3699074455390140d5df750d37b7ad40e9e8eab6eea9973c33916f338b8",
     "macos-router":
-      "615e08614db396ee84b02cec68abcecc73866bb8d3e2f51f91141d5133a6fcd8",
+      "0f1ece585bb71c50f960f350c04d3f08ac1ed1eb07f2010b8229d359459221da",
   })) {
     if (
       !jobs[name] ||
@@ -2007,7 +2062,7 @@ export function checkWorkflowSecurity(source: string): void {
     fail(changesContract);
   }
   const routerStepsSha256 =
-    "38cd11beea7e6a508709d8263e0ce6d8c95c0da92fd623292ca490acd8ea3cbe";
+    "6eb5fc84fdc09fd1eb84a70ab8bd88f2bb91d37016f76ea2350734df32140b82";
   if (
     createHash("sha256")
       .update(JSON.stringify(classifierSteps))
@@ -2049,6 +2104,7 @@ export function checkWorkflowSecurity(source: string): void {
       );
     }
   }
+  checkPythonInstallers(stepsByJob);
 }
 
 if (import.meta.main) {
@@ -2061,6 +2117,9 @@ if (import.meta.main) {
       "utf8",
     );
     checkWorkflowSecurity(workflowSource);
+    checkPythonToolchainPin(
+      readFileSync(resolve(root, ".python-version"), "utf8"),
+    );
     checkRustToolchainPins(
       workflowSource,
       readFileSync(resolve(root, "rust-toolchain.toml"), "utf8"),

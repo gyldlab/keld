@@ -27,7 +27,7 @@ For the complete verification gate, also install:
 | Docker-compatible engine | Runs the digest-pinned Mermaid renderer when changed Mermaid inputs select it in `just ci`, or for `just ci-full` |
 
 Install the exact CPython version in `.python-version` before running the full
-verification gate; hosted Python jobs use the same file. Check `python --version`
+verification gate; hosted Python jobs use the same exact version, checked by CI policy. Check `python --version`
 on Windows or `python3 --version` elsewhere.
 
 Use the pinned Rust toolchain and **Bun 1.4.4 for the full workspace gate**, matching

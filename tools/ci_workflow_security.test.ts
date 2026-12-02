@@ -25,6 +25,7 @@ import {
   checkWindowsMediaOracle,
   checkWorkflowSecurity,
   checkRustToolchainPins,
+  checkPythonToolchainPin,
   codeqlLanguages,
   codeqlRoute,
 } from "./ci_workflow_security";
@@ -333,6 +334,107 @@ function step(f: Fixture, job: string, name: string): Step {
 function check(f: Fixture): void {
   checkWorkflowSecurity(Bun.YAML.stringify(f, null, 2));
 }
+
+test("Python installers and developer pin select the same exact stable version", () => {
+  const pin = readFileSync(join(import.meta.dir, "../.python-version"), "utf8");
+  expect(pin).toBe("3.15.2\n");
+  expect(() => checkPythonToolchainPin(pin)).not.toThrow();
+  for (const bad of [
+    "3.15",
+    "3.15.2",
+    "3.15.2rc1\n",
+    "3.15.1\n",
+    "3.15.2\n3.14.10\n",
+  ]) {
+    expect(() => checkPythonToolchainPin(bad)).toThrow(".python-version");
+  }
+  const workflow = fixture();
+  const jobs = [
+    "changes",
+    "router-contracts",
+    "workspace-contracts",
+    "hygiene",
+    "macos-gui",
+    "macos-router",
+  ];
+  const actual = Object.entries(workflow.jobs).filter(([, job]) =>
+    job.steps.some((s) =>
+      String(s.uses ?? "").startsWith("actions/setup-python@"),
+    ),
+  );
+  expect(actual.map(([name]) => name).sort()).toEqual(jobs.sort());
+  for (const job of jobs) {
+    const setup = workflow.jobs[job]!.steps.find((s) =>
+      String(s.uses ?? "").startsWith("actions/setup-python@"),
+    )!;
+    expect(setup.uses).toBe(
+      "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+    );
+    expect(setup.with).toEqual({ "python-version": pin.trim() });
+  }
+});
+
+test("Python installation cannot drift, disappear, move, or accept extra controls", () => {
+  for (const jobName of [
+    "changes",
+    "router-contracts",
+    "workspace-contracts",
+    "hygiene",
+    "macos-gui",
+    "macos-router",
+  ]) {
+    for (const mutate of [
+      (steps: Step[], index: number) => {
+        steps.splice(index, 1);
+      },
+      (steps: Step[], index: number) => {
+        steps.push(steps.splice(index, 1)[0]!);
+      },
+      (steps: Step[], index: number) => {
+        steps.splice(index, 0, structuredClone(steps[index]!));
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!.uses = "actions/setup-python@" + "0".repeat(40);
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!.if = false;
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!["continue-on-error"] = true;
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!.with = { "python-version": "3.15" };
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!.with = { "python-version-file": ".python-version" };
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!.with = {
+          "python-version": "3.15.2",
+          mirror: "https://example.invalid",
+        };
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!.with = { "python-version": "3.15.2", cache: "pip" };
+      },
+    ]) {
+      const workflow = fixture();
+      const steps = workflow.jobs[jobName]!.steps;
+      const index = steps.findIndex((s) =>
+        String(s.uses ?? "").startsWith("actions/setup-python@"),
+      );
+      expect(index).toBeGreaterThanOrEqual(0);
+      mutate(steps, index);
+      expect(() => check(workflow), jobName).toThrow();
+    }
+  }
+  const workflow = fixture();
+  const setup = workflow.jobs.changes!.steps.find((s) =>
+    String(s.uses ?? "").startsWith("actions/setup-python@"),
+  )!;
+  workflow.jobs.fmt!.steps.push(structuredClone(setup));
+  expect(() => check(workflow)).toThrow();
+});
 
 test("actual workflow passes parsed security admission", () => {
   expect(() => checkWorkflowSecurity(source)).not.toThrow();
