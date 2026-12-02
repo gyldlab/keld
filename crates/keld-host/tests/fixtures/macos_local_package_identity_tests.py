@@ -50,7 +50,8 @@ def main() -> None:
             old_seconds = subprocess.check_output([
                 "/bin/ps", "-p", str(pid), "-o", "lstart="], text=True, timeout=5).strip()
             assert int(time.mktime(time.strptime(old_seconds, "%a %b %d %H:%M:%S %Y"))) == sec
-            assert usec != 0 and sec * 1_000_000 != sec * 1_000_000 + usec
+            # Whole-second births are valid; the next comparison changes the fraction.
+            assert 0 <= usec < 1_000_000
             for changed in (replace(fact, start=f"{sec + 1}.{usec:06d}"),
                             replace(fact, start=f"{sec}.{(usec + 1) % 1_000_000:06d}"),
                             replace(fact, uid=uid + 1), replace(fact, ppid=ppid + 1),
