@@ -163,7 +163,11 @@ export class CompatSource implements MirrorSource<CompatFact> {
     | undefined {
     if (this.#ended) return undefined;
     let selected: DocumentObservation | undefined;
-    for (const record of stateMapValues(this.#documents)) {
+    // The dense copy contains private mutable records. Do not expose it to
+    // application-replaced array iteration before the next state applier.
+    const records = stateMapValues(this.#documents);
+    for (let index = 0; index < records.length; index += 1) {
+      const record = records[index]!;
       if (
         record.windowId !== ref.id ||
         record.incarnation !== ref.incarnation ||

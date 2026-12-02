@@ -5,6 +5,7 @@ for (const mode of [
   "freeze",
   "get",
   "iterator",
+  "compat-record-custody",
   "navigation-iterator-NavigationCommitted",
   "navigation-iterator-NavigationFinished",
   "navigation-iterator-DocumentRecovered",
