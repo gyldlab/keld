@@ -40,7 +40,7 @@ ci-route:
     tools/ci_changes.sh local
 
 # Hosted CI runs every ci-policy gate (#650) except hooks-test, which needs the
-# hook runner's incoming recipe. The macOS Rust-check matrix installs pinned Just
+# hook runner's incoming recipe. The macOS router job installs pinned Just
 # and runs ci-router-test with stock system Bash for the portability contract below.
 # - hooks-test: the hooks under test execute `just` (its negative control runs
 #   the incoming branch's recipe through it); it fails, never skips, without just.
@@ -54,10 +54,10 @@ ci-route:
 # (tools/cache_tool_provenance_test.sh). Its cfg(windows) and cfg(unix) paths each
 # compile only on their own OS.
 [parallel]
-ci-policy: agents-md atomic-protocol agent-context-test agent-context cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check mermaid-ci product-status-test product-status-check llms-test llms-check hygiene
+ci-policy: agents-md atomic-protocol agent-context-test agent-context cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-ci product-status-test product-status-check llms-test llms-check hygiene
 
 [parallel]
-ci-policy-full: agents-md atomic-protocol agent-context-test agent-context cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check mermaid-full product-status-test product-status-check llms-test llms-check hygiene
+ci-policy-full: agents-md atomic-protocol agent-context-test agent-context cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-full product-status-test product-status-check llms-test llms-check hygiene
 
 mermaid-ci:
     #!/usr/bin/env bash
@@ -261,6 +261,18 @@ doc-placeholders-test:
     rustc --edition=2024 -D warnings --test tools/doc_placeholders.rs -o target/doc-placeholders/doc-placeholders-test
     target/doc-placeholders/doc-placeholders-test
 
+# CI gate: spec size, layout, stable IDs, links and pin citations (#1321; .agents/specs.md).
+spec-structure:
+    mkdir -p target/spec-structure
+    rustc --edition=2024 -D warnings tools/spec_structure.rs -o target/spec-structure/spec-structure
+    target/spec-structure/spec-structure check .
+
+# Contract tests: one single-fault mutant per rule, plus the ratchet bypasses.
+spec-structure-test:
+    mkdir -p target/spec-structure
+    rustc --edition=2024 -D warnings --test tools/spec_structure.rs -o target/spec-structure/spec-structure-test
+    target/spec-structure/spec-structure-test
+
 # Validate Mermaid fences, accessibility metadata, stable types, and semantic palette.
 mermaid-check:
     #!/usr/bin/env bash
@@ -297,6 +309,7 @@ hygiene:
 ci-router-test:
     tools/ci_changes_test.sh
     {{python_command}} -B tools/test_ci_local.py ExecutorTests
+    {{python_command}} -B tools/test_ci_macos_shard_inventory.py
 
 # KEL-159: checkout hooks must never execute code from the incoming revision.
 hooks-test:
