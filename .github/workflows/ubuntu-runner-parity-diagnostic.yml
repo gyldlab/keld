@@ -1,0 +1,66 @@
+name: Ubuntu runner parity (diagnostic only)
+on:
+  push:
+    branches: [agent/gh-1061-ubuntu-parity-20261203]
+permissions:
+  contents: read
+jobs:
+  parity:
+    name: Ubuntu workspace, doctest and MSRV comparison
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      KELD_WEBKITGTK_PACKAGES: libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev pkg-config build-essential xvfb xauth
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c781394c010590f0cb63122837739da204d7dfaa
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.15.2"
+      - name: Exact revision and workspace test identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = c781394c010590f0cb63122837739da204d7dfaa
+          python3 -B tools/test_workspace.py -v
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+      - name: Install existing verified Ubuntu native dependencies
+        timeout-minutes: 15
+        run: tools/ci_webkitgtk_apt.sh install "$RUNNER_TEMP/keld-webkitgtk-debs"
+      - name: Execute all workspace library doctests and compare macOS identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc -vV
+          cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
+          jq -r '.packages[] | select(any(.targets[]?; any(.kind[]?; . == "lib" or . == "rlib" or . == "dylib" or . == "proc-macro"))) | .name' "$RUNNER_TEMP/metadata.json" | LC_ALL=C sort -u > "$RUNNER_TEMP/library-packages.txt"
+          test -s "$RUNNER_TEMP/library-packages.txt"
+          while IFS= read -r package; do
+            cargo test --locked -p "$package" --doc 2>&1 | tee -a "$RUNNER_TEMP/doctests.log"
+          done < "$RUNNER_TEMP/library-packages.txt"
+          sed -nE 's/^(test crates\/.*) \.\.\. ok$/\1/p' "$RUNNER_TEMP/doctests.log" | LC_ALL=C sort -u > "$RUNNER_TEMP/doctest-identities.txt"
+          cat "$RUNNER_TEMP/doctest-identities.txt"
+          count="$(wc -l < "$RUNNER_TEMP/doctest-identities.txt" | tr -d ' ')"
+          digest="$(sha256sum "$RUNNER_TEMP/doctest-identities.txt" | cut -d ' ' -f 1)"
+          echo "Ubuntu doctest count=$count digest=$digest"
+          test "$count" = 25
+          test "$digest" = 361e0c61f579826950fe14adc80105ea803dc02b4db7b2dd2e4f8ec9f2e4d264
+      - name: Check every workspace package at declared minimum Rust version
+        shell: bash
+        run: |
+          set -euo pipefail
+          msrv="$(jq -er '.packages[0].rust_version' "$RUNNER_TEMP/metadata.json")"
+          test "$msrv" = 1.99.1
+          jq -r '.packages[].name' "$RUNNER_TEMP/metadata.json" | LC_ALL=C sort -u > "$RUNNER_TEMP/msrv-packages.txt"
+          test -s "$RUNNER_TEMP/msrv-packages.txt"
+          rustup toolchain install "$msrv" --profile minimal
+          while IFS= read -r package; do
+            cargo +"$msrv" check --locked -p "$package" --all-targets
+          done < "$RUNNER_TEMP/msrv-packages.txt"
