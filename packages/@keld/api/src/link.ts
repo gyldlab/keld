@@ -206,6 +206,9 @@ export class LifecycleLink {
     // Bun. This hint does not grant window authority: the existing authenticated
     // primary link, host Subscribe admission and per-window owner still do that.
     const facadeWindows = nativeFacadeBootSelected;
+    // The Host exposes the compat subscription only on macOS. Other native
+    // facades still require their window replay before they publish Ready.
+    const facadeCompat = facadeWindows && process.platform === "darwin";
     const workerLink = await WorkerLink.open({
       link,
       receive: facadeWindows
@@ -214,7 +217,7 @@ export class LifecycleLink {
             eventChannels: [
               LIFECYCLE_CHANNEL,
               WINDOW_CHANNEL,
-              COMPAT_CONTROL_CHANNEL,
+              ...(facadeCompat ? [COMPAT_CONTROL_CHANNEL] : []),
             ],
           }
         : LIFECYCLE_RECEIVE,
@@ -224,7 +227,7 @@ export class LifecycleLink {
       : undefined;
     const session = new LifecycleLink(workerLink, windowSource);
     if (windowSource) attachMirror(workerLink, windowSource);
-    if (windowSource) {
+    if (windowSource && facadeCompat) {
       const compatSource = new CompatSource(
         COMPAT_CONTROL_CHANNEL,
         windowSource,
@@ -247,9 +250,22 @@ export class LifecycleLink {
             })
             .catch((error: unknown) => {
               // Unconfirmed release never refunds Host capacity or retries.
+              // Preserve the first cause before local close makes onEnd skip
+              // link-death notification; a later close must not replace it.
+              if (session.#closed) return;
+              const failure =
+                error instanceof Error
+                  ? error
+                  : linkError("KELD-IPC-005", "compat release failed");
+              session.#dead = failure;
               session.close();
               try {
-                handlers.onCompatError?.(error);
+                handlers.onLinkDead(failure);
+              } catch {
+                /* an observer cannot replace the terminal cause */
+              }
+              try {
+                handlers.onCompatError?.(failure);
               } catch {
                 /* diagnostic only */
               }
@@ -355,16 +371,18 @@ export class LifecycleLink {
                 "Host returned an invalid native window subscription reply",
               );
         }
-        const compatReply = await workerLink.call(
-          LIFECYCLE_CHANNEL,
-          Uint8Array.of(1, ...encodeVarint(COMPAT_CONTROL_CHANNEL)),
-          APP_LINK_IO_DEADLINE_MS,
-        );
-        if (compatReply.length !== 1 || compatReply[0] !== 1)
-          throw linkError(
-            "KELD-CORE-045",
-            "Host refused the compat subscription",
+        if (facadeCompat) {
+          const compatReply = await workerLink.call(
+            LIFECYCLE_CHANNEL,
+            Uint8Array.of(1, ...encodeVarint(COMPAT_CONTROL_CHANNEL)),
+            APP_LINK_IO_DEADLINE_MS,
           );
+          if (compatReply.length !== 1 || compatReply[0] !== 1)
+            throw linkError(
+              "KELD-CORE-045",
+              "Host refused the compat subscription",
+            );
+        }
         replayComplete = true;
         maybePublishReady();
       } catch (error) {

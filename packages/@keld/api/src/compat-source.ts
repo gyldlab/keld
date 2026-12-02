@@ -8,6 +8,7 @@ import {
   stateMapSize,
   stateMapValues,
   stateFreeze,
+  stateOwnData,
 } from "@keld/kipc";
 import {
   decodeCompatControlEvent,
@@ -87,16 +88,16 @@ export class CompatSource implements MirrorSource<CompatFact> {
       id: event.window_id,
       incarnation: event.window_incarnation,
     });
-    if (!window || window.host_destroyed || !window.document)
+    const document = stateOwnData(window, "document");
+    if (!window || window.host_destroyed || !document)
       throw linkError(
         "KELD-IPC-005",
         "compat Host fact has no matching committed WindowRef",
       );
-    if (event.navigation < window.document.generation) return;
+    if (event.navigation < document.generation) return;
     if (
-      event.navigation !== window.document.generation ||
-      (event.variant === "RendererMessage" &&
-        event.url !== window.document.native_url)
+      event.navigation !== document.generation ||
+      (event.variant === "RendererMessage" && event.url !== document.native_url)
     )
       throw linkError(
         "KELD-IPC-005",
@@ -140,11 +141,12 @@ export class CompatSource implements MirrorSource<CompatFact> {
         id: record.windowId,
         incarnation: record.incarnation,
       });
+      const document = stateOwnData(window, "document");
       return (
         window !== undefined &&
         !window.host_destroyed &&
-        window.document?.current === true &&
-        window.document.generation === navigation
+        document?.current === true &&
+        document.generation === navigation
       );
     } catch {
       return false;
@@ -161,7 +163,11 @@ export class CompatSource implements MirrorSource<CompatFact> {
     | undefined {
     if (this.#ended) return undefined;
     let selected: DocumentObservation | undefined;
-    for (const record of stateMapValues(this.#documents)) {
+    // The dense copy contains private mutable records. Do not expose it to
+    // application-replaced array iteration before the next state applier.
+    const records = stateMapValues(this.#documents);
+    for (let index = 0; index < records.length; index += 1) {
+      const record = records[index]!;
       if (
         record.windowId !== ref.id ||
         record.incarnation !== ref.incarnation ||

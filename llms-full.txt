@@ -2929,8 +2929,21 @@ not fall back to Legacy.
   before child creation, prevents the liveness reader from reaching Bun, runs a
   fresh command in an isolated process group, revokes registered resources on
   every post-start failure, signals the group once, and waits its direct child.
-  `HostGuardian` consumes the group identity on every terminal path, so an API
-  retry cannot signal a reused PGID. Unexpected guardian exit produces
+  `HostGuardian` teardown is terminal: closing its original liveness writer
+  forbids an API retry that could signal a recycled PGID. In the separate,
+  **unmerged** macOS hardening draft
+  [#948](https://github.com/gyldlab/keld/pull/948), successful birth-attested
+  native cleanup releases the stored group identity, but failed cleanup
+  retains the original kernel-birth witness and reports the failure;
+  retention does not reopen that closed session or guarantee a later `Drop`
+  rescue. Generic KGR1 orderly shutdown documents signal/Guardian-wait
+  outcomes, not dual kernel group-absence proof. The distinct **unmerged**
+  [#945](https://github.com/gyldlab/keld/pull/945) KGC1 `CONTROL_CLEAR`
+  fix requires both original-leader `getpgid` and full-group `kill(-PGID, 0)`
+  to return `ESRCH` within one `GUARDIAN_SHUTDOWN_DEADLINE` budget. The
+  Guardian starts this budget when processing `CONTROL_CLEAR`, independently
+  of the host shutdown deadline, before acknowledging `CLEARED` or admitting
+  a successor. Unexpected guardian exit produces
   `KELD-RUNTIME-013` only after the host fail-safe; orderly shutdown closes the
   same writer. The KEL-96 supervised variant may first write one fixed
   non-authority accepted-Quit byte through that host-exclusive pipe; the
@@ -2944,7 +2957,9 @@ not fall back to Legacy.
   KEL-78 `run` path continues to reject all pipe data. KEL-96 now provides its first shipping caller by composing the
   existing `Supervisor` inside the guardian and consuming the result from the
   no-flag host owner. The guardian still does not implement App Sandbox or
-  Strict admission.
+  Strict admission. It also does not provide kernel-pinned custody for detached
+  new-session descendants or survival after simultaneous host/Guardian death;
+  those guarantees require a separately reviewed native OS custodian.
 - **Linux strict mechanism (KEL-78/T4):**
   `keld_runtime::linux_strict` constructs one unprivileged, fail-closed role
   boundary through a validated root-owned non-setuid/capability Bubblewrap and
@@ -6301,49 +6316,49 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-NATIVE-009
 
 - crate: keld-core
-- message: The bounded native Message request or generation nonce is invalid or was already accepted
-- fix: Use positive increasing nonces from the current authenticated app-link generation and source-exact bounded Message options.
+- message: The bounded native dialog request or generation nonce is invalid or was already accepted
+- fix: Use positive increasing nonces from the current authenticated app-link generation and source-exact bounded options for the requested dialog.
 
 ## KELD-NATIVE-010
 
 - crate: keld-core
 - message: This form of native dialog presentation is not yet supported by the current macOS adapter
-- fix: Supply a live parented BrowserWindow for the admitted Message operation; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
+- fix: Supply a live parented BrowserWindow for the admitted dialog operation; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
 
 ## KELD-NATIVE-011
 
 - crate: keld-core
-- message: The requested Message dialog parent is not an authenticated current-role BrowserWindow
+- message: The requested native dialog parent is not an authenticated current-role BrowserWindow
 - fix: Use the Host-minted current-window reference, not a forged object or numeric native pointer.
 
 ## KELD-NATIVE-012
 
 - crate: keld-core
-- message: The Message dialog parent was destroyed, closed, or belongs to a retired generation
+- message: The native dialog parent was destroyed, closed, or belongs to a retired generation
 - fix: Wait for the successor's current window admission before requesting a new native dialog.
 
 ## KELD-NATIVE-013
 
 - crate: keld-core
-- message: Another native Message dialog still owns this role's bounded panel capacity
+- message: Another native dialog still owns this role's bounded panel capacity
 - fix: Wait until the prior panel and its native callback have physically drained, then make a fresh request.
 
 ## KELD-NATIVE-014
 
 - crate: keld-core
-- message: The authenticated Message dialog exceeded its own finite native interaction deadline
+- message: The authenticated native dialog exceeded its own finite native interaction deadline
 - fix: Inspect the real OS session and perform a new user-directed action; never automatically replay an unknown effect.
 
 ## KELD-NATIVE-015
 
 - crate: keld-core
-- message: The original native Message operation was canceled before its terminal result committed
+- message: The original native dialog operation was canceled before its terminal result committed
 - fix: Treat the original correlation as canceled, not as a clicked Cancel button or an acknowledgement of the new Cancel correlation.
 
 ## KELD-NATIVE-016
 
 - crate: keld-core
-- message: The macOS native Message presentation or callback failed without a confirmed user selection
+- message: The macOS native dialog presentation or callback failed without a confirmed native result
 - fix: Inspect Host and AppKit's reported cause and retry only as a fresh user-directed action after physical cleanup.
 
 ## KELD-NATIVE-017
