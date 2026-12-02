@@ -195,21 +195,10 @@ pub(crate) fn copy_public_packages(repo: &std::path::Path, destination: &std::pa
         fs::create_dir_all(&link_parent).expect("staged dependency parent");
         let link = link_parent.join(dependency);
         // Use a junction so the test does not require Windows symlink privilege.
-        let junction = Command::new("bun")
-            .args([
-                "--no-install",
-                "--eval",
-                "import { symlinkSync } from 'node:fs'; symlinkSync(process.argv[1], process.argv[2], 'junction');",
-                "--",
-            ])
-            .arg(&target)
-            .arg(&link)
-            .output()
-            .expect("create staged SDK junction through Bun");
-        assert!(
-            junction.status.success(),
-            "create staged SDK junction: {junction:?}"
-        );
+        // The stage root is canonicalized; PowerShell needs ordinary paths.
+        let shell_link = keld_runtime::primary::strip_verbatim_prefix(&link);
+        let shell_target = keld_runtime::primary::strip_verbatim_prefix(&target);
+        super::facade_fixture::junction(&shell_link, &shell_target);
         assert_eq!(
             fs::canonicalize(link).expect("resolved staged SDK dependency"),
             fs::canonicalize(target).expect("canonical staged SDK package"),

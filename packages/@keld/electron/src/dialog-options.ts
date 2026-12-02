@@ -75,10 +75,13 @@ function optionValues(input: unknown): Map<string, unknown> {
 }
 
 function boundedText(value: unknown, name: string): string {
-  if (
-    typeof value !== "string" ||
-    Buffer.byteLength(value, "utf8") > MAX_MESSAGE_BYTES
-  ) {
+  if (typeof value !== "string") {
+    invalid(`${name} must be bounded UTF-8 text`);
+  }
+  if (!value.isWellFormed()) {
+    invalid(`${name} must be well-formed Unicode text`);
+  }
+  if (Buffer.byteLength(value, "utf8") > MAX_MESSAGE_BYTES) {
     invalid(`${name} must be bounded UTF-8 text`);
   }
   return value;
