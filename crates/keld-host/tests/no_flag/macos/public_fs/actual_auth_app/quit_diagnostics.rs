@@ -10,26 +10,48 @@ use std::path::Path;
 use std::process::{Child, Output};
 use std::sync::atomic::Ordering;
 
-/// Read at most 64 KiB of the redirected CLI output. The bytes are untrusted
-/// and must never be printed or persisted in a diagnostic summary.
-fn cli_tail(path: &Path) -> Option<Vec<u8>> {
+struct CliTail {
+    bytes: Vec<u8>,
+    leading_byte: Option<u8>,
+}
+
+impl CliTail {
+    fn preceding(&self, index: usize) -> Option<u8> {
+        index
+            .checked_sub(1)
+            .map_or(self.leading_byte, |previous| Some(self.bytes[previous]))
+    }
+}
+
+/// Scan at most 64 KiB of redirected CLI output, reading one extra byte only
+/// to establish the real leading boundary when the tail is clipped. These
+/// untrusted bytes must never be printed or persisted in a diagnostic summary.
+fn cli_tail(path: &Path) -> Option<CliTail> {
     let Ok(mut file) = fs::File::open(path) else {
         return None;
     };
     let Ok(length) = file.metadata().map(|metadata| metadata.len()) else {
         return None;
     };
-    if file
-        .seek(SeekFrom::Start(length.saturating_sub(64 * 1024)))
-        .is_err()
-    {
+    let start = length.saturating_sub(64 * 1024);
+    if file.seek(SeekFrom::Start(start.saturating_sub(1))).is_err() {
         return None;
     }
+    let leading_byte = if start == 0 {
+        None
+    } else {
+        let mut byte = [0];
+        file.read_exact(&mut byte).ok()?;
+        Some(byte[0])
+    };
     let mut tail = Vec::new();
     if file.take(64 * 1024).read_to_end(&mut tail).is_err() {
         return None;
     }
-    Some(tail)
+    Some(CliTail {
+        bytes: tail,
+        leading_byte,
+    })
 }
 
 /// Look for one exact, nonsecret marker in a bounded tail of the actual CLI
@@ -42,23 +64,28 @@ fn cli_tail_contains_marker(path: &Path, marker: &[u8]) -> bool {
     // as KELD_KEL89_PUBLIC_QUIT_REQUEST_FORGED is not the same event. Count
     // only an independent token, never an attacker-controlled prefix match.
     let boundary = |byte: u8| byte.is_ascii_whitespace() || matches!(byte, b'"' | b'\'');
-    tail.windows(marker.len()).enumerate().any(|(at, token)| {
-        token == marker
-            && (at == 0 || boundary(tail[at - 1]))
-            && tail
-                .get(at + marker.len())
-                .is_none_or(|byte| boundary(*byte))
-    })
+    tail.bytes
+        .windows(marker.len())
+        .enumerate()
+        .any(|(at, token)| {
+            token == marker
+                && tail.preceding(at).is_none_or(boundary)
+                && tail
+                    .bytes
+                    .get(at + marker.len())
+                    .is_none_or(|byte| boundary(*byte))
+        })
 }
 
 /// Return only syntactically complete, recognized diagnostic codes, never
 /// adjacent untrusted error messages, paths, tokens or application output.
 /// These are diagnostic *observations*, not authenticated product receipts.
-fn cli_tail_known_codes(path: &Path) -> Vec<String> {
+pub(super) fn cli_tail_known_codes(path: &Path) -> Vec<String> {
     let Some(tail) = cli_tail(path) else {
         return Vec::new();
     };
     let mut codes = BTreeSet::new();
+    let identifier_byte = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     for prefix in [
         b"KELD-CLI-".as_slice(),
         b"KELD-CORE-",
@@ -70,12 +97,14 @@ fn cli_tail_known_codes(path: &Path) -> Vec<String> {
         b"KELD-COMPAT-",
         b"KELD-WV-",
     ] {
-        for (index, window) in tail.windows(prefix.len() + 3).enumerate() {
+        for (index, window) in tail.bytes.windows(prefix.len() + 3).enumerate() {
             if !window.starts_with(prefix)
                 || !window[prefix.len()..].iter().all(u8::is_ascii_digit)
+                || tail.preceding(index).is_some_and(identifier_byte)
                 || tail
+                    .bytes
                     .get(index + prefix.len() + 3)
-                    .is_some_and(|next| next.is_ascii_alphanumeric() || *next == b'_')
+                    .is_some_and(|next| identifier_byte(*next))
             {
                 continue;
             }
@@ -198,5 +227,81 @@ mod tests {
             cli_tail_known_codes(&log),
             ["KELD-CORE-033".to_owned(), "KELD-IPC-022".to_owned()]
         );
+    }
+
+    #[test]
+    fn bounded_cli_codes_require_a_leading_identifier_boundary() {
+        let temp = tempfile::tempdir().expect("private diagnostic boundary fixture");
+        let log = temp.path().join("cli.stderr");
+        std::fs::write(
+            &log,
+            b"KELD-IPC-022 printf example\nwordKELD-CORE-033 WORD_KELD-CLI-031 7KELD-WV-014 (KELD-AUTH-001)\n",
+        )
+        .expect("ordinary fixture text");
+        assert_eq!(
+            cli_tail_known_codes(&log),
+            ["KELD-AUTH-001".to_owned(), "KELD-IPC-022".to_owned()]
+        );
+    }
+
+    fn write_clipped_token(log: &std::path::Path, preceding: u8, token: &[u8]) {
+        let mut bytes = vec![preceding];
+        bytes.extend_from_slice(token);
+        bytes.resize(1 + 64 * 1024, b' ');
+        std::fs::write(log, &bytes).expect("token exactly at clipped tail start");
+    }
+
+    #[test]
+    fn clipped_cli_tail_preserves_the_actual_marker_boundary() {
+        let temp = tempfile::tempdir().expect("private clipped diagnostic fixture");
+        let log = temp.path().join("cli.stderr");
+        let marker = b"KELD_KEL89_PUBLIC_QUIT_REQUEST";
+        for (preceding, allowed) in [
+            (b'X', false),
+            (b'_', false),
+            (b'7', false),
+            (b' ', true),
+            (b'\n', true),
+            (b'"', true),
+            (b'.', false),
+        ] {
+            write_clipped_token(&log, preceding, marker);
+            assert_eq!(
+                cli_tail_contains_marker(&log, marker),
+                allowed,
+                "marker predecessor {preceding:?}"
+            );
+        }
+        std::fs::write(&log, marker).expect("marker at true beginning of file");
+        assert!(cli_tail_contains_marker(&log, marker));
+    }
+
+    #[test]
+    fn clipped_cli_tail_preserves_the_actual_code_boundary() {
+        let temp = tempfile::tempdir().expect("private clipped diagnostic fixture");
+        let log = temp.path().join("cli.stderr");
+        let code = b"KELD-CORE-033";
+        for (preceding, allowed) in [
+            (b'X', false),
+            (b'_', false),
+            (b'7', false),
+            (b' ', true),
+            (b'\n', true),
+            (b'"', true),
+            (b'.', true),
+        ] {
+            write_clipped_token(&log, preceding, code);
+            assert_eq!(
+                cli_tail_known_codes(&log),
+                if allowed {
+                    vec!["KELD-CORE-033".to_owned()]
+                } else {
+                    Vec::new()
+                },
+                "code predecessor {preceding:?}"
+            );
+        }
+        std::fs::write(&log, code).expect("code at true beginning of file");
+        assert_eq!(cli_tail_known_codes(&log), ["KELD-CORE-033"]);
     }
 }

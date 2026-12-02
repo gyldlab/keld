@@ -865,28 +865,35 @@ function windowRequestExtensionAt(
   wireBytes: Uint8Array,
   offset: number,
 ): [WindowRequestExtension, number] {
-  const [tag, afterTag] = decodeVarint(wireBytes, offset);
+  const tagRecord = decodeVarint(wireBytes, offset);
+  const tag = tagRecord[0];
+  const afterTag = tagRecord[1];
   switch (tag) {
     case 6: {
       let at = afterTag;
-      const [width, next_width] = decodeVarint(wireBytes, at);
-      at = next_width;
-      const [height, next_height] = decodeVarint(wireBytes, at);
-      at = next_height;
-      const [x, next_x] = decodeOption(wireBytes, at, decodeI32);
-      at = next_x;
-      const [y, next_y] = decodeOption(wireBytes, at, decodeI32);
-      at = next_y;
-      const [preload_absolute, next_preload_absolute] = preloadStringAt(
+      const decoded_width = decodeVarint(wireBytes, at);
+      const width = decoded_width[0];
+      at = decoded_width[1];
+      const decoded_height = decodeVarint(wireBytes, at);
+      const height = decoded_height[0];
+      at = decoded_height[1];
+      const decoded_x = decodeOption(wireBytes, at, decodeI32);
+      const x = decoded_x[0];
+      at = decoded_x[1];
+      const decoded_y = decodeOption(wireBytes, at, decodeI32);
+      const y = decoded_y[0];
+      at = decoded_y[1];
+      const decoded_preload_absolute = preloadStringAt(
         wireBytes,
         at,
         2048,
         true,
       );
-      at = next_preload_absolute;
-      const [additional_arguments, next_additional_arguments] =
-        preloadArgumentsAt(wireBytes, at);
-      at = next_additional_arguments;
+      const preload_absolute = decoded_preload_absolute[0];
+      at = decoded_preload_absolute[1];
+      const decoded_additional_arguments = preloadArgumentsAt(wireBytes, at);
+      const additional_arguments = decoded_additional_arguments[0];
+      at = decoded_additional_arguments[1];
       return [
         {
           variant: "CreateWithPreload",
@@ -902,19 +909,25 @@ function windowRequestExtensionAt(
     }
     case 7: {
       let at = afterTag;
-      const [window, next_window] = windowRefAt(wireBytes, at);
-      at = next_window;
-      const [uri, next_uri] = preloadStringAt(wireBytes, at, 8192, true);
-      at = next_uri;
+      const decoded_window = windowRefAt(wireBytes, at);
+      const window = decoded_window[0];
+      at = decoded_window[1];
+      const decoded_uri = preloadStringAt(wireBytes, at, 8192, true);
+      const uri = decoded_uri[0];
+      at = decoded_uri[1];
       return [{ variant: "LoadUrl", window, uri }, at];
     }
     case 8: {
       let at = afterTag;
-      const [window, next_window] = windowRefAt(wireBytes, at);
-      at = next_window;
-      const [document_generation, next_document_generation] =
-        nativeDocumentGenerationAt(wireBytes, at);
-      at = next_document_generation;
+      const decoded_window = windowRefAt(wireBytes, at);
+      const window = decoded_window[0];
+      at = decoded_window[1];
+      const decoded_document_generation = nativeDocumentGenerationAt(
+        wireBytes,
+        at,
+      );
+      const document_generation = decoded_document_generation[0];
+      at = decoded_document_generation[1];
       return [
         { variant: "DestroyOriginalDocument", window, document_generation },
         at,
@@ -939,7 +952,9 @@ function windowResponseExtensionAt(
   wireBytes: Uint8Array,
   offset: number,
 ): [WindowResponseExtension, number] {
-  const [tag, afterTag] = decodeVarint(wireBytes, offset);
+  const tagRecord = decodeVarint(wireBytes, offset);
+  const tag = tagRecord[0];
+  const afterTag = tagRecord[1];
   switch (tag) {
     case 9: {
       let at = afterTag;
@@ -997,22 +1012,24 @@ function windowEventExtensionAt(
   wireBytes: Uint8Array,
   offset: number,
 ): [WindowEventExtension, number] {
-  const [tag, afterTag] = decodeVarint(wireBytes, offset);
+  const tagRecord = decodeVarint(wireBytes, offset);
+  const tag = tagRecord[0];
+  const afterTag = tagRecord[1];
   switch (tag) {
     case 8: {
       let at = afterTag;
-      const [window, next_window] = windowRefAt(wireBytes, at);
-      at = next_window;
-      const [document_generation, next_document_generation] =
-        nativeDocumentGenerationAt(wireBytes, at);
-      at = next_document_generation;
-      const [native_url, next_native_url] = preloadStringAt(
+      const decoded_window = windowRefAt(wireBytes, at);
+      const window = decoded_window[0];
+      at = decoded_window[1];
+      const decoded_document_generation = nativeDocumentGenerationAt(
         wireBytes,
         at,
-        8192,
-        true,
       );
-      at = next_native_url;
+      const document_generation = decoded_document_generation[0];
+      at = decoded_document_generation[1];
+      const decoded_native_url = preloadStringAt(wireBytes, at, 8192, true);
+      const native_url = decoded_native_url[0];
+      at = decoded_native_url[1];
       return [
         {
           variant: "NavigationCommitted",
@@ -1025,11 +1042,15 @@ function windowEventExtensionAt(
     }
     case 9: {
       let at = afterTag;
-      const [window, next_window] = windowRefAt(wireBytes, at);
-      at = next_window;
-      const [document_generation, next_document_generation] =
-        nativeDocumentGenerationAt(wireBytes, at);
-      at = next_document_generation;
+      const decoded_window = windowRefAt(wireBytes, at);
+      const window = decoded_window[0];
+      at = decoded_window[1];
+      const decoded_document_generation = nativeDocumentGenerationAt(
+        wireBytes,
+        at,
+      );
+      const document_generation = decoded_document_generation[0];
+      at = decoded_document_generation[1];
       return [
         { variant: "NavigationFinished", window, document_generation },
         at,
@@ -1037,18 +1058,18 @@ function windowEventExtensionAt(
     }
     case 10: {
       let at = afterTag;
-      const [window, next_window] = windowRefAt(wireBytes, at);
-      at = next_window;
-      const [document_generation, next_document_generation] =
-        nativeDocumentGenerationAt(wireBytes, at);
-      at = next_document_generation;
-      const [native_url, next_native_url] = preloadStringAt(
+      const decoded_window = windowRefAt(wireBytes, at);
+      const window = decoded_window[0];
+      at = decoded_window[1];
+      const decoded_document_generation = nativeDocumentGenerationAt(
         wireBytes,
         at,
-        8192,
-        true,
       );
-      at = next_native_url;
+      const document_generation = decoded_document_generation[0];
+      at = decoded_document_generation[1];
+      const decoded_native_url = preloadStringAt(wireBytes, at, 8192, true);
+      const native_url = decoded_native_url[0];
+      at = decoded_native_url[1];
       return [
         {
           variant: "DocumentRecovered",
