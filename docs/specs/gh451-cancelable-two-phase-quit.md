@@ -226,8 +226,8 @@ CloseRequested, user-facing closed or Allow is not physical Destroyed. Use the e
 
 Under the existing ordered lifecycle/registry cut, only authenticated current-role preparation after physical release and
 authoritative empty census including Opening/Closing can authorize will-quit. Admission linearizes at Prepare; the reply
-does not establish a later JS callback-time census. Prepare is reversible and mints one bounded attempt token. Successful
-Create, preload or adoption invalidates it at admission even if the build later fails. This includes the interval between
+does not establish a later JS callback-time census. Prepare is reversible and mints one bounded attempt token. An admitted
+Create, CreateWithPreload or adoption invalidates it at admission even if the build later fails. This includes the interval between
 the original/recovered Prepared reply's Host cut and callback dispatch. Suppress a callback on observed invalidation; the
 final Commit check must reject the token regardless of delivery timing. Will-quit veto or throw cancels the exact token.
 For Commit, pause further reader admission reversibly, keep Running until admitted FS
