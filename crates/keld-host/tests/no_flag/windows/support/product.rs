@@ -172,11 +172,42 @@ pub(crate) fn copy_public_packages(repo: &std::path::Path, destination: &std::pa
         }
     }
     for package in ["api", "electron", "kipc"] {
-        copy_directory(
-            &repo.join(format!("packages/@keld/{package}/src")),
-            &destination.join(format!("@keld/{package}/src")),
-        );
+        let original = repo.join(format!("packages/@keld/{package}"));
+        let staged = destination.join(format!("@keld/{package}"));
+        copy_directory(&original.join("src"), &staged.join("src"));
+        fs::copy(original.join("package.json"), staged.join("package.json"))
+            .expect("byte-identical package manifest");
     }
+    let api = destination.join("@keld/api");
+    let kipc = destination.join("@keld/kipc");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(api.join("package.json")).expect("staged API manifest"))
+            .expect("actual API manifest JSON");
+    assert_eq!(manifest["dependencies"]["@keld/kipc"], "link:../kipc");
+    let link_parent = api.join("node_modules/@keld");
+    fs::create_dir_all(&link_parent).expect("API dependency parent");
+    let link = link_parent.join("kipc");
+    // Use a Windows directory junction: the test does not require Developer
+    // Mode or symlink privileges, and both import paths share the same files.
+    let junction = Command::new("bun")
+        .args([
+            "--no-install",
+            "--eval",
+            "import { symlinkSync } from 'node:fs'; symlinkSync(process.argv[1], process.argv[2], 'junction');",
+            "--",
+        ])
+        .arg(&kipc)
+        .arg(&link)
+        .output()
+        .expect("create staged KIPC junction through Bun");
+    assert!(
+        junction.status.success(),
+        "create staged KIPC junction: {junction:?}"
+    );
+    assert_eq!(
+        fs::canonicalize(link).expect("resolved API KIPC package"),
+        fs::canonicalize(kipc).expect("staged KIPC package")
+    );
 }
 
 fn bundle_t1b_entry(repo: &std::path::Path, project: &std::path::Path) -> String {
