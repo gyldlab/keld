@@ -1,8 +1,11 @@
 /** Child-only mutations: the independent oracle is hook count plus exact fact. */
 import { attachMirror } from "./mirror.ts";
 import { WindowSource } from "./window-source.ts";
+import { CompatSource } from "./compat-source.ts";
 import { encodeWindowEvent, type WindowEvent } from "./window-codec.ts";
+import { encodeCompatControlEvent } from "@keld/kipc/compat-control";
 import {
+  COMPAT_CONTROL_CHANNEL,
   WorkerLink,
   linkError,
   encodeCallError,
@@ -51,6 +54,350 @@ let decodedError: { code: string; message: string } | undefined;
 const failing = mode.startsWith("failure-");
 if (failing) bytes[0] = 0xff;
 let hits = 0;
+if (mode === "compat-record-custody") {
+  const window = { id: 7, incarnation: 300n };
+  const native_url =
+    "keld-resource://0123456789abcdef0123456789abcdef/index.html";
+  const windows = new WindowSource(() => {});
+  attachMirror(link, windows);
+  const windowState = state;
+  const windowDispatch = dispatch;
+  windowState(bytes);
+  windowDispatch();
+  const commit = (generation: number) => {
+    windowState(
+      encodeWindowEvent({
+        variant: "NavigationCommitted",
+        window,
+        document_generation: generation,
+        native_url,
+      }),
+    );
+    windowDispatch();
+  };
+  commit(5);
+  let consumers = 0;
+  let releases = 0;
+  const compat = new CompatSource(
+    COMPAT_CONTROL_CHANNEL,
+    windows,
+    () => {
+      consumers += 1;
+      return { variant: "Consumed" };
+    },
+    () => {
+      releases += 1;
+    },
+  );
+  attachMirror(
+    {
+      ...link,
+      onEventAfterRingRelease(_channel: number, callback: () => () => void) {
+        dispatch = () => callback()();
+      },
+    } as unknown as WorkerLink,
+    compat,
+  );
+  const bind = (navigation: number, webview = 1) =>
+    encodeCompatControlEvent({
+      variant: "DocumentBound",
+      webview,
+      navigation,
+      window_id: window.id,
+      window_incarnation: window.incarnation,
+    });
+  const retireA = encodeCompatControlEvent({
+    variant: "DocumentRetired",
+    webview: 1,
+    navigation: 5,
+  });
+  if (compat.captureForWindow(window) !== undefined)
+    throw new Error("unbound window selected");
+  state(bind(5));
+  dispatch();
+  const capturedA = compat.captureForWindow(window);
+  if (
+    capturedA?.webview !== 1 ||
+    capturedA.navigation !== 5 ||
+    !capturedA.current()
+  )
+    throw new Error("positive native binding control failed");
+
+  const original = Array.prototype[Symbol.iterator];
+  const control = [42];
+  let controlHits = 0;
+  let escaped: object | undefined;
+  let selected: ReturnType<CompatSource["captureForWindow"]>;
+  let selectedCurrent = false;
+  Array.prototype[Symbol.iterator] = function () {
+    if (this === control) controlHits += 1;
+    else {
+      hits += 1;
+      for (let i = 0; i < this.length; i++) {
+        const value = this[i];
+        if (
+          value?.webview === 1 &&
+          value.windowId === 7 &&
+          value.incarnation === 300n &&
+          value.navigation === 5
+        )
+          escaped = value;
+      }
+    }
+    return Reflect.apply(original, this, []);
+  };
+  try {
+    if (control[Symbol.iterator]().next().value !== 42)
+      throw new Error("iterator control changed values");
+    selected = compat.captureForWindow(window);
+    selectedCurrent = selected?.current() === true;
+  } finally {
+    Array.prototype[Symbol.iterator] = original;
+  }
+  // If custody escaped, install a getter that preserves the genuine scalar.
+  // Count only the calls during the actual attached state appliers.
+  let stateHits = 0;
+  let inState = false;
+  if (escaped)
+    Object.defineProperty(escaped, "windowId", {
+      get() {
+        if (inState) stateHits += 1;
+        return window.id;
+      },
+    });
+  const applyCompat = (payload: Uint8Array) => {
+    inState = true;
+    try {
+      state(payload);
+    } finally {
+      inState = false;
+    }
+    dispatch();
+  };
+  applyCompat(retireA);
+  const retirementHits = stateHits;
+  if (
+    windows.get(window)?.document?.current !== false ||
+    capturedA.current() ||
+    compat.captureForWindow(window) !== undefined
+  )
+    throw new Error("retirement failed");
+  commit(6);
+  applyCompat(bind(6));
+  const rebindHits = stateHits - retirementHits;
+  const capturedB = compat.captureForWindow(window);
+  applyCompat(retireA);
+  if (
+    capturedB?.webview !== 1 ||
+    capturedB.navigation !== 6 ||
+    !capturedB.current() ||
+    capturedA.current() ||
+    windows.get(window)?.document?.generation !== 6 ||
+    windows.get(window)?.document?.current !== true
+  )
+    throw new Error("rebind or stale retirement failed");
+  applyCompat(bind(6, 2));
+  if (compat.captureForWindow(window) !== undefined || capturedB.current())
+    throw new Error("ambiguous native binding admitted");
+  if (
+    controlHits !== 1 ||
+    selected?.webview !== 1 ||
+    selected.navigation !== 5 ||
+    !selectedCurrent ||
+    escaped !== undefined ||
+    hits !== 0 ||
+    stateHits !== 0 ||
+    consumers !== 0 ||
+    releases !== 0
+  )
+    throw new Error(
+      JSON.stringify({
+        mode,
+        controlHits,
+        hits,
+        escaped: escaped !== undefined,
+        retirementHits,
+        rebindHits,
+        stateHits,
+        consumers,
+        releases,
+      }),
+    );
+  console.log(JSON.stringify({ mode, hits, variant: "Created" }));
+  process.exit(0);
+}
+if (mode.startsWith("navigation-iterator-")) {
+  const window = { id: 7, incarnation: 300n };
+  const native_url =
+    "keld-resource://0123456789abcdef0123456789abcdef/index.html";
+  const generation = 5;
+  for (const variant of [
+    "NavigationCommitted",
+    "NavigationFinished",
+    "DocumentRecovered",
+  ] as const) {
+    if (mode !== `navigation-iterator-${variant}`) continue;
+    const delivered: WindowEvent[] = [];
+    const current = new WindowSource((value) => delivered.push(value));
+    attachMirror(link, current);
+    state(bytes);
+    dispatch();
+    const committed = {
+      variant: "NavigationCommitted",
+      window,
+      document_generation: generation,
+      native_url,
+    } as const;
+    if (variant === "NavigationFinished") {
+      state(encodeWindowEvent(committed));
+      dispatch();
+    }
+    const event: WindowEvent =
+      variant === "NavigationFinished"
+        ? { variant, window, document_generation: generation }
+        : { variant, window, document_generation: generation, native_url };
+    const payload = encodeWindowEvent(event);
+    const original = Array.prototype[Symbol.iterator];
+    const before = delivered.length;
+    const hookCount = hits;
+    Array.prototype[Symbol.iterator] = function () {
+      hits += 1;
+      return Reflect.apply(original, this, []);
+    };
+    try {
+      state(payload);
+    } finally {
+      Array.prototype[Symbol.iterator] = original;
+    }
+    const observed = current.get(window)?.document;
+    if (
+      hits !== hookCount ||
+      delivered.length !== before ||
+      observed?.generation !== generation ||
+      observed.native_url !== native_url ||
+      !observed.current ||
+      observed.finished !== (variant !== "NavigationCommitted")
+    )
+      throw new Error(
+        `navigation state phase: ${variant}; hook calls=${hits - hookCount}`,
+      );
+    dispatch();
+    if (
+      delivered.length !== before + 1 ||
+      delivered[before]?.variant !== variant ||
+      JSON.stringify(delivered[before], (_key, value) =>
+        typeof value === "bigint" ? value.toString() : value,
+      ) !==
+        JSON.stringify(event, (_key, value) =>
+          typeof value === "bigint" ? value.toString() : value,
+        )
+    )
+      throw new Error(`navigation dispatch: ${variant}`);
+  }
+  console.log(JSON.stringify({ mode, hits, variant: "Created" }));
+  process.exit(0);
+}
+if (mode === "document-own" || mode === "document-receipt") {
+  const window = { id: 7, incarnation: 300n };
+  const native_url =
+    "keld-resource://0123456789abcdef0123456789abcdef/index.html";
+  const focus = encodeWindowEvent({ variant: "Focus", window, focused: false });
+  const close = encodeWindowEvent({
+    variant: "CloseRequested",
+    window,
+    close_seq: 301n,
+  });
+  const committed = encodeWindowEvent({
+    variant: "NavigationCommitted",
+    window,
+    document_generation: 5,
+    native_url,
+  });
+  const delivered: WindowEvent[] = [];
+  const current = new WindowSource((value) => delivered.push(value));
+  attachMirror(link, current);
+  state(bytes);
+  dispatch();
+  if (mode === "document-receipt") {
+    state(close);
+    dispatch();
+  }
+  const original = Object.getOwnPropertyDescriptor(
+    Object.prototype,
+    "document",
+  );
+  let observed: ReturnType<WindowSource["get"]>;
+  Object.defineProperty(Object.prototype, "document", {
+    configurable: true,
+    get() {
+      hits += 1;
+      throw new Error("application document getter");
+    },
+  });
+  try {
+    if (mode === "document-own") {
+      state(focus);
+      observed = current.get(window);
+      if (
+        !observed ||
+        observed.state.focused ||
+        Object.getOwnPropertyDescriptor(observed, "document") !== undefined ||
+        delivered.length !== 1
+      )
+        throw new Error("absent document changed during Focus");
+      dispatch();
+      state(close);
+      dispatch();
+    }
+    const absentBefore = current.get(window);
+    if (
+      !current.acceptHostCloseReply(window, 300n) ||
+      current.get(window) !== absentBefore ||
+      absentBefore?.pending_close !== 301n
+    )
+      throw new Error("stale receipt changed absent-document snapshot");
+    const receipt = current.acceptHostCloseReply(window, 301n);
+    observed = current.get(window);
+    if (
+      !receipt ||
+      observed?.pending_close !== null ||
+      Object.getOwnPropertyDescriptor(observed, "document") !== undefined
+    )
+      throw new Error("absent document changed during close receipt");
+    state(committed);
+    dispatch();
+    state(close);
+    dispatch();
+    const before = current.get(window);
+    if (
+      !current.acceptHostCloseReply(window, 300n) ||
+      current.get(window) !== before ||
+      before?.pending_close !== 301n
+    )
+      throw new Error("stale receipt changed the pending close");
+    if (!current.acceptHostCloseReply(window, 301n))
+      throw new Error("exact present-document receipt refused");
+    observed = current.get(window);
+    if (
+      observed?.pending_close !== null ||
+      observed.document?.generation !== 5 ||
+      observed.document.native_url !== native_url ||
+      !observed.document.current
+    )
+      throw new Error("present document lost during close receipt");
+  } finally {
+    if (original) Object.defineProperty(Object.prototype, "document", original);
+    else delete (Object.prototype as { document?: unknown }).document;
+  }
+  if (
+    hits !== 0 ||
+    delivered[1]?.variant !==
+      (mode === "document-own" ? "Focus" : "CloseRequested")
+  )
+    throw new Error(`document state hook calls=${hits}`);
+  console.log(JSON.stringify({ mode, hits, variant: "Created" }));
+  process.exit(0);
+}
 if (mode === "integer") {
   for (const variant of ["NavigationCommitted", "DocumentRecovered"] as const) {
     const current = new WindowSource(() => {});

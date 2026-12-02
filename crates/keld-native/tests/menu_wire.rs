@@ -84,10 +84,6 @@ fn menu_shape_count_depth_label_and_checked_limits_are_independent() {
             ..ordinary()
         },
         MenuNodeV1 {
-            depth: 9,
-            ..ordinary()
-        },
-        MenuNodeV1 {
             label: "x\0y".to_owned(),
             ..ordinary()
         },
@@ -172,4 +168,36 @@ fn typed_menu_failures_share_the_registered_resource_free_code_and_fix_owner() {
         assert!(error.message.contains(fault.fix()));
         assert!(error.message.contains(ticket));
     }
+}
+
+#[test]
+fn menu_maximum_depth_is_independent_of_root_and_parent_depth() {
+    let mut nodes: Vec<_> = (0..8)
+        .map(|depth| MenuNodeV1 {
+            depth,
+            kind: MenuKind::Submenu,
+            action: MenuAction::Inert,
+            ..ordinary()
+        })
+        .collect();
+    nodes.push(MenuNodeV1 {
+        depth: 8,
+        kind: MenuKind::Submenu,
+        action: MenuAction::Inert,
+        ..ordinary()
+    });
+    assert!(
+        validate_menu_request(&MenuRequestV1 {
+            nodes: nodes.clone()
+        })
+        .is_ok()
+    );
+
+    nodes.push(MenuNodeV1 {
+        depth: 9,
+        ..ordinary()
+    });
+    let error = validate_menu_request(&MenuRequestV1 { nodes })
+        .expect_err("one child beyond the maximum depth must be refused");
+    assert!(error.to_string().contains("menu depth is invalid"));
 }

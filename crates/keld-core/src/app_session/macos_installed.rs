@@ -5,6 +5,8 @@
 //! retained no-follow handles and repeated handoff checks detect substitution.
 //! An ad-hoc outer signature is not a publisher identity or a durable store.
 
+mod macho;
+
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io;
@@ -337,6 +339,7 @@ impl ValidatedMacLocalBundle {
         }
         let (info, metadata) =
             read_sealed_local_metadata(&contents, &resources, &bun, &signing.signing_identifier)?;
+        macho::admit_bundle_architectures(&host, &bun, &metadata)?;
         let (boot, boot_bytes, parsed, policy, entry) =
             read_installed_local_boot_files(&app, &metadata)?;
         let original_graph_entry = parsed

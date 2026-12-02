@@ -10,6 +10,35 @@ from unittest.mock import patch
 import macos_local_package_security as security
 
 
+class RefusalScopeTests(unittest.TestCase):
+    strict = "KELD-GUARD008: required strict primitive unavailable"
+    witness = "[startup-resource-attempts listener=0 child=0 window=0]"
+
+    def test_typed_family_alone_is_only_generic(self):
+        self.assertEqual(
+            security.refusal_scope("wrong-runtime-pin", 1, "", "KELD-CORE-001: example"),
+            "generic_non_success",
+        )
+
+    def test_strict_requires_its_existing_boundary_witness(self):
+        for diagnostic in ("KELD-CORE-001: example", self.strict):
+            with self.subTest(diagnostic=diagnostic), self.assertRaises(RuntimeError):
+                security.refusal_scope("strict-rehashed-policy", 1, "", diagnostic)
+        self.assertEqual(
+            security.refusal_scope("strict-rehashed-policy", 1, "", self.strict + "\n" + self.witness),
+            "strict_pre_resource",
+        )
+
+    def test_generic_preserves_failure_and_no_main_checks(self):
+        for status, stdout, stderr in (
+            (0, "", "KELD-CORE-001: example"),
+            (1, "", "untyped example"),
+            (1, "ipc-echo ok: example", "KELD-CORE-001: example"),
+        ):
+            with self.subTest(status=status, stdout=stdout, stderr=stderr), self.assertRaises(RuntimeError):
+                security.refusal_scope("wrong-runtime-pin", status, stdout, stderr)
+
+
 class ExactCensusTests(unittest.TestCase):
     root = Path('/owned/Example.app')
     row = (42, 1, 'original-start', '/owned/Example.app/Contents/Helpers/bun')

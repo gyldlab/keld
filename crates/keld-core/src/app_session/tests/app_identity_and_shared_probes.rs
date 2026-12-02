@@ -18,14 +18,20 @@ impl ReapedRouterProbe {
         stderr: &std::fs::File,
         max_bytes: u64,
     ) -> std::io::Result<std::process::ExitStatus> {
-        let started = Instant::now();
-        loop {
+        let check_stderr_bound = || {
             if stderr.metadata()?.len() > max_bytes {
                 return Err(std::io::Error::other(
                     "router probe stderr exceeded capture bound",
                 ));
             }
+            Ok(())
+        };
+        let started = Instant::now();
+        loop {
+            check_stderr_bound()?;
             if let Some(status) = self.0.try_wait()? {
+                // The child may write after the live check and before exit.
+                check_stderr_bound()?;
                 return Ok(status);
             }
             if started.elapsed() >= Duration::from_secs(10) {
