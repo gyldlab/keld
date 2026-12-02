@@ -7,9 +7,9 @@
  * the packer's own `buildReleaseTransport`, so they check the shipped build.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   TEST_HOOK_NAMES,
@@ -24,6 +24,43 @@ describe("a release build of the transport strips the WorkerLink test hooks", ()
     expect(text).toContain("keld-kipc-worker-link/v1");
     expect(text).toContain("quitAndCloseLink");
   });
+
+  test("overlapping release builds preserve the caller directory and emit the same bytes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keld-rel-cwd-"));
+    try {
+      const probe = join(dir, "build.ts");
+      const helper = resolve(import.meta.dir, "../scripts/package-artifacts.ts");
+      await Bun.write(
+        probe,
+        `import { buildReleaseTransport } from ${JSON.stringify(helper)};\n` +
+          "const before = process.cwd();\n" +
+          "const builds = [buildReleaseTransport(), buildReleaseTransport()];\n" +
+          "const during = process.cwd();\n" +
+          "const [first, second] = await Promise.all(builds);\n" +
+          "console.log(JSON.stringify({ before, during, after: process.cwd(), same: first === second }));\n",
+      );
+      const child = Bun.spawn([process.execPath, probe], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exit] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
+      const cwd = realpathSync(dir);
+      expect(JSON.parse(stdout)).toEqual({
+        before: cwd,
+        during: cwd,
+        after: cwd,
+        same: true,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   test("negative control: the same build without the constant keeps every hook", async () => {
     const text = await buildReleaseTransport(false);

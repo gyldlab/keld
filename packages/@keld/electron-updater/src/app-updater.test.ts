@@ -248,6 +248,7 @@ test("electron-updater.check-for-updates.packaged-no-host-updater-error: with fa
   expect(emitted?.error.message.startsWith(`${UPDATE_CHECK_REFUSED}: `)).toBe(
     true,
   );
+  expect(emitted?.error.message).toContain("update availability was not checked");
   // The message states the fix (arch 07 §2).
   expect(emitted?.error.message).toContain("DRAWIO_DISABLE_UPDATE=true");
   // Upstream's second argument shape (:265-268).
