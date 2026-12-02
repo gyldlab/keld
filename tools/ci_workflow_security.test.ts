@@ -690,14 +690,14 @@ test("frozen SDK prerequisites precede both TypeScript and Rust-hosted Bun tests
   expect(phases[2]).not.toContain("bun install --frozen-lockfile");
 
   const nativeSteps = workflow.jobs.check!.steps;
-  const setupIndex = nativeSteps.findIndex((candidate) =>
-    typeof candidate.uses === "string" &&
-    candidate.uses.startsWith("oven-sh/setup-bun@"),
+  const setupIndex = nativeSteps.findIndex(
+    (candidate) =>
+      typeof candidate.uses === "string" &&
+      candidate.uses.startsWith("oven-sh/setup-bun@"),
   );
   const dependencyIndex = nativeSteps.findIndex(
     (candidate) =>
-      candidate.name ===
-      "Install JS workspace links for Bun oracles",
+      candidate.name === "Install JS workspace links for Bun oracles",
   );
   const testIndex = nativeSteps.findIndex(
     (candidate) => candidate.name === "test",
@@ -731,8 +731,7 @@ test("cold Bun dependency setup cannot be echoed, removed or reordered", () => {
   const nativeSteps = missingNative.jobs.check!.steps;
   const installIndex = nativeSteps.findIndex(
     (candidate) =>
-      candidate.name ===
-      "Install JS workspace links for Bun oracles",
+      candidate.name === "Install JS workspace links for Bun oracles",
   );
   expect(installIndex).toBeGreaterThanOrEqual(0);
   nativeSteps.splice(installIndex, 1);
