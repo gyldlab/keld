@@ -400,7 +400,13 @@ function checkB3RustCacheWritePolicy(stepsByJob: Map<string, Mapping[]>): void {
 
 /** B3: the pinned setup-bun post hook must not save on PR or untrusted pushes. */
 function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
-  const bunOwners = new Set(["check", "bun-test", "hygiene"]);
+  const bunOwners = new Set([
+    "check",
+    "bun-test",
+    "hygiene",
+    "macos-gui",
+    "macos-router",
+  ]);
   const noCacheForUntrustedEvents =
     "${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}";
   for (const [jobName, steps] of stepsByJob) {
@@ -432,9 +438,107 @@ function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
       mapping(bunSetup.with, `jobs.${jobName} Bun setup inputs`),
       {
         "bun-version": "1.4.4",
-        "no-cache": noCacheForUntrustedEvents,
+        "no-cache":
+          jobName === "macos-gui" || jobName === "macos-router"
+            ? "true"
+            : noCacheForUntrustedEvents,
       },
       "B3 Bun cache must be disabled outside protected-main pushes",
+    );
+  }
+}
+
+/** GH-502: the installed-package oracle must run on one pinned, uncached Node. */
+function checkGH502NodeOracle(
+  jobs: Mapping,
+  stepsByJob: Map<string, Mapping[]>,
+): void {
+  const label = "GH502 Node oracle";
+  const bunAction =
+    "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6";
+  const nodeAction =
+    "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1";
+  for (const [jobName, steps] of stepsByJob) {
+    const nodeSteps = steps.filter(
+      (step) =>
+        typeof step.uses === "string" &&
+        actionName(step.uses) === "actions/setup-node",
+    );
+    if (jobName !== "bun-test") {
+      if (nodeSteps.length) {
+        fail(`${label} must not run outside the reviewed bun-test lane.`);
+      }
+      continue;
+    }
+    if (nodeSteps.length !== 1) {
+      fail(`${label} setup must appear exactly once in bun-test.`);
+    }
+    const nodeStep = nodeSteps[0]!;
+    exactKeys(nodeStep, ["uses", "with"], label);
+    if (nodeStep.uses !== nodeAction) {
+      fail(`${label} must use the exact reviewed setup-node action SHA.`);
+    }
+    inputsMatch(
+      mapping(nodeStep.with, `${label} inputs`),
+      {
+        "node-version": "26.10.0",
+        "check-latest": "false",
+        "package-manager-cache": "false",
+      },
+      label,
+    );
+    const index = steps.indexOf(nodeStep);
+    if (
+      index < 1 ||
+      steps[index - 1]?.uses !== bunAction ||
+      steps[index + 1]?.name !== "frozen install, typecheck, and bun test"
+    ) {
+      fail(
+        `${label} must run immediately after pinned Bun setup and before the installed-package oracle.`,
+      );
+    }
+  }
+  // The Node setup is not an oracle if the next named step is replaced by a
+  // no-op, made conditional, or given NODE_OPTIONS/PATH from an extra job env.
+  // Freeze both the selected lane's routing and its complete parsed executable
+  // inventory, not just the immediate neighbors' action/name fields.
+  const bunJob = mapping(jobs["bun-test"], "jobs.bun-test");
+  exactKeys(
+    bunJob,
+    ["name", "runs-on", "timeout-minutes", "needs", "strategy", "if", "steps"],
+    label,
+  );
+  if (
+    bunJob.name !== "bun test (TypeScript, ${{ matrix.os }})" ||
+    bunJob["runs-on"] !== "${{ matrix.os }}" ||
+    scalar(bunJob["timeout-minutes"]) !== "10" ||
+    bunJob.needs !== "changes" ||
+    bunJob.if !== "needs.changes.outputs.ts == 'true'"
+  ) {
+    fail(`${label} must retain its reviewed runner, router and timeout.`);
+  }
+  const strategy = mapping(bunJob.strategy, `${label} strategy`);
+  exactKeys(strategy, ["fail-fast", "matrix"], label);
+  const matrix = mapping(strategy.matrix, `${label} platform matrix`);
+  exactKeys(matrix, ["os"], label);
+  if (
+    strategy["fail-fast"] !== false ||
+    !Array.isArray(matrix.os) ||
+    JSON.stringify(matrix.os) !==
+      JSON.stringify(["ubuntu-latest", "macos-latest", "windows-latest"])
+  ) {
+    fail(`${label} must run its complete reviewed three-platform matrix.`);
+  }
+  const reviewedBunTestStepsSha256 =
+    "b3207f65b10a5b4bfca745e980984c8b8025d38bbe9c2da6ad6014c29fab21d8";
+  const bunSteps = stepsByJob.get("bun-test");
+  if (
+    !bunSteps ||
+    createHash("sha256").update(JSON.stringify(bunSteps)).digest("hex") !==
+      reviewedBunTestStepsSha256
+  ) {
+    fail(
+      `${label} must preserve the full reviewed Bun test-step inventory, commands, environment and ordering.`,
     );
   }
 }
@@ -449,7 +553,7 @@ export const codeqlLanguages = [
 // Both actions must use the same *reviewed* immutable revision. Merely
 // requiring equal 40-hex SHAs would allow all six init/analyze uses to drift
 // together to an unreviewed action while the security admission stays green.
-const approvedCodeqlActionSha = "33d7b85da1a04171e211befe2c739303b9a4c066"; // v4.39.3
+const approvedCodeqlActionSha = "1bd86f2fdb4b86187fa4059f16f31a3202acc9ea"; // v4.39.4
 
 /**
  * One language's job condition: its router output (tools/ci_changes.sh), or a
@@ -798,6 +902,8 @@ const rustToolchainInstallerJobs = new Set([
   "router-contracts",
   "fmt",
   "check",
+  "macos-gui",
+  "macos-router",
   "windows-media",
   "doctest",
   "linux-gui-smoke",
@@ -854,6 +960,16 @@ const reviewedRequiredResultBindings: Record<string, string> = {
 };
 
 const reviewedRequiredResultNames = Object.keys(reviewedRequiredResultBindings);
+const reviewedRequiredMacosBindings = {
+  KELD_MACOS_PACKAGES: "${{ needs.changes.outputs.packages }}",
+  KELD_RESULT_MACOS_GUI: "${{ needs['macos-gui'].result }}",
+  KELD_RESULT_MACOS_ROUTER: "${{ needs['macos-router'].result }}",
+  KELD_MACOS_INVENTORY_1: "${{ needs['macos-gui'].outputs.inventory_1 }}",
+  KELD_MACOS_INVENTORY_2: "${{ needs['macos-gui'].outputs.inventory_2 }}",
+  KELD_MACOS_INVENTORY_3: "${{ needs['macos-gui'].outputs.inventory_3 }}",
+};
+const reviewedRequiredMacosRun =
+  'tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER" "$KELD_MACOS_INVENTORY_1" "$KELD_MACOS_INVENTORY_2" "$KELD_MACOS_INVENTORY_3"';
 const reviewedRequiredRun =
   [
     "tools/ci_required.sh test",
@@ -865,6 +981,7 @@ const reviewedRequiredRun =
         '"' +
         (index + 1 === reviewedRequiredResultNames.length ? "" : " \\"),
     ),
+    reviewedRequiredMacosRun,
   ].join("\n") + "\n";
 
 function refuseRustupToolchainOverride(env: unknown, label: string): void {
@@ -1128,20 +1245,79 @@ export function checkRustToolchainPins(
   }
 }
 
+// The installer selects a reviewed exact version, never a mutable range,
+// unreviewed mirror, or ambient interpreter. The local pin must agree.
+const approvedPythonAction =
+  "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0";
+const approvedPythonVersion = "3.15.2";
+const pythonInstallerPositions = new Map([
+  ["changes", 2],
+  ["router-contracts", 2],
+  ["workspace-contracts", 1],
+  ["hygiene", 2],
+  ["macos-gui", 2],
+  ["macos-router", 2],
+]);
+
+export function checkPythonToolchainPin(pin: string): void {
+  if (pin !== `${approvedPythonVersion}\n`)
+    fail(
+      `.python-version must contain exactly ${approvedPythonVersion} and a newline.`,
+    );
+}
+
+function checkPythonInstallers(stepsByJob: Map<string, Mapping[]>): void {
+  const seen = new Set<string>();
+  for (const [jobName, steps] of stepsByJob) {
+    for (const [index, step] of steps.entries()) {
+      if (
+        typeof step.uses !== "string" ||
+        actionName(step.uses) !== "actions/setup-python"
+      )
+        continue;
+      const label = `jobs.${jobName} Python installer`;
+      if (
+        pythonInstallerPositions.get(jobName) !== index ||
+        seen.has(jobName) ||
+        step.uses !== approvedPythonAction
+      )
+        fail(
+          `${label} must be the single reviewed immutable setup in the required position.`,
+        );
+      exactKeys(step, ["uses", "with"], label);
+      inputsMatch(
+        mapping(step.with, `${label}.with`),
+        { "python-version": approvedPythonVersion },
+        label,
+      );
+      seen.add(jobName);
+    }
+  }
+  for (const jobName of pythonInstallerPositions.keys()) {
+    if (!seen.has(jobName))
+      fail(`jobs.${jobName} requires its exact Python installer.`);
+  }
+}
+
 // Only these source-reviewed, immutable Actions may execute in the privileged
 // CI workflow. An arbitrary 40-hex action or mutable docker://image:tag is
 // still unreviewed code; the SHA syntax check alone is not an allowlist.
 const reviewedWorkflowActionRefs = new Set([
   "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
   approvedRustToolchainAction,
+  approvedPythonAction,
   "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
   "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
   "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
   "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
-  "taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519",
+  // The installed-package oracle needs Node 26 (GH-502) and the hosted runner
+  // ships Node 24. This SHA is the commit actions/setup-node v7.1.0 resolves to
+  // (verified against the tag), pinned the same way as setup-bun above.
+  "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+  "taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c",
   `github/codeql-action/init@${approvedCodeqlActionSha}`,
   `github/codeql-action/analyze@${approvedCodeqlActionSha}`,
-  "actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294",
+  "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec",
 ]);
 
 function reviewedWorkflowActionUse(value: string): boolean {
@@ -1295,13 +1471,15 @@ export function checkWorkflowSecurity(source: string): void {
       if (identity === "taiki-e/install-action") {
         // An approved action SHA alone cannot protect its binary trust policy:
         // checksum:false or fallback:cargo-install bypasses reviewed defaults.
-        // These are the only two reviewed invocations and tool selections.
+        // Only the exact reviewed job-specific tool sets are admitted.
         const tool =
           jobName === "check"
             ? "nextest@0.9.149,just@1.58.0"
-            : jobName === "windows-media"
+            : jobName === "windows-media" || jobName === "macos-gui"
               ? "nextest@0.9.149"
-              : undefined;
+              : jobName === "macos-router"
+                ? "just@1.58.0"
+                : undefined;
         if (!tool)
           fail(`${label} taiki installer is not approved in jobs.${jobName}.`);
         exactKeys(
@@ -1358,6 +1536,13 @@ export function checkWorkflowSecurity(source: string): void {
   for (const [jobName, consumers] of [
     ["check", ["Worktree cache tool provenance test", "test"]],
     ["windows-media", ["Windows media guard acceptance (KEL-132)"]],
+    [
+      "macos-gui",
+      [
+        "Build and verify exact test inventory",
+        "Run native GUI shard serially",
+      ],
+    ],
   ] as const) {
     const steps = stepsByJob.get(jobName);
     if (!steps) fail(`jobs.${jobName} must exist to run its native tests.`);
@@ -1489,7 +1674,7 @@ export function checkWorkflowSecurity(source: string): void {
     ],
     [
       "test",
-      'packages="$KELD_CI_PACKAGES"\nif [ "${{ matrix.os }}" = ubuntu-latest ]; then\n  packages="$KELD_CI_UBUNTU_PACKAGES"\nfi\nfor package in $packages; do\n  if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then\n    xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass\n  else\n    cargo nextest run -p "$package" --profile ci --no-tests=pass\n  fi\ndone\n',
+      'packages="$KELD_CI_PACKAGES"\nif [ "${{ matrix.os }}" = ubuntu-latest ]; then\n  packages="$KELD_CI_UBUNTU_PACKAGES"\nfi\nfor package in $packages; do\n  if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then\n    xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass\n  elif [ "${{ matrix.os }}" = macos-latest ] && [ "$package" = keld-host ]; then\n    # The required macos-gui matrix owns this exact binary.\n    cargo nextest run -p "$package" --profile ci --no-tests=pass -E \'!binary(=no_flag_macos)\'\n  else\n    cargo nextest run -p "$package" --profile ci --no-tests=pass\n  fi\ndone\n',
     ],
   ] as const) {
     const selected = namedStep(nativeSteps, name);
@@ -1561,7 +1746,7 @@ export function checkWorkflowSecurity(source: string): void {
   }
   const routerSteps = stepsByJob.get("router-contracts")!;
   if (
-    routerSteps.length !== 3 ||
+    routerSteps.length !== 4 ||
     actionName(actionRef(routerSteps[0]!.uses, "router contracts checkout")) !==
       "actions/checkout" ||
     scalar(
@@ -1573,7 +1758,7 @@ export function checkWorkflowSecurity(source: string): void {
       "dtolnay/rust-toolchain"
   ) {
     fail(
-      "router contract regression job must have full-history checkout, reviewed Rust toolchain and exact test in that order.",
+      "router contract regression job must have full-history checkout, reviewed Rust and Python toolchains and exact test in that order.",
     );
   }
   directRunStep(
@@ -1583,7 +1768,7 @@ export function checkWorkflowSecurity(source: string): void {
     "independent router contract regression tests",
   );
   if (
-    routerSteps[2]!.name !== "Router contract tests" ||
+    routerSteps[3]!.name !== "Router contract tests" ||
     changes.some(
       (step) =>
         step.name === "Router contract tests" ||
@@ -1662,6 +1847,24 @@ export function checkWorkflowSecurity(source: string): void {
   // Perform the B3 cache-owner/write-policy pass after the formatter-specific
   // negative controls, preserving their established fail-closed diagnostics.
   checkB3RustCacheWritePolicy(stepsByJob);
+  // Freeze the routed runner eligibility, matrix count and complete executable
+  // order for both jobs that now own required macOS work.
+  for (const [name, digest] of Object.entries({
+    "macos-gui":
+      "90dab3699074455390140d5df750d37b7ad40e9e8eab6eea9973c33916f338b8",
+    "macos-router":
+      "0f1ece585bb71c50f960f350c04d3f08ac1ed1eb07f2010b8229d359459221da",
+  })) {
+    if (
+      !jobs[name] ||
+      createHash("sha256").update(JSON.stringify(jobs[name])).digest("hex") !==
+        digest
+    ) {
+      fail(
+        `jobs.${name} must match the reviewed macOS routing and execution contract.`,
+      );
+    }
+  }
   const required = stepsByJob.get("required");
   if (!required) fail("CI required job must exist.");
   const requiredJob = mapping(jobs.required, "jobs.required");
@@ -1711,6 +1914,8 @@ export function checkWorkflowSecurity(source: string): void {
     "workspace-contracts",
     "doctest",
     "windows-media",
+    "macos-gui",
+    "macos-router",
   ];
   const actualNeeds = requiredJob.needs;
   if (
@@ -1756,12 +1961,12 @@ export function checkWorkflowSecurity(source: string): void {
   }
   inputsMatch(
     mapping(evaluator.env, "CI required evaluator environment"),
-    reviewedRequiredResultBindings,
+    { ...reviewedRequiredResultBindings, ...reviewedRequiredMacosBindings },
     "CI required evaluator environment",
   );
   if (evaluator.run !== reviewedRequiredRun) {
     fail(
-      "CI required evaluator must run exact reviewed script with all 35 results and no injected commands.",
+      "CI required evaluator must run exact reviewed script with the 35 core inputs, macOS applicability and results, and no injected commands.",
     );
   }
   const review = requiredAction(
@@ -1839,6 +2044,7 @@ export function checkWorkflowSecurity(source: string): void {
   // Globally reject unknown Actions SHAs before checking approved Bun cache
   // owners. This preserves the upstream unreviewed-action failure diagnostic.
   checkB3BunCachePolicy(stepsByJob);
+  checkGH502NodeOracle(jobs, stepsByJob);
   // This broad safety net runs AFTER the narrower, previously reviewed
   // executable-step checks. That keeps their deterministic negative-control
   // diagnostics while also rejecting an otherwise permitted earlier step
@@ -1856,44 +2062,13 @@ export function checkWorkflowSecurity(source: string): void {
     fail(changesContract);
   }
   const routerStepsSha256 =
-    "38cd11beea7e6a508709d8263e0ce6d8c95c0da92fd623292ca490acd8ea3cbe";
+    "6eb5fc84fdc09fd1eb84a70ab8bd88f2bb91d37016f76ea2350734df32140b82";
   if (
     createHash("sha256")
       .update(JSON.stringify(classifierSteps))
       .digest("hex") !== routerStepsSha256
   ) {
     fail(changesContract);
-  }
-  // A frozen step inventory does not bind the job that executes it. Keep
-  // the existing Bun lane's OS census, routing and execution context exact;
-  // extra job or strategy controls need their own reviewed contract.
-  const bunJob = mapping(jobs["bun-test"], "jobs.bun-test");
-  const bunContext =
-    "Bun test job must preserve its reviewed execution context";
-  exactKeys(
-    bunJob,
-    ["name", "runs-on", "timeout-minutes", "needs", "strategy", "if", "steps"],
-    bunContext,
-  );
-  if (
-    bunJob.name !== "bun test (TypeScript, ${{ matrix.os }})" ||
-    bunJob["runs-on"] !== "${{ matrix.os }}" ||
-    scalar(bunJob["timeout-minutes"]) !== "10" ||
-    bunJob.needs !== "changes" ||
-    bunJob.if !== "needs.changes.outputs.ts == 'true'"
-  ) {
-    fail(bunContext);
-  }
-  const bunStrategy = mapping(bunJob.strategy, `${bunContext}: strategy`);
-  exactKeys(bunStrategy, ["fail-fast", "matrix"], bunContext);
-  const bunMatrix = mapping(bunStrategy.matrix, `${bunContext}: matrix`);
-  exactKeys(bunMatrix, ["os"], bunContext);
-  if (
-    bunStrategy["fail-fast"] !== false ||
-    JSON.stringify(bunMatrix.os) !==
-      JSON.stringify(["ubuntu-latest", "macos-latest", "windows-latest"])
-  ) {
-    fail(bunContext);
   }
   // These jobs execute native tests or hold security-events:write. The
   // existing targeted checks remain first for precise diagnostics; freezing
@@ -1902,22 +2077,14 @@ export function checkWorkflowSecurity(source: string): void {
   const reviewedStepInventories: Record<string, string> = {
     fmt: "5021013ee751a651b110df9c3f45d96425b8a51ca5f6b7e13ce107c4a0042ea9",
     "windows-media":
-      "72ddccabb2cd44d6dab130ee48134b9568175481d959dce7d74ed8e79341721d",
-    // GH1301: the complete native source-fixture install plus its subsequent
-    // tests are one reviewed order. A step inserted before those tests must
-    // not be able to replace the pinned compiler or canonical SDK sources.
-    check: "26ef57a26f320e9a4f5362e18280dc1ff04a8fd64b05a681d527e67157315ccd",
-    // The TypeScript lane installs every selected frozen dependency first;
-    // restoring per-package install-and-test ordering recreates the cold CI
-    // failure. Freeze its complete executable step inventory as well.
-    "bun-test":
-      "8fa00147029c690b731642de20623caf0c442a07607c704ddba5daa8c80e8be0",
+      "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
+    check: "965fcfc88f5b876dd631569ab2b0cd6229a99e721abb70465afeddc989c4c1b1",
     "codeql-rust":
-      "c4226d22280f60c9c2d1c1d00d60a09b16b807f86ca769f21ccc5ab6a9d3918a",
+      "da8e54955d9bcb1c05aaa4997a20140227df4404a1a4840d827730b556ca4be1",
     "codeql-javascript-typescript":
-      "caa3a23e21faf901bc37ed871305b0a30d5fc89dcf20c783645ee173d2223860",
+      "f87bc837ae1dd88971d5a598b5b5a76010c3bfd4d684277bccddc65b615b0530",
     "codeql-actions":
-      "544a57d04bbb11fe0761a4829f5b4c74ae5901e7ebb84c4182e70ecf1a0b21f7",
+      "d98ce82f27cec13050298cb0e8ee85a35ea396fc4860643257c5d7f0a59d01a7",
   };
   for (const [jobName, digest] of Object.entries(reviewedStepInventories)) {
     const steps = stepsByJob.get(jobName);
@@ -1933,12 +2100,11 @@ export function checkWorkflowSecurity(source: string): void {
             ? "Windows media reviewed step inventory/order must not acquire unreviewed executable or environment writers."
             : jobName === "check"
               ? "native check reviewed step inventory/order must not acquire unreviewed executable or environment writers."
-              : jobName === "bun-test"
-                ? "Bun test reviewed fixture install/order must not acquire unreviewed executable or environment writers."
-                : "CodeQL reviewed step inventory must not acquire unreviewed executable or environment writers.",
+              : "CodeQL reviewed step inventory must not acquire unreviewed executable or environment writers.",
       );
     }
   }
+  checkPythonInstallers(stepsByJob);
 }
 
 if (import.meta.main) {
@@ -1951,6 +2117,9 @@ if (import.meta.main) {
       "utf8",
     );
     checkWorkflowSecurity(workflowSource);
+    checkPythonToolchainPin(
+      readFileSync(resolve(root, ".python-version"), "utf8"),
+    );
     checkRustToolchainPins(
       workflowSource,
       readFileSync(resolve(root, "rust-toolchain.toml"), "utf8"),
