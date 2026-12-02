@@ -553,7 +553,7 @@ export const codeqlLanguages = [
 // Both actions must use the same *reviewed* immutable revision. Merely
 // requiring equal 40-hex SHAs would allow all six init/analyze uses to drift
 // together to an unreviewed action while the security admission stays green.
-const approvedCodeqlActionSha = "1bd86f2fdb4b86187fa4059f16f31a3202acc9ea"; // v4.39.4
+const approvedCodeqlActionSha = "915412ff23e8b7659517e607487dbeae018f2934"; // v4.39.5
 
 /**
  * One language's job condition: its router output (tools/ci_changes.sh), or a
@@ -2080,11 +2080,11 @@ export function checkWorkflowSecurity(source: string): void {
       "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
     check: "965fcfc88f5b876dd631569ab2b0cd6229a99e721abb70465afeddc989c4c1b1",
     "codeql-rust":
-      "da8e54955d9bcb1c05aaa4997a20140227df4404a1a4840d827730b556ca4be1",
+      "fd8e92a6688b9712ac7223efdf71c5c03196fb6a124d566a727f6a35585c765e",
     "codeql-javascript-typescript":
-      "f87bc837ae1dd88971d5a598b5b5a76010c3bfd4d684277bccddc65b615b0530",
+      "aa9e8f1307bdab6c9e522df3e3fe134551414da1831b93075d1a82e2656453ee",
     "codeql-actions":
-      "d98ce82f27cec13050298cb0e8ee85a35ea396fc4860643257c5d7f0a59d01a7",
+      "665758e798f839003f18850e4fc203ea6f95e128ff530878d2b9d0440794b024",
   };
   for (const [jobName, digest] of Object.entries(reviewedStepInventories)) {
     const steps = stepsByJob.get(jobName);
