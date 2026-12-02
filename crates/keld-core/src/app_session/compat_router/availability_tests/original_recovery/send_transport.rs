@@ -152,18 +152,35 @@ impl SendFixture {
     // Real ordered write failure and exact owner command/receipt. The owner
     // fixture does not claim to supervise a real Bun process.
     fn failed_send_with_owner_receipt(&self) -> Result<(), HostAppError> {
+        self.failed_write_with_owner_receipt(self.send_operation())
+    }
+    fn failed_write_with_owner_receipt(
+        &self,
+        operation: impl FnOnce() -> Result<(), HostAppError> + Send,
+    ) -> Result<(), HostAppError> {
         std::thread::scope(|scope| {
-            let worker = scope.spawn(self.send_operation());
+            let worker = scope.spawn(operation);
             let Ok(GuardianOwnerCommand::FailGeneration(attempt, reply)) =
                 self.guardian.recv_timeout(Duration::from_secs(3))
             else {
-                let result = worker.join().expect("send writer join");
-                panic!("expected owner recovery request; Send returned {result:?}");
+                let result = worker.join().expect("writer join");
+                panic!("expected owner recovery request; operation returned {result:?}");
             };
             assert_eq!(attempt, self.caller.attempt);
             assert!(self.handle.current.lock().expect("current").is_none());
             reply.send(Ok(())).expect("owner receipt");
-            worker.join().expect("send writer join")
+            worker.join().expect("writer join")
+        })
+    }
+    fn failed_window_fact_with_owner_receipt(&self) -> Result<(), HostAppError> {
+        let handle = &self.handle;
+        let view = self.native.document().stamp().view();
+        self.failed_write_with_owner_receipt(move || {
+            let result = handle.window_native_event(keld_wv::AppWindowEvent::WindowMaximized {
+                view,
+                maximized: true,
+            });
+            crate::app_session::report_window_event_failure(result, &handle.window_commands)
         })
     }
 }
@@ -333,5 +350,57 @@ fn native_outcome_failure_during_transport_retirement_stays_fatal() -> TestResul
         .as_ref()
         .expect("retained ambiguous DATA");
     assert!(charge.retired && !charge.native_done && !charge.consumer_done);
+    Ok(())
+}
+
+#[test]
+fn native_window_transport_loss_recovers_with_healthy_retirement() -> TestResult {
+    let fixture = SendFixture::new()?;
+    fixture.close_old_link()?;
+    fixture.failed_window_fact_with_owner_receipt()?;
+    assert!(
+        fixture
+            .caller
+            .reader_stop
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    assert!(fixture.handle.current.lock().expect("current").is_none());
+    assert!(matches!(
+        fixture.outcomes.try_recv()?,
+        RendererBridgeOutcome::RouteState { ready: false, .. }
+    ));
+    assert!(fixture.outcomes.try_recv().is_err());
+    assert!(fixture.guardian.try_recv().is_err());
+    assert!(fixture.commands.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn native_window_transport_loss_preserves_independent_retirement_failure() -> TestResult {
+    let mut fixture = SendFixture::new()?;
+    fixture.close_old_link()?;
+    let (_unused_sender, unused_receiver) = std::sync::mpsc::channel();
+    drop(std::mem::replace(&mut fixture.outcomes, unused_receiver));
+    let error = fixture.failed_window_fact_with_owner_receipt().expect_err(
+        "successful Runtime acknowledgment must not erase independent native cleanup failure",
+    );
+    assert_eq!(error.phase, "window ordered writer");
+    assert!(
+        error.detail.contains("existing native endpoint ended"),
+        "{error}"
+    );
+    assert!(
+        fixture
+            .caller
+            .reader_stop
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    assert!(fixture.handle.current.lock().expect("current").is_none());
+    assert!(fixture.guardian.try_recv().is_err());
+    assert!(matches!(
+        fixture.commands.try_recv()?,
+        keld_wv::AppWindowCommand::Fatal
+    ));
+    assert!(fixture.commands.try_recv().is_err());
     Ok(())
 }
