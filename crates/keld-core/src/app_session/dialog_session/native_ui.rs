@@ -171,6 +171,7 @@ impl DialogMainOwner {
                 self.notify(work.owner, MacDialogUiOutcome::Failed, None)?;
             }
         }
+        let mut next = None;
         if let Some((owner, parent_view, panel, deadline)) = self.active.as_mut() {
             // A registry window may be destroyed while its sheet was visible.
             // Never retain the native panel solely because the former NSWindow
@@ -183,16 +184,54 @@ impl DialogMainOwner {
                 let owner = *owner;
                 self.notify(owner, outcome, file_result)?;
                 self.active = None;
-            } else if Instant::now() >= *deadline {
-                self.session.expire(*owner)?;
-                panel.request_cancel()?;
+            } else {
+                let now = Instant::now();
+                if now >= *deadline {
+                    self.session.expire(*owner)?;
+                    panel.request_cancel()?;
+                }
+                next = Some(next_active_poll(now, *deadline));
             }
         }
-        let next = self.active.as_ref().map(|(_, _, _, deadline)| {
-            // After a native cancellation the callback can precede physical
-            // invisibility by one main turn; wake promptly to check quiescence.
-            (*deadline).min(Instant::now() + Duration::from_millis(20))
-        });
         Ok((self.active.is_none() && self.session.fully_drained(), next))
+    }
+}
+
+// Once the original deadline is serviced, continue draining the physical
+// panel at the normal polling cadence instead of repeatedly waking at expiry.
+fn next_active_poll(now: Instant, deadline: Instant) -> Instant {
+    let poll_at = now + Duration::from_millis(20);
+    if now < deadline {
+        deadline.min(poll_at)
+    } else {
+        poll_at
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_panel_polls_at_most_twenty_ms_before_original_deadline() {
+        let now = Instant::now();
+        let near = now + Duration::from_millis(5);
+        let far = now + Duration::from_secs(1);
+        assert_eq!(next_active_poll(now, near), near);
+        assert_eq!(next_active_poll(now, far), now + Duration::from_millis(20));
+    }
+
+    #[test]
+    fn pending_panel_uses_a_future_poll_at_and_after_original_deadline() {
+        let deadline = Instant::now();
+        assert_eq!(
+            next_active_poll(deadline, deadline),
+            deadline + Duration::from_millis(20)
+        );
+        let late = deadline + Duration::from_millis(75);
+        assert_eq!(
+            next_active_poll(late, deadline),
+            late + Duration::from_millis(20)
+        );
     }
 }

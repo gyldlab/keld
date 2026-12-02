@@ -125,19 +125,30 @@ impl Drop for Server {
     }
 }
 
+fn request_time_remaining(deadline: Instant) -> Result<Duration, String> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(String::from("observer request deadline expired"));
+    }
+    Ok(remaining)
+}
+
 fn receive(listener: &TcpListener, prefix: &str) -> Result<Value, String> {
     let (mut stream, peer) = listener.accept().map_err(|error| error.to_string())?;
     if !peer.ip().is_loopback() {
         return Err(String::from("non-loopback observer peer"));
     }
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .map_err(|error| error.to_string())?;
+    // Use one elapsed-time budget for the accepted request, rather than
+    // restarting a full timeout for every byte.
+    let request_deadline = Instant::now() + Duration::from_secs(2);
     let mut bytes = Vec::new();
     while !bytes.ends_with(b"\r\n\r\n") {
         if bytes.len() >= 12 * 1024 {
             return Err(String::from("observer request exceeds12KiB"));
         }
+        stream
+            .set_read_timeout(Some(request_time_remaining(request_deadline)?))
+            .map_err(|error| error.to_string())?;
         let mut byte = [0_u8; 1];
         if stream.read(&mut byte).map_err(|error| error.to_string())? != 1 {
             return Err(String::from("incomplete observer request"));
@@ -185,6 +196,9 @@ fn receive(listener: &TcpListener, prefix: &str) -> Result<Value, String> {
     if navigator.is_empty() || navigator.len() > 4096 || navigator != header {
         return Err(String::from("actual HTTP and navigator UA disagree"));
     }
+    stream
+        .set_write_timeout(Some(request_time_remaining(request_deadline)?))
+        .map_err(|error| error.to_string())?;
     stream
         .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         .map_err(|error| error.to_string())?;

@@ -1012,6 +1012,7 @@ const COMPAT_RUNTIME = `
 import {
   decodePostcardStringAt, decodeVarint, decodeU64Varint, encodeCallError,
   encodePostcardString, encodeVarint, encodeU64Varint, kipcError,
+  stateByteLength, stateIsUint8Array,
 } from "@keld/kipc";
 
 /** Owned diagnostic value inside this one canonical KIPC postcard DTO. */
@@ -1020,6 +1021,9 @@ export type CompatDiagnostic = { readonly code: string; readonly message: string
 const DATA_MAX = 16384;
 const CONTROL_MAX = 4096;
 const VALUE_MAX = 4096;
+
+// Capture the allocator while the trusted module initializes.
+const OwnedPayloadBytes = Uint8Array;
 
 function invalid(detail: string): never {
   throw kipcError("KELD-IPC-003", detail);
@@ -1054,9 +1058,9 @@ function checkedIncarnation(value: bigint): Uint8Array {
 }
 
 function readIncarnation(bytes: Uint8Array, at: number): [bigint, number] {
-  const [value, next] = decodeU64Varint(bytes, at);
-  if (value === 0n) return invalid("zero window incarnation");
-  return [value, next];
+  const decoded = decodeU64Varint(bytes, at);
+  if (decoded[0] === 0n) return invalid("zero window incarnation");
+  return decoded;
 }
 
 function checkedText(value: string, max: number): Uint8Array {
@@ -1074,7 +1078,15 @@ function checkedBytes(value: Uint8Array): Uint8Array {
 }
 
 function validCode(value: string): boolean {
-  return value.length <= 64 && /^KELD-[A-Z0-9-]+$/.test(value);
+  if (value.length < 6 || value.length > 64 ||
+      value[0] !== "K" || value[1] !== "E" || value[2] !== "L" ||
+      value[3] !== "D" || value[4] !== "-") return false;
+  for (let i = 5; i < value.length; i++) {
+    const char = value[i]!;
+    if (!(char >= "A" && char <= "Z") &&
+        !(char >= "0" && char <= "9") && char !== "-") return false;
+  }
+  return true;
 }
 
 function encodeDiagnostic(value: CompatDiagnostic): Uint8Array {
@@ -1087,32 +1099,36 @@ function encodeDiagnostic(value: CompatDiagnostic): Uint8Array {
 }
 
 function readIdentity(bytes: Uint8Array, at: number): [number, number] {
-  const [value, next] = decodeVarint(bytes, at);
-  if (value === 0) return invalid("zero compat native identity");
-  return [value, next];
+  const decoded = decodeVarint(bytes, at);
+  if (decoded[0] === 0) return invalid("zero compat native identity");
+  return decoded;
 }
 
 function readText(bytes: Uint8Array, at: number, max: number): [string, number] {
-  const [value, next] = decodePostcardStringAt(bytes, at);
-  if (new TextEncoder().encode(value).byteLength > max)
+  // The postcard prefix measures UTF-8 bytes, not JavaScript code units.
+  // Bound it before decoding with the canonical framework-owned operations.
+  if (decodeVarint(bytes, at)[0] > max)
     return invalid("compat string exceeds declared bound");
-  return [value, next];
+  return decodePostcardStringAt(bytes, at);
 }
 
 function readBytes(bytes: Uint8Array, at: number): [Uint8Array, number] {
-  const [count, start] = decodeVarint(bytes, at);
-  if (count > VALUE_MAX || count > bytes.byteLength - start)
+  const decoded = decodeVarint(bytes, at);
+  const count = decoded[0];
+  const start = decoded[1];
+  if (count > VALUE_MAX || count > stateByteLength(bytes) - start)
     return invalid("compat endpoint bytes exceed declared bound");
-  const copied = new Uint8Array(count);
+  const copied = new OwnedPayloadBytes(count);
   for (let i = 0; i < count; i++) copied[i] = bytes[start + i]!;
   return [copied, start + count];
 }
 
 function readDiagnostic(bytes: Uint8Array, at: number): [CompatDiagnostic, number] {
-  const [code, afterCode] = readText(bytes, at, 64);
-  const [message, afterMessage] = readText(bytes, afterCode, 512);
+  const codeRecord = readText(bytes, at, 64);
+  const code = codeRecord[0];
+  const messageRecord = readText(bytes, codeRecord[1], 512);
   if (!validCode(code)) return invalid("invalid compat diagnostic code");
-  return [{ code, message }, afterMessage];
+  return [{ code, message: messageRecord[0] }, messageRecord[1]];
 }
 `;
 
@@ -1178,21 +1194,22 @@ export function renderCompatControlBinding(rustSource: string): string {
         "At(wireBytes: Uint8Array, start: number): [" +
         name +
         ", number] {",
-      "  const [tag, afterTag] = decodeVarint(wireBytes, start);",
+      "  const tagRecord = decodeVarint(wireBytes, start);",
+      "  const tag = tagRecord[0];",
+      "  const afterTag = tagRecord[1];",
       "  switch (tag) {",
     );
     for (const [index, variant] of variants.entries()) {
       output.push("    case " + index + ": {", "      let at = afterTag;");
       for (const field of variant.fields) {
         output.push(
-          "      const [" +
+          "      const decoded_" +
             field.name +
-            ", next_" +
-            field.name +
-            "] = " +
+            " = " +
             compatDecodeField(field) +
             ";",
-          "      at = next_" + field.name + ";",
+          "      const " + field.name + " = decoded_" + field.name + "[0];",
+          "      at = decoded_" + field.name + "[1];",
         );
       }
       output.push(
@@ -1229,14 +1246,15 @@ export function renderCompatControlBinding(rustSource: string): string {
       "}",
       "",
       "export function decode" + name + "(payload: Uint8Array): " + name + " {",
-      "  if (!(payload instanceof Uint8Array) || payload.byteLength > " +
+      "  if (!stateIsUint8Array(payload) || stateByteLength(payload) > " +
         max +
         ")",
       "    return invalid('invalid compat frame envelope');",
-      "  const [value, after] = decode" + name + "At(payload, 0);",
-      "  if (after !== payload.byteLength) return invalid('trailing bytes after compat frame');",
+      "  const decoded = decode" + name + "At(payload, 0);",
+      "  const value = decoded[0];",
+      "  if (decoded[1] !== stateByteLength(payload)) return invalid('trailing bytes after compat frame');",
       name === "CompatControlRequest"
-        ? "  if (value.variant === 'ReleaseConsumed' && payload.byteLength > CONTROL_MAX) return invalid('release exceeds control limit');"
+        ? "  if (value.variant === 'ReleaseConsumed' && stateByteLength(payload) > CONTROL_MAX) return invalid('release exceeds control limit');"
         : "",
       "  return value;",
       "}",
@@ -2029,7 +2047,9 @@ export function renderWindowCodecBinding(
         "ExtensionAt(wireBytes: Uint8Array, offset: number): [" +
         name +
         "Extension, number] {",
-      "  const [tag, afterTag] = decodeVarint(wireBytes, offset);",
+      "  const tagRecord = decodeVarint(wireBytes, offset);",
+      "  const tag = tagRecord[0];",
+      "  const afterTag = tagRecord[1];",
       "  switch (tag) {",
     );
     for (const [index, variant] of suffix.entries()) {
@@ -2039,14 +2059,13 @@ export function renderWindowCodecBinding(
       );
       for (const field of variant.fields) {
         output.push(
-          "      const [" +
+          "      const decoded_" +
             field.name +
-            ", next_" +
-            field.name +
-            "] = " +
+            " = " +
             decodeField(field) +
             ";",
-          "      at = next_" + field.name + ";",
+          "      const " + field.name + " = decoded_" + field.name + "[0];",
+          "      at = decoded_" + field.name + "[1];",
         );
       }
       output.push(
