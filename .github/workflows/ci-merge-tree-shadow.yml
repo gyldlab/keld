@@ -1,0 +1,109 @@
+name: CI Merge Tree Shadow
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-merge-tree-shadow-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Advisory merge-tree comparison
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'agent/ci-merge-tree-shadow-20261202'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare baseline and candidate without publishing routing outputs
+        shell: bash
+        env:
+          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          export GIT_NO_REPLACE_OBJECTS=1
+          unset GITHUB_OUTPUT GITHUB_ENV GITHUB_STEP_SUMMARY
+
+          compare() (
+            local base="$1" head="$2" merge="$3" label="$4" parents
+            if ! [[ "$base" =~ ^[a-f0-9]{40}$ && "$head" =~ ^[a-f0-9]{40}$ && "$merge" =~ ^[a-f0-9]{40}$ ]] ||
+               ! parents=$(git rev-list --parents -n1 "$merge") ||
+               [[ "$(git rev-parse HEAD)" != "$merge" || "$parents" != "$merge $base $head" ]]; then
+              printf 'shadow ineligible: %s\n' "$label"
+              return 2
+            fi
+            echo "case=$label base=$base head=$head merge=$merge"
+            for pair in "baseline:$head" "shadow:$merge"; do
+              mode=${pair%%:*}
+              endpoint=${pair#*:}
+              printf '%s changed-path identity: ' "$mode"
+              git diff --no-renames --name-only -z "$base" "$endpoint" | git hash-object --stdin || return 1
+              KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base" KELD_CI_HEAD_SHA="$endpoint" \
+                bash tools/ci_changes.sh github > "$out/$label.$mode" || return 1
+              echo "$mode:"
+              cat "$out/$label.$mode"
+            done
+            diff -u "$out/$label.baseline" "$out/$label.shadow" || test "$?" -eq 1
+          )
+
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$EVENT_NUMBER" =~ ^[0-9]+$ &&
+             "$GITHUB_REF" == "refs/pull/$EVENT_NUMBER/merge" ]] || exit 0
+          if ! git diff --no-renames --name-only -z "$EVENT_BASE" "$GITHUB_SHA" |
+              python3 -c 'import sys; raise SystemExit(sys.stdin.buffer.read() != b".github/workflows/ci-merge-tree-shadow.yml\0")'; then
+            echo 'shadow ineligible: pilot workflow is not the only changed path'
+            exit 0
+          fi
+
+          out=$(mktemp -d "$RUNNER_TEMP/merge-tree-shadow.XXXXXXXX")
+          trap 'rm -rf "$out"' EXIT
+          compare "$EVENT_BASE" "$EVENT_HEAD" "$GITHUB_SHA" pilot-pr || {
+            status=$?
+            if [[ "$status" == 2 ]]; then exit 0; fi
+            exit "$status"
+          }
+
+          mkdir "$out/repo"
+          git archive "$EVENT_BASE" | tar -x -C "$out/repo"
+          cd "$out/repo"
+          git init -q
+          git config user.name 'CI shadow fixture'
+          git config user.email 'ci-shadow@example.invalid'
+          git add -A
+          git commit -qm 'tested base source'
+          fork=$(git rev-parse HEAD)
+          printf '// shadow base-only fixture\n' > crates/keld-host/src/shadow_base_only.rs
+          git add -A
+          git commit -qm 'unrelated Host input on base'
+          base=$(git rev-parse HEAD)
+
+          for fixture in docs lock; do
+            git checkout -q --detach "$fork"
+            if [[ "$fixture" == docs ]]; then
+              printf '# CI shadow fixture\n' > docs/engineering/ci-shadow-fixture.md
+            else
+              printf '\n# CI shadow fixture\n' >> Cargo.lock
+            fi
+            git add -A
+            git commit -qm "$fixture fixture"
+            head=$(git rev-parse HEAD)
+            tree=$(git merge-tree --write-tree "$base" "$head")
+            merge=$(printf 'verified synthetic merge\n' | git commit-tree "$tree" -p "$base" -p "$head")
+            git checkout -q --detach "$merge"
+            compare "$base" "$head" "$merge" "$fixture"
+            grep -qx 'rust=true' "$out/$fixture.baseline"
+            if [[ "$fixture" == docs ]]; then
+              grep -qx 'rust=false' "$out/$fixture.shadow"
+              grep -qx 'gui=false' "$out/$fixture.shadow"
+            else
+              grep -qx 'rust=true' "$out/$fixture.shadow"
+            fi
+          done
