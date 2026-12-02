@@ -19,8 +19,9 @@ After that receipt, the bounded production implementation belongs only in:
 `src/index.ts` already shares the dialog object. GH478's existing
 Native/Core/WV owners and generated dialog codec are consumed unchanged;
 this consumer does not implement the missing parentless/hidden fallback.
-The mapped GH477 test/corpus may change only after its declared real
-native proof; source-only tests cannot qualify a broader cell.
+The mapped GH477 test may change to verify the current source refusal.
+Keep the cell expected-fail until its declared real native proof passes.
+Source-only tests cannot qualify a broader cell.
 
 MUST NOT modify `packages/@keld/kipc/src/transport.ts`, GH527/GH531
 specs, Host/Core/WV/Native production, Guard policy, channel/schema/error
@@ -80,8 +81,9 @@ They control only the LifecycleLink Host seam and establish no native
 click, Guard, visibility, WorkerLink park or physical-cleanup acceptance.
 They were prepared before production and are **unrun** in this amendment.
 
-Keep the existing unsupported-only test unchanged until stronger real
-native positive and negative proof permits its explicit bounded update.
+The mapped test may verify the current typed pre-Ready refusal.
+Keep its expected-fail verdict until the required real native positive and
+negative controls pass.
 A 257-cycle successful-click test does not satisfy S8's 257 local expiries.
 Root owns actual Bun/Cargo/native execution and must retain the observed
 RED, corrected GREEN and independent mutation failures. S2 and S13 remain
