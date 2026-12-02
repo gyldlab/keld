@@ -982,27 +982,35 @@ impl PrimaryRouterHandle {
             window_retirement
         }
     }
-    fn finish_window_write(
+    fn retire_failed_window_write(
         &self,
         current: &mut Option<ActivePrimaryGeneration>,
         failed: Option<u32>,
-        result: Result<(), HostAppError>,
+        result: &Result<(), HostAppError>,
     ) -> Result<(), HostAppError> {
         match (failed, result) {
             (Some(attempt), Err(primary)) => {
                 // No windows guard survives the operation closure. Writer loss or
                 // an owned-correlation violation retires this link before unlock.
                 eprintln!("{primary}");
-                let retirement = self.retire_current_generation_locked(
+                self.retire_current_generation_locked(
                     current,
                     attempt,
                     "window session failed",
                     "failed window session close",
-                );
-                Err(append_app_cleanup(primary, [retirement]))
+                )
             }
-            (_, result) => result,
+            _ => Ok(()),
         }
+    }
+    fn finish_window_write(
+        &self,
+        current: &mut Option<ActivePrimaryGeneration>,
+        failed: Option<u32>,
+        result: Result<(), HostAppError>,
+    ) -> Result<(), HostAppError> {
+        let retirement = self.retire_failed_window_write(current, failed, &result);
+        result.map_err(|primary| append_app_cleanup(primary, [retirement]))
     }
     pub(super) fn subscribe_window(
         &self,
@@ -2223,7 +2231,7 @@ impl PrimaryRouterHandle {
         native_event: AppWindowEvent,
     ) -> Result<(), HostAppError> {
         let mut failed = None;
-        let result = {
+        let (result, retirement) = {
             let _transition = self.shutdown.transition_guard();
             let mut current = self
                 .current
@@ -2247,15 +2255,21 @@ impl PrimaryRouterHandle {
                 )
             })();
             // The closure releases windows before retirement can re-enter it.
-            self.finish_window_write(&mut current, failed, result)
+            let retirement = self.retire_failed_window_write(&mut current, failed, &result);
+            (result, retirement)
         };
         // Recovery belongs to the existing Runtime owner, after releasing every lock.
         if let Some(attempt) = failed {
             let owner_result = self.link_failed(attempt);
-            if owner_result.is_ok() {
+            // Runtime acknowledges the generation failure, not the independent
+            // Core/native cleanup already attempted under the transition.
+            if retirement.is_ok() && owner_result.is_ok() {
                 return Ok(());
             }
-            collapse_app_results([result, owner_result])
+            collapse_app_results([
+                result.map_err(|primary| append_app_cleanup(primary, [retirement])),
+                owner_result,
+            ])
         } else {
             result
         }
