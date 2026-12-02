@@ -666,16 +666,20 @@ test("Bun job execution contract admits reordered mapping keys", () => {
   expect(() => check(workflow)).not.toThrow();
 });
 
+function stepRun(step: Step): string {
+  if (typeof step.run !== "string")
+    throw new Error(`fixture step has no string run: ${String(step.name)}`);
+  return step.run;
+}
+
 // GH1301: this checks the shipping workflow, not a copied example or fixture.
 // A real cold hosted API suite failed because it ran before KIPC's compiler was
 // installed; a Rust-hosted Bun corpus independently failed to import @keld/kipc.
 test("frozen SDK prerequisites precede both TypeScript and Rust-hosted Bun tests", () => {
   const workflow = fixture();
-  const run = step(
-    workflow,
-    "bun-test",
-    "frozen install, typecheck, and bun test",
-  ).run!;
+  const run = stepRun(
+    step(workflow, "bun-test", "frozen install, typecheck, and bun test"),
+  );
   const phases = run.split("for package in $KELD_CI_TS_PACKAGES; do");
   expect(phases).toHaveLength(3);
   expect(phases[1]).toContain("bun install --frozen-lockfile");
@@ -687,7 +691,8 @@ test("frozen SDK prerequisites precede both TypeScript and Rust-hosted Bun tests
 
   const nativeSteps = workflow.jobs.check!.steps;
   const setupIndex = nativeSteps.findIndex((candidate) =>
-    candidate.uses?.startsWith("oven-sh/setup-bun@"),
+    typeof candidate.uses === "string" &&
+    candidate.uses.startsWith("oven-sh/setup-bun@"),
   );
   const dependencyIndex = nativeSteps.findIndex(
     (candidate) =>
@@ -701,9 +706,9 @@ test("frozen SDK prerequisites precede both TypeScript and Rust-hosted Bun tests
   expect(dependencyIndex).toBeGreaterThan(setupIndex);
   expect(testIndex).toBeGreaterThan(dependencyIndex);
   const dependency = nativeSteps[dependencyIndex]!;
-  expect(dependency.run).toContain("for package in kipc api electron; do");
-  expect(dependency.run).toContain('cd "packages/@keld/$package"');
-  expect(dependency.run).toContain("bun install --frozen-lockfile");
+  expect(stepRun(dependency)).toContain("for package in kipc api electron; do");
+  expect(stepRun(dependency)).toContain('cd "packages/@keld/$package"');
+  expect(stepRun(dependency)).toContain("bun install --frozen-lockfile");
   expect(dependency["continue-on-error"]).toBeUndefined();
 });
 
@@ -714,7 +719,7 @@ test("cold Bun dependency setup cannot be echoed, removed or reordered", () => {
     "bun-test",
     "frozen install, typecheck, and bun test",
   );
-  bun.run = bun.run!.replace(
+  bun.run = stepRun(bun).replace(
     "bun install --frozen-lockfile",
     "echo bun install --frozen-lockfile",
   );
@@ -742,8 +747,9 @@ test("cold Bun dependency setup cannot be echoed, removed or reordered", () => {
     "frozen install, typecheck, and bun test",
   );
   const phaseBoundary = "done\nfor package in $KELD_CI_TS_PACKAGES; do";
-  expect(run.run).toContain(phaseBoundary);
-  run.run = run.run!.replace(
+  const script = stepRun(run);
+  expect(script).toContain(phaseBoundary);
+  run.run = script.replace(
     phaseBoundary,
     "bun test\ndone\nfor package in $KELD_CI_TS_PACKAGES; do",
   );

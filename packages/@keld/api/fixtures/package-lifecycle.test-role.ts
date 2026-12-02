@@ -18,84 +18,85 @@ import {
 } from "@keld/kipc";
 
 const root = mkdtempSync(join(tmpdir(), "keld-package-host-"));
-chmodSync(root, 0o700);
-const path =
-  process.platform === "win32"
-    ? freshWin32AppLinkPipe()
-    : join(root, "host.sock");
-const generation = process.argv[2];
-assert.ok(generation === "initial" || generation === "recovery");
-const tokenByte = generation === "initial" ? 0x72 : 0x73;
-const token = new Uint8Array(32).fill(tokenByte);
-const reader = new FrameReader();
-const drain = new DrainSignal();
-let accept!: (socket: Bun.Socket<undefined>) => void;
-const accepted = new Promise<Bun.Socket<undefined>>((resolve) => {
-  accept = resolve;
-});
-let count = 0;
-const listener = Bun.listen<undefined>({
-  unix: path,
-  socket: {
-    binaryType: "uint8array",
-    open(socket) {
-      count += 1;
-      accept(socket);
-    },
-    data(_socket, data) {
-      reader.push(data);
-    },
-    drain() {
-      drain.fire();
-    },
-    error(_socket, error) {
-      reader.end(error);
-    },
-    close() {
-      reader.end(new Error("peer closed"));
-    },
-  },
-});
+let listener: { stop(closeActiveConnections?: boolean): void } | undefined;
 let session: LifecycleLink | undefined;
-let resolveFact!: () => void;
-const factSeen = new Promise<void>((resolve) => {
-  resolveFact = resolve;
-});
-let resolveEnd!: () => void;
-const ended = new Promise<void>((resolve) => {
-  resolveEnd = resolve;
-});
-const ref =
-  generation === "initial"
-    ? { id: 7, incarnation: 300n }
-    : { id: 8, incarnation: 301n };
-const oldRef = { id: 7, incarnation: 300n };
-let facts = 0;
-const connect = LifecycleLink.connect(
-  `${path}#${tokenByte.toString(16).repeat(32)}`,
-  {
-    onReady() {},
-    onLastWindowClosed() {},
-    onConnected(value) {
-      session = value;
-    },
-    onWindowFact(fact) {
-      facts += 1;
-      assert.equal(fact.variant, "Created");
-      assert.deepEqual(fact.window, ref);
-      assert.equal(session?.windowSource?.get(ref)?.window.id, ref.id);
-      resolveFact();
-    },
-    async onApplicationCall(channel, payload) {
-      assert.equal(channel, ECHO_CHANNEL);
-      return payload;
-    },
-    onLinkDead() {
-      resolveEnd();
-    },
-  },
-);
 try {
+  chmodSync(root, 0o700);
+  const path =
+    process.platform === "win32"
+      ? freshWin32AppLinkPipe()
+      : join(root, "host.sock");
+  const generation = process.argv[2];
+  assert.ok(generation === "initial" || generation === "recovery");
+  const tokenByte = generation === "initial" ? 0x72 : 0x73;
+  const token = new Uint8Array(32).fill(tokenByte);
+  const reader = new FrameReader();
+  const drain = new DrainSignal();
+  let accept!: (socket: Bun.Socket<undefined>) => void;
+  const accepted = new Promise<Bun.Socket<undefined>>((resolve) => {
+    accept = resolve;
+  });
+  let count = 0;
+  listener = Bun.listen<undefined>({
+    unix: path,
+    socket: {
+      binaryType: "uint8array",
+      open(socket) {
+        count += 1;
+        accept(socket);
+      },
+      data(_socket, data) {
+        reader.push(data);
+      },
+      drain() {
+        drain.fire();
+      },
+      error(_socket, error) {
+        reader.end(error);
+      },
+      close() {
+        reader.end(new Error("peer closed"));
+      },
+    },
+  });
+  let resolveFact!: () => void;
+  const factSeen = new Promise<void>((resolve) => {
+    resolveFact = resolve;
+  });
+  let resolveEnd!: () => void;
+  const ended = new Promise<void>((resolve) => {
+    resolveEnd = resolve;
+  });
+  const ref =
+    generation === "initial"
+      ? { id: 7, incarnation: 300n }
+      : { id: 8, incarnation: 301n };
+  const oldRef = { id: 7, incarnation: 300n };
+  let facts = 0;
+  const connect = LifecycleLink.connect(
+    `${path}#${tokenByte.toString(16).repeat(32)}`,
+    {
+      onReady() {},
+      onLastWindowClosed() {},
+      onConnected(value) {
+        session = value;
+      },
+      onWindowFact(fact) {
+        facts += 1;
+        assert.equal(fact.variant, "Created");
+        assert.deepEqual(fact.window, ref);
+        assert.equal(session?.windowSource?.get(ref)?.window.id, ref.id);
+        resolveFact();
+      },
+      async onApplicationCall(channel, payload) {
+        assert.equal(channel, ECHO_CHANNEL);
+        return payload;
+      },
+      onLinkDead() {
+        resolveEnd();
+      },
+    },
+  );
   const socket = await withIoDeadline(accepted, 1500);
   const writer = new WriteQueue(socket, drain);
   const hello = await withIoDeadline(reader.readFrame(), 1500);
@@ -167,7 +168,13 @@ try {
   assert.equal(facts, 1);
   console.log(`PASS installed-api-real-worker-source-end ${generation}`);
 } finally {
-  session?.close();
-  listener.stop(true);
-  rmSync(root, { recursive: true, force: true });
+  try {
+    session?.close();
+  } finally {
+    try {
+      listener?.stop(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
 }
