@@ -1765,6 +1765,18 @@ fn check_required_job(text: &str) -> Result<(), String> {
         ),
         ("KELD_RESULT_MACOS_GUI", "${{ needs['macos-gui'].result }}"),
         (
+            "KELD_MACOS_INVENTORY_1",
+            "${{ needs['macos-gui'].outputs.inventory_1 }}",
+        ),
+        (
+            "KELD_MACOS_INVENTORY_2",
+            "${{ needs['macos-gui'].outputs.inventory_2 }}",
+        ),
+        (
+            "KELD_MACOS_INVENTORY_3",
+            "${{ needs['macos-gui'].outputs.inventory_3 }}",
+        ),
+        (
             "KELD_RESULT_MACOS_ROUTER",
             "${{ needs['macos-router'].result }}",
         ),
@@ -1811,7 +1823,11 @@ fn check_required_job(text: &str) -> Result<(), String> {
     let expected_commands = [
         "tools/ci_required.sh test".to_owned(),
         expected_check_command.to_owned(),
-        "tools/ci_required.sh check-macos \"$KELD_ROUTE_RUST\" \"$KELD_ROUTE_CHECK_OS\" \"$KELD_MACOS_PACKAGES\" \"$KELD_RESULT_MACOS_GUI\" \"$KELD_RESULT_MACOS_ROUTER\"".to_owned(),
+        concat!(
+            "tools/ci_required.sh check-macos \"$KELD_ROUTE_RUST\" \"$KELD_ROUTE_CHECK_OS\" \"$KELD_MACOS_PACKAGES\" \"$KELD_RESULT_MACOS_GUI\" \"$KELD_RESULT_MACOS_ROUTER\" ",
+            "\"$KELD_MACOS_INVENTORY_1\" \"$KELD_MACOS_INVENTORY_2\" \"$KELD_MACOS_INVENTORY_3\""
+        )
+        .to_owned(),
     ];
     let actual_commands = workflow_named_step_shell_commands(&block, "Verify required CI results")
         .unwrap_or_default();
