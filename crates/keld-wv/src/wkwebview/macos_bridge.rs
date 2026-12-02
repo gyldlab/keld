@@ -2778,27 +2778,57 @@ fn handle_compat_envelope(
             {
                 return Err(bridge_error("numeric invoke used wrong world credential"));
             }
-            if state.pending_call.is_some()
+
+            let request = request.get();
+            let refusal = if state.pending_call.is_some()
                 || state.active_call.is_some()
                 || state.pending_send.is_some()
             {
-                return Err(bridge_error("shared native DATA floor is occupied"));
-            }
-            let mut call = lock_state(&ivars.state)
-                .admit_invoke(&document, request.get(), channel.get(), payload)
-                .map_err(bridge_error)?;
-            let stamp = state
-                .current()
-                .ok_or_else(|| bridge_error("native document retired"))?;
-            call.document_lease = state
-                .document
-                .borrow()
-                .lease_for(stamp)
-                .map(super::MacNativeDocumentLease);
-            ivars
-                .requests
-                .try_send(call)
-                .map_err(|_| bridge_error("existing renderer endpoint unavailable"))?;
+                "shared native DATA floor is occupied"
+            } else {
+                let stamp = state
+                    .current()
+                    .ok_or_else(|| bridge_error("native document retired"))?;
+                let lease = state
+                    .document
+                    .borrow()
+                    .lease_for(stamp)
+                    .map(super::MacNativeDocumentLease);
+                let admitted = lock_state(&ivars.state).admit_invoke(
+                    &document,
+                    request,
+                    channel.get(),
+                    payload,
+                );
+                match admitted {
+                    Ok(mut call) => {
+                        call.document_lease = lease;
+                        match ivars.requests.try_send(call) {
+                            Ok(()) => return Ok(()),
+                            Err(TrySendError::Full(call) | TrySendError::Disconnected(call)) => {
+                                lock_state(&ivars.state).settle(call.navigation, call.request);
+                                "host renderer dispatch queue is unavailable"
+                            }
+                        }
+                    }
+                    Err(detail) => detail,
+                }
+            };
+            drop(state);
+            let result = serde_json::json!({
+                "v": 2,
+                "kind": "invoke-result",
+                "document": document,
+                "request": request,
+                "result": {"status": "error", "code": "KELD-WV-011", "detail": refusal},
+            });
+            evaluate_owned(
+                webview,
+                &ivars.world,
+                &format!("globalThis.__keldBridgeV2Result({result});"),
+                app.clone(),
+                EvaluationPurpose::Control,
+            );
         }
     }
     Ok(())

@@ -176,7 +176,7 @@ test("Source collection diagnostics are explicit and preserve the zero oracle", 
         ["history:0:retire"],
         ["--unknown-gc-option"],
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow("unrecognized Source GC diagnostic option");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

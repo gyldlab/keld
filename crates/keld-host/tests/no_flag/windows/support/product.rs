@@ -172,9 +172,47 @@ pub(crate) fn copy_public_packages(repo: &std::path::Path, destination: &std::pa
         }
     }
     for package in ["api", "electron", "kipc"] {
-        copy_directory(
-            &repo.join(format!("packages/@keld/{package}/src")),
-            &destination.join(format!("@keld/{package}/src")),
+        let original = repo.join(format!("packages/@keld/{package}"));
+        let staged = destination.join(format!("@keld/{package}"));
+        copy_directory(&original.join("src"), &staged.join("src"));
+        fs::copy(original.join("package.json"), staged.join("package.json"))
+            .expect("byte-identical package manifest");
+    }
+
+    for (owner, dependency) in [("api", "kipc"), ("electron", "api"), ("electron", "kipc")] {
+        let package = destination.join(format!("@keld/{owner}"));
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &fs::read(package.join("package.json")).expect("staged package manifest"),
+        )
+        .expect("actual package manifest JSON");
+        assert_eq!(
+            manifest["dependencies"][format!("@keld/{dependency}")].as_str(),
+            Some(format!("link:../{dependency}").as_str()),
+            "the fixture must use the declared local SDK edge",
+        );
+        let target = destination.join(format!("@keld/{dependency}"));
+        let link_parent = package.join("node_modules/@keld");
+        fs::create_dir_all(&link_parent).expect("staged dependency parent");
+        let link = link_parent.join(dependency);
+        // Use a junction so the test does not require Windows symlink privilege.
+        let junction = Command::new("bun")
+            .args([
+                "--no-install",
+                "--eval",
+                "import { symlinkSync } from 'node:fs'; symlinkSync(process.argv[1], process.argv[2], 'junction');",
+                "--",
+            ])
+            .arg(&target)
+            .arg(&link)
+            .output()
+            .expect("create staged SDK junction through Bun");
+        assert!(
+            junction.status.success(),
+            "create staged SDK junction: {junction:?}"
+        );
+        assert_eq!(
+            fs::canonicalize(link).expect("resolved staged SDK dependency"),
+            fs::canonicalize(target).expect("canonical staged SDK package"),
         );
     }
 }
