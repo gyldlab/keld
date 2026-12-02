@@ -5,22 +5,28 @@ import { app } from "electron";
 assert.equal(typeof app, "object");
 const worker = new Worker(new URL("./independent-worker.mjs", import.meta.url));
 const result = await new Promise((resolve, reject) => {
+  let received = false;
+  let receivedValue;
   const timer = setTimeout(() => {
     void worker.terminate();
     reject(new Error("Worker realm timed out"));
   }, 5000);
   worker.once("message", (value) => {
-    clearTimeout(timer);
-    resolve(value);
+    received = true;
+    receivedValue = value;
   });
   worker.once("error", (error) => {
     clearTimeout(timer);
     reject(error);
   });
   worker.once("exit", (code) => {
+    clearTimeout(timer);
     if (code !== 0) {
-      clearTimeout(timer);
       reject(new Error("Worker exit " + code));
+    } else if (!received) {
+      reject(new Error("Worker exited without a realm observation"));
+    } else {
+      resolve(receivedValue);
     }
   });
 });

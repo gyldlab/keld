@@ -230,14 +230,8 @@ async function afterRingRelease(): Promise<void> {
       ),
     );
     return () => {
-      report(
-        "ring-after-receipt",
-        word(control, WORKER_LINK_CONTROL.R_RECS) >= 1,
-      );
-      report(
-        "ring-bytes-released",
-        word(control, WORKER_LINK_CONTROL.R_BYTES) >= 24,
-      );
+      report("ring-after-receipt", word(control, WORKER_LINK_CONTROL.R_RECS));
+      report("ring-bytes-released", word(control, WORKER_LINK_CONTROL.R_BYTES));
       resolve();
     };
   });
