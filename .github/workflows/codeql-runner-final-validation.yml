@@ -1,0 +1,112 @@
+name: CodeQL Rust final comparison (diagnostic)
+on:
+  push:
+    branches: [agent/codeql-runner-final-validation-20261202]
+permissions:
+  contents: read
+jobs:
+  comparison:
+    name: Compare (${{ matrix.case }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: macos-baseline
+            os: macos-latest
+          - case: ubuntu-macos-target
+            os: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c781394c010590f0cb63122837739da204d7dfaa
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.99.1
+      - name: Prepare macOS target on Ubuntu
+        if: matrix.case == 'ubuntu-macos-target'
+        run: |
+          rustup target add aarch64-apple-darwin
+          echo 'CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET=aarch64-apple-darwin' >> "$GITHUB_ENV"
+      - name: Record comparison identity
+        run: |
+          test "$(git rev-parse HEAD)" = c781394c010590f0cb63122837739da204d7dfaa
+          git rev-parse HEAD
+          rustc -vV
+          if [ "${{ matrix.case }}" = macos-baseline ]; then
+            rustc -vV | grep -Fx "host: aarch64-apple-darwin"
+          fi
+      - name: Initialize pinned CodeQL
+        id: init
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934
+        with:
+          tools: linked
+          languages: rust
+          build-mode: none
+          db-location: ${{ runner.temp }}/comparison-db
+          trap-caching: false
+          dependency-caching: false
+      - name: Analyze without publishing diagnostic results
+        id: scan
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934
+        with:
+          output: ${{ runner.temp }}/comparison-results
+          upload: never
+          upload-database: false
+          wait-for-processing: false
+          skip-queries: false
+      - name: Summarize aggregate evidence only
+        shell: bash
+        env:
+          CASE: ${{ matrix.case }}
+          VERSION: ${{ steps.init.outputs.codeql-version }}
+          SARIF_PATH: ${{ steps.scan.outputs.sarif-output }}
+          DB_LOCATIONS: ${{ steps.scan.outputs.db-locations }}
+        run: |
+          python3 - <<'PY'
+          import collections, hashlib, json, os, pathlib, subprocess, urllib.parse
+          root = pathlib.Path(os.environ['GITHUB_WORKSPACE']).resolve()
+          files = sorted(pathlib.Path(os.environ['SARIF_PATH']).rglob('*.sarif'))
+          if not files:
+              raise SystemExit('No SARIF file produced')
+          results, rule_ids, diagnostics = [], set(), collections.Counter()
+          metrics = []
+          def normalized_path(uri):
+              p = urllib.parse.unquote(uri).removeprefix('file://')
+              return p.removeprefix(str(root) + '/')
+          for file in files:
+              for run in json.loads(file.read_text()).get('runs', []):
+                  tool = run.get('tool', {}).get('driver', {})
+                  for component in [tool, *run.get('tool', {}).get('extensions', [])]:
+                      rule_ids.update(rule['id'] for rule in component.get('rules', []) if 'id' in rule)
+                  for alert in run.get('results', []):
+                      locations = []
+                      for loc in alert.get('locations', []):
+                          physical = loc.get('physicalLocation', {})
+                          uri = normalized_path(physical.get('artifactLocation', {}).get('uri', ''))
+                          region = physical.get('region', {})
+                          locations.append((uri, region.get('startLine'), region.get('startColumn'), region.get('endLine'), region.get('endColumn')))
+                      results.append(json.dumps([alert.get('ruleId'), locations], sort_keys=True))
+                  for inv in run.get('invocations', []):
+                      for notification in inv.get('toolExecutionNotifications', []):
+                          diagnostics[notification.get('level', 'unknown')] += 1
+                  for metric in run.get('properties', {}).get('metricResults', []):
+                      metrics.append([metric.get('ruleId'), metric.get('value')])
+          if os.environ['VERSION'] != '2.27.6':
+              raise SystemExit('Unexpected CodeQL version')
+          if not rule_ids:
+              raise SystemExit('No rule inventory in SARIF')
+          db = pathlib.Path(json.loads(os.environ['DB_LOCATIONS'])['rust'])
+          extractions = []
+          for file in db.rglob('extraction.jsonc'):
+              item = json.loads(file.read_text())
+              attrs = item.get('attributes', {})
+              extractions.append({k: attrs.get(k) for k in ('numberOfFiles', 'numberOfManifests')})
+          tracked = subprocess.check_output(['git','ls-files','-z','*.rs']).split(b'\0')
+          summary = {'case': os.environ['CASE'], 'codeql_version': os.environ['VERSION'], 'source_revision': subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip(), 'tracked_rust_files': sum(bool(p) for p in tracked), 'reported_results': len(results), 'result_set_fingerprint': hashlib.sha256('\n'.join(sorted(results)).encode()).hexdigest(), 'reported_rule_count': len(rule_ids), 'rule_set_fingerprint': hashlib.sha256('\n'.join(sorted(rule_ids)).encode()).hexdigest(), 'diagnostics_by_level': dict(diagnostics), 'extraction_summary': extractions, 'metrics_count': len(metrics)}
+          print('KELD_CODEQL_COMPARISON ' + json.dumps(summary, sort_keys=True))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              out.write('### Aggregate comparison evidence\n```json\n' + json.dumps(summary, indent=2, sort_keys=True) + '\n```\n')
+          PY
