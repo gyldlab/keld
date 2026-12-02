@@ -51,6 +51,178 @@ let decodedError: { code: string; message: string } | undefined;
 const failing = mode.startsWith("failure-");
 if (failing) bytes[0] = 0xff;
 let hits = 0;
+if (mode.startsWith("navigation-iterator-")) {
+  const window = { id: 7, incarnation: 300n };
+  const native_url =
+    "keld-resource://0123456789abcdef0123456789abcdef/index.html";
+  const generation = 5;
+  for (const variant of [
+    "NavigationCommitted",
+    "NavigationFinished",
+    "DocumentRecovered",
+  ] as const) {
+    if (mode !== `navigation-iterator-${variant}`) continue;
+    const delivered: WindowEvent[] = [];
+    const current = new WindowSource((value) => delivered.push(value));
+    attachMirror(link, current);
+    state(bytes);
+    dispatch();
+    const committed = {
+      variant: "NavigationCommitted",
+      window,
+      document_generation: generation,
+      native_url,
+    } as const;
+    if (variant === "NavigationFinished") {
+      state(encodeWindowEvent(committed));
+      dispatch();
+    }
+    const event: WindowEvent =
+      variant === "NavigationFinished"
+        ? { variant, window, document_generation: generation }
+        : { variant, window, document_generation: generation, native_url };
+    const payload = encodeWindowEvent(event);
+    const original = Array.prototype[Symbol.iterator];
+    const before = delivered.length;
+    const hookCount = hits;
+    Array.prototype[Symbol.iterator] = function () {
+      hits += 1;
+      return Reflect.apply(original, this, []);
+    };
+    try {
+      state(payload);
+    } finally {
+      Array.prototype[Symbol.iterator] = original;
+    }
+    const observed = current.get(window)?.document;
+    if (
+      hits !== hookCount ||
+      delivered.length !== before ||
+      observed?.generation !== generation ||
+      observed.native_url !== native_url ||
+      !observed.current ||
+      observed.finished !== (variant !== "NavigationCommitted")
+    )
+      throw new Error(
+        `navigation state phase: ${variant}; hook calls=${hits - hookCount}`,
+      );
+    dispatch();
+    if (
+      delivered.length !== before + 1 ||
+      delivered[before]?.variant !== variant ||
+      JSON.stringify(delivered[before], (_key, value) =>
+        typeof value === "bigint" ? value.toString() : value,
+      ) !==
+        JSON.stringify(event, (_key, value) =>
+          typeof value === "bigint" ? value.toString() : value,
+        )
+    )
+      throw new Error(`navigation dispatch: ${variant}`);
+  }
+  console.log(JSON.stringify({ mode, hits, variant: "Created" }));
+  process.exit(0);
+}
+if (mode === "document-own" || mode === "document-receipt") {
+  const window = { id: 7, incarnation: 300n };
+  const native_url =
+    "keld-resource://0123456789abcdef0123456789abcdef/index.html";
+  const focus = encodeWindowEvent({ variant: "Focus", window, focused: false });
+  const close = encodeWindowEvent({
+    variant: "CloseRequested",
+    window,
+    close_seq: 301n,
+  });
+  const committed = encodeWindowEvent({
+    variant: "NavigationCommitted",
+    window,
+    document_generation: 5,
+    native_url,
+  });
+  const delivered: WindowEvent[] = [];
+  const current = new WindowSource((value) => delivered.push(value));
+  attachMirror(link, current);
+  state(bytes);
+  dispatch();
+  if (mode === "document-receipt") {
+    state(close);
+    dispatch();
+  }
+  const original = Object.getOwnPropertyDescriptor(
+    Object.prototype,
+    "document",
+  );
+  let observed: ReturnType<WindowSource["get"]>;
+  Object.defineProperty(Object.prototype, "document", {
+    configurable: true,
+    get() {
+      hits += 1;
+      throw new Error("application document getter");
+    },
+  });
+  try {
+    if (mode === "document-own") {
+      state(focus);
+      observed = current.get(window);
+      if (
+        !observed ||
+        observed.state.focused ||
+        Object.getOwnPropertyDescriptor(observed, "document") !== undefined ||
+        delivered.length !== 1
+      )
+        throw new Error("absent document changed during Focus");
+      dispatch();
+      state(close);
+      dispatch();
+    }
+    const absentBefore = current.get(window);
+    if (
+      !current.acceptHostCloseReply(window, 300n) ||
+      current.get(window) !== absentBefore ||
+      absentBefore?.pending_close !== 301n
+    )
+      throw new Error("stale receipt changed absent-document snapshot");
+    const receipt = current.acceptHostCloseReply(window, 301n);
+    observed = current.get(window);
+    if (
+      !receipt ||
+      observed?.pending_close !== null ||
+      Object.getOwnPropertyDescriptor(observed, "document") !== undefined
+    )
+      throw new Error("absent document changed during close receipt");
+    state(committed);
+    dispatch();
+    state(close);
+    dispatch();
+    const before = current.get(window);
+    if (
+      !current.acceptHostCloseReply(window, 300n) ||
+      current.get(window) !== before ||
+      before?.pending_close !== 301n
+    )
+      throw new Error("stale receipt changed the pending close");
+    if (!current.acceptHostCloseReply(window, 301n))
+      throw new Error("exact present-document receipt refused");
+    observed = current.get(window);
+    if (
+      observed?.pending_close !== null ||
+      observed.document?.generation !== 5 ||
+      observed.document.native_url !== native_url ||
+      !observed.document.current
+    )
+      throw new Error("present document lost during close receipt");
+  } finally {
+    if (original) Object.defineProperty(Object.prototype, "document", original);
+    else delete (Object.prototype as { document?: unknown }).document;
+  }
+  if (
+    hits !== 0 ||
+    delivered[1]?.variant !==
+      (mode === "document-own" ? "Focus" : "CloseRequested")
+  )
+    throw new Error(`document state hook calls=${hits}`);
+  console.log(JSON.stringify({ mode, hits, variant: "Created" }));
+  process.exit(0);
+}
 if (mode === "integer") {
   for (const variant of ["NavigationCommitted", "DocumentRecovered"] as const) {
     const current = new WindowSource(() => {});

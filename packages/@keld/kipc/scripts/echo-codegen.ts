@@ -2047,7 +2047,9 @@ export function renderWindowCodecBinding(
         "ExtensionAt(wireBytes: Uint8Array, offset: number): [" +
         name +
         "Extension, number] {",
-      "  const [tag, afterTag] = decodeVarint(wireBytes, offset);",
+      "  const tagRecord = decodeVarint(wireBytes, offset);",
+      "  const tag = tagRecord[0];",
+      "  const afterTag = tagRecord[1];",
       "  switch (tag) {",
     );
     for (const [index, variant] of suffix.entries()) {
@@ -2057,14 +2059,13 @@ export function renderWindowCodecBinding(
       );
       for (const field of variant.fields) {
         output.push(
-          "      const [" +
+          "      const decoded_" +
             field.name +
-            ", next_" +
-            field.name +
-            "] = " +
+            " = " +
             decodeField(field) +
             ";",
-          "      at = next_" + field.name + ";",
+          "      const " + field.name + " = decoded_" + field.name + "[0];",
+          "      at = decoded_" + field.name + "[1];",
         );
       }
       output.push(
