@@ -1168,6 +1168,10 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
+    outputs:
+      inventory_1: ${{ steps.inventory.outputs.inventory_1 }}
+      inventory_2: ${{ steps.inventory.outputs.inventory_2 }}
+      inventory_3: ${{ steps.inventory.outputs.inventory_3 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1198,6 +1202,7 @@ jobs:
         shell: bash
         run: cargo build --locked -p keld-cli --bin keld
       - name: Build and verify exact test inventory
+        id: inventory
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
@@ -1213,7 +1218,7 @@ jobs:
           for shard in 1 2 3; do
             cargo nextest list "${args[@]}" --partition "slice:$shard/3" > "$inventory/$shard.json"
           done
-          python3 tools/ci_macos_shard_inventory.py "$inventory" "$SHARD"
+          python3 tools/ci_macos_shard_inventory.py "$inventory" "$SHARD" "$GITHUB_OUTPUT"
       - name: Run native GUI shard serially
         shell: bash
         env:
@@ -1322,6 +1327,9 @@ jobs:
           KELD_MACOS_PACKAGES: ${{ needs.changes.outputs.packages }}
           KELD_RESULT_MACOS_GUI: ${{ needs['macos-gui'].result }}
           KELD_RESULT_MACOS_ROUTER: ${{ needs['macos-router'].result }}
+          KELD_MACOS_INVENTORY_1: ${{ needs['macos-gui'].outputs.inventory_1 }}
+          KELD_MACOS_INVENTORY_2: ${{ needs['macos-gui'].outputs.inventory_2 }}
+          KELD_MACOS_INVENTORY_3: ${{ needs['macos-gui'].outputs.inventory_3 }}
         run: |
           tools/ci_required.sh test
           tools/ci_required.sh check \
@@ -1360,4 +1368,4 @@ jobs:
             "$KELD_RESULT_MEDIA" \
             "$KELD_ROUTE_MEDIA" \
             "$KELD_RESULT_ROUTER_CONTRACTS"
-          tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER"
+          tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER" "$KELD_MACOS_INVENTORY_1" "$KELD_MACOS_INVENTORY_2" "$KELD_MACOS_INVENTORY_3"

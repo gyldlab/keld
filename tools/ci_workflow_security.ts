@@ -964,9 +964,12 @@ const reviewedRequiredMacosBindings = {
   KELD_MACOS_PACKAGES: "${{ needs.changes.outputs.packages }}",
   KELD_RESULT_MACOS_GUI: "${{ needs['macos-gui'].result }}",
   KELD_RESULT_MACOS_ROUTER: "${{ needs['macos-router'].result }}",
+  KELD_MACOS_INVENTORY_1: "${{ needs['macos-gui'].outputs.inventory_1 }}",
+  KELD_MACOS_INVENTORY_2: "${{ needs['macos-gui'].outputs.inventory_2 }}",
+  KELD_MACOS_INVENTORY_3: "${{ needs['macos-gui'].outputs.inventory_3 }}",
 };
 const reviewedRequiredMacosRun =
-  'tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER"';
+  'tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER" "$KELD_MACOS_INVENTORY_1" "$KELD_MACOS_INVENTORY_2" "$KELD_MACOS_INVENTORY_3"';
 const reviewedRequiredRun =
   [
     "tools/ci_required.sh test",
@@ -1793,7 +1796,7 @@ export function checkWorkflowSecurity(source: string): void {
   // order for both jobs that now own required macOS work.
   for (const [name, digest] of Object.entries({
     "macos-gui":
-      "538f852df55a02c0faa631c272c5e2e03664d7e2b698e19e72e756ceaa53c70f",
+      "d0f5168b8b61cd1cb4ef8f2b706bd652c3b799fec15b297f6381337343642501",
     "macos-router":
       "615e08614db396ee84b02cec68abcecc73866bb8d3e2f51f91141d5133a6fcd8",
   })) {

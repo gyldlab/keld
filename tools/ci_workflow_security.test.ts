@@ -3414,3 +3414,31 @@ test("macOS test splitting retains exact jobs and is independently required", ()
     "must depend on every reviewed routed",
   );
 });
+
+test("macOS required evaluation binds and checks one inventory per shard", () => {
+  const evaluator = "Verify required CI results";
+  for (const shard of [1, 2, 3]) {
+    const output = `inventory_${shard}`;
+    const name = `KELD_MACOS_INVENTORY_${shard}`;
+    const noOutput = fixture();
+    const gui = noOutput.jobs["macos-gui"]! as unknown as {
+      outputs: Record<string, string>;
+    };
+    delete gui.outputs[output];
+    expect(() => check(noOutput)).toThrow(
+      "reviewed macOS routing and execution contract",
+    );
+
+    const wrongDigest = fixture();
+    const gate = step(wrongDigest, "required", evaluator).env as Step;
+    gate[name] = gate[`KELD_MACOS_INVENTORY_${(shard % 3) + 1}`];
+    expect(() => check(wrongDigest)).toThrow(
+      "CI required evaluator environment",
+    );
+
+    const noArgument = fixture();
+    const command = step(noArgument, "required", evaluator);
+    command.run = String(command.run).replace(' "$' + name + '"', "");
+    expect(() => check(noArgument)).toThrow("CI required evaluator");
+  }
+});
