@@ -64,6 +64,19 @@ class ShardInventoryTests(unittest.TestCase):
             headers.append(header)
         self.assertEqual(len(set(headers)), 1)
 
+    def test_digest_changes_when_valid_shard_membership_changes(self):
+        before = self.run_checker()
+        self.assertEqual(before.returncode, 0, before.stderr)
+
+        self.write("1", ["beta"])
+        self.write("2", ["alpha"])
+        after = self.run_checker()
+        self.assertEqual(after.returncode, 0, after.stderr)
+
+        before_digest = before.stdout.splitlines()[0].split("manifest_sha256=", 1)[1]
+        after_digest = after.stdout.splitlines()[0].split("manifest_sha256=", 1)[1]
+        self.assertNotEqual(before_digest, after_digest)
+
     def test_actions_outputs_are_unique_per_shard_and_match_the_report(self):
         for shard in (1, 2, 3):
             output = self.root / f"github-output-{shard}"
