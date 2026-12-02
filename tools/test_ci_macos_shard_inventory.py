@@ -34,9 +34,12 @@ class ShardInventoryTests(unittest.TestCase):
         inventory = {"rust-suites": {"keld-host::no_flag_macos": suite}}
         (self.root / f"{name}.json").write_text(json.dumps(inventory), encoding="utf-8")
 
-    def run_checker(self, shard=2):
+    def run_checker(self, shard=2, *, output=None):
+        args = [sys.executable, str(CHECKER), str(self.root), str(shard)]
+        if output is not None:
+            args.append(str(output))
         return subprocess.run(
-            [sys.executable, str(CHECKER), str(self.root), str(shard)],
+            args,
             capture_output=True,
             text=True,
             check=False,
@@ -60,6 +63,21 @@ class ShardInventoryTests(unittest.TestCase):
             self.assertEqual(receipt, f"MACOS_SHARD_SELECTED {expected}")
             headers.append(header)
         self.assertEqual(len(set(headers)), 1)
+
+    def test_actions_outputs_are_unique_per_shard_and_match_the_report(self):
+        for shard in (1, 2, 3):
+            output = self.root / f"github-output-{shard}"
+            result = self.run_checker(shard, output=output)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            digest = result.stdout.splitlines()[0].rsplit("manifest_sha256=", 1)[1]
+            self.assertEqual(output.read_text(encoding="utf-8"), f"inventory_{shard}={digest}\n")
+
+    def test_invalid_inventory_does_not_emit_an_actions_output(self):
+        output = self.root / "github-output"
+        self.write("2", [])
+        result = self.run_checker(output=output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(output.exists())
 
     def test_overlapping_slices_refused_even_if_union_is_exact(self):
         self.write("2", ["alpha", "beta"])

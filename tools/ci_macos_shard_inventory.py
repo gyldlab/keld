@@ -38,7 +38,13 @@ def verify(inventory, shard):
     print(f"MACOS_SHARD_PARITY full={len(full)} sizes={sizes} manifest_sha256={digest}")
     for name in parts[shard]:
         print(f"MACOS_SHARD_SELECTED {name}")
+    return digest
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]), int(sys.argv[2]))
+    shard = int(sys.argv[2])
+    digest = verify(Path(sys.argv[1]), shard)
+    if len(sys.argv) == 4:
+        # Each matrix leg sets a different key; empty outputs are not published.
+        with Path(sys.argv[3]).open("a", encoding="utf-8") as output:
+            print(f"inventory_{shard}={digest}", file=output)

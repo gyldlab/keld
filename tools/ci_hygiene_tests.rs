@@ -413,6 +413,9 @@ fn valid_workflow() -> String {
             "          KELD_ROUTE_MEDIA: ${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}",
             "          KELD_MACOS_PACKAGES: ${{ needs.changes.outputs.packages }}",
             "          KELD_RESULT_MACOS_GUI: ${{ needs['macos-gui'].result }}",
+            "          KELD_MACOS_INVENTORY_1: ${{ needs['macos-gui'].outputs.inventory_1 }}",
+            "          KELD_MACOS_INVENTORY_2: ${{ needs['macos-gui'].outputs.inventory_2 }}",
+            "          KELD_MACOS_INVENTORY_3: ${{ needs['macos-gui'].outputs.inventory_3 }}",
             "          KELD_RESULT_MACOS_ROUTER: ${{ needs['macos-router'].result }}",
             "        run: |",
             "          tools/ci_required.sh test",
@@ -435,7 +438,7 @@ fn valid_workflow() -> String {
             "            \"$KELD_RESULT_DOCTEST\" \"$KELD_ROUTE_DOCTEST\" \\",
             "            \"$KELD_RESULT_MEDIA\" \"$KELD_ROUTE_MEDIA\" \\",
             "            \"$KELD_RESULT_ROUTER_CONTRACTS\"",
-            "          tools/ci_required.sh check-macos \"$KELD_ROUTE_RUST\" \"$KELD_ROUTE_CHECK_OS\" \"$KELD_MACOS_PACKAGES\" \"$KELD_RESULT_MACOS_GUI\" \"$KELD_RESULT_MACOS_ROUTER\"",
+            "          tools/ci_required.sh check-macos \"$KELD_ROUTE_RUST\" \"$KELD_ROUTE_CHECK_OS\" \"$KELD_MACOS_PACKAGES\" \"$KELD_RESULT_MACOS_GUI\" \"$KELD_RESULT_MACOS_ROUTER\" \"$KELD_MACOS_INVENTORY_1\" \"$KELD_MACOS_INVENTORY_2\" \"$KELD_MACOS_INVENTORY_3\"",
             "",
         ]
         .join("\n")
