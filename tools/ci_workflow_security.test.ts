@@ -25,6 +25,7 @@ import {
   checkWindowsMediaOracle,
   checkWorkflowSecurity,
   checkRustToolchainPins,
+  checkPythonToolchainPin,
   codeqlLanguages,
   codeqlRoute,
 } from "./ci_workflow_security";
@@ -307,6 +308,8 @@ const requiredRustInstallerJobs = [
   "router-contracts",
   "fmt",
   "check",
+  "macos-gui",
+  "macos-router",
   "windows-media",
   "doctest",
   "linux-gui-smoke",
@@ -331,6 +334,107 @@ function step(f: Fixture, job: string, name: string): Step {
 function check(f: Fixture): void {
   checkWorkflowSecurity(Bun.YAML.stringify(f, null, 2));
 }
+
+test("Python installers and developer pin select the same exact stable version", () => {
+  const pin = readFileSync(join(import.meta.dir, "../.python-version"), "utf8");
+  expect(pin).toBe("3.15.2\n");
+  expect(() => checkPythonToolchainPin(pin)).not.toThrow();
+  for (const bad of [
+    "3.15",
+    "3.15.2",
+    "3.15.2rc1\n",
+    "3.15.1\n",
+    "3.15.2\n3.14.10\n",
+  ]) {
+    expect(() => checkPythonToolchainPin(bad)).toThrow(".python-version");
+  }
+  const workflow = fixture();
+  const jobs = [
+    "changes",
+    "router-contracts",
+    "workspace-contracts",
+    "hygiene",
+    "macos-gui",
+    "macos-router",
+  ];
+  const actual = Object.entries(workflow.jobs).filter(([, job]) =>
+    job.steps.some((s) =>
+      String(s.uses ?? "").startsWith("actions/setup-python@"),
+    ),
+  );
+  expect(actual.map(([name]) => name).sort()).toEqual(jobs.sort());
+  for (const job of jobs) {
+    const setup = workflow.jobs[job]!.steps.find((s) =>
+      String(s.uses ?? "").startsWith("actions/setup-python@"),
+    )!;
+    expect(setup.uses).toBe(
+      "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+    );
+    expect(setup.with).toEqual({ "python-version": pin.trim() });
+  }
+});
+
+test("Python installation cannot drift, disappear, move, or accept extra controls", () => {
+  for (const jobName of [
+    "changes",
+    "router-contracts",
+    "workspace-contracts",
+    "hygiene",
+    "macos-gui",
+    "macos-router",
+  ]) {
+    for (const mutate of [
+      (steps: Step[], index: number) => {
+        steps.splice(index, 1);
+      },
+      (steps: Step[], index: number) => {
+        steps.push(steps.splice(index, 1)[0]!);
+      },
+      (steps: Step[], index: number) => {
+        steps.splice(index, 0, structuredClone(steps[index]!));
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!.uses = "actions/setup-python@" + "0".repeat(40);
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!.if = false;
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!["continue-on-error"] = true;
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!.with = { "python-version": "3.15" };
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!.with = { "python-version-file": ".python-version" };
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!.with = {
+          "python-version": "3.15.2",
+          mirror: "https://example.invalid",
+        };
+      },
+      (steps: Step[], index: number) => {
+        steps[index]!.with = { "python-version": "3.15.2", cache: "pip" };
+      },
+    ]) {
+      const workflow = fixture();
+      const steps = workflow.jobs[jobName]!.steps;
+      const index = steps.findIndex((s) =>
+        String(s.uses ?? "").startsWith("actions/setup-python@"),
+      );
+      expect(index).toBeGreaterThanOrEqual(0);
+      mutate(steps, index);
+      expect(() => check(workflow), jobName).toThrow();
+    }
+  }
+  const workflow = fixture();
+  const setup = workflow.jobs.changes!.steps.find((s) =>
+    String(s.uses ?? "").startsWith("actions/setup-python@"),
+  )!;
+  workflow.jobs.fmt!.steps.push(structuredClone(setup));
+  expect(() => check(workflow)).toThrow();
+});
 
 test("actual workflow passes parsed security admission", () => {
   expect(() => checkWorkflowSecurity(source)).not.toThrow();
@@ -3286,7 +3390,9 @@ test("existing Rust CLI invokes semantic admission and preserves its refusal", (
       });
     };
     const original = run(source);
-    expect(original.exitCode).toBe(0);
+    expect(original.exitCode, new TextDecoder().decode(original.stderr)).toBe(
+      0,
+    );
     // The CLI also refuses a pull_request_target workflow that runs shell code.
     const keldbotPath = join(checkoutRoot, ".github/workflows/keldbot.yml");
     writeFileSync(
@@ -3372,3 +3478,69 @@ test("existing Rust CLI invokes semantic admission and preserves its refusal", (
   // kill switch expired during Git staging in full CI (GH1091); bound the full
   // cold-tool fixture while retaining every acceptance and refusal assertion.
 }, 120_000);
+
+test("macOS test splitting retains exact jobs and is independently required", () => {
+  const f = fixture();
+  expect(f.jobs.required!.needs).toContain("macos-gui");
+  expect(f.jobs.required!.needs).toContain("macos-router");
+
+  const noShard = fixture();
+  const gui = noShard.jobs["macos-gui"]! as unknown as {
+    strategy: { matrix: { shard: number[] } };
+  };
+  gui.strategy.matrix.shard.pop();
+  expect(() => check(noShard)).toThrow(
+    "reviewed macOS routing and execution contract",
+  );
+
+  const noCli = fixture();
+  step(noCli, "macos-gui", "Build sibling KELD CLI on this runner").run =
+    "true";
+  expect(() => check(noCli)).toThrow(
+    "reviewed macOS routing and execution contract",
+  );
+
+  const missingResult = fixture();
+  const gate = step(missingResult, "required", "Verify required CI results")
+    .env as Step;
+  delete gate.KELD_RESULT_MACOS_GUI;
+  expect(() => check(missingResult)).toThrow(
+    "CI required evaluator environment",
+  );
+
+  const noRequired = fixture();
+  noRequired.jobs.required!.needs = (
+    noRequired.jobs.required!.needs as string[]
+  ).filter((job) => job !== "macos-gui");
+  expect(() => check(noRequired)).toThrow(
+    "must depend on every reviewed routed",
+  );
+});
+
+test("macOS required evaluation binds and checks one inventory per shard", () => {
+  const evaluator = "Verify required CI results";
+  for (const shard of [1, 2, 3]) {
+    const output = `inventory_${shard}`;
+    const name = `KELD_MACOS_INVENTORY_${shard}`;
+    const noOutput = fixture();
+    const gui = noOutput.jobs["macos-gui"]! as unknown as {
+      outputs: Record<string, string>;
+    };
+    delete gui.outputs[output];
+    expect(() => check(noOutput)).toThrow(
+      "reviewed macOS routing and execution contract",
+    );
+
+    const wrongDigest = fixture();
+    const gate = step(wrongDigest, "required", evaluator).env as Step;
+    gate[name] = gate[`KELD_MACOS_INVENTORY_${(shard % 3) + 1}`];
+    expect(() => check(wrongDigest)).toThrow(
+      "CI required evaluator environment",
+    );
+
+    const noArgument = fixture();
+    const command = step(noArgument, "required", evaluator);
+    command.run = String(command.run).replace(' "$' + name + '"', "");
+    expect(() => check(noArgument)).toThrow("CI required evaluator");
+  }
+});
