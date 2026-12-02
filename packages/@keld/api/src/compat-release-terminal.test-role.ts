@@ -58,6 +58,12 @@ const { LifecycleLink } = await import("./link.ts");
 const terminal: Error[] = [];
 const reports: unknown[] = [];
 let observed = 0;
+// Simulate the supported Host platform only for the controlled transport.
+const platformDescriptor = Object.getOwnPropertyDescriptor(
+  process,
+  "platform",
+)!;
+Object.defineProperty(process, "platform", { value: "darwin" });
 const session = await LifecycleLink.connect("controlled-link", {
   onReady() {},
   onLastWindowClosed() {},
@@ -71,7 +77,9 @@ const session = await LifecycleLink.connect("controlled-link", {
   onCompatError(error) {
     reports.push(error);
   },
-});
+}).finally(() =>
+  Object.defineProperty(process, "platform", platformDescriptor),
+);
 const window = { id: 7, incarnation: 258n };
 const route = "keld-app://actual/index.html";
 function deliver(channel: number, bytes: Uint8Array): void {
