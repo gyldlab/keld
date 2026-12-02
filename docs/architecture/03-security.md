@@ -75,7 +75,7 @@ One file. Reviewed like a lockfile. Wildcards allowed but linted loudly.
 **Explicit-profile implementation (KEL-78 / GH #586 and #588):**
 root `profile` in this file is the sole strict/legacy declaration. Omission never
 selects legacy; a declaration is a request, not containment evidence. The
-[profile amendment](../specs/kel78-explicit-legacy-profile.md) owns the exact grammar,
+[profile amendment](https://github.com/gyldlab/keld/blob/839f4249a72c53bfbc3e2d2782b55e5c9b224207/docs/specs/kel78-explicit-legacy-profile.md) owns the exact grammar,
 forfeiture, verified admission, and reporting. The parser and guarded macOS primary
 launch enforce the declaration against the same digest-verified permissions bytes:
 renderer/profile boots use schema 3 and facade/profile boots use schema 4. Legacy
