@@ -215,7 +215,9 @@ import "@keld/api/internal/window-codec";`,
       expect(result.runtime).toBe(runtime);
       expect(typeof result.version).toBe("string");
       const apiOnly = runApiOnly(runtime);
-      expect(apiOnly.exitCode, new TextDecoder().decode(apiOnly.stderr)).toBe(0);
+      expect(apiOnly.exitCode, new TextDecoder().decode(apiOnly.stderr)).toBe(
+        0,
+      );
       runtimes[runtime] = result.version;
       runtimeIdentityFiles[runtime] = result.identityFiles;
     }
