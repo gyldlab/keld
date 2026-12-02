@@ -20,11 +20,15 @@ For the complete verification gate, also install:
 
 | Tool | Purpose |
 |---|---|
-| Python 3.9+ | Standard-library session verification; Windows workspace mutation requires final CPython 3.9.20+, 3.10.15+, 3.11.10+, 3.12.4+ or 3.13+ within Python 3; `python` on Windows, `python3` elsewhere |
+| CPython (exact version in [`.python-version`](../../.python-version)) | Standard-library development and CI verification; put this interpreter on PATH as `python` on Windows and `python3` elsewhere |
 | `just` | Runs the checked-in gate recipes; 1.55.0 or later (`cargo install just --locked`) |
 | `cargo-nextest` | Workspace test runner (`cargo install cargo-nextest --locked`) |
 | `cargo-deny` | Supply-chain checks (`cargo install cargo-deny --locked`) |
 | Docker-compatible engine | Runs the digest-pinned Mermaid renderer when changed Mermaid inputs select it in `just ci`, or for `just ci-full` |
+
+Install the exact CPython version in `.python-version` before running the full
+verification gate; hosted Python jobs use the same file. Check `python --version`
+on Windows or `python3 --version` elsewhere.
 
 Use the pinned Rust toolchain and **Bun 1.4.4 for the full workspace gate**, matching
 CI and the exact Linux strict-fixture assertion. Record the selected version/revision;
@@ -613,9 +617,11 @@ absolute directory/file paths fit the conservative 247/259 UTF-16-unit support c
 including atomic replacement names. A refusal identifies the path: use a shorter real
 primary checkout, preserving the session identity and evidence. This applies even on
 hosts configured for longer paths; arbitrary child paths have their own limits.
-Workspace mutation also requires the patched final CPython versions listed above so
-`mkdtemp` creates private scratch even below a shared parent. Unsupported runtimes
-refuse before writes; use a supported final CPython and retain existing session data.
+Workspace mutation on Windows separately admits only patched final CPython runtimes
+(3.9.20+, 3.10.15+, 3.11.10+, 3.12.4+ or 3.13+ within Python 3) so `mkdtemp` creates
+private scratch even below a shared parent. This existing safety floor is not the
+development-toolchain pin. Unsupported runtimes refuse before writes; use the
+pinned final CPython and retain existing session data.
 Very long primary checkout paths can still exceed native socket limits; use a shorter
 real primary path for those suites. Each run streams output and retains at most 4 MiB per stdout/stderr
 tail by default; `--log-limit-mib` accepts 1–64 per stream before the `--` separator.
