@@ -557,11 +557,36 @@ fn write_error(
     .map_err(|source| app_ipc("compat call refusal", &source))
 }
 
+// Record only an actual ordered app-link transport failure. Encoding,
+// admission and native endpoint errors remain independent session faults.
+fn write_compat_event(
+    active: &mut ActivePrimaryGeneration,
+    payload: &[u8],
+    phase: &'static str,
+    failed: &mut Option<u32>,
+) -> Result<(), HostAppError> {
+    write_frame(
+        &mut active.writer,
+        FrameKind::Event,
+        0,
+        keld_ipc::channel_table::COMPAT_CONTROL.id(),
+        CorrelationId(0),
+        payload,
+    )
+    .map_err(|source| {
+        if matches!(source, IpcError::Io(_) | IpcError::Timeout) {
+            *failed = Some(active.attempt);
+        }
+        app_ipc(phase, &source)
+    })
+}
+
 /// The caller retains the current primary and a Registry-qualified route.
 /// This observation grants no channel permission or renderer DATA credit.
 fn write_document_bound(
     active: &mut ActivePrimaryGeneration,
     route: &RendererRoute,
+    failed: &mut Option<u32>,
 ) -> Result<(), HostAppError> {
     if !route.document.is_current() {
         return Ok(());
@@ -574,18 +599,70 @@ fn write_document_bound(
         window_incarnation: route.window.incarnation.0,
     })
     .map_err(|source| app_ipc("compat document binding", &source))?;
-    write_frame(
-        &mut active.writer,
-        FrameKind::Event,
-        0,
-        keld_ipc::channel_table::COMPAT_CONTROL.id(),
-        CorrelationId(0),
-        &payload,
-    )
-    .map_err(|source| app_ipc("compat document binding writer", &source))
+    write_compat_event(active, &payload, "compat document binding writer", failed)
+}
+
+// Only called after the existing final Guard and native lease check.
+fn write_renderer_message(
+    ledger: &mut CompatLedger,
+    active: &mut ActivePrimaryGeneration,
+    caller: &PrimaryCallerContext,
+    route: &RendererRoute,
+    key: NativeRouteKey,
+    payload: &[u8],
+    failed: &mut Option<u32>,
+) -> Result<(), HostAppError> {
+    ledger
+        .reserve(Direction::RendererToMain, key, caller, payload.len())
+        .map_err(|_| {
+            app_detail(
+                "compat renderer admission",
+                "bounded renderer DATA lane is occupied",
+            )
+        })?;
+    if let Some(charge) = &mut ledger.data[Direction::RendererToMain.index()] {
+        charge.document = Some(route.document.clone());
+    }
+    ledger.preflight = None;
+    write_compat_event(active, payload, "compat renderer event writer", failed)
 }
 
 impl PrimaryRouterHandle {
+    fn with_native_compat_caller(
+        &self,
+        caller: &PrimaryCallerContext,
+        dispatch: impl FnOnce(
+            &mut Option<ActivePrimaryGeneration>,
+            &mut Option<u32>,
+        ) -> Result<(), HostAppError>,
+    ) -> Result<(), HostAppError> {
+        let mut failed = None;
+        let result = with_primary_caller_locked(&self.current, &self.shutdown, caller, |current| {
+            // The operation's Registry/compat guards must be dropped before
+            // retirement re-enters those same owners.
+            let result = dispatch(current, &mut failed);
+            match (failed, result) {
+                (Some(attempt), Err(primary)) => self
+                    .retire_current_generation_locked(
+                        current,
+                        attempt,
+                        "application call retired after failed native compatibility event",
+                        "failed native compatibility link close",
+                    )
+                    .map_err(|cleanup| super::append_app_cleanup(primary, [Err(cleanup)])),
+                (_, result) => result,
+            }
+        });
+        // Runtime may re-enter retirement and observe old-process drain before
+        // this dispatcher drops its original native input. Neither witness
+        // refunds the other's retained DATA. Never retry a failed frame.
+        if let Some(attempt) = failed {
+            super::collapse_app_results([result, self.link_failed(attempt)])
+        } else {
+            result
+        }
+    }
+
     /// Called only with transition/current held and a Registry-qualified native
     /// Registered route for that exact current `WindowOwner`. Windows may be held:
     /// this final availability producer acquires only compat, never current or
@@ -595,8 +672,9 @@ impl PrimaryRouterHandle {
         caller: &PrimaryCallerContext,
         active: &mut ActivePrimaryGeneration,
         route: RendererRoute,
+        failed: &mut Option<u32>,
     ) -> Result<(), HostAppError> {
-        self.compat_registered_route_state_locked(caller, route, true, Some(active))
+        self.compat_registered_route_state_locked(caller, route, true, Some((active, failed)))
     }
 
     /// Caller owns the same current/Registry retirement cut and passes the
@@ -617,7 +695,7 @@ impl PrimaryRouterHandle {
         caller: &PrimaryCallerContext,
         route: RendererRoute,
         ready: bool,
-        binding_writer: Option<&mut ActivePrimaryGeneration>,
+        binding_writer: Option<(&mut ActivePrimaryGeneration, &mut Option<u32>)>,
     ) -> Result<(), HostAppError> {
         let Some(compat) = &self.compat else {
             return Ok(());
@@ -630,8 +708,8 @@ impl PrimaryRouterHandle {
         {
             return Ok(());
         }
-        if let Some(active) = binding_writer {
-            write_document_bound(active, &route)?;
+        if let Some((active, failed)) = binding_writer {
+            write_document_bound(active, &route, failed)?;
         }
         let result = state.send(RendererBridgeOutcome::RouteState {
             webview: route.document.stamp().view(),
@@ -656,6 +734,7 @@ impl PrimaryRouterHandle {
         caller: &PrimaryCallerContext,
         active: &mut ActivePrimaryGeneration,
         rebind_recovered: bool,
+        failed: &mut Option<u32>,
     ) -> Result<bool, HostAppError> {
         let Some(windows) = &self.windows else {
             return Ok(false);
@@ -673,7 +752,7 @@ impl PrimaryRouterHandle {
             {
                 return Ok(());
             }
-            write_document_bound(active, &route)
+            write_document_bound(active, &route, failed)
         })?;
         Ok(rebound)
     }
@@ -743,7 +822,7 @@ impl PrimaryRouterHandle {
         let Some(caller) = caller else {
             return Ok(());
         };
-        with_primary_caller_locked(&self.current, &self.shutdown, &caller, |current| {
+        self.with_native_compat_caller(&caller, |current, failed| {
             let active = current.as_mut().ok_or_else(|| {
                 app_detail("compat native registration", "validated role disappeared")
             })?;
@@ -755,7 +834,7 @@ impl PrimaryRouterHandle {
                 .map_err(|_| app_detail("compat native registration", "session lock poisoned"))?
                 .subscribed_to(&caller);
             if subscribed {
-                self.compat_registered_document_bounds_locked(&caller, active, false)?;
+                self.compat_registered_document_bounds_locked(&caller, active, false, failed)?;
             }
             self.compat_registered_routes_state_locked(&caller, true)
         })
@@ -895,7 +974,7 @@ impl PrimaryRouterHandle {
             return Ok(true);
         }
         let mut dispatched_to_owner = false;
-        with_primary_caller_locked(&self.current, &self.shutdown, &caller, |current| {
+        self.with_native_compat_caller(&caller, |current, failed| {
             dispatched_to_owner = true;
             let active = current
                 .as_mut()
@@ -926,15 +1005,7 @@ impl PrimaryRouterHandle {
                             navigation: key.navigation,
                         })
                         .map_err(|source| app_ipc("compat retirement event", &source))?;
-                    write_frame(
-                        &mut active.writer,
-                        FrameKind::Event,
-                        0,
-                        keld_ipc::channel_table::COMPAT_CONTROL.id(),
-                        CorrelationId(0),
-                        &payload,
-                    )
-                    .map_err(|source| app_ipc("compat retirement writer", &source))?;
+                    write_compat_event(active, &payload, "compat retirement writer", failed)?;
                 }
                 return Ok(());
             }
@@ -1103,32 +1174,11 @@ impl PrimaryRouterHandle {
                             if !route.document.is_current() {
                                 return Ok(());
                             }
-                            ledger
-                                .reserve(Direction::RendererToMain, key, &caller, payload.len())
-                                .map_err(|_| {
-                                    app_detail(
-                                        "compat renderer admission",
-                                        "bounded renderer DATA lane is occupied",
-                                    )
-                                })?;
-                            if let Some(charge) =
-                                &mut ledger.data[Direction::RendererToMain.index()]
-                            {
-                                charge.document = Some(route.document.clone());
-                            }
-                            ledger.preflight = None;
-                            write_frame(
-                                &mut active.writer,
-                                FrameKind::Event,
-                                0,
-                                keld_ipc::channel_table::COMPAT_CONTROL.id(),
-                                CorrelationId(0),
-                                &payload,
-                            )
-                            .map_err(|source| app_ipc("compat renderer event writer", &source))?;
                             // The outer custody owner sets native-input quiescence
                             // only after dropping this actual owned native request.
-                            Ok(())
+                            write_renderer_message(
+                                ledger, active, &caller, route, key, &payload, failed,
+                            )
                         },
                     );
                     match dispatched {
@@ -1573,7 +1623,8 @@ impl PrimaryRouterHandle {
                 // Ordered on the same writer after this owner's window facts.
                 // The API applies this replay before settling its Subscribe;
                 // no native availability or DATA grant exists at this cut.
-                self.compat_registered_document_bounds_locked(caller, active, true)?
+                // This is the primary reader's own synchronous operation.
+                self.compat_registered_document_bounds_locked(caller, active, true, &mut None)?
             } else {
                 false
             };
