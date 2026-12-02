@@ -449,6 +449,7 @@ void [app, internalApp, isCallError, encodeDialogRequest, encodeMenuRequest]; co
       for (const module of [
         "window-source",
         "window-codec",
+        "compat-source",
         "link",
         "mirror",
       ]) {
@@ -582,6 +583,7 @@ void [app, internalApp, isCallError, encodeDialogRequest, encodeMenuRequest]; co
       "freeze",
       "get",
       "iterator",
+      "compat-record-custody",
       "navigation-iterator-NavigationCommitted",
       "navigation-iterator-NavigationFinished",
       "navigation-iterator-DocumentRecovered",
