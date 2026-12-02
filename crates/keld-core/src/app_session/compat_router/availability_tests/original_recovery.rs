@@ -15,6 +15,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod send_transport;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn subscribed(peer: &mut crate::app_session::BootstrapStream, correlation: u32) -> TestResult {

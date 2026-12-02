@@ -1741,7 +1741,9 @@ impl PrimaryRouterHandle {
                         .registry
                         .for_each_registered_renderer_route(owner, |route| {
                             if route.window == window {
-                                self.compat_registered_route_ready_locked(&caller, active, route)?;
+                                self.compat_registered_route_ready_locked(
+                                    &caller, active, route, failed,
+                                )?;
                             }
                             Ok(())
                         })?;
