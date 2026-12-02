@@ -38,5 +38,4 @@ other engineering playbooks still apply.
 | Add, bump, remove, migrate, or make a current-version claim about a Cargo or Bun dependency | [`dependencies.md`](dependencies.md) |
 | Approved external contributor-memory service configuration/use/review/upgrade/removal, or unexpected recall | [`memory.md`](memory.md) |
 
-Load only matched rows. When touched paths or scope expand, route again before editing
-the newly reached domain.
+Load only matched rows. If paths or scope expand, reroute before editing the new domain.
