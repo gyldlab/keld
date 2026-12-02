@@ -60,15 +60,20 @@ export function isUnsupportedMemberError(
   value: unknown,
 ): value is UnsupportedMemberError {
   if (!(value instanceof Error)) return false;
-  const { code, member, ticket } = value as Error & {
+  const { code, member, ticket, kind } = value as Error & {
     code?: unknown;
     member?: unknown;
     ticket?: unknown;
+    kind?: unknown;
   };
   return (
     code === UNSUPPORTED_MEMBER_CODE &&
     typeof member === "string" &&
-    typeof ticket === "string"
+    typeof ticket === "string" &&
+    (kind === "method" ||
+      kind === "promise" ||
+      kind === "property" ||
+      kind === "constructor")
   );
 }
 

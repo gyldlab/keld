@@ -70,16 +70,16 @@ assert.equal(
 // package-artifact.test.ts, including its two-CWD reproducibility/provider controls.
 const expected = js
   ? [
-      "6a6f3caee17cfd017a6e4b4e93b5f018885d734bfb50d3fc8da30ef50daec826",
-      "68ffa84604bd39b71592f90463131e8cfe9567fdbe308331ec374d971b928b7a",
+      "e1b86d7adc54b48e3a53005d4b734bcf071ddfa169cb85a00672d90dcacbed24",
+      "4d029d9fa99a6852c8ec5998826dcb04f5ab6d71d3366d4e29084c9102fb550f",
       "8429237e7d0f75eef35b0bc5f9739a6b5543ae11f6b02b7f8821d28574d5e454",
-      "b7ab94616cf6acdcb1b20190acd3d90908dde0a66fecd3eaf7e7bc392bb3aa6c",
+      "92347180c25c459de37c4df687520b33f28134f9f2f3a81c65d88dbc372a97af",
     ]
   : [
-      "4f70d4b0fe2f1d9dd105cbe88179f3aeb51cc043a102caa023cae9edce55957c",
-      "693a3e6b807bc169a9fcab1ebc920c62a42ccb97c1902ce0c4d5bbc857f10638",
+      "5a6bfb866534d49c5e5d8729cfb2ed8abd297210be550ac5f87c761ce09e215d",
+      "98d849f923833fa28f746eba09c25bebf447bcd1ae0ef51ea402ae5455eca9b6",
       "992363db1bbb935201f469915469385aaf6d38875754dac3c8307cf621e37526",
-      "3f2a1a7ea5c65058cdaf623365969357c394caf4b1ebb67866e10cd1ea6ef149",
+      "4d47f51d0c99c674b89d328f1f459f9ce587403da49751592a1b26277906ec9e",
     ];
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 const values = [source, codecPath, mirror, transportPath].map((path) =>
@@ -166,6 +166,7 @@ try {
       "WINDOW_CHANNEL",
       "stateFreeze",
       "stateDefineProperty",
+      "stateOwnData",
       "stateMap",
       "stateMapGet",
       "stateMapHas",
@@ -209,8 +210,8 @@ try {
     assert.equal(
       sha(tagged),
       js
-        ? "5e5c90e4d24a902aca746f9f79c42dc9ac87df7b0eb559269b43041f29f85c45"
-        : "720f4a3cb2c693752cecfbfb4986c76d8497dd8e3d379dde1305c67d8e1fe761",
+        ? "b13ac7f32cc8d8580669da0e35e715bbe5cee1401ad29f0a4411f4f37b86debe"
+        : "0747247abc5ebf8eaab5dc14a4daea5bf2460427a780a60cd6e31b84719410c9",
     );
   } finally {
     await snap.dispose();
@@ -256,6 +257,7 @@ try {
     "WINDOW_CHANNEL",
     "stateFreeze",
     "stateDefineProperty",
+    "stateOwnData",
     "stateMap",
     "stateMapGet",
     "stateMapHas",
