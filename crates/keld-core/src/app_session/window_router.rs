@@ -989,10 +989,9 @@ impl PrimaryRouterHandle {
         result: &Result<(), HostAppError>,
     ) -> Result<(), HostAppError> {
         match (failed, result) {
-            (Some(attempt), Err(primary)) => {
+            (Some(attempt), Err(_)) => {
                 // No windows guard survives the operation closure. Writer loss or
                 // an owned-correlation violation retires this link before unlock.
-                eprintln!("{primary}");
                 self.retire_current_generation_locked(
                     current,
                     attempt,
@@ -1009,6 +1008,12 @@ impl PrimaryRouterHandle {
         failed: Option<u32>,
         result: Result<(), HostAppError>,
     ) -> Result<(), HostAppError> {
+        // A request/Subscribe failure is still returned to its caller. Keep
+        // its original diagnostic; the native-event owner decides separately
+        // whether recovery succeeded before reporting a terminal failure.
+        if let (Some(_), Err(primary)) = (failed, &result) {
+            eprintln!("{primary}");
+        }
         let retirement = self.retire_failed_window_write(current, failed, &result);
         result.map_err(|primary| append_app_cleanup(primary, [retirement]))
     }
@@ -2266,10 +2271,14 @@ impl PrimaryRouterHandle {
             if retirement.is_ok() && owner_result.is_ok() {
                 return Ok(());
             }
-            collapse_app_results([
+            let failure = collapse_app_results([
                 result.map_err(|primary| append_app_cleanup(primary, [retirement])),
                 owner_result,
-            ])
+            ]);
+            if let Err(error) = &failure {
+                eprintln!("{error}");
+            }
+            failure
         } else {
             result
         }

@@ -355,6 +355,47 @@ fn native_outcome_failure_during_transport_retirement_stays_fatal() -> TestResul
 
 #[test]
 fn native_window_transport_loss_recovers_with_healthy_retirement() -> TestResult {
+    use crate::app_session::tests::ReapedRouterProbe;
+    use std::io::{Read as _, Seek as _};
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "KELD_WINDOW_RECOVERY_DIAGNOSTIC_CHILD";
+    const OBSERVED: &str = "KELD_CORE_WINDOW_RECOVERY_OBSERVED";
+    if std::env::var_os(CHILD).is_none() {
+        let mut stderr_file = tempfile::tempfile()?;
+        let selector = concat!(
+            "app_session::compat_router::availability_tests::original_recovery::send_transport::",
+            "native_window_transport_loss_recovers_with_healthy_retirement"
+        );
+        let mut child = ReapedRouterProbe::new(
+            Command::new(std::env::current_exe()?)
+                .args(["--exact", selector, "--nocapture"])
+                .env(CHILD, "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::from(stderr_file.try_clone()?))
+                .spawn()?,
+        );
+        let status = child.wait_bounded_stderr(&stderr_file, 4096)?;
+        stderr_file.rewind()?;
+        let mut stderr = String::new();
+        stderr_file.take(4096).read_to_string(&mut stderr)?;
+        assert!(
+            status.success(),
+            "isolated recovery failed: {status:?} {stderr}"
+        );
+        assert!(
+            stderr.lines().any(|line| line == OBSERVED),
+            "recovery did not execute"
+        );
+        // The installed-app oracle treats this code as fatal, independently of
+        // the process exit status. A successfully retired link is not a Host failure.
+        assert!(
+            !stderr.contains("KELD-CORE-037:"),
+            "successful recovery logged a fatal error: {stderr}"
+        );
+        return Ok(());
+    }
     let fixture = SendFixture::new()?;
     fixture.close_old_link()?;
     fixture.failed_window_fact_with_owner_receipt()?;
@@ -372,6 +413,7 @@ fn native_window_transport_loss_recovers_with_healthy_retirement() -> TestResult
     assert!(fixture.outcomes.try_recv().is_err());
     assert!(fixture.guardian.try_recv().is_err());
     assert!(fixture.commands.try_recv().is_err());
+    eprintln!("{OBSERVED}");
     Ok(())
 }
 
