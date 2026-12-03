@@ -793,7 +793,9 @@ describe("original preload runtime only", () => {
         (f.appMessages.at(-1)!.disposition as { status: string }).status,
       ).toBe("refused");
       f.event("mainResp", [{ reqId: request.reqId, data: false }], 2);
-      expect(released).toEqual([call.call]);
+      const callId = call.call;
+      if (typeof callId !== "number") throw new Error("missing numeric call ID");
+      expect(released).toEqual([callId]);
       expect(entered).toBe(1); // terminal delivery never re-enters the original callback
       expect(
         (f.appMessages.at(-1)!.disposition as { status: string }).status,
