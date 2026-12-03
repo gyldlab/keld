@@ -148,3 +148,22 @@ test("a conflicting resourcesPath prevents every process-property write", () => 
   expect(Object.hasOwn(target.versions, "electron")).toBe(false);
   expect(Reflect.get(target, "resourcesPath")).toBe("/foreign");
 });
+
+test("a non-extensible versions owner refuses before any process fact write", () => {
+  const target = { versions: Object.preventExtensions({}) };
+  expect(() =>
+    installMainProcessFacts(target, { resourcesPath: record.resourcesRoot }),
+  ).toThrow("KELD-COMPAT-014: process.versions.electron");
+  expect(Reflect.ownKeys(target)).toEqual(["versions"]);
+  expect(Reflect.ownKeys(target.versions)).toEqual([]);
+});
+
+test("a non-extensible owner with every fact installed permits an idempotent read", () => {
+  const target = { versions: {} };
+  installMainProcessFacts(target, { resourcesPath: record.resourcesRoot });
+  Object.preventExtensions(target);
+  Object.preventExtensions(target.versions);
+  expect(() =>
+    installMainProcessFacts(target, { resourcesPath: record.resourcesRoot }),
+  ).not.toThrow();
+});

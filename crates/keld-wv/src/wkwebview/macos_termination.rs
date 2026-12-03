@@ -99,6 +99,11 @@ impl NativeQuitBridge {
             .then(|| error("could not dispatch the native request to its live UI loop"))
     }
 
+    /// Clear the coalescing latch when the UI loop consumes an OS Quit intent.
+    pub(super) fn consume_intent(&self) {
+        self.owner.pending.set(false);
+    }
+
     /// Request the actual native close path only for the admitted renderer slice.
     /// The existing `CloseRequested` handler still owns release and anchor draining.
     pub(super) fn request_renderer_close(
@@ -108,7 +113,7 @@ impl NativeQuitBridge {
         views: &BTreeMap<u32, View>,
         closing: &[u32],
     ) -> Result<bool, WvError> {
-        self.owner.pending.set(false);
+        self.consume_intent();
         if ready_trigger != AppReadyTrigger::NavigationReady
             || !navigation_ready
             || views.len() != 1

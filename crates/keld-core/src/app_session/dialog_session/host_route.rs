@@ -1,8 +1,8 @@
 use super::{
     ActivePrimaryGeneration, CallError, CorrelationId, DialogFault, DialogOwner, DialogReplyV1,
     DialogSession, DialogWorkOptions, FrameKind, HostAppError, MacDialogUiOutcome,
-    PrimaryCallerContext, PrimaryRouterHandle, WebviewId, WindowError, WindowOwner, app_detail,
-    app_ipc, encode, with_primary_caller_locked, write_frame,
+    PrimaryCallerContext, PrimaryRouterHandle, WebviewId, WindowOwner, app_detail, app_ipc, encode,
+    with_primary_caller_locked, write_frame,
 };
 
 fn write_error(
@@ -46,10 +46,9 @@ impl PrimaryRouterHandle {
         let mut windows = windows.lock().map_err(|_| DialogFault::NativeFailure)?;
         windows
             .admitted_dialog_view(owner, parent)
-            .map_err(|reason| match reason {
-                WindowError::StaleWindow | WindowError::WrongOwner => DialogFault::ParentRetired,
-                _ => DialogFault::InvalidParent,
-            })
+            // No effect owns this parent yet. Terminal revalidation separately
+            // reports loss of a parent that was valid when the effect began.
+            .map_err(|_| DialogFault::InvalidParent)
     }
 
     fn admit_dialog_effect(
@@ -257,5 +256,62 @@ impl PrimaryRouterHandle {
                 [cleanup, recovery],
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_session::{
+        tests::initial_ready_router_with_window_loop, window_router::WindowSession,
+    };
+    use keld_ipc::codec::decode;
+    use keld_ipc::link::{AppLinkDeadlines as _, read_frame};
+    use keld_ipc::window::{WindowGeneration, WindowId, WindowRef};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    #[test]
+    fn invalid_supplied_parent_returns_011_without_reserving_dialog() {
+        let (mut router, mut peer, _guardian, _window) = initial_ready_router_with_window_loop();
+        let (dialog, wake, _manifest) =
+            super::super::tests::with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+        router.windows = Some(Arc::new(Mutex::new(WindowSession::new(true))));
+        peer.set_app_link_deadlines(Some(Duration::from_secs(5)))
+            .expect("bounded observation");
+        let correlation = CorrelationId(701);
+        {
+            let mut current = router.current.lock().expect("current generation");
+            let active = current.as_mut().expect("active writer");
+            router
+                .admit_dialog_effect(
+                    active,
+                    &dialog,
+                    correlation,
+                    1,
+                    Some(WindowRef {
+                        id: WindowId(1),
+                        incarnation: WindowGeneration(1),
+                    }),
+                    DialogWorkOptions::Message(super::super::tests::options()),
+                )
+                .expect("correlated refusal");
+            assert_eq!(active.dialog_nonce_high_water, 0);
+        }
+        let (header, body) = read_frame(&mut peer).expect("actual refusal");
+        assert_eq!(
+            (header.kind, header.channel, header.corr),
+            (
+                FrameKind::Err,
+                keld_ipc::channel_table::DIALOG.id(),
+                correlation
+            ),
+        );
+        assert_eq!(
+            decode::<CallError>(&body).expect("typed refusal").code,
+            "KELD-NATIVE-011"
+        );
+        assert!(dialog.fully_drained());
+        assert!(wake.try_recv().is_err());
     }
 }

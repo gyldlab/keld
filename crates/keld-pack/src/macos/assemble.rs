@@ -133,13 +133,16 @@ where
             "DMG integrity",
         )?,
     );
-    let dmg_round_trip = verify_dmg_copy(
+    let dmg_round_trip = match verify_dmg_copy(
         staging.path(),
         &dmg,
         &app_name,
         &assembly.signed,
         input.bun.sha256,
-    )?;
+    ) {
+        Ok(outputs) => outputs,
+        Err(failure) => return Err(failure.finish(staging)),
+    };
     assembly.tools.extend(dmg_round_trip);
     write_receipt(input, &app, &dmg, &app_name, &assembly, &publish)?;
     fs::rename(&app, publish.join(&app_name))
@@ -886,10 +889,11 @@ fn attached_device(entities: &[serde_json::Value]) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn recover_observed_attachment(dmg: &Path) -> Result<Option<MountedImage>, MacosPackError> {
-    let output = run(
+fn recover_observed_attachment(dmg: &Path) -> Result<Option<String>, MacosPackError> {
+    let output = run_with_timeout(
         command("/usr/bin/hdiutil").args(["info", "-plist"]),
         "DMG attachment recovery",
+        Duration::from_secs(15),
     )?;
     let value = plist_json(&output.stdout, "DMG attachment recovery")?;
     let images = value
@@ -905,7 +909,10 @@ fn recover_observed_attachment(dmg: &Path) -> Result<Option<MountedImage>, Macos
             .get("system-entities")
             .and_then(serde_json::Value::as_array)
         else {
-            continue;
+            return Err(MacosPackError::new(
+                "DMG attachment recovery",
+                "matching image is missing system entities",
+            ));
         };
         // The image path is unique to this transaction. An attach failure can
         // leave a device with no mounted volume; ownership is still observable
@@ -923,26 +930,83 @@ fn recover_observed_attachment(dmg: &Path) -> Result<Option<MountedImage>, Macos
             ));
         }
     }
-    Ok(observed.map(|device| MountedImage {
-        device,
-        attached: true,
-    }))
+    Ok(observed)
 }
 
-fn cleanup_early_attachment(failure: MacosPackError, dmg: &Path) -> MacosPackError {
-    match recover_observed_attachment(dmg) {
-        Ok(Some(mut observed)) => match observed.detach() {
-            Ok(_) => failure,
-            Err(error) => MacosPackError::new(
+enum DmgCopyFailure {
+    Clean(MacosPackError),
+    Unconfirmed(MacosPackError),
+}
+
+impl DmgCopyFailure {
+    fn after_detach_failure(
+        error: &MacosPackError,
+        device: &str,
+        mountpoint: &Path,
+        retry: Result<(), MacosPackError>,
+    ) -> Self {
+        let detail = format!(
+            "{error}; observed device {device}; owned mount path {}",
+            mountpoint.display()
+        );
+        match retry {
+            Ok(()) => Self::Clean(MacosPackError::new("DMG cleanup", detail)),
+            Err(retry) => Self::Unconfirmed(MacosPackError::new(
                 "DMG cleanup",
-                format!("{failure}; observed device detach failed: {error}"),
-            ),
-        },
-        Ok(None) => failure,
-        Err(error) => MacosPackError::new(
+                format!("{detail}; bounded cleanup not confirmed: {retry}"),
+            )),
+        }
+    }
+
+    fn finish(self, staging: tempfile::TempDir) -> MacosPackError {
+        match self {
+            Self::Clean(error) => error,
+            Self::Unconfirmed(error) => {
+                let path = staging.keep();
+                MacosPackError::new(
+                    "DMG cleanup",
+                    format!(
+                        "{error}; attachment cleanup unconfirmed; retained staging at {}",
+                        path.display()
+                    ),
+                )
+            }
+        }
+    }
+}
+
+fn cleanup_early_attachment(
+    failure: MacosPackError,
+    dmg: &Path,
+    mountpoint: &Path,
+) -> DmgCopyFailure {
+    match recover_observed_attachment(dmg) {
+        Ok(Some(device)) => {
+            let mut observed = MountedImage {
+                device,
+                attached: true,
+            };
+            match observed.detach() {
+                Ok(_) => DmgCopyFailure::Clean(failure),
+                Err(error) => {
+                    let retry = observed.retry_owned_detach(dmg);
+                    DmgCopyFailure::after_detach_failure(
+                        &MacosPackError::new("DMG cleanup", format!("{failure}; {error}")),
+                        &observed.device,
+                        mountpoint,
+                        retry,
+                    )
+                }
+            }
+        }
+        Ok(None) => DmgCopyFailure::Clean(failure),
+        Err(error) => DmgCopyFailure::Unconfirmed(MacosPackError::new(
             "DMG cleanup",
-            format!("{failure}; could not establish whether a device remains mounted: {error}"),
-        ),
+            format!(
+                "{failure}; could not establish attachment state at {}: {error}",
+                mountpoint.display()
+            ),
+        )),
     }
 }
 
@@ -954,6 +1018,25 @@ impl MountedImage {
         )?;
         self.attached = false;
         Ok(output)
+    }
+
+    fn retry_owned_detach(&mut self, dmg: &Path) -> Result<(), MacosPackError> {
+        // Explicit recovery takes over from Drop. Never retry a device number
+        // without confirming it still belongs to the exact backing image.
+        self.attached = false;
+        match recover_observed_attachment(dmg)? {
+            None => Ok(()),
+            Some(device) if device == self.device => run_with_timeout(
+                command("/usr/bin/hdiutil").arg("detach").arg(&device),
+                "DMG bounded error cleanup",
+                Duration::from_secs(15),
+            )
+            .map(|_| ()),
+            Some(device) => Err(MacosPackError::new(
+                "DMG attachment recovery",
+                format!("backing image now reports a different device {device}"),
+            )),
+        }
     }
 }
 
@@ -978,9 +1061,10 @@ fn verify_dmg_copy(
     app_name: &str,
     expected: &[FileReceipt],
     bun_digest: [u8; 32],
-) -> Result<BTreeMap<&'static str, ToolOutput>, MacosPackError> {
+) -> Result<BTreeMap<&'static str, ToolOutput>, DmgCopyFailure> {
     let mountpoint = staging.join("mounted-image");
-    fs::create_dir(&mountpoint).map_err(|error| MacosPackError::new("DMG mountpoint", error))?;
+    fs::create_dir(&mountpoint)
+        .map_err(|error| DmgCopyFailure::Clean(MacosPackError::new("DMG mountpoint", error)))?;
     let attachment = run(
         command("/usr/bin/hdiutil")
             .args([
@@ -995,9 +1079,9 @@ fn verify_dmg_copy(
             .arg(dmg),
         "read-only DMG attach",
     )
-    .map_err(|error| cleanup_early_attachment(error, dmg))?;
+    .map_err(|error| cleanup_early_attachment(error, dmg, &mountpoint))?;
     let value = plist_json(&attachment.stdout, "DMG attachment identity")
-        .map_err(|error| cleanup_early_attachment(error, dmg))?;
+        .map_err(|error| cleanup_early_attachment(error, dmg, &mountpoint))?;
     let entities = value
         .get("system-entities")
         .and_then(serde_json::Value::as_array)
@@ -1005,12 +1089,14 @@ fn verify_dmg_copy(
             cleanup_early_attachment(
                 MacosPackError::new("DMG attachment identity", "missing system entities"),
                 dmg,
+                &mountpoint,
             )
         })?;
     let device = attached_device(entities).ok_or_else(|| {
         cleanup_early_attachment(
             MacosPackError::new("DMG attachment identity", "no valid observed device"),
             dmg,
+            &mountpoint,
         )
     })?;
     let mut mounted_image = MountedImage {
@@ -1028,18 +1114,37 @@ fn verify_dmg_copy(
             ("copied-app-signature", signature),
         ]))
     })();
-    let detached = mounted_image.detach();
+    let detached = mounted_image.detach().map_err(|detach| {
+        let retry = mounted_image.retry_owned_detach(dmg);
+        (detach, retry)
+    });
+    finish_dmg_checks(checks, detached, &mounted_image.device, &mountpoint)
+}
+
+fn finish_dmg_checks(
+    checks: Result<BTreeMap<&'static str, ToolOutput>, MacosPackError>,
+    detached: Result<ToolOutput, (MacosPackError, Result<(), MacosPackError>)>,
+    device: &str,
+    mountpoint: &Path,
+) -> Result<BTreeMap<&'static str, ToolOutput>, DmgCopyFailure> {
     match (checks, detached) {
         (Ok(mut outputs), Ok(detach)) => {
             outputs.insert("dmg-detach", detach);
             Ok(outputs)
         }
-        (Err(check), Ok(_)) => Err(check),
-        (Ok(_), Err(detach)) => Err(detach),
-        (Err(check), Err(detach)) => Err(MacosPackError::new(
-            "DMG cleanup",
-            format!("{check}; observed-device detach also failed: {detach}"),
-        )),
+        (Err(check), Ok(_)) => Err(DmgCopyFailure::Clean(check)),
+        (checks, Err((detach, retry))) => {
+            let failure = match checks {
+                Ok(_) => detach,
+                Err(check) => MacosPackError::new(
+                    "DMG cleanup",
+                    format!("{check}; observed-device detach also failed: {detach}"),
+                ),
+            };
+            Err(DmgCopyFailure::after_detach_failure(
+                &failure, device, mountpoint, retry,
+            ))
+        }
     }
 }
 
@@ -1146,7 +1251,58 @@ fn verify_mounted_app(
 mod tests {
     use serde_json::json;
 
-    use super::{ToolOutput, attached_device, valid_disk_device, verify_signature_facts};
+    use super::{
+        MacosPackError, ToolOutput, attached_device, finish_dmg_checks, valid_disk_device,
+        verify_signature_facts,
+    };
+
+    #[test]
+    fn dmg_copy_failure_retains_staging_only_when_detach_is_unconfirmed() {
+        for (detached, recovered) in [(true, false), (false, true), (false, false)] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().to_owned();
+            let dmg = path.join("image.dmg");
+            std::fs::write(&dmg, b"fixture").unwrap();
+            let detach = if detached {
+                Ok(ToolOutput {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            } else {
+                Err((
+                    MacosPackError::new("detach", "fixture detach failure"),
+                    if recovered {
+                        Ok(())
+                    } else {
+                        Err(MacosPackError::new("retry", "fixture retry failure"))
+                    },
+                ))
+            };
+            let Err(failure) = finish_dmg_checks(
+                Err(MacosPackError::new("verification", "fixture check failure")),
+                detach,
+                "/dev/disk42",
+                &path.join("fixture-mounted"),
+            ) else {
+                panic!("verification failure must not publish");
+            };
+            let error = failure.finish(temp).to_string();
+            assert!(error.contains("fixture check failure"));
+            if !detached {
+                assert!(error.contains("observed device /dev/disk42"));
+                assert!(error.contains("fixture-mounted"));
+            }
+            if detached || recovered {
+                assert!(!path.exists());
+                assert!(!error.contains("retained staging"));
+            } else {
+                assert_eq!(std::fs::read(&dmg).unwrap(), b"fixture");
+                assert!(error.contains("fixture detach failure"));
+                assert!(error.contains(&*path.to_string_lossy()));
+                std::fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn attached_image_detach_identity_is_observed_and_does_not_accept_commands() {
