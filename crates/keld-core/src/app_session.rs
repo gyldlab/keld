@@ -9260,7 +9260,14 @@ fn read_primary_frames(
         let frame = match frame {
             Ok(Some(frame)) => frame,
             Ok(None) => {
-                if handle.shutdown.cause() == SESSION_CLI_LEASE_LOST {
+                // Reservation publishes the reader stop before the claimant can
+                // publish acceptance. Sample after that transition, but release
+                // the guard before the tail takes it for its own work.
+                let cause = {
+                    let _transition = handle.shutdown.transition_guard();
+                    handle.shutdown.cause()
+                };
+                if cause == SESSION_CLI_LEASE_LOST {
                     handle.cli_lease_lost()?;
                 }
                 return Ok(());

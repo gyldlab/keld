@@ -16,8 +16,8 @@ use crate::{
 };
 
 use super::capture::{
-    Capture, FileReceipt, Identity, copy_executable, create_0755_directory, digest_file,
-    digest_retained_file, enforce_0755_directory, executable_mode, hex, open_absolute,
+    Capture, FileReceipt, Identity, MAX_BUNDLE_COMPONENTS, copy_executable, create_0755_directory,
+    digest_file, digest_retained_file, enforce_0755_directory, executable_mode, hex, open_absolute,
 };
 use super::tool_output::{ToolOutput, command, plist_json, run, run_with_timeout};
 use super::{MacosGraphCompiled, MacosPackError, MacosPackageInput, ProducedMacosLocal};
@@ -770,7 +770,7 @@ fn observe_member(
     observed: &mut TreeObservation,
     bytes: &mut u64,
 ) -> Result<(), MacosPackError> {
-    if observed.members.len() >= 100_032 || relative.split('/').count() > 64 {
+    if observed.members.len() >= 100_032 || relative.split('/').count() > MAX_BUNDLE_COMPONENTS {
         return Err(MacosPackError::new(
             "inventory bound",
             "bundle inventory member or depth limit exceeded",

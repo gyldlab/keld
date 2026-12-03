@@ -369,11 +369,13 @@ fn stale_forwarded_send_frees_only_matching_preflight_and_keeps_data_custody() -
         message: 41,
     };
     let unrelated_data = NativeRouteKey { message: 44, ..key };
+    // Page invocations and forwarded Send messages use independent counters.
+    let invocation_id = 7;
     let mut ledger = CompatLedger::new();
     ledger.preflight = Some(PreflightAdmission {
         caller: caller.clone(),
         document: document.clone(),
-        call: key.message,
+        call: invocation_id,
         channel: String::from("rendererReq"),
     });
     // An independent DATA charge must survive a rejected, never-dispatched Send.
@@ -382,29 +384,28 @@ fn stale_forwarded_send_frees_only_matching_preflight_and_keeps_data_custody() -
         .expect("independent DATA in flight");
     let mut foreign = caller.clone();
     foreign.reader_stop = Arc::new(AtomicBool::new(false));
-    assert!(!ledger.clear_matching_preflight(key, &foreign, Some(&document)));
-    assert!(!ledger.clear_matching_preflight(
-        NativeRouteKey {
-            message: key.message + 1,
-            ..key
-        },
-        &caller,
-        Some(&document),
-    ));
+    assert!(!ledger.clear_matching_preflight(key, invocation_id, &foreign, Some(&document)));
+    assert!(!ledger.clear_matching_preflight(key, key.message, &caller, Some(&document)));
     assert!(!ledger.clear_matching_preflight(
         NativeRouteKey {
             navigation: key.navigation + 1,
             ..key
         },
+        invocation_id,
         &caller,
         Some(&document),
     ));
-    assert!(!ledger.clear_matching_preflight(key, &caller, None));
+    assert!(!ledger.clear_matching_preflight(key, invocation_id, &caller, None));
     let mut separate = WindowSession::new(true);
     let (_second_root, second_native, _, _) = separate.fixture_original_recovery_document(owner)?;
     let separate_document = second_native.document();
     assert!(!document.same_binding(&separate_document));
-    assert!(!ledger.clear_matching_preflight(key, &caller, Some(&separate_document),));
+    assert!(!ledger.clear_matching_preflight(
+        key,
+        invocation_id,
+        &caller,
+        Some(&separate_document),
+    ));
     assert!(
         ledger.preflight.is_some(),
         "foreign aborts cannot free capacity"
@@ -414,7 +415,7 @@ fn stale_forwarded_send_frees_only_matching_preflight_and_keeps_data_custody() -
     // the Core Send callback. Its retained lease still identifies the charge.
     original.revoke();
     assert!(!document.is_current());
-    assert!(ledger.clear_matching_preflight(key, &caller, Some(&document)));
+    assert!(ledger.clear_matching_preflight(key, invocation_id, &caller, Some(&document)));
     assert!(
         ledger.preflight.is_none(),
         "next valid preflight has capacity"

@@ -185,6 +185,28 @@ pub(super) struct OriginalLoadSelection {
 }
 
 impl OriginalLoadSelection {
+    pub(super) fn revalidate_preload(
+        &self,
+        absolute_selector: &str,
+        additional_arguments: &[String],
+    ) -> Result<(), HostAppError> {
+        self.prepared
+            .graph
+            .revalidate_selected_preload(Path::new(absolute_selector))?;
+        if additional_arguments.iter().any(|arg| arg.contains('\0')) {
+            return Err(app_detail(
+                "selected original preload image",
+                "preload arguments exceed their byte bound",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn preload_budget_fixture(&self) -> AppPreloadBudget {
+        self.prepared.preload_budget.clone()
+    }
+
     pub(super) fn prepare_preload(
         &self,
         absolute_selector: &str,

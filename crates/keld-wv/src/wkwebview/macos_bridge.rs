@@ -386,6 +386,8 @@ pub enum RendererBridgeOperation {
     Send {
         /// Exact literal channel.
         channel: String,
+        /// Native original invocation which owns the preflight reservation.
+        invocation_id: u32,
     },
     /// Original app-world consumer completed an addressed event.
     Consumed {
@@ -1863,6 +1865,124 @@ fn handle_message(
     }
 }
 
+enum CompatIngress<F> {
+    Trusted(WvLinkEnvelope, Option<F>),
+    RetainedConsumer(WvLinkEnvelope),
+    RetainedCall(AppWvLinkEnvelope),
+    SourceBound(Result<AppWvLinkEnvelope, WvLinkRejectReason>, Option<F>),
+}
+
+fn route_compat_ingress<F>(
+    role: HandlerRole,
+    text: &str,
+    capture_facts: impl FnOnce() -> Result<Option<F>, WvError>,
+    check_frame: impl FnOnce() -> Result<(), WvError>,
+) -> Result<CompatIngress<F>, WvError> {
+    if role != HandlerRole::App {
+        let facts = capture_facts()?;
+        let envelope = decode_wv_link_for_mode(text.as_bytes(), WvLinkMode::CompatV2)
+            .map_err(|reason| bridge_error(reject_detail(reason)))?;
+        return Ok(CompatIngress::Trusted(envelope, facts));
+    }
+    // Terminal receipts independently prove retained custody. Keep native
+    // frame binding, but do not acquire fresh source-data credit to finish.
+    match decode_app_wv_link(text.as_bytes()) {
+        Ok(AppWvLinkEnvelope::Transport(envelope @ WvLinkEnvelope::Consumed { .. })) => {
+            check_frame()?;
+            Ok(CompatIngress::RetainedConsumer(envelope))
+        }
+        Ok(control @ AppWvLinkEnvelope::CallFinished { .. }) => {
+            check_frame()?;
+            Ok(CompatIngress::RetainedCall(control))
+        }
+        input => Ok(CompatIngress::SourceBound(input, capture_facts()?)),
+    }
+}
+
+#[cfg(test)]
+mod compat_ingress_tests {
+    use super::*;
+
+    const CONSUMED: &str = r#"{"v":2,"kind":"consumed","document":"0123456789abcdef0123456789abcdef","delivery":1,"disposition":{"status":"consumed"}}"#;
+    const FINISHED: &str =
+        r#"{"v":1,"kind":"call-finished","document":"0123456789abcdef0123456789abcdef","call":2}"#;
+
+    #[test]
+    fn typed_app_terminal_receipts_use_only_the_frame_gate() {
+        let frame_checks = std::cell::Cell::new(0);
+        for (input, consumed) in [(CONSUMED, true), (FINISHED, false)] {
+            let selected = route_compat_ingress::<()>(
+                HandlerRole::App,
+                input,
+                || Err(bridge_error("unexpected source-metadata gate")),
+                || {
+                    frame_checks.set(frame_checks.get() + 1);
+                    Ok(())
+                },
+            )
+            .expect("exact typed terminal receipt");
+            assert!(match selected {
+                CompatIngress::RetainedConsumer(WvLinkEnvelope::Consumed { .. }) => consumed,
+                CompatIngress::RetainedCall(AppWvLinkEnvelope::CallFinished {
+                    call: 2, ..
+                }) => !consumed,
+                _ => false,
+            });
+            assert!(
+                route_compat_ingress(
+                    HandlerRole::App,
+                    input,
+                    || Ok(Some(())),
+                    || Err(bridge_error("native frame refused")),
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(frame_checks.get(), 2);
+    }
+
+    #[test]
+    fn trusted_nonterminal_and_malformed_messages_keep_source_gate() {
+        let malformed = FINISHED.replace(r#""call":2"#, r#""call":0"#);
+        let release = FINISHED.replace("call-finished", "release-call");
+        let meta_checks = std::cell::Cell::new(0);
+        for (role, input) in [
+            (HandlerRole::Trusted, CONSUMED),
+            (HandlerRole::Trusted, FINISHED),
+            (HandlerRole::App, release.as_str()),
+            (HandlerRole::App, malformed.as_str()),
+        ] {
+            assert!(
+                route_compat_ingress::<()>(
+                    role,
+                    input,
+                    || {
+                        meta_checks.set(meta_checks.get() + 1);
+                        Err(bridge_error("source metadata refused"))
+                    },
+                    || Ok(()),
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(meta_checks.get(), 4);
+        assert!(matches!(
+            route_compat_ingress(HandlerRole::Trusted, CONSUMED, || Ok(Some(())), || Ok(())),
+            Ok(CompatIngress::Trusted(
+                WvLinkEnvelope::Consumed { .. },
+                Some(())
+            ))
+        ));
+        assert!(matches!(
+            route_compat_ingress(HandlerRole::App, &release, || Ok(Some(())), || Ok(())),
+            Ok(CompatIngress::SourceBound(
+                Ok(AppWvLinkEnvelope::ReleaseCall { .. }),
+                Some(())
+            ))
+        ));
+    }
+}
+
 fn handle_compat_message(
     handler: &KeldScriptMessageHandler,
     webview: &WKWebView,
@@ -1870,37 +1990,40 @@ fn handle_compat_message(
     text: &str,
 ) -> Result<(), WvError> {
     let ivars = handler.ivars();
-    let facts = ivars
-        .app
-        .as_ref()
-        .and_then(|app| app.borrow().document.borrow().source_binding())
-        .map(|source| capture_native_message_facts(frame, webview, &source))
-        .transpose();
-    let facts = facts?;
-    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-    if ivars.role == HandlerRole::App
-        && let Some(facts) = &facts
-    {
-        match fixture_origin_probe(handler, text, facts) {
-            Ok(true) => return Ok(()),
-            Ok(false) => {}
-            Err(error) => return Err(error),
+    let capture_facts = || {
+        ivars
+            .app
+            .as_ref()
+            .and_then(|app| app.borrow().document.borrow().source_binding())
+            .map(|source| capture_native_message_facts(frame, webview, &source))
+            .transpose()
+    };
+    let (input, facts) = match route_compat_ingress(ivars.role, text, capture_facts, || {
+        check_native_message_frame(frame, webview)
+    })? {
+        CompatIngress::Trusted(envelope, facts) => {
+            return handle_compat_envelope(handler, webview, envelope, facts);
         }
+        CompatIngress::RetainedConsumer(envelope) => {
+            return handle_compat_envelope(handler, webview, envelope, None);
+        }
+        CompatIngress::RetainedCall(control) => {
+            return handle_app_control(handler, webview, control);
+        }
+        CompatIngress::SourceBound(input, facts) => (input, facts),
+    };
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    if let Some(facts) = &facts
+        && fixture_origin_probe(handler, text, facts)?
+    {
+        return Ok(());
     }
-    if ivars.role == HandlerRole::App {
-        decode_app_wv_link(text.as_bytes())
-            .map_err(|reason| bridge_error(reject_detail(reason)))
-            .and_then(|input| match input {
-                AppWvLinkEnvelope::Transport(envelope) => {
-                    handle_compat_envelope(handler, webview, envelope, facts)
-                }
-                AppWvLinkEnvelope::Call(call) => handle_app_call(handler, webview, call, facts),
-                local => handle_app_control(handler, webview, local),
-            })
-    } else {
-        decode_wv_link_for_mode(text.as_bytes(), WvLinkMode::CompatV2)
-            .map_err(|reason| bridge_error(reject_detail(reason)))
-            .and_then(|envelope| handle_compat_envelope(handler, webview, envelope, facts))
+    match input.map_err(|reason| bridge_error(reject_detail(reason)))? {
+        AppWvLinkEnvelope::Transport(envelope) => {
+            handle_compat_envelope(handler, webview, envelope, facts)
+        }
+        AppWvLinkEnvelope::Call(call) => handle_app_call(handler, webview, call, facts),
+        local => handle_app_control(handler, webview, local),
     }
 }
 
@@ -2978,7 +3101,10 @@ fn send_compat_message(
     let mut request = request_for_lease(
         lease.clone(),
         message.get(),
-        RendererBridgeOperation::Send { channel },
+        RendererBridgeOperation::Send {
+            channel,
+            invocation_id: active.id,
+        },
         payload,
     );
     request.native_facts = facts;
@@ -4300,15 +4426,11 @@ impl NativeMessageFacts {
     }
 }
 
-/// Capture only an actual callback's checked main frame on the `AppKit` UI owner.
-/// The caller separately verifies receiving controller/content-world and live
-/// document credentials. `WKFrameInfo` is transient, never frame identity.
-#[allow(unsafe_code)] // Exact GH540 UI-only native frame/origin getters.
-pub(super) fn capture_native_message_facts(
+#[allow(unsafe_code)] // UI-only native frame and view getters.
+fn check_native_message_frame(
     frame: &WKFrameInfo,
     expected_view: &WKWebView,
-    source: &Arc<super::AdmittedWebAppSource>,
-) -> Result<NativeMessageFacts, WvError> {
+) -> Result<(), WvError> {
     // SAFETY: live WKFrameInfo borrowed only for this actual UI callback.
     if !unsafe { frame.isMainFrame() } {
         return Err(bridge_error("native message frame is not main frame"));
@@ -4319,6 +4441,19 @@ pub(super) fn capture_native_message_facts(
     if !std::ptr::eq(actual_view.as_ref(), expected_view) {
         return Err(bridge_error("native frame belongs to another view"));
     }
+    Ok(())
+}
+
+/// Capture only an actual callback's checked main frame on the `AppKit` UI owner.
+/// The caller separately verifies receiving controller/content-world and live
+/// document credentials. `WKFrameInfo` is transient, never frame identity.
+#[allow(unsafe_code)] // Exact GH540 UI-only native frame/origin getters.
+pub(super) fn capture_native_message_facts(
+    frame: &WKFrameInfo,
+    expected_view: &WKWebView,
+    source: &Arc<super::AdmittedWebAppSource>,
+) -> Result<NativeMessageFacts, WvError> {
+    check_native_message_frame(frame, expected_view)?;
     // SAFETY: actual same-frame request metadata, not a body/page-supplied URI.
     let request = unsafe { frame.request() };
     let url = request
