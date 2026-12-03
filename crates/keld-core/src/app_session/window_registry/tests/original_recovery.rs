@@ -206,10 +206,23 @@ fn recovery_refuses_incomplete_or_pending_effects_before_retirement_normalizes_s
                 registry.admit_original_load(owner(1), CorrelationId(3), window)?;
             }
             "pending-destroy" => {
+                use super::super::CloseOutcome;
+                use keld_ipc::window::CloseVerdict;
+                let CloseOutcome::Requested { close_seq, .. } =
+                    registry.request_close(owner(1), window)?
+                else {
+                    return Err("fixture expected a new close attempt".into());
+                };
+                assert_eq!(
+                    registry.close_reply(owner(1), window, close_seq, CloseVerdict::Veto)?,
+                    CloseOutcome::Vetoed
+                );
                 registry.reserve_original_document_destroy(
                     owner(1),
                     CorrelationId(3),
                     window,
+                    native.document().stamp().observed_generation(),
+                    close_seq,
                     Arc::new(keld_wv::wkwebview::OriginalDocumentDestroyAdmission::new()),
                 )?;
                 registry.cancel_native_admissions(owner(1), |_| {});
