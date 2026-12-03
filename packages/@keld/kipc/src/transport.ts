@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:b381e99eaebc82a04030ed7302ece6cd945b13cbf1d342710d5ea20f4cd58d5e
+// @keld/kipc-transport sha256:f3ebef2b865ae69053551992118af9542c2473b89f6464b0d73de2fba915eee5
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -133,8 +133,8 @@ export function captureHostLaunchFacts(
   if (
     value === null ||
     typeof value !== "object" ||
-    Array.isArray(value) ||
-    isLaunchFactsProxy(value)
+    isLaunchFactsProxy(value) ||
+    Array.isArray(value)
   )
     return invalidLaunchFacts();
   const keys = Reflect.ownKeys(value);
@@ -230,8 +230,8 @@ export function captureHostLaunchFacts(
     if (
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const copied: Partial<
@@ -260,8 +260,8 @@ export function captureHostLaunchFacts(
       (schema !== 4 && schema !== 5 && schema !== 7) ||
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const fields = Reflect.ownKeys(input);
@@ -287,8 +287,8 @@ export function captureHostLaunchFacts(
     if (
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const fields = [

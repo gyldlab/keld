@@ -484,3 +484,33 @@ fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_cur
         "retired caller cannot publish"
     );
 }
+
+#[test]
+fn native_installation_stop_keeps_pending_for_quit_without_auth() {
+    let (mut handle, mut peer, _guardian, _ui) =
+        app::tests::initial_ready_router_with_window_loop();
+    let (menu, wake, _temp) = session(r#"{"app":{"system":["menu"]}}"#);
+    handle.menu = Some(Arc::clone(&menu));
+    assert!(handle.auth.is_none());
+    let who = caller(&handle);
+    let correlation = CorrelationId(30);
+    handle
+        .dispatch_menu(&who, correlation, &encode(&request()).expect("tree"))
+        .expect("reserve");
+    wake.try_recv().expect("wake");
+    menu.clear_native_installation(Some(&who), "menu retirement")
+        .expect("retire native owner");
+    menu.clear_native_installation(None, "menu shutdown")
+        .expect("stop native presentation");
+    assert_eq!(
+        menu.admission(who.attempt, correlation),
+        GuardedCallAdmission::RejectSession
+    );
+    peer.set_app_link_read_deadline(Some(Duration::from_secs(1)))
+        .expect("bounded read");
+    handle
+        .retire_pending_for_quit(who.attempt)
+        .expect("delegated exact writer");
+    assert_err(&mut peer, correlation.0, "KELD-IPC-023");
+    assert!(menu.state.lock().expect("menu state").pending.is_none());
+}

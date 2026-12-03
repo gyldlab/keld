@@ -75,6 +75,7 @@ const PAGE_REFUSAL_EVENT = "__keld_page_refusal_data_v1";
 const CALLBACK_EVENT = "__keld_app_callback_data_v1";
 const CALLBACK_RESULT = "__keld_page_callback_result_v1";
 const MAX_RETAINED = 524_288;
+const MAX_PAGE_CALL_TEXT = 512 * 1024;
 const MAX_KEYS = 256;
 const MAX_LOCAL_ARGUMENTS = 16; // Matches the native BoundedLocalArguments limit.
 const MAX_CALLBACKS = 60; // Four fixed method proxies share the 64 endpoint cap.
@@ -148,7 +149,7 @@ export function installPage(facts: PreloadFacts): void {
         callbacks.delete(id);
   };
   w.__keldPageRelease = releasePageCall;
-  function snapshot(values: unknown[], call: number): Local[] {
+  function snapshot(values: unknown[], call: number, method: Method): string {
     let keys = 0,
       bytes = 0;
     const seen = new WeakSet<object>();
@@ -156,6 +157,10 @@ export function installPage(facts: PreloadFacts): void {
       refuse("document callback-registration limit exhausted");
     const owned: number[] = [];
     const newlyOwned: number[] = [];
+    const chargeText = (value: string) => {
+      bytes += boundedText(value);
+      if (bytes > 65_536) refuse("local crossing data bound exceeded");
+    };
     function copy(value: unknown, depth: number): Local {
       if (depth > 16 || ++keys > MAX_KEYS)
         refuse("local crossing depth/key bound exceeded");
@@ -166,8 +171,7 @@ export function installPage(facts: PreloadFacts): void {
         return value;
       }
       if (typeof value === "string") {
-        bytes += boundedText(value);
-        if (bytes > 65_536) refuse("local crossing data bound exceeded");
+        chargeText(value);
         return value;
       }
       if (typeof value === "function") {
@@ -240,7 +244,7 @@ export function installPage(facts: PreloadFacts): void {
         )
           refuse("unsupported local key");
         if (++keys > MAX_KEYS) refuse("local key bound exceeded");
-        bytes += boundedText(key);
+        chargeText(key);
         const d = descriptor(value, key);
         if (!d || !("value" in d)) refuse("local accessors are unsupported");
         entries.push([key, copy(d.value, depth + 1)]);
@@ -248,9 +252,12 @@ export function installPage(facts: PreloadFacts): void {
       return { k: "object", entries };
     }
     try {
-      const copied = values.map((value) => copy(value, 1));
+      const args = values.map((value) => copy(value, 1));
+      const text = stringify({ v: 1, kind: "call", call, method, args });
+      if (text.length > MAX_PAGE_CALL_TEXT)
+        refuse("local crossing serialized bound exceeded");
       calls.set(call, owned);
-      return copied;
+      return text;
     } catch (error) {
       for (const id of newlyOwned) callbacks.delete(id);
       throw error;
@@ -273,10 +280,13 @@ export function installPage(facts: PreloadFacts): void {
           post(stringify({ v: 1, kind: "call", call, method: name, args: [] }));
           return;
         }
-        const copied = snapshot(args, call);
-        post(
-          stringify({ v: 1, kind: "call", call, method: name, args: copied }),
-        );
+        const text = snapshot(args, call, name);
+        try {
+          post(text);
+        } catch (error) {
+          releasePageCall(call);
+          throw error;
+        }
       }),
     });
   dom.addEventListener(PAGE_REFUSAL_EVENT, (event: Event) => {
@@ -295,15 +305,8 @@ export function installPage(facts: PreloadFacts): void {
       try {
         apply(fn, undefined, args);
         response = { id: data.id, ok: true };
-      } catch (error) {
-        response = {
-          id: data.id,
-          ok: false,
-          message:
-            error instanceof Error
-              ? error.message.slice(0, 512)
-              : "page callback threw",
-        };
+      } catch {
+        response = { id: data.id, ok: false, message: "page callback threw" };
       }
     } catch {
       return;
@@ -724,7 +727,7 @@ export function installApp(
   });
   dom.addEventListener(PAGE_CALL_EVENT, (event: Event) => {
     const text = (event as CustomEvent<unknown>).detail;
-    if (typeof text !== "string" || text.length > 512 * 1024) return;
+    if (typeof text !== "string" || text.length > MAX_PAGE_CALL_TEXT) return;
     let data: NativeCall & { v?: unknown; kind?: unknown };
     try {
       data = parse(text) as typeof data;
@@ -1080,14 +1083,11 @@ export function installApp(
           }
         }
       }
-    } catch (error) {
+    } catch {
       disposition = {
         status: "refused",
         code: "KELD-COMPAT-103",
-        message:
-          error instanceof Error
-            ? error.message.slice(0, 512)
-            : "original handler threw",
+        message: "original handler threw",
       };
     } finally {
       settleTerminalResponse?.();
