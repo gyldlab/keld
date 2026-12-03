@@ -740,7 +740,7 @@ fn observe_bun_hello(bun_source: &Path, digest: &str, repetition: u32) {
     assert!(server.finish(), "bootstrap completed after consumed HELLO");
     drop(listener);
     drop(profile);
-    remove_reaped_bun_fixture(root);
+    remove_reaped_bun_fixture(root).expect("Bun resource cleanup after reap");
     println!(
         "KEL210_BUN repetition={repetition} sha256={digest} wrong_token=rejected intended=authenticated echoes=2 descriptor={descriptor}"
     );
@@ -750,7 +750,7 @@ fn observe_bun_hello(bun_source: &Path, digest: &str, repetition: u32) {
 /// even after our exact child handles have been reaped and released. Do not
 /// rerun either authentication case or ignore a cleanup failure. Retry only
 /// that OS deletion predicate within a separate, finite fixture budget.
-fn remove_reaped_bun_fixture(root: tempfile::TempDir) {
+fn remove_reaped_bun_fixture(root: tempfile::TempDir) -> Result<(), String> {
     let path = root.keep();
     let deadline = Instant::now() + Duration::from_secs(5);
     let sharing_violation = i32::try_from(ERROR_SHARING_VIOLATION).expect("Win32 error fits i32");
@@ -762,10 +762,7 @@ fn remove_reaped_bun_fixture(root: tempfile::TempDir) {
             {
                 thread::sleep(Duration::from_millis(25));
             }
-            Err(error) => panic!(
-                "Bun resource cleanup after reap failed at {}: {error}",
-                path.display()
-            ),
+            Err(error) => return Err(format!("cleanup at {}: {error}", path.display())),
         }
     }
     assert!(
@@ -773,6 +770,7 @@ fn remove_reaped_bun_fixture(root: tempfile::TempDir) {
         "owned Bun fixture remains after cleanup: {}",
         path.display()
     );
+    Ok(())
 }
 
 fn write_bun_client(runtime: &Path) -> PathBuf {
