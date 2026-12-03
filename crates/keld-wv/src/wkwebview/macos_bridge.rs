@@ -2740,32 +2740,7 @@ fn handle_compat_envelope(
             document,
             delivery,
             disposition,
-        } => {
-            if ivars.role != HandlerRole::App {
-                return Err(bridge_error("wrong world for app consumer completion"));
-            }
-            let mut state = app.borrow_mut();
-            // Terminal cleanup authenticates against the retained ORIGINAL event
-            // record even after logical revocation; it grants no new delivery.
-            let event = state
-                .pending_event
-                .as_mut()
-                .filter(|event| {
-                    event.id == delivery.get()
-                        && event.credential == document
-                        && !event.consumed_sent
-                        && event.disposition.is_none()
-                })
-                .ok_or_else(|| {
-                    bridge_error("stale, unsolicited or duplicate consumer completion")
-                })?;
-            event.disposition = Some(disposition);
-            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-            {
-                state.fixture.consumed_receipts += 1;
-            }
-            state.flush_controls();
-        }
+        } => return complete_compat_consumer(ivars.role, app, &document, delivery, disposition),
         WvLinkEnvelope::Invoke {
             document,
             request,
@@ -2831,6 +2806,38 @@ fn handle_compat_envelope(
             );
         }
     }
+    Ok(())
+}
+
+fn complete_compat_consumer(
+    role: HandlerRole,
+    app: &SharedAppState,
+    document: &str,
+    delivery: std::num::NonZeroU32,
+    disposition: WvConsumerDisposition,
+) -> Result<(), WvError> {
+    if role != HandlerRole::App {
+        return Err(bridge_error("wrong world for app consumer completion"));
+    }
+    let mut state = app.borrow_mut();
+    // Terminal cleanup authenticates against the retained ORIGINAL event
+    // record even after logical revocation; it grants no new delivery.
+    let event = state
+        .pending_event
+        .as_mut()
+        .filter(|event| {
+            event.id == delivery.get()
+                && event.credential == document
+                && !event.consumed_sent
+                && event.disposition.is_none()
+        })
+        .ok_or_else(|| bridge_error("stale, unsolicited or duplicate consumer completion"))?;
+    event.disposition = Some(disposition);
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    {
+        state.fixture.consumed_receipts += 1;
+    }
+    state.flush_controls();
     Ok(())
 }
 
