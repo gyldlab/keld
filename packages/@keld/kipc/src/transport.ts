@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:d62d9a6faa1f38d60b06b3f3cef1217fd85fb3da8b95c55011c71f3b5c66a429
+// @keld/kipc-transport sha256:b381e99eaebc82a04030ed7302ece6cd945b13cbf1d342710d5ea20f4cd58d5e
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -837,7 +837,7 @@ export function replyWaiter(
     channel,
     kinds: [FrameKind.Reply, FrameKind.Err],
     corr: { rule: "exactly", id: corr },
-    maxLen: channel === COMPAT_CONTROL_CHANNEL ? 4_096 : undefined,
+    maxLen: compatControlPayloadLimit(channel, FrameKind.Reply),
   };
 }
 
@@ -846,7 +846,7 @@ function eventReceiverOn(channel: number): ReceivePolicy {
     channel,
     kinds: [FrameKind.Event],
     corr: { rule: "zero" },
-    maxLen: channel === COMPAT_CONTROL_CHANNEL ? 16_384 : undefined,
+    maxLen: compatControlPayloadLimit(channel, FrameKind.Event),
     allowPing: true,
   };
 }
@@ -900,6 +900,27 @@ function payloadTooLarge(detail?: string): Error {
       `frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). ` +
         "Shrink the payload or move large transfers to the bulk plane.",
   );
+}
+
+// Fixed transport envelope only. Worker role, channel subscriptions and
+// pending-correlation policy are still selected separately by the dispatcher.
+function compatControlPayloadLimit(
+  channel: number,
+  kind: number,
+): number | undefined {
+  if (channel !== COMPAT_CONTROL_CHANNEL) return undefined;
+  if (kind === FrameKind.Call || kind === FrameKind.Event) return 16_384;
+  if (kind === FrameKind.Reply || kind === FrameKind.Err) return 4_096;
+  return undefined;
+}
+
+function validateReadPayloadLen(header: FrameHeader): void {
+  if (header.len > MAX_FRAME_LEN) throw payloadTooLarge();
+  const limit = compatControlPayloadLimit(header.channel, header.kind);
+  if (limit !== undefined && header.len > limit)
+    throw payloadTooLarge(
+      "compat-control header exceeds its admitted per-kind bound",
+    );
 }
 
 function ioDeadlineExceeded(): Error {
@@ -1445,14 +1466,11 @@ export class FrameReader {
     let header: FrameHeader;
     try {
       header = decodeHeader(this.#copyOut(HEADER_LEN));
+      validateReadPayloadLen(header);
     } catch (err) {
       this.fail(
         err instanceof Error ? err : kipcError("KELD-IPC-002", String(err)),
       );
-      return;
-    }
-    if (header.len > MAX_FRAME_LEN) {
-      this.fail(payloadTooLarge());
       return;
     }
     const total = HEADER_LEN + header.len;
@@ -1657,7 +1675,7 @@ export class FrameReader {
         throw ioDeadlineExceeded();
       }
       const header = decodeHeader(encodedHeader);
-      if (header.len > MAX_FRAME_LEN) throw payloadTooLarge();
+      validateReadPayloadLen(header);
       if (remaining < header.len) return startedAt;
       const completedAt =
         header.len === 0 ? headerCompletedAt : advance(header.len);
