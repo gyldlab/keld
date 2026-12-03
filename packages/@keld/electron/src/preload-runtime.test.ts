@@ -331,11 +331,13 @@ describe("original preload runtime only", () => {
     }
   });
 
-  test("an acknowledged stop retires the watcher when its original callback throws", () => {
+  test("throwing callbacks release refused requests without retiring the acknowledged watcher", () => {
     const f = fixture();
     try {
       const path = "/test/watch-callback-failure.xml";
       const released: number[] = [];
+      let events = 0;
+      let refusedEvents = 0;
       f.page.document.addEventListener(
         "__keld_page_refusal_data_v1",
         (event) => {
@@ -346,11 +348,14 @@ describe("original preload runtime only", () => {
         action: string,
         success: () => void,
         failure: () => void,
+        listener = () => {
+          events++;
+        },
       ) {
         const call = f.call(
           "request",
           action === "watchFile"
-            ? { action, path, listener: () => {} }
+            ? { action, path, listener }
             : { action, path },
           success,
           failure,
@@ -374,13 +379,34 @@ describe("original preload runtime only", () => {
           2,
         ).disposition,
       ).toMatchObject({ status: "refused", message: "page callback failure" });
-      expect(released).not.toContain(watch.call);
-      const stopped = request("unwatchFile", throwing, noop);
+      expect(released).toEqual([failedStop.call]);
+      const denied = request(
+        "watchFile",
+        noop,
+        throwing,
+        () => refusedEvents++,
+      );
       expect(
-        f.event("mainResp", [{ reqId: stopped.reqId, data: true }], 3)
+        f.event("mainResp", [{ reqId: denied.reqId, error: "not replaced" }], 3)
           .disposition,
       ).toMatchObject({ status: "refused", message: "page callback failure" });
-      expect(released).toEqual([watch.call, stopped.call]);
+      expect(released).toEqual([failedStop.call, denied.call]);
+      expect(
+        f.event("fileChanged", [{ path, curr: 1, prev: 0 }], 4).disposition,
+      ).toEqual({ status: "consumed" });
+      expect(events).toBe(1);
+      expect(refusedEvents).toBe(0);
+      const stopped = request("unwatchFile", throwing, noop);
+      expect(
+        f.event("mainResp", [{ reqId: stopped.reqId, data: true }], 5)
+          .disposition,
+      ).toMatchObject({ status: "refused", message: "page callback failure" });
+      expect(released).toEqual([
+        failedStop.call,
+        denied.call,
+        watch.call,
+        stopped.call,
+      ]);
     } finally {
       f.restore();
     }
@@ -745,6 +771,25 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("page argument bound rejects before reserving a call slot", () => {
+    const f = fixture();
+    try {
+      const page = f.page.electron as {
+        sendMessage: (...args: unknown[]) => void;
+      };
+      const accepted = Array.from({ length: 16 }, (_, index) => index);
+      expect(() => page.sendMessage(...accepted, () => {})).toThrow(
+        "local crossing argument count exceeded",
+      );
+      expect(f.pageMessages).toHaveLength(0);
+      page.sendMessage(...accepted);
+      expect(f.pageMessages).toEqual([
+        expect.objectContaining({ call: 1, args: accepted }),
+      ]);
+    } finally {
+      f.restore();
+    }
+  });
   test("local registration has no send dependency and once removes before reentry", () => {
     const f = fixture();
     try {
@@ -765,11 +810,18 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
-  test("a throwing original request callback retains its actual request entry", () => {
+  test("a throwing ordinary response callback settles wrapper custody without re-entry", () => {
     const f = fixture();
     try {
       let entered = 0;
-      f.call(
+      const released: number[] = [];
+      f.page.document.addEventListener(
+        "__keld_page_refusal_data_v1",
+        (event) => {
+          released.push((event as CustomEvent<number>).detail);
+        },
+      );
+      const call = f.call(
         "request",
         { action: "isFullscreen" },
         () => {
@@ -786,10 +838,60 @@ describe("original preload runtime only", () => {
         (f.appMessages.at(-1)!.disposition as { status: string }).status,
       ).toBe("refused");
       f.event("mainResp", [{ reqId: request.reqId, data: false }], 2);
-      expect(entered).toBe(2); // original deletes reqInfo only after normal callback completion
+      const callId = call.call;
+      if (typeof callId !== "number")
+        throw new Error("missing numeric call ID");
+      expect(released).toEqual([callId]);
+      expect(entered).toBe(1); // terminal delivery never re-enters the original callback
+      expect(
+        (f.appMessages.at(-1)!.disposition as { status: string }).status,
+      ).toBe("refused");
       expect(
         f.appMessages.filter((value) => value.kind === "release-call"),
       ).toHaveLength(0);
+    } finally {
+      f.restore();
+    }
+  });
+  test("prequeue refusal frees only the current document's copied callbacks", () => {
+    const f = fixture();
+    try {
+      const releases: number[] = [];
+      f.page.document.addEventListener(
+        "__keld_page_refusal_data_v1",
+        (event) => {
+          releases.push((event as CustomEvent<number>).detail);
+        },
+      );
+      const pageRequest = (
+        f.page.electron as { request: (...args: unknown[]) => void }
+      ).request;
+      const reject = f.app.__keldAppNativeRefusal as (
+        document: string,
+        call: number,
+      ) => void;
+      let entered = 0;
+      for (let index = 0; index < 100; index++) {
+        // Post the page copy, but never enter the original Function: native
+        // prequeue refusal is a cleanup receipt, not an application response.
+        pageRequest(
+          { action: "busy" },
+          () => {
+            entered++;
+          },
+          () => {
+            entered++;
+          },
+        );
+        const id = f.pageMessages.at(-1)!.call as number;
+        reject("f".repeat(32), id);
+        expect(releases).toHaveLength(index);
+        reject(token, id);
+        expect(releases.at(-1)).toBe(id);
+      }
+      expect(releases).toHaveLength(100);
+      expect(entered).toBe(0);
+      expect(f.sends()).toHaveLength(0);
     } finally {
       f.restore();
     }

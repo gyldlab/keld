@@ -1,7 +1,7 @@
 //! Native OS Quit is intent for the selected current original owner, not a
 //! native close receipt. The actual app-link frames are the independent oracle.
 
-use super::{PrimaryRouterHandle, caller};
+use super::{PrimaryRouterHandle, caller, session};
 use crate::app_session as app;
 use keld_ipc::codec::decode;
 use keld_ipc::link::{AppLinkDeadlines as _, read_frame};
@@ -10,7 +10,15 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-fn install_original(handle: &mut PrimaryRouterHandle) -> tempfile::TempDir {
+fn install_original(
+    handle: &mut PrimaryRouterHandle,
+) -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    mpsc::Receiver<app::AppWindowCommand>,
+) {
+    let (menu, wake, policy) = session(r#"{"app":{"system":["menu"]}}"#);
+    handle.menu = Some(menu);
     handle.windows = Some(Arc::new(Mutex::new(
         app::window_router::WindowSession::new(true),
     )));
@@ -23,7 +31,7 @@ fn install_original(handle: &mut PrimaryRouterHandle) -> tempfile::TempDir {
         .expect("registry lock")
         .install_original_selection(selection)
         .expect("selected original app");
-    source
+    (source, policy, wake)
 }
 
 fn subscribe(handle: &PrimaryRouterHandle, peer: &mut app::BootstrapStream) {
@@ -143,6 +151,18 @@ fn native_os_quit_forwards_only_after_selected_subscribed_and_ready() {
 
     ready(&handle, &mut peer, owner_commands);
     assert_eq!(captured_source(&handle), caller(&handle).attempt);
+    let allowed_menu = handle.menu.take().expect("verified menu owner");
+    handle
+        .native_os_quit_requested(captured_source(&handle))
+        .expect("missing menu owner retains OS intent");
+    no_quit_frame(&mut peer);
+    let (denied_menu, _denied_wake, _denied_policy) = session(r#"{"app":{"system":["dialog"]}}"#);
+    handle.menu = Some(denied_menu);
+    handle
+        .native_os_quit_requested(captured_source(&handle))
+        .expect("missing menu grant retains OS intent");
+    no_quit_frame(&mut peer);
+    handle.menu = Some(allowed_menu);
     handle
         .native_os_quit_requested(captured_source(&handle))
         .expect("selected original role receives intent");
