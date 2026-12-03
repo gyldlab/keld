@@ -91,8 +91,8 @@ export function captureHostLaunchFacts(
   if (
     value === null ||
     typeof value !== "object" ||
-    Array.isArray(value) ||
-    isLaunchFactsProxy(value)
+    isLaunchFactsProxy(value) ||
+    Array.isArray(value)
   )
     return invalidLaunchFacts();
   const keys = Reflect.ownKeys(value);
@@ -188,8 +188,8 @@ export function captureHostLaunchFacts(
     if (
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const copied: Partial<
@@ -218,8 +218,8 @@ export function captureHostLaunchFacts(
       (schema !== 4 && schema !== 5 && schema !== 7) ||
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const fields = Reflect.ownKeys(input);
@@ -245,8 +245,8 @@ export function captureHostLaunchFacts(
     if (
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const fields = [

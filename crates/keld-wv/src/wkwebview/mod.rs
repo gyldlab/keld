@@ -348,6 +348,7 @@ pub struct WkWebViewEngine {
     /// Set exactly once by Core after GH499 graph and GH552 policy admission.
     /// A JS call cannot choose this source or supply a second webapp root.
     original_resource: Option<Arc<AdmittedWebAppSource>>,
+    installed_original_facade_quit: bool,
     next_id: u32,
     profile: MacProfileOwner,
     profile_test_media_seed_allow: bool,
@@ -355,6 +356,15 @@ pub struct WkWebViewEngine {
     media_prompt_probe: Option<MacMediaPromptProbe>,
     /// KEL-62: navigation completion (`PageLoadEvent::Finished`), not window create.
     startup: Arc<Mutex<StartupTrace>>,
+}
+
+fn original_facade_quit_route(
+    ready_trigger: AppReadyTrigger,
+    installed_original_facade: bool,
+    selected_initial_resource: bool,
+) -> bool {
+    ready_trigger == AppReadyTrigger::HostInitialized
+        && (installed_original_facade || selected_initial_resource)
 }
 
 impl fmt::Debug for WkWebViewEngine {
@@ -433,6 +443,7 @@ impl WkWebViewEngine {
             renderer_outcomes: None,
             renderer_requests: None,
             original_resource: None,
+            installed_original_facade_quit: false,
             next_id: 1,
             profile,
             profile_test_media_seed_allow,
@@ -476,6 +487,13 @@ impl WkWebViewEngine {
         }
         self.original_resource = Some(source);
         Ok(())
+    }
+
+    /// Selects the existing Core Quit-intent route for an installed original
+    /// facade. Call before the loop, only after Core admits that composition.
+    /// This does not install a source, open a window, or authorize Quit.
+    pub fn enable_installed_original_facade_quit_route(&mut self) {
+        self.installed_original_facade_quit = true;
     }
 
     /// Removes only the persistent store for one Core-verified app identity.
@@ -745,6 +763,11 @@ impl WkWebViewEngine {
         let mut host_init_emitted = false;
         let profile = &self.profile;
         let selected_resource = self.original_resource.as_ref();
+        let route_native_quit_to_original = original_facade_quit_route(
+            ready_trigger,
+            self.installed_original_facade_quit,
+            selected_resource.is_some(),
+        );
         let next_id = &mut self.next_id;
         let media_seed_allow = self.profile_test_media_seed_allow;
         let renderer_endpoint = self.renderer_requests.clone();
@@ -1017,9 +1040,7 @@ impl WkWebViewEngine {
                         }
                     }
                     Event::UserEvent(WkUserEvent::NativeQuitRequested) => {
-                        if ready_trigger == AppReadyTrigger::HostInitialized
-                            && selected_resource.is_some()
-                        {
+                        if route_native_quit_to_original {
                             native_quit.consume_intent();
                             // Preserve the AppKit veto. The existing app Quit
                             // owner decides how to close or settle; no native
@@ -1980,6 +2001,39 @@ mod original_document_destroy_admission_tests {
         );
         assert!(!admission.try_accept_on_ui());
         assert!(!admission.cancel_before_admission());
+    }
+}
+
+#[cfg(test)]
+mod native_quit_route_tests {
+    use super::{AppReadyTrigger, original_facade_quit_route};
+
+    #[test]
+    fn installed_original_facade_routes_quit_without_a_preselected_view_source() {
+        assert!(original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            true,
+            false,
+        ));
+    }
+
+    #[test]
+    fn native_quit_route_preserves_fixture_and_other_composition_boundaries() {
+        assert!(original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            false,
+            true,
+        ));
+        assert!(!original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            false,
+            false,
+        ));
+        assert!(!original_facade_quit_route(
+            AppReadyTrigger::NavigationReady,
+            true,
+            true,
+        ));
     }
 }
 

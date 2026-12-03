@@ -267,6 +267,11 @@ export function admitInstalledLifecycle(consumer: string): void {
     root,
     [],
   );
+  assert.deepEqual(
+    Object.keys(custody.scriptSha256).sort(),
+    scripts.map((script) => script.replace(/\.ts$/, ".mjs")).sort(),
+    "KEL72_OWNED_SCRIPT_SET_CHANGED",
+  );
   const scanner = new Bun.Transpiler({ loader: "js" });
   for (const [name, expected] of Object.entries(custody.scriptSha256)) {
     const path = join(consumer, name);

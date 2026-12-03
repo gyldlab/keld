@@ -158,6 +158,28 @@ impl MenuSession {
         }
         Ok(())
     }
+    /// Native cancellation only disarms the installation. The current
+    /// writer still owns any reserved call and its terminal response.
+    fn clear_native_installation(
+        &self,
+        caller: Option<&PrimaryCallerContext>,
+        phase: &'static str,
+    ) -> Result<(), HostAppError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| app_detail(phase, "menu lock poisoned"))?;
+        if caller.is_none_or(|caller| {
+            state
+                .installed
+                .as_ref()
+                .is_some_and(|installed| same_caller(&installed.caller, caller))
+        }) {
+            state.installed = None;
+        }
+        Ok(())
+    }
+
     /// A duplicate outstanding correlation is terminal; distinct fresh calls
     /// remain decodable so the route can emit one typed/captured capacity ERR.
     pub(super) fn admission(
@@ -534,20 +556,9 @@ impl MenuMainOwner {
     ) -> Result<(), HostAppError> {
         if stopping || !router.shutdown.is_running() {
             self.native.cancel();
-            let mut state = self
+            return self
                 .session
-                .state
-                .lock()
-                .map_err(|_| app_detail("menu shutdown", "menu lock poisoned"))?;
-            state.installed = None;
-            if let Some(work) = state.pending.take() {
-                report_retired_install(
-                    &CallError::generation_retired(),
-                    work.caller.attempt,
-                    work.correlation,
-                );
-            }
-            return Ok(());
+                .clear_native_installation(None, "menu shutdown");
         }
         self.install_pending(router)?;
         self.dispatch_activation(router, request_close)
@@ -604,7 +615,8 @@ impl MenuMainOwner {
                 }
             });
         if !entered {
-            self.session.retire(window_owner(&caller))?;
+            self.session
+                .clear_native_installation(Some(&caller), "menu retirement")?;
         }
         result
     }
@@ -708,7 +720,8 @@ impl MenuMainOwner {
         );
         if !entered {
             self.native.cancel();
-            self.session.retire(window_owner(&owner.caller))?;
+            self.session
+                .clear_native_installation(Some(&owner.caller), "menu retirement")?;
         }
         result
     }

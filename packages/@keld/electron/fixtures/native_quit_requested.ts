@@ -67,7 +67,16 @@ LifecycleLink.connect = (async (
 ) => {
   handlers = selected;
   selected.onConnected?.(session as unknown as LifecycleLink);
-  if (mode !== "pre-ready") queueMicrotask(selected.onReady);
+  if (mode !== "pre-ready") {
+    queueMicrotask(() => {
+      selected.onReady();
+      if (mode === "same-drain" || mode === "same-drain-retired") {
+        selected.onQuitRequested?.(session as unknown as LifecycleLink);
+        selected.onQuitRequested?.(session as unknown as LifecycleLink);
+        if (mode === "same-drain-retired") admitted = false;
+      }
+    });
+  }
   return session as unknown as LifecycleLink;
 }) as typeof LifecycleLink.connect;
 process.env.KELD_APP_LINK = "controlled-model-only";
@@ -89,7 +98,20 @@ app.on("before-quit", (event: unknown) => {
 const ready = app.whenReady();
 if (mode !== "pre-ready") await ready;
 assert.ok(handlers);
-if (mode?.startsWith("scope-")) {
+if (mode === "same-drain" || mode === "same-drain-retired") {
+  if (mode === "same-drain") {
+    assert.equal(before, 1, "the same-drain intent reaches the Quit owner once");
+    await requestObserved;
+    assert.equal(requests, 1);
+    assert.ok(resolveClose);
+    resolveClose({ variant: "CloseRequested", close_seq: 1n });
+    await nested;
+  } else {
+    assert.equal(before, 0, "retirement discards the pending intent");
+    assert.equal(requests, 0);
+  }
+  assert.equal(terminals, 0);
+} else if (mode?.startsWith("scope-")) {
   snapshot.pending_close = 1n;
   const scope = captureOriginalWindowQuitScope(window);
   assert.ok(
