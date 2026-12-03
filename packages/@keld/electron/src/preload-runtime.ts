@@ -76,6 +76,7 @@ const CALLBACK_EVENT = "__keld_app_callback_data_v1";
 const CALLBACK_RESULT = "__keld_page_callback_result_v1";
 const MAX_RETAINED = 524_288;
 const MAX_KEYS = 256;
+const MAX_LOCAL_ARGUMENTS = 16; // Matches the native BoundedLocalArguments limit.
 const MAX_CALLBACKS = 60; // Four fixed method proxies share the 64 endpoint cap.
 const apply = Reflect.apply;
 const ownKeys = Reflect.ownKeys;
@@ -263,6 +264,8 @@ export function installPage(facts: PreloadFacts): void {
     define(pageApi, name, {
       enumerable: true,
       value: freeze((...args: unknown[]): void => {
+        if (ready && args.length > MAX_LOCAL_ARGUMENTS)
+          refuse("local crossing argument count exceeded");
         if (serial === 0xffffffff) refuse("local call sequence exhausted");
         const call = ++serial;
         // Early calls create no persistent Function slots or owned argument queue.
@@ -960,7 +963,7 @@ export function installApp(
       code?: string;
       message?: string;
     } = { status: "no-listener" };
-    let settleAcknowledgedResponse: (() => void) | undefined;
+    let settleTerminalResponse: (() => void) | undefined;
     try {
       const topic = event.channel;
       const args = decodeEndpointArguments(new Uint8Array(event.payload));
@@ -990,7 +993,7 @@ export function installApp(
         if (!response.error && path) {
           // Capture the admitted Host acknowledgment before user callbacks can
           // throw or mutate their arguments. They own delivery, not the stop.
-          settleAcknowledgedResponse = () => {
+          settleTerminalResponse = () => {
             if (requests.get(id) !== request) return;
             requests.delete(id);
             charged -= request.bytes;
@@ -1015,15 +1018,23 @@ export function installApp(
                 pending.watchStopped = true;
             releaseCall(request.call);
           };
-        } else if (!request.watchPath && !request.unwatchPath) {
-          // The Host result is terminal even if the application callback
-          // throws. Settle only this wrapper's captured record, never the
-          // immutable original preload's private request map.
-          settleAcknowledgedResponse = () => {
+        } else if (
+          response.error ||
+          (!request.watchPath && !request.unwatchPath)
+        ) {
+          // A refused watch or stop changes no acknowledged event owner.
+          // Settle this wrapper's request even if the original callback
+          // throws, without touching the original preload's private map.
+          settleTerminalResponse = () => {
             if (requests.get(id) !== request) return;
             requests.delete(id);
             charged -= request.bytes;
-            releaseCall(request.call);
+            if (request.watchPath) {
+              retireIdleWatchRoute(request.watchPath);
+              retireUnownedWatch(request.call);
+            } else {
+              releaseCall(request.call);
+            }
           };
         }
       }
@@ -1053,7 +1064,7 @@ export function installApp(
           }
         }
         disposition = { status: "consumed" };
-        if (topic === "mainResp" && !settleAcknowledgedResponse) {
+        if (topic === "mainResp" && !settleTerminalResponse) {
           const response = args[0] as { reqId?: unknown; error?: unknown };
           const req =
             typeof response?.reqId === "number"
@@ -1079,7 +1090,7 @@ export function installApp(
             : "original handler threw",
       };
     } finally {
-      settleAcknowledgedResponse?.();
+      settleTerminalResponse?.();
     }
     post({
       v: 2,

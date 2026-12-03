@@ -331,11 +331,13 @@ describe("original preload runtime only", () => {
     }
   });
 
-  test("an acknowledged stop retires the watcher when its original callback throws", () => {
+  test("throwing callbacks release refused requests without retiring the acknowledged watcher", () => {
     const f = fixture();
     try {
       const path = "/test/watch-callback-failure.xml";
       const released: number[] = [];
+      let events = 0;
+      let refusedEvents = 0;
       f.page.document.addEventListener(
         "__keld_page_refusal_data_v1",
         (event) => {
@@ -346,11 +348,14 @@ describe("original preload runtime only", () => {
         action: string,
         success: () => void,
         failure: () => void,
+        listener = () => {
+          events++;
+        },
       ) {
         const call = f.call(
           "request",
           action === "watchFile"
-            ? { action, path, listener: () => {} }
+            ? { action, path, listener }
             : { action, path },
           success,
           failure,
@@ -374,13 +379,34 @@ describe("original preload runtime only", () => {
           2,
         ).disposition,
       ).toMatchObject({ status: "refused", message: "page callback failure" });
-      expect(released).not.toContain(watch.call);
-      const stopped = request("unwatchFile", throwing, noop);
+      expect(released).toEqual([failedStop.call]);
+      const denied = request(
+        "watchFile",
+        noop,
+        throwing,
+        () => refusedEvents++,
+      );
       expect(
-        f.event("mainResp", [{ reqId: stopped.reqId, data: true }], 3)
+        f.event("mainResp", [{ reqId: denied.reqId, error: "not replaced" }], 3)
           .disposition,
       ).toMatchObject({ status: "refused", message: "page callback failure" });
-      expect(released).toEqual([watch.call, stopped.call]);
+      expect(released).toEqual([failedStop.call, denied.call]);
+      expect(
+        f.event("fileChanged", [{ path, curr: 1, prev: 0 }], 4).disposition,
+      ).toEqual({ status: "consumed" });
+      expect(events).toBe(1);
+      expect(refusedEvents).toBe(0);
+      const stopped = request("unwatchFile", throwing, noop);
+      expect(
+        f.event("mainResp", [{ reqId: stopped.reqId, data: true }], 5)
+          .disposition,
+      ).toMatchObject({ status: "refused", message: "page callback failure" });
+      expect(released).toEqual([
+        failedStop.call,
+        denied.call,
+        watch.call,
+        stopped.call,
+      ]);
     } finally {
       f.restore();
     }
@@ -740,6 +766,25 @@ describe("original preload runtime only", () => {
             ],
           ],
         },
+      ]);
+    } finally {
+      f.restore();
+    }
+  });
+  test("page argument bound rejects before reserving a call slot", () => {
+    const f = fixture();
+    try {
+      const page = f.page.electron as {
+        sendMessage: (...args: unknown[]) => void;
+      };
+      const accepted = Array.from({ length: 16 }, (_, index) => index);
+      expect(() => page.sendMessage(...accepted, () => {})).toThrow(
+        "local crossing argument count exceeded",
+      );
+      expect(f.pageMessages).toHaveLength(0);
+      page.sendMessage(...accepted);
+      expect(f.pageMessages).toEqual([
+        expect.objectContaining({ call: 1, args: accepted }),
       ]);
     } finally {
       f.restore();
