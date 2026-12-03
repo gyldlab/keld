@@ -69,6 +69,12 @@ LifecycleLink.connect = (async (
   selected.onConnected?.(session as unknown as LifecycleLink);
   if (mode !== "pre-ready") {
     queueMicrotask(() => {
+      const current = session as unknown as LifecycleLink;
+      selected.onRawReady?.(current);
+      if (mode === "same-drain-intents-replay-gap") {
+        selected.onReopenRequested?.(current);
+        selected.onOpenFileRequested?.(current, "/private/tmp/replay.drawio");
+      }
       selected.onReady();
       if (mode === "same-drain" || mode === "same-drain-retired") {
         selected.onQuitRequested?.(session as unknown as LifecycleLink);
@@ -106,7 +112,7 @@ app.on("before-quit", (event: unknown) => {
   if (mode === "veto") (event as { preventDefault(): void }).preventDefault();
 });
 const sameDrainEffects: unknown[] = [];
-if (mode?.startsWith("same-drain-intents")) {
+function registerIntentListeners() {
   app.on("activate", (_event: unknown, visible: unknown) => {
     assert.equal(app.isReady(), true);
     sameDrainEffects.push(["activate", visible]);
@@ -118,21 +124,51 @@ if (mode?.startsWith("same-drain-intents")) {
   });
 }
 const ready = app.whenReady();
+if (mode?.startsWith("same-drain-intents")) {
+  if (mode === "same-drain-intents-late-listener")
+    void ready.then(registerIntentListeners);
+  else registerIntentListeners();
+}
 if (mode !== "pre-ready") await ready;
 assert.ok(handlers);
+if (mode === "same-drain-intents-late-listener") {
+  assert.deepEqual(
+    sameDrainEffects,
+    [],
+    "delivery precedes Ready continuations",
+  );
+  handlers.onOpenFileRequested?.(
+    session as unknown as LifecycleLink,
+    "/private/tmp/after-ready.drawio",
+  );
+}
+if (mode === "same-drain-intents-ended-after-ready")
+  handlers.onLinkDead(new Error("KELD-IPC-004: controlled retirement"));
+// The Ready continuations precede the single deferred intent delivery task.
+if (mode !== "pre-ready")
+  await new Promise<void>((resolve) => setImmediate(resolve));
 if (mode?.startsWith("same-drain-intents")) {
+  const baseEffects = [
+    ["activate", false],
+    ["open-file", "/private/tmp/first.drawio"],
+    ["activate", false],
+    ["open-file", "/private/tmp/second.drawio"],
+  ];
   assert.deepEqual(
     sameDrainEffects,
     mode === "same-drain-intents"
-      ? [
-          ["activate", false],
-          ["open-file", "/private/tmp/first.drawio"],
-          ["activate", false],
-          ["open-file", "/private/tmp/second.drawio"],
-        ]
-      : mode === "same-drain-intents-observer-retires"
-        ? [["activate", false]]
-        : [],
+      ? baseEffects
+      : mode === "same-drain-intents-replay-gap"
+        ? [
+            ["activate", false],
+            ["open-file", "/private/tmp/replay.drawio"],
+            ...baseEffects,
+          ]
+        : mode === "same-drain-intents-late-listener"
+          ? [...baseEffects, ["open-file", "/private/tmp/after-ready.drawio"]]
+          : mode === "same-drain-intents-observer-retires"
+            ? [["activate", false]]
+            : [],
   );
   assert.equal(requests, 0);
   assert.equal(terminals, 0);

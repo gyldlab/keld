@@ -58,6 +58,7 @@ import {
 // Do not consult a replaceable global when committing public Ready after the
 // remaining authenticated WorkerLink records in the current task.
 const intrinsicQueueMicrotask = queueMicrotask;
+const intrinsicSetImmediate = setImmediate;
 let runtimeInitPayload: Uint8Array | undefined;
 /** Internal cold preload entry: captures before any link attempt or user entry. */
 export function preloadRuntimeProcessFacts(versions: unknown): Promise<void> {
@@ -214,15 +215,17 @@ let readyWaiters: ReadyWaiter[] = [];
  */
 let linkPromise: Promise<LifecycleLink> | undefined;
 let connectedLink: LifecycleLink | undefined;
+let rawReadySession: LifecycleLink | undefined;
 type NativeIntent =
   | { kind: "quit-requested" | "reopen-requested" }
   | { kind: "open-file-requested"; path: string };
-// Only the raw-Ready/public-Ready gap can retain intents. Bound this slice by
-// the existing WorkerLink ring budgets; no replay of an ended session.
+// One bounded owner from authenticated raw Ready through replay and public
+// Ready continuations. Later intents join the same FIFO until it drains.
 const pendingNativeIntents = stateMap<number, NativeIntent>();
 let pendingNativeSession: LifecycleLink | undefined;
 let pendingNativeBytes = 0;
 let pendingNativeQuit = false;
+let nativeIntentDeliveryReady = false;
 
 function clearPendingNativeIntents(): void {
   stateMapClear(pendingNativeIntents);
@@ -311,18 +314,34 @@ function onHostReady(): void {
     const waiters = readyWaiters;
     readyWaiters = [];
     for (const waiter of waiters) waiter.resolve();
-    const pendingSession = pendingNativeSession;
-    const pending = stateMapValues(pendingNativeIntents);
-    clearPendingNativeIntents();
-    if (pendingSession) {
-      for (let index = 0; index < pending.length; index += 1)
-        dispatchNativeIntent(pendingSession, pending[index]!);
-    }
+    intrinsicSetImmediate(flushNativeIntents);
     // Late Electron imports get a one-shot authenticated mirror catch-up.
     for (const catchUp of [...readyWindowCatchUps]) {
       setImmediate(() => safelyCatchUpWindow(catchUp));
     }
   });
+}
+
+function flushNativeIntents(): void {
+  if (!hostReady || linkDead !== undefined) {
+    clearPendingNativeIntents();
+    return;
+  }
+  const session = pendingNativeSession;
+  if (!session) {
+    nativeIntentDeliveryReady = true;
+    return;
+  }
+  // Release the queue before calling application code; no retired session
+  // may dispatch. Ready promise continuations have run before this task.
+  const pending = stateMapValues(pendingNativeIntents);
+  clearPendingNativeIntents();
+  for (let index = 0; index < pending.length; index += 1)
+    dispatchNativeIntent(session, pending[index]!);
+  // Reentrant transport delivery during a callback joins the same FIFO.
+  // Do not overtake the detached batch or spin indefinitely in user code.
+  if (pendingNativeSession) intrinsicSetImmediate(flushNativeIntents);
+  else nativeIntentDeliveryReady = true;
 }
 
 function safelyCatchUpWindow(catchUp: () => void): void {
@@ -361,9 +380,13 @@ function receiveNativeIntent(
   session: LifecycleLink,
   intent: NativeIntent,
 ): void {
-  if (currentOriginalWindowSession(hostReady || nativeReadyQueued) !== session)
+  if (
+    currentOriginalWindowSession(
+      hostReady || nativeReadyQueued || rawReadySession === session,
+    ) !== session
+  )
     return;
-  if (!hostReady) {
+  if (!nativeIntentDeliveryReady) {
     // Only Quit coalesces. Reopen and file-open retain their authenticated
     // arrival order and payloads, including multiple distinct file requests.
     if (pendingNativeSession !== session) clearPendingNativeIntents();
@@ -458,6 +481,7 @@ export function onNativeQuitRequested(listener: () => void): Unsubscribe {
 }
 function failReadyWaiters(err: Error): void {
   clearPendingNativeIntents();
+  rawReadySession = undefined;
   linkDead = err;
   const waiters = readyWaiters;
   readyWaiters = [];
@@ -488,6 +512,10 @@ function ensureLink(): Promise<LifecycleLink> {
   linkPromise = LifecycleLink.connect(
     envLink,
     {
+      onRawReady: (session) => {
+        if (connectedLink === session && linkDead === undefined)
+          rawReadySession = session;
+      },
       onReady: onHostReady,
       onLastWindowClosed,
       onQuitRequested: onHostQuitRequested,
@@ -495,6 +523,7 @@ function ensureLink(): Promise<LifecycleLink> {
       onOpenFileRequested: onHostOpenFileRequested,
       onConnected: (session) => {
         connectedLink = session;
+        if (rawReadySession !== session) rawReadySession = undefined;
         if (pendingNativeSession !== session) clearPendingNativeIntents();
       },
       onWindowFact,
@@ -514,7 +543,7 @@ function ensureLink(): Promise<LifecycleLink> {
   ).catch((err: unknown) => {
     // The first connect failure is sticky: its typed error answers every
     // later `whenReady` and `quit`.
-    if (err instanceof Error) linkDead ??= err;
+    if (err instanceof Error && linkDead === undefined) failReadyWaiters(err);
     throw err;
   });
   ignoreIfUnawaited(linkPromise);

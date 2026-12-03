@@ -98,6 +98,8 @@ export type LifecycleHandler = {
   /** Endpoint consumer of native-stamped facts; never an authority minter. */
   onCompatEvent?: CompatConsumer;
   onCompatError?: (error: unknown) => void;
+  /** Authenticated Host Ready, before replay and public Ready publication. */
+  onRawReady?: (session: LifecycleLink) => void;
   onReady: () => void;
   onLastWindowClosed: () => void;
   /** Scoped Host intent; the captured live session is rechecked by the consumer. */
@@ -288,20 +290,21 @@ export class LifecycleLink {
       const event = decodeEvent(payload);
       if (event === "ready") {
         rawReady = true;
+        handlers.onRawReady?.(session);
         maybePublishReady();
       } else if (event === "quit-requested") {
         // A buffered old/terminal event cannot become a successor's app effect.
         // The API owner additionally selects the exact original composition.
-        if (readyPublished && session.windowAdmissionOpen)
+        if (rawReady && session.windowAdmissionOpen)
           handlers.onQuitRequested?.(session);
       } else if (event === "reopen-requested") {
-        if (readyPublished && session.windowAdmissionOpen)
+        if (rawReady && session.windowAdmissionOpen)
           handlers.onReopenRequested?.(session);
       } else if (
         typeof event === "object" &&
         event.kind === "open-file-requested"
       ) {
-        if (readyPublished && session.windowAdmissionOpen)
+        if (rawReady && session.windowAdmissionOpen)
           handlers.onOpenFileRequested?.(session, event.path);
       } else {
         session.#dispatchedLastWindowClosed += 1;
