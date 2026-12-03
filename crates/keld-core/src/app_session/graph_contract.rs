@@ -711,7 +711,7 @@ fn validate_graph_shape(bytes: &[u8]) -> Result<GraphDocument, HostAppError> {
     Ok(doc)
 }
 
-fn read_hash(mut file: File) -> Result<([u8; 32], u64), HostAppError> {
+fn read_hash(mut file: impl std::io::Read) -> Result<([u8; 32], u64), HostAppError> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; BUFFER_BYTES].into_boxed_slice();
     let mut bytes = 0_u64;
@@ -1715,6 +1715,30 @@ impl AdmittedStageGraph {
         &self,
         absolute_selector: &Path,
     ) -> Result<Vec<u8>, HostAppError> {
+        self.check_selected_preload(absolute_selector, |file| {
+            let bytes = read_bounded(file, MAX_SELECTED_PRELOAD_BYTES, "selected preload")?;
+            let count = bytes.len() as u64;
+            let digest = Sha256::digest(&bytes).into();
+            Ok((bytes, digest, count))
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn revalidate_selected_preload(
+        &self,
+        absolute_selector: &Path,
+    ) -> Result<(), HostAppError> {
+        self.check_selected_preload(absolute_selector, |file| {
+            let (digest, count) = read_hash(file.take(MAX_SELECTED_PRELOAD_BYTES as u64 + 1))?;
+            Ok(((), digest, count))
+        })
+    }
+
+    fn check_selected_preload<T>(
+        &self,
+        absolute_selector: &Path,
+        read: impl FnOnce(File) -> Result<(T, [u8; 32], u64), HostAppError>,
+    ) -> Result<T, HostAppError> {
         let selected_source = self.selected_source()?;
         let selected = absolute_selector
             .to_str()
@@ -1770,21 +1794,24 @@ impl AdmittedStageGraph {
         let retained_file = file
             .try_clone()
             .map_err(|source| graph_error("preload identity", source))?;
-        let bytes = read_bounded(file, MAX_SELECTED_PRELOAD_BYTES, "selected preload")?;
+        let (value, digest, count) = read(file)?;
         let after = retained_file
             .metadata()
             .map_err(|source| graph_error("preload identity", source))?;
         let from_path = fs::symlink_metadata(self.root.join(&selected_source.preload_path))
             .map_err(|source| graph_error("preload identity", source))?;
-        let digest: [u8; 32] = Sha256::digest(&bytes).into();
-        if bytes.len() as u64 != row.size
+        if count != row.size
             || digest != selected_source.preload_sha256
+            || !self
+                .selected_file_identities
+                .as_ref()
+                .is_some_and(|(_, admitted)| same_identity(&before, admitted))
             || !same_identity(&before, &after)
             || !same_identity(&before, &from_path)
         {
             return Err(graph_error("preload identity", "selected preload changed"));
         }
-        Ok(bytes)
+        Ok(value)
     }
 
     /// Select the canonical installed transport from this admitted graph.

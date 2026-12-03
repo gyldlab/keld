@@ -386,6 +386,8 @@ pub enum RendererBridgeOperation {
     Send {
         /// Exact literal channel.
         channel: String,
+        /// Native original invocation which owns the preflight reservation.
+        invocation_id: u32,
     },
     /// Original app-world consumer completed an addressed event.
     Consumed {
@@ -1870,37 +1872,48 @@ fn handle_compat_message(
     text: &str,
 ) -> Result<(), WvError> {
     let ivars = handler.ivars();
-    let facts = ivars
-        .app
-        .as_ref()
-        .and_then(|app| app.borrow().document.borrow().source_binding())
-        .map(|source| capture_native_message_facts(frame, webview, &source))
-        .transpose();
-    let facts = facts?;
-    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-    if ivars.role == HandlerRole::App
-        && let Some(facts) = &facts
-    {
-        match fixture_origin_probe(handler, text, facts) {
-            Ok(true) => return Ok(()),
-            Ok(false) => {}
-            Err(error) => return Err(error),
-        }
+    let capture_facts = || {
+        ivars
+            .app
+            .as_ref()
+            .and_then(|app| app.borrow().document.borrow().source_binding())
+            .map(|source| capture_native_message_facts(frame, webview, &source))
+            .transpose()
+    };
+    if ivars.role != HandlerRole::App {
+        let facts = capture_facts()?;
+        let envelope = decode_wv_link_for_mode(text.as_bytes(), WvLinkMode::CompatV2)
+            .map_err(|reason| bridge_error(reject_detail(reason)))?;
+        return handle_compat_envelope(handler, webview, envelope, facts);
     }
-    if ivars.role == HandlerRole::App {
-        decode_app_wv_link(text.as_bytes())
-            .map_err(|reason| bridge_error(reject_detail(reason)))
-            .and_then(|input| match input {
-                AppWvLinkEnvelope::Transport(envelope) => {
-                    handle_compat_envelope(handler, webview, envelope, facts)
-                }
-                AppWvLinkEnvelope::Call(call) => handle_app_call(handler, webview, call, facts),
-                local => handle_app_control(handler, webview, local),
-            })
-    } else {
-        decode_wv_link_for_mode(text.as_bytes(), WvLinkMode::CompatV2)
-            .map_err(|reason| bridge_error(reject_detail(reason)))
-            .and_then(|envelope| handle_compat_envelope(handler, webview, envelope, facts))
+
+    let input = decode_app_wv_link(text.as_bytes());
+    // Terminal receipts independently prove retained custody. Keep native
+    // frame binding, but do not acquire fresh source-data credit to finish.
+    let input = match input {
+        Ok(AppWvLinkEnvelope::Transport(envelope @ WvLinkEnvelope::Consumed { .. })) => {
+            check_native_message_frame(frame, webview)?;
+            return handle_compat_envelope(handler, webview, envelope, None);
+        }
+        Ok(control @ AppWvLinkEnvelope::CallFinished { .. }) => {
+            check_native_message_frame(frame, webview)?;
+            return handle_app_control(handler, webview, control);
+        }
+        input => input,
+    };
+    let facts = capture_facts()?;
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    if let Some(facts) = &facts
+        && fixture_origin_probe(handler, text, facts)?
+    {
+        return Ok(());
+    }
+    match input.map_err(|reason| bridge_error(reject_detail(reason)))? {
+        AppWvLinkEnvelope::Transport(envelope) => {
+            handle_compat_envelope(handler, webview, envelope, facts)
+        }
+        AppWvLinkEnvelope::Call(call) => handle_app_call(handler, webview, call, facts),
+        local => handle_app_control(handler, webview, local),
     }
 }
 
@@ -2978,7 +2991,10 @@ fn send_compat_message(
     let mut request = request_for_lease(
         lease.clone(),
         message.get(),
-        RendererBridgeOperation::Send { channel },
+        RendererBridgeOperation::Send {
+            channel,
+            invocation_id: active.id,
+        },
         payload,
     );
     request.native_facts = facts;
@@ -4300,15 +4316,11 @@ impl NativeMessageFacts {
     }
 }
 
-/// Capture only an actual callback's checked main frame on the `AppKit` UI owner.
-/// The caller separately verifies receiving controller/content-world and live
-/// document credentials. `WKFrameInfo` is transient, never frame identity.
-#[allow(unsafe_code)] // Exact GH540 UI-only native frame/origin getters.
-pub(super) fn capture_native_message_facts(
+#[allow(unsafe_code)] // UI-only native frame and view getters.
+fn check_native_message_frame(
     frame: &WKFrameInfo,
     expected_view: &WKWebView,
-    source: &Arc<super::AdmittedWebAppSource>,
-) -> Result<NativeMessageFacts, WvError> {
+) -> Result<(), WvError> {
     // SAFETY: live WKFrameInfo borrowed only for this actual UI callback.
     if !unsafe { frame.isMainFrame() } {
         return Err(bridge_error("native message frame is not main frame"));
@@ -4319,6 +4331,19 @@ pub(super) fn capture_native_message_facts(
     if !std::ptr::eq(actual_view.as_ref(), expected_view) {
         return Err(bridge_error("native frame belongs to another view"));
     }
+    Ok(())
+}
+
+/// Capture only an actual callback's checked main frame on the `AppKit` UI owner.
+/// The caller separately verifies receiving controller/content-world and live
+/// document credentials. `WKFrameInfo` is transient, never frame identity.
+#[allow(unsafe_code)] // Exact GH540 UI-only native frame/origin getters.
+pub(super) fn capture_native_message_facts(
+    frame: &WKFrameInfo,
+    expected_view: &WKWebView,
+    source: &Arc<super::AdmittedWebAppSource>,
+) -> Result<NativeMessageFacts, WvError> {
+    check_native_message_frame(frame, expected_view)?;
     // SAFETY: actual same-frame request metadata, not a body/page-supplied URI.
     let request = unsafe { frame.request() };
     let url = request
