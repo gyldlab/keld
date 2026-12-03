@@ -1055,7 +1055,7 @@ jobs:
   # language that skipped and an unselected one that ran.
   codeql-rust:
     name: CodeQL (rust)
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: changes
     if: ${{ !cancelled() && (needs.changes.outputs.codeql_rust == 'true' || (github.event_name == 'push' && needs.changes.result != 'success')) }}
@@ -1071,7 +1071,12 @@ jobs:
           toolchain: 1.99.1
       # Rust none mode still executes build.rs/proc macros. Keep this on hosted
       # pull_request runners without secrets or repository write permission.
-      # macOS avoids another GTK apt lane; this is not all-OS containment proof.
+      # Preserve the reviewed Apple ARM64 analysis target without a macOS runner.
+      # Evidence: hosted comparison 46932178436; not all-OS containment proof.
+      - name: Prepare macOS analysis target
+        run: |
+          rustup target add aarch64-apple-darwin
+          echo 'CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET=aarch64-apple-darwin' >> "$GITHUB_ENV"
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
         with:
