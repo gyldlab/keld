@@ -75,6 +75,16 @@ LifecycleLink.connect = (async (
         selected.onQuitRequested?.(session as unknown as LifecycleLink);
         if (mode === "same-drain-retired") admitted = false;
       }
+      if (mode?.startsWith("same-drain-intents")) {
+        const current = session as unknown as LifecycleLink;
+        selected.onReopenRequested?.(current);
+        selected.onOpenFileRequested?.(current, "/private/tmp/first.drawio");
+        selected.onReopenRequested?.(current);
+        selected.onOpenFileRequested?.(current, "/private/tmp/second.drawio");
+        if (mode === "same-drain-intents-retired") admitted = false;
+        if (mode === "same-drain-intents-replaced")
+          selected.onConnected?.({ ...session } as unknown as LifecycleLink);
+      }
     });
   }
   return session as unknown as LifecycleLink;
@@ -95,10 +105,38 @@ app.on("before-quit", (event: unknown) => {
   nested = app.quit();
   if (mode === "veto") (event as { preventDefault(): void }).preventDefault();
 });
+const sameDrainEffects: unknown[] = [];
+if (mode?.startsWith("same-drain-intents")) {
+  app.on("activate", (_event: unknown, visible: unknown) => {
+    assert.equal(app.isReady(), true);
+    sameDrainEffects.push(["activate", visible]);
+    if (mode === "same-drain-intents-observer-retires") admitted = false;
+  });
+  app.on("open-file", (_event: unknown, path: unknown) => {
+    assert.equal(app.isReady(), true);
+    sameDrainEffects.push(["open-file", path]);
+  });
+}
 const ready = app.whenReady();
 if (mode !== "pre-ready") await ready;
 assert.ok(handlers);
-if (mode === "same-drain" || mode === "same-drain-retired") {
+if (mode?.startsWith("same-drain-intents")) {
+  assert.deepEqual(
+    sameDrainEffects,
+    mode === "same-drain-intents"
+      ? [
+          ["activate", false],
+          ["open-file", "/private/tmp/first.drawio"],
+          ["activate", false],
+          ["open-file", "/private/tmp/second.drawio"],
+        ]
+      : mode === "same-drain-intents-observer-retires"
+        ? [["activate", false]]
+        : [],
+  );
+  assert.equal(requests, 0);
+  assert.equal(terminals, 0);
+} else if (mode === "same-drain" || mode === "same-drain-retired") {
   if (mode === "same-drain") {
     assert.equal(
       before,
