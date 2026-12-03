@@ -57,12 +57,13 @@ test("boot milestones survive the ordinary diagnostic report budget", () => {
   assert.equal(reports.length, 16);
   assert.equal(reports[0].phase, "bound");
   assert.deepEqual(
-    reports.slice(-2).map(({ phase, dom_loaded, loaded }) => [
-      phase,
-      dom_loaded,
-      loaded,
-    ]),
-    [["dom", true, false], ["load", true, true]],
+    reports
+      .slice(-2)
+      .map(({ phase, dom_loaded, loaded }) => [phase, dom_loaded, loaded]),
+    [
+      ["dom", true, false],
+      ["load", true, true],
+    ],
   );
   assert(reports.some(({ phase }) => phase === "page"));
   assert(reports.some(({ phase }) => phase === "resource-error"));
