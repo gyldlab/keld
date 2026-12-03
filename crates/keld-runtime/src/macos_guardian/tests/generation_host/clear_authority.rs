@@ -111,6 +111,20 @@ setInterval(() => {}, 1000);
     group
 }
 
+fn reap_bun_before_deadline(leader: &mut NativeChildOwner) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = leader.try_wait().expect("inspect exact Bun exit") {
+            return status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "exact Bun did not exit before the CLEAR test deadline"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn descendant_gone(pid: i32) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while kill(Pid::from_raw(pid), None) != Err(Errno::ESRCH) {
@@ -294,10 +308,7 @@ fn exercise_clear_absence_witness(reap_before_ack: bool) {
         // SIGKILL may be delivered, but this real OS parent deliberately retains
         // the direct child's zombie. Only actual disappearance may mint proof.
         let _error = assert_unreaped_clear_refusal(&mut guardian, host_worker, &updates_rx);
-        let _ = owned
-            .leader
-            .wait()
-            .expect("test parent now reaps its exact Bun");
+        let _ = reap_bun_before_deadline(&mut owned.leader);
         descendant_gone(descendant);
         return;
     }
@@ -305,7 +316,7 @@ fn exercise_clear_absence_witness(reap_before_ack: bool) {
     // This early-CLEAR adversary instead waits while Host's fail-safe kills,
     // then reaps before releasing the test fence at the actual signal boundary.
     // The production absence check is intentionally not a wait for a live leader.
-    let leader_status = owned.leader.wait().expect("host cleared native Bun group");
+    let leader_status = reap_bun_before_deadline(&mut owned.leader);
     descendant_gone(descendant);
     reaped_tx
         .send(())

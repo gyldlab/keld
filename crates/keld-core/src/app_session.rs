@@ -2785,7 +2785,6 @@ fn run_app(
             Ok::<_, HostAppError>(prepared.with_runtime_versions(versions.clone()))
         })
         .transpose()?;
-
     // The installed original source belongs to Core's managed-window router,
     // not Wv's legacy initial-resource slot. Preserve that exact admission for
     // the UI-loop native lifecycle route before transferring source custody.
@@ -7737,25 +7736,27 @@ impl PrimaryRouterHandle {
     }
 
     #[cfg(target_os = "macos")]
-    fn retire_auth_for_quit(&self, attempt: u32) -> Result<(), HostAppError> {
-        self.auth.as_ref().map_or(Ok(()), |auth| {
-            let retired = (|| {
-                let mut current = self
-                    .current
-                    .lock()
-                    .map_err(|_| app_detail("auth Quit", "generation lock poisoned"))?;
-                self.answer_pending_calls_locked(
-                    &mut current,
-                    attempt,
-                    &CallError::generation_retired(),
-                );
-                auth.retire(attempt)
-            })();
-            // Close physical admission even when the caller bookkeeping failed.
+    fn retire_pending_for_quit(&self, attempt: u32) -> Result<(), HostAppError> {
+        let retired = (|| {
+            let mut current = self
+                .current
+                .lock()
+                .map_err(|_| app_detail("pending calls at Quit", "generation lock poisoned"))?;
+            self.answer_pending_calls_locked(
+                &mut current,
+                attempt,
+                &CallError::generation_retired(),
+            );
+            self.auth
+                .as_ref()
+                .map_or(Ok(()), |auth| auth.retire(attempt))
+        })();
+        if let Some(auth) = &self.auth {
+            // Close physical admission even when caller bookkeeping failed.
             // Native stop/poll remains the sole proof of physical drain.
             auth.stop_tail();
-            retired
-        })
+        }
+        retired
     }
 
     fn lifecycle_quit(
@@ -7877,7 +7878,7 @@ impl PrimaryRouterHandle {
         }
         window_end?;
         #[cfg(target_os = "macos")]
-        let auth_retirement = self.retire_auth_for_quit(attempt);
+        let auth_retirement = self.retire_pending_for_quit(attempt);
         #[cfg(not(target_os = "macos"))]
         let auth_retirement = Ok(());
         if let Err(fs_error) = self.quiesce_and_drain_fs() {

@@ -378,7 +378,7 @@ describe("original preload runtime only", () => {
           [{ reqId: failedStop.reqId, error: "not stopped" }],
           2,
         ).disposition,
-      ).toMatchObject({ status: "refused", message: "page callback failure" });
+      ).toMatchObject({ status: "refused", message: "original handler threw" });
       expect(released).toEqual([failedStop.call]);
       const denied = request(
         "watchFile",
@@ -389,7 +389,7 @@ describe("original preload runtime only", () => {
       expect(
         f.event("mainResp", [{ reqId: denied.reqId, error: "not replaced" }], 3)
           .disposition,
-      ).toMatchObject({ status: "refused", message: "page callback failure" });
+      ).toMatchObject({ status: "refused", message: "original handler threw" });
       expect(released).toEqual([failedStop.call, denied.call]);
       expect(
         f.event("fileChanged", [{ path, curr: 1, prev: 0 }], 4).disposition,
@@ -400,7 +400,7 @@ describe("original preload runtime only", () => {
       expect(
         f.event("mainResp", [{ reqId: stopped.reqId, data: true }], 5)
           .disposition,
-      ).toMatchObject({ status: "refused", message: "page callback failure" });
+      ).toMatchObject({ status: "refused", message: "original handler threw" });
       expect(released).toEqual([
         failedStop.call,
         denied.call,
@@ -767,6 +767,25 @@ describe("original preload runtime only", () => {
           ],
         },
       ]);
+    } finally {
+      f.restore();
+    }
+  });
+  test("page crossing shares one UTF-8 budget across keys and values", () => {
+    const f = fixture();
+    try {
+      const page = f.page.electron as {
+        sendMessage: (...args: unknown[]) => void;
+      };
+      const label = "é".repeat(32_767);
+      page.sendMessage({ [label]: "ab" });
+      expect(f.pageMessages).toHaveLength(1);
+      expect(() => page.sendMessage(() => {}, { [label]: "abc" })).toThrow(
+        "local crossing data bound exceeded",
+      );
+      expect(f.pageMessages).toHaveLength(1);
+      page.sendMessage("subsequent request", () => {});
+      expect(f.pageMessages).toHaveLength(2);
     } finally {
       f.restore();
     }

@@ -357,6 +357,21 @@ pub struct WkWebViewEngine {
     startup: Arc<Mutex<StartupTrace>>,
 }
 
+fn original_facade_quit_route(
+    ready_trigger: AppReadyTrigger,
+    host_init_emitted: bool,
+    installed_original_facade: bool,
+    selected_initial_resource: bool,
+) -> bool {
+    if installed_original_facade {
+        native_original_lifecycle_ready(ready_trigger, host_init_emitted, true)
+    } else {
+        // Preserve the existing legacy initial-resource Quit route. Reopen
+        // and OpenFile still require the explicit installed composition.
+        ready_trigger == AppReadyTrigger::HostInitialized && selected_initial_resource
+    }
+}
+
 impl fmt::Debug for WkWebViewEngine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WkWebViewEngine")
@@ -1058,8 +1073,12 @@ impl WkWebViewEngine {
                         }
                     }
                     Event::UserEvent(WkUserEvent::NativeQuitRequested) => {
-                        if native_original_lifecycle_ready(ready_trigger, host_init_emitted, original_lifecycle_admitted)
-                        {
+                        if original_facade_quit_route(
+                            ready_trigger,
+                            host_init_emitted,
+                            original_lifecycle_admitted,
+                            selected_resource.is_some(),
+                        ) {
                             native_quit.consume_intent();
                             // Preserve the AppKit veto. The existing app Quit
                             // owner decides how to close or settle; no native
@@ -2049,6 +2068,49 @@ mod original_document_destroy_admission_tests {
         );
         assert!(!admission.try_accept_on_ui());
         assert!(!admission.cancel_before_admission());
+    }
+}
+
+#[cfg(test)]
+mod native_quit_route_tests {
+    use super::{AppReadyTrigger, original_facade_quit_route};
+
+    #[test]
+    fn installed_original_facade_routes_quit_without_a_preselected_view_source() {
+        assert!(original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            true,
+            true,
+            false,
+        ));
+        assert!(!original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            false,
+            true,
+            true,
+        ));
+    }
+
+    #[test]
+    fn native_quit_route_preserves_fixture_and_other_composition_boundaries() {
+        assert!(original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            false,
+            false,
+            true,
+        ));
+        assert!(!original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            true,
+            false,
+            false,
+        ));
+        assert!(!original_facade_quit_route(
+            AppReadyTrigger::NavigationReady,
+            true,
+            true,
+            true,
+        ));
     }
 }
 

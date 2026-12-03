@@ -122,6 +122,9 @@ fn failed_actual_subscribed_reply_never_installs_availability() {
         &payload,
     )
     .expect("actual Subscribe CALL");
+    // Bound the reader if a regression swallows the expected writer failure.
+    peer.shutdown(std::net::Shutdown::Write)
+        .expect("finish fixture peer input");
     let reader_handle = handle.clone();
     let worker = std::thread::spawn(move || {
         super::super::read_primary_frames(&mut reader, &reader_handle, &caller)

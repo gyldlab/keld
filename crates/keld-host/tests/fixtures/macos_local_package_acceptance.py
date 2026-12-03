@@ -412,6 +412,9 @@ def cleanup_verified_roles(evidence: Evidence, install_root: pathlib.Path) -> No
     A partial unproven chain is recorded as a blocker, not guessed or killed.
     """
     witnesses = list(reversed(evidence.owned_roles))
+    if not witnesses:
+        evidence.record(step="failure-cleanup-unverified", observed_roles=0)
+        return
     for signo in (signal.SIGTERM, signal.SIGKILL):
         for fact in witnesses:
             if not pathlib.Path(fact.executable).is_relative_to(install_root):
