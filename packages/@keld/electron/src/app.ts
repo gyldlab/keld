@@ -45,6 +45,8 @@ const listeners = stateMap<string, AppListener[]>();
 // window access; this immutable hint only selects the fail-closed Quit policy.
 let readyEventEmitted = false;
 let readyObservation: Promise<void> | undefined;
+let stopNativeReopen: (() => void) | undefined;
+let stopNativeOpenFile: (() => void) | undefined;
 
 function emit(event: string, ...args: unknown[]): boolean {
   const snapshot = stateMapGet(listeners, event);
@@ -111,7 +113,16 @@ function removeAppListener(event: string, listener: AppListener): void {
       break;
     }
   }
-  if (list.length === 0) stateMapDelete(listeners, event);
+  if (list.length === 0) {
+    stateMapDelete(listeners, event);
+    if (event === "activate") {
+      stopNativeReopen?.();
+      stopNativeReopen = undefined;
+    } else if (event === "open-file") {
+      stopNativeOpenFile?.();
+      stopNativeOpenFile = undefined;
+    }
+  }
 }
 
 // A `window-all-closed` listener that does not quit keeps the app alive, except at a
@@ -303,26 +314,32 @@ onNativeQuitRequested(() => {
     }
   });
 });
-// Native sources are the actual admitted Tao events, never facade-generated
-// readiness or a user-supplied path. No default operation grants file access.
-onNativeReopenRequested(() => {
-  emit("activate", { preventDefault() {} }, false);
-});
-onNativeOpenFileRequested((path) => {
-  let prevented = false;
-  emit(
-    "open-file",
-    {
-      get defaultPrevented() {
-        return prevented;
-      },
-      preventDefault() {
-        prevented = true;
-      },
-    },
-    path,
-  );
-});
+// Importing the facade is not application listener enrollment. Register the
+// bridge only while the actual user-facing event has a consumer. The existing
+// API owner retains startup intents until enrollment; no default file grant.
+function enrollNativeDataListener(event: string): void {
+  if (event === "activate" && stopNativeReopen === undefined) {
+    stopNativeReopen = onNativeReopenRequested(() => {
+      emit("activate", { preventDefault() {} }, false);
+    });
+  } else if (event === "open-file" && stopNativeOpenFile === undefined) {
+    stopNativeOpenFile = onNativeOpenFileRequested((path) => {
+      let prevented = false;
+      emit(
+        "open-file",
+        {
+          get defaultPrevented() {
+            return prevented;
+          },
+          preventDefault() {
+            prevented = true;
+          },
+        },
+        path,
+      );
+    });
+  }
+}
 // `name` and `isPackaged` are defined below as non-enumerable accessors, as
 // Electron defines them; literal getters would be enumerable and make a spread
 // or JSON.stringify of `app` throw.
@@ -357,6 +374,7 @@ export const app = defineSessionFactAccessors({
     const list = stateMapGet(listeners, event) ?? [];
     list.push(listener);
     stateMapSet(listeners, event, list);
+    enrollNativeDataListener(event);
     if (event === "ready") ignoreIfUnawaited(observeReady());
   },
 

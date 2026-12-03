@@ -74,6 +74,8 @@ const modes = [
   "same-drain-intents-late-listener",
   "same-drain-intents-replay-gap",
   "same-drain-intents-ended-after-ready",
+  "same-drain-intents-quit-veto",
+  "same-drain-intents-overflow",
   "retired",
   "ended",
   "wrong-session",
