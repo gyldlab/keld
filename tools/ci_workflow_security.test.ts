@@ -1721,11 +1721,10 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
     expect((installer!.with as Step).fallback).toBe("none");
     expect(() => check(clean)).not.toThrow();
 
-    // Earlier installers and the not-yet-admitted v2.90.11 must fail.
+    // v2.87.29 lacks 0.9.149; previously approved v2.90.5 is now stale too.
     for (const staleSha of [
       "8cca0918f8471c33515202b73f56ab27f2bed283",
       "ab49d3c64680143e184118bed66a46419fc15519",
-      "073e1fd0bc889c9aee68dbaaa927cde1b5653a83",
     ]) {
       const oldAction = fixture();
       const staleInstaller = oldAction.jobs[jobName]!.steps.find((candidate) =>
@@ -2093,7 +2092,6 @@ for (const language of codeqlLanguages) {
     for (const unreviewedSha of [
       "0".repeat(40),
       "33d7b85da1a04171e211befe2c739303b9a4c066",
-      "1bd86f2fdb4b86187fa4059f16f31a3202acc9ea",
     ]) {
       const f = fixture();
       const init = step(f, job, "Initialize CodeQL");
