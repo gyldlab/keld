@@ -159,7 +159,7 @@ import {app} from "@keld/api/internal/app";
 import * as installedLink from "@keld/api/internal/link";
 import * as kipc from "@keld/kipc";
 import "@keld/api/internal/window-codec";
-assert.equal(api.app, app);
+assert.equal(api.app, app, "canonical public/internal app identity");
 assert.equal(api.app, createRequire(import.meta.url)("@keld/api").app);
 for (const name of ["FrameReader", "DrainSignal", "RECEIVE_POLICIES", "isCallError"])
   assert.equal(installedLink[name], kipc[name], "canonical transport identity: " + name);
@@ -234,6 +234,47 @@ import "@keld/api/internal/window-codec";`,
           identityFiles: runtimeIdentityFiles,
         }),
     );
+    // AC-2: split only the public entry's app module identity. A byte copy
+    // beside the original retains every relative dependency and its behavior.
+    const apiIndex = join(consumer, "node_modules/@keld/api/index.js");
+    const apiIndexBytes = readFileSync(apiIndex, "utf8");
+    const installedApp = join(consumer, "node_modules/@keld/api/app.js");
+    const duplicateApp = join(
+      consumer,
+      "node_modules/@keld/api/app-identity-negative.js",
+    );
+    expect(apiIndexBytes.split('"./app.js"')).toHaveLength(2);
+    try {
+      writeFileSync(duplicateApp, readFileSync(installedApp));
+      writeFileSync(
+        apiIndex,
+        apiIndexBytes.replace('"./app.js"', '"./app-identity-negative.js"'),
+      );
+      for (const runtime of ["bun", "node"]) {
+        const splitApp = Bun.spawnSync([runtime, probe], {
+          cwd: consumer,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(splitApp.exitCode).not.toBe(0);
+        expect(new TextDecoder().decode(splitApp.stderr)).toContain(
+          "canonical public/internal app identity",
+        );
+      }
+    } finally {
+      writeFileSync(apiIndex, apiIndexBytes);
+      rmSync(duplicateApp, { force: true });
+    }
+    for (const runtime of ["bun", "node"]) {
+      const restored = Bun.spawnSync([runtime, probe], {
+        cwd: consumer,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(restored.exitCode, new TextDecoder().decode(restored.stderr)).toBe(
+        0,
+      );
+    }
     // A distinct real transport must not pass the installed identity oracle.
     const identityLink = join(consumer, "node_modules/@keld/api/link.js");
     const identityLinkBytes = readFileSync(identityLink, "utf8");
@@ -660,6 +701,33 @@ WorkerLink.open({ link: process.env.KELD_APP_LINK, receive: { eventChannels: [3]
     expect(corrupt.stdout.trim()).toBe("main-open=KELD-IPC-005");
     writeFileSync(transport, original);
     const installedKipc = join(consumer, "node_modules/@keld/kipc");
+    // AC-1: preserve the package and its declared edge but remove only the
+    // emitted module. The API-only import must fail independently of a missing package.
+    const removedTransport = `${transport}-removed`;
+    const manifestPath = join(installedKipc, "package.json");
+    const manifestBytes = readFileSync(manifestPath);
+    renameSync(transport, removedTransport);
+    try {
+      expect(existsSync(transport)).toBe(false);
+      expect(readFileSync(manifestPath)).toEqual(manifestBytes);
+      for (const runtime of ["bun", "node"]) {
+        const missingModule = runApiOnly(runtime);
+        expect(missingModule.exitCode).not.toBe(0);
+        const detail = new TextDecoder().decode(missingModule.stderr);
+        expect(detail).toMatch(
+          /cannot find|could not resolve|ERR_MODULE_NOT_FOUND/i,
+        );
+        expect(detail).toMatch(/@keld[\\/]kipc|transport\.js/);
+      }
+    } finally {
+      renameSync(removedTransport, transport);
+    }
+    for (const runtime of ["bun", "node"]) {
+      const restored = runApiOnly(runtime);
+      expect(restored.exitCode, new TextDecoder().decode(restored.stderr)).toBe(
+        0,
+      );
+    }
     renameSync(installedKipc, `${installedKipc}-removed`);
     for (const runtime of ["bun", "node"]) {
       const missing = runApiOnly(runtime);
