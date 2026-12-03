@@ -39,15 +39,12 @@ fn original_document_destroy_cancel_wins_before_retirement_without_closing_succe
     let mut registry = ready();
     let window = complete(&mut registry, owner(1), 1, 700)?;
     let admission = Arc::new(OriginalDocumentDestroyAdmission::new());
-    assert_eq!(
-        registry.reserve_original_document_destroy(
-            owner(1),
-            CorrelationId(20),
-            window,
-            Arc::clone(&admission)
-        )?,
-        WebviewId(700)
-    );
+    registry.fixture_original_destroy_decision(
+        owner(1),
+        CorrelationId(20),
+        window,
+        Arc::clone(&admission),
+    )?;
     assert!(registry.has_pending_call(owner(1), CorrelationId(20)));
     registry.cancel_native_admissions(owner(1), |_| {});
     assert_eq!(
@@ -129,7 +126,7 @@ fn original_document_destroy_wrong_ticket_cannot_settle_the_captured_call() -> T
     let mut registry = ready();
     let window = complete(&mut registry, owner(1), 1, 700)?;
     let admitted = Arc::new(OriginalDocumentDestroyAdmission::new());
-    registry.reserve_original_document_destroy(
+    registry.fixture_original_destroy_decision(
         owner(1),
         CorrelationId(20),
         window,
@@ -352,5 +349,69 @@ fn role_loss_clears_registration_and_subscription_cannot_renew_it() -> TestResul
         1,
         "window adoption does not adopt document routing"
     );
+    Ok(())
+}
+
+#[test]
+fn original_document_destroy_reserves_only_the_settled_current_close() -> TestResult {
+    use super::super::CloseOutcome;
+    use keld_ipc::window::CloseVerdict;
+    let mut registry = ready();
+    let view = WebviewId(700);
+    let (_owned, native, window, _) =
+        registry.fixture_original_document(owner(1), view, Some(false), true)?;
+    let generation = native.document().stamp().observed_generation();
+    let admission = Arc::new(OriginalDocumentDestroyAdmission::new());
+    let reserve = |registry: &mut WindowRegistry, close_seq, document_generation| {
+        registry.reserve_original_document_destroy(
+            owner(1),
+            CorrelationId(20),
+            window,
+            document_generation,
+            close_seq,
+            Arc::clone(&admission),
+        )
+    };
+    let refused = Err(WindowError::OriginalDocumentCloseRefused);
+    assert_eq!(reserve(&mut registry, 0, generation), refused);
+    assert!(matches!(
+        registry.request_close(owner(1), window)?,
+        CloseOutcome::Requested { close_seq: 1, .. }
+    ));
+    assert_eq!(reserve(&mut registry, 1, generation), refused);
+    assert_eq!(
+        registry.close_reply(owner(1), window, 1, CloseVerdict::Veto)?,
+        CloseOutcome::Vetoed
+    );
+    assert!(matches!(
+        registry.native_close(view),
+        CloseOutcome::Requested { close_seq: 2, .. }
+    ));
+    assert_eq!(reserve(&mut registry, 1, generation), refused);
+    assert_eq!(
+        registry.close_reply(owner(1), window, 2, CloseVerdict::Veto)?,
+        CloseOutcome::Vetoed
+    );
+    assert_eq!(reserve(&mut registry, 1, generation), refused);
+    assert_eq!(reserve(&mut registry, 2, generation + 1), refused);
+    assert_eq!(reserve(&mut registry, 2, generation), Ok(view));
+    assert_eq!(registry.native_close(view), CloseOutcome::AlreadyClosing);
+    assert_eq!(
+        registry.request_close(owner(1), window)?,
+        CloseOutcome::AlreadyClosing
+    );
+    assert!(admission.cancel_before_admission());
+    assert_eq!(
+        registry
+            .original_document_destroy_decision(view, &admission)
+            .refused
+            .expect("exact cancelled call")
+            .correlation,
+        CorrelationId(20)
+    );
+    assert!(matches!(
+        registry.native_close(view),
+        CloseOutcome::Requested { close_seq: 3, .. }
+    ));
     Ok(())
 }

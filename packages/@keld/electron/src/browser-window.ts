@@ -374,9 +374,14 @@ function releaseContentsAfterHostDestroyed(
 export let readDialogParentRef: (candidate: unknown) => WindowRef;
 /** Internal exact Host pair lookup; absent from the public Electron entry. */
 export let findIpcSenderContents: (ref: WindowRef) => WebContents | undefined;
+/** Capture the window owner's close attempt as the original event is delivered. */
+export let captureOriginalIpcWindowCloseSeq: (
+  window: WindowRef,
+) => bigint | undefined;
 /** Internal exact authenticated Veto receipt; absent from the public Electron entry. */
 export let awaitOriginalIpcWindowCloseVeto: (
   window: WindowRef,
+  closeSeq: bigint,
   current: () => boolean,
 ) => Promise<void>;
 /** Internal conditional native teardown; its selector comes from the retained original event. */
@@ -425,40 +430,45 @@ export class BrowserWindow extends EventEmitter {
       const snapshot = getWindowSnapshot(ref);
       return snapshot && !snapshot.host_destroyed ? owner.#contents : undefined;
     };
-    awaitOriginalIpcWindowCloseVeto = async (ref, current): Promise<void> => {
+    captureOriginalIpcWindowCloseSeq = (ref) => {
+      const owner = stateMapGet(windows, ref.id);
+      return owner &&
+        owner.#ref.incarnation === ref.incarnation &&
+        !owner.#destroyed
+        ? owner.#lastCloseSeq
+        : undefined;
+    };
+    awaitOriginalIpcWindowCloseVeto = async (
+      ref,
+      closeSeq,
+      current,
+    ): Promise<void> => {
       const owner = stateMapGet(windows, ref.id);
       if (
         !owner ||
-        owner.#ref.incarnation !== ref.incarnation ||
-        owner.#destroyed ||
+        captureOriginalIpcWindowCloseSeq(ref) !== closeSeq ||
         !current()
       )
         throw linkError(
           "KELD-CORE-054",
-          "original close has no current owning window",
+          "original close attempt is no longer current",
         );
-      for (;;) {
-        if (!current() || owner.#destroyed)
-          throw linkError(
-            "KELD-CORE-054",
-            "original document retired before close Veto settlement",
-          );
-        const receipt = owner.#lastVetoApplied;
-        if (!receipt)
-          throw linkError(
-            "KELD-CORE-054",
-            "original close has no authenticated Veto request",
-          );
-        await receipt.applied;
-        if (!current() || owner.#destroyed)
-          throw linkError(
-            "KELD-CORE-054",
-            "original document retired during close Veto settlement",
-          );
-        if (owner.#lastVetoApplied === receipt) return;
-        // A different actual close attempt arrived while waiting. Await its
-        // own correlated reply; do not resend or retry a failed operation.
-      }
+      const receipt = owner.#lastVetoApplied;
+      if (!receipt || receipt.closeSeq !== closeSeq)
+        throw linkError(
+          "KELD-CORE-054",
+          "original close attempt has no matching authenticated Veto request",
+        );
+      await receipt.applied;
+      if (
+        !current() ||
+        captureOriginalIpcWindowCloseSeq(ref) !== closeSeq ||
+        owner.#lastVetoApplied !== receipt
+      )
+        throw linkError(
+          "KELD-CORE-054",
+          "original close attempt retired during Veto settlement",
+        );
     };
     destroyOriginalIpcWindowDocument = async (
       request,
@@ -476,8 +486,11 @@ export class BrowserWindow extends EventEmitter {
           "KELD-CORE-054",
           "original teardown has no current owning window",
         );
-      await awaitOriginalIpcWindowCloseVeto(ref, current);
-      if (!current())
+      await awaitOriginalIpcWindowCloseVeto(ref, request.close_seq, current);
+      if (
+        !current() ||
+        captureOriginalIpcWindowCloseSeq(ref) !== request.close_seq
+      )
         throw linkError(
           "KELD-CORE-054",
           "original document retired before conditional native teardown",
@@ -927,6 +940,7 @@ export class BrowserWindow extends EventEmitter {
   #nativeClose(close_seq: bigint): void {
     if (this.#destroyed || this.#lastCloseSeq === close_seq) return;
     this.#lastCloseSeq = close_seq;
+    this.#lastVetoApplied = undefined;
     // The existing dispatch owner validated the actual Host pair/sequence.
     // Complete a qualified original handoff before a user listener can
     // synchronously destroy and enter the real last-window policy.

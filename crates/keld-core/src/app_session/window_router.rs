@@ -1269,6 +1269,7 @@ impl PrimaryRouterHandle {
             WindowRequest::DestroyOriginalDocument {
                 window,
                 document_generation,
+                close_seq,
             } => {
                 #[cfg(target_os = "macos")]
                 {
@@ -1277,13 +1278,13 @@ impl PrimaryRouterHandle {
                         active,
                         correlation,
                         window,
-                        document_generation,
+                        (document_generation, close_seq),
                         failed,
                     )
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    let _ = (window, document_generation);
+                    let _ = (window, document_generation, close_seq);
                     call_error(active, correlation, "KELD-CORE-042", "KELD-CORE-042: original-document teardown requires its qualified native adapter.".to_owned(), failed)
                 }
             }
@@ -1452,7 +1453,7 @@ impl PrimaryRouterHandle {
         active: &mut ActivePrimaryGeneration,
         correlation: CorrelationId,
         window: keld_ipc::window::WindowRef,
-        document_generation: u32,
+        (document_generation, close_seq): (u32, u64),
         failed: &mut Option<u32>,
     ) -> Result<(), HostAppError> {
         let caller = owner(active);
@@ -1480,6 +1481,8 @@ impl PrimaryRouterHandle {
             caller,
             correlation,
             window,
+            document_generation,
+            close_seq,
             std::sync::Arc::clone(&admission),
         ) {
             return call_error(active, correlation, error.code(), error.to_string(), failed);

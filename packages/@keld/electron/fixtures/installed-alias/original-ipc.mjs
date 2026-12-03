@@ -38,6 +38,7 @@ let handlers;
 let connects = 0;
 let open = true;
 let finishVeto;
+let expectedCloseSeq = 2n;
 let finishDestroy;
 let enterDestroy;
 const destroyEntered = new Promise((resolve) => {
@@ -85,7 +86,7 @@ const session = {
       assert.deepEqual(request, {
         variant: "CloseReply",
         window: ref,
-        close_seq: 3n,
+        close_seq: expectedCloseSeq,
         verdict: "Veto",
       });
       return new Promise((resolve) => {
@@ -176,7 +177,46 @@ try {
   window.once("closed", () => {
     closed += 1;
   });
-  window.once("close", (event) => event.preventDefault());
+  window.on("close", (event) => event.preventDefault());
+
+  observe({ variant: "CloseRequested", window: ref, close_seq: 2n });
+  let oldEvent;
+  electron.ipcMain.once("rendererReq", (event) => {
+    oldEvent = event;
+  });
+  assert.deepEqual(
+    handlers.onCompatEvent(
+      {
+        variant: "RendererMessage",
+        webview: 1,
+        navigation: 2,
+        message: 2,
+        window_id: 7,
+        window_incarnation: 258n,
+        url,
+        origin,
+        topic: "rendererReq",
+        payload: encodeEndpointArguments([{ action: "isModified", reqId: 72 }]),
+      },
+      current,
+    ),
+    { variant: "Consumed" },
+  );
+  assert.ok(oldEvent);
+  const oldVeto = internal.awaitOriginalIpcCloseVeto(oldEvent);
+  finishVeto({ variant: "ReplyApplied" });
+  await oldVeto;
+  finishVeto = undefined;
+  expectedCloseSeq = 3n;
+  observe({ variant: "CloseRequested", window: ref, close_seq: 3n });
+  await assert.rejects(internal.destroyOriginalIpcDocument(oldEvent), {
+    code: "KELD-CORE-054",
+  });
+  assert.equal(
+    windowRequests.length,
+    2,
+    "old same-document event submits no teardown",
+  );
 
   let event;
   let argument;
@@ -214,7 +254,7 @@ try {
       code: "KELD-CORE-054",
     });
   }
-  assert.deepEqual(windowRequests, []);
+  assert.equal(windowRequests.length, 2);
 
   event.reply("mainResp", { success: true, data: false, reqId: 73 });
   assert.equal(replies.length, 1);
@@ -234,7 +274,6 @@ try {
   message.window_id = 99;
   message.window_incarnation = 999n;
 
-  observe({ variant: "CloseRequested", window: ref, close_seq: 3n });
   assert.equal(typeof finishVeto, "function");
   const veto = internal.awaitOriginalIpcCloseVeto(event);
   assert.strictEqual(internal.awaitOriginalIpcCloseVeto(event), veto);
@@ -252,7 +291,7 @@ try {
   );
   assert.equal(
     windowRequests.length,
-    1,
+    2,
     "destruction must wait for actual Veto settlement",
   );
   assert.equal(source.get(ref).pending_close, 3n);
@@ -260,14 +299,15 @@ try {
   await veto;
   await destroyEntered;
   assert.equal(source.get(ref).pending_close, null);
-  assert.equal(windowRequests.length, 2);
-  assert.deepEqual(windowRequests[1], {
+  assert.equal(windowRequests.length, 3);
+  assert.deepEqual(windowRequests[2], {
     variant: "DestroyOriginalDocument",
     window: { id: 7, incarnation: 258n },
     document_generation: 2,
+    close_seq: 3n,
   });
-  assert.equal(Object.isFrozen(windowRequests[1]), true);
-  assert.equal(Object.isFrozen(windowRequests[1].window), true);
+  assert.equal(Object.isFrozen(windowRequests[2]), true);
+  assert.equal(Object.isFrozen(windowRequests[2].window), true);
   assert.equal(window.isDestroyed(), false);
   assert.equal(internal.isCurrentOriginalIpcDocument(event), true);
 
@@ -287,7 +327,7 @@ try {
   event.reply("mainResp", { reqId: 73 });
   assert.equal(replies.length, 1, "retired original event must not send again");
   assert.strictEqual(internal.destroyOriginalIpcDocument(event), teardown);
-  assert.equal(windowRequests.length, 2, "same-event teardown never resends");
+  assert.equal(windowRequests.length, 3, "same-event teardown never resends");
   assert.equal(connects, 1);
   console.log("INSTALLED_ORIGINAL_IPC_SHARED_CAPABILITY");
 } finally {
