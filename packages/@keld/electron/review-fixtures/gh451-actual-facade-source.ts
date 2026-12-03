@@ -161,7 +161,7 @@ assert.deepEqual(getDispatchedPendingWindowCloses(), [
   { window: ref, closeSeq: 3n },
 ]);
 calls[0]!.resolve({ variant: "CloseRequested", close_seq: 3n });
-const vetoApplied = awaitOriginalIpcWindowCloseVeto(ref, () =>
+const vetoApplied = awaitOriginalIpcWindowCloseVeto(ref, 3n, () =>
   scope.ownsCurrentGeneration(),
 );
 calls[1]!.resolve({ variant: "ReplyApplied" });
