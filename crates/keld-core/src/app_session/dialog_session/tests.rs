@@ -33,7 +33,7 @@ pub(super) fn with_manifest(
 // This is the admitted operation sequence scoped to an authenticated role
 // generation. It is a replay/cancellation identifier, not cryptographic keying.
 // Generate distinct test operations; wrong-sequence paths borrow another owner.
-fn next_operation_sequence() -> u64 {
+pub(super) fn next_operation_sequence() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
