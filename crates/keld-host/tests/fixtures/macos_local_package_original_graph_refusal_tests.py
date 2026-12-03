@@ -2,6 +2,7 @@
 """Receipt-join regressions only; synthetic files are not native qualification."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -137,6 +138,40 @@ class PositiveReceiptBinding(unittest.TestCase):
         (self.positive.parent / "host.stderr.log").write_bytes(b"changed")
         with self.assertRaisesRegex(RuntimeError, "external pin mismatch"):
             self.verify()
+
+    def test_extra_witness_names_refused_before_open(self):
+        expected = {path.name for path in self.logs}
+        (self.directory / "extra.json").write_bytes(b"extra")
+        with patch.object(refusal.os, "open", side_effect=AssertionError("unexpected open")):
+            with self.assertRaisesRegex(RuntimeError, "names differ"):
+                refusal.witness_snapshot(self.directory, expected)
+
+    def test_over_limit_witness_count_refused_before_open(self):
+        for index in range(33):
+            (self.directory / f"extra-{index}").touch()
+        with patch.object(refusal.os, "open", side_effect=AssertionError("unexpected open")):
+            with self.assertRaisesRegex(RuntimeError, "exceeds bound"):
+                refusal.witness_snapshot(self.directory)
+
+    def test_witness_path_replacement_refused_during_descriptor_capture(self):
+        directory = self.directory.parent / "single-witness"
+        directory.mkdir()
+        path = directory / "witness"
+        path.write_bytes(b"original")
+        original_fstat = os.fstat
+        count = 0
+        def replace_after_read(fd):
+            nonlocal count
+            result = original_fstat(fd)
+            count += 1
+            if count == 2:
+                replacement = directory / "replacement"
+                replacement.write_bytes(b"replaced")
+                replacement.replace(path)
+            return result
+        with patch.object(refusal.os, "fstat", side_effect=replace_after_read):
+            with self.assertRaisesRegex(RuntimeError, "witness changed during capture"):
+                refusal.witness_snapshot(directory)
 
     def test_parse_uses_pinned_bytes_not_later_path_contents(self):
         digest = write_json(self.positive, {"status": "original"})

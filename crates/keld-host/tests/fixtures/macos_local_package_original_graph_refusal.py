@@ -79,15 +79,32 @@ def only_changes(before, after, allowed):
     require(changed <= set(allowed), f"unexpected bundle changes: {sorted(changed - set(allowed))}")
     return changed
 
-def witness_snapshot(directory):
-    rows = {}
+def witness_snapshot(directory, expected_names=None):
+    # Bound enumeration before opening anything, even on the error path.
+    paths = []
     for path in directory.iterdir():
-        meta = path.lstat()
-        require(stat.S_ISREG(meta.st_mode), f"non-regular witness: {path}")
-        require(meta.st_size <= facts.LOG_LIMIT, f"oversized witness: {path}")
-        rows[path.name] = (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns,
-                           smoke.file_hash(path))
-    require(len(rows) <= 32, "witness directory exceeds bound")
+        require(len(paths) < 32, "witness directory exceeds bound")
+        paths.append(path)
+    if expected_names is not None:
+        require({path.name for path in paths} == set(expected_names),
+                "witness directory names differ from calibrated receipt")
+    rows = {}
+    for path in paths:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as file:
+            before = os.fstat(file.fileno())
+            require(stat.S_ISREG(before.st_mode), f"non-regular witness: {path}")
+            require(before.st_size <= facts.LOG_LIMIT, f"oversized witness: {path}")
+            data = file.read(facts.LOG_LIMIT + 1)
+            after = os.fstat(file.fileno())
+            named = path.lstat()
+        identity = lambda meta: (meta.st_dev, meta.st_ino, meta.st_size,
+                                 meta.st_mtime_ns, meta.st_ctime_ns)
+        require(identity(before) == identity(after) == identity(named)
+                and stat.S_ISREG(named.st_mode)
+                and len(data) == before.st_size <= facts.LOG_LIMIT,
+                f"witness changed during capture: {path}")
+        rows[path.name] = (*identity(before), hashlib.sha256(data).hexdigest())
     return rows
 
 def verify_positive_binding(app, artifact, artifact_sha256, positive, positive_sha256, static_receipt,
@@ -131,8 +148,8 @@ def verify_positive_binding(app, artifact, artifact_sha256, positive, positive_s
     records = proof["positive_markers"]
     phases = ("first", "entry", "ready")
     require(set(records) == set(phases), "positive marker receipt is incomplete")
-    snapshot = witness_snapshot(directory)
     names = {f'{bun["pid"]}-{phase}.json' for phase in phases}
+    snapshot = witness_snapshot(directory, names)
     require(set(snapshot) == names and len(positive_logs) == len(phases)
             and set(positive_logs) == {directory / name for name in names},
             "positive logs and dedicated witnesses must be the same three pinned files")
@@ -198,15 +215,16 @@ def verify_positive_binding(app, artifact, artifact_sha256, positive, positive_s
         require(Path(name).name == name and name not in (".", ".."),
                 "positive log must be a direct receipt sibling")
         pin(exact_path(str(positive.parent / name)), digest)
-    require(witness_snapshot(directory) == snapshot,
+    require(witness_snapshot(directory, snapshot) == snapshot,
             "positive witness changed during calibration")
     return snapshot, proof["static_receipt_sha256"]
 
 class WitnessObserver:
     """Retain directory and old-file vnode notifications before the Host runs."""
-    def __init__(self, directory):
+    def __init__(self, directory, expected):
         self.directory = directory
-        self.before = witness_snapshot(directory)
+        self.before = witness_snapshot(directory, expected)
+        require(self.before == expected, "calibrated positive witness changed before arm")
         self.queue = select.kqueue()
         self.fds = []
         try:
@@ -214,12 +232,18 @@ class WitnessObserver:
                      | select.KQ_NOTE_ATTRIB | select.KQ_NOTE_EXTEND | select.KQ_NOTE_REVOKE)
             changes = []
             for path in [directory, *(directory / name for name in self.before)]:
-                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
                 self.fds.append(fd)
+                if path != directory:
+                    meta = os.fstat(fd)
+                    require(stat.S_ISREG(meta.st_mode) and
+                            (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns,
+                             meta.st_ctime_ns) == self.before[path.name][:-1],
+                            f"witness watch identity changed: {path}")
                 changes.append(select.kevent(fd, filter=select.KQ_FILTER_VNODE,
                     flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR, fflags=flags))
             require(not self.queue.control(changes, 0, 0), "witness watch registration failed")
-            require(witness_snapshot(directory) == self.before, "witness changed during arm")
+            require(witness_snapshot(directory, self.before) == self.before, "witness changed during arm")
         except BaseException:
             self.close()
             raise
@@ -227,7 +251,7 @@ class WitnessObserver:
     def assert_quiet(self):
         events = self.queue.control(None, len(self.fds), 0)
         require(not events, f"entry/Ready witness vnode activity: {events}")
-        require(witness_snapshot(self.directory) == self.before, "entry/Ready witness changed")
+        require(witness_snapshot(self.directory, self.before) == self.before, "entry/Ready witness changed")
 
     def close(self):
         errors = []
@@ -315,7 +339,7 @@ def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostil
     home.chmod(0o700)
     env = {"HOME": str(home), "CFFIXED_USER_HOME": str(home),
            "PATH": str(hostile_path) + ":/usr/bin:/bin", "LC_ALL": "C"}
-    witness = WitnessObserver(directory)
+    witness = WitnessObserver(directory, positive_snapshot)
     child = watcher = None
     original_failure = None
     try:
@@ -512,7 +536,7 @@ def main():
             evidence.record(step="fourth-leaf-refusal", **row)
             evidence.write_result(result)
         require(inventory(app) == baseline, "positive source app changed")
-        require(witness_snapshot(directory) == positive_snapshot, "calibrated positive witness changed")
+        require(witness_snapshot(directory, positive_snapshot) == positive_snapshot, "calibrated positive witness changed")
         result["state"] = "PASS"
         evidence.write_result(result)
         print(json.dumps(result, indent=2))
