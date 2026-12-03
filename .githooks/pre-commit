@@ -26,13 +26,24 @@ while IFS= read -r -d '' path; do
   IFS= read -r -d '' stage_row < <(
     git ls-files --stage -z -- ":(literal)$path"
   ) || :
-  mode="${stage_row%% *}"
+  # Parse the metadata and literal pathname from the same stage-0 row. A
+  # pathname such as 0:example.ts must never become Git's :0:path syntax.
+  if [[ "$stage_row" != *$'\t'* ]]; then
+    printf 'pre-commit: missing staged index row for %q.\n' "$path" >&2
+    exit 1
+  fi
+  IFS=' ' read -r mode blob stage extra <<<"${stage_row%%$'\t'*}"
+  if [[ "$stage" != 0 || -n "$extra" || "${stage_row#*$'\t'}" != "$path" ||
+        ! "$blob" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    printf 'pre-commit: invalid staged index row for %q.\n' "$path" >&2
+    exit 1
+  fi
   case "$mode" in
     120000) continue ;;
     100644|100755) ;;
     *) printf 'pre-commit: unknown staged file mode for %q.\n' "$path" >&2; exit 1 ;;
   esac
-  git show ":$path" >"$scratch/staged"
+  git cat-file blob "$blob" >"$scratch/staged"
   if ! bun fmt --no-script --stdin-filepath="$path" \
     <"$scratch/staged" >"$scratch/formatted"; then
     printf 'pre-commit: cannot format staged file %q.\n' "$path" >&2
@@ -42,4 +53,4 @@ while IFS= read -r -d '' path; do
     printf 'pre-commit: staged file %q needs Bun formatting.\n' "$path" >&2
     exit 1
   fi
-done < <(git diff --cached --name-only --diff-filter=ACMR -z --)
+done < <(git diff --cached --name-only --diff-filter=ACMRT -z --)
