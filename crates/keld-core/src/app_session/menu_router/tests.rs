@@ -358,6 +358,28 @@ fn selected_original_menu_quit(
     Ok((entered, eligible))
 }
 
+fn assert_os_quit_intent_is_nonterminal(
+    handle: &PrimaryRouterHandle,
+    peer: &mut app::BootstrapStream,
+) {
+    handle
+        .request_original_native_quit()
+        .expect("OS intent does not depend on a live window or installed menu item");
+    let (header, body) = read_frame(peer).expect("OS intent on the current app link");
+    assert_eq!(
+        (header.kind, header.channel, header.corr),
+        (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+    );
+    assert_eq!(
+        decode::<LifecycleEvent>(&body).unwrap(),
+        LifecycleEvent::QuitRequested
+    );
+    assert!(
+        handle.shutdown.is_running(),
+        "publication is not a terminal Quit"
+    );
+}
+
 #[test]
 fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_current_caller() {
     let (mut handle, mut peer, owner_commands, _ui) =
@@ -440,22 +462,7 @@ fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_cur
         (true, true),
         "qualified zero-window bootstrap remains selected"
     );
-    handle
-        .request_original_native_quit()
-        .expect("OS intent does not depend on a live window or installed menu item");
-    let (header, body) = read_frame(&mut peer).expect("OS intent on the current app link");
-    assert_eq!(
-        (header.kind, header.channel, header.corr),
-        (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
-    );
-    assert_eq!(
-        decode::<LifecycleEvent>(&body).unwrap(),
-        LifecycleEvent::QuitRequested
-    );
-    assert!(
-        handle.shutdown.is_running(),
-        "publication is not a terminal Quit"
-    );
+    assert_os_quit_intent_is_nonterminal(&handle, &mut peer);
     handle.window_ready.store(false, Ordering::Release);
     assert_eq!(
         selected(&who),

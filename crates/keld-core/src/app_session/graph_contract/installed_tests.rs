@@ -547,8 +547,8 @@ fn retained_graph_parser_requires_object_syntax_at_both_levels() {
             MAIN,
             &fixture.selected,
         )
-        .err()
-        .expect("positional struct is not a JSON object");
+        .map(drop)
+        .expect_err("positional struct is not a JSON object");
         assert!(error.to_string().contains("closed graph JSON"), "{error}");
     }
 }
