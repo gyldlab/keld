@@ -1104,3 +1104,21 @@ test("compat EVENT headers cap16KiB and terminal headers cap4KiB", () => {
   }
   expect(() => eventReceiver(MENU_CHANNEL)).toThrow("KELD-IPC-005");
 });
+
+test("an ordinary compat event survives a split at the body boundary", async () => {
+  const reader = new FrameReader();
+  const retained = reader.readFrame();
+  // Ordinary DocumentRetired event with webview 1 and navigation 2.
+  const payload = Uint8Array.of(1, 1, 2);
+  const frame = encodeFrame(
+    FrameKind.Event,
+    COMPAT_CONTROL_CHANNEL,
+    0,
+    payload,
+  );
+  reader.push(frame.subarray(0, HEADER_LEN));
+  reader.push(frame.subarray(HEADER_LEN));
+  const fact = await retained;
+  expect(fact.header.channel).toBe(COMPAT_CONTROL_CHANNEL);
+  expect(fact.payload).toEqual(payload);
+});
