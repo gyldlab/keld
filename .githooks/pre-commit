@@ -44,7 +44,12 @@ while IFS= read -r -d '' path; do
     *) printf 'pre-commit: unknown staged file mode for %q.\n' "$path" >&2; exit 1 ;;
   esac
   git cat-file blob "$blob" >"$scratch/staged"
-  if ! bun fmt --no-script --stdin-filepath="$path" \
+  # The checked-out tree is untrusted, including executable Prettier configs,
+  # editorconfig, ignore rules and package scripts. Use the reviewed native
+  # defaults in a private directory; only the language suffix crosses over.
+  if ! (cd "$scratch" &&
+    bun fmt --no-script --no-config --no-editorconfig --flavor=prettier \
+      --ignore-path=/dev/null --stdin-filepath="staged.${path##*.}") \
     <"$scratch/staged" >"$scratch/formatted"; then
     printf 'pre-commit: cannot format staged file %q.\n' "$path" >&2
     exit 1

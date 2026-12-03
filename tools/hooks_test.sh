@@ -175,4 +175,25 @@ git -C "$fixture" add -- ':(literal)[generated].ts'
 git -C "$fixture" commit -qm 'hook: accept formatted type change'
 [[ "$(git -C "$fixture" show 'HEAD:[generated].ts')" == 'const replaced = { ok: true };' ]]
 
+# An executable formatter config in the untrusted worktree must never run,
+# nor can its overrides permit incorrect staged formatting.
+printf '%s\n' \
+  'import { writeFileSync } from "node:fs";' \
+  'writeFileSync(new URL("./formatter-config-executed", import.meta.url), "executed");' \
+  'export default { semi: false, singleQuote: true };' \
+  >"$fixture/prettier.config.mjs"
+printf 'const safe = { ok: true };\n' >"$fixture/config-isolated.ts"
+git -C "$fixture" add -- config-isolated.ts
+git -C "$fixture" commit -qm 'hook: formatter is isolated from executable config'
+[[ ! -e "$fixture/formatter-config-executed" ]]
+printf 'const unsafe={ok:true}\n' >"$fixture/config-isolated.ts"
+git -C "$fixture" add -- config-isolated.ts
+if git -C "$fixture" commit -qm 'hook: refuse unformatted stage despite hostile config' \
+  >"$fixture/deny-config-override.out" 2>&1; then
+  echo "error: worktree formatter config overrode the staged check" >&2
+  exit 1
+fi
+grep -Fq 'needs Bun formatting' "$fixture/deny-config-override.out"
+[[ ! -e "$fixture/formatter-config-executed" ]]
+
 echo "hooks checkout and installed staged pre-commit trust-boundary tests ok"
