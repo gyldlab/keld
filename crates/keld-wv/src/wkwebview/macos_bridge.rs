@@ -2446,6 +2446,41 @@ fn handle_app_call(
             "early, retired, missing or swapped app credential; no work retained",
         ));
     }
+    // These are the page's already-copied callback slots. Ordinary ingress
+    // refusal owns no queued call, so release just these slots in the same
+    // authenticated document. Do not send any original application result.
+    let call_id = call.call;
+    let credential = call.document.clone();
+    match queue_current_app_call(ivars, &mut state, call, facts) {
+        Ok(false) => Ok(()), // Dedicated held-ingress fixture.
+        Ok(true) => {
+            drop(state);
+            pump_original_call(webview, &ivars.world, app)
+        }
+        Err(error) => {
+            if state.retiring_at.is_none() && state.authentic(&credential, HandlerRole::App) {
+                let token = serde_json::to_string(&credential)
+                    .map_err(|_| bridge_error("private ingress refusal serialization failed"))?;
+                drop(state);
+                evaluate_owned(
+                    webview,
+                    &ivars.world,
+                    &format!("globalThis.__keldAppNativeRefusal({token},{call_id});"),
+                    app.clone(),
+                    EvaluationPurpose::Control,
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+fn queue_current_app_call(
+    ivars: &HandlerIvars,
+    state: &mut AppNativeState,
+    call: AppPageCall,
+    facts: Option<NativeMessageFacts>,
+) -> Result<bool, WvError> {
     let channel = original_call_channel(&call)?;
     if state.control_fault || (channel.is_some() && lock_state(&ivars.state).pending.is_some()) {
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -2494,7 +2529,7 @@ fn handle_app_call(
         state.fixture.held_credential = Some(call.document.clone());
         state.fixture.held_call=Some(serde_json::to_string(&serde_json::json!({"v":1,"kind":"call","document":call.document,"call":call.call,"method":call.method,"args":call.args})).map_err(|_|bridge_error("held message serialization refused"))?);
         let _ = state.wake.send_event(super::WkUserEvent::RendererCustody);
-        return Ok(());
+        return Ok(false);
     }
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     {
@@ -2504,9 +2539,8 @@ fn handle_app_call(
             "local-function-scheduled"
         };
     }
-    queue_original(&mut state, call, lease, channel, facts)?;
-    drop(state);
-    pump_original_call(webview, &ivars.world, app)
+    queue_original(state, call, lease, channel, facts)?;
+    Ok(true)
 }
 
 fn original_call_channel(call: &AppPageCall) -> Result<Option<String>, WvError> {
