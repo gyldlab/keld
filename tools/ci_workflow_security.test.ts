@@ -2298,17 +2298,65 @@ test("Windows media oracle matches its reviewed full-file digest", () => {
 
 const codeqlJobs = codeqlLanguages.map((language) => `codeql-${language}`);
 
-test("CodeQL Rust stays on hosted macOS for platform-specific semantic coverage", () => {
-  expect(fixture().jobs["codeql-rust"]!["runs-on"]).toBe("macos-latest");
+test("CodeQL Rust stays on hosted Ubuntu with the reviewed macOS target", () => {
+  expect(fixture().jobs["codeql-rust"]!["runs-on"]).toBe("ubuntu-latest");
   for (const runner of [
     "ubuntu-24.04",
-    "ubuntu-latest",
+    "macos-latest",
     "self-hosted",
     "${{ matrix.os }}",
   ]) {
     const f = fixture();
     f.jobs["codeql-rust"]!["runs-on"] = runner;
-    expect(() => check(f)).toThrow("CodeQL Rust must use macos-latest");
+    expect(() => check(f)).toThrow("CodeQL job runner");
+  }
+});
+
+test("CodeQL Rust requires the exact macOS target preparation before initialization", () => {
+  const job = "codeql-rust";
+  const name = "Prepare macOS analysis target";
+  const base = fixture();
+  expect(step(base, job, name).run).toBe(
+    "rustup target add aarch64-apple-darwin\n" +
+      "echo 'CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET=aarch64-apple-darwin' >> \"$GITHUB_ENV\"\n",
+  );
+  for (const mutation of [
+    "missing",
+    "duplicate",
+    "skipped",
+    "no-install",
+    "wrong-target",
+    "no-target",
+    "late",
+  ] as const) {
+    const f = fixture();
+    const steps = f.jobs[job]!.steps;
+    const target = step(f, job, name);
+    if (mutation === "missing") steps.splice(steps.indexOf(target), 1);
+    if (mutation === "duplicate") steps.push({ ...target });
+    if (mutation === "skipped") target.if = false;
+    if (mutation === "no-install")
+      target.run = String(target.run).split("\n").slice(1).join("\n");
+    if (mutation === "wrong-target")
+      target.run = String(target.run).replaceAll(
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-gnu",
+      );
+    if (mutation === "no-target")
+      target.run = "rustup target add aarch64-apple-darwin\n";
+    if (mutation === "late") {
+      steps.splice(steps.indexOf(target), 1);
+      steps.splice(
+        steps.indexOf(step(f, job, "Initialize CodeQL")) + 1,
+        0,
+        target,
+      );
+    }
+    expect(() => check(f), mutation).toThrow(
+      mutation === "missing" || mutation === "duplicate"
+        ? name
+        : "CodeQL Rust macOS analysis target",
+    );
   }
 });
 
@@ -2328,11 +2376,7 @@ for (const language of codeqlLanguages) {
     expect(() => check(env)).toThrow("CodeQL job environment");
     const runner = fixture();
     runner.jobs[job]!["runs-on"] = "self-hosted";
-    expect(() => check(runner)).toThrow(
-      language === "rust"
-        ? "CodeQL Rust must use macos-latest"
-        : "CodeQL job runner",
-    );
+    expect(() => check(runner)).toThrow("CodeQL job runner");
   });
 
   test(`CodeQL ${language} cannot tolerate job-level analysis failures`, () => {
