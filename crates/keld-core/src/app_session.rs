@@ -2784,6 +2784,7 @@ fn run_app(
             Ok::<_, HostAppError>(prepared.with_runtime_versions(versions.clone()))
         })
         .transpose()?;
+    let installed_original_facade = original_selection.is_some();
 
     let (window_commands_tx, window_commands_rx) = mpsc::channel();
     let main_thread = objc2::MainThreadMarker::new().ok_or_else(|| {
@@ -2971,6 +2972,9 @@ fn run_app(
     let presentation_router = router.handle();
     let mut presentation_unproved = None;
     let mut retains_main_custody = false;
+    if installed_original_facade {
+        engine.enable_installed_original_facade_quit_route();
+    }
     let window_result = engine.run_app_until_quit_with_main_owner(
         window_commands_rx,
         window_events_tx,
@@ -7732,25 +7736,27 @@ impl PrimaryRouterHandle {
     }
 
     #[cfg(target_os = "macos")]
-    fn retire_auth_for_quit(&self, attempt: u32) -> Result<(), HostAppError> {
-        self.auth.as_ref().map_or(Ok(()), |auth| {
-            let retired = (|| {
-                let mut current = self
-                    .current
-                    .lock()
-                    .map_err(|_| app_detail("auth Quit", "generation lock poisoned"))?;
-                self.answer_pending_calls_locked(
-                    &mut current,
-                    attempt,
-                    &CallError::generation_retired(),
-                );
-                auth.retire(attempt)
-            })();
-            // Close physical admission even when the caller bookkeeping failed.
+    fn retire_pending_for_quit(&self, attempt: u32) -> Result<(), HostAppError> {
+        let retired = (|| {
+            let mut current = self
+                .current
+                .lock()
+                .map_err(|_| app_detail("pending calls at Quit", "generation lock poisoned"))?;
+            self.answer_pending_calls_locked(
+                &mut current,
+                attempt,
+                &CallError::generation_retired(),
+            );
+            self.auth
+                .as_ref()
+                .map_or(Ok(()), |auth| auth.retire(attempt))
+        })();
+        if let Some(auth) = &self.auth {
+            // Close physical admission even when caller bookkeeping failed.
             // Native stop/poll remains the sole proof of physical drain.
             auth.stop_tail();
-            retired
-        })
+        }
+        retired
     }
 
     fn lifecycle_quit(
@@ -7872,7 +7878,7 @@ impl PrimaryRouterHandle {
         }
         window_end?;
         #[cfg(target_os = "macos")]
-        let auth_retirement = self.retire_auth_for_quit(attempt);
+        let auth_retirement = self.retire_pending_for_quit(attempt);
         #[cfg(not(target_os = "macos"))]
         let auth_retirement = Ok(());
         if let Err(fs_error) = self.quiesce_and_drain_fs() {

@@ -204,6 +204,7 @@ let readyWaiters: ReadyWaiter[] = [];
  */
 let linkPromise: Promise<LifecycleLink> | undefined;
 let connectedLink: LifecycleLink | undefined;
+let pendingNativeQuit: LifecycleLink | undefined;
 
 let nextListenerId = 1;
 type ObservedLifecycleEvent = "last-window-closed" | "quit-requested";
@@ -283,6 +284,9 @@ function onHostReady(): void {
     const waiters = readyWaiters;
     readyWaiters = [];
     for (const waiter of waiters) waiter.resolve();
+    const pendingQuit = pendingNativeQuit;
+    pendingNativeQuit = undefined;
+    if (pendingQuit) onHostQuitRequested(pendingQuit);
     // Late Electron imports get a one-shot authenticated mirror catch-up.
     for (const catchUp of [...readyWindowCatchUps]) {
       setImmediate(() => safelyCatchUpWindow(catchUp));
@@ -323,6 +327,14 @@ function onLastWindowClosed(): void {
   dispatchObservedLifecycle("last-window-closed");
 }
 function onHostQuitRequested(session: LifecycleLink): void {
+  if (currentOriginalWindowSession(hostReady || nativeReadyQueued) !== session)
+    return;
+  if (!hostReady) {
+    // The link has authenticated Ready, but public Ready is not published.
+    // Retain only this session's coalesced intent until publication.
+    pendingNativeQuit = session;
+    return;
+  }
   dispatchObservedLifecycle(
     "quit-requested",
     () =>
@@ -348,6 +360,7 @@ export function onNativeQuitRequested(listener: () => void): Unsubscribe {
   return observeLifecycle("quit-requested", listener);
 }
 function failReadyWaiters(err: Error): void {
+  pendingNativeQuit = undefined;
   linkDead = err;
   const waiters = readyWaiters;
   readyWaiters = [];
@@ -383,6 +396,7 @@ function ensureLink(): Promise<LifecycleLink> {
       onQuitRequested: onHostQuitRequested,
       onConnected: (session) => {
         connectedLink = session;
+        if (pendingNativeQuit !== session) pendingNativeQuit = undefined;
       },
       onWindowFact,
       onApplicationCall: dispatchApplicationCall,
@@ -494,14 +508,14 @@ export interface OriginalWindowQuitScope {
 }
 
 /** Select existing original-runtime metadata plus the actual current native Source. */
-function currentOriginalWindowSession(): LifecycleLink | undefined {
+function currentOriginalWindowSession(ready = hostReady): LifecycleLink | undefined {
   const session = connectedLink;
   if (
     !nativeFacadeBootSelected ||
     !runtimeProcessFactsSelected ||
     (hostLaunchFacts?.schema !== 5 && hostLaunchFacts?.schema !== 7) ||
     hostLaunchFacts.originalResourcePolicy === undefined ||
-    !hostReady ||
+    !ready ||
     linkDead !== undefined ||
     !session?.windowAdmissionOpen
   )

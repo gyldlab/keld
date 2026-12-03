@@ -65,6 +65,8 @@ const modes = [
   "multi",
   "missing-selection",
   "pre-ready",
+  "same-drain",
+  "same-drain-retired",
   "retired",
   "ended",
   "wrong-session",

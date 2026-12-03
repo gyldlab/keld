@@ -435,6 +435,19 @@ struct RawCompatEnvelope {
     methods: Field<Vec<String>>,
 }
 
+fn decode_named_compat_envelope(input: &[u8]) -> Result<RawCompatEnvelope, WvLinkRejectReason> {
+    // Accept only named fields without replacing the bounded field decoders.
+    if input
+        .iter()
+        .copied()
+        .find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+        != Some(b'{')
+    {
+        return Err(WvLinkRejectReason::MalformedEnvelope);
+    }
+    serde_json::from_slice(input).map_err(|_| WvLinkRejectReason::MalformedEnvelope)
+}
+
 fn valid_document(value: &str) -> bool {
     value.len() == 32
         && value
@@ -456,8 +469,7 @@ pub fn decode_wv_link_for_mode(
     }
     // Keep the v1 security fix: serde diagnostics can contain hostile field
     // names, so no error text may decide whether payload overflow occurred.
-    let raw: RawCompatEnvelope =
-        serde_json::from_slice(input).map_err(|_| WvLinkRejectReason::MalformedEnvelope)?;
+    let raw = decode_named_compat_envelope(input)?;
     decode_raw_compat(raw, input.len())
 }
 fn local_fields_absent(raw: &RawCompatEnvelope) -> bool {
@@ -633,6 +645,28 @@ mod compat_v2_tests {
             Err(WvLinkRejectReason::UnsupportedVersion)
         );
         assert_eq!(decode(r#"{"v":2,"kind":"bind"}"#), Ok(WvLinkEnvelope::Bind));
+    }
+    #[test]
+    fn compat_envelope_requires_a_named_root() {
+        let named = b" \t\r\n{\"v\":2,\"kind\":\"bind\"}";
+        assert_eq!(
+            decode_wv_link_for_mode(named, WvLinkMode::CompatV2),
+            Ok(WvLinkEnvelope::Bind)
+        );
+        assert!(matches!(
+            decode_app_wv_link(named),
+            Ok(AppWvLinkEnvelope::Transport(WvLinkEnvelope::Bind))
+        ));
+        for positional in [br#"[2,"bind"]"#.as_slice(), b"[]"] {
+            assert_eq!(
+                decode_wv_link_for_mode(positional, WvLinkMode::CompatV2),
+                Err(WvLinkRejectReason::MalformedEnvelope)
+            );
+            assert!(matches!(
+                decode_app_wv_link(positional),
+                Err(WvLinkRejectReason::MalformedEnvelope)
+            ));
+        }
     }
     #[test]
     fn named_send_and_consumer_have_closed_distinct_shapes() {
@@ -830,8 +864,7 @@ pub fn decode_app_wv_link(input: &[u8]) -> Result<AppWvLinkEnvelope, WvLinkRejec
     }
     // The shared bounded payload visitor carries typed overflow state.
     // Error text may include attacker-controlled keys and is never evidence.
-    let raw: RawCompatEnvelope =
-        serde_json::from_slice(input).map_err(|_| WvLinkRejectReason::MalformedEnvelope)?;
+    let raw = decode_named_compat_envelope(input)?;
     if raw.v == 2 {
         return decode_raw_compat(raw, input.len()).map(AppWvLinkEnvelope::Transport);
     }

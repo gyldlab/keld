@@ -1888,6 +1888,9 @@ impl WindowRegistry {
                 if let Some(close) = outcome.abandoned {
                     emit(SessionEffect::CloseAbandoned(close));
                 }
+                if let Some(call) = outcome.interrupted {
+                    emit(SessionEffect::OriginalLoadInterrupted(call));
+                }
             }
             entry.adoptable = false;
             #[cfg(target_os = "macos")]
