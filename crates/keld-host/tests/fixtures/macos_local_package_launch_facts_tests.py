@@ -15,6 +15,62 @@ import macos_local_package_acceptance as smoke
 import macos_local_package_launch_facts as facts
 
 
+
+def framed_bun_stdout(row: str) -> str:
+    """Model the Host's physical stderr forwarding of these fixture markers."""
+    data = (row + "\n").encode("utf-8")
+    chunks = []
+    while data:
+        end = min(len(data), 384)
+        while end < len(data) and data[end] & 0xc0 == 0x80:
+            end -= 1
+        chunk, data = data[:end], data[end:]
+        chunks.append(("[bun stdout] " if chunks else "") + chunk.decode("utf-8"))
+        if data:
+            chunks.append("\n")
+    return "".join(chunks)
+
+
+class FramedRecordTests(unittest.TestCase):
+    def test_reassembles_stdout_at_utf8_boundaries_without_consuming_next_record(self):
+        # 382 bytes before a four-byte scalar: the exact Host split leaves
+        # two bytes unused in fragment 1, then fills a 384-byte continuation.
+        stem = facts.BEFORE_READY + '{"label":"'
+        before = 'a' * (382 - len(stem))
+        after = 'b' * 380
+        payload = before + '🧪' + after + 'tail'
+        framed = "\n".join([
+            stem + before,
+            "[bun stdout] 🧪" + after,
+            '[bun stdout] tail"}',
+            facts.READY + '{"ready":true}',
+        ])
+        self.assertEqual(facts.one_record(framed, facts.BEFORE_READY), {"label": payload})
+        self.assertEqual(facts.one_record(framed, facts.READY), {"ready": True})
+
+    def test_malformed_or_nonadjacent_continuation_cannot_complete_record(self):
+        stem = facts.FIRST + '{"label":"'
+        fragment = stem + 'a' * (384 - len(stem))
+        suffix = 'tail"}'
+        for framed in [
+            fragment,
+            fragment + '\n[bun stderr] ' + suffix,
+            fragment + '\nother output\n[bun stdout] ' + suffix,
+            fragment[:-20] + '\n[bun stdout] ' + suffix,
+        ]:
+            with self.subTest(framed=framed), self.assertRaises(json.JSONDecodeError):
+                facts.one_record(framed, facts.FIRST)
+
+    def test_duplicate_and_unframed_oversize_are_refused(self):
+        line = facts.FIRST + '{}'
+        with self.assertRaisesRegex(RuntimeError, "exactly one"):
+            facts.one_record(line + '\n' + line, facts.FIRST)
+        too_large = facts.FIRST + json.dumps({"label": "a" * 384})
+        with self.assertRaisesRegex(RuntimeError, "oversized unframed"):
+            facts.one_record(too_large, facts.FIRST)
+
+
+
 class LaunchFactsExitTests(unittest.TestCase):
     def exercise(self, exit_code=0, fatal="", wait_error=None, quit_error=None):
         with TemporaryDirectory() as temporary:
@@ -27,9 +83,10 @@ class LaunchFactsExitTests(unittest.TestCase):
             roles = [smoke.ProcessFact(100, 1, "1.000001", str(host), False, 1000),
                      smoke.ProcessFact(101, 100, "1.000002", str(host), True, 1000),
                      smoke.ProcessFact(102, 101, "1.000003", str(bun), False, 1000)]
-            witness = {"facts": {"early": {}}}
-            output = "\n".join([
-                facts.FIRST + "{}", facts.BEFORE_READY + json.dumps(witness["facts"]),
+            witness = {"facts": {"early": {"path": "x" * 608}, "notes": "y" * 700}}
+            output = "".join(framed_bun_stdout(row) for row in [
+                facts.FIRST + json.dumps(witness["facts"]["early"]),
+                facts.BEFORE_READY + json.dumps(witness["facts"]),
                 facts.READY + json.dumps({"pid": 102, "ppid": 101, "ready": True,
                     "appPath": str(app / "Contents/Resources/app"),
                     "resourcesPath": str(app / "Contents/Resources"), "execPath": str(bun),
@@ -60,8 +117,7 @@ class LaunchFactsExitTests(unittest.TestCase):
 
             def ready(*_):
                 (root / "broker-allowed/sentinel.txt").write_bytes(b"GH1404_ALLOWED_WRITE\n")
-                (root / "logs/test-app.stdout").write_text(output)
-                (root / "logs/test-app.stderr").write_text(fatal)
+                (root / "logs/test-app.stderr").write_text(output + fatal)
                 return witness
 
             exit_observer.wait.side_effect = wait
