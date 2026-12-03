@@ -32,7 +32,7 @@ use keld_runtime::windows_lpac::{
     WindowsLpacPathAccess, WindowsLpacProfile, WindowsLpacStdio, WindowsSuspendedChild,
 };
 use sha2::{Digest as _, Sha256};
-use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT,
@@ -740,9 +740,38 @@ fn observe_bun_hello(bun_source: &Path, digest: &str, repetition: u32) {
     assert!(server.finish(), "bootstrap completed after consumed HELLO");
     drop(listener);
     drop(profile);
-    root.close().expect("Bun resource cleanup after reap");
+    remove_reaped_bun_fixture(root);
     println!(
         "KEL210_BUN repetition={repetition} sha256={digest} wrong_token=rejected intended=authenticated echoes=2 descriptor={descriptor}"
+    );
+}
+
+/// Windows can retain a transient sharing lock on a freshly executed image
+/// even after our exact child handles have been reaped and released. Do not
+/// rerun either authentication case or ignore a cleanup failure. Retry only
+/// that OS deletion predicate within a separate, finite fixture budget.
+fn remove_reaped_bun_fixture(root: tempfile::TempDir) {
+    let path = root.keep();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let sharing_violation = i32::try_from(ERROR_SHARING_VIOLATION).expect("Win32 error fits i32");
+    loop {
+        match fs::remove_dir_all(&path) {
+            Ok(()) => break,
+            Err(error)
+                if error.raw_os_error() == Some(sharing_violation) && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => panic!(
+                "Bun resource cleanup after reap failed at {}: {error}",
+                path.display()
+            ),
+        }
+    }
+    assert!(
+        matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+        "owned Bun fixture remains after cleanup: {}",
+        path.display()
     );
 }
 
