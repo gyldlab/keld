@@ -186,6 +186,21 @@ test("revoked and throwing Proxy inspection returns typed COMPAT-010 without a p
   }
 });
 
+test("count-first native file dialog snapshots still reject extra and hidden array keys", () => {
+  const normal = ["openFile"];
+  expect(normalizeOpenDialogOptions({ properties: normal }).properties).toEqual(
+    ["OpenFile"],
+  );
+  const extra = Object.assign([...normal], { extra: true });
+  const hidden = Object.defineProperty([...normal], "0", { enumerable: false });
+  const symbol = Object.assign([...normal], { [Symbol("extra")]: true });
+  for (const properties of [extra, hidden, symbol]) {
+    expect(() => normalizeOpenDialogOptions({ properties })).toThrow(
+      "KELD-COMPAT-010",
+    );
+  }
+});
+
 test("byte and count bounds reject malformed extensions without widening native file access", () => {
   const filter = (extensions: unknown) => ({ name: "File", extensions });
   for (const extensions of [
