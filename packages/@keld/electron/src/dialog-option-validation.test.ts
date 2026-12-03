@@ -310,3 +310,15 @@ test("inspection refusals never inspect an attacker-controlled thrown value", ()
   );
   expect(thrownReads).toBe(0);
 });
+
+test("Message distinguishes malformed Unicode from a size rejection", () => {
+  const malformed = String.fromCharCode(0xd800);
+  expect(() => normalizeMessageOptions({ message: malformed })).toThrow(
+    "message must be well-formed Unicode text",
+  );
+  expect(() =>
+    normalizeMessageOptions({ message: "Valid", buttons: [malformed] }),
+  ).toThrow("button label must be well-formed Unicode text");
+  const valid = String.fromCodePoint(0x1f4be);
+  expect(normalizeMessageOptions({ message: valid }).message).toBe(valid);
+});

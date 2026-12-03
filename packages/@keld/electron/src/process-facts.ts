@@ -98,7 +98,13 @@ const FIX =
  */
 function plan(fact: Fact): Plan {
   const existing = Object.getOwnPropertyDescriptor(fact.owner, fact.name);
-  if (existing === undefined) return { fact, write: true };
+  if (existing === undefined) {
+    if (!Object.isExtensible(fact.owner))
+      throw new Error(
+        `KELD-COMPAT-014: ${fact.label} is absent but its owner is not extensible. Fix: keep the process fact owner extensible until the Keld preload installs its facts.`,
+      );
+    return { fact, write: true };
+  }
   const sameValue = "value" in existing && existing.value === fact.value;
   if (!sameValue) {
     throw new Error(
@@ -123,9 +129,9 @@ function plan(fact: Fact): Plan {
  * installed the facts, writes nothing. A same-value definition that is still
  * configurable is adopted and frozen.
  *
- * @throws Error `KELD-COMPAT-014` when a fact is already defined with another
- * value, as an accessor, or in a shape that cannot be frozen; nothing is written
- * in that case.
+ * @throws Error `KELD-COMPAT-014` when a fact has a conflicting definition,
+ * cannot be frozen, or is absent on a non-extensible owner. A preflight
+ * refusal writes nothing.
  */
 export function installMainProcessFacts(
   target: ProcessFactsTarget = process,

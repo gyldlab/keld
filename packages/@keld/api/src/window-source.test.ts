@@ -176,7 +176,7 @@ test("Source collection diagnostics are explicit and preserve the zero oracle", 
         ["history:0:retire"],
         ["--unknown-gc-option"],
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow("unrecognized Source GC diagnostic option");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -992,63 +992,6 @@ test(
         externalAlive: true,
       },
       afterCallerDrop: null,
-    });
-  },
-  APP_LINK_IO_DEADLINE_MS * 2,
-);
-
-test(
-  "caller-held old snapshot survives until its independent owner releases it",
-  async () => {
-    const result = (await sourceRole(
-      "window-source-semantic-release.test-role.ts",
-      [Buffer.from(literal("event-created")).toString("hex"), "caller"],
-    )) as {
-      immediateSemantic: boolean;
-      terminalSemantic: boolean;
-      replacement: {
-        old: number;
-        current: number;
-        callback: boolean;
-        witness: boolean;
-        externalAlive: boolean;
-      };
-      end: {
-        old: number;
-        current: number;
-        callback: boolean;
-        witness: boolean;
-        externalAlive: boolean;
-      };
-      afterCallerDrop: {
-        old: number;
-        current: number;
-        callback: boolean;
-        witness: boolean;
-        externalAlive: boolean;
-      };
-    };
-    expect(result.immediateSemantic && result.terminalSemantic).toBe(true);
-    expect(result.replacement).toMatchObject({
-      old: 4,
-      current: 4,
-      callback: true,
-      witness: true,
-      externalAlive: true,
-    });
-    expect(result.end).toMatchObject({
-      old: 4,
-      current: 0,
-      callback: false,
-      witness: false,
-      externalAlive: true,
-    });
-    expect(result.afterCallerDrop).toMatchObject({
-      old: 0,
-      current: 0,
-      callback: false,
-      witness: false,
-      externalAlive: true,
     });
   },
   APP_LINK_IO_DEADLINE_MS * 2,

@@ -266,6 +266,7 @@ replay<WindowRequest>(
         variant: "DestroyOriginalDocument",
         window: WINDOW,
         document_generation: 5,
+        close_seq: 300n,
       },
     ],
   ],
