@@ -615,12 +615,7 @@ function checkCodeqlJobs(
       );
     if (Object.hasOwn(job, "continue-on-error"))
       fail(`CodeQL job ${jobName} must fail on analyzer errors.`);
-    if (language === "rust" && scalar(job["runs-on"]) !== "macos-latest") {
-      fail(
-        "CodeQL Rust must use macos-latest for the reviewed macOS-specific semantic coverage.",
-      );
-    }
-    if (language !== "rust" && scalar(job["runs-on"]) !== "ubuntu-latest") {
+    if (scalar(job["runs-on"]) !== "ubuntu-latest") {
       fail("CodeQL job runner must remain the reviewed hosted Ubuntu runner.");
     }
     const needs =
@@ -662,6 +657,22 @@ function checkCodeqlJobs(
     }
     if (steps.indexOf(init) >= steps.indexOf(analyze))
       fail("CodeQL initialization must precede analysis.");
+    if (language === "rust") {
+      const prepare = "Prepare macOS analysis target";
+      directRunStep(
+        steps,
+        prepare,
+        [
+          "rustup target add aarch64-apple-darwin",
+          "echo 'CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET=aarch64-apple-darwin' >> \"$GITHUB_ENV\"",
+          "",
+        ].join("\n"),
+        "CodeQL Rust macOS analysis target",
+      );
+      if (steps.indexOf(namedStep(steps, prepare)) >= steps.indexOf(init)) {
+        fail("CodeQL Rust macOS analysis target must precede initialization.");
+      }
+    }
     if (
       ["env", "defaults", "container", "services"].some((key) =>
         Object.hasOwn(job, key),
@@ -2080,7 +2091,7 @@ export function checkWorkflowSecurity(source: string): void {
       "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
     check: "965fcfc88f5b876dd631569ab2b0cd6229a99e721abb70465afeddc989c4c1b1",
     "codeql-rust":
-      "fd8e92a6688b9712ac7223efdf71c5c03196fb6a124d566a727f6a35585c765e",
+      "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
     "codeql-javascript-typescript":
       "aa9e8f1307bdab6c9e522df3e3fe134551414da1831b93075d1a82e2656453ee",
     "codeql-actions":
