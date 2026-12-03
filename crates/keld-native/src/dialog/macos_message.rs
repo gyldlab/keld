@@ -114,6 +114,31 @@ impl std::fmt::Debug for MacMessagePanel {
     }
 }
 
+// Electron chooses an omitted cancel ID after normalizing labels, and
+// assigns Escape only when the alert has multiple explicit buttons.
+fn escape_button(options: &MessageOptions) -> Option<u32> {
+    if options.buttons.len() <= 1 {
+        return None;
+    }
+    options.cancel_id.or_else(|| {
+        options
+            .buttons
+            .iter()
+            .position(|label| {
+                let is_cancel = |text: &str| {
+                    text.eq_ignore_ascii_case("cancel") || text.eq_ignore_ascii_case("no")
+                };
+                if options.normalize_access_keys {
+                    is_cancel(&normalize_access_keys(label))
+                } else {
+                    is_cancel(label)
+                }
+            })
+            .and_then(|index| u32::try_from(index).ok())
+            .or(Some(u32::from(options.default_id == Some(0))))
+    })
+}
+
 impl MacMessagePanel {
     /// Prepares one bounded native alert without showing it or borrowing an
     /// unvalidated parent. The Host must first authenticate and authorize it.
@@ -136,6 +161,7 @@ impl MacMessagePanel {
             }
         });
         let count = options.buttons.len().max(1);
+        let escape = escape_button(options);
         for (index, label) in options.buttons.iter().enumerate() {
             let index = u32::try_from(index)
                 .map_err(|_| invalid("native Message button count exceeds u32 domain"))?;
@@ -151,7 +177,8 @@ impl MacMessagePanel {
             if options.default_id == Some(index) {
                 button.setKeyEquivalent(&NSString::from_str("\r"));
             }
-            if options.cancel_id == Some(index) {
+            // For a shared default/cancel button, Electron assigns Escape last.
+            if escape == Some(index) {
                 button.setKeyEquivalent(&NSString::from_str("\u{1b}"));
             }
         }
@@ -343,6 +370,54 @@ mod tests {
             Ok(Some(1))
         ));
         assert_eq!(state, PanelState::Drained);
+    }
+
+    fn message_options(buttons: &[&str]) -> MessageOptions {
+        MessageOptions {
+            message: "Confirm".to_owned(),
+            kind: MessageKind::Question,
+            buttons: buttons.iter().map(|label| (*label).to_owned()).collect(),
+            default_id: None,
+            cancel_id: None,
+            normalize_access_keys: false,
+            title: None,
+            detail: None,
+            no_link: false,
+            checkbox_label: None,
+            checkbox_checked: None,
+        }
+    }
+
+    #[test]
+    fn empty_or_single_button_uses_native_key_equivalent() {
+        for buttons in [&[][..], &["OK"][..], &["Cancel"][..]] {
+            let mut options = message_options(buttons);
+            assert_eq!(escape_button(&options), None);
+            options.default_id = Some(0);
+            options.cancel_id = Some(0);
+            assert_eq!(escape_button(&options), None);
+        }
+    }
+
+    #[test]
+    fn multi_button_escape_matches_pinned_electron() {
+        let mut options = message_options(&["Save", "Later", "Discard"]);
+        assert_eq!(escape_button(&options), Some(0));
+        options.default_id = Some(0);
+        assert_eq!(escape_button(&options), Some(1));
+
+        options.buttons = ["Save", "Later", "&nO", "Cancel"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(escape_button(&options), Some(3));
+        options.normalize_access_keys = true;
+        assert_eq!(escape_button(&options), Some(2));
+
+        options.default_id = Some(2);
+        options.cancel_id = Some(2);
+        assert_eq!(escape_button(&options), Some(2));
+        options.cancel_id = Some(1);
+        assert_eq!(escape_button(&options), Some(1));
     }
 
     #[test]
