@@ -152,7 +152,9 @@ test("real packed SDK installs offline with one API app identity", async () => {
       expect(installed.devDependencies).toEqual(source[name].devDependencies);
       // Only declared allowlisted metadata is copied; files is generated.
       const expectedKeys = [
-        ...allowedSourceFields.filter((key) => Object.hasOwn(source[name], key)),
+        ...allowedSourceFields.filter((key) =>
+          Object.hasOwn(source[name], key),
+        ),
         "files",
       ].sort();
       expect(
