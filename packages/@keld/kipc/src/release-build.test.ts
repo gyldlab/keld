@@ -29,7 +29,10 @@ describe("a release build of the transport strips the WorkerLink test hooks", ()
     const dir = mkdtempSync(join(tmpdir(), "keld-rel-cwd-"));
     try {
       const probe = join(dir, "build.ts");
-      const helper = resolve(import.meta.dir, "../scripts/package-artifacts.ts");
+      const helper = resolve(
+        import.meta.dir,
+        "../scripts/package-artifacts.ts",
+      );
       await Bun.write(
         probe,
         `import { buildReleaseTransport } from ${JSON.stringify(helper)};\n` +

@@ -940,7 +940,7 @@ enum DmgCopyFailure {
 
 impl DmgCopyFailure {
     fn after_detach_failure(
-        error: MacosPackError,
+        error: &MacosPackError,
         device: &str,
         mountpoint: &Path,
         retry: Result<(), MacosPackError>,
@@ -991,7 +991,7 @@ fn cleanup_early_attachment(
                 Err(error) => {
                     let retry = observed.retry_owned_detach(dmg);
                     DmgCopyFailure::after_detach_failure(
-                        MacosPackError::new("DMG cleanup", format!("{failure}; {error}")),
+                        &MacosPackError::new("DMG cleanup", format!("{failure}; {error}")),
                         &observed.device,
                         mountpoint,
                         retry,
@@ -1142,7 +1142,7 @@ fn finish_dmg_checks(
                 ),
             };
             Err(DmgCopyFailure::after_detach_failure(
-                failure, device, mountpoint, retry,
+                &failure, device, mountpoint, retry,
             ))
         }
     }
