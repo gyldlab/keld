@@ -2446,6 +2446,41 @@ fn handle_app_call(
             "early, retired, missing or swapped app credential; no work retained",
         ));
     }
+    // These are the page's already-copied callback slots. Ordinary ingress
+    // refusal owns no queued call, so release just these slots in the same
+    // authenticated document. Do not send any original application result.
+    let call_id = call.call;
+    let credential = call.document.clone();
+    match queue_current_app_call(ivars, &mut state, call, facts) {
+        Ok(false) => Ok(()), // Dedicated held-ingress fixture.
+        Ok(true) => {
+            drop(state);
+            pump_original_call(webview, &ivars.world, app)
+        }
+        Err(error) => {
+            if state.retiring_at.is_none() && state.authentic(&credential, HandlerRole::App) {
+                let token = serde_json::to_string(&credential)
+                    .map_err(|_| bridge_error("private ingress refusal serialization failed"))?;
+                drop(state);
+                evaluate_owned(
+                    webview,
+                    &ivars.world,
+                    &format!("globalThis.__keldAppNativeRefusal({token},{call_id});"),
+                    app.clone(),
+                    EvaluationPurpose::Control,
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+fn queue_current_app_call(
+    ivars: &HandlerIvars,
+    state: &mut AppNativeState,
+    call: AppPageCall,
+    facts: Option<NativeMessageFacts>,
+) -> Result<bool, WvError> {
     let channel = original_call_channel(&call)?;
     if state.control_fault || (channel.is_some() && lock_state(&ivars.state).pending.is_some()) {
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -2494,7 +2529,7 @@ fn handle_app_call(
         state.fixture.held_credential = Some(call.document.clone());
         state.fixture.held_call=Some(serde_json::to_string(&serde_json::json!({"v":1,"kind":"call","document":call.document,"call":call.call,"method":call.method,"args":call.args})).map_err(|_|bridge_error("held message serialization refused"))?);
         let _ = state.wake.send_event(super::WkUserEvent::RendererCustody);
-        return Ok(());
+        return Ok(false);
     }
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     {
@@ -2504,9 +2539,8 @@ fn handle_app_call(
             "local-function-scheduled"
         };
     }
-    queue_original(&mut state, call, lease, channel, facts)?;
-    drop(state);
-    pump_original_call(webview, &ivars.world, app)
+    queue_original(state, call, lease, channel, facts)?;
+    Ok(true)
 }
 
 fn original_call_channel(call: &AppPageCall) -> Result<Option<String>, WvError> {
@@ -2740,32 +2774,7 @@ fn handle_compat_envelope(
             document,
             delivery,
             disposition,
-        } => {
-            if ivars.role != HandlerRole::App {
-                return Err(bridge_error("wrong world for app consumer completion"));
-            }
-            let mut state = app.borrow_mut();
-            // Terminal cleanup authenticates against the retained ORIGINAL event
-            // record even after logical revocation; it grants no new delivery.
-            let event = state
-                .pending_event
-                .as_mut()
-                .filter(|event| {
-                    event.id == delivery.get()
-                        && event.credential == document
-                        && !event.consumed_sent
-                        && event.disposition.is_none()
-                })
-                .ok_or_else(|| {
-                    bridge_error("stale, unsolicited or duplicate consumer completion")
-                })?;
-            event.disposition = Some(disposition);
-            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-            {
-                state.fixture.consumed_receipts += 1;
-            }
-            state.flush_controls();
-        }
+        } => return complete_compat_consumer(ivars.role, app, &document, delivery, disposition),
         WvLinkEnvelope::Invoke {
             document,
             request,
@@ -2778,29 +2787,91 @@ fn handle_compat_envelope(
             {
                 return Err(bridge_error("numeric invoke used wrong world credential"));
             }
-            if state.pending_call.is_some()
+
+            let request = request.get();
+            let refusal = if state.pending_call.is_some()
                 || state.active_call.is_some()
                 || state.pending_send.is_some()
             {
-                return Err(bridge_error("shared native DATA floor is occupied"));
-            }
-            let mut call = lock_state(&ivars.state)
-                .admit_invoke(&document, request.get(), channel.get(), payload)
-                .map_err(bridge_error)?;
-            let stamp = state
-                .current()
-                .ok_or_else(|| bridge_error("native document retired"))?;
-            call.document_lease = state
-                .document
-                .borrow()
-                .lease_for(stamp)
-                .map(super::MacNativeDocumentLease);
-            ivars
-                .requests
-                .try_send(call)
-                .map_err(|_| bridge_error("existing renderer endpoint unavailable"))?;
+                "shared native DATA floor is occupied"
+            } else {
+                let stamp = state
+                    .current()
+                    .ok_or_else(|| bridge_error("native document retired"))?;
+                let lease = state
+                    .document
+                    .borrow()
+                    .lease_for(stamp)
+                    .map(super::MacNativeDocumentLease);
+                let admitted = lock_state(&ivars.state).admit_invoke(
+                    &document,
+                    request,
+                    channel.get(),
+                    payload,
+                );
+                match admitted {
+                    Ok(mut call) => {
+                        call.document_lease = lease;
+                        match ivars.requests.try_send(call) {
+                            Ok(()) => return Ok(()),
+                            Err(TrySendError::Full(call) | TrySendError::Disconnected(call)) => {
+                                lock_state(&ivars.state).settle(call.navigation, call.request);
+                                "host renderer dispatch queue is unavailable"
+                            }
+                        }
+                    }
+                    Err(detail) => detail,
+                }
+            };
+            drop(state);
+            let result = serde_json::json!({
+                "v": 2,
+                "kind": "invoke-result",
+                "document": document,
+                "request": request,
+                "result": {"status": "error", "code": "KELD-WV-011", "detail": refusal},
+            });
+            evaluate_owned(
+                webview,
+                &ivars.world,
+                &format!("globalThis.__keldBridgeV2Result({result});"),
+                app.clone(),
+                EvaluationPurpose::Control,
+            );
         }
     }
+    Ok(())
+}
+
+fn complete_compat_consumer(
+    role: HandlerRole,
+    app: &SharedAppState,
+    document: &str,
+    delivery: std::num::NonZeroU32,
+    disposition: WvConsumerDisposition,
+) -> Result<(), WvError> {
+    if role != HandlerRole::App {
+        return Err(bridge_error("wrong world for app consumer completion"));
+    }
+    let mut state = app.borrow_mut();
+    // Terminal cleanup authenticates against the retained ORIGINAL event
+    // record even after logical revocation; it grants no new delivery.
+    let event = state
+        .pending_event
+        .as_mut()
+        .filter(|event| {
+            event.id == delivery.get()
+                && event.credential == document
+                && !event.consumed_sent
+                && event.disposition.is_none()
+        })
+        .ok_or_else(|| bridge_error("stale, unsolicited or duplicate consumer completion"))?;
+    event.disposition = Some(disposition);
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    {
+        state.fixture.consumed_receipts += 1;
+    }
+    state.flush_controls();
     Ok(())
 }
 

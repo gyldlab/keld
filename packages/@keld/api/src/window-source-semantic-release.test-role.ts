@@ -71,15 +71,15 @@ assert.equal(
 const expected = js
   ? [
       "558375ee20caaf9ae11b700356998574e976969423d0f3c1a48be578016f9b5f",
-      "4d029d9fa99a6852c8ec5998826dcb04f5ab6d71d3366d4e29084c9102fb550f",
+      "585470d7ff3ceee33113954dd52956b45ab2f1168c10cc0db5eb4194bdcdd402",
       "8429237e7d0f75eef35b0bc5f9739a6b5543ae11f6b02b7f8821d28574d5e454",
-      "92347180c25c459de37c4df687520b33f28134f9f2f3a81c65d88dbc372a97af",
+      "fb5cd41dbd93c938895dd80170b78bbce33e07ae278236335db67afdf0119cfa",
     ]
   : [
       "4f7611c3a3410dfa00019ec9d0512d5bed45e88d6c371adc8af1394a87aec114",
-      "98d849f923833fa28f746eba09c25bebf447bcd1ae0ef51ea402ae5455eca9b6",
+      "74a21cefc2a4e577564db4c006a0549a1b58fcda8968daff4e99a34166a01b5f",
       "992363db1bbb935201f469915469385aaf6d38875754dac3c8307cf621e37526",
-      "4d47f51d0c99c674b89d328f1f459f9ce587403da49751592a1b26277906ec9e",
+      "fb7a2d0994cfc16a410591fd99d8e2524eef910464ab6393dc55c1ed61bd134a",
     ];
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 const values = [source, codecPath, mirror, transportPath].map((path) =>

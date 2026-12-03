@@ -47,6 +47,13 @@ impl NativePanel {
         result.map_err(|source| app_detail("native dialog cancellation", source.to_string()))
     }
 
+    fn callback_at(&self) -> Option<Instant> {
+        match self {
+            Self::Message(panel) => panel.callback_at(),
+            Self::File(panel) => panel.callback_at(),
+        }
+    }
+
     fn poll_outcome(
         &mut self,
     ) -> Result<Option<(MacDialogUiOutcome, Option<DialogReplyV1>)>, HostAppError> {
@@ -180,21 +187,31 @@ impl DialogMainOwner {
             if stopping || !self.session.may_present(*owner)? || resolve(*parent_view).is_none() {
                 panel.request_cancel()?;
             }
-            if let Some((outcome, file_result)) = panel.poll_outcome()? {
+            let outcome = panel.poll_outcome()?;
+            let now = Instant::now();
+            // AppKit can deliver its callback between Tao turns. Use the
+            // callback time, not the poll time, so an on-time answer survives
+            // delayed UI drain but a late answer cannot beat the deadline.
+            if deadline_elapsed(now, *deadline, panel.callback_at()) {
+                self.session.expire(*owner)?;
+                if outcome.is_none() {
+                    panel.request_cancel()?;
+                }
+            }
+            if let Some((outcome, file_result)) = outcome {
                 let owner = *owner;
                 self.notify(owner, outcome, file_result)?;
                 self.active = None;
             } else {
-                let now = Instant::now();
-                if now >= *deadline {
-                    self.session.expire(*owner)?;
-                    panel.request_cancel()?;
-                }
                 next = Some(next_active_poll(now, *deadline));
             }
         }
         Ok((self.active.is_none() && self.session.fully_drained(), next))
     }
+}
+
+fn deadline_elapsed(now: Instant, deadline: Instant, callback_at: Option<Instant>) -> bool {
+    now >= deadline && callback_at.is_none_or(|at| at >= deadline)
 }
 
 // Once the original deadline is serviced, continue draining the physical
@@ -211,6 +228,18 @@ fn next_active_poll(now: Instant, deadline: Instant) -> Instant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_callback_time_arbitrates_at_the_original_deadline() {
+        let before = Instant::now();
+        let deadline = before + Duration::from_millis(1);
+        let after = deadline + Duration::from_millis(1);
+        assert!(!deadline_elapsed(before, deadline, None));
+        assert!(deadline_elapsed(deadline, deadline, None));
+        assert!(!deadline_elapsed(after, deadline, Some(before)));
+        assert!(deadline_elapsed(after, deadline, Some(deadline)));
+        assert!(deadline_elapsed(after, deadline, Some(after)));
+    }
 
     #[test]
     fn pending_panel_polls_at_most_twenty_ms_before_original_deadline() {

@@ -358,6 +358,28 @@ fn selected_original_menu_quit(
     Ok((entered, eligible))
 }
 
+fn assert_os_quit_intent_is_nonterminal(
+    handle: &PrimaryRouterHandle,
+    peer: &mut app::BootstrapStream,
+) {
+    handle
+        .request_original_native_quit()
+        .expect("OS intent does not depend on a live window or installed menu item");
+    let (header, body) = read_frame(peer).expect("OS intent on the current app link");
+    assert_eq!(
+        (header.kind, header.channel, header.corr),
+        (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+    );
+    assert_eq!(
+        decode::<LifecycleEvent>(&body).unwrap(),
+        LifecycleEvent::QuitRequested
+    );
+    assert!(
+        handle.shutdown.is_running(),
+        "publication is not a terminal Quit"
+    );
+}
+
 #[test]
 fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_current_caller() {
     let (mut handle, mut peer, owner_commands, _ui) =
@@ -367,6 +389,8 @@ fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_cur
     handle.windows = Some(Arc::new(std::sync::Mutex::new(
         app::window_router::WindowSession::new(true),
     )));
+    let (menu, _menu_wake, _menu_policy) = session(r#"{"app":{"system":["menu"]}}"#);
+    handle.menu = Some(menu);
     let who = caller(&handle);
     let selected = |candidate: &PrimaryCallerContext| {
         selected_original_menu_quit(&handle, candidate).expect("actual caller gate")
@@ -407,6 +431,11 @@ fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_cur
         (true, false),
         "selected/subscribed original data does not manufacture Host Ready"
     );
+    // This signal predates Host Ready. The next frame must still be Ready,
+    // not a Quit intent published on an unqualified subscription.
+    handle
+        .request_original_native_quit()
+        .expect("pre-Ready intent is retained");
     let owner = std::thread::spawn(move || {
         let app::GuardianOwnerCommand::ArmRecovery(_, reply) = owner_commands
             .recv_timeout(Duration::from_secs(3))
@@ -433,6 +462,7 @@ fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_cur
         (true, true),
         "qualified zero-window bootstrap remains selected"
     );
+    assert_os_quit_intent_is_nonterminal(&handle, &mut peer);
     handle.window_ready.store(false, Ordering::Release);
     assert_eq!(
         selected(&who),
