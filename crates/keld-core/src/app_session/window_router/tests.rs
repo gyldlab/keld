@@ -1405,6 +1405,96 @@ fn original_menu_quit_selection_reuses_exact_bootstrap_source_and_subscribed_own
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn native_original_reopen_uses_current_ready_owner_without_terminal_command() -> TestResult {
+    use std::io::{ErrorKind, Read as _};
+    fn no_intent(fixture: &mut Fixture) -> TestResult {
+        for event in [
+            AppWindowEvent::NativeOriginalReopenRequested,
+            AppWindowEvent::NativeOriginalOpenFileRequested {
+                path: "/private/tmp/a.drawio".into(),
+            },
+        ] {
+            fixture.handle.window_native_event(event)?;
+        }
+        let mut byte = [0_u8; 1];
+        let error = fixture
+            .peer
+            .read(&mut byte)
+            .expect_err("ineligible OS intent must not publish");
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::TimedOut | ErrorKind::WouldBlock
+        ));
+        assert!(
+            fixture.commands.try_recv().is_err(),
+            "no native terminal command"
+        );
+        Ok(())
+    }
+    let mut fixture = Fixture::new(Some(true))?;
+    fixture
+        .peer
+        .set_app_link_read_deadline(Some(Duration::from_millis(100)))?;
+    no_intent(&mut fixture)?; // no original source or subscribed role
+    let (_retained_stage, selection) =
+        crate::app_session::tests::gh499_graph::original_quit_selection();
+    fixture
+        .handle
+        .windows
+        .as_ref()
+        .expect("window owner")
+        .lock()
+        .expect("window lock")
+        .install_original_selection(selection)?;
+    no_intent(&mut fixture)?; // original selection alone is insufficient
+    fixture.subscribe()?;
+    no_intent(&mut fixture)?; // selected and subscribed, but not Ready
+    fixture
+        .peer
+        .set_app_link_read_deadline(Some(Duration::from_secs(3)))?;
+    fixture.ready()?;
+    for (event, expected) in [
+        (
+            AppWindowEvent::NativeOriginalReopenRequested,
+            LifecycleEvent::ReopenRequested,
+        ),
+        (
+            AppWindowEvent::NativeOriginalOpenFileRequested {
+                path: "/private/tmp/a.drawio".into(),
+            },
+            LifecycleEvent::OpenFileRequested {
+                path: "/private/tmp/a.drawio".into(),
+            },
+        ),
+    ] {
+        fixture.handle.window_native_event(event)?;
+        let (header, bytes) = read_frame(&mut fixture.peer)?;
+        assert_eq!(
+            (header.kind, header.channel, header.corr),
+            (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+        );
+        assert_eq!(decode::<LifecycleEvent>(&bytes)?, expected);
+    }
+    fixture
+        .handle
+        .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+            path: "../bad".into(),
+        })?;
+    assert!(
+        fixture.commands.try_recv().is_err(),
+        "intent is not terminal"
+    );
+    fixture
+        .peer
+        .set_app_link_read_deadline(Some(Duration::from_millis(100)))?;
+    let caller = fixture.caller()?;
+    caller.reader_stop.store(true, Ordering::Release);
+    no_intent(&mut fixture)?; // retired role must not receive intent
+    Ok(())
+}
+
 /// The actual socket/error owner and inherited stderr are independent observers.
 /// Fixture identities are component inputs, not Runtime/native authentication.
 #[test]

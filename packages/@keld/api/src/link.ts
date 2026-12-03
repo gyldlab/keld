@@ -102,6 +102,8 @@ export type LifecycleHandler = {
   onLastWindowClosed: () => void;
   /** Scoped Host intent; the captured live session is rechecked by the consumer. */
   onQuitRequested?: (session: LifecycleLink) => void;
+  onReopenRequested?: (session: LifecycleLink) => void;
+  onOpenFileRequested?: (session: LifecycleLink, path: string) => void;
   /** The singleton belongs to @keld/api before a Ready callback may construct. */
   onConnected?: (session: LifecycleLink) => void;
   /** Host-owned window facts, dispatched only after the mirror applied them. */
@@ -292,6 +294,15 @@ export class LifecycleLink {
         // The API owner additionally selects the exact original composition.
         if (readyPublished && session.windowAdmissionOpen)
           handlers.onQuitRequested?.(session);
+      } else if (event === "reopen-requested") {
+        if (readyPublished && session.windowAdmissionOpen)
+          handlers.onReopenRequested?.(session);
+      } else if (
+        typeof event === "object" &&
+        event.kind === "open-file-requested"
+      ) {
+        if (readyPublished && session.windowAdmissionOpen)
+          handlers.onOpenFileRequested?.(session, event.path);
       } else {
         session.#dispatchedLastWindowClosed += 1;
         // A native Destroy may already have claimed this Host milestone

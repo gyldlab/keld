@@ -160,13 +160,19 @@ export function sendCurrentWindowEvent(
 }
 
 /**
- * Development S1 requires the captured Host-authenticated development kind.
- * Installed schemas 6/7 are not development desktop admission, and absent
- * launch facts cannot mint eligibility. The historical Guardian development
- * path emits no launch facts; this selector does not qualify that producer.
+ * Desktop S1 is read-only native display/appearance data, not a Guard grant.
+ * Retain the established development lane; separately admit only the actual
+ * Host-authenticated installed-original schema-7 facade with its closed,
+ * verified original resource policy. Generic schema 6, renderer and missing
+ * facts cannot select a desktop mirror or invent display/appearance values.
  */
 const desktopS1Selected =
-  nativeFacadeBootSelected && hostLaunchFacts?.kind === "development";
+  nativeFacadeBootSelected &&
+  (hostLaunchFacts?.kind === "development" ||
+    (hostLaunchFacts?.schema === 7 &&
+      hostLaunchFacts.kind === "local-development" &&
+      hostLaunchFacts.originalResourcePolicy.contract ===
+        "gh473-original-editor-offline/v1"));
 
 /** Shared scope for the facade's first-read refusal and public Ready commit. */
 export function isDesktopS1Selected(): boolean {
@@ -206,11 +212,13 @@ let linkPromise: Promise<LifecycleLink> | undefined;
 let connectedLink: LifecycleLink | undefined;
 
 let nextListenerId = 1;
-type ObservedLifecycleEvent = "last-window-closed" | "quit-requested";
+type ObservedLifecycleEvent =
+  "last-window-closed" | "quit-requested" | "reopen-requested";
 const lifecycleListeners = stateMap<
   number,
   { event: ObservedLifecycleEvent; listener: () => void }
 >();
+const nativeOpenFileListeners = stateMap<number, (path: string) => void>();
 const windowFactListeners = new Set<(fact: WindowEvent) => void>();
 const deliveredWindowCloses = new WindowCloseReceipts();
 const readyWindowCatchUps = new Set<() => void>();
@@ -329,6 +337,39 @@ function onHostQuitRequested(session: LifecycleLink): void {
       connectedLink === session && currentOriginalWindowSession() === session,
   );
 }
+function onHostReopenRequested(session: LifecycleLink): void {
+  dispatchObservedLifecycle(
+    "reopen-requested",
+    () =>
+      connectedLink === session && currentOriginalWindowSession() === session,
+  );
+}
+function onHostOpenFileRequested(session: LifecycleLink, path: string): void {
+  for (const listener of stateMapValues(nativeOpenFileListeners)) {
+    if (connectedLink !== session || currentOriginalWindowSession() !== session)
+      return;
+    try {
+      listener(path);
+    } catch {
+      /* isolate app callbacks */
+    }
+  }
+}
+/** @internal Actual Host original-app reopen intent. */
+export function onNativeReopenRequested(listener: () => void): Unsubscribe {
+  return observeLifecycle("reopen-requested", listener);
+}
+/** @internal Actual Host local file-open intent, not a filesystem grant. */
+export function onNativeOpenFileRequested(
+  listener: (path: string) => void,
+): Unsubscribe {
+  const id = nextListenerId;
+  nextListenerId += 1;
+  stateMapSet(nativeOpenFileListeners, id, listener);
+  return () => {
+    stateMapDelete(nativeOpenFileListeners, id);
+  };
+}
 function observeLifecycle(
   event: ObservedLifecycleEvent,
   listener: () => void,
@@ -381,6 +422,8 @@ function ensureLink(): Promise<LifecycleLink> {
       onReady: onHostReady,
       onLastWindowClosed,
       onQuitRequested: onHostQuitRequested,
+      onReopenRequested: onHostReopenRequested,
+      onOpenFileRequested: onHostOpenFileRequested,
       onConnected: (session) => {
         connectedLink = session;
       },

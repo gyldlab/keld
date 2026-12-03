@@ -215,8 +215,9 @@ impl WindowSession {
         self.original_selection = Some(std::sync::Arc::new(selection));
         Ok(())
     }
-    /// Read-only selection on the same subscribed owner; the parent separately
-    /// holds its current-role/Ready/transition fence through intent publication.
+    /// Read-only original source selection shared by native lifecycle routes;
+    /// each caller separately holds its current-role/Ready/
+    /// transition fence through publication.
     #[cfg(target_os = "macos")]
     pub(super) fn original_menu_quit_selected(&self, owner: WindowOwner) -> bool {
         self.native_supported && self.original_selection.is_some() && self.subscribed == Some(owner)
@@ -2161,6 +2162,42 @@ impl PrimaryRouterHandle {
         }
     }
 
+    // Caller owns transition -> current -> windows. Native original intents
+    // are not renderer calls, filesystem grants, or terminal commands.
+    #[cfg(target_os = "macos")]
+    fn publish_original_lifecycle_locked(
+        &self,
+        session: &WindowSession,
+        current: &mut Option<ActivePrimaryGeneration>,
+        lifecycle: &LifecycleEvent,
+        failed: &mut Option<u32>,
+    ) -> Result<(), HostAppError> {
+        if let LifecycleEvent::OpenFileRequested { path } = lifecycle
+            && !keld_ipc::lifecycle::valid_native_open_file_path(path)
+        {
+            return Ok(());
+        }
+        if self.shutdown.is_running()
+            && self.window_ready.load(Ordering::Acquire)
+            && let Some(recipient) = session.subscribed
+            && session.original_menu_quit_selected(recipient)
+            && let Some(active) = active_owner(current, recipient)
+        {
+            let mut scratch = [0_u8; keld_ipc::lifecycle::MAX_NATIVE_OPEN_FILE_PATH_BYTES + 8];
+            let bytes = keld_ipc::codec::encode_into(lifecycle, &mut scratch)
+                .map_err(|source| app_ipc("native original lifecycle intent encode", &source))?;
+            write_payload(
+                active,
+                FrameKind::Event,
+                LIFECYCLE_CHANNEL,
+                CorrelationId(0),
+                bytes,
+                failed,
+            )?;
+        }
+        Ok(())
+    }
+
     // Caller owns transition -> current -> windows. This dispatch performs the
     // registry transition and its ordered effects without changing lock custody.
     fn window_native_event_locked(
@@ -2172,6 +2209,24 @@ impl PrimaryRouterHandle {
     ) -> Result<(), HostAppError> {
         let subscribed = session.subscribed;
         let fact = match native_event {
+            #[cfg(target_os = "macos")]
+            AppWindowEvent::NativeOriginalReopenRequested => {
+                return self.publish_original_lifecycle_locked(
+                    session,
+                    current,
+                    &LifecycleEvent::ReopenRequested,
+                    failed,
+                );
+            }
+            #[cfg(target_os = "macos")]
+            AppWindowEvent::NativeOriginalOpenFileRequested { path } => {
+                return self.publish_original_lifecycle_locked(
+                    session,
+                    current,
+                    &LifecycleEvent::OpenFileRequested { path },
+                    failed,
+                );
+            }
             #[cfg(target_os = "macos")]
             AppWindowEvent::DesktopObserved { facts } => {
                 return desktop_observed_locked(session, current, facts, failed);
@@ -2245,6 +2300,16 @@ impl PrimaryRouterHandle {
                 ));
             }
         };
+        Self::publish_native_fact_locked(session, current, subscribed, fact, failed)
+    }
+
+    fn publish_native_fact_locked(
+        session: &mut WindowSession,
+        current: &mut Option<ActivePrimaryGeneration>,
+        subscribed: Option<WindowOwner>,
+        fact: FactOutcome,
+        failed: &mut Option<u32>,
+    ) -> Result<(), HostAppError> {
         match fact {
             FactOutcome::Event(fact) => owned_event(
                 current,
