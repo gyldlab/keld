@@ -13,6 +13,12 @@ if ! command -v bun >/dev/null 2>&1; then
 fi
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/keld-precommit.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
+# A process substitution hides the producer's exit status from the loop.
+# Require the complete NUL-delimited census before inspecting any blob.
+if ! git diff --cached --name-only --diff-filter=ACMRT -z -- >"$scratch/paths"; then
+  echo "pre-commit: cannot enumerate staged files." >&2
+  exit 1
+fi
 while IFS= read -r -d '' path; do
   case "$path" in
     *.js|*.jsx|*.mjs|*.cjs|*.ts|*.tsx|*.mts|*.cts) ;;
@@ -23,9 +29,11 @@ while IFS= read -r -d '' path; do
   # Read a NUL-terminated index row with an exact literal pathspec. No glob,
   # whitespace or newline in a path may select another index entry.
   stage_row=''
-  IFS= read -r -d '' stage_row < <(
-    git ls-files --stage -z -- ":(literal)$path"
-  ) || :
+  if ! git ls-files --stage -z -- ":(literal)$path" >"$scratch/index-row"; then
+    printf 'pre-commit: cannot inspect staged index row for %q.\n' "$path" >&2
+    exit 1
+  fi
+  IFS= read -r -d '' stage_row <"$scratch/index-row" || :
   # Parse the metadata and literal pathname from the same stage-0 row. A
   # pathname such as 0:example.ts must never become Git's :0:path syntax.
   if [[ "$stage_row" != *$'\t'* ]]; then
@@ -58,4 +66,4 @@ while IFS= read -r -d '' path; do
     printf 'pre-commit: staged file %q needs Bun formatting.\n' "$path" >&2
     exit 1
   fi
-done < <(git diff --cached --name-only --diff-filter=ACMRT -z --)
+done <"$scratch/paths"

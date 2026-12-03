@@ -196,4 +196,31 @@ fi
 grep -Fq 'needs Bun formatting' "$fixture/deny-config-override.out"
 [[ ! -e "$fixture/formatter-config-executed" ]]
 
+# Producer failures must not masquerade as an empty or complete staged list.
+# Exercise the installed hook directly with an isolated Git command shim.
+git -C "$fixture" reset -q HEAD -- config-isolated.ts
+shim="$fixture/git-enumeration-test"
+mkdir -p "$shim"
+export KELD_TEST_REAL_GIT="$(command -v git)"
+cat >"$shim/git" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == diff && "$2" == --cached ]]; then
+  case "${KELD_TEST_ENUMERATION_MODE:-}" in
+    fail-empty) exit 73 ;;
+    fail-partial) printf 'checked.ts\0'; exit 73 ;;
+  esac
+fi
+exec "$KELD_TEST_REAL_GIT" "$@"
+EOF
+chmod +x "$shim/git"
+for enumeration in fail-empty fail-partial; do
+  if (cd "$fixture" && PATH="$shim:$PATH" KELD_TEST_ENUMERATION_MODE="$enumeration" "$hooks_path/pre-commit") >"$fixture/enumeration.out" 2>&1; then
+    echo "error: installed hook accepted a failed staged-file census" >&2
+    exit 1
+  fi
+  grep -Fq 'cannot enumerate staged files' "$fixture/enumeration.out"
+done
+# A genuine successful empty index census is still allowed.
+(cd "$fixture" && "$hooks_path/pre-commit")
+
 echo "hooks checkout and installed staged pre-commit trust-boundary tests ok"
