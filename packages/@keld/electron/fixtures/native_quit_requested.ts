@@ -109,7 +109,8 @@ let nested: Promise<void> | undefined;
 app.on("before-quit", (event: unknown) => {
   before++;
   nested = app.quit();
-  if (mode === "veto") (event as { preventDefault(): void }).preventDefault();
+  if (mode === "veto" || mode === "same-drain-intents-quit-veto")
+    (event as { preventDefault(): void }).preventDefault();
 });
 const sameDrainEffects: unknown[] = [];
 function registerIntentListeners() {
@@ -127,7 +128,12 @@ const ready = app.whenReady();
 if (mode?.startsWith("same-drain-intents")) {
   if (mode === "same-drain-intents-late-listener")
     void ready.then(registerIntentListeners);
-  else registerIntentListeners();
+  else if (
+    mode === "same-drain-intents-quit-veto" ||
+    mode === "same-drain-intents-overflow"
+  ) {
+    // Hold actual enrollment beyond Ready.
+  } else registerIntentListeners();
 }
 if (mode !== "pre-ready") await ready;
 assert.ok(handlers);
@@ -147,6 +153,31 @@ if (mode === "same-drain-intents-ended-after-ready")
 // The Ready continuations precede the single deferred intent delivery task.
 if (mode !== "pre-ready")
   await new Promise<void>((resolve) => setImmediate(resolve));
+if (mode === "same-drain-intents-quit-veto") {
+  assert.deepEqual(sameDrainEffects, []);
+  handlers.onQuitRequested?.(session as unknown as LifecycleLink);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(before, 1, "missing optional listener must not withhold Quit");
+  assert.equal(requests, 0);
+  assert.equal(terminals, 0);
+  await nested;
+  registerIntentListeners();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+if (mode === "same-drain-intents-overflow") {
+  assert.deepEqual(sameDrainEffects, []);
+  const path = "/" + "a".repeat(4095);
+  for (let index = 0; index < 100; index += 1)
+    handlers.onOpenFileRequested?.(session as unknown as LifecycleLink, path);
+  assert.equal(
+    admitted,
+    false,
+    "startup enrollment byte budget must retire the link",
+  );
+  registerIntentListeners();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(sameDrainEffects, []);
+}
 if (mode?.startsWith("same-drain-intents")) {
   const baseEffects = [
     ["activate", false],
@@ -156,7 +187,7 @@ if (mode?.startsWith("same-drain-intents")) {
   ];
   assert.deepEqual(
     sameDrainEffects,
-    mode === "same-drain-intents"
+    mode === "same-drain-intents" || mode === "same-drain-intents-quit-veto"
       ? baseEffects
       : mode === "same-drain-intents-replay-gap"
         ? [

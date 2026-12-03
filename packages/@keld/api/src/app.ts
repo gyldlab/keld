@@ -31,6 +31,7 @@ import {
   stateMap,
   stateMapClear,
   stateMapDelete,
+  stateMapGet,
   stateMapSet,
   stateMapSize,
   stateMapValues,
@@ -219,19 +220,29 @@ let rawReadySession: LifecycleLink | undefined;
 type NativeIntent =
   | { kind: "quit-requested" | "reopen-requested" }
   | { kind: "open-file-requested"; path: string };
-// One bounded owner from authenticated raw Ready through replay and public
-// Ready continuations. Later intents join the same FIFO until it drains.
-const pendingNativeIntents = stateMap<number, NativeIntent>();
+type PendingNativeIntent = { id: number; bytes: number; intent: NativeIntent };
+// One bounded owner from authenticated raw Ready through replay and actual
+// initial consumer enrollment. Public Ready alone is NOT evidence that an
+// asynchronously evaluated original main has installed its listeners.
+const pendingNativeIntents = stateMap<number, PendingNativeIntent>();
 let pendingNativeSession: LifecycleLink | undefined;
+let pendingNativeFirst: PendingNativeIntent | undefined;
 let pendingNativeBytes = 0;
 let pendingNativeQuit = false;
+let pendingNativeNextId = 0;
 let nativeIntentDeliveryReady = false;
+let nativeIntentFlushScheduled = false;
+let nativeIntentFlushing = false;
+let nativeReopenEnrolled = false;
+let nativeOpenFileEnrolled = false;
 
 function clearPendingNativeIntents(): void {
   stateMapClear(pendingNativeIntents);
   pendingNativeSession = undefined;
+  pendingNativeFirst = undefined;
   pendingNativeBytes = 0;
   pendingNativeQuit = false;
+  pendingNativeNextId = 0;
 }
 
 let nextListenerId = 1;
@@ -314,7 +325,7 @@ function onHostReady(): void {
     const waiters = readyWaiters;
     readyWaiters = [];
     for (const waiter of waiters) waiter.resolve();
-    intrinsicSetImmediate(flushNativeIntents);
+    scheduleNativeIntentFlush();
     // Late Electron imports get a one-shot authenticated mirror catch-up.
     for (const catchUp of [...readyWindowCatchUps]) {
       setImmediate(() => safelyCatchUpWindow(catchUp));
@@ -322,26 +333,84 @@ function onHostReady(): void {
   });
 }
 
+function hasNativeIntentConsumer(kind: NativeIntent["kind"]): boolean {
+  if (kind === "open-file-requested")
+    return stateMapSize(nativeOpenFileListeners) !== 0;
+  const listeners = stateMapValues(lifecycleListeners);
+  for (let index = 0; index < listeners.length; index += 1)
+    if (listeners[index]!.event === kind) return true;
+  return false;
+}
+
+function scheduleNativeIntentFlush(): void {
+  if (
+    !hostReady ||
+    linkDead !== undefined ||
+    nativeIntentFlushScheduled ||
+    nativeIntentFlushing
+  )
+    return;
+  if (nativeIntentDeliveryReady) {
+    if (!pendingNativeFirst) return;
+    // Quit has its own existing cancelable lifecycle owner. A missing
+    // optional data listener must not indefinitely withhold native Quit.
+    const eligible =
+      hasNativeIntentConsumer(pendingNativeFirst.intent.kind) ||
+      (pendingNativeQuit && hasNativeIntentConsumer("quit-requested"));
+    if (!eligible) return;
+  }
+  nativeIntentFlushScheduled = true;
+  // This task only avoids reentrant listener registration and orders Ready
+  // continuations. It is not a clock-based startup enrollment deadline.
+  intrinsicSetImmediate(flushNativeIntents);
+}
+
 function flushNativeIntents(): void {
+  nativeIntentFlushScheduled = false;
   if (!hostReady || linkDead !== undefined) {
     clearPendingNativeIntents();
     return;
   }
+  nativeIntentDeliveryReady = true;
   const session = pendingNativeSession;
-  if (!session) {
-    nativeIntentDeliveryReady = true;
-    return;
+  if (!session) return;
+  nativeIntentFlushing = true;
+  try {
+    const pending = stateMapValues(pendingNativeIntents);
+    let blocked = false;
+    for (let index = 0; index < pending.length; index += 1) {
+      if (currentOriginalWindowSession() !== session) {
+        clearPendingNativeIntents();
+        return;
+      }
+      const record = pending[index]!;
+      if (stateMapGet(pendingNativeIntents, record.id) !== record) continue;
+      const intent = record.intent;
+      if (!hasNativeIntentConsumer(intent.kind)) {
+        blocked = true;
+        continue;
+      }
+      // Preserve data-intent order across independently enrolled listeners.
+      // Only the existing Quit control may pass a blocked optional data head;
+      // veto leaves the retained data intact, terminal retirement clears it.
+      if (blocked && intent.kind !== "quit-requested") continue;
+      stateMapDelete(pendingNativeIntents, record.id);
+      pendingNativeBytes -= record.bytes;
+      if (intent.kind === "quit-requested") pendingNativeQuit = false;
+      dispatchNativeIntent(session, intent);
+    }
+    if (
+      currentOriginalWindowSession() !== session ||
+      stateMapSize(pendingNativeIntents) === 0
+    )
+      clearPendingNativeIntents();
+    else pendingNativeFirst = stateMapValues(pendingNativeIntents)[0];
+  } finally {
+    nativeIntentFlushing = false;
   }
-  // Release the queue before calling application code; no retired session
-  // may dispatch. Ready promise continuations have run before this task.
-  const pending = stateMapValues(pendingNativeIntents);
-  clearPendingNativeIntents();
-  for (let index = 0; index < pending.length; index += 1)
-    dispatchNativeIntent(session, pending[index]!);
-  // Reentrant transport delivery during a callback joins the same FIFO.
-  // Do not overtake the detached batch or spin indefinitely in user code.
-  if (pendingNativeSession) intrinsicSetImmediate(flushNativeIntents);
-  else nativeIntentDeliveryReady = true;
+  // A reentrant arrival/registration may make the retained head eligible.
+  // An unregistered consumer leaves the queue parked with no polling.
+  scheduleNativeIntentFlush();
 }
 
 function safelyCatchUpWindow(catchUp: () => void): void {
@@ -386,7 +455,24 @@ function receiveNativeIntent(
     ) !== session
   )
     return;
-  if (!nativeIntentDeliveryReady) {
+  const hasConsumer = hasNativeIntentConsumer(intent.kind);
+  const enrolled =
+    intent.kind === "reopen-requested"
+      ? nativeReopenEnrolled
+      : intent.kind === "open-file-requested"
+        ? nativeOpenFileEnrolled
+        : false;
+  const hasBacklog = stateMapSize(pendingNativeIntents) !== 0;
+  if (nativeIntentDeliveryReady && !nativeIntentFlushing && !hasBacklog) {
+    if (hasConsumer) {
+      dispatchNativeIntent(session, intent);
+      return;
+    }
+    // After first real enrollment and completion of the startup backlog,
+    // ordinary events without a listener retain normal non-replay semantics.
+    if (enrolled) return;
+  }
+  {
     // Only Quit coalesces. Reopen and file-open retain their authenticated
     // arrival order and payloads, including multiple distinct file requests.
     if (pendingNativeSession !== session) clearPendingNativeIntents();
@@ -398,24 +484,27 @@ function receiveNativeIntent(
       8 + (intent.kind === "open-file-requested" ? intent.path.length * 3 : 0);
     if (
       count >= DEFAULT_RING_RECORDS ||
-      pendingNativeBytes + bytes > DEFAULT_RING_BYTES
+      pendingNativeBytes + bytes > DEFAULT_RING_BYTES ||
+      pendingNativeNextId === 9_007_199_254_740_991
     ) {
       failReadyWaiters(
         linkError(
           "KELD-IPC-026",
-          "native lifecycle intents exceeded the Ready gap budget",
+          "native lifecycle intents exceeded the startup enrollment budget",
         ),
       );
       session.close();
       return;
     }
     pendingNativeSession = session;
-    stateMapSet(pendingNativeIntents, count, intent);
+    const id = pendingNativeNextId++;
+    const record = { id, bytes, intent };
+    stateMapSet(pendingNativeIntents, id, record);
+    pendingNativeFirst ??= record;
     pendingNativeBytes += bytes;
     if (intent.kind === "quit-requested") pendingNativeQuit = true;
-    return;
+    scheduleNativeIntentFlush();
   }
-  dispatchNativeIntent(session, intent);
 }
 function dispatchNativeIntent(
   session: LifecycleLink,
@@ -448,7 +537,10 @@ function onHostOpenFileRequested(session: LifecycleLink, path: string): void {
 }
 /** @internal Actual Host original-app reopen intent. */
 export function onNativeReopenRequested(listener: () => void): Unsubscribe {
-  return observeLifecycle("reopen-requested", listener);
+  nativeReopenEnrolled = true;
+  const unsubscribe = observeLifecycle("reopen-requested", listener);
+  scheduleNativeIntentFlush();
+  return unsubscribe;
 }
 /** @internal Actual Host local file-open intent, not a filesystem grant. */
 export function onNativeOpenFileRequested(
@@ -457,6 +549,8 @@ export function onNativeOpenFileRequested(
   const id = nextListenerId;
   nextListenerId += 1;
   stateMapSet(nativeOpenFileListeners, id, listener);
+  nativeOpenFileEnrolled = true;
+  scheduleNativeIntentFlush();
   return () => {
     stateMapDelete(nativeOpenFileListeners, id);
   };
@@ -477,7 +571,9 @@ function observeLifecycle(
 }
 /** @internal Framework observer on the existing lifecycle owner; not menu authority. */
 export function onNativeQuitRequested(listener: () => void): Unsubscribe {
-  return observeLifecycle("quit-requested", listener);
+  const unsubscribe = observeLifecycle("quit-requested", listener);
+  scheduleNativeIntentFlush();
+  return unsubscribe;
 }
 function failReadyWaiters(err: Error): void {
   clearPendingNativeIntents();
@@ -567,6 +663,7 @@ function sendQuit(): Promise<void> {
   // before the role's terminal link actually closes. That discards the new
   // window without its close/veto listener (real Mac RED oracle). Pre-Ready
   // and not-yet-connected roles retain the existing lazy single-link path.
+  clearPendingNativeIntents();
   const requested =
     hostReady && connectedLink
       ? connectedLink.quit()
