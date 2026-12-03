@@ -6,6 +6,7 @@ import {
   encodePostcardString,
   kipcError,
   stateByteLength,
+  stateFreeze,
 } from "@keld/kipc";
 import { isProxy } from "node:util/types";
 export type LifecycleEventName =
@@ -18,17 +19,37 @@ export function decodeLifecycleEvent(payload: Uint8Array): LifecycleEvent {
   if (length > 4096 + 8 || length === 0)
     throw kipcError("KELD-IPC-003", "invalid native lifecycle envelope");
   if (payload[0] === 4) {
-    const [path, end] = decodePostcardStringAt(payload, 1);
+    // The synchronous WorkerLink applier must never consult application-mutable
+    // string/array methods, iterators, Buffer helpers or Object.freeze.
+    // ASCII separators cannot occur inside a UTF-8 multibyte scalar. Validate
+    // the Rust path grammar on the bounded wire bytes, then strictly decode UTF-8.
+    const bounds = decodeVarint(payload, 1);
+    const size = bounds[0],
+      start = bounds[1];
     if (
-      end !== length ||
-      !path.startsWith("/") ||
-      path.includes("\0") ||
-      path.includes("\\") ||
-      path.split("/").includes("..") ||
-      Buffer.byteLength(path, "utf8") > 4096
+      size === 0 ||
+      size > 4096 ||
+      start + size !== length ||
+      payload[start] !== 47
     )
       throw kipcError("KELD-IPC-003", "invalid native open-file path");
-    return Object.freeze({ kind: "open-file-requested", path });
+    let component = start;
+    for (let at = start; at <= length; at++) {
+      const byte = at === length ? 47 : payload[at];
+      if (byte === 0 || byte === 92)
+        throw kipcError("KELD-IPC-003", "invalid native open-file path");
+      if (byte === 47) {
+        if (
+          at - component === 2 &&
+          payload[component] === 46 &&
+          payload[component + 1] === 46
+        )
+          throw kipcError("KELD-IPC-003", "invalid native open-file path");
+        component = at + 1;
+      }
+    }
+    const decoded = decodePostcardStringAt(payload, 1);
+    return stateFreeze({ kind: "open-file-requested", path: decoded[0] });
   }
   if (length !== 1)
     throw kipcError(
