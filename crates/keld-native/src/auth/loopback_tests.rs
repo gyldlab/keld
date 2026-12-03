@@ -430,22 +430,38 @@ fn real_http_frame_maximum_and_maximum_plus_one_use_existing_envelope() {
         assert_eq!(wire.len(), MAX_OAUTH_TEXT_BYTES + excess);
         let writer = thread::spawn(move || {
             let mut accepted = 0;
+            let mut write_stop = None;
             while accepted < wire.len() {
                 match peer.write(&wire[accepted..]) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => {
+                        write_stop = Some("zero-write".to_owned());
+                        break;
+                    }
+                    Err(error) => {
+                        write_stop = Some(format!(
+                            "error kind={:?} raw_code={:?}",
+                            error.kind(),
+                            error.raw_os_error()
+                        ));
+                        break;
+                    }
                     Ok(count) => accepted += count,
                 }
             }
             // Keep the client socket owned in the JoinHandle return until
             // callback/reply processing finishes; early local EOF is no oracle.
-            (accepted, peer)
+            (accepted, peer, write_stop)
         });
         let result = finish(&mut flow);
-        let (accepted, mut peer) = writer.join().expect("writer owner joined");
+        let (accepted, mut peer, write_stop) = writer.join().expect("writer owner joined");
+        let receive_outcome = match &result {
+            Ok(_) => "accepted",
+            Err(error) => error.code(),
+        };
         assert_eq!(
             accepted,
             MAX_OAUTH_TEXT_BYTES + excess,
-            "not all bounded frame bytes were accepted"
+            "not all bounded frame bytes were accepted: excess={excess} writer={write_stop:?} receiver={receive_outcome}"
         );
         if excess == 0 {
             assert!(result.is_ok(), "maximum frame must remain accepted");

@@ -124,6 +124,19 @@ struct NativeLoad {
     committed_url: Option<(NativeCommittedStamp, [u8; 32])>,
 }
 
+// A missing/changed URL or a non-current commit stays on the normal
+// capture and qualification path. The supplied predicate checks the native
+// observations against the original stamp, not just the document's URL.
+fn is_exact_commit_replay<Stamp>(
+    committed: Option<(Stamp, [u8; 32])>,
+    observed_url: Option<[u8; 32]>,
+    is_same_current_commit: impl FnOnce(Stamp) -> bool,
+) -> bool {
+    committed.is_some_and(|(stamp, digest)| {
+        is_same_current_commit(stamp) && observed_url == Some(digest)
+    })
+}
+
 // A replay can compare its bounded native URL with the already qualified
 // one without allocating another owned string or taking shared data credit.
 fn bounded_native_url_digest(url: &NSString) -> Option<[u8; 32]> {
@@ -721,13 +734,12 @@ impl KeldNavigationOwner {
             return;
         };
         let url_digest = bounded_native_url_digest(&actual_url);
-        if let Some((stamp, digest)) = committed_url
-            && stamp.attempt == attempt
-            && stamp.native_commit == identity
-            && stamp.source == self.ivars().source.source_id()
-            && self.still_current(MacNativeDocumentStamp(stamp))
-            && url_digest == Some(digest)
-        {
+        if is_exact_commit_replay(committed_url, url_digest, |stamp| {
+            stamp.attempt == attempt
+                && stamp.native_commit == identity
+                && stamp.source == self.ivars().source.source_id()
+                && self.still_current(MacNativeDocumentStamp(stamp))
+        }) {
             return;
         }
         let Ok(actual_url) =
@@ -1022,6 +1034,47 @@ mod native_entry_request_tests {
     use super::*;
 
     const ENTRY: &str = "keld-resource://0123456789abcdef0123456789abcdef/index.html";
+
+    #[test]
+    fn replay_bypasses_capture_only_with_same_current_commit_and_bounded_url() {
+        let stamp = 17;
+        let url = [1; 32];
+        let committed = Some((stamp, url));
+        let same_current = |observed| observed == stamp;
+
+        assert!(is_exact_commit_replay(committed, Some(url), same_current));
+        assert!(!is_exact_commit_replay(None, Some(url), same_current));
+        assert!(!is_exact_commit_replay(committed, None, same_current));
+        assert!(!is_exact_commit_replay(
+            committed,
+            Some([2; 32]),
+            same_current,
+        ));
+        assert!(!is_exact_commit_replay(committed, Some(url), |_| false));
+    }
+
+    #[test]
+    fn native_replay_url_digest_uses_bounded_exact_utf16() {
+        let cap = ORIGINAL_WEBAPP_LIMITS.max_url_utf16_units;
+        let at_cap = format!("{}é", "x".repeat(cap - 1));
+        let repeated = NSString::from_str(&at_cap);
+        let digest = bounded_native_url_digest(&repeated).expect("exact cap fits");
+        let mut expected = Sha256::new();
+        for unit in at_cap.encode_utf16() {
+            expected.update(unit.to_le_bytes());
+        }
+        let expected: [u8; 32] = expected.finalize().into();
+        assert_eq!(digest, expected);
+        assert_ne!(
+            bounded_native_url_digest(&NSString::from_str(&format!("{}o", "x".repeat(cap - 1)))),
+            Some(digest),
+        );
+        assert_eq!(
+            bounded_native_url_digest(&NSString::from_str(&(at_cap + "x"))),
+            None,
+        );
+        assert_eq!(bounded_native_url_digest(&NSString::from_str("")), None);
+    }
 
     fn native_absolute(entry: &str) -> Option<Retained<NSString>> {
         NSURL::URLWithString(&NSString::from_str(entry))?.absoluteString()
