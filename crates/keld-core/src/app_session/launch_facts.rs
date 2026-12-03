@@ -702,10 +702,13 @@ mod tests {
             sources[3].0, MACOS_LOCAL_RUNTIME_ENTRY_PATH,
             "fourth exact owner is app-root bootstrap"
         );
+        let template = std::str::from_utf8(sources[3].1).expect("compiled JS template");
+        let (prefix, suffix) = template
+            .split_once("__KELD_SELECTED_ENTRY__")
+            .expect("one compiled original-entry literal slot");
         assert!(
-            std::str::from_utf8(sources[3].1)
-                .expect("compiled JS template")
-                .contains("__KELD_SELECTED_ENTRY__")
+            !suffix.contains("__KELD_SELECTED_ENTRY__"),
+            "no second selector slot"
         );
         for relative in [
             "main.js",
@@ -721,33 +724,22 @@ mod tests {
         ] {
             let bytes = macos_local_original_entry_bootstrap_source(relative)
                 .expect("graph-approved main can be rendered");
-            let text = std::str::from_utf8(&bytes).expect("valid generated UTF-8");
+            let literal = serde_json::to_string(relative).expect("string literal is encodable");
+            // Core owns deterministic, literal-only rendering, not the local
+            // variables of the Bun preload. Compare the entire rendered owner
+            // to an independently assembled prefix/literal/suffix. The packed
+            // startup subprocess tests own main/argv, Init/subscription order,
+            // and physical identity/containment/alias refusal behavior.
+            let expected = [prefix.as_bytes(), literal.as_bytes(), suffix.as_bytes()].concat();
+            assert_eq!(
+                bytes, expected,
+                "only the graph-selected filesystem literal may change"
+            );
             assert_eq!(
                 bytes,
                 macos_local_original_entry_bootstrap_source(relative)
                     .expect("render cannot depend on mutable state"),
                 "producer and installed reader need identical bytes"
-            );
-            assert!(!text.contains("__KELD_SELECTED_ENTRY__"));
-            assert!(
-                text.contains("await bootHostSelectedEntry(async () => undefined);"),
-                "authenticated preload must finish before Bun evaluates original main"
-            );
-            assert!(
-                text.contains(&format!(
-                    "const sealedOriginalRelative = {};",
-                    serde_json::to_string(relative).expect("string literal is encodable")
-                )) && text.contains(
-                    "canonicalEntry = realpathSync(join(canonicalRoot, sealedOriginalRelative));"
-                ),
-                "the compiled literal must drive the canonical original-member check"
-            );
-            assert!(
-                text.contains("process.argv.length !== 2")
-                    && !text.contains("process.argv[2]")
-                    && text.contains("const sealedBootstrap = fileURLToPath(import.meta.url);")
-                    && text.contains("const bunMainIdentity = statSync(Bun.main"),
-                "the compiled original entry must not become a user argument"
             );
         }
         for invalid in [

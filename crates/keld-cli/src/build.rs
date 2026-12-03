@@ -419,24 +419,23 @@ mod tests {
         }
         assert_eq!(original[3].path, selected);
         assert!(ordinary.iter().all(|source| source.path != selected));
-        let selected_source = String::from_utf8(original[3].bytes.clone())
-            .expect("rendered original entry is exact UTF-8");
-        assert!(
-            selected_source.contains("const sealedOriginalRelative = \"src/main.mjs\";")
-                && selected_source.contains(
-                    "canonicalEntry = realpathSync(join(canonicalRoot, sealedOriginalRelative));"
-                )
-                && selected_source.contains("await bootHostSelectedEntry(async () => undefined);"),
-            "Pack must preserve the sealed original selector and awaited preload before signing"
+        // The producer boundary must stage the complete Core-owned byte image.
+        // Do not couple Pack's receipt check to JavaScript implementation names.
+        assert_eq!(
+            original[3].bytes,
+            keld_core::app_session::macos_local_original_entry_bootstrap_source("src/main.mjs")
+                .expect("Core renders the selected original"),
+            "Pack must stage the exact original bootstrap that installed Core admits"
         );
-        assert!(!selected_source.contains("__KELD_SELECTED_ENTRY__"));
         let space = installed_generated_sources("src/with space.mjs", true)
             .expect("a graph-approved entry with a space is buildable");
-        assert!(
-            String::from_utf8(space[3].bytes.clone())
-                .expect("sealed original entry is UTF-8")
-                .contains("const sealedOriginalRelative = \"src/with space.mjs\";"),
-            "space in a signed filesystem path must remain one JS string literal"
+        assert_eq!(
+            space[3].bytes,
+            keld_core::app_session::macos_local_original_entry_bootstrap_source(
+                "src/with space.mjs"
+            )
+            .expect("Core renders the space-containing original"),
+            "Pack must preserve Core's complete rendering of a literal path with a space"
         );
         for valid in ["src/main#fragment.mjs", "src/main%25.mjs"] {
             assert!(
