@@ -91,37 +91,53 @@ function denseArray(input: unknown, max: number, name: string): unknown[] {
   if (!isPlainArray) {
     return invalid(`${name} must be a plain array`);
   }
-  let descriptors: PropertyDescriptorMap;
-  try {
-    // TypeScript's array-specific overload does not advertise the symbol
-    // index signature, but the runtime descriptor map still carries own
-    // string and symbol keys and is inspected by Reflect.ownKeys below.
-    descriptors = Object.getOwnPropertyDescriptors(
-      input,
-    ) as unknown as PropertyDescriptorMap;
-  } catch {
-    return invalid(`${name} cannot be inspected safely`);
-  }
-  const length = descriptors.length?.value;
-  if (!Number.isInteger(length) || length < 0 || length > max) {
+  const array = input as unknown[];
+  const inspect = <T>(read: () => T): T => {
+    try {
+      return read();
+    } catch {
+      return invalid(`${name} cannot be inspected safely`);
+    }
+  };
+  const lengthDescriptor = inspect(() =>
+    Object.getOwnPropertyDescriptor(array, "length"),
+  );
+  const length: unknown =
+    lengthDescriptor && "value" in lengthDescriptor
+      ? lengthDescriptor.value
+      : undefined;
+  if (
+    typeof length !== "number" ||
+    !Number.isInteger(length) ||
+    length < 0 ||
+    length > max
+  ) {
     return invalid(`${name} exceeds its bounded count`);
   }
-  for (const key of Reflect.ownKeys(descriptors)) {
+  // Inspect own keys to keep rejecting extras, but only after the length
+  // passes its bound. Read at most that many indexed descriptors.
+  const keys = inspect(() => Reflect.ownKeys(array));
+  if (keys.length !== length + 1)
+    return invalid(`${name} does not have exactly its indexed entries`);
+  for (const key of keys) {
     if (key === "length") continue;
     if (
       typeof key !== "string" ||
       !/^(0|[1-9]\d*)$/.test(key) ||
-      Number(key) >= length ||
-      !descriptors[key]?.enumerable
+      Number(key) >= length
     ) {
       return invalid(`${name} has an unsupported own array property`);
     }
   }
   const entries: unknown[] = [];
   for (let index = 0; index < length; index++) {
-    const descriptor = descriptors[String(index)];
-    if (!descriptor || !("value" in descriptor)) {
-      return invalid(`${name} contains a hole or accessor`);
+    const descriptor = inspect(() =>
+      Object.getOwnPropertyDescriptor(array, String(index)),
+    );
+    if (!descriptor || !("value" in descriptor) || !descriptor.enumerable) {
+      return invalid(
+        `${name} contains a hole, accessor or non-enumerable entry`,
+      );
     }
     entries.push(descriptor.value);
   }

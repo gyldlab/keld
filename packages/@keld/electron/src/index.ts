@@ -27,6 +27,7 @@ import { session } from "./session.ts";
 import { ipcMain, installIpcMainDelivery } from "./ipc-main.ts";
 import {
   findIpcSenderContents,
+  captureOriginalIpcWindowCloseSeq,
   awaitOriginalIpcWindowCloseVeto,
   destroyOriginalIpcWindowDocument,
 } from "./browser-window.ts";
@@ -40,6 +41,7 @@ installIpcMainDelivery({
   register: registerCompatMainConsumer,
   findSender: findIpcSenderContents,
   send: sendCompatRequest,
+  captureCloseSeq: captureOriginalIpcWindowCloseSeq,
   awaitCloseVeto: awaitOriginalIpcWindowCloseVeto,
   destroyOriginalDocument: destroyOriginalIpcWindowDocument,
   report(error) {

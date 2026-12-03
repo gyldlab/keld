@@ -5504,7 +5504,8 @@ CI: `crates/keld-cli/tests/error_registry.rs` (runs with workspace nextest).
   `keld-runtime` / `keld-native` / `keld-compat` / `keld-core` / `keld-update` /
   `keld-pack` / `keld-host` / `keld-updater-helper` `src`, `keld-cli` templates, the
   `@keld/kipc` TypeScript transport `src`, the `@keld/api` public API `src`, the
-  `@keld/electron-updater` compatibility updater `src`, or workspace `tools/`
+  `@keld/electron` compatibility facade `src`, the `@keld/electron-updater`
+  compatibility updater `src`, or workspace `tools/`
   that has no heading here fails the test.
 - A heading here that is not emitted in those trees fails the test.
 - Every entry MUST have non-empty `crate`, `message`, and `fix` lines.
@@ -6454,8 +6455,8 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-COMPAT-015
 
 - crate: keld-core
-- message: Host-owned guarded macOS application-menu terminal diagnostic for an admitted install or native activation
-- fix: Inspect the Host menu diagnostic phase, result and cause code; correct the verified permission or native failure before a fresh deliberate install. Never replay an unknown effect.
+- message: Host-owned macOS application-menu diagnostic for a refused install, an install with an unknown outcome, or a native activation failure
+- fix: Inspect the Host menu diagnostic phase, result and cause code. A refusal can occur before native admission and does not establish that native work started. Correct the recorded cause before a fresh deliberate install; never replay an unknown effect.
 
 ## KELD-COMPAT-040
 

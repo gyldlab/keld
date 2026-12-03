@@ -195,10 +195,23 @@ fn ensure_payload_len(len: usize) -> Result<(), IpcError> {
     Ok(())
 }
 
+// Envelope only: selecting the channel-specific size limit does not select the
+// trusted receive policy, admit a correlation, or authorize a handler.
+fn admitted_read_payload_len(header: FrameHeader) -> Result<usize, IpcError> {
+    let len = usize::try_from(header.len).map_err(|_| IpcError::PayloadTooLarge)?;
+    ensure_payload_len(len)?;
+    if header.channel == crate::channel_table::COMPAT_CONTROL.id()
+        && crate::compat_control::limit_for_kind(header.kind).is_some_and(|limit| len > limit)
+    {
+        return Err(IpcError::PayloadTooLarge);
+    }
+    Ok(len)
+}
+
 /// Reads one kipc frame (header + payload) from `stream`.
 ///
-/// Rejects `header.len` above [`MAX_FRAME_LEN`] before allocating the payload
-/// buffer (forged `u32` lengths must not become multi-GiB `Vec`s).
+/// Rejects `header.len` above [`MAX_FRAME_LEN`] or the compat-control per-kind
+/// limit before allocating or reading the payload.
 ///
 /// After [`IpcError::Timeout`] or [`IpcError::Io`], the stream is unusable: a
 /// partial header or payload may already have been consumed. Close the link;
@@ -214,8 +227,7 @@ pub fn read_frame<S: Read>(stream: &mut S) -> Result<(FrameHeader, Vec<u8>), Ipc
     report_test_read_entry();
     stream.read_exact(&mut header_bytes)?;
     let header = FrameHeader::decode(&header_bytes)?;
-    let len = usize::try_from(header.len).map_err(|_| IpcError::PayloadTooLarge)?;
-    ensure_payload_len(len)?;
+    let len = admitted_read_payload_len(header)?;
     let mut payload = vec![0u8; len];
     if !payload.is_empty() {
         stream.read_exact(&mut payload)?;
@@ -249,8 +261,7 @@ pub fn read_validated_frame<S: Read>(
     let mut header_bytes = [0u8; HEADER_LEN];
     read_exact_stalled(stream, &mut header_bytes, &mut stall_deadline)?;
     let header = FrameHeader::decode(&header_bytes)?;
-    let len = usize::try_from(header.len).map_err(|_| IpcError::PayloadTooLarge)?;
-    ensure_payload_len(len)?;
+    let len = admitted_read_payload_len(header)?;
     let validated = validate_received_header(policy, header)?;
     let mut payload = vec![0u8; len];
     if !payload.is_empty() {
@@ -269,8 +280,7 @@ fn read_validated_frame_with_stall<S: Read>(
     let mut header_bytes = [0u8; HEADER_LEN];
     read_exact_stalled_with(stream, &mut header_bytes, &mut stall_deadline, stall_limit)?;
     let header = FrameHeader::decode(&header_bytes)?;
-    let len = usize::try_from(header.len).map_err(|_| IpcError::PayloadTooLarge)?;
-    ensure_payload_len(len)?;
+    let len = admitted_read_payload_len(header)?;
     let validated = validate_received_header(policy, header)?;
     let mut payload = vec![0u8; len];
     if !payload.is_empty() {
@@ -762,8 +772,7 @@ fn read_frame_interruptible_validated_with<S: Read, T>(
         return Ok(None);
     }
     let header = FrameHeader::decode(&header_bytes)?;
-    let len = usize::try_from(header.len).map_err(|_| IpcError::PayloadTooLarge)?;
-    ensure_payload_len(len)?;
+    let len = admitted_read_payload_len(header)?;
     let validated = validate(header)?;
     let mut payload = vec![0u8; len];
     if !payload.is_empty()
@@ -1210,6 +1219,81 @@ mod tests {
             ensure_payload_len(MAX_FRAME_LEN + 1),
             Err(IpcError::PayloadTooLarge)
         ));
+    }
+
+    #[test]
+    fn compat_read_envelope_admits_exact_header_boundaries() {
+        for (kind, maximum) in [
+            (FrameKind::Call, 16_384),
+            (FrameKind::Event, 16_384),
+            (FrameKind::Reply, 4_096),
+            (FrameKind::Err, 4_096),
+        ] {
+            let header = FrameHeader {
+                kind,
+                flags: 0,
+                channel: crate::channel_table::COMPAT_CONTROL.id(),
+                corr: CorrelationId(u32::from(kind != FrameKind::Event)),
+                len: maximum,
+            };
+            assert_eq!(
+                admitted_read_payload_len(header).expect("valid envelope"),
+                maximum as usize
+            );
+            assert!(matches!(
+                admitted_read_payload_len(FrameHeader {
+                    len: maximum + 1,
+                    ..header
+                }),
+                Err(IpcError::PayloadTooLarge)
+            ));
+            assert!(
+                admitted_read_payload_len(FrameHeader {
+                    channel: crate::channel_table::WINDOW.id(),
+                    len: maximum + 1,
+                    ..header
+                })
+                .is_ok(),
+                "other channels retain the global envelope"
+            );
+        }
+    }
+
+    #[test]
+    fn primary_reader_preserves_an_ordinary_compat_call() {
+        let payload = crate::compat_control::encode_request(
+            &crate::compat_control::CompatControlRequest::ReleaseConsumed {
+                webview: 1,
+                navigation: 2,
+                message: 3,
+                disposition: crate::compat_control::ConsumerDisposition::Consumed,
+            },
+        )
+        .expect("valid lifecycle receipt");
+        let entry = &crate::channel_table::COMPAT_CONTROL;
+        let mut stream = Cursor::new(Vec::new());
+        write_frame(
+            &mut stream,
+            FrameKind::Call,
+            0,
+            entry.id(),
+            CorrelationId(1),
+            &payload,
+        )
+        .expect("write valid compat call");
+        stream.set_position(0);
+        let got = read_primary_app_frame_interruptible_with_admission(
+            &mut stream,
+            &AtomicBool::new(false),
+            || None,
+            &[entry],
+            |_, _| GuardedCallAdmission::Admit,
+        )
+        .expect("valid input")
+        .expect("one frame");
+        assert_eq!(got.header.channel(), entry.id());
+        assert_eq!(got.payload, payload);
+        assert_eq!(got.admission, GuardedCallAdmission::Admit);
     }
 
     #[test]

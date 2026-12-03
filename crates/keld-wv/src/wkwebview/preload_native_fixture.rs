@@ -2100,6 +2100,7 @@ impl<'a> PreloadFixture<'a> {
         if let Some(error) = self.ending.problem {
             return Err(error);
         }
+        require_successful_tao_exit(code)?;
         if !self.retirement.released || self.budget.retained_bytes() != Some(0) {
             return Err(failure(
                 "native loop exited without proved view/image release",
@@ -2118,6 +2119,26 @@ impl<'a> PreloadFixture<'a> {
         report["run_return_code"] = json!(code);
         report["released"] = json!(self.retirement.released);
         Ok(report)
+    }
+}
+
+fn require_successful_tao_exit(code: i32) -> Result<(), WvError> {
+    if code == 0 {
+        return Ok(());
+    }
+    Err(failure(format!("Tao run_return exited with status {code}")))
+}
+
+#[cfg(test)]
+#[test]
+fn preload_fixture_rejects_nonzero_tao_exit_even_with_a_report() {
+    assert!(require_successful_tao_exit(0).is_ok());
+    for code in [1, -1, 17] {
+        let error = require_successful_tao_exit(code).expect_err("nonzero Tao status");
+        assert!(
+            error.to_string().contains(&format!("status {code}")),
+            "{error}"
+        );
     }
 }
 
