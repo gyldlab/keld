@@ -553,7 +553,7 @@ export const codeqlLanguages = [
 // Both actions must use the same *reviewed* immutable revision. Merely
 // requiring equal 40-hex SHAs would allow all six init/analyze uses to drift
 // together to an unreviewed action while the security admission stays green.
-const approvedCodeqlActionSha = "1bd86f2fdb4b86187fa4059f16f31a3202acc9ea"; // v4.39.4
+const approvedCodeqlActionSha = "915412ff23e8b7659517e607487dbeae018f2934"; // v4.39.5
 
 /**
  * One language's job condition: its router output (tools/ci_changes.sh), or a
@@ -615,12 +615,7 @@ function checkCodeqlJobs(
       );
     if (Object.hasOwn(job, "continue-on-error"))
       fail(`CodeQL job ${jobName} must fail on analyzer errors.`);
-    if (language === "rust" && scalar(job["runs-on"]) !== "macos-latest") {
-      fail(
-        "CodeQL Rust must use macos-latest for the reviewed macOS-specific semantic coverage.",
-      );
-    }
-    if (language !== "rust" && scalar(job["runs-on"]) !== "ubuntu-latest") {
+    if (scalar(job["runs-on"]) !== "ubuntu-latest") {
       fail("CodeQL job runner must remain the reviewed hosted Ubuntu runner.");
     }
     const needs =
@@ -662,6 +657,22 @@ function checkCodeqlJobs(
     }
     if (steps.indexOf(init) >= steps.indexOf(analyze))
       fail("CodeQL initialization must precede analysis.");
+    if (language === "rust") {
+      const prepare = "Prepare macOS analysis target";
+      directRunStep(
+        steps,
+        prepare,
+        [
+          "rustup target add aarch64-apple-darwin",
+          "echo 'CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET=aarch64-apple-darwin' >> \"$GITHUB_ENV\"",
+          "",
+        ].join("\n"),
+        "CodeQL Rust macOS analysis target",
+      );
+      if (steps.indexOf(namedStep(steps, prepare)) >= steps.indexOf(init)) {
+        fail("CodeQL Rust macOS analysis target must precede initialization.");
+      }
+    }
     if (
       ["env", "defaults", "container", "services"].some((key) =>
         Object.hasOwn(job, key),
@@ -2080,11 +2091,11 @@ export function checkWorkflowSecurity(source: string): void {
       "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
     check: "965fcfc88f5b876dd631569ab2b0cd6229a99e721abb70465afeddc989c4c1b1",
     "codeql-rust":
-      "da8e54955d9bcb1c05aaa4997a20140227df4404a1a4840d827730b556ca4be1",
+      "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
     "codeql-javascript-typescript":
-      "f87bc837ae1dd88971d5a598b5b5a76010c3bfd4d684277bccddc65b615b0530",
+      "aa9e8f1307bdab6c9e522df3e3fe134551414da1831b93075d1a82e2656453ee",
     "codeql-actions":
-      "d98ce82f27cec13050298cb0e8ee85a35ea396fc4860643257c5d7f0a59d01a7",
+      "665758e798f839003f18850e4fc203ea6f95e128ff530878d2b9d0440794b024",
   };
   for (const [jobName, digest] of Object.entries(reviewedStepInventories)) {
     const steps = stepsByJob.get(jobName);
