@@ -579,15 +579,15 @@ pub(super) fn run(source: Arc<AdmittedWebAppSource>, case: &str) -> Result<Value
         (&mut retains, || {}),
     );
     if let Err(error) = outcome {
-        emit(
-            &json!({"phase":"failed","case":case,"error":error.to_string(),"retains_main_custody":retains}),
-        )?;
-        // Dedicated child failure only: retain unproved actual owners to exit.
+        // Dedicated child failure only: retain unproved actual owners through
+        // process exit, even if the parent has stopped reading diagnostics.
         std::mem::forget(engine);
         std::mem::forget(probe);
         std::mem::forget(source);
-        let _ = controller.join();
-        return Err(error);
+        let _ = emit(
+            &json!({"phase":"failed","case":case,"error":error.to_string(),"retains_main_custody":retains}),
+        );
+        return finish_controller(controller, Err(error));
     }
     let report = probe.borrow().final_report()?;
     engine.resource_lifecycle_probe.take();
@@ -598,16 +598,46 @@ pub(super) fn run(source: Arc<AdmittedWebAppSource>, case: &str) -> Result<Value
         &json!({"phase":"owners-dropped","case":case,"pid":std::process::id(),
         "read_fd":report["read_fd"],"root_fd":report["root_fd"],"inode":report["inode"]}),
     )?;
-    // UI loop and resource owner are already proved retired. Parent observes
-    // descriptors before it permits this dedicated child/controller to exit.
+    if case == "resource-fanout" {
+        validate_fanout_report(&report)?;
+    }
+    finish_controller(controller, Ok(report))
+}
+
+fn finish_controller(
+    controller: std::thread::JoinHandle<Result<(), String>>,
+    report: Result<Value, WvError>,
+) -> Result<Value, WvError> {
+    // On failure, returning the original error drops the JoinHandle without
+    // waiting for stdin. The dedicated child exits nonzero via its caller.
+    // On success, the parent may observe released descriptors before it sends
+    // the "exit" command that lets this controller finish.
+    let report = report?;
     controller
         .join()
         .map_err(|_| failure("test controller panicked"))?
         .map_err(failure)?;
-    if case == "resource-fanout" {
-        validate_fanout_report(&report)?;
-    }
     Ok(report)
+}
+
+#[cfg(test)]
+#[test]
+fn failed_fixture_does_not_wait_for_a_blocked_parent_controller() {
+    let (release, held) = mpsc::channel();
+    let controller = std::thread::spawn(move || held.recv().map_err(|error| error.to_string()));
+    let (done, result) = mpsc::channel();
+    let finisher = std::thread::spawn(move || {
+        let finished = finish_controller(controller, Err(failure("original fixture failure")));
+        let _ = done.send(finished.map_err(|error| error.to_string()));
+    });
+    let before_release = result.recv_timeout(Duration::from_secs(2));
+    // Also release the control on regression so the test itself can exit.
+    let _ = release.send(());
+    finisher.join().expect("fixture completion thread");
+    let error = before_release
+        .expect("failed fixture returned before parent release")
+        .expect_err("failure cannot publish a successful report");
+    assert!(error.contains("original fixture failure"), "{error}");
 }
 
 fn validate_fanout_report(report: &Value) -> Result<(), WvError> {
