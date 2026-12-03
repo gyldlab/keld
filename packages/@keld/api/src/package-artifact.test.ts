@@ -124,6 +124,24 @@ test("real packed SDK installs offline with one API app identity", async () => {
       ),
     );
     expect(manifest.dependencies["@keld/kipc"]).toBe(source.kipc.version);
+    expect(Object.keys(manifest.exports).sort()).toEqual([
+      ".",
+      "./internal/app",
+      "./internal/link",
+      "./internal/window-codec",
+    ]);
+    const allowedSourceFields = [
+      "name",
+      "version",
+      "description",
+      "license",
+      "type",
+      "engines",
+      "exports",
+      "dependencies",
+      "peerDependencies",
+      "devDependencies",
+    ];
     for (const name of ["api", "kipc"]) {
       const installed = JSON.parse(
         readFileSync(
@@ -132,10 +150,15 @@ test("real packed SDK installs offline with one API app identity", async () => {
         ),
       );
       expect(installed.devDependencies).toEqual(source[name].devDependencies);
+      // Only declared allowlisted metadata is copied; files is generated.
+      const expectedKeys = [
+        ...allowedSourceFields.filter((key) => Object.hasOwn(source[name], key)),
+        "files",
+      ].sort();
       expect(
-        ["scripts", "packageManager"].filter((key) => key in installed),
-        `packed @keld/${name} manifest ships source-only fields; the producer must allowlist manifest keys`,
-      ).toEqual([]);
+        Object.keys(installed).sort(),
+        `packed @keld/${name} manifest must contain exactly its distribution fields`,
+      ).toEqual(expectedKeys);
     }
     // The shipped Worker is KIPC's release build: packing keeps no test hook.
     const packedTransport = readFileSync(

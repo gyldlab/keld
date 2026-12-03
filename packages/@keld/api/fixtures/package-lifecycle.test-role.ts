@@ -8,6 +8,7 @@ import { LifecycleLink } from "@keld/api/internal/link";
 import { encodeWindowEvent } from "@keld/api/internal/window-codec";
 import {
   DrainSignal,
+  encodeVarint,
   ECHO_CHANNEL,
   FrameKind,
   FrameReader,
@@ -97,6 +98,11 @@ try {
       },
     },
   );
+  let connectSettled = false;
+  const markConnectSettled = () => {
+    connectSettled = true;
+  };
+  void connect.then(markConnectSettled, markConnectSettled);
   const socket = await withIoDeadline(accepted, 1500);
   const writer = new WriteQueue(socket, drain);
   const hello = await withIoDeadline(reader.readFrame(), 1500);
@@ -106,6 +112,10 @@ try {
   const subscribe = await withIoDeadline(reader.readFrame(), 1500);
   assert.equal(subscribe.header.kind, FrameKind.Call);
   assert.equal(subscribe.header.channel, LIFECYCLE_CHANNEL);
+  assert.deepEqual(
+    subscribe.payload,
+    Uint8Array.of(1, ...encodeVarint(WINDOW_CHANNEL)),
+  );
   // Replay precedes the subscription reply on this generation's own link.
   await writer.writeFrame(
     FrameKind.Event,
@@ -124,6 +134,11 @@ try {
       pending_close: null,
     }),
   );
+  // Subscribe is a real peer-observed protocol barrier. Yield once after
+  // replay is written so a queued connect continuation can finish. Do not wait
+  // for the replay callback here: the worker may drain it with Subscribed.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(connectSettled, false, "CONNECT_SETTLED_BEFORE_SUBSCRIBED");
   await writer.writeFrame(
     FrameKind.Reply,
     0,
