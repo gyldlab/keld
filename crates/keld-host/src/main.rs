@@ -576,7 +576,14 @@ fn local_guardian_bun_command(
     native_facade: bool,
     app_link: &str,
 ) -> Result<Command, keld_runtime::RuntimeError> {
-    if retained.is_none() {
+    // This factory runs only after the authenticated PREPARED exchange. A
+    // fresh Guardian origin independently performs the complete signed-bundle
+    // and graph admission for its first generation. Only a retained origin
+    // from an earlier generation needs the additional refresh and identity
+    // comparison; repeating the fresh admission here consumes the child
+    // authentication budget before the child can even be spawned.
+    let retained_generation = retained.is_some();
+    if !retained_generation {
         let admitted = match handoff.host_facts.as_deref() {
             Some(text) => {
                 keld_core::app_session::MacLocalGuardianFacts::from_current_exe_with_host_facts(
@@ -593,8 +600,12 @@ fn local_guardian_bun_command(
     facts
         .verify_parent_entry(root, entry, expected_entry.0, expected_entry.1)
         .and_then(|()| facts.verify_parent_integrity(handoff.pins))
-        .and_then(|()| facts.revalidate_generation())
         .map_err(|error| guardian_entry_error(error.to_string()))?;
+    if retained_generation {
+        facts
+            .revalidate_generation()
+            .map_err(|error| guardian_entry_error(error.to_string()))?;
+    }
     if facts.native_facade() != native_facade
         || facts.original_graph() != handoff.host_facts.is_some()
     {
