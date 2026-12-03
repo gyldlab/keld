@@ -48,6 +48,29 @@ type Message = {
   payload?: number[];
 };
 
+/** A calibrated interval proves early execution only if its entire interval
+ * precedes the Host reply write. An overlap is uncertainty, not evidence. */
+function classifyEntryTime(
+  entry: bigint,
+  lowerOffset: bigint,
+  upperOffset: bigint,
+  replyStart: bigint,
+): "early" | "after" | "overlap" {
+  if (lowerOffset > upperOffset) throw new Error("invalid clock calibration");
+  if (entry + upperOffset < replyStart) return "early";
+  if (entry + lowerOffset >= replyStart) return "after";
+  return "overlap";
+}
+
+test("clock interval distinguishes proven early execution from uncertainty", () => {
+  expect(classifyEntryTime(1n, -2n, 1n, 0n)).toBe("overlap");
+  expect(classifyEntryTime(-2n, -2n, 1n, 0n)).toBe("early");
+  expect(classifyEntryTime(2n, -2n, 1n, 0n)).toBe("after");
+  expect(() => classifyEntryTime(0n, 1n, -2n, 0n)).toThrow(
+    "invalid clock calibration",
+  );
+});
+
 function withEntryMainIdentityProbe(source: string): string {
   const anchor =
     'process.send?.({ kind: "entry", before, after: { ...process.versions } });';
@@ -603,12 +626,19 @@ async function provePackedHandshake(
     if (probeEntryBeforeLastSubscription) {
       expect(finalReplyWriteStartNs).toBeDefined();
       expect(childToHostOffsetLowerNs).toBeDefined();
+      expect(childToHostOffsetUpperNs).toBeDefined();
       // A later-delivered IPC entry cannot hide a start during the entire
       // period when the last Subscribe reply was still withheld. Use the
-      // earliest possible Host-clock time within the calibrated interval.
-      const earliestHostEntryAtNs =
-        BigInt(entered.entryStartedAtNs ?? "0") + childToHostOffsetLowerNs!;
-      if (earliestHostEntryAtNs < finalReplyWriteStartNs!)
+      // whole calibrated interval. The independent held-ACK probes above
+      // still prove that the child did not enter at those observation points.
+      expect(entered.entryStartedAtNs).toMatch(/^\d+$/);
+      const classification = classifyEntryTime(
+        BigInt(entered.entryStartedAtNs!),
+        childToHostOffsetLowerNs!,
+        childToHostOffsetUpperNs!,
+        finalReplyWriteStartNs!,
+      );
+      if (classification === "early")
         throw new Error("original executed before final subscription reply");
     }
     expect(entered.before).toEqual(captured.versions);
@@ -1348,17 +1378,56 @@ await bootHostSelectedEntry(() => import("./real-user-entry.mjs"));
       const escapedEntry = join(stage, "symlink-escaped-original.mjs");
       if (process.platform !== "win32") symlinkSync(outsideEntry, escapedEntry);
       const signedLiteralNegatives = [
-        ["missing", "missing-original.mjs"],
-        ["directory", "signed-directory"],
-        ["self", "keld-installed-runtime-entry.mjs"],
-        ["hardlink-self", "hardlink-bootstrap.mjs"],
-        ["parent-traversal", "../outside.mjs"],
-        ["encoded-parent", "%2e%2e/literal-original.mjs"],
+        [
+          "missing",
+          "missing-original.mjs",
+          entry,
+          "Host-admitted entry cannot be resolved.",
+        ],
+        [
+          "directory",
+          "signed-directory",
+          entry,
+          "Host-admitted entry requires a usable regular file identity.",
+        ],
+        // Selecting the preload itself as Bun main can change its import.meta
+        // shape. Instead exercise the owning alias guard before main identity.
+        [
+          "self",
+          "keld-installed-runtime-entry.mjs",
+          entry,
+          "Host-admitted entry aliases the sealed bootstrap.",
+        ],
+        [
+          "hardlink-self",
+          "hardlink-bootstrap.mjs",
+          entry,
+          "Host-admitted entry aliases the sealed bootstrap.",
+        ],
+        [
+          "parent-traversal",
+          "../outside.mjs",
+          entry,
+          "Sealed original entry has an invalid relative source path.",
+        ],
+        [
+          "encoded-parent",
+          "%2e%2e/literal-original.mjs",
+          entry,
+          "Bun main is not the sealed original entry.",
+        ],
         ...(process.platform === "win32"
           ? []
-          : [["symlink-outside-root", "symlink-escaped-original.mjs"]]),
+          : [
+              [
+                "symlink-outside-root",
+                "symlink-escaped-original.mjs",
+                outsideEntry,
+                "Host-selected original entry is outside its app root.",
+              ],
+            ]),
       ];
-      for (const [name, literal] of signedLiteralNegatives) {
+      for (const [name, literal, main, detail] of signedLiteralNegatives) {
         writeFileSync(
           installedBootstrap,
           ownerTemplate.replaceAll(marker, JSON.stringify(literal)),
@@ -1371,7 +1440,7 @@ await bootHostSelectedEntry(() => import("./real-user-entry.mjs"));
             "--define=__KELD_RUNTIME_PROCESS_FACTS__:true",
             `--preload=${installedBootstrap}`,
             "run",
-            entry,
+            main,
           ],
           {
             cwd: stage,
@@ -1391,6 +1460,7 @@ await bootHostSelectedEntry(() => import("./real-user-entry.mjs"));
         ).toBe(1);
         expect(denied.stdout.toString(), name).toBe("");
         expect(denied.stderr.toString(), name).toContain("KELD-IPC-005");
+        expect(denied.stderr.toString(), name).toContain(detail);
       }
     } finally {
       rmSync(outsideDirectory, { recursive: true, force: true });
