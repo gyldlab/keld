@@ -765,11 +765,18 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
-  test("a throwing original request callback retains its actual request entry", () => {
+  test("a throwing ordinary response callback settles wrapper custody without re-entry", () => {
     const f = fixture();
     try {
       let entered = 0;
-      f.call(
+      const released: number[] = [];
+      f.page.document.addEventListener(
+        "__keld_page_refusal_data_v1",
+        (event) => {
+          released.push((event as CustomEvent<number>).detail);
+        },
+      );
+      const call = f.call(
         "request",
         { action: "isFullscreen" },
         () => {
@@ -786,7 +793,11 @@ describe("original preload runtime only", () => {
         (f.appMessages.at(-1)!.disposition as { status: string }).status,
       ).toBe("refused");
       f.event("mainResp", [{ reqId: request.reqId, data: false }], 2);
-      expect(entered).toBe(2); // original deletes reqInfo only after normal callback completion
+      expect(released).toEqual([call.call]);
+      expect(entered).toBe(1); // terminal delivery never re-enters the original callback
+      expect(
+        (f.appMessages.at(-1)!.disposition as { status: string }).status,
+      ).toBe("refused");
       expect(
         f.appMessages.filter((value) => value.kind === "release-call"),
       ).toHaveLength(0);

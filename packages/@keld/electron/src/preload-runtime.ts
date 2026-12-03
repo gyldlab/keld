@@ -960,7 +960,7 @@ export function installApp(
       code?: string;
       message?: string;
     } = { status: "no-listener" };
-    let settleAcknowledgedStop: (() => void) | undefined;
+    let settleAcknowledgedResponse: (() => void) | undefined;
     try {
       const topic = event.channel;
       const args = decodeEndpointArguments(new Uint8Array(event.payload));
@@ -990,7 +990,7 @@ export function installApp(
         if (!response.error && path) {
           // Capture the admitted Host acknowledgment before user callbacks can
           // throw or mutate their arguments. They own delivery, not the stop.
-          settleAcknowledgedStop = () => {
+          settleAcknowledgedResponse = () => {
             if (requests.get(id) !== request) return;
             requests.delete(id);
             charged -= request.bytes;
@@ -1013,6 +1013,16 @@ export function installApp(
             for (const pending of requests.values())
               if (pending.watchPath === path && pending.call < request.call)
                 pending.watchStopped = true;
+            releaseCall(request.call);
+          };
+        } else if (!request.watchPath && !request.unwatchPath) {
+          // The Host result is terminal even if the application callback
+          // throws. Settle only this wrapper's captured record, never the
+          // immutable original preload's private request map.
+          settleAcknowledgedResponse = () => {
+            if (requests.get(id) !== request) return;
+            requests.delete(id);
+            charged -= request.bytes;
             releaseCall(request.call);
           };
         }
@@ -1043,7 +1053,7 @@ export function installApp(
           }
         }
         disposition = { status: "consumed" };
-        if (topic === "mainResp" && !settleAcknowledgedStop) {
+        if (topic === "mainResp" && !settleAcknowledgedResponse) {
           const response = args[0] as { reqId?: unknown; error?: unknown };
           const req =
             typeof response?.reqId === "number"
@@ -1069,7 +1079,7 @@ export function installApp(
             : "original handler threw",
       };
     } finally {
-      settleAcknowledgedStop?.();
+      settleAcknowledgedResponse?.();
     }
     post({
       v: 2,
