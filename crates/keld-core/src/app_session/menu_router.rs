@@ -361,6 +361,80 @@ fn install_reply(
 }
 
 impl PrimaryRouterHandle {
+    /// Forward Dock/AppleEvent Quit only to the already subscribed, Ready,
+    /// current original-app owner. `AppKit` has already canceled termination.
+    /// Bun's existing before-quit and GH531 RequestClose/CloseReply own veto.
+    pub(super) fn native_os_quit_requested(&self, source_attempt: u32) -> Result<(), HostAppError> {
+        let _transition = self.shutdown.transition_guard();
+        if source_attempt == 0
+            || !self.shutdown.is_running()
+            || !self.window_ready.load(super::Ordering::Acquire)
+        {
+            return Ok(());
+        }
+        let mut current = self
+            .current
+            .lock()
+            .map_err(|_| app_detail("native OS Quit", "current generation lock poisoned"))?;
+        let Some(active) = current.as_ref() else {
+            return Ok(());
+        };
+        if !active.identity.is_primary()
+            || active.attempt != source_attempt
+            || active.reader_stop.load(super::Ordering::Acquire)
+        {
+            return Ok(());
+        }
+        let attempt = active.attempt;
+        let selected =
+            self.windows
+                .as_ref()
+                .map_or(Ok::<bool, HostAppError>(false), |windows| {
+                    let windows = windows.lock().map_err(|_| {
+                        app_detail("native OS Quit", "original registry lock poisoned")
+                    })?;
+                    Ok(windows.native_quit_ready_attempt == source_attempt
+                        && windows
+                            .native_quit_source_attempt
+                            .load(super::Ordering::Acquire)
+                            == source_attempt
+                        && windows.original_menu_quit_selected(WindowOwner::new(
+                            active.identity,
+                            attempt,
+                        )))
+                })?;
+        if !selected {
+            return Ok(());
+        }
+        // Keep the newer parent's exact menu Guard admission as well as
+        // the captured-generation and Ready fences above. No unqualified
+        // OS request can acquire native close or terminal authority.
+        let Some(menu) = &self.menu else {
+            return Ok(());
+        };
+        let active = current
+            .as_mut()
+            .ok_or_else(|| app_detail("native OS Quit", "current generation disappeared"))?;
+        let Ok(result) = menu.authorize(|| publish_quit_requested(active)) else {
+            return Ok(());
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(source) => {
+                // A failed write never permits AppKit or another generation to
+                // infer a successful close. Preserve the exact error and retire
+                // the same current role through the existing shutdown owner.
+                let primary = app_ipc("native OS QuitRequested write", &source);
+                let retirement = self.retire_current_generation_locked(
+                    &mut current,
+                    attempt,
+                    "native OS Quit intent retired after failed write",
+                    "native OS Quit intent link close",
+                );
+                Err(super::append_app_cleanup(primary, [retirement]))
+            }
+        }
+    }
     fn original_menu_quit_selected(
         &self,
         caller: &PrimaryCallerContext,
@@ -374,44 +448,6 @@ impl PrimaryRouterHandle {
                 .map_err(|_| app_detail("native menu Quit selection", "window lock poisoned"))?;
             Ok(windows.original_menu_quit_selected(window_owner(caller)))
         })
-    }
-    /// Deliver an OS-originated intent to the existing original-app Quit owner.
-    /// Do not require a window or an installed menu item to exist: Cmd+Q after
-    /// the last window closes still belongs to the subscribed app generation.
-    pub(super) fn request_original_native_quit(&self) -> Result<(), HostAppError> {
-        let _transition = self.shutdown.transition_guard();
-        if !self.shutdown.is_running() {
-            return Ok(());
-        }
-        let mut current = self
-            .current
-            .lock()
-            .map_err(|_| app_detail("OS Quit intent", "generation lock poisoned"))?;
-        let Some(active) = current.as_mut().filter(|active| {
-            active.identity.is_primary() && !active.reader_stop.load(super::Ordering::Acquire)
-        }) else {
-            return Ok(());
-        };
-        let caller = PrimaryCallerContext {
-            attempt: active.attempt,
-            identity: active.identity,
-            reader_stop: Arc::clone(&active.reader_stop),
-        };
-        if !self.original_menu_quit_selected(&caller)? {
-            return Ok(());
-        }
-        let Some(menu) = &self.menu else {
-            return Ok(());
-        };
-        if let Ok(Err(source)) = menu.authorize(|| publish_quit_requested(active)) {
-            return Err(quit_intent_write_failure(
-                self,
-                &mut current,
-                caller.attempt,
-                &source,
-            ));
-        }
-        Ok(())
     }
     pub(super) fn dispatch_menu(
         &self,

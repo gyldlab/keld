@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+#[path = "tests/native_os_quit.rs"]
+mod native_os_quit;
+
 fn session(
     source: &str,
 ) -> (
@@ -363,7 +366,7 @@ fn assert_os_quit_intent_is_nonterminal(
     peer: &mut app::BootstrapStream,
 ) {
     handle
-        .request_original_native_quit()
+        .native_os_quit_requested(caller(handle).attempt)
         .expect("OS intent does not depend on a live window or installed menu item");
     let (header, body) = read_frame(peer).expect("OS intent on the current app link");
     assert_eq!(
@@ -434,7 +437,7 @@ fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_cur
     // This signal predates Host Ready. The next frame must still be Ready,
     // not a Quit intent published on an unqualified subscription.
     handle
-        .request_original_native_quit()
+        .native_os_quit_requested(who.attempt)
         .expect("pre-Ready intent is retained");
     let owner = std::thread::spawn(move || {
         let app::GuardianOwnerCommand::ArmRecovery(_, reply) = owner_commands
