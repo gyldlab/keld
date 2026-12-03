@@ -35,7 +35,9 @@ export function makeFixture() {
     join(sourceRoot, "packages/@keld/api/src/app.ts"),
     "utf8",
   );
-  const apiBegin = api.indexOf("function currentOriginalWindowSession()");
+  const apiBegin = api.indexOf(
+    "function currentOriginalWindowSession(ready = hostReady)",
+  );
   const apiEnd = api.indexOf(
     "/** Read-only scope for the same admitted original session",
     apiBegin,
