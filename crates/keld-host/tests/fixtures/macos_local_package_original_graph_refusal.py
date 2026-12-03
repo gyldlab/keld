@@ -70,6 +70,120 @@ def witness_snapshot(directory):
     require(len(rows) <= 32, "witness directory exceeds bound")
     return rows
 
+def verify_positive_binding(app, artifact, artifact_sha256, positive, static_receipt,
+                            directory, positive_logs, markers, boot, graph):
+    """Join the independently pinned positive run to this exact signed app."""
+    proof = json.loads(positive.read_bytes())
+    require(proof["status"] == "PASS_SCOPED_NATIVE_ORIGINAL_POSITIVE_AND_A6_EFFECTS"
+            and proof["failure"] is None and proof["oracle"] == "PASS"
+            and proof["retired"] is True and proof["complete_marker"] is True,
+            "positive run has not passed and retired")
+    pin(static_receipt, proof["static_receipt_sha256"])
+    static = json.loads(static_receipt.read_bytes())
+    require(static["status"] == "CURRENT_ORIGINAL_WITNESS_SIGNED_RELOCATED_STATIC_PASS"
+            and static["app"] == str(app)
+            and static["artifact_receipt_sha256"] == artifact_sha256
+            and static["signed_inventory"] == len(artifact["signedApplicationFiles"])
+            and static["graph_rows"] == len(graph["files"])
+            and static["dmg_sha256"] == artifact["dmgSha256"]
+            and static["final_host_sha256"] == artifact["finalHostSha256"]
+            and static["bun_sha256"] == artifact["finalBunSha256"],
+            "positive static receipt is not for this signed app/artifact")
+    for key, relative in (("graph_sha256", GRAPH), ("boot_sha256", BOOT),
+                          ("policy_sha256", POLICY), ("final_host_sha256", HOST),
+                          ("bun_sha256", BUN)):
+        pin(app / relative, static[key])
+    roles = proof["roles"]
+    require(isinstance(roles, list) and len(roles) == 3
+            and len({row["pid"] for row in roles}) == 3,
+            "positive process ownership is not a unique three-role chain")
+    host, guardian, bun = roles
+    require(host["guardian"] is False and guardian["guardian"] is True
+            and bun["guardian"] is False
+            and host["executable"] == guardian["executable"] == str(app / HOST)
+            and bun["executable"] == str(app / BUN)
+            and guardian["ppid"] == host["pid"] and bun["ppid"] == guardian["pid"]
+            and host["uid"] == guardian["uid"] == bun["uid"],
+            "positive roles do not bind this bundle's Host/Guardian/Bun")
+    root = app / "Contents/Resources/app"
+    entry = exact_path(str(root / boot["entry"]))
+    require(entry.is_relative_to(root), "positive entry escapes signed graph")
+    graph_paths = {row["path"] for row in graph["files"]}
+    records = proof["positive_markers"]
+    phases = ("first", "entry", "ready")
+    require(set(records) == set(phases), "positive marker receipt is incomplete")
+    snapshot = witness_snapshot(directory)
+    names = {f'{bun["pid"]}-{phase}.json' for phase in phases}
+    require(set(snapshot) == names and len(positive_logs) == len(phases)
+            and set(positive_logs) == {directory / name for name in names},
+            "positive logs and dedicated witnesses must be the same three pinned files")
+    observed = []
+    for phase, marker in zip(phases, markers, strict=True):
+        row = records[phase]
+        path = directory / f'{bun["pid"]}-{phase}.json'
+        require(exact_path(row["path"]) == path and row["marker"] == marker,
+                "positive marker receipt points to another run")
+        pin(path, row["sha256"])
+        require(snapshot[path.name][-1] == row["sha256"],
+                "positive witness changed before calibration")
+        actual = json.loads(path.read_bytes())
+        require(actual == row["record"] and actual["marker"] == marker
+                and actual["pid"] == bun["pid"] and actual["ppid"] == guardian["pid"]
+                and smoke.HEX_256.fullmatch(actual["nonce"]) is not None,
+                "positive marker bytes or run identity mismatch")
+        require(actual["importMetaMain"] is (phase != "first")
+                and actual["bunMain"] == str(entry)
+                and actual["execPath"] == str(app / BUN)
+                and actual["argv"] == [str(app / BUN), str(entry)],
+                "positive marker lacks exact original main and argv proof")
+        module = exact_path(actual["module"])
+        require(module.is_relative_to(root)
+                and str(module.relative_to(root)) in graph_paths
+                and (module != entry if phase == "first" else module == entry),
+                "positive marker module is not the sealed dependency/entry")
+        for key, physical in (("module", module), ("main", entry), ("bunMain", entry),
+                              ("argv1", entry), ("bun", app / BUN), ("argv0", app / BUN),
+                              ("execPath", app / BUN), ("resources", root.parent)):
+            meta = physical.stat()
+            require(actual["ids"][key] == {"dev": str(meta.st_dev), "ino": str(meta.st_ino)},
+                    f"positive physical identity changed: {phase}/{key}")
+        if phase != "first":
+            launch = actual["launch"]
+            require(actual["sameArgvObject"] is True and launch["schema"] == 7
+                    and launch["root"] == str(root)
+                    and launch["resourcesRoot"] == str(root.parent)
+                    and launch["graphSha256"] == boot["graph"]["content_sha256"]
+                    and launch["policySha256"] == boot["permissions"]["content_sha256"],
+                    "positive entry/Ready is not bound to this sealed graph and policy")
+        if phase == "ready":
+            require(actual["ready"] is True, "positive Ready marker is absent")
+        observed.append(actual)
+    nonce = observed[0]["nonce"]
+    require(all(row["nonce"] == nonce for row in observed)
+            and [int(row["observedAtNs"]) for row in observed]
+                == sorted(int(row["observedAtNs"]) for row in observed),
+            "positive markers do not belong to one ordered run")
+    trace = exact_path(proof["trace"])
+    pin(trace, proof["trace_sha256"])
+    trace_rows = [json.loads(line) for line in facts.bounded_logs((trace,)).splitlines()]
+    require(len(trace_rows) == proof["trace_rows"] and len(trace_rows) > 1
+            and trace_rows[0]["kind"] == "launch" and trace_rows[-1]["kind"] == "complete"
+            and all(row["nonce"] == nonce and row["pid"] == bun["pid"]
+                    and row["ppid"] == guardian["pid"] for row in trace_rows)
+            and trace_rows[0]["graphSha256"] == boot["graph"]["content_sha256"]
+            and trace_rows[0]["policySha256"] == boot["permissions"]["content_sha256"],
+            "positive trace is not the same completed original run")
+    logs = proof["logs"]
+    require({"host.stdout.log", "host.stderr.log"} <= set(logs),
+            "positive Host log pins are absent")
+    for name, digest in logs.items():
+        require(Path(name).name == name and name not in (".", ".."),
+                "positive log must be a direct receipt sibling")
+        pin(exact_path(str(positive.parent / name)), digest)
+    require(witness_snapshot(directory) == snapshot,
+            "positive witness changed during calibration")
+    return snapshot
+
 class WitnessObserver:
     """Retain directory and old-file vnode notifications before the Host runs."""
     def __init__(self, directory):
@@ -130,7 +244,8 @@ def wait_stopped(child):
             return smoke.native_process_birth(child.pid)
     raise RuntimeError("wrapper did not stop before exec")
 
-def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostile_path):
+def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostile_path,
+                    positive_snapshot):
     require(not security.exact_census(app), "candidate already has live or unknown processes")
     paths = [evidence.root / "logs" / f"{case}-{name}"
              for name in ("host.stdout", "host.stderr", "native.stdout", "native.stderr")]
@@ -143,6 +258,7 @@ def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostil
     witness = WitnessObserver(directory)
     child = watcher = None
     try:
+        require(witness.before == positive_snapshot, "calibrated positive witness changed before refusal")
         with paths[0].open("xb") as out, paths[1].open("xb") as err, \
              paths[2].open("xb") as native_out, paths[3].open("xb") as native_err:
             # Same existing boot_admission.rs stop/exec pattern. The watcher
@@ -209,10 +325,11 @@ def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostil
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("source-root", "app", "receipt", "receipt-sha256", "positive-receipt",
-                 "positive-receipt-sha256", "witness-directory", "evidence", "install-root"):
+                 "positive-receipt-sha256", "positive-static-receipt",
+                 "witness-directory", "evidence", "install-root"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--positive-log", action="append", required=True,
-                        help="actual retained positive log/trace with calibrated markers")
+                        help="one of the three exact marker files pinned by the positive receipt")
     parser.add_argument("--first-marker", required=True)
     parser.add_argument("--entry-marker", required=True)
     parser.add_argument("--ready-marker", required=True)
@@ -220,6 +337,7 @@ def main():
     require(sys.platform == "darwin" and platform.machine() == "arm64", "arm64 macOS required")
     source, app, receipt, positive, directory = map(exact_path, [
         args.source_root, args.app, args.receipt, args.positive_receipt, args.witness_directory])
+    positive_static = exact_path(args.positive_static_receipt)
     sys.path.insert(0, str(source / "crates/keld-host/tests/fixtures"))
     global smoke, security, facts, crashes
     import macos_local_package_acceptance as smoke
@@ -276,11 +394,12 @@ def main():
         markers = [args.first_marker, args.entry_marker, args.ready_marker]
         require(all(markers) and len(set(markers)) == 3, "three distinct calibrated markers required")
         positive_logs = [exact_path(path) for path in args.positive_log]
-        positive_text = facts.bounded_logs(tuple(positive_logs))
-        require(all(marker in positive_text for marker in markers), "positive marker calibration absent")
-        require(bool(witness_snapshot(directory)), "positive durable witness directory is empty")
+        positive_snapshot = verify_positive_binding(
+            app, record, args.receipt_sha256, positive, positive_static,
+            directory, positive_logs, markers, boot, graph)
         evidence.record(step="exact-positive-inputs", app=str(app), artifact_receipt_sha256=args.receipt_sha256,
                         positive_receipt_sha256=args.positive_receipt_sha256,
+                        positive_static_receipt_sha256=smoke.file_hash(positive_static),
                         positive_logs={str(path): smoke.file_hash(path) for path in positive_logs},
                         graph_leaf_rows=rows, boot_sha256=smoke.file_hash(app / BOOT),
                         graph_sha256=smoke.file_hash(app / GRAPH), info_sha256=smoke.file_hash(app / INFO),
@@ -323,7 +442,8 @@ def main():
             require(signed_mutation.get(LEAF) == mutated.get(LEAF), "resigning changed mutation")
             for relative in (BOOT, GRAPH, INFO, BUN, POLICY):
                 require(signed_mutation[relative] == baseline[relative], f"pin changed: {relative}")
-            row = observe_refusal(evidence, copy, case, watcher_exe, directory, markers, hostile_path)
+            row = observe_refusal(evidence, copy, case, watcher_exe, directory, markers,
+                                  hostile_path, positive_snapshot)
             row.update(original_sha256=baseline[LEAF]["sha256"],
                        mutated_leaf=signed_mutation.get(LEAF), outer_signature_valid=True,
                        unchanged_pins={relative: baseline[relative]["sha256"]
@@ -333,6 +453,7 @@ def main():
             evidence.record(step="fourth-leaf-refusal", **row)
             evidence.write_result(result)
         require(inventory(app) == baseline, "positive source app changed")
+        require(witness_snapshot(directory) == positive_snapshot, "calibrated positive witness changed")
         result["state"] = "PASS"
         evidence.write_result(result)
         print(json.dumps(result, indent=2))
