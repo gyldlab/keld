@@ -288,7 +288,7 @@ mod tests {
                     active,
                     &dialog,
                     correlation,
-                    1,
+                    super::super::tests::next_operation_sequence(),
                     Some(WindowRef {
                         id: WindowId(1),
                         incarnation: WindowGeneration(1),
