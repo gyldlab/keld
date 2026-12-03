@@ -1017,7 +1017,18 @@ impl WkWebViewEngine {
                         }
                     }
                     Event::UserEvent(WkUserEvent::NativeQuitRequested) => {
-                        match native_quit.request_renderer_close(
+                        if ready_trigger == AppReadyTrigger::HostInitialized
+                            && selected_resource.is_some()
+                        {
+                            native_quit.consume_intent();
+                            // Preserve the AppKit veto. The existing app Quit
+                            // owner decides how to close or settle; no native
+                            // window receives performClose from this branch.
+                            if events.send(AppWindowEvent::MacNativeQuitRequested).is_err() {
+                                eprintln!("KELD-WV-004: native Quit retained; the app lifecycle coordinator is unavailable");
+                            }
+                        } else {
+                            match native_quit.request_renderer_close(
                             ready_trigger,
                             navigation_finished(&startup_in_loop),
                             &views,
@@ -1031,6 +1042,7 @@ impl WkWebViewEngine {
                                 main_owner_failure.get_or_insert(error);
                                 fatal_in_loop.store(true, Ordering::Release);
                                 terminal_requested = true;
+                            }
                             }
                         }
                     }

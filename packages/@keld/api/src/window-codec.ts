@@ -830,6 +830,7 @@ type WindowRequestExtension =
       variant: "DestroyOriginalDocument";
       window: WindowRef;
       document_generation: number;
+      close_seq: bigint;
     };
 function encodeWindowRequestExtension(
   value: WindowRequestExtension,
@@ -856,6 +857,7 @@ function encodeWindowRequestExtension(
         encodeVarint(8),
         encodeWindowRef(value.window),
         encodeNativeDocumentGeneration(value.document_generation),
+        encodeU64Varint(value.close_seq),
       ]);
     default:
       throw invalid("unknown WindowRequest extension");
@@ -928,8 +930,16 @@ function windowRequestExtensionAt(
       );
       const document_generation = decoded_document_generation[0];
       at = decoded_document_generation[1];
+      const decoded_close_seq = decodeU64Varint(wireBytes, at);
+      const close_seq = decoded_close_seq[0];
+      at = decoded_close_seq[1];
       return [
-        { variant: "DestroyOriginalDocument", window, document_generation },
+        {
+          variant: "DestroyOriginalDocument",
+          window,
+          document_generation,
+          close_seq,
+        },
         at,
       ];
     }

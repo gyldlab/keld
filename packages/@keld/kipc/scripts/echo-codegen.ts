@@ -297,6 +297,7 @@ const NATIVE_SCHEMAS: Readonly<Record<NativeEnumName, NativeSchema>> = {
     DestroyOriginalDocument: {
       window: "WindowRef",
       document_generation: "u32",
+      close_seq: "u64",
     },
   },
   WindowResponse: {
@@ -1932,6 +1933,8 @@ export function renderWindowCodecBinding(
   ];
   const tsType = (field: NativeField): string => {
     switch (field.rustType) {
+      case "u64":
+        return "bigint";
       case "u32":
         return "number";
       case "String":
@@ -1949,6 +1952,8 @@ export function renderWindowCodecBinding(
   const encodeField = (field: NativeField): string => {
     const value = "value." + field.name;
     switch (field.rustType) {
+      case "u64":
+        return "encodeU64Varint(" + value + ")";
       case "u32":
         return (
           (field.name === "document_generation"
@@ -1978,6 +1983,8 @@ export function renderWindowCodecBinding(
   };
   const decodeField = (field: NativeField): string => {
     switch (field.rustType) {
+      case "u64":
+        return "decodeU64Varint(wireBytes, at)";
       case "u32":
         return (
           (field.name === "document_generation"

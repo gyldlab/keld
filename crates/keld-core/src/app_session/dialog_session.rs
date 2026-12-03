@@ -18,7 +18,7 @@ use keld_wv::WebviewId;
 use keld_wv::wkwebview::{AppWindowCommand, AppWindowEvent, MacDialogUiOutcome};
 
 use super::dialog_custody::{CancelResult, DialogCustody, DialogOwner, ReserveError, TerminalKind};
-use super::window_registry::{WindowError, WindowOwner};
+use super::window_registry::WindowOwner;
 use super::{
     ActivePrimaryGeneration, CorrelationId, FrameKind, HostAppError, PrimaryCallerContext,
     PrimaryLinkIdentity, PrimaryRouterHandle, app_detail, app_ipc, encode,

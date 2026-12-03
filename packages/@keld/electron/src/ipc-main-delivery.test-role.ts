@@ -28,13 +28,16 @@ const destroyed: {
     variant: "DestroyOriginalDocument";
     window: { id: number; incarnation: bigint };
     document_generation: number;
+    close_seq: bigint;
   };
   current: () => boolean;
 }[] = [];
 const vetoWaits: {
   window: { id: number; incarnation: bigint };
+  closeSeq: bigint;
   current: () => boolean;
 }[] = [];
+let closeSeq = 3n;
 let vetoResult: Promise<void> = Promise.resolve();
 let destroyResult: Promise<void> = Promise.resolve();
 const sender = { isDestroyed: () => false } as WebContents;
@@ -55,8 +58,9 @@ installIpcMainDelivery({
     destroyed.push({ request, current });
     return destroyResult;
   },
-  awaitCloseVeto(window, current) {
-    vetoWaits.push({ window, current });
+  captureCloseSeq: () => closeSeq,
+  awaitCloseVeto(window, attempt, current) {
+    vetoWaits.push({ window, closeSeq: attempt, current });
     return vetoResult;
   },
   report() {},
@@ -176,6 +180,7 @@ test("private original teardown retains immutable A selector through app mutatio
     variant: "DestroyOriginalDocument",
     window: { id: 7, incarnation: 258n },
     document_generation: 2,
+    close_seq: 3n,
   });
   expect(Object.isFrozen(destroyed[0]!.request)).toBe(true);
   expect(Object.isFrozen(destroyed[0]!.request.window)).toBe(true);
@@ -336,11 +341,15 @@ test("original veto wait shares the held owner verdict, never local completion o
   await waiting;
   expect(settled).toBe(true);
   expect(vetoWaits[0]!.window).toEqual({ id: 7, incarnation: 258n });
-  // A later same-document attempt must consult the owning current close attempt,
-  // never reuse this event capability's already-resolved old verdict.
-  vetoResult = Promise.resolve();
-  await awaitOriginalIpcCloseVeto(event!);
-  expect(vetoWaits).toHaveLength(2);
+  // The event's retained selector does not change when the owner advances.
+  closeSeq = 4n;
+  try {
+    await awaitOriginalIpcCloseVeto(event!);
+    expect(vetoWaits).toHaveLength(2);
+    expect(vetoWaits.map((wait) => wait.closeSeq)).toEqual([3n, 3n]);
+  } finally {
+    closeSeq = 3n;
+  }
 });
 test("original veto continuation rechecks retirement after the actual async owner settlement", async () => {
   live = true;

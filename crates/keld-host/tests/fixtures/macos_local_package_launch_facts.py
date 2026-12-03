@@ -55,6 +55,10 @@ READY = "GH1404_NATIVE_FACTS_READY "
 BROKER = "GH1404_NATIVE_BROKER_CONTROLS "
 WITNESS_LIMIT = 64 * 1024
 LOG_LIMIT = 2 * 1024 * 1024
+# The Host forward_untrusted_guardian_output() splits Bun output at this
+# UTF-8 byte limit and prefixes only continuations of these plain markers.
+HOST_LOG_CHUNK_BYTES = 384
+BUN_STDOUT_CONTINUATION = "[bun stdout] "
 DECOYS = {
     "KELD_APP_ROOT": "/not-the-installed-application",
     "KELD_RESOURCES_PATH": "/not-the-installed-resources",
@@ -224,9 +228,41 @@ def bounded_logs(paths: tuple[Path, ...]) -> str:
 
 
 def one_record(output: str, prefix: str) -> object:
-    rows = [line[len(prefix):] for line in output.splitlines() if line.startswith(prefix)]
-    smoke.require(len(rows) == 1, f"expected exactly one {prefix.strip()} record")
-    return json.loads(rows[0])
+    lines = output.splitlines()
+    starts = [index for index, line in enumerate(lines) if line.startswith(prefix)]
+    smoke.require(len(starts) == 1, f"expected exactly one {prefix.strip()} record")
+    start = starts[0]
+    first = lines[start]
+    payload = first[len(prefix):]
+    previous_size = len(first.encode("utf-8"))
+    smoke.require(previous_size <= HOST_LOG_CHUNK_BYTES,
+                  f"oversized unframed {prefix.strip()} record")
+    try:
+        # A complete short record needs no continuation, even when followed
+        # by an unrelated stdout diagnostic with the same framing prefix.
+        return json.loads(payload)
+    except json.JSONDecodeError:
+        pass
+
+    parts = [payload]
+    total = previous_size
+    for index in range(start + 1, len(lines)):
+        line = lines[index]
+        if not line.startswith(BUN_STDOUT_CONTINUATION):
+            break
+        fragment = line[len(BUN_STDOUT_CONTINUATION):]
+        # Rust ends each nonfinal fragment as close to 384 bytes as a valid
+        # UTF-8 character boundary permits. Refuse to join output across a
+        # short fragment, a different stream tag or an intervening log line.
+        if not fragment or previous_size + len(fragment[0].encode("utf-8")) <= HOST_LOG_CHUNK_BYTES:
+            break
+        previous_size = len(fragment.encode("utf-8"))
+        total += previous_size
+        smoke.require(previous_size <= HOST_LOG_CHUNK_BYTES and total <= WITNESS_LIMIT,
+                      f"oversized framed {prefix.strip()} record")
+        parts.append(fragment)
+
+    return json.loads("".join(parts))
 
 
 def launch_facts(evidence: smoke.Evidence, app: Path, census: Path, witness_dir: Path,

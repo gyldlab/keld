@@ -13,7 +13,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::{
     AdmittedStageGraph, ApprovedGraphCaptureInput, GRAPH_FILE, SelectedRendererSource,
-    make_graph_leaf_from_retained_root, read_bound_graph_leaf_from_retained_root,
+    collect_census_children, make_graph_leaf_from_retained_root,
+    read_bound_graph_leaf_from_retained_root,
 };
 
 const PACKAGE: &str = concat!(
@@ -496,5 +497,58 @@ fn retained_graph_parser_is_closed_and_does_not_normalize_duplicate_or_unsorted_
             )
             .is_err()
         );
+    }
+}
+
+#[test]
+fn census_stops_enumerating_at_the_first_entry_over_the_remaining_budget() {
+    for (available, remaining, fetched, expected_len) in [
+        (0, 0, 0, Some(0)),
+        (1, 0, 1, None),
+        (2, 2, 2, Some(2)),
+        (5, 2, 3, None),
+    ] {
+        let seen = std::cell::Cell::new(0);
+        let input = (0..available).map(|row| {
+            seen.set(seen.get() + 1);
+            Ok(row)
+        });
+        let result = collect_census_children(input, remaining);
+        assert_eq!(seen.get(), fetched);
+        match expected_len {
+            Some(len) => assert_eq!(result.expect("within census budget").len(), len),
+            None => assert!(
+                result
+                    .expect_err("first excess entry must refuse the census")
+                    .to_string()
+                    .contains("more than 65536 filesystem entries")
+            ),
+        }
+    }
+}
+
+#[test]
+fn retained_graph_parser_requires_object_syntax_at_both_levels() {
+    let fixture = Fixture::new();
+    let bytes = fixture.compile().expect("qualified graph");
+    let document: serde_json::Value = serde_json::from_slice(&bytes).expect("graph");
+    let positional_document =
+        serde_json::json!([document["schema"], document["entry"], document["files"]]);
+    let mut positional_row = document.clone();
+    let row = &document["files"][0];
+    positional_row["files"][0] = serde_json::json!([row["path"], row["size"], row["sha256"]]);
+    for broken in [positional_document, positional_row] {
+        let bytes = serde_json::to_vec(&broken).expect("JSON with positional struct");
+        fs::write(fixture.root.join(GRAPH_FILE), &bytes).expect("digest-bound graph");
+        let error = read_bound_graph_leaf_from_retained_root(
+            &fixture.root,
+            &fixture.held,
+            Sha256::digest(&bytes).into(),
+            MAIN,
+            &fixture.selected,
+        )
+        .map(drop)
+        .expect_err("positional struct is not a JSON object");
+        assert!(error.to_string().contains("closed graph JSON"), "{error}");
     }
 }

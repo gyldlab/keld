@@ -1472,34 +1472,52 @@ impl AdmissionResult {
         if !require_runtime_process_facts {
             return Self::Bound(stream, None);
         }
-        let admitted = (|| {
-            // Revoke and this handoff share both the existing cancellation
-            // latch and retained-link lock; cancellation cannot miss the gap.
+        // Revoke and this handoff share both the cancellation latch and
+        // retained-link lock, so revoke cannot miss the stream during handoff.
+        {
             let mut retained = retained_link.lock().unwrap_or_else(PoisonError::into_inner);
             if cancellation.is_cancelled() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "runtime-facts admission was cancelled",
-                ));
+                return Self::Cancelled;
             }
-            *retained = Some(stream.try_clone()?);
-            drop(retained);
-            keld_ipc::lifecycle::accept_runtime_process_facts_until(&mut stream, deadline).map_err(
-                |source| {
-                    let kind = if matches!(source, keld_ipc::IpcError::Timeout) {
+            match stream.try_clone() {
+                Ok(clone) => *retained = Some(clone),
+                Err(source) => {
+                    return Self::Failed(RuntimeError::Lifecycle {
+                        phase: owner.bootstrap_admission_phase(),
+                        source,
+                    });
+                }
+            }
+        }
+        match keld_ipc::lifecycle::accept_runtime_process_facts_until(&mut stream, deadline) {
+            Ok(versions) if !cancellation.is_cancelled() => Self::Bound(stream, Some(versions)),
+            Ok(_) => Self::Cancelled,
+            Err(keld_ipc::IpcError::Io(ref source))
+                if cancellation.is_cancelled()
+                    && matches!(
+                        source.kind(),
+                        std::io::ErrorKind::UnexpectedEof
+                            | std::io::ErrorKind::BrokenPipe
+                            | std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::NotConnected
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+            {
+                // Revocation shut the retained app link down. It is normal
+                // for this read or its reply write to have been interrupted.
+                Self::Cancelled
+            }
+            Err(source) => Self::Failed(RuntimeError::Lifecycle {
+                phase: owner.bootstrap_admission_phase(),
+                source: std::io::Error::new(
+                    if matches!(source, keld_ipc::IpcError::Timeout) {
                         std::io::ErrorKind::TimedOut
                     } else {
                         std::io::ErrorKind::InvalidData
-                    };
-                    std::io::Error::new(kind, source)
-                },
-            )
-        })();
-        match admitted {
-            Ok(versions) => Self::Bound(stream, Some(versions)),
-            Err(source) => Self::Failed(RuntimeError::Lifecycle {
-                phase: owner.bootstrap_admission_phase(),
-                source,
+                    },
+                    source,
+                ),
             }),
         }
     }
@@ -2060,11 +2078,46 @@ mod lifecycle_tests {
             &cancellation,
             RoleOwner::Primary,
         );
-        assert!(
-            matches!(result, AdmissionResult::Failed(RuntimeError::Lifecycle { source, .. })
-            if source.kind() == std::io::ErrorKind::Interrupted)
-        );
+        assert!(matches!(result, AdmissionResult::Cancelled));
         assert!(retained.lock().expect("retained owner").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revocation_interrupts_admission_after_the_stream_is_retained() {
+        let listener = BootstrapListener::bind().expect("bootstrap owner");
+        let cancellation = listener.cancellation();
+        let retained = Mutex::new(None);
+        let (stream, _silent_peer) = connected_stream_pair();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                AdmissionResult::from_authenticated(
+                    stream,
+                    true,
+                    deadline,
+                    &retained,
+                    &cancellation,
+                    RoleOwner::Primary,
+                )
+            });
+            loop {
+                {
+                    let link = retained.lock().expect("retained owner");
+                    if let Some(stream) = link.as_ref() {
+                        cancellation.cancel().expect("request revocation");
+                        stream.shutdown_app_link().expect("interrupt Init");
+                        break;
+                    }
+                }
+                assert!(Instant::now() < deadline, "Init stream was not retained");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(matches!(
+                reader.join().expect("admission worker"),
+                AdmissionResult::Cancelled
+            ));
+        });
     }
 
     #[test]
