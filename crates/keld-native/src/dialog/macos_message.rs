@@ -90,6 +90,22 @@ fn normalize_access_keys(input: &str) -> String {
     output
 }
 
+fn button_title(label: &str, normalize: bool) -> String {
+    let title = if normalize {
+        normalize_access_keys(label)
+    } else {
+        label.to_owned()
+    };
+    // Like pinned Electron, replace empty titles after access-key normalization
+    // so AppKit never receives an empty title for an explicitly declared button.
+    // https://github.com/electron/electron/blob/v44.4.5/shell/browser/ui/message_box_mac.mm#L60-L66
+    if title.is_empty() {
+        "(empty)".to_owned()
+    } else {
+        title
+    }
+}
+
 /// One retained native sheet and its one-shot completion block. This type is
 /// `MainThreadOnly` through its owned `NSAlert`; it must never cross a worker.
 /// The caller MUST hold it until [`Self::poll_outcome`] confirms invisibility
@@ -165,11 +181,7 @@ impl MacMessagePanel {
         for (index, label) in options.buttons.iter().enumerate() {
             let index = u32::try_from(index)
                 .map_err(|_| invalid("native Message button count exceeds u32 domain"))?;
-            let text = if options.normalize_access_keys {
-                normalize_access_keys(label)
-            } else {
-                label.clone()
-            };
+            let text = button_title(label, options.normalize_access_keys);
             let button = alert.addButtonWithTitle(&NSString::from_str(&text));
             if index == 0 && options.default_id.is_some_and(|id| id > 0) {
                 button.setKeyEquivalent(&NSString::from_str(""));
@@ -418,6 +430,18 @@ mod tests {
         assert_eq!(escape_button(&options), Some(2));
         options.cancel_id = Some(1);
         assert_eq!(escape_button(&options), Some(1));
+    }
+
+    #[test]
+    fn explicit_empty_button_titles_use_the_pinned_electron_fallback() {
+        assert_eq!(button_title("", false), "(empty)");
+        assert_eq!(button_title("", true), "(empty)");
+        assert_eq!(button_title("&", true), "(empty)");
+        assert_eq!(button_title("&", false), "&");
+        assert_eq!(button_title("&&", true), "&");
+        assert_eq!(button_title("&Save", true), "Save");
+        assert_eq!(button_title("Save && Close", true), "Save & Close");
+        assert_eq!(button_title("Discard Changes", false), "Discard Changes");
     }
 
     #[test]
