@@ -178,20 +178,39 @@ impl MacMessagePanel {
         });
         let count = options.buttons.len().max(1);
         let escape = escape_button(options);
-        for (index, label) in options.buttons.iter().enumerate() {
-            let index = u32::try_from(index)
-                .map_err(|_| invalid("native Message button count exceeds u32 domain"))?;
+        for label in &options.buttons {
             let text = button_title(label, options.normalize_access_keys);
-            let button = alert.addButtonWithTitle(&NSString::from_str(&text));
-            if index == 0 && options.default_id.is_some_and(|id| id > 0) {
-                button.setKeyEquivalent(&NSString::from_str(""));
+            let _ = alert.addButtonWithTitle(&NSString::from_str(&text));
+        }
+        // Match pinned Electron's ordering after all explicit buttons exist:
+        // clear the initial default, bind Return, then bind Escape. Leave the
+        // implicit native OK button alone.
+        if !options.buttons.is_empty() {
+            let buttons = alert.buttons();
+            if buttons.count() != options.buttons.len() {
+                return Err(invalid("native Message button count mismatch"));
             }
-            if options.default_id == Some(index) {
-                button.setKeyEquivalent(&NSString::from_str("\r"));
+            if let Some(default) = options.default_id {
+                let index = usize::try_from(default)
+                    .map_err(|_| invalid("native Message default button index overflow"))?;
+                buttons
+                    .objectAtIndex(0)
+                    .setKeyEquivalent(&NSString::from_str(""));
+                buttons
+                    .objectAtIndex(index)
+                    .setKeyEquivalent(&NSString::from_str("\r"));
             }
-            // For a shared default/cancel button, Electron assigns Escape last.
-            if escape == Some(index) {
+            if let Some(cancel) = escape {
+                let index = usize::try_from(cancel)
+                    .map_err(|_| invalid("native Message cancel button index overflow"))?;
+                let button = buttons.objectAtIndex(index);
                 button.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+                // Electron v44.4.5 message_box_mac.mm:69-85 assigns Escape
+                // last and highlights a shared explicit default/cancel button.
+                // Do not invent a second key equivalent or an event monitor.
+                if options.default_id == Some(cancel) {
+                    button.highlight(true);
+                }
             }
         }
         if let Some(label) = &options.checkbox_label {
