@@ -174,7 +174,8 @@ def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostil
             # phase, bootstrap kind and ENOENT; the exact single deletion
             # below identifies the leaf even when the OS error omits its path.
             require("staged target validation" in stderr and "installed launch bootstrap:" in stderr
-                    and "os error 2" in stderr, "missing leaf did not reach bootstrap open")
+                    and "installed launch bootstrap: ENOENT: No such file or directory." in stderr,
+                    "missing leaf did not reach bootstrap open")
         else:
             require("installed launch bootstrap" in stderr and
                     "generated owner bytes differ or changed: keld-installed-runtime-entry.mjs" in stderr,
