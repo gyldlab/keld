@@ -1685,7 +1685,7 @@ export function checkWorkflowSecurity(source: string): void {
     ],
     [
       "test",
-      'packages="$KELD_CI_PACKAGES"\nif [ "${{ matrix.os }}" = ubuntu-latest ]; then\n  packages="$KELD_CI_UBUNTU_PACKAGES"\nfi\nfor package in $packages; do\n  if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then\n    xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass\n  elif [ "${{ matrix.os }}" = macos-latest ] && [ "$package" = keld-host ]; then\n    # The required macos-gui matrix owns this exact binary.\n    cargo nextest run -p "$package" --profile ci --no-tests=pass -E \'!binary(=no_flag_macos)\'\n  else\n    cargo nextest run -p "$package" --profile ci --no-tests=pass\n  fi\ndone\n',
+      'packages="$KELD_CI_PACKAGES"\nif [ "${{ matrix.os }}" = ubuntu-latest ]; then\n  packages="$KELD_CI_UBUNTU_PACKAGES"\nfi\nfor package in $packages; do\n  if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then\n    xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass\n  elif [ "${{ matrix.os }}" = macos-latest ] && [ "$package" = keld-host ]; then\n    # The required macos-gui matrix owns this exact binary.\n    cargo nextest run -p "$package" --profile ci --no-tests=pass -E \'!binary(=no_flag_macos)\'\n  else\n    cargo nextest run -p "$package" --profile ci --no-tests=pass\n  fi\n  # Keep the ordinary product refusal above. Exercise the approved\n  # debug-only Windows facade admission separately (GH-1188 D2).\n  if [ "${{ matrix.os }}" = windows-latest ]; then\n    if [ "$package" = keld-core ]; then\n      cargo nextest run --locked -p keld-core --features profile-test-hooks --profile ci --no-tests=fail -E \'test(=app_session::tests::windows_profile_preflight_preserves_the_facade_admission_matrix)\'\n    elif [ "$package" = keld-host ]; then\n      cargo nextest run --locked -p keld-host --features profile-test-hooks --test no_flag_windows --profile ci --no-tests=fail --test-threads 1 -E \'test(/^facade_ready::admitted::/)\'\n    fi\n  fi\ndone\n',
     ],
   ] as const) {
     const selected = namedStep(nativeSteps, name);
@@ -2089,7 +2089,7 @@ export function checkWorkflowSecurity(source: string): void {
     fmt: "5021013ee751a651b110df9c3f45d96425b8a51ca5f6b7e13ce107c4a0042ea9",
     "windows-media":
       "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
-    check: "965fcfc88f5b876dd631569ab2b0cd6229a99e721abb70465afeddc989c4c1b1",
+    check: "823c2f2a998ee3a940d20b94aeb2bd0c0a791a6a918a5fcfbb9fe270980eda94",
     "codeql-rust":
       "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
     "codeql-javascript-typescript":

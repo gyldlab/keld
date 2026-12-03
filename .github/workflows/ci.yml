@@ -367,6 +367,15 @@ jobs:
             else
               cargo nextest run -p "$package" --profile ci --no-tests=pass
             fi
+            # Keep the ordinary product refusal above. Exercise the approved
+            # debug-only Windows facade admission separately (GH-1188 D2).
+            if [ "${{ matrix.os }}" = windows-latest ]; then
+              if [ "$package" = keld-core ]; then
+                cargo nextest run --locked -p keld-core --features profile-test-hooks --profile ci --no-tests=fail -E 'test(=app_session::tests::windows_profile_preflight_preserves_the_facade_admission_matrix)'
+              elif [ "$package" = keld-host ]; then
+                cargo nextest run --locked -p keld-host --features profile-test-hooks --test no_flag_windows --profile ci --no-tests=fail --test-threads 1 -E 'test(/^facade_ready::admitted::/)'
+              fi
+            fi
           done
       - name: Real Linux foreign-owner refusal (KEL-167)
         if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')

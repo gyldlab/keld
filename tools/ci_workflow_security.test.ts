@@ -2237,6 +2237,32 @@ test("required native main gates cannot skip, swallow failures or inherit unsafe
   }
 });
 
+test("Windows native tests retain the debug facade admission and product refusal controls", () => {
+  const clean = fixture();
+  expect(() => check(clean)).not.toThrow();
+  for (const [from, to] of [
+    ['if [ "${{ matrix.os }}" = windows-latest ]; then', "if false; then"],
+    ["-p keld-core --features profile-test-hooks", "-p keld-core"],
+    ["-p keld-host --features profile-test-hooks", "-p keld-host"],
+    [
+      "--no-tests=fail -E 'test(=app_session::tests::windows_profile_preflight_preserves_the_facade_admission_matrix)'",
+      "--no-tests=pass -E 'test(=nonexistent)'",
+    ],
+    ["test(/^facade_ready::admitted::/)", "test(=nonexistent)"],
+    [
+      'cargo nextest run -p "$package" --profile ci --no-tests=pass\n  fi',
+      "true\n  fi",
+    ],
+  ] as const) {
+    const f = fixture();
+    const native = step(f, "check", "test");
+    const before = String(native.run);
+    native.run = before.replace(from, to);
+    expect(native.run).not.toBe(before);
+    expect(() => check(f), from).toThrow("exact reviewed native commands");
+  }
+});
+
 test("native check rejects unreviewed steps or environment writers before Clippy and Nextest", () => {
   for (const variable of ["GITHUB_PATH", "GITHUB_ENV", "BASH_ENV"]) {
     const f = fixture();
