@@ -143,4 +143,36 @@ if [[ "$(git -C "$fixture" ls-tree HEAD -- '[generated].ts' | cut -d' ' -f1)" !=
   exit 1
 fi
 
+# A leading stage-like name must select its own blob, not stage zero of
+# checked.ts (which is formatted in the index).
+printf 'const stageLike={ok:true};\n' >"$fixture/0:checked.ts"
+git -C "$fixture" add -- ':(literal)0:checked.ts'
+if git -C "$fixture" commit -qm 'hook: refuse unformatted stage-like path' \
+  >"$fixture/deny-stage-like.out" 2>&1; then
+  echo "error: staged path was interpreted as index-stage syntax" >&2
+  exit 1
+fi
+grep -Fq 'needs Bun formatting' "$fixture/deny-stage-like.out"
+printf 'const stageLike = { ok: true };\n' >"$fixture/0:checked.ts"
+git -C "$fixture" add -- ':(literal)0:checked.ts'
+git -C "$fixture" commit -qm 'hook: accept formatted stage-like path'
+[[ "$(git -C "$fixture" show 'HEAD:0:checked.ts')" == 'const stageLike = { ok: true };' ]]
+
+# A symlink-to-regular transition is a T diff; the new ordinary blob
+# must receive exactly the same formatting check as an added source file.
+rm -- "$fixture/[generated].ts"
+printf 'const replaced={ok:true};\n' >"$fixture/[generated].ts"
+git -C "$fixture" add -- ':(literal)[generated].ts'
+[[ "$(git -C "$fixture" diff --cached --name-status -- ':(literal)[generated].ts' | cut -f1)" == T ]]
+if git -C "$fixture" commit -qm 'hook: refuse unformatted type change' \
+  >"$fixture/deny-type-change.out" 2>&1; then
+  echo "error: installed hook skipped an unformatted regular type change" >&2
+  exit 1
+fi
+grep -Fq 'needs Bun formatting' "$fixture/deny-type-change.out"
+printf 'const replaced = { ok: true };\n' >"$fixture/[generated].ts"
+git -C "$fixture" add -- ':(literal)[generated].ts'
+git -C "$fixture" commit -qm 'hook: accept formatted type change'
+[[ "$(git -C "$fixture" show 'HEAD:[generated].ts')" == 'const replaced = { ok: true };' ]]
+
 echo "hooks checkout and installed staged pre-commit trust-boundary tests ok"
