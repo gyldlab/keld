@@ -805,6 +805,49 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("prequeue refusal frees only the current document's copied callbacks", () => {
+    const f = fixture();
+    try {
+      const releases: number[] = [];
+      f.page.document.addEventListener(
+        "__keld_page_refusal_data_v1",
+        (event) => {
+          releases.push((event as CustomEvent<number>).detail);
+        },
+      );
+      const pageRequest = (
+        f.page.electron as { request: (...args: unknown[]) => void }
+      ).request;
+      const reject = f.app.__keldAppNativeRefusal as (
+        document: string,
+        call: number,
+      ) => void;
+      let entered = 0;
+      for (let index = 0; index < 100; index++) {
+        // Post the page copy, but never enter the original Function: native
+        // prequeue refusal is a cleanup receipt, not an application response.
+        pageRequest(
+          { action: "busy" },
+          () => {
+            entered++;
+          },
+          () => {
+            entered++;
+          },
+        );
+        const id = f.pageMessages.at(-1)!.call as number;
+        reject("f".repeat(32), id);
+        expect(releases).toHaveLength(index);
+        reject(token, id);
+        expect(releases.at(-1)).toBe(id);
+      }
+      expect(releases).toHaveLength(100);
+      expect(entered).toBe(0);
+      expect(f.sends()).toHaveLength(0);
+    } finally {
+      f.restore();
+    }
+  });
   test("completed original requests reuse bounded callback capacity without synthetic cleanup", () => {
     const f = fixture();
     try {
