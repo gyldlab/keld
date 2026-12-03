@@ -70,6 +70,7 @@ async function sourceRole(
   args: readonly string[] = [],
   diagnosticArgs: readonly string[] = [],
   env: NodeJS.ProcessEnv = process.env,
+  expectedFailure?: string,
 ): Promise<unknown> {
   const runtime = {
     version: Bun.version,
@@ -130,6 +131,11 @@ async function sourceRole(
       ]),
       APP_LINK_IO_DEADLINE_MS,
     );
+    if (expectedFailure !== undefined) {
+      expect(exit).not.toBe(0);
+      expect(stderr).toContain(expectedFailure);
+      return;
+    }
     expect({ exit, stdout, stderr }).toEqual({
       exit: 0,
       stdout: expect.any(String),
@@ -164,13 +170,13 @@ test("Source collection diagnostics are explicit and preserve the zero oracle", 
       expect(heap.type).toBe("GCDebugging");
       expect(heap.nodes.length).toBeGreaterThan(0);
     }
-    await expect(
-      sourceRole(
-        "window-source-release.test-role.ts",
-        ["history:0:retire"],
-        ["--unknown-gc-option"],
-      ),
-    ).rejects.toThrow();
+    await sourceRole(
+      "window-source-release.test-role.ts",
+      ["history:0:retire"],
+      ["--unknown-gc-option"],
+      process.env,
+      "unrecognized Source GC diagnostic option",
+    );
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
