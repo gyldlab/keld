@@ -158,20 +158,24 @@ impl CompatLedger {
     }
 
     /// The real `WorkerLink` must have advanced `R_BYTES` and `R_RECS` first.
+    /// True only for the first receipt for this retained charge.
     fn consumer_released(
         &mut self,
         direction: Direction,
         key: NativeRouteKey,
         caller: &PrimaryCallerContext,
-    ) {
+    ) -> bool {
         if let Some(charge) = &mut self.data[direction.index()]
             && charge.key == key
             && charge.owned_by(caller)
+            && !charge.consumer_done
             && !caller.reader_stop.load(Ordering::Acquire)
         {
             charge.consumer_done = true;
+            self.clear_if_complete(direction);
+            return true;
         }
-        self.clear_if_complete(direction);
+        false
     }
 
     /// This notification is legal only from worker19's native completion
@@ -191,11 +195,12 @@ impl CompatLedger {
     fn clear_matching_preflight(
         &mut self,
         key: NativeRouteKey,
+        invocation_id: u32,
         caller: &PrimaryCallerContext,
         document: Option<&MacNativeDocumentLease>,
     ) -> bool {
         let matched = self.preflight.as_ref().is_some_and(|preflight| {
-            preflight.call == key.message
+            preflight.call == invocation_id
                 && same_caller(&preflight.caller, caller)
                 && document.is_some_and(|document| {
                     exact_document(document, key) && preflight.document.same_binding(document)
@@ -1013,9 +1018,12 @@ impl PrimaryRouterHandle {
                 request.operation(),
                 RendererBridgeOperation::PreflightAborted
             ) {
-                state
-                    .ledger
-                    .clear_matching_preflight(key, &caller, request.document_lease());
+                state.ledger.clear_matching_preflight(
+                    key,
+                    key.message,
+                    &caller,
+                    request.document_lease(),
+                );
                 return Ok(());
             }
             drop(state); // order: transition -> current -> Registry -> compat
@@ -1096,18 +1104,23 @@ impl PrimaryRouterHandle {
                         accepted,
                     })
                 }
-                RendererBridgeOperation::Send { channel } => {
+                RendererBridgeOperation::Send {
+                    channel,
+                    invocation_id,
+                } => {
                     let admitted = accepted
                         && state.ledger.preflight.as_ref().is_some_and(|p| {
                             same_caller(&p.caller, &caller)
+                                && p.call == *invocation_id
                                 && p.channel == *channel
-                                && route.as_ref().is_some_and(|route| {
-                                    p.document.stamp() == route.document.stamp()
-                                })
+                                && route
+                                    .as_ref()
+                                    .is_some_and(|route| p.document.same_binding(&route.document))
                         });
                     if !admitted {
                         state.ledger.clear_matching_preflight(
                             key,
+                            *invocation_id,
                             &caller,
                             request.document_lease(),
                         );
@@ -1150,6 +1163,7 @@ impl PrimaryRouterHandle {
                     if !route.document.is_current() {
                         state.ledger.clear_matching_preflight(
                             key,
+                            *invocation_id,
                             &caller,
                             request.document_lease(),
                         );
@@ -1190,6 +1204,7 @@ impl PrimaryRouterHandle {
                             if !route.document.is_current()
                                 && ledger.clear_matching_preflight(
                                     key,
+                                    *invocation_id,
                                     &caller,
                                     request.document_lease(),
                                 )
@@ -1310,15 +1325,13 @@ impl PrimaryRouterHandle {
                     navigation,
                     message,
                 };
-                let matched = state.ledger.data[Direction::RendererToMain.index()]
-                    .as_ref()
-                    .is_some_and(|charge| charge.key == key && charge.owned_by(caller));
                 // This request is the actual WorkerLink post-R_BYTES/R_RECS
-                // receipt. Unknown/stale/duplicate receipts free nothing.
-                if matched {
-                    state
-                        .ledger
-                        .consumer_released(Direction::RendererToMain, key, caller);
+                // receipt. Unknown/stale/duplicate receipts free nothing and
+                // must not emit a second terminal outcome.
+                if state
+                    .ledger
+                    .consumer_released(Direction::RendererToMain, key, caller)
+                {
                     state.send(RendererBridgeOutcome::SendResult {
                         webview: WebviewId(webview),
                         navigation: u64::from(navigation),
@@ -1698,14 +1711,18 @@ impl PrimaryRouterHandle {
                     write_retirement_response(active, correlation)?;
                 }
                 if direction == Direction::RendererToMain {
-                    state.send(RendererBridgeOutcome::SendResult {
-                        webview: WebviewId(key.webview),
-                        navigation: u64::from(key.navigation),
-                        request: key.message,
-                        disposition: WvTerminalDisposition::RouteRetired {
-                            certainty: keld_wv::wv_link::WvDispatchCertainty::OutcomeUnknown,
-                        },
-                    })?;
+                    // A receipt already published the terminal outcome even
+                    // if native input has not yet quiesced.
+                    if !charge.consumer_done {
+                        state.send(RendererBridgeOutcome::SendResult {
+                            webview: WebviewId(key.webview),
+                            navigation: u64::from(key.navigation),
+                            request: key.message,
+                            disposition: WvTerminalDisposition::RouteRetired {
+                                certainty: keld_wv::wv_link::WvDispatchCertainty::OutcomeUnknown,
+                            },
+                        })?;
+                    }
                 } else {
                     // Both receipts may have arrived just before retirement
                     // acquired current. Complete the release here as well as
@@ -1848,13 +1865,13 @@ mod tests {
             ledger.reserve(Direction::RendererToMain, stamp(5), &owner, 0),
             Err(Admission::AtCapacity)
         );
-        ledger.consumer_released(Direction::RendererToMain, stamp(4), &owner);
+        assert!(ledger.consumer_released(Direction::RendererToMain, stamp(4), &owner));
         assert!(ledger.occupied(Direction::RendererToMain));
-        ledger.consumer_released(Direction::RendererToMain, stamp(4), &owner);
+        assert!(!ledger.consumer_released(Direction::RendererToMain, stamp(4), &owner));
         assert!(ledger.occupied(Direction::RendererToMain));
         ledger.native_quiesced(Direction::RendererToMain, stamp(4));
         assert!(!ledger.occupied(Direction::RendererToMain));
-        ledger.consumer_released(Direction::RendererToMain, stamp(4), &owner);
+        assert!(!ledger.consumer_released(Direction::RendererToMain, stamp(4), &owner));
         assert_eq!(
             ledger.reserve(Direction::RendererToMain, stamp(5), &owner, 0),
             Ok(())
