@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import {
+  closeSync,
   existsSync,
   mkdtempSync,
+  openSync,
   rmSync,
   readFileSync,
   writeFileSync,
@@ -119,18 +122,31 @@ async function launch(
     let wrapper =
       installed?.wrapper ?? join(import.meta.dir, "runtime-preload.ts");
     if (mutant) {
-      wrapper = join(import.meta.dir, "runtime-preload-no-await.fixture.ts");
-      mutantWrapper = wrapper;
-      writeFileSync(
-        wrapper,
-        readFileSync(
-          join(import.meta.dir, "runtime-preload.ts"),
-          "utf8",
-        ).replace(
-          "await preloadRuntimeProcessFacts(process.versions)",
-          "void preloadRuntimeProcessFacts(process.versions)",
-        ),
+      // Keep relative SDK imports on the same module graph, but own a unique
+      // sibling file so independent test runs cannot overwrite or remove it.
+      const source = readFileSync(
+        join(import.meta.dir, "runtime-preload.ts"),
+        "utf8",
       );
+      const marker = "await preloadRuntimeProcessFacts(process.versions)";
+      expect(source.split(marker)).toHaveLength(2);
+      wrapper = join(
+        import.meta.dir,
+        `.runtime-preload-no-await-${randomUUID()}.fixture.ts`,
+      );
+      const output = openSync(wrapper, "wx", 0o600);
+      mutantWrapper = wrapper;
+      try {
+        writeFileSync(
+          output,
+          source.replace(
+            marker,
+            "void preloadRuntimeProcessFacts(process.versions)",
+          ),
+        );
+      } finally {
+        closeSync(output);
+      }
     }
     const command = [
       process.execPath,
@@ -230,7 +246,9 @@ async function launch(
         );
       },
       async subscribe() {
-        for (const channel of [WINDOW_CHANNEL, COMPAT_CONTROL_CHANNEL]) {
+        for (const channel of process.platform === "darwin"
+          ? [WINDOW_CHANNEL, COMPAT_CONTROL_CHANNEL]
+          : [WINDOW_CHANNEL]) {
           const call = await withIoDeadline(reader.readFrame());
           expect(call.header.kind).toBe(FrameKind.Call);
           expect(call.header.channel).toBe(LIFECYCLE_CHANNEL);

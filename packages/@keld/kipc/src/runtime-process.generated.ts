@@ -9,13 +9,31 @@ import {
 } from "@keld/kipc";
 import { isProxy } from "node:util/types";
 export type LifecycleEventName =
-  "ready" | "last-window-closed" | "quit-requested";
-/** Strict owning unit enum; source order alone owns postcard discriminants. */
-export function decodeLifecycleEvent(payload: Uint8Array): LifecycleEventName {
-  if (stateByteLength(payload) !== 1)
+  "ready" | "last-window-closed" | "quit-requested" | "reopen-requested";
+export type LifecycleEvent =
+  LifecycleEventName | Readonly<{ kind: "open-file-requested"; path: string }>;
+/** Strict owning enum; the original four unit tags remain single bytes. */
+export function decodeLifecycleEvent(payload: Uint8Array): LifecycleEvent {
+  const length = stateByteLength(payload);
+  if (length > 4096 + 8 || length === 0)
+    throw kipcError("KELD-IPC-003", "invalid native lifecycle envelope");
+  if (payload[0] === 4) {
+    const [path, end] = decodePostcardStringAt(payload, 1);
+    if (
+      end !== length ||
+      !path.startsWith("/") ||
+      path.includes("\0") ||
+      path.includes("\\") ||
+      path.split("/").includes("..") ||
+      Buffer.byteLength(path, "utf8") > 4096
+    )
+      throw kipcError("KELD-IPC-003", "invalid native open-file path");
+    return Object.freeze({ kind: "open-file-requested", path });
+  }
+  if (length !== 1)
     throw kipcError(
       "KELD-IPC-003",
-      "lifecycle enum must be a single postcard varint byte",
+      "lifecycle unit enum must be a single postcard varint byte",
     );
   switch (payload[0]) {
     case 0:
@@ -24,6 +42,8 @@ export function decodeLifecycleEvent(payload: Uint8Array): LifecycleEventName {
       return "last-window-closed";
     case 2:
       return "quit-requested";
+    case 3:
+      return "reopen-requested";
   }
   throw kipcError(
     "KELD-IPC-003",

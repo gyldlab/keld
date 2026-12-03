@@ -158,6 +158,28 @@ impl MenuSession {
         }
         Ok(())
     }
+    /// Native cancellation only disarms the installation. The current
+    /// writer still owns any reserved call and its terminal response.
+    fn clear_native_installation(
+        &self,
+        caller: Option<&PrimaryCallerContext>,
+        phase: &'static str,
+    ) -> Result<(), HostAppError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| app_detail(phase, "menu lock poisoned"))?;
+        if caller.is_none_or(|caller| {
+            state
+                .installed
+                .as_ref()
+                .is_some_and(|installed| same_caller(&installed.caller, caller))
+        }) {
+            state.installed = None;
+        }
+        Ok(())
+    }
+
     /// A duplicate outstanding correlation is terminal; distinct fresh calls
     /// remain decodable so the route can emit one typed/captured capacity ERR.
     pub(super) fn admission(
@@ -375,6 +397,44 @@ impl PrimaryRouterHandle {
             Ok(windows.original_menu_quit_selected(window_owner(caller)))
         })
     }
+    /// Deliver an OS-originated intent to the existing original-app Quit owner.
+    /// Do not require a window or an installed menu item to exist: Cmd+Q after
+    /// the last window closes still belongs to the subscribed app generation.
+    pub(super) fn request_original_native_quit(&self) -> Result<(), HostAppError> {
+        let _transition = self.shutdown.transition_guard();
+        if !self.shutdown.is_running() {
+            return Ok(());
+        }
+        let mut current = self
+            .current
+            .lock()
+            .map_err(|_| app_detail("OS Quit intent", "generation lock poisoned"))?;
+        let Some(active) = current.as_mut().filter(|active| {
+            active.identity.is_primary() && !active.reader_stop.load(super::Ordering::Acquire)
+        }) else {
+            return Ok(());
+        };
+        let caller = PrimaryCallerContext {
+            attempt: active.attempt,
+            identity: active.identity,
+            reader_stop: Arc::clone(&active.reader_stop),
+        };
+        if !self.original_menu_quit_selected(&caller)? {
+            return Ok(());
+        }
+        let Some(menu) = &self.menu else {
+            return Ok(());
+        };
+        if let Ok(Err(source)) = menu.authorize(|| publish_quit_requested(active)) {
+            return Err(quit_intent_write_failure(
+                self,
+                &mut current,
+                caller.attempt,
+                &source,
+            ));
+        }
+        Ok(())
+    }
     pub(super) fn dispatch_menu(
         &self,
         caller: &PrimaryCallerContext,
@@ -430,8 +490,8 @@ impl PrimaryRouterHandle {
     }
 }
 
-// Called only inside the final canonical menu Guard effect and current-role
-// fence. This unit carries intent, not a terminal Quit/permission/window cause.
+// Called only inside the canonical menu Guard effect and current-role fence.
+// This unit carries intent, not a terminal Quit/permission/window cause.
 fn publish_quit_requested(active: &mut ActivePrimaryGeneration) -> Result<(), IpcError> {
     let payload = encode(&LifecycleEvent::QuitRequested)?;
     write_frame(
@@ -453,6 +513,14 @@ fn retire_quit_intent_write_failure(
     // Retirement re-enters this same menu owner. The current/transition fence
     // remains held by the caller, while the menu state lock ends before it.
     drop(menu_state);
+    quit_intent_write_failure(router, current, attempt, source)
+}
+fn quit_intent_write_failure(
+    router: &PrimaryRouterHandle,
+    current: &mut Option<ActivePrimaryGeneration>,
+    attempt: u32,
+    source: &IpcError,
+) -> HostAppError {
     let primary = app_ipc("native menu QuitRequested write", source);
     let retirement = router.retire_current_generation_locked(
         current,
@@ -488,20 +556,9 @@ impl MenuMainOwner {
     ) -> Result<(), HostAppError> {
         if stopping || !router.shutdown.is_running() {
             self.native.cancel();
-            let mut state = self
+            return self
                 .session
-                .state
-                .lock()
-                .map_err(|_| app_detail("menu shutdown", "menu lock poisoned"))?;
-            state.installed = None;
-            if let Some(work) = state.pending.take() {
-                report_retired_install(
-                    &CallError::generation_retired(),
-                    work.caller.attempt,
-                    work.correlation,
-                );
-            }
-            return Ok(());
+                .clear_native_installation(None, "menu shutdown");
         }
         self.install_pending(router)?;
         self.dispatch_activation(router, request_close)
@@ -558,7 +615,8 @@ impl MenuMainOwner {
                 }
             });
         if !entered {
-            self.session.retire(window_owner(&caller))?;
+            self.session
+                .clear_native_installation(Some(&caller), "menu retirement")?;
         }
         result
     }
@@ -662,7 +720,8 @@ impl MenuMainOwner {
         );
         if !entered {
             self.native.cancel();
-            self.session.retire(window_owner(&owner.caller))?;
+            self.session
+                .clear_native_installation(Some(&owner.caller), "menu retirement")?;
         }
         result
     }

@@ -357,6 +357,21 @@ pub struct WkWebViewEngine {
     startup: Arc<Mutex<StartupTrace>>,
 }
 
+fn original_facade_quit_route(
+    ready_trigger: AppReadyTrigger,
+    host_init_emitted: bool,
+    installed_original_facade: bool,
+    selected_initial_resource: bool,
+) -> bool {
+    if installed_original_facade {
+        native_original_lifecycle_ready(ready_trigger, host_init_emitted, true)
+    } else {
+        // Preserve the existing legacy initial-resource Quit route. Reopen
+        // and OpenFile still require the explicit installed composition.
+        ready_trigger == AppReadyTrigger::HostInitialized && selected_initial_resource
+    }
+}
+
 impl fmt::Debug for WkWebViewEngine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WkWebViewEngine")
@@ -643,7 +658,7 @@ impl WkWebViewEngine {
             commands,
             events,
             None,
-            AppReadyTrigger::NavigationReady,
+            (AppReadyTrigger::NavigationReady, false),
             &mut |_, _, _, _, _| Ok((true, None)),
             (&mut unproved, || {}),
         )
@@ -651,6 +666,10 @@ impl WkWebViewEngine {
 
     /// Runs the same application loop with a main-owned native presentation service.
     ///
+    /// `composition` pairs the Ready trigger with Core's retained installed
+    /// original-selection admission. This is independent of the legacy initial
+    /// view resource slot; Core still validates the current subscribed owner
+    /// before publishing native lifecycle intents.
     /// `anchor` is the host-created view, never a caller-supplied selector.
     /// The resolver returns its actual `AppKit` window through wry's safe accessor.
     /// `service` receives the main-thread marker, the legacy Auth anchor,
@@ -680,7 +699,7 @@ impl WkWebViewEngine {
         commands: Receiver<AppWindowCommand>,
         events: Sender<AppWindowEvent>,
         anchor: Option<WebviewId>,
-        ready_trigger: AppReadyTrigger,
+        composition: (AppReadyTrigger, bool),
         service: &mut F,
         // Keep the main-custody result paired with the loop-entry clock handoff.
         // Neither moves its underlying AppKit/profile owner to another thread.
@@ -695,6 +714,7 @@ impl WkWebViewEngine {
             bool,
         ) -> Result<(bool, Option<Instant>), WvError>,
     {
+        let (ready_trigger, original_lifecycle_admitted) = composition;
         let (retains_main_custody, on_loop_entry) = startup;
         *retains_main_custody = false;
         let Some(main_thread) = MainThreadMarker::new() else {
@@ -1016,14 +1036,61 @@ impl WkWebViewEngine {
                             let _ = events.send(AppWindowEvent::LastWindowClosed);
                         }
                     }
+                    Event::Reopen { has_visible_windows: false, .. }
+                        if native_original_lifecycle_ready(ready_trigger, host_init_emitted, original_lifecycle_admitted) =>
+                    {
+                        if events.send(AppWindowEvent::NativeOriginalReopenRequested).is_err() {
+                            fatal_in_loop.store(true, Ordering::Release);
+                            terminal_requested = true;
+                        }
+                    }
+                    Event::Opened { urls }
+                        if native_original_lifecycle_ready(ready_trigger, host_init_emitted, original_lifecycle_admitted) =>
+                    {
+                        // This first admitted slice accepts one local file at a
+                        // time, not remote URLs, partial batches, or early replay.
+                        if let [url] = urls.as_slice()
+                            && url.scheme() == "file"
+                            && url.host_str().is_none_or(|host| host == "localhost")
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && url.port().is_none()
+                            && url.query().is_none()
+                            && url.fragment().is_none()
+                            && let Ok(path) = url.to_file_path()
+                            && let Some(path) = path.to_str()
+                            && path.starts_with('/')
+                            && path.len() <= 4096
+                            && !path.contains(['\0', '\\'])
+                            && !path.split('/').any(|part| part == "..")
+                        {
+                            if events.send(AppWindowEvent::NativeOriginalOpenFileRequested { path: path.to_owned() }).is_err() {
+                                fatal_in_loop.store(true, Ordering::Release);
+                                terminal_requested = true;
+                            }
+                        } else {
+                            eprintln!("KELD-WV-004: native open-file intent refused; one bounded local file is required");
+                        }
+                    }
                     Event::UserEvent(WkUserEvent::NativeQuitRequested) => {
-                        // An AppKit CloseRequested does not include the renderer's
-                        // close/preventDefault decision for legacy windows. Never
-                        // turn a native Quit into an unvetoable view destruction.
-                        native_quit.retain_unqualified_quit();
-                        eprintln!(
-                            "KELD-WV-004: native Quit retained; renderer-owned veto is not qualified for this window composition"
-                        );
+                        native_quit.consume_intent();
+                        if original_facade_quit_route(
+                            ready_trigger,
+                            host_init_emitted,
+                            original_lifecycle_admitted,
+                            selected_resource.is_some(),
+                        ) {
+                            // Preserve the AppKit veto. The existing app Quit
+                            // owner decides how to close or settle; no native
+                            // window receives performClose from this branch.
+                            if events.send(AppWindowEvent::MacNativeQuitRequested).is_err() {
+                                eprintln!("KELD-WV-004: native Quit retained; the app lifecycle coordinator is unavailable");
+                            }
+                        } else {
+                            eprintln!(
+                                "KELD-WV-004: native Quit retained; renderer-owned veto is not qualified for this window composition"
+                            );
+                        }
                     }
                     Event::WindowEvent {
                         window_id,
@@ -1566,6 +1633,17 @@ fn pending_renderer_retirement_deadline(
         .min()
 }
 
+// Installed managed-window admission is not a legacy initial-resource observation.
+fn native_original_lifecycle_ready(
+    ready_trigger: AppReadyTrigger,
+    host_init_emitted: bool,
+    original_lifecycle_admitted: bool,
+) -> bool {
+    ready_trigger == AppReadyTrigger::HostInitialized
+        && host_init_emitted
+        && original_lifecycle_admitted
+}
+
 fn is_terminal_app_event(event: &Event<'_, WkUserEvent>) -> bool {
     matches!(
         event,
@@ -1637,12 +1715,30 @@ mod startup_tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        WkUserEvent, first_host_init_turn, page_load_trace_handler, run_app_wake_bridge,
-        wry_page_load,
+        WkUserEvent, first_host_init_turn, native_original_lifecycle_ready,
+        page_load_trace_handler, run_app_wake_bridge, wry_page_load,
     };
     use crate::AppWindowCommand;
     use crate::startup::{PageLoad, StartupPhase, StartupTrace, phase_for_page_load};
     use tao::event::{Event, StartCause};
+
+    #[test]
+    fn installed_original_lifecycle_is_independent_of_initial_view_resources() {
+        use crate::engine::AppReadyTrigger;
+        for trigger in [
+            AppReadyTrigger::HostInitialized,
+            AppReadyTrigger::NavigationReady,
+        ] {
+            for initialized in [false, true] {
+                for admitted in [false, true] {
+                    assert_eq!(
+                        native_original_lifecycle_ready(trigger, initialized, admitted),
+                        trigger == AppReadyTrigger::HostInitialized && initialized && admitted
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn facade_ready_is_only_the_first_real_tao_init_turn() {
@@ -1959,6 +2055,49 @@ mod original_document_destroy_admission_tests {
         );
         assert!(!admission.try_accept_on_ui());
         assert!(!admission.cancel_before_admission());
+    }
+}
+
+#[cfg(test)]
+mod native_quit_route_tests {
+    use super::{AppReadyTrigger, original_facade_quit_route};
+
+    #[test]
+    fn installed_original_facade_routes_quit_without_a_preselected_view_source() {
+        assert!(original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            true,
+            true,
+            false,
+        ));
+        assert!(!original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            false,
+            true,
+            true,
+        ));
+    }
+
+    #[test]
+    fn native_quit_route_preserves_fixture_and_other_composition_boundaries() {
+        assert!(original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            false,
+            false,
+            true,
+        ));
+        assert!(!original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            true,
+            false,
+            false,
+        ));
+        assert!(!original_facade_quit_route(
+            AppReadyTrigger::NavigationReady,
+            true,
+            true,
+            true,
+        ));
     }
 }
 

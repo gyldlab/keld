@@ -21,14 +21,18 @@ import type {
   SaveDialogOptions,
 } from "./dialog.generated.ts";
 import {
+  DEFAULT_RING_BYTES,
+  DEFAULT_RING_RECORDS,
   hostLaunchFacts,
   linkError,
   nativeFacadeBootSelected,
   runtimeProcessFactsSelected,
   stateFreeze,
   stateMap,
+  stateMapClear,
   stateMapDelete,
   stateMapSet,
+  stateMapSize,
   stateMapValues,
 } from "@keld/kipc";
 import type {
@@ -160,13 +164,19 @@ export function sendCurrentWindowEvent(
 }
 
 /**
- * Development S1 requires the captured Host-authenticated development kind.
- * Installed schemas 6/7 are not development desktop admission, and absent
- * launch facts cannot mint eligibility. The historical Guardian development
- * path emits no launch facts; this selector does not qualify that producer.
+ * Desktop S1 is read-only native display/appearance data, not a Guard grant.
+ * Retain the established development lane; separately admit only the actual
+ * Host-authenticated installed-original schema-7 facade with its closed,
+ * verified original resource policy. Generic schema 6, renderer and missing
+ * facts cannot select a desktop mirror or invent display/appearance values.
  */
 const desktopS1Selected =
-  nativeFacadeBootSelected && hostLaunchFacts?.kind === "development";
+  nativeFacadeBootSelected &&
+  (hostLaunchFacts?.kind === "development" ||
+    (hostLaunchFacts?.schema === 7 &&
+      hostLaunchFacts.kind === "local-development" &&
+      hostLaunchFacts.originalResourcePolicy.contract ===
+        "gh473-original-editor-offline/v1"));
 
 /** Shared scope for the facade's first-read refusal and public Ready commit. */
 export function isDesktopS1Selected(): boolean {
@@ -204,13 +214,31 @@ let readyWaiters: ReadyWaiter[] = [];
  */
 let linkPromise: Promise<LifecycleLink> | undefined;
 let connectedLink: LifecycleLink | undefined;
+type NativeIntent =
+  | { kind: "quit-requested" | "reopen-requested" }
+  | { kind: "open-file-requested"; path: string };
+// Only the raw-Ready/public-Ready gap can retain intents. Bound this slice by
+// the existing WorkerLink ring budgets; no replay of an ended session.
+const pendingNativeIntents = stateMap<number, NativeIntent>();
+let pendingNativeSession: LifecycleLink | undefined;
+let pendingNativeBytes = 0;
+let pendingNativeQuit = false;
+
+function clearPendingNativeIntents(): void {
+  stateMapClear(pendingNativeIntents);
+  pendingNativeSession = undefined;
+  pendingNativeBytes = 0;
+  pendingNativeQuit = false;
+}
 
 let nextListenerId = 1;
-type ObservedLifecycleEvent = "last-window-closed" | "quit-requested";
+type ObservedLifecycleEvent =
+  "last-window-closed" | "quit-requested" | "reopen-requested";
 const lifecycleListeners = stateMap<
   number,
   { event: ObservedLifecycleEvent; listener: () => void }
 >();
+const nativeOpenFileListeners = stateMap<number, (path: string) => void>();
 const windowFactListeners = new Set<(fact: WindowEvent) => void>();
 const deliveredWindowCloses = new WindowCloseReceipts();
 const readyWindowCatchUps = new Set<() => void>();
@@ -283,6 +311,13 @@ function onHostReady(): void {
     const waiters = readyWaiters;
     readyWaiters = [];
     for (const waiter of waiters) waiter.resolve();
+    const pendingSession = pendingNativeSession;
+    const pending = stateMapValues(pendingNativeIntents);
+    clearPendingNativeIntents();
+    if (pendingSession) {
+      for (let index = 0; index < pending.length; index += 1)
+        dispatchNativeIntent(pendingSession, pending[index]!);
+    }
     // Late Electron imports get a one-shot authenticated mirror catch-up.
     for (const catchUp of [...readyWindowCatchUps]) {
       setImmediate(() => safelyCatchUpWindow(catchUp));
@@ -322,12 +357,86 @@ function dispatchObservedLifecycle(
 function onLastWindowClosed(): void {
   dispatchObservedLifecycle("last-window-closed");
 }
+function receiveNativeIntent(
+  session: LifecycleLink,
+  intent: NativeIntent,
+): void {
+  if (currentOriginalWindowSession(hostReady || nativeReadyQueued) !== session)
+    return;
+  if (!hostReady) {
+    // Only Quit coalesces. Reopen and file-open retain their authenticated
+    // arrival order and payloads, including multiple distinct file requests.
+    if (pendingNativeSession !== session) clearPendingNativeIntents();
+    if (intent.kind === "quit-requested" && pendingNativeQuit) return;
+    const count = stateMapSize(pendingNativeIntents);
+    // UTF-8 costs at most three bytes per UTF-16 code unit; include the
+    // lifecycle tag and bounded postcard length/header allowance.
+    const bytes =
+      8 + (intent.kind === "open-file-requested" ? intent.path.length * 3 : 0);
+    if (
+      count >= DEFAULT_RING_RECORDS ||
+      pendingNativeBytes + bytes > DEFAULT_RING_BYTES
+    ) {
+      failReadyWaiters(
+        linkError(
+          "KELD-IPC-026",
+          "native lifecycle intents exceeded the Ready gap budget",
+        ),
+      );
+      session.close();
+      return;
+    }
+    pendingNativeSession = session;
+    stateMapSet(pendingNativeIntents, count, intent);
+    pendingNativeBytes += bytes;
+    if (intent.kind === "quit-requested") pendingNativeQuit = true;
+    return;
+  }
+  dispatchNativeIntent(session, intent);
+}
+function dispatchNativeIntent(
+  session: LifecycleLink,
+  intent: NativeIntent,
+): void {
+  const current = () =>
+    connectedLink === session && currentOriginalWindowSession() === session;
+  if (intent.kind !== "open-file-requested") {
+    dispatchObservedLifecycle(intent.kind, current);
+    return;
+  }
+  const listeners = stateMapValues(nativeOpenFileListeners);
+  for (let index = 0; index < listeners.length; index += 1) {
+    if (!current()) return;
+    try {
+      listeners[index]!(intent.path);
+    } catch {
+      /* isolate app callbacks */
+    }
+  }
+}
 function onHostQuitRequested(session: LifecycleLink): void {
-  dispatchObservedLifecycle(
-    "quit-requested",
-    () =>
-      connectedLink === session && currentOriginalWindowSession() === session,
-  );
+  receiveNativeIntent(session, { kind: "quit-requested" });
+}
+function onHostReopenRequested(session: LifecycleLink): void {
+  receiveNativeIntent(session, { kind: "reopen-requested" });
+}
+function onHostOpenFileRequested(session: LifecycleLink, path: string): void {
+  receiveNativeIntent(session, { kind: "open-file-requested", path });
+}
+/** @internal Actual Host original-app reopen intent. */
+export function onNativeReopenRequested(listener: () => void): Unsubscribe {
+  return observeLifecycle("reopen-requested", listener);
+}
+/** @internal Actual Host local file-open intent, not a filesystem grant. */
+export function onNativeOpenFileRequested(
+  listener: (path: string) => void,
+): Unsubscribe {
+  const id = nextListenerId;
+  nextListenerId += 1;
+  stateMapSet(nativeOpenFileListeners, id, listener);
+  return () => {
+    stateMapDelete(nativeOpenFileListeners, id);
+  };
 }
 function observeLifecycle(
   event: ObservedLifecycleEvent,
@@ -348,6 +457,7 @@ export function onNativeQuitRequested(listener: () => void): Unsubscribe {
   return observeLifecycle("quit-requested", listener);
 }
 function failReadyWaiters(err: Error): void {
+  clearPendingNativeIntents();
   linkDead = err;
   const waiters = readyWaiters;
   readyWaiters = [];
@@ -381,8 +491,11 @@ function ensureLink(): Promise<LifecycleLink> {
       onReady: onHostReady,
       onLastWindowClosed,
       onQuitRequested: onHostQuitRequested,
+      onReopenRequested: onHostReopenRequested,
+      onOpenFileRequested: onHostOpenFileRequested,
       onConnected: (session) => {
         connectedLink = session;
+        if (pendingNativeSession !== session) clearPendingNativeIntents();
       },
       onWindowFact,
       onApplicationCall: dispatchApplicationCall,
@@ -494,14 +607,16 @@ export interface OriginalWindowQuitScope {
 }
 
 /** Select existing original-runtime metadata plus the actual current native Source. */
-function currentOriginalWindowSession(): LifecycleLink | undefined {
+function currentOriginalWindowSession(
+  ready = hostReady,
+): LifecycleLink | undefined {
   const session = connectedLink;
   if (
     !nativeFacadeBootSelected ||
     !runtimeProcessFactsSelected ||
     (hostLaunchFacts?.schema !== 5 && hostLaunchFacts?.schema !== 7) ||
     hostLaunchFacts.originalResourcePolicy === undefined ||
-    !hostReady ||
+    !ready ||
     linkDead !== undefined ||
     !session?.windowAdmissionOpen
   )

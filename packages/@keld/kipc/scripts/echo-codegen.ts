@@ -256,7 +256,13 @@ type NativeSchema = Readonly<
 >;
 
 const NATIVE_SCHEMAS: Readonly<Record<NativeEnumName, NativeSchema>> = {
-  LifecycleEvent: { Ready: {}, LastWindowClosed: {}, QuitRequested: {} },
+  LifecycleEvent: {
+    Ready: {},
+    LastWindowClosed: {},
+    QuitRequested: {},
+    ReopenRequested: {},
+    OpenFileRequested: { path: "String" },
+  },
   LifecycleRequest: {
     Quit: {},
     Subscribe: { channel: "u16" },
@@ -297,6 +303,7 @@ const NATIVE_SCHEMAS: Readonly<Record<NativeEnumName, NativeSchema>> = {
     DestroyOriginalDocument: {
       window: "WindowRef",
       document_generation: "u32",
+      close_seq: "u64",
     },
   },
   WindowResponse: {
@@ -548,6 +555,13 @@ function parseNativeEnum(
             '        #[serde(deserialize_with = "preload_arguments")]',
             '        #[serde(deserialize_with = "original_load_uri")]',
           ].includes(fieldLine)
+        )
+          continue;
+        if (
+          name === "LifecycleEvent" &&
+          variantName === "OpenFileRequested" &&
+          fieldLine ===
+            '        #[serde(deserialize_with = "deserialize_native_open_file_path")]'
         )
           continue;
         const field =
@@ -1012,6 +1026,7 @@ const COMPAT_RUNTIME = `
 import {
   decodePostcardStringAt, decodeVarint, decodeU64Varint, encodeCallError,
   encodePostcardString, encodeVarint, encodeU64Varint, kipcError,
+  stateByteLength, stateIsUint8Array,
 } from "@keld/kipc";
 
 /** Owned diagnostic value inside this one canonical KIPC postcard DTO. */
@@ -1057,9 +1072,9 @@ function checkedIncarnation(value: bigint): Uint8Array {
 }
 
 function readIncarnation(bytes: Uint8Array, at: number): [bigint, number] {
-  const [value, next] = decodeU64Varint(bytes, at);
-  if (value === 0n) return invalid("zero window incarnation");
-  return [value, next];
+  const decoded = decodeU64Varint(bytes, at);
+  if (decoded[0] === 0n) return invalid("zero window incarnation");
+  return decoded;
 }
 
 function checkedText(value: string, max: number): Uint8Array {
@@ -1077,7 +1092,15 @@ function checkedBytes(value: Uint8Array): Uint8Array {
 }
 
 function validCode(value: string): boolean {
-  return value.length <= 64 && /^KELD-[A-Z0-9-]+$/.test(value);
+  if (value.length < 6 || value.length > 64 ||
+      value[0] !== "K" || value[1] !== "E" || value[2] !== "L" ||
+      value[3] !== "D" || value[4] !== "-") return false;
+  for (let i = 5; i < value.length; i++) {
+    const char = value[i]!;
+    if (!(char >= "A" && char <= "Z") &&
+        !(char >= "0" && char <= "9") && char !== "-") return false;
+  }
+  return true;
 }
 
 function encodeDiagnostic(value: CompatDiagnostic): Uint8Array {
@@ -1090,21 +1113,24 @@ function encodeDiagnostic(value: CompatDiagnostic): Uint8Array {
 }
 
 function readIdentity(bytes: Uint8Array, at: number): [number, number] {
-  const [value, next] = decodeVarint(bytes, at);
-  if (value === 0) return invalid("zero compat native identity");
-  return [value, next];
+  const decoded = decodeVarint(bytes, at);
+  if (decoded[0] === 0) return invalid("zero compat native identity");
+  return decoded;
 }
 
 function readText(bytes: Uint8Array, at: number, max: number): [string, number] {
-  const [value, next] = decodePostcardStringAt(bytes, at);
-  if (new TextEncoder().encode(value).byteLength > max)
+  // The postcard prefix measures UTF-8 bytes, not JavaScript code units.
+  // Bound it before decoding with the canonical framework-owned operations.
+  if (decodeVarint(bytes, at)[0] > max)
     return invalid("compat string exceeds declared bound");
-  return [value, next];
+  return decodePostcardStringAt(bytes, at);
 }
 
 function readBytes(bytes: Uint8Array, at: number): [Uint8Array, number] {
-  const [count, start] = decodeVarint(bytes, at);
-  if (count > VALUE_MAX || count > bytes.byteLength - start)
+  const decoded = decodeVarint(bytes, at);
+  const count = decoded[0];
+  const start = decoded[1];
+  if (count > VALUE_MAX || count > stateByteLength(bytes) - start)
     return invalid("compat endpoint bytes exceed declared bound");
   const copied = new OwnedPayloadBytes(count);
   for (let i = 0; i < count; i++) copied[i] = bytes[start + i]!;
@@ -1112,10 +1138,11 @@ function readBytes(bytes: Uint8Array, at: number): [Uint8Array, number] {
 }
 
 function readDiagnostic(bytes: Uint8Array, at: number): [CompatDiagnostic, number] {
-  const [code, afterCode] = readText(bytes, at, 64);
-  const [message, afterMessage] = readText(bytes, afterCode, 512);
+  const codeRecord = readText(bytes, at, 64);
+  const code = codeRecord[0];
+  const messageRecord = readText(bytes, codeRecord[1], 512);
   if (!validCode(code)) return invalid("invalid compat diagnostic code");
-  return [{ code, message }, afterMessage];
+  return [{ code, message: messageRecord[0] }, messageRecord[1]];
 }
 `;
 
@@ -1181,21 +1208,22 @@ export function renderCompatControlBinding(rustSource: string): string {
         "At(wireBytes: Uint8Array, start: number): [" +
         name +
         ", number] {",
-      "  const [tag, afterTag] = decodeVarint(wireBytes, start);",
+      "  const tagRecord = decodeVarint(wireBytes, start);",
+      "  const tag = tagRecord[0];",
+      "  const afterTag = tagRecord[1];",
       "  switch (tag) {",
     );
     for (const [index, variant] of variants.entries()) {
       output.push("    case " + index + ": {", "      let at = afterTag;");
       for (const field of variant.fields) {
         output.push(
-          "      const [" +
+          "      const decoded_" +
             field.name +
-            ", next_" +
-            field.name +
-            "] = " +
+            " = " +
             compatDecodeField(field) +
             ";",
-          "      at = next_" + field.name + ";",
+          "      const " + field.name + " = decoded_" + field.name + "[0];",
+          "      at = decoded_" + field.name + "[1];",
         );
       }
       output.push(
@@ -1232,14 +1260,15 @@ export function renderCompatControlBinding(rustSource: string): string {
       "}",
       "",
       "export function decode" + name + "(payload: Uint8Array): " + name + " {",
-      "  if (!(payload instanceof Uint8Array) || payload.byteLength > " +
+      "  if (!stateIsUint8Array(payload) || stateByteLength(payload) > " +
         max +
         ")",
       "    return invalid('invalid compat frame envelope');",
-      "  const [value, after] = decode" + name + "At(payload, 0);",
-      "  if (after !== payload.byteLength) return invalid('trailing bytes after compat frame');",
+      "  const decoded = decode" + name + "At(payload, 0);",
+      "  const value = decoded[0];",
+      "  if (decoded[1] !== stateByteLength(payload)) return invalid('trailing bytes after compat frame');",
       name === "CompatControlRequest"
-        ? "  if (value.variant === 'ReleaseConsumed' && payload.byteLength > CONTROL_MAX) return invalid('release exceeds control limit');"
+        ? "  if (value.variant === 'ReleaseConsumed' && stateByteLength(payload) > CONTROL_MAX) return invalid('release exceeds control limit');"
         : "",
       "  return value;",
       "}",
@@ -1917,6 +1946,8 @@ export function renderWindowCodecBinding(
   ];
   const tsType = (field: NativeField): string => {
     switch (field.rustType) {
+      case "u64":
+        return "bigint";
       case "u32":
         return "number";
       case "String":
@@ -1934,6 +1965,8 @@ export function renderWindowCodecBinding(
   const encodeField = (field: NativeField): string => {
     const value = "value." + field.name;
     switch (field.rustType) {
+      case "u64":
+        return "encodeU64Varint(" + value + ")";
       case "u32":
         return (
           (field.name === "document_generation"
@@ -1963,6 +1996,8 @@ export function renderWindowCodecBinding(
   };
   const decodeField = (field: NativeField): string => {
     switch (field.rustType) {
+      case "u64":
+        return "decodeU64Varint(wireBytes, at)";
       case "u32":
         return (
           (field.name === "document_generation"
@@ -2032,7 +2067,9 @@ export function renderWindowCodecBinding(
         "ExtensionAt(wireBytes: Uint8Array, offset: number): [" +
         name +
         "Extension, number] {",
-      "  const [tag, afterTag] = decodeVarint(wireBytes, offset);",
+      "  const tagRecord = decodeVarint(wireBytes, offset);",
+      "  const tag = tagRecord[0];",
+      "  const afterTag = tagRecord[1];",
       "  switch (tag) {",
     );
     for (const [index, variant] of suffix.entries()) {
@@ -2042,14 +2079,13 @@ export function renderWindowCodecBinding(
       );
       for (const field of variant.fields) {
         output.push(
-          "      const [" +
+          "      const decoded_" +
             field.name +
-            ", next_" +
-            field.name +
-            "] = " +
+            " = " +
             decodeField(field) +
             ";",
-          "      at = next_" + field.name + ";",
+          "      const " + field.name + " = decoded_" + field.name + "[0];",
+          "      at = decoded_" + field.name + "[1];",
         );
       }
       output.push(
@@ -2087,6 +2123,31 @@ export function renderWindowCodecBinding(
   );
 }
 
+/** Preserve Rust declaration indexes when separating the structured event. */
+export function renderLifecycleUnitEvents(
+  events: readonly NativeVariant[],
+  eventNames: Readonly<Record<string, string>>,
+): { cases: string; names: string } {
+  const units = events
+    .map((event, tag) => ({ event, tag }))
+    .filter(({ event }) => event.name !== "OpenFileRequested")
+    .map(({ event, tag }) => {
+      if (
+        event.fields.length !== 0 ||
+        tag >= 128 ||
+        !Object.hasOwn(eventNames, event.name)
+      )
+        return fail("unsupported lifecycle unit event " + event.name);
+      return { tag, name: JSON.stringify(eventNames[event.name]) };
+    });
+  return {
+    cases: units
+      .map(({ tag, name }) => `case ${tag}: return ${name};`)
+      .join("\n"),
+    names: units.map(({ name }) => name).join(" | "),
+  };
+}
+
 /** Generate the private cold Init codec from the owning lifecycle declarations. */
 export function renderRuntimeProcessBinding(rustSource: string): string {
   const lines = rustSource.split(/\r?\n/);
@@ -2095,13 +2156,12 @@ export function renderRuntimeProcessBinding(rustSource: string): string {
     Ready: "ready",
     LastWindowClosed: "last-window-closed",
     QuitRequested: "quit-requested",
+    ReopenRequested: "reopen-requested",
   };
-  const eventCases = events
-    .map(
-      (event, index) =>
-        `case ${index}: return ${JSON.stringify(eventNames[event.name])};`,
-    )
-    .join("\n");
+  const openFileTag = events.findIndex(
+    (event) => event.name === "OpenFileRequested",
+  );
+  const unitEvents = renderLifecycleUnitEvents(events, eventNames);
   const requests = parseNativeEnum(lines, "LifecycleRequest");
   const responses = parseNativeEnum(lines, "LifecycleResponse");
   parseNativeEnum(lines, "SubscribeRefusal");
@@ -2131,11 +2191,19 @@ export function renderRuntimeProcessBinding(rustSource: string): string {
     `// @generated by echo-codegen.ts from keld-ipc/src/lifecycle.rs; do not edit.
 import { decodeVarint, decodePostcardStringAt, encodeVarint, encodePostcardString, kipcError, stateByteLength } from "@keld/kipc";
 import { isProxy } from "node:util/types";
-export type LifecycleEventName = "ready" | "last-window-closed" | "quit-requested";
-/** Strict owning unit enum; source order alone owns postcard discriminants. */
-export function decodeLifecycleEvent(payload:Uint8Array):LifecycleEventName {
- if(stateByteLength(payload)!==1) throw kipcError("KELD-IPC-003","lifecycle enum must be a single postcard varint byte");
- switch(payload[0]) { ${eventCases} }
+export type LifecycleEventName = ${unitEvents.names};
+export type LifecycleEvent = LifecycleEventName | Readonly<{kind:"open-file-requested",path:string}>;
+/** Strict owning enum; the original four unit tags remain single bytes. */
+export function decodeLifecycleEvent(payload:Uint8Array):LifecycleEvent {
+ const length=stateByteLength(payload);
+ if(length>4096+8 || length===0) throw kipcError("KELD-IPC-003","invalid native lifecycle envelope");
+ if(payload[0]===${openFileTag}) {
+  const [path,end]=decodePostcardStringAt(payload,1);
+  if(end!==length || !path.startsWith("/") || path.includes("\\0") || path.includes("\\\\") || path.split("/").includes("..") || Buffer.byteLength(path,"utf8")>4096) throw kipcError("KELD-IPC-003","invalid native open-file path");
+  return Object.freeze({kind:"open-file-requested",path});
+ }
+ if(length!==1) throw kipcError("KELD-IPC-003","lifecycle unit enum must be a single postcard varint byte");
+ switch(payload[0]) { ${unitEvents.cases} }
  throw kipcError("KELD-IPC-003",\`unknown LifecycleEvent discriminant \${payload[0]}\`);
 }
 export const MAX_RUNTIME_PROCESS_FACTS_PAYLOAD = ${limits[0]};

@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:1d12fb54f4d7a65334eeb37fb5ddf162113a5cf2485440b0f18372340b2986be
+// @keld/kipc-transport sha256:f3ebef2b865ae69053551992118af9542c2473b89f6464b0d73de2fba915eee5
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -133,8 +133,8 @@ export function captureHostLaunchFacts(
   if (
     value === null ||
     typeof value !== "object" ||
-    Array.isArray(value) ||
-    isLaunchFactsProxy(value)
+    isLaunchFactsProxy(value) ||
+    Array.isArray(value)
   )
     return invalidLaunchFacts();
   const keys = Reflect.ownKeys(value);
@@ -230,8 +230,8 @@ export function captureHostLaunchFacts(
     if (
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const copied: Partial<
@@ -260,8 +260,8 @@ export function captureHostLaunchFacts(
       (schema !== 4 && schema !== 5 && schema !== 7) ||
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const fields = Reflect.ownKeys(input);
@@ -287,8 +287,8 @@ export function captureHostLaunchFacts(
     if (
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const fields = [
@@ -506,6 +506,13 @@ export const stateFreeze: <T>(value: T) => Readonly<T> = intrinsicFreeze;
 /** @internal Define an own framework property without application hooks. */
 export const stateDefineProperty: typeof Object.defineProperty =
   intrinsicDefineProperty;
+/** @internal Read an optional own-data Source property without inherited hooks. */
+export function stateOwnData<T extends object, K extends keyof T & string>(
+  value: T | undefined,
+  name: K,
+): T[K] | undefined {
+  return stateErrorData(value, name) as T[K] | undefined;
+}
 /** @internal Construct Source-owned state with the captured native constructor. */
 export function stateMap<K, V>(): Map<K, V> {
   return new IntrinsicMap<K, V>();
@@ -830,7 +837,7 @@ export function replyWaiter(
     channel,
     kinds: [FrameKind.Reply, FrameKind.Err],
     corr: { rule: "exactly", id: corr },
-    maxLen: channel === COMPAT_CONTROL_CHANNEL ? 4_096 : undefined,
+    maxLen: compatControlPayloadLimit(channel, FrameKind.Reply),
   };
 }
 
@@ -839,7 +846,7 @@ function eventReceiverOn(channel: number): ReceivePolicy {
     channel,
     kinds: [FrameKind.Event],
     corr: { rule: "zero" },
-    maxLen: channel === COMPAT_CONTROL_CHANNEL ? 16_384 : undefined,
+    maxLen: compatControlPayloadLimit(channel, FrameKind.Event),
     allowPing: true,
   };
 }
@@ -893,6 +900,27 @@ function payloadTooLarge(detail?: string): Error {
       `frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). ` +
         "Shrink the payload or move large transfers to the bulk plane.",
   );
+}
+
+// Fixed transport envelope only. Worker role, channel subscriptions and
+// pending-correlation policy are still selected separately by the dispatcher.
+function compatControlPayloadLimit(
+  channel: number,
+  kind: number,
+): number | undefined {
+  if (channel !== COMPAT_CONTROL_CHANNEL) return undefined;
+  if (kind === FrameKind.Call || kind === FrameKind.Event) return 16_384;
+  if (kind === FrameKind.Reply || kind === FrameKind.Err) return 4_096;
+  return undefined;
+}
+
+function validateReadPayloadLen(header: FrameHeader): void {
+  if (header.len > MAX_FRAME_LEN) throw payloadTooLarge();
+  const limit = compatControlPayloadLimit(header.channel, header.kind);
+  if (limit !== undefined && header.len > limit)
+    throw payloadTooLarge(
+      "compat-control header exceeds its admitted per-kind bound",
+    );
 }
 
 function ioDeadlineExceeded(): Error {
@@ -1438,14 +1466,11 @@ export class FrameReader {
     let header: FrameHeader;
     try {
       header = decodeHeader(this.#copyOut(HEADER_LEN));
+      validateReadPayloadLen(header);
     } catch (err) {
       this.fail(
         err instanceof Error ? err : kipcError("KELD-IPC-002", String(err)),
       );
-      return;
-    }
-    if (header.len > MAX_FRAME_LEN) {
-      this.fail(payloadTooLarge());
       return;
     }
     const total = HEADER_LEN + header.len;
@@ -1650,7 +1675,7 @@ export class FrameReader {
         throw ioDeadlineExceeded();
       }
       const header = decodeHeader(encodedHeader);
-      if (header.len > MAX_FRAME_LEN) throw payloadTooLarge();
+      validateReadPayloadLen(header);
       if (remaining < header.len) return startedAt;
       const completedAt =
         header.len === 0 ? headerCompletedAt : advance(header.len);
@@ -3724,12 +3749,13 @@ export class WorkerLink {
           let afterRelease: (() => void) | undefined;
           if (dispatch !== undefined) {
             try {
-              afterRelease = dispatch(payload);
-              if (typeof afterRelease !== "function")
+              const candidate = dispatch(payload);
+              if (typeof candidate !== "function")
                 throw linkError(
                   "KELD-IPC-005",
                   "EVENT consumer returned no release callback",
                 );
+              afterRelease = candidate;
             } catch (err) {
               if (!failed) {
                 failed = true;

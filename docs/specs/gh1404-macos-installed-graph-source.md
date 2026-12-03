@@ -268,9 +268,12 @@ resources remain on the existing `keld-resource` scheme, owned current
 document and GH-553 resolved CSP, with per-file graph hashes and
 no-follow reads. Validate Host/Guardian bundle root, boot/graph/policy
 integrity and selected preloads at cold admission and on each generation.
-The existing installed launch-facts schema6, three bootstrap modules and
-private `local-bundle-v1` parent/Guardian role are reused without a
-second launch-facts record or a fake development lease.
+Plain installed launches retain launch-facts schema 6 and the private
+`local-bundle-v1` parent/Guardian role. The installed original-graph cell
+uses launch-facts schema 7 and `local-bundle-v2` as specified in the
+[runtime-facts amendment](gh1404-macos-installed-original-runtime-facts.md).
+Its sealed boot schema remains 6. Neither route introduces a second
+launch-facts record or a development lease.
 
 No new application KIPC channel, trusted service, policy/permission schema
 or native principal is introduced. Current development/renderer boot

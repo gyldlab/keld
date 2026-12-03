@@ -37,7 +37,8 @@ export class NoOpLogger implements Logger {
 
 const REFUSAL_DETAIL =
   "the Keld host has no updater path for a migrated app, so no feed was " +
-  "contacted and no update exists. Keep updates disabled in the migrated app " +
+  "contacted and update availability was not checked. Keep updates disabled " +
+  "in the migrated app " +
   "(draw.io: DRAWIO_DISABLE_UPDATE=true in the declared role environment) until " +
   "the host update channel exists (F09-T5, KEL-53).";
 

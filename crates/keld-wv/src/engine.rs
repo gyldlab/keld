@@ -331,6 +331,19 @@ pub enum AppWindowEvent {
     },
     /// The primary-window count transitioned from one to zero.
     LastWindowClosed,
+    /// OS Quit intent observed by the main-thread owner for an installed original app.
+    /// This is not permission or a terminal outcome; Core still admits the intent.
+    #[cfg(target_os = "macos")]
+    MacNativeQuitRequested,
+    /// Actual Tao reopen with no visible windows in the selected original app.
+    #[cfg(target_os = "macos")]
+    NativeOriginalReopenRequested,
+    /// One actual local file URL received from Tao's `AppKit` `openURLs` callback.
+    #[cfg(target_os = "macos")]
+    NativeOriginalOpenFileRequested {
+        /// Bounded local POSIX path from the native URL.
+        path: String,
+    },
     /// The native build completed; this snapshot is read from the built window.
     WindowBuilt {
         /// The host correlation from `CreateWindow`.

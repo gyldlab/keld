@@ -735,6 +735,33 @@ pub fn parse_manifest(text: &str) -> Result<PermissionsManifest, ManifestError> 
     parse_manifest_at(text, None)
 }
 
+fn open_regular_manifest(path: &Path) -> io::Result<File> {
+    let require_regular = |metadata: std::fs::Metadata| {
+        if metadata.is_file() {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "permissions manifest must be a regular file",
+            ))
+        }
+    };
+    // Preserve path resolution and the missing-file result. Reject known
+    // special inputs before open, then qualify the actual handle before read.
+    require_regular(std::fs::metadata(path)?)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // A replacement between metadata and open must not wait for a writer.
+        options.custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits());
+    }
+    let file = options.open(path)?;
+    require_regular(file.metadata()?)?;
+    Ok(file)
+}
+
 /// Reads and parses `keld.permissions.jsonc` from `path`.
 ///
 /// # Errors
@@ -745,7 +772,7 @@ pub fn parse_manifest(text: &str) -> Result<PermissionsManifest, ManifestError> 
 /// the contents are ambiguous or malformed JSONC, or
 /// [`ManifestError::InvalidAuthScope`] for malformed auth issuer grants.
 pub fn load_manifest(path: &Path) -> Result<PermissionsManifest, ManifestError> {
-    let file = File::open(path).map_err(|e| {
+    let file = open_regular_manifest(path).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             ManifestError::NotFound {
                 path: path.to_path_buf(),
@@ -1695,6 +1722,14 @@ mod tests {
         assert!(msg.contains("KELD-GUARD004"), "{msg}");
         assert!(msg.contains("keld.permissions.jsonc"), "{msg}");
         assert!(msg.contains(&path.display().to_string()), "{msg}");
+    }
+
+    #[test]
+    fn manifest_loader_rejects_directory_during_admission() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let error = load_manifest(directory).expect_err("directory cannot be a manifest");
+        assert!(matches!(error, ManifestError::Read { detail, .. }
+                if detail == "permissions manifest must be a regular file"));
     }
 
     fn auth_grant_manifest_text(operation: &str, entry: &str) -> String {

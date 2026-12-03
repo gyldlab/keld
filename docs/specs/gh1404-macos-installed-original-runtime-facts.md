@@ -52,10 +52,11 @@ The historical approval link above identifies the earlier design revision.
 - **Given:** Native Host has captured the original application facts from an authenticated installed source.
 - **When:** Core validates and forwards the closed runtime facts to the admitted original process.
 - **Then:** The admitted process receives only the verified bounded facts for its own generation.
-- **Negative control:** Change one independently bound native fact while preserving the remaining record.
-- **Single fault:** Replace the preferred-language value after Host captures the native string.
-- **At-risk precondition:** The replacement process requests facts for the already selected installed graph.
-- **Expected RED:** The facts admission test refuses the modified record before any forged fact reaches the process.
+- **Negative control:** Change one independently bound field while preserving the remaining record.
+- **Single fault:** In the facts-admission fixture, replace the graph digest in the runtime-facts resource policy descriptor with a different, well-formed digest. Keep the independently admitted installed graph and policy unchanged.
+- **At-risk precondition:** The record passes shape validation for the already selected installed graph.
+- **Expected RED:** The Guardian rejects the descriptor mismatch before admitting the facts or starting the replacement process.
+- **Separate positive observation:** Compare the original process's locale byte for byte with the first preferred-language string from an independent Foundation observer in the same native test. Keep native preferences stable during the observation. This is not a Guardian equality check.
 
 ## 4. Design
 

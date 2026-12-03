@@ -59,8 +59,10 @@ test("real packed SDK installs offline with one API app identity", async () => {
         ),
       ]),
     );
+    const producerCwd = resolve(import.meta.dir, "../../../..");
+    const reproducerCwd = resolve(import.meta.dir, "..");
     const build = Bun.spawnSync(["bun", producer, scratch], {
-      cwd: resolve(import.meta.dir, "../../../.."),
+      cwd: producerCwd,
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -68,7 +70,7 @@ test("real packed SDK installs offline with one API app identity", async () => {
     const second = join(scratch, "second");
     mkdirSync(second);
     const rebuild = Bun.spawnSync(["bun", producer, second], {
-      cwd: resolve(import.meta.dir, ".."),
+      cwd: reproducerCwd,
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -227,6 +229,33 @@ console.log(JSON.stringify({
   ],
 }));`,
     );
+    // The failure must come from API's own dependency, not the test importing KIPC.
+    const apiOnlySource = `import {strict as assert} from "node:assert";
+import {app} from "@keld/api";
+assert.ok(app);
+console.log("api-only-ok");`;
+    const apiOnlyProbe = join(consumer, "api-only.mjs");
+    writeFileSync(apiOnlyProbe, apiOnlySource);
+    const checkApiOnly = (cwd: string, kipcPresent: boolean) => {
+      for (const runtime of ["bun", "node"]) {
+        const result = Bun.spawnSync([runtime, "api-only.mjs"], {
+          cwd,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const stdout = new TextDecoder().decode(result.stdout);
+        const stderr = new TextDecoder().decode(result.stderr);
+        if (kipcPresent) {
+          expect(result.exitCode, `${runtime}: ${stderr}`).toBe(0);
+          expect(stdout.trim()).toBe("api-only-ok");
+        } else {
+          expect(result.exitCode, `${runtime}: ${stdout} ${stderr}`).toBe(1);
+          expect(stdout).not.toContain("api-only-ok");
+          expect(stderr).toContain("@keld/kipc");
+        }
+      }
+    };
+    checkApiOnly(consumer, true);
     const runtimes: Record<string, string> = {};
     const runtimeIdentityFiles: Record<string, unknown> = {};
     for (const runtime of ["bun", "node"]) {
@@ -282,7 +311,8 @@ console.log(JSON.stringify({
       "SDK_INSTALLED_PRE_CASES " +
         JSON.stringify({
           sdkPackageArtifacts: packageHashes,
-          producerCwd: process.cwd(),
+          producerCwd,
+          reproducerCwd,
           runtimes,
           bunRevision: Bun.revision,
           platform: process.platform,
@@ -378,18 +408,8 @@ console.log(JSON.stringify({
       new TextDecoder().decode(negativeInstall.stderr),
     ).toBe(0);
     expect(existsSync(join(negative, "node_modules/@keld/kipc"))).toBe(false);
-    writeFileSync(join(negative, "probe.mjs"), readFileSync(probe));
-    for (const runtime of ["bun", "node"]) {
-      const negativeImport = Bun.spawnSync([runtime, "probe.mjs"], {
-        cwd: negative,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      expect(negativeImport.exitCode).not.toBe(0);
-      expect(new TextDecoder().decode(negativeImport.stderr)).toContain(
-        "@keld/kipc",
-      );
-    }
+    writeFileSync(join(negative, "api-only.mjs"), apiOnlySource);
+    checkApiOnly(negative, false);
     writeFileSync(
       join(consumer, "consumer.ts"),
       `import { app, isCallError } from "@keld/api";
@@ -449,6 +469,7 @@ void [app, internalApp, isCallError, encodeDialogRequest, encodeMenuRequest]; co
       for (const module of [
         "window-source",
         "window-codec",
+        "compat-source",
         "link",
         "mirror",
       ]) {
@@ -582,6 +603,12 @@ void [app, internalApp, isCallError, encodeDialogRequest, encodeMenuRequest]; co
       "freeze",
       "get",
       "iterator",
+      "compat-record-custody",
+      "navigation-iterator-NavigationCommitted",
+      "navigation-iterator-NavigationFinished",
+      "navigation-iterator-DocumentRecovered",
+      "document-own",
+      "document-receipt",
       "integer",
       "bigint",
       "byteLength",
@@ -721,20 +748,17 @@ WorkerLink.open({ link: process.env.KELD_APP_LINK, receive: { eventChannels: [3]
     writeFileSync(transport, original);
     const installedKipc = join(consumer, "node_modules/@keld/kipc");
     renameSync(installedKipc, `${installedKipc}-removed`);
-    for (const runtime of ["bun", "node"]) {
-      const missing = Bun.spawnSync([runtime, probe], {
-        cwd: consumer,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      expect(missing.exitCode).not.toBe(0);
-      expect(new TextDecoder().decode(missing.stderr)).toContain("@keld/kipc");
+    try {
+      checkApiOnly(consumer, false);
+    } finally {
+      renameSync(`${installedKipc}-removed`, installedKipc);
     }
-    renameSync(`${installedKipc}-removed`, installedKipc);
+    checkApiOnly(consumer, true);
     console.log(
       JSON.stringify({
         sdkPackageArtifacts: packageHashes,
-        producerCwd: process.cwd(),
+        producerCwd,
+        reproducerCwd,
         runtimes,
       }),
     );

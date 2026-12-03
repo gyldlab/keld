@@ -6,13 +6,17 @@ use std::thread;
 use std::time::Duration;
 
 fn flow() -> (LoopbackFlow, String) {
+    flow_with_timeout(Duration::from_secs(5))
+}
+
+fn flow_with_timeout(timeout: Duration) -> (LoopbackFlow, String) {
     let profile = provider_profile("entra-common").expect("closed profile");
     let plan = RedirectPlan::new(profile, None).expect("dynamic plan");
     let pending = PendingAuthorization::generate().expect("OS entropy");
     let flow = LoopbackFlow::bind(
         plan,
         pending,
-        Instant::now() + Duration::from_secs(5),
+        Instant::now() + timeout,
         Arc::new(AtomicBool::new(false)),
     )
     .expect("real loopback bind");
@@ -43,7 +47,13 @@ fn client(flow: &LoopbackFlow) -> TcpStream {
     stream
 }
 fn finish(flow: &mut LoopbackFlow) -> Result<CorrelatedAuthorization, LoopbackError> {
-    let kill_switch = Instant::now() + Duration::from_secs(6);
+    finish_before(flow, Instant::now() + Duration::from_secs(6))
+}
+
+fn finish_before(
+    flow: &mut LoopbackFlow,
+    kill_switch: Instant,
+) -> Result<CorrelatedAuthorization, LoopbackError> {
     loop {
         if let LoopbackProgress::Complete(result) = flow.poll() {
             return result;
@@ -418,7 +428,11 @@ fn cancel_and_absolute_bound_release_quiet_real_peer_then_allow_healthy_flow() {
 #[test]
 fn real_http_frame_maximum_and_maximum_plus_one_use_existing_envelope() {
     for excess in [0, 1] {
-        let (mut flow, state) = flow();
+        // This is the real 16 MiB framing boundary, not a throughput test.
+        // Slow hosted loopback peers need a larger *fixture* budget; the
+        // production poll deadline and the dedicated deadline/cancel tests
+        // remain unchanged. Both cases still require every wire byte.
+        let (mut flow, state) = flow_with_timeout(Duration::from_secs(60));
         let mut peer = client(&flow);
         let mut wire = format!(
             "GET /callback?code=C&state={state} HTTP/1.1\r\nHost: localhost:{}\r\nX-Pad: ",
@@ -430,22 +444,39 @@ fn real_http_frame_maximum_and_maximum_plus_one_use_existing_envelope() {
         assert_eq!(wire.len(), MAX_OAUTH_TEXT_BYTES + excess);
         let writer = thread::spawn(move || {
             let mut accepted = 0;
+            let mut write_stop = None;
             while accepted < wire.len() {
                 match peer.write(&wire[accepted..]) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => {
+                        write_stop = Some("zero-write".to_owned());
+                        break;
+                    }
+                    Err(error) => {
+                        write_stop = Some(format!(
+                            "error kind={:?} raw_code={:?}",
+                            error.kind(),
+                            error.raw_os_error()
+                        ));
+                        break;
+                    }
                     Ok(count) => accepted += count,
                 }
             }
             // Keep the client socket owned in the JoinHandle return until
             // callback/reply processing finishes; early local EOF is no oracle.
-            (accepted, peer)
+            (accepted, peer, write_stop)
         });
-        let result = finish(&mut flow);
-        let (accepted, mut peer) = writer.join().expect("writer owner joined");
+        let kill_switch = flow.deadline + Duration::from_secs(1);
+        let result = finish_before(&mut flow, kill_switch);
+        let (accepted, mut peer, write_stop) = writer.join().expect("writer owner joined");
+        let receive_outcome = match &result {
+            Ok(_) => "accepted",
+            Err(error) => error.code(),
+        };
         assert_eq!(
             accepted,
             MAX_OAUTH_TEXT_BYTES + excess,
-            "not all bounded frame bytes were accepted"
+            "not all bounded frame bytes were accepted: excess={excess} writer={write_stop:?} receiver={receive_outcome}"
         );
         if excess == 0 {
             assert!(result.is_ok(), "maximum frame must remain accepted");

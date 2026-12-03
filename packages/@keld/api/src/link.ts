@@ -102,6 +102,8 @@ export type LifecycleHandler = {
   onLastWindowClosed: () => void;
   /** Scoped Host intent; the captured live session is rechecked by the consumer. */
   onQuitRequested?: (session: LifecycleLink) => void;
+  onReopenRequested?: (session: LifecycleLink) => void;
+  onOpenFileRequested?: (session: LifecycleLink, path: string) => void;
   /** The singleton belongs to @keld/api before a Ready callback may construct. */
   onConnected?: (session: LifecycleLink) => void;
   /** Host-owned window facts, dispatched only after the mirror applied them. */
@@ -198,6 +200,9 @@ export class LifecycleLink {
     // Bun. This hint does not grant window authority: the existing authenticated
     // primary link, host Subscribe admission and per-window owner still do that.
     const facadeWindows = nativeFacadeBootSelected;
+    // The Host exposes the compat subscription only on macOS. Other native
+    // facades still require their window replay before they publish Ready.
+    const facadeCompat = facadeWindows && process.platform === "darwin";
     const workerLink = await WorkerLink.open({
       link,
       receive: facadeWindows
@@ -206,7 +211,7 @@ export class LifecycleLink {
             eventChannels: [
               LIFECYCLE_CHANNEL,
               WINDOW_CHANNEL,
-              COMPAT_CONTROL_CHANNEL,
+              ...(facadeCompat ? [COMPAT_CONTROL_CHANNEL] : []),
             ],
           }
         : LIFECYCLE_RECEIVE,
@@ -216,7 +221,7 @@ export class LifecycleLink {
       : undefined;
     const session = new LifecycleLink(workerLink, windowSource);
     if (windowSource) attachMirror(workerLink, windowSource);
-    if (windowSource) {
+    if (windowSource && facadeCompat) {
       const compatSource = new CompatSource(
         COMPAT_CONTROL_CHANNEL,
         windowSource,
@@ -289,6 +294,15 @@ export class LifecycleLink {
         // The API owner additionally selects the exact original composition.
         if (readyPublished && session.windowAdmissionOpen)
           handlers.onQuitRequested?.(session);
+      } else if (event === "reopen-requested") {
+        if (readyPublished && session.windowAdmissionOpen)
+          handlers.onReopenRequested?.(session);
+      } else if (
+        typeof event === "object" &&
+        event.kind === "open-file-requested"
+      ) {
+        if (readyPublished && session.windowAdmissionOpen)
+          handlers.onOpenFileRequested?.(session, event.path);
       } else {
         session.#dispatchedLastWindowClosed += 1;
         // A native Destroy may already have claimed this Host milestone
@@ -360,16 +374,18 @@ export class LifecycleLink {
                 "Host returned an invalid native window subscription reply",
               );
         }
-        const compatReply = await workerLink.call(
-          LIFECYCLE_CHANNEL,
-          Uint8Array.of(1, ...encodeVarint(COMPAT_CONTROL_CHANNEL)),
-          APP_LINK_IO_DEADLINE_MS,
-        );
-        if (compatReply.length !== 1 || compatReply[0] !== 1)
-          throw linkError(
-            "KELD-CORE-045",
-            "Host refused the compat subscription",
+        if (facadeCompat) {
+          const compatReply = await workerLink.call(
+            LIFECYCLE_CHANNEL,
+            Uint8Array.of(1, ...encodeVarint(COMPAT_CONTROL_CHANNEL)),
+            APP_LINK_IO_DEADLINE_MS,
           );
+          if (compatReply.length !== 1 || compatReply[0] !== 1)
+            throw linkError(
+              "KELD-CORE-045",
+              "Host refused the compat subscription",
+            );
+        }
         replayComplete = true;
         maybePublishReady();
       } catch (error) {
