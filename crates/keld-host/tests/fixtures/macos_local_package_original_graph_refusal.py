@@ -12,6 +12,7 @@ No native acceptance is implied by preparing this driver.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,9 @@ BUN = "Contents/Helpers/bun"
 POLICY = "Contents/Resources/app/keld.permissions.jsonc"
 SEAL = "Contents/_CodeSignature/CodeResources"
 LEDGER = "[startup-resource-attempts listener=0 child=0 window=0]"
+# Pack records both captured and signed inventories, unlike a process log.
+# Bound that independently; genuine signed inventories exceed the 2 MiB log cap.
+ARTIFACT_RECEIPT_LIMIT = 64 * 1024 * 1024
 
 def require(ok, message):
     if not ok:
@@ -48,6 +52,22 @@ def pin(path, digest):
     require(smoke.HEX_256.fullmatch(digest) is not None, "invalid external SHA256")
     require(path.is_file() and not path.is_symlink() and smoke.file_hash(path) == digest,
             f"external pin mismatch: {path}")
+
+def pinned_bytes(path, digest, limit):
+    """Read a bounded ordinary file once; parse only the authenticated bytes."""
+    require(smoke.HEX_256.fullmatch(digest) is not None, "invalid external SHA256")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as file:
+        meta = os.fstat(file.fileno())
+        require(stat.S_ISREG(meta.st_mode) and meta.st_size <= limit,
+                f"external pin mismatch: {path}")
+        data = file.read(limit + 1)
+    require(len(data) <= limit and hashlib.sha256(data).hexdigest() == digest,
+            f"external pin mismatch: {path}")
+    return data
+
+def pinned_json(path, digest, limit=None):
+    return json.loads(pinned_bytes(path, digest, facts.LOG_LIMIT if limit is None else limit))
 
 def inventory(app):
     rows = crashes.inventory(app)
@@ -70,16 +90,15 @@ def witness_snapshot(directory):
     require(len(rows) <= 32, "witness directory exceeds bound")
     return rows
 
-def verify_positive_binding(app, artifact, artifact_sha256, positive, static_receipt,
+def verify_positive_binding(app, artifact, artifact_sha256, positive, positive_sha256, static_receipt,
                             directory, positive_logs, markers, boot, graph):
     """Join the independently pinned positive run to this exact signed app."""
-    proof = json.loads(positive.read_bytes())
+    proof = pinned_json(positive, positive_sha256)
     require(proof["status"] == "PASS_SCOPED_NATIVE_ORIGINAL_POSITIVE_AND_A6_EFFECTS"
             and proof["failure"] is None and proof["oracle"] == "PASS"
             and proof["retired"] is True and proof["complete_marker"] is True,
             "positive run has not passed and retired")
-    pin(static_receipt, proof["static_receipt_sha256"])
-    static = json.loads(static_receipt.read_bytes())
+    static = pinned_json(static_receipt, proof["static_receipt_sha256"])
     require(static["status"] == "CURRENT_ORIGINAL_WITNESS_SIGNED_RELOCATED_STATIC_PASS"
             and static["app"] == str(app)
             and static["artifact_receipt_sha256"] == artifact_sha256
@@ -123,10 +142,9 @@ def verify_positive_binding(app, artifact, artifact_sha256, positive, static_rec
         path = directory / f'{bun["pid"]}-{phase}.json'
         require(exact_path(row["path"]) == path and row["marker"] == marker,
                 "positive marker receipt points to another run")
-        pin(path, row["sha256"])
         require(snapshot[path.name][-1] == row["sha256"],
                 "positive witness changed before calibration")
-        actual = json.loads(path.read_bytes())
+        actual = pinned_json(path, row["sha256"])
         require(actual == row["record"] and actual["marker"] == marker
                 and actual["pid"] == bun["pid"] and actual["ppid"] == guardian["pid"]
                 and smoke.HEX_256.fullmatch(actual["nonce"]) is not None,
@@ -164,8 +182,8 @@ def verify_positive_binding(app, artifact, artifact_sha256, positive, static_rec
                 == sorted(int(row["observedAtNs"]) for row in observed),
             "positive markers do not belong to one ordered run")
     trace = exact_path(proof["trace"])
-    pin(trace, proof["trace_sha256"])
-    trace_rows = [json.loads(line) for line in facts.bounded_logs((trace,)).splitlines()]
+    trace_rows = [json.loads(line) for line in
+                  pinned_bytes(trace, proof["trace_sha256"], facts.LOG_LIMIT).splitlines()]
     require(len(trace_rows) == proof["trace_rows"] and len(trace_rows) > 1
             and trace_rows[0]["kind"] == "launch" and trace_rows[-1]["kind"] == "complete"
             and all(row["nonce"] == nonce and row["pid"] == bun["pid"]
@@ -182,7 +200,7 @@ def verify_positive_binding(app, artifact, artifact_sha256, positive, static_rec
         pin(exact_path(str(positive.parent / name)), digest)
     require(witness_snapshot(directory) == snapshot,
             "positive witness changed during calibration")
-    return snapshot
+    return snapshot, proof["static_receipt_sha256"]
 
 class WitnessObserver:
     """Retain directory and old-file vnode notifications before the Host runs."""
@@ -212,9 +230,51 @@ class WitnessObserver:
         require(witness_snapshot(self.directory) == self.before, "entry/Ready witness changed")
 
     def close(self):
-        self.queue.close()
-        for fd in self.fds:
-            os.close(fd)
+        errors = []
+        for close in (self.queue.close, *(lambda fd=fd: os.close(fd) for fd in self.fds)):
+            try:
+                close()
+            except OSError as error:
+                errors.append(str(error))
+        self.fds.clear()
+        if errors:
+            raise RuntimeError("vnode cleanup: " + "; ".join(errors))
+
+def cleanup_refusal(evidence, app, case, child, watcher, witness, original_failure):
+    """Attempt every owned cleanup independently; never mask the primary failure."""
+    errors = []
+    for name, process in (("host", child), ("watcher", watcher)):
+        if process is not None:
+            try:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=5)
+            except BaseException as error:
+                errors.append(f"{name}: {type(error).__name__}: {error}")
+    try:
+        witness.close()
+    except BaseException as error:
+        errors.append(f"vnode observer: {type(error).__name__}: {error}")
+    deadline = time.monotonic() + 5
+    census = None
+    while True:
+        try:
+            census = security.exact_census(app)
+            if not census:
+                break
+        except BaseException as error:
+            census = {"error": f"{type(error).__name__}: {error}"}
+        if time.monotonic() >= deadline:
+            errors.append("owned/unknown roles not proven retired before cleanup deadline")
+            break
+        time.sleep(0.05)
+    try:
+        evidence.record(step=case + "-cleanup", census=census, cleanup_errors=errors,
+                        original_failure=original_failure)
+    except BaseException as error:
+        errors.append(f"cleanup evidence: {type(error).__name__}: {error}")
+    if errors and original_failure is None:
+        raise RuntimeError("; ".join(errors))
 
 def compile_existing_watcher(evidence, source):
     # Single owner: extract the exact existing Swift watcher, do not fork its
@@ -257,6 +317,7 @@ def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostil
            "PATH": str(hostile_path) + ":/usr/bin:/bin", "LC_ALL": "C"}
     witness = WitnessObserver(directory)
     child = watcher = None
+    original_failure = None
     try:
         require(witness.before == positive_snapshot, "calibrated positive witness changed before refusal")
         with paths[0].open("xb") as out, paths[1].open("xb") as err, \
@@ -308,19 +369,19 @@ def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostil
                 "witness_unchanged": True, "owned_processes_after": remaining,
                 "observer_scope": "prearmed sampled all-window/direct-child/session census plus vnode and Host ledger"}
     except BaseException as error:
+        original_failure = f"{type(error).__name__}: {error}"
         try:
             census = security.exact_census(app)
         except BaseException as census_error:
             census = {"error": str(census_error)}
-        evidence.record(step=case + "-failure-before-cleanup", reason=str(error), census=census)
+        try:
+            evidence.record(step=case + "-failure-before-cleanup", reason=str(error), census=census)
+        except BaseException:
+            # A failed evidence sink must not replace the original refusal.
+            pass
         raise
     finally:
-        # Failure cleanup never converts a failed observation into a pass.
-        for process in (child, watcher):
-            if process is not None and process.poll() is None:
-                process.kill()
-                process.wait(timeout=5)
-        witness.close()
+        cleanup_refusal(evidence, app, case, child, watcher, witness, original_failure)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -344,8 +405,6 @@ def main():
     import macos_local_package_security as security
     import macos_local_package_launch_facts as facts
     import macos_local_package_crashes as crashes
-    pin(receipt, args.receipt_sha256)
-    pin(positive, args.positive_receipt_sha256)
     require(app.is_dir() and app.suffix == ".app", "signed original-graph app required")
     require(directory.is_dir() and directory != app and app not in directory.parents,
             "real dedicated witness directory outside signed app required")
@@ -365,7 +424,7 @@ def main():
     result = {"state": "INCOMPLETE", "controls": [],
               "scope": "signed original-graph fourth-leaf refusals only"}
     try:
-        record = json.loads(receipt.read_bytes())
+        record = pinned_json(receipt, args.receipt_sha256, ARTIFACT_RECEIPT_LIMIT)
         require(record["schema"] == 1 and record["artifactClass"] == "local-adhoc", "wrong artifact class")
         baseline = inventory(app)
         signed = {row["path"]: row for row in record["signedApplicationFiles"]}
@@ -394,12 +453,12 @@ def main():
         markers = [args.first_marker, args.entry_marker, args.ready_marker]
         require(all(markers) and len(set(markers)) == 3, "three distinct calibrated markers required")
         positive_logs = [exact_path(path) for path in args.positive_log]
-        positive_snapshot = verify_positive_binding(
-            app, record, args.receipt_sha256, positive, positive_static,
+        positive_snapshot, static_digest = verify_positive_binding(
+            app, record, args.receipt_sha256, positive, args.positive_receipt_sha256, positive_static,
             directory, positive_logs, markers, boot, graph)
         evidence.record(step="exact-positive-inputs", app=str(app), artifact_receipt_sha256=args.receipt_sha256,
                         positive_receipt_sha256=args.positive_receipt_sha256,
-                        positive_static_receipt_sha256=smoke.file_hash(positive_static),
+                        positive_static_receipt_sha256=static_digest,
                         positive_logs={str(path): smoke.file_hash(path) for path in positive_logs},
                         graph_leaf_rows=rows, boot_sha256=smoke.file_hash(app / BOOT),
                         graph_sha256=smoke.file_hash(app / GRAPH), info_sha256=smoke.file_hash(app / INFO),

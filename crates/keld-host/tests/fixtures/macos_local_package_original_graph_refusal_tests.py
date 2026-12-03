@@ -5,13 +5,17 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
+import subprocess
 
 import macos_local_package_acceptance as smoke
 import macos_local_package_launch_facts as facts
 import macos_local_package_original_graph_refusal as refusal
+import macos_local_package_security as security
 
 refusal.smoke = smoke
 refusal.facts = facts
+refusal.security = security
 
 
 def write_json(path, value):
@@ -96,10 +100,10 @@ class PositiveReceiptBinding(unittest.TestCase):
         self.logs = sorted(self.directory.iterdir())
 
     def verify(self):
-        write_json(self.positive, self.proof)
+        digest = write_json(self.positive, self.proof)
         return refusal.verify_positive_binding(
-            self.app, self.artifact, self.artifact_sha, self.positive, self.static,
-            self.directory, self.logs, self.markers, self.boot, self.graph)
+            self.app, self.artifact, self.artifact_sha, self.positive, digest, self.static,
+            self.directory, self.logs, self.markers, self.boot, self.graph)[0]
 
     def test_matching_record(self):
         self.assertEqual(len(self.verify()), 3)
@@ -133,6 +137,43 @@ class PositiveReceiptBinding(unittest.TestCase):
         (self.positive.parent / "host.stderr.log").write_bytes(b"changed")
         with self.assertRaisesRegex(RuntimeError, "external pin mismatch"):
             self.verify()
+
+    def test_parse_uses_pinned_bytes_not_later_path_contents(self):
+        digest = write_json(self.positive, {"status": "original"})
+        real = refusal.pinned_bytes
+        def replace_after_read(path, expected, limit):
+            data = real(path, expected, limit)
+            write_json(path, {"status": "replacement"})
+            return data
+        with patch.object(refusal, "pinned_bytes", side_effect=replace_after_read):
+            self.assertEqual(refusal.pinned_json(self.positive, digest), {"status": "original"})
+        with self.assertRaisesRegex(RuntimeError, "external pin mismatch"):
+            refusal.pinned_json(self.positive, digest)
+
+    def test_cleanup_preserves_primary_failure_and_attempts_every_owner(self):
+        host, watcher, witness, evidence = Mock(), Mock(), Mock(), Mock()
+        host.poll.return_value = watcher.poll.return_value = None
+        host.wait.side_effect = subprocess.TimeoutExpired("host", 5)
+        witness.close.side_effect = OSError("vnode close failure")
+        with patch.object(security, "exact_census", side_effect=[[{"pid": 42}], []]):
+            refusal.cleanup_refusal(evidence, self.app, "fixture", host, watcher, witness,
+                                    "original refusal")
+        host.kill.assert_called_once()
+        watcher.kill.assert_called_once()
+        watcher.wait.assert_called_once_with(timeout=5)
+        witness.close.assert_called_once()
+        recorded = evidence.record.call_args.kwargs
+        self.assertEqual(recorded["original_failure"], "original refusal")
+        self.assertEqual(recorded["census"], [])
+        self.assertEqual(len(recorded["cleanup_errors"]), 2)
+
+    def test_cleanup_survivor_fails_even_without_primary_error(self):
+        evidence, witness = Mock(), Mock()
+        with patch.object(security, "exact_census", return_value=[{"pid": 42}]), \
+             patch.object(refusal.time, "monotonic", side_effect=[0, 6]):
+            with self.assertRaisesRegex(RuntimeError, "not proven retired"):
+                refusal.cleanup_refusal(evidence, self.app, "fixture", None, None, witness, None)
+        self.assertEqual(evidence.record.call_args.kwargs["census"], [{"pid": 42}])
 
 
 if __name__ == "__main__":
