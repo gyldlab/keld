@@ -1856,6 +1856,34 @@ impl PrimaryRouterHandle {
         else {
             return call_error(active, correlation, "KELD-CORE-051", "KELD-CORE-051: verified source and original preload selection are unavailable; prepare the graph and resolved window policy before CreateWithPreload.".to_owned(), failed);
         };
+        let caller = owner(active);
+        if session.registry.has_adoptable_window(caller) {
+            if let Err(error) =
+                selection.revalidate_preload(&preload_absolute, &additional_arguments)
+            {
+                return call_error(
+                    active,
+                    correlation,
+                    "KELD-CORE-051",
+                    format!(
+                        "KELD-CORE-051: {error}; use the exact original preload and bounded captured arguments"
+                    ),
+                    failed,
+                );
+            }
+            let outcome = session.registry.adopt_with_original_preload(
+                caller,
+                &selection,
+                &additional_arguments,
+            );
+            return self.window_create_result(
+                active,
+                correlation,
+                outcome,
+                WindowBuildResources::default(),
+                failed,
+            );
+        }
         let preload_image = match selection.prepare_preload(&preload_absolute, additional_arguments)
         {
             Ok(image) => image,

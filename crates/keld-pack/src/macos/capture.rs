@@ -10,9 +10,12 @@ use rustix::fs::{Dir, Mode, OFlags, open, openat};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::MACOS_APP_RELATIVE_PATH;
+
 use super::{MacosExecutableInput, MacosGeneratedFile, MacosPackError, MacosPackageInput};
 
 const MAX_MEMBERS: usize = 100_000;
+pub(super) const MAX_BUNDLE_COMPONENTS: usize = 64;
 const MAX_CAPTURE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_GENERATED_BYTES: usize = 16 * 1024 * 1024;
 const RESERVED: [&str; 3] = [
@@ -185,7 +188,7 @@ pub(super) fn relative(path: &str) -> Result<(), MacosPackError> {
 }
 
 fn allowed_resource(path: &str) -> Result<(), MacosPackError> {
-    relative(path)?;
+    app_relative(path)?;
     for part in path.split('/') {
         let lower = part.to_ascii_lowercase();
         if matches!(
@@ -227,6 +230,26 @@ fn allowed_resource(path: &str) -> Result<(), MacosPackError> {
         }
     }
     Ok(())
+}
+
+fn app_relative(path: &str) -> Result<(), MacosPackError> {
+    relative(path)?;
+    let bundle_depth = MACOS_APP_RELATIVE_PATH.split('/').count() + path.split('/').count();
+    if bundle_depth > MAX_BUNDLE_COMPONENTS {
+        return Err(MacosPackError::new(
+            "resource plan",
+            "application resource exceeds the final bundle depth limit",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn app_path_budget_includes_the_bundle_prefix() {
+    let allowed = format!("{}main.js", "a/".repeat(60));
+    assert!(app_relative(&allowed).is_ok());
+    assert!(app_relative(&format!("a/{allowed}")).is_err());
 }
 
 pub(super) fn open_absolute(path: &Path, directory: bool) -> Result<File, MacosPackError> {
@@ -382,7 +405,7 @@ impl Capture {
     }
 
     fn add_generated(&mut self, path: &str, bytes: &[u8]) -> Result<(), MacosPackError> {
-        relative(path)?;
+        app_relative(path)?;
         require_inert_generated(path, bytes)?;
         if bytes.len() > MAX_GENERATED_BYTES
             || self.members.len() + self.generated.len() >= MAX_MEMBERS

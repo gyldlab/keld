@@ -20,6 +20,7 @@ use objc2_web_kit::{
     WKDownload, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
     WKNavigationResponse, WKNavigationResponsePolicy, WKWebView,
 };
+use sha2::{Digest, Sha256};
 
 use super::macos_document::{
     NativeAttempt, NativeCommittedStamp, NativeDocumentOwner, RetainedNavigationWitness,
@@ -120,6 +121,34 @@ impl FixtureNativeFailures {
 struct NativeLoad {
     context: NativeNavigationContext,
     witness: RetainedNavigationWitness,
+    committed_url: Option<(NativeCommittedStamp, [u8; 32])>,
+}
+
+// A missing/changed URL or a non-current commit stays on the normal
+// capture and qualification path. The supplied predicate checks the native
+// observations against the original stamp, not just the document's URL.
+fn is_exact_commit_replay<Stamp>(
+    committed: Option<(Stamp, [u8; 32])>,
+    observed_url: Option<[u8; 32]>,
+    is_same_current_commit: impl FnOnce(Stamp) -> bool,
+) -> bool {
+    committed.is_some_and(|(stamp, digest)| {
+        is_same_current_commit(stamp) && observed_url == Some(digest)
+    })
+}
+
+// A replay can compare its bounded native URL with the already qualified
+// one without allocating another owned string or taking shared data credit.
+fn bounded_native_url_digest(url: &NSString) -> Option<[u8; 32]> {
+    let units = url.length();
+    if units == 0 || units > ORIGINAL_WEBAPP_LIMITS.max_url_utf16_units {
+        return None;
+    }
+    let mut digest = Sha256::new();
+    for index in 0..units {
+        digest.update(url.characterAtIndex(index).to_le_bytes());
+    }
+    Some(digest.finalize().into())
 }
 
 // Cold, native-owner preparation only. This function neither mints a document
@@ -536,10 +565,11 @@ impl KeldNavigationOwner {
             );
             return;
         }
-        self.ivars()
-            .actual_load
-            .borrow_mut()
-            .replace(NativeLoad { context, witness });
+        self.ivars().actual_load.borrow_mut().replace(NativeLoad {
+            context,
+            witness,
+            committed_url: None,
+        });
         self.publish(
             context,
             MacOriginalNavigationFact::Started {
@@ -694,6 +724,7 @@ impl KeldNavigationOwner {
         };
         let attempt = witness.witness.attempt;
         let context = witness.context;
+        let committed_url = witness.committed_url;
         drop(expected);
         // SAFETY: UI-owned native WKWebView actual committed URL (post-redirect)
         // is corroborated with the selected original entry and source object.
@@ -702,6 +733,15 @@ impl KeldNavigationOwner {
             self.revoke_unexpected();
             return;
         };
+        let url_digest = bounded_native_url_digest(&actual_url);
+        if is_exact_commit_replay(committed_url, url_digest, |stamp| {
+            stamp.attempt == attempt
+                && stamp.native_commit == identity
+                && stamp.source == self.ivars().source.source_id()
+                && self.still_current(MacNativeDocumentStamp(stamp))
+        }) {
+            return;
+        }
         let Ok(actual_url) =
             MacNavigationUrl::capture(&actual_url, &self.ivars().source.retained_credit_account())
         else {
@@ -726,38 +766,7 @@ impl KeldNavigationOwner {
         );
         match result {
             Ok(stamp) if previous != Some(stamp) => {
-                let observed = MacNativeDocumentStamp(stamp);
-                let lease = self.ivars().document.borrow().lease_for(stamp);
-                let Some(lease) =
-                    lease.filter(|lease| lease.belongs_to_source(&self.ivars().source))
-                else {
-                    self.record_native_fail(view, Some(native));
-                    return;
-                };
-                let document = MacNativeDocumentLease(lease);
-                if let Some(hook) = self.ivars().commit_hook.as_ref() {
-                    if let Err(error) = hook(view, observed) {
-                        eprintln!("{error}");
-                        self.record_native_fail(view, Some(native));
-                        return;
-                    }
-                    if !self.still_current(observed) {
-                        self.record_native_fail(view, Some(native));
-                        return;
-                    }
-                }
-                if !document.is_current() || !self.still_current(observed) {
-                    self.record_native_fail(view, Some(native));
-                    return;
-                }
-                self.publish(
-                    context,
-                    MacOriginalNavigationFact::Committed {
-                        stamp: MacNativeDocumentStamp(stamp),
-                        native_url: actual_url,
-                        document,
-                    },
-                );
+                self.publish_validated_commit(view, native, context, stamp, actual_url, url_digest);
             }
             Ok(_) => {}
             Err(_) => {
@@ -804,6 +813,57 @@ impl KeldNavigationOwner {
                 );
             }
         }
+    }
+
+    fn publish_validated_commit(
+        &self,
+        view: &WKWebView,
+        native: &WKNavigation,
+        context: NativeNavigationContext,
+        stamp: NativeCommittedStamp,
+        actual_url: MacNavigationUrl,
+        url_digest: Option<[u8; 32]>,
+    ) {
+        let observed = MacNativeDocumentStamp(stamp);
+        let lease = self.ivars().document.borrow().lease_for(stamp);
+        let Some(lease) = lease.filter(|lease| lease.belongs_to_source(&self.ivars().source))
+        else {
+            self.record_native_fail(view, Some(native));
+            return;
+        };
+        let document = MacNativeDocumentLease(lease);
+        if let Some(load) = self
+            .ivars()
+            .actual_load
+            .borrow_mut()
+            .as_mut()
+            .filter(|load| load.witness.matches(self.ivars().view, native))
+        {
+            load.committed_url = url_digest.map(|digest| (stamp, digest));
+        }
+        if let Some(hook) = self.ivars().commit_hook.as_ref() {
+            if let Err(error) = hook(view, observed) {
+                eprintln!("{error}");
+                self.record_native_fail(view, Some(native));
+                return;
+            }
+            if !self.still_current(observed) {
+                self.record_native_fail(view, Some(native));
+                return;
+            }
+        }
+        if !document.is_current() || !self.still_current(observed) {
+            self.record_native_fail(view, Some(native));
+            return;
+        }
+        self.publish(
+            context,
+            MacOriginalNavigationFact::Committed {
+                stamp: MacNativeDocumentStamp(stamp),
+                native_url: actual_url,
+                document,
+            },
+        );
     }
 
     fn record_native_fail(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
@@ -974,6 +1034,47 @@ mod native_entry_request_tests {
     use super::*;
 
     const ENTRY: &str = "keld-resource://0123456789abcdef0123456789abcdef/index.html";
+
+    #[test]
+    fn replay_bypasses_capture_only_with_same_current_commit_and_bounded_url() {
+        let stamp = 17;
+        let url = [1; 32];
+        let committed = Some((stamp, url));
+        let same_current = |observed| observed == stamp;
+
+        assert!(is_exact_commit_replay(committed, Some(url), same_current));
+        assert!(!is_exact_commit_replay(None, Some(url), same_current));
+        assert!(!is_exact_commit_replay(committed, None, same_current));
+        assert!(!is_exact_commit_replay(
+            committed,
+            Some([2; 32]),
+            same_current,
+        ));
+        assert!(!is_exact_commit_replay(committed, Some(url), |_| false));
+    }
+
+    #[test]
+    fn native_replay_url_digest_uses_bounded_exact_utf16() {
+        let cap = ORIGINAL_WEBAPP_LIMITS.max_url_utf16_units;
+        let at_cap = format!("{}é", "x".repeat(cap - 1));
+        let repeated = NSString::from_str(&at_cap);
+        let digest = bounded_native_url_digest(&repeated).expect("exact cap fits");
+        let mut expected = Sha256::new();
+        for unit in at_cap.encode_utf16() {
+            expected.update(unit.to_le_bytes());
+        }
+        let expected: [u8; 32] = expected.finalize().into();
+        assert_eq!(digest, expected);
+        assert_ne!(
+            bounded_native_url_digest(&NSString::from_str(&format!("{}o", "x".repeat(cap - 1)))),
+            Some(digest),
+        );
+        assert_eq!(
+            bounded_native_url_digest(&NSString::from_str(&(at_cap + "x"))),
+            None,
+        );
+        assert_eq!(bounded_native_url_digest(&NSString::from_str("")), None);
+    }
 
     fn native_absolute(entry: &str) -> Option<Retained<NSString>> {
         NSURL::URLWithString(&NSString::from_str(entry))?.absoluteString()

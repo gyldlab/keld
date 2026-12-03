@@ -599,6 +599,42 @@ impl WindowRegistry {
             y,
         })
     }
+    #[cfg(target_os = "macos")]
+    pub(super) fn has_adoptable_window(&self, owner: WindowOwner) -> bool {
+        self.entries
+            .values()
+            .any(|entry| entry.adoptable_for(owner))
+    }
+
+    /// Reuse the first survivor's immutable image after revalidating its source.
+    #[cfg(target_os = "macos")]
+    pub(super) fn adopt_with_original_preload(
+        &mut self,
+        owner: WindowOwner,
+        selection: &std::sync::Arc<super::original_webapp::OriginalLoadSelection>,
+        additional_arguments: &[String],
+    ) -> Result<CreateOutcome, WindowError> {
+        self.require_ready()?;
+        let entry = self
+            .entries
+            .values_mut()
+            .find(|entry| entry.adoptable_for(owner))
+            .ok_or(WindowError::OriginalSourceUnavailable)?;
+        let existing = entry
+            .original_selection
+            .as_ref()
+            .ok_or(WindowError::OriginalSourceUnavailable)?;
+        if !std::sync::Arc::ptr_eq(&existing.selection, selection)
+            || existing.selection.window_key() != selection.window_key()
+            || existing.preload_image.additional_arguments() != additional_arguments
+            || existing.preload_image.versions() != selection.runtime_versions()
+        {
+            return Err(WindowError::OriginalSourceUnavailable);
+        }
+        entry.adoptable = false;
+        Ok(CreateOutcome::Adopted(entry.window))
+    }
+
     /// Exact image/source association for the same entry the existing Create
     /// owner admitted. The caller prepared immutable bytes before this method.
     #[cfg(target_os = "macos")]
