@@ -106,9 +106,8 @@ GH-527 owns Worker lifecycle. No architecture deviation is selected.
   - **At-risk precondition:** The installed artifacts pass the Node cold-import probe.
   - **Expected RED:** The existing release-build test detects an option read before typed refusal.
 
-Open follow-up for the GH1301 CI owner: criterion 1 requires pinned tools, but the hosted Bun test lane runs this packed-consumer test with the runner-provided `node` and `npm`; no
-workflow pins Node (`setup-node` and `node-version` appear nowhere in `.github/workflows/*.yml`). Bun (1.4.4) and the compiler (lockfile `typescript` 7.0.2) are pinned. Hosted Node
-and npm evidence is therefore unpinned and is not claimed pinned here until that owner pins Node with a SHA-pinned setup step or scopes Node out of the lane.
+Hosted `bun-test` uses a SHA-pinned `actions/setup-node` with Node 26.10.0. Bun 1.4.4 and the lockfile compiler (TypeScript 7.0.2) are also pinned. The Node pin does not
+establish an exact-head pass, qualify npm independently, or qualify other platforms.
 
 ## 4. Design
 
@@ -187,7 +186,7 @@ reconciliation). Open: independent security/memory review on the exact final dif
 - Historical checklist state: open.
 
 Reconcile separately owned Node prerequisite, routed gates and integration evidence before merge. Done: the Node prerequisite (fcf013a8, PR #1289) is merged here and criterion 7
-records its result. Open: the §8 gates, hosted `CI required` at the final head, and the unpinned Node/npm follow-up under §3.
+records its result. Open: the §8 gates, hosted `CI required` at the final head, and the remaining hosted evidence under §3.
 
 ## 7. Test plan & evidence
 
@@ -210,8 +209,7 @@ No performance claim. Architecture 01 §5 Source and memory budgets require qual
 
 ## 10. Open questions, blockers & unknowns
 
-None for the admitted design. Installed-graph Source qualification (criterion 6) is an acceptance hold, not a design decision. Pinning Node in hosted CI (§3 follow-up) belongs to
-the GH1301 CI owner.
+None for the admitted design. Installed-graph Source qualification (criterion 6) is an acceptance hold, not a design decision. The hosted Node pin is present; exact-head and npm qualification remain separate.
 
 ### B-1: Installed-graph Source qualification
 
@@ -224,5 +222,5 @@ the GH1301 CI owner.
 
 - **Status:** open
 - **Owner:** GH1301 CI owner.
-- **Impact:** The existing criterion 1 pinned-tools and criterion 7 hosted qualification limits remain.
-- **Check:** Pin Node with a SHA-pinned setup step or scope Node out of the lane, as already required above.
+- **Impact:** The Node 26.10.0 pin is present. Exact-head hosted results, npm qualification, and remaining platform evidence are separate.
+- **Check:** Record the packed-consumer result and actual Node and npm versions on the final hosted head. Do not infer npm or platform qualification from the Node pin.
