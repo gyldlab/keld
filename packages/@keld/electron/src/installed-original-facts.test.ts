@@ -48,8 +48,9 @@ function observed(value: unknown) {
   expect(child.exitCode).toBe(0);
   const lines = child.stdout.toString().split("\n");
   expect(lines).toContain("GH1404_ORIGINAL_DEPENDENCY_STARTED");
-  const line = lines
-    .find((value) => value.startsWith("GH1404_ORIGINAL_FACTS "));
+  const line = lines.find((value) =>
+    value.startsWith("GH1404_ORIGINAL_FACTS "),
+  );
   expect(line).toBeDefined();
   return JSON.parse(line!.slice("GH1404_ORIGINAL_FACTS ".length));
 }

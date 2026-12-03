@@ -100,7 +100,11 @@ if (mode !== "pre-ready") await ready;
 assert.ok(handlers);
 if (mode === "same-drain" || mode === "same-drain-retired") {
   if (mode === "same-drain") {
-    assert.equal(before, 1, "the same-drain intent reaches the Quit owner once");
+    assert.equal(
+      before,
+      1,
+      "the same-drain intent reaches the Quit owner once",
+    );
     await requestObserved;
     assert.equal(requests, 1);
     assert.ok(resolveClose);
