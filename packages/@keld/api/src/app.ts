@@ -21,14 +21,18 @@ import type {
   SaveDialogOptions,
 } from "./dialog.generated.ts";
 import {
+  DEFAULT_RING_BYTES,
+  DEFAULT_RING_RECORDS,
   hostLaunchFacts,
   linkError,
   nativeFacadeBootSelected,
   runtimeProcessFactsSelected,
   stateFreeze,
   stateMap,
+  stateMapClear,
   stateMapDelete,
   stateMapSet,
+  stateMapSize,
   stateMapValues,
 } from "@keld/kipc";
 import type {
@@ -210,7 +214,22 @@ let readyWaiters: ReadyWaiter[] = [];
  */
 let linkPromise: Promise<LifecycleLink> | undefined;
 let connectedLink: LifecycleLink | undefined;
-let pendingNativeQuit: LifecycleLink | undefined;
+type NativeIntent =
+  | { kind: "quit-requested" | "reopen-requested" }
+  | { kind: "open-file-requested"; path: string };
+// Only the raw-Ready/public-Ready gap can retain intents. Bound this slice by
+// the existing WorkerLink ring budgets; no replay of an ended session.
+const pendingNativeIntents = stateMap<number, NativeIntent>();
+let pendingNativeSession: LifecycleLink | undefined;
+let pendingNativeBytes = 0;
+let pendingNativeQuit = false;
+
+function clearPendingNativeIntents(): void {
+  stateMapClear(pendingNativeIntents);
+  pendingNativeSession = undefined;
+  pendingNativeBytes = 0;
+  pendingNativeQuit = false;
+}
 
 let nextListenerId = 1;
 type ObservedLifecycleEvent =
@@ -292,9 +311,13 @@ function onHostReady(): void {
     const waiters = readyWaiters;
     readyWaiters = [];
     for (const waiter of waiters) waiter.resolve();
-    const pendingQuit = pendingNativeQuit;
-    pendingNativeQuit = undefined;
-    if (pendingQuit) onHostQuitRequested(pendingQuit);
+    const pendingSession = pendingNativeSession;
+    const pending = stateMapValues(pendingNativeIntents);
+    clearPendingNativeIntents();
+    if (pendingSession) {
+      for (let index = 0; index < pending.length; index += 1)
+        dispatchNativeIntent(pendingSession, pending[index]!);
+    }
     // Late Electron imports get a one-shot authenticated mirror catch-up.
     for (const catchUp of [...readyWindowCatchUps]) {
       setImmediate(() => safelyCatchUpWindow(catchUp));
@@ -334,38 +357,71 @@ function dispatchObservedLifecycle(
 function onLastWindowClosed(): void {
   dispatchObservedLifecycle("last-window-closed");
 }
-function onHostQuitRequested(session: LifecycleLink): void {
+function receiveNativeIntent(
+  session: LifecycleLink,
+  intent: NativeIntent,
+): void {
   if (currentOriginalWindowSession(hostReady || nativeReadyQueued) !== session)
     return;
   if (!hostReady) {
-    // The link has authenticated Ready, but public Ready is not published.
-    // Retain only this session's coalesced intent until publication.
-    pendingNativeQuit = session;
+    // Only Quit coalesces. Reopen and file-open retain their authenticated
+    // arrival order and payloads, including multiple distinct file requests.
+    if (pendingNativeSession !== session) clearPendingNativeIntents();
+    if (intent.kind === "quit-requested" && pendingNativeQuit) return;
+    const count = stateMapSize(pendingNativeIntents);
+    // UTF-8 costs at most three bytes per UTF-16 code unit; include the
+    // lifecycle tag and bounded postcard length/header allowance.
+    const bytes =
+      8 + (intent.kind === "open-file-requested" ? intent.path.length * 3 : 0);
+    if (
+      count >= DEFAULT_RING_RECORDS ||
+      pendingNativeBytes + bytes > DEFAULT_RING_BYTES
+    ) {
+      failReadyWaiters(
+        linkError(
+          "KELD-IPC-026",
+          "native lifecycle intents exceeded the Ready gap budget",
+        ),
+      );
+      session.close();
+      return;
+    }
+    pendingNativeSession = session;
+    stateMapSet(pendingNativeIntents, count, intent);
+    pendingNativeBytes += bytes;
+    if (intent.kind === "quit-requested") pendingNativeQuit = true;
     return;
   }
-  dispatchObservedLifecycle(
-    "quit-requested",
-    () =>
-      connectedLink === session && currentOriginalWindowSession() === session,
-  );
+  dispatchNativeIntent(session, intent);
 }
-function onHostReopenRequested(session: LifecycleLink): void {
-  dispatchObservedLifecycle(
-    "reopen-requested",
-    () =>
-      connectedLink === session && currentOriginalWindowSession() === session,
-  );
-}
-function onHostOpenFileRequested(session: LifecycleLink, path: string): void {
-  for (const listener of stateMapValues(nativeOpenFileListeners)) {
-    if (connectedLink !== session || currentOriginalWindowSession() !== session)
-      return;
+function dispatchNativeIntent(
+  session: LifecycleLink,
+  intent: NativeIntent,
+): void {
+  const current = () =>
+    connectedLink === session && currentOriginalWindowSession() === session;
+  if (intent.kind !== "open-file-requested") {
+    dispatchObservedLifecycle(intent.kind, current);
+    return;
+  }
+  const listeners = stateMapValues(nativeOpenFileListeners);
+  for (let index = 0; index < listeners.length; index += 1) {
+    if (!current()) return;
     try {
-      listener(path);
+      listeners[index]!(intent.path);
     } catch {
       /* isolate app callbacks */
     }
   }
+}
+function onHostQuitRequested(session: LifecycleLink): void {
+  receiveNativeIntent(session, { kind: "quit-requested" });
+}
+function onHostReopenRequested(session: LifecycleLink): void {
+  receiveNativeIntent(session, { kind: "reopen-requested" });
+}
+function onHostOpenFileRequested(session: LifecycleLink, path: string): void {
+  receiveNativeIntent(session, { kind: "open-file-requested", path });
 }
 /** @internal Actual Host original-app reopen intent. */
 export function onNativeReopenRequested(listener: () => void): Unsubscribe {
@@ -401,7 +457,7 @@ export function onNativeQuitRequested(listener: () => void): Unsubscribe {
   return observeLifecycle("quit-requested", listener);
 }
 function failReadyWaiters(err: Error): void {
-  pendingNativeQuit = undefined;
+  clearPendingNativeIntents();
   linkDead = err;
   const waiters = readyWaiters;
   readyWaiters = [];
@@ -439,7 +495,7 @@ function ensureLink(): Promise<LifecycleLink> {
       onOpenFileRequested: onHostOpenFileRequested,
       onConnected: (session) => {
         connectedLink = session;
-        if (pendingNativeQuit !== session) pendingNativeQuit = undefined;
+        if (pendingNativeSession !== session) clearPendingNativeIntents();
       },
       onWindowFact,
       onApplicationCall: dispatchApplicationCall,
