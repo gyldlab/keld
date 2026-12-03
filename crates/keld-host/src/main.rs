@@ -388,8 +388,10 @@ fn forward_untrusted_guardian_output(
     // Guardian-captured Bun bytes share the Host's inherited stderr at `keld
     // dev`. Without framing, a Bun program can print an identical GH480 JSONL
     // row with no Menu CALL and fool a Host-only acceptance oracle. Keep
-    // forwarding on the same approved stderr path. Ordinary plain-text app
-    // logs (including native acceptance markers) must stay byte-identical.
+    // forwarding on the same approved stderr path. Plain-text lines within
+    // the 384-byte chunk budget, including their terminator and native
+    // acceptance markers, stay byte-identical. Longer lines are split and
+    // their continuations are prefixed with the Bun output source.
     let prefix: &[u8] = match source {
         "stdout" => b"[bun stdout] ",
         "stderr" => b"[bun stderr] ",
@@ -574,7 +576,14 @@ fn local_guardian_bun_command(
     native_facade: bool,
     app_link: &str,
 ) -> Result<Command, keld_runtime::RuntimeError> {
-    if retained.is_none() {
+    // This factory runs only after the authenticated PREPARED exchange. A
+    // fresh Guardian origin independently performs the complete signed-bundle
+    // and graph admission for its first generation. Only a retained origin
+    // from an earlier generation needs the additional refresh and identity
+    // comparison; repeating the fresh admission here consumes the child
+    // authentication budget before the child can even be spawned.
+    let retained_generation = retained.is_some();
+    if !retained_generation {
         let admitted = match handoff.host_facts.as_deref() {
             Some(text) => {
                 keld_core::app_session::MacLocalGuardianFacts::from_current_exe_with_host_facts(
@@ -591,8 +600,12 @@ fn local_guardian_bun_command(
     facts
         .verify_parent_entry(root, entry, expected_entry.0, expected_entry.1)
         .and_then(|()| facts.verify_parent_integrity(handoff.pins))
-        .and_then(|()| facts.revalidate_generation())
         .map_err(|error| guardian_entry_error(error.to_string()))?;
+    if retained_generation {
+        facts
+            .revalidate_generation()
+            .map_err(|error| guardian_entry_error(error.to_string()))?;
+    }
     if facts.native_facade() != native_facade
         || facts.original_graph() != handoff.host_facts.is_some()
     {
@@ -932,7 +945,7 @@ mod tests {
             }
         }
         // A large UTF-8 application line must not acquire an unframed
-        // continuation when it crosses the 3 KiB atomic-write boundary.
+        // continuation when it crosses the 384-byte chunk boundary.
         let mut captured = AtomicPipeProbe(Vec::new());
         let oversized = format!("{}{forged}\n", "🧵".repeat(2_250));
         forward_untrusted_guardian_output(&mut captured, "stderr", &oversized)
@@ -954,6 +967,26 @@ mod tests {
                 forwarded,
                 plain.as_bytes(),
                 "ordinary {source} bytes changed"
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_guardian_text_only_remains_byte_identical_within_chunk_budget() {
+        for (source, prefix) in [("stdout", "[bun stdout] "), ("stderr", "[bun stderr] ")] {
+            let within_budget = format!("{}\n", "a".repeat(383));
+            let mut forwarded = Vec::new();
+            forward_untrusted_guardian_output(&mut forwarded, source, &within_budget)
+                .expect("within-budget application text");
+            assert_eq!(forwarded, within_budget.as_bytes());
+
+            let oversized = format!("{}b\n", "a".repeat(384));
+            let mut forwarded = Vec::new();
+            forward_untrusted_guardian_output(&mut forwarded, source, &oversized)
+                .expect("oversized application text");
+            assert_eq!(
+                forwarded,
+                format!("{}\n{prefix}b\n", "a".repeat(384)).as_bytes()
             );
         }
     }

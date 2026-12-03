@@ -14,6 +14,8 @@ import {
   getWindowSnapshots,
   hasObservedHostReady,
   onNativeQuitRequested,
+  onNativeReopenRequested,
+  onNativeOpenFileRequested,
 } from "@keld/api/internal/app";
 
 import {
@@ -349,6 +351,26 @@ onNativeQuitRequested(() => {
       /* Diagnostic replacement cannot retry, force Quit or change the actual cause. */
     }
   });
+});
+// Native sources are the actual admitted Tao events, never facade-generated
+// readiness or a user-supplied path. No default operation grants file access.
+onNativeReopenRequested(() => {
+  emit("activate", { preventDefault() {} }, false);
+});
+onNativeOpenFileRequested((path) => {
+  let prevented = false;
+  emit(
+    "open-file",
+    {
+      get defaultPrevented() {
+        return prevented;
+      },
+      preventDefault() {
+        prevented = true;
+      },
+    },
+    path,
+  );
 });
 // `name` and `isPackaged` are defined below as non-enumerable accessors, as
 // Electron defines them; literal getters would be enumerable and make a spread

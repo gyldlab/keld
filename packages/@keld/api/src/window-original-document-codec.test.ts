@@ -10,21 +10,25 @@ import {
 } from "./window-codec.ts";
 import { renderWindowCodecBinding } from "../../kipc/scripts/echo-codegen.ts";
 const window = { id: 7, incarnation: 258n };
-function original(document_generation: number): WindowRequest {
+function original(document_generation: number, close_seq = 3n): WindowRequest {
   return {
     variant: "DestroyOriginalDocument",
     window,
     document_generation,
-  } as WindowRequest;
+    close_seq,
+  };
 }
 test("request8 retains the exact original generation independently of same-window successor", () => {
-  const a = Uint8Array.of(8, 7, 130, 2, 172, 2),
-    b = Uint8Array.of(8, 7, 130, 2, 173, 2);
+  const a = Uint8Array.of(8, 7, 130, 2, 172, 2, 3),
+    b = Uint8Array.of(8, 7, 130, 2, 173, 2, 3);
   expect(encodeWindowRequest(original(300))).toEqual(a);
   expect(decodeWindowRequest(a)).toEqual(original(300));
   expect(encodeWindowRequest(original(301))).toEqual(b);
   expect(decodeWindowRequest(b)).toEqual(original(301));
   expect(a).not.toEqual(b);
+  expect(decodeWindowRequest(encodeWindowRequest(original(300, 4n)))).toEqual(
+    original(300, 4n),
+  );
   // Generic Destroy and genuine physical result retain their established bytes.
   expect(encodeWindowRequest({ variant: "Destroy", window })).toEqual(
     Uint8Array.of(5, 7, 130, 2),
@@ -37,7 +41,7 @@ test("request8 retains the exact original generation independently of same-windo
   });
 });
 test("original selector is a nonzero exact native u32 and rejects malformed/trailing bytes", () => {
-  const max = Uint8Array.of(8, 7, 130, 2, 255, 255, 255, 255, 15);
+  const max = Uint8Array.of(8, 7, 130, 2, 255, 255, 255, 255, 15, 3);
   expect(encodeWindowRequest(original(0xffffffff))).toEqual(max);
   expect(decodeWindowRequest(max)).toEqual(original(0xffffffff));
   for (const generation of [0, -1, 1.5, 0x100000000, NaN, Infinity])
@@ -47,7 +51,8 @@ test("original selector is a nonzero exact native u32 and rejects malformed/trai
   for (const bytes of [
     [8, 7, 130, 2],
     [8, 7, 130, 2, 0],
-    [8, 7, 130, 2, 1, 0],
+    [8, 7, 130, 2, 1],
+    [8, 7, 130, 2, 1, 3, 0],
     [8, 7, 130, 2, 255, 255, 255, 255, 16],
   ])
     expect(() => decodeWindowRequest(Uint8Array.from(bytes))).toThrow(

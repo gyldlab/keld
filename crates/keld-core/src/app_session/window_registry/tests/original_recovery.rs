@@ -99,6 +99,83 @@ fn recovered_count(registry: &WindowRegistry, who: WindowOwner) -> TestResult<us
 }
 
 #[test]
+fn exact_original_survivor_adopts_without_another_preload_reservation() -> TestResult {
+    let mut registry = ready();
+    let CreateOutcome::Build {
+        build,
+        window: first,
+        ..
+    } = registry.create(owner(1), CorrelationId(20), 640, 480, None, None)?
+    else {
+        return Err("fixture expected the first window to build".into());
+    };
+    assert!(matches!(
+        registry.native_built(build, WebviewId(702), snapshot()),
+        super::super::BuildOutcome::Created { .. }
+    ));
+    let (owned, _native, window, _) =
+        registry.fixture_original_document(owner(1), WebviewId(701), Some(false), true)?;
+    let selection = Arc::clone(
+        &registry.entries[&window.id.0]
+            .original_selection
+            .as_ref()
+            .expect("original image belongs to the survivor")
+            .selection,
+    );
+    let budget = selection.preload_budget_fixture();
+    let mut held = Vec::new();
+    while let Ok(reservation) = budget.reserve_window() {
+        held.push(reservation);
+    }
+    assert!(!held.is_empty());
+    let retained = budget.retained_bytes();
+    let path = owned.path().join("app/src/main/electron-preload.js");
+    let selector = path.to_str().ok_or("fixture path")?;
+    assert!(selection.prepare_preload(selector, Vec::new()).is_err());
+
+    registry.role_lost(owner(1), |_| {});
+    let successor = owner(2);
+    registry.subscribe_successor(successor);
+    assert!(registry.has_adoptable_window(successor));
+    assert!(
+        selection
+            .revalidate_preload("/wrong/preload.js", &[])
+            .is_err()
+    );
+    selection.revalidate_preload(selector, &[])?;
+    assert!(matches!(
+        registry.adopt_with_original_preload(successor, &selection, &[]),
+        Err(super::super::WindowError::OriginalSourceUnavailable)
+    ));
+    assert!(
+        matches!(registry.create(successor, CorrelationId(21), 640, 480, None, None)?, CreateOutcome::Adopted(adopted) if adopted == first)
+    );
+    assert!(matches!(
+        registry.adopt_with_original_preload(successor, &selection, &["different".into()]),
+        Err(super::super::WindowError::OriginalSourceUnavailable)
+    ));
+    assert!(registry.has_adoptable_window(successor));
+    assert!(matches!(
+        registry.adopt_with_original_preload(successor, &selection, &[]),
+        Ok(CreateOutcome::Adopted(adopted)) if adopted == window
+    ));
+    assert!(!registry.has_adoptable_window(successor));
+    assert_eq!(budget.retained_bytes(), retained);
+    drop(held);
+    let before_build = budget.retained_bytes();
+    let preload = selection.prepare_preload(selector, Vec::new())?;
+    let call = PendingWindowCall {
+        owner: successor,
+        correlation: CorrelationId(22),
+    };
+    assert!(
+        matches!(registry.create_with_original_preload(call, (640, 480), (None, None), selection, preload)?, CreateOutcome::Build { window: fresh, .. } if fresh != first && fresh != window)
+    );
+    assert!(budget.retained_bytes() > before_build);
+    Ok(())
+}
+
+#[test]
 fn role_loss_retains_finished_physical_document_without_renewing_routes() -> TestResult {
     let mut registry = ready();
     let (_owned, native, window, context) =
@@ -206,10 +283,23 @@ fn recovery_refuses_incomplete_or_pending_effects_before_retirement_normalizes_s
                 registry.admit_original_load(owner(1), CorrelationId(3), window)?;
             }
             "pending-destroy" => {
+                use super::super::CloseOutcome;
+                use keld_ipc::window::CloseVerdict;
+                let CloseOutcome::Requested { close_seq, .. } =
+                    registry.request_close(owner(1), window)?
+                else {
+                    return Err("fixture expected a new close attempt".into());
+                };
+                assert_eq!(
+                    registry.close_reply(owner(1), window, close_seq, CloseVerdict::Veto)?,
+                    CloseOutcome::Vetoed
+                );
                 registry.reserve_original_document_destroy(
                     owner(1),
                     CorrelationId(3),
                     window,
+                    native.document().stamp().observed_generation(),
+                    close_seq,
                     Arc::new(keld_wv::wkwebview::OriginalDocumentDestroyAdmission::new()),
                 )?;
                 registry.cancel_native_admissions(owner(1), |_| {});

@@ -63,6 +63,14 @@ const session = await LifecycleLink.connect("controlled-link", {
     dispatchedSession = current;
     seen.push("quit-requested");
   },
+  onReopenRequested(current) {
+    assert.equal(current, session);
+    seen.push("reopen-requested");
+  },
+  onOpenFileRequested(current, path) {
+    assert.equal(current, session);
+    seen.push("open-file:" + path);
+  },
   onLinkDead() {
     throw new Error("unexpected link death");
   },
@@ -70,6 +78,14 @@ const session = await LifecycleLink.connect("controlled-link", {
 const channel = transport.LIFECYCLE_CHANNEL;
 const apply = (bytes: Uint8Array) => appliers.get(channel)?.(bytes);
 const dispatch = (bytes: Uint8Array) => listeners.get(channel)?.(bytes);
+const openFile = Buffer.concat([
+  Uint8Array.of(4),
+  transport.encodePostcardString("/private/tmp/owned.drawio"),
+]);
+apply(Uint8Array.of(3));
+dispatch(Uint8Array.of(3));
+apply(openFile);
+dispatch(openFile);
 apply(Uint8Array.of(2));
 dispatch(Uint8Array.of(2));
 assert.deepEqual(seen, [], "pre-Ready intent cannot invoke an endpoint");
@@ -86,13 +102,31 @@ assert.equal(
 apply(Uint8Array.of(1));
 dispatch(Uint8Array.of(1));
 assert.deepEqual(seen, ["ready", "quit-requested", "last-window"]);
+apply(Uint8Array.of(3));
+dispatch(Uint8Array.of(3));
+apply(openFile);
+dispatch(openFile);
+assert.deepEqual(seen, [
+  "ready",
+  "quit-requested",
+  "last-window",
+  "reopen-requested",
+  "open-file:/private/tmp/owned.drawio",
+]);
 for (const malformed of [
-  Uint8Array.of(3),
+  Uint8Array.of(4),
+  Uint8Array.of(5),
   Uint8Array.of(2, 0),
   Uint8Array.of(0x82, 0),
 ])
   assert.throws(() => apply(malformed), /KELD-IPC-003/);
 admission = false;
+const beforeRetirement = [...seen];
+apply(Uint8Array.of(3));
+dispatch(Uint8Array.of(3));
+apply(openFile);
+dispatch(openFile);
+assert.deepEqual(seen, beforeRetirement);
 apply(Uint8Array.of(2));
 dispatch(Uint8Array.of(2));
 assert.equal(

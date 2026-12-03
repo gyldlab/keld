@@ -91,6 +91,45 @@ test("GH480 native role labels use only actual pre-entry Host launch metadata", 
   ]);
 });
 
+test("GH480 native role labels preserve literal replacement characters in app names", () => {
+  const name = "Finance $& Ops";
+  const facts = {
+    schema: 1,
+    kind: "development",
+    name,
+    root: "/qualified-stage",
+  };
+  const child = Bun.spawnSync({
+    cmd: [
+      process.execPath,
+      "--no-install",
+      "--no-env-file",
+      `--define=__KELD_HOST_LAUNCH_FACTS__:${JSON.stringify(facts)}`,
+      `--preload=${fileURLToPath(new URL("../../kipc/src/transport.ts", import.meta.url))}`,
+      "-e",
+      `import { Menu } from ${JSON.stringify(fileURLToPath(new URL("./menu.ts", import.meta.url)))}; const m=Menu.buildFromTemplate([{role:'hide'},{role:'quit'}]); console.log(JSON.stringify(m.items.map(i=>i.label)));`,
+    ],
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 4000,
+  });
+  expect(child.exitCode, child.stderr.toString()).toBe(0);
+  expect(JSON.parse(child.stdout.toString())).toEqual([
+    `Hide ${name}`,
+    `Quit ${name}`,
+  ]);
+});
+
+test("GH480 count-first menu snapshot still rejects unsupported array entries", () => {
+  const normal = [{ label: "valid" }];
+  expect(Menu.buildFromTemplate(normal).items).toHaveLength(1);
+  const extra = Object.assign([...normal], { extra: true });
+  const hidden = Object.defineProperty([...normal], "0", { enumerable: false });
+  for (const invalid of [extra, hidden]) {
+    expect(() => Menu.buildFromTemplate(invalid)).toThrow(MenuTemplateError);
+  }
+});
+
 test("GH480 both original macOS template variants construct all source menus, roles and initial checkbox states", () => {
   const child = Bun.spawnSync({
     cmd: [

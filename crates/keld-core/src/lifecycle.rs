@@ -124,7 +124,7 @@ impl<W: Write + Send + AppLinkDeadlines + 'static> LifecycleSession<W> {
         if self.ready {
             return Ok(());
         }
-        self.write_event(LifecycleEvent::Ready)?;
+        self.write_event(&LifecycleEvent::Ready)?;
         self.ready = true;
         Ok(())
     }
@@ -146,7 +146,7 @@ impl<W: Write + Send + AppLinkDeadlines + 'static> LifecycleSession<W> {
         }
         self.windows -= 1;
         if self.windows == 0 {
-            self.write_event(LifecycleEvent::LastWindowClosed)?;
+            self.write_event(&LifecycleEvent::LastWindowClosed)?;
         }
         Ok(())
     }
@@ -171,8 +171,8 @@ impl<W: Write + Send + AppLinkDeadlines + 'static> LifecycleSession<W> {
         }
     }
 
-    fn write_event(&self, event: LifecycleEvent) -> Result<(), IpcError> {
-        let payload = encode(&event)?;
+    fn write_event(&self, event: &LifecycleEvent) -> Result<(), IpcError> {
+        let payload = encode(event)?;
         let mut guard = self.writer.lock().map_err(|_| IpcError::Protocol {
             detail: "lifecycle writer lock poisoned",
         })?;

@@ -155,7 +155,12 @@ export interface IpcMainDeliveryOwner {
   ): Promise<void>;
   /** Existing exact close attempt settlement; never derives a generation from
    * the latest mirror or infers Host acceptance from a local dialog Promise. */
-  awaitCloseVeto(window: WindowRef, current: () => boolean): Promise<void>;
+  captureCloseSeq(window: WindowRef): bigint | undefined;
+  awaitCloseVeto(
+    window: WindowRef,
+    closeSeq: bigint,
+    current: () => boolean,
+  ): Promise<void>;
   report(error: unknown): void;
 }
 interface OriginalIpcDocumentOperation {
@@ -269,15 +274,25 @@ export function installIpcMainDelivery(owner: IpcMainDeliveryOwner): void {
     // The event capability captures native selectors before application code.
     // Weak ownership follows the retained event; it is not a native registry or
     // a successor-document authority. Generic BrowserWindow.destroy is separate.
-    const originalRequest = stateFreeze({
-      variant: "DestroyOriginalDocument" as const,
-      window: stateFreeze({ id: ref.id, incarnation: ref.incarnation }),
-      document_generation: navigation,
+    const originalWindow = stateFreeze({
+      id: ref.id,
+      incarnation: ref.incarnation,
     });
+    const closeSeq = owner.captureCloseSeq(originalWindow);
+    const originalRequest =
+      closeSeq === undefined
+        ? undefined
+        : stateFreeze({
+            variant: "DestroyOriginalDocument" as const,
+            window: originalWindow,
+            document_generation: navigation,
+            close_seq: closeSeq,
+          });
     let teardown: Promise<void> | undefined;
     const destroy = (): Promise<void> => {
       if (teardown !== undefined) return teardown;
-      if (!eligible()) teardown = Promise.reject(originalCloseRefused());
+      if (!originalRequest || !eligible())
+        teardown = Promise.reject(originalCloseRefused());
       else {
         try {
           teardown = owner.destroyOriginalDocument(originalRequest, eligible);
@@ -292,10 +307,15 @@ export function installIpcMainDelivery(owner: IpcMainDeliveryOwner): void {
     let vetoWait: Promise<void> | undefined;
     const awaitCloseVeto = (): Promise<void> => {
       if (vetoWait !== undefined) return vetoWait;
-      if (!eligible()) return Promise.reject(originalCloseRefused());
+      if (!originalRequest || !eligible())
+        return Promise.reject(originalCloseRefused());
       let source: Promise<void>;
       try {
-        source = owner.awaitCloseVeto(originalRequest.window, eligible);
+        source = owner.awaitCloseVeto(
+          originalRequest.window,
+          originalRequest.close_seq,
+          eligible,
+        );
       } catch (error) {
         return Promise.reject(error);
       }

@@ -1,4 +1,4 @@
-//! macOS native Quit cancellation until a renderer-owned veto path is qualified.
+//! macOS native Quit intent bridge; AppKit termination remains canceled.
 //!
 //! Tao 0.35.3 installs `TaoAppDelegateParent` and observes will-terminate, but has
 //! no should-terminate hook. Its dock API reads that same delegate's auxState.
@@ -95,10 +95,8 @@ impl NativeQuitBridge {
             .then(|| error("could not dispatch the native request to its live UI loop"))
     }
 
-    /// Retire the posted Quit intent so later OS requests can be diagnosed.
-    /// A native close request cannot prove that the legacy renderer accepted
-    /// its close, so no window is touched until GH451's veto owner is qualified.
-    pub(super) fn retain_unqualified_quit(&self) {
+    /// Clear the coalescing latch when the UI loop consumes an OS Quit intent.
+    pub(super) fn consume_intent(&self) {
         self.owner.pending.set(false);
     }
 }

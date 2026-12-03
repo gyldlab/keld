@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Native SDK oracle for GH-1404's Python process birth/ownership census."""
+import os
+import selectors
 import ctypes, pathlib, subprocess, sys, tempfile, time
 from dataclasses import replace
 from unittest import TestCase
@@ -22,6 +24,25 @@ int main(int argc, char **argv) { if (argc != 2) return 2;
       (unsigned long long)b.pbi_start_tvsec, (unsigned long long)b.pbi_start_tvusec, path);
 }
 """
+def await_ready(child: subprocess.Popen, seconds: float = 5) -> None:
+    assert child.stdout is not None, "identity child has no stdout"
+    expected = b"READY\n"
+    received = b""
+    deadline = time.monotonic() + seconds
+    with selectors.DefaultSelector() as selector:
+        selector.register(child.stdout, selectors.EVENT_READ)
+        while len(received) < len(expected):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise TimeoutError("identity child READY deadline exceeded")
+            chunk = os.read(child.stdout.fileno(), len(expected) - len(received))
+            if not chunk:
+                raise RuntimeError("identity child exited before READY")
+            received += chunk
+            if not expected.startswith(received):
+                raise RuntimeError(f"identity child sent an invalid READY record: {received!r}")
+
+
 def main() -> None:
     assert sys.platform == "darwin", "test requires the native macOS SDK"
     with patch.object(smoke.os, "kill", side_effect=PermissionError("protected process")):
@@ -36,7 +57,7 @@ def main() -> None:
             ' os.execv("/bin/cat", ["/bin/cat"])'],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         try:
-            assert child.stdout and child.stdout.readline() == b"READY\n"
+            await_ready(child)
             result = subprocess.run([str(binary), str(child.pid)], capture_output=True,
                 text=True, check=True, timeout=10).stdout.strip().split(maxsplit=11)
             size, *numbers, path = result
@@ -50,7 +71,8 @@ def main() -> None:
             old_seconds = subprocess.check_output([
                 "/bin/ps", "-p", str(pid), "-o", "lstart="], text=True, timeout=5).strip()
             assert int(time.mktime(time.strptime(old_seconds, "%a %b %d %H:%M:%S %Y"))) == sec
-            assert usec != 0 and sec * 1_000_000 != sec * 1_000_000 + usec
+            # Whole-second births are valid; the next comparison changes the fraction.
+            assert 0 <= usec < 1_000_000
             for changed in (replace(fact, start=f"{sec + 1}.{usec:06d}"),
                             replace(fact, start=f"{sec}.{(usec + 1) % 1_000_000:06d}"),
                             replace(fact, uid=uid + 1), replace(fact, ppid=ppid + 1),
@@ -104,7 +126,12 @@ def main() -> None:
         finally:
             assert child.stdin
             child.stdin.close()
-            child.wait(timeout=5)
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+                raise
         assert not smoke.current_birth_alive(fact)
         # ps can finish before proc_pidinfo: ESRCH proves the candidate exited.
         assert smoke.definitely_exited(pid)

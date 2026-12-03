@@ -2785,7 +2785,10 @@ fn run_app(
             Ok::<_, HostAppError>(prepared.with_runtime_versions(versions.clone()))
         })
         .transpose()?;
-
+    // The installed original source belongs to Core's managed-window router,
+    // not Wv's legacy initial-resource slot. Preserve that exact admission for
+    // the UI-loop native lifecycle route before transferring source custody.
+    let original_lifecycle_admitted = original_selection.is_some();
     let (window_commands_tx, window_commands_rx) = mpsc::channel();
     let main_thread = objc2::MainThreadMarker::new().ok_or_else(|| {
         app_detail(
@@ -2976,7 +2979,7 @@ fn run_app(
         window_commands_rx,
         window_events_tx,
         primary_view,
-        ready_trigger,
+        (ready_trigger, original_lifecycle_admitted),
         &mut |main_thread, anchor, dialog_parent, request_close, stopping| {
             if let Err(error) = presentation_router.window_main_owner_stopping(stopping) {
                 let detail = error.to_string();
@@ -5398,6 +5401,8 @@ fn coordinate_window_events(
                 nonce,
                 outcome,
             } => router.dialog_native_finished(attempt, nonce, outcome),
+            #[cfg(target_os = "macos")]
+            AppWindowEvent::MacNativeQuitRequested => router.request_original_native_quit(),
             AppWindowEvent::LastWindowClosed if router.windows.is_none() => {
                 router.signal_last_window_closed().map(drop)
             }
@@ -6881,11 +6886,11 @@ impl PrimaryRouterHandle {
                 return Ok(());
             }
             if self.recovery_armed.load(Ordering::Acquire) {
-                self.write_event_guarded(LifecycleEvent::Ready)?;
+                self.write_event_guarded(&LifecycleEvent::Ready)?;
                 self.window_ready.store(true, Ordering::Release);
                 return Ok(());
             }
-            if let Err(error) = self.write_event_guarded(LifecycleEvent::Ready) {
+            if let Err(error) = self.write_event_guarded(&LifecycleEvent::Ready) {
                 self.guardian.deny_recovery();
                 return Err(error.into());
             }
@@ -6932,7 +6937,7 @@ impl PrimaryRouterHandle {
     fn signal_last_window_closed(&self) -> Result<Instant, HostAppError> {
         let _transition = self.shutdown.transition_guard();
         self.last_window_closed.store(true, Ordering::Release);
-        self.write_event_guarded(LifecycleEvent::LastWindowClosed)?;
+        self.write_event_guarded(&LifecycleEvent::LastWindowClosed)?;
         Ok(Instant::now())
     }
 
@@ -7691,8 +7696,8 @@ impl PrimaryRouterHandle {
 
     // Caller retains shutdown.transition through the write and any admission
     // command that must precede a terminal claim.
-    fn write_event_guarded(&self, event: LifecycleEvent) -> Result<(), PrimaryGenerationFailure> {
-        let payload = encode(&event).map_err(|source| app_ipc("lifecycle event", &source))?;
+    fn write_event_guarded(&self, event: &LifecycleEvent) -> Result<(), PrimaryGenerationFailure> {
+        let payload = encode(event).map_err(|source| app_ipc("lifecycle event", &source))?;
         let mut current = self
             .current
             .lock()
@@ -7731,25 +7736,27 @@ impl PrimaryRouterHandle {
     }
 
     #[cfg(target_os = "macos")]
-    fn retire_auth_for_quit(&self, attempt: u32) -> Result<(), HostAppError> {
-        self.auth.as_ref().map_or(Ok(()), |auth| {
-            let retired = (|| {
-                let mut current = self
-                    .current
-                    .lock()
-                    .map_err(|_| app_detail("auth Quit", "generation lock poisoned"))?;
-                self.answer_pending_calls_locked(
-                    &mut current,
-                    attempt,
-                    &CallError::generation_retired(),
-                );
-                auth.retire(attempt)
-            })();
-            // Close physical admission even when the caller bookkeeping failed.
+    fn retire_pending_for_quit(&self, attempt: u32) -> Result<(), HostAppError> {
+        let retired = (|| {
+            let mut current = self
+                .current
+                .lock()
+                .map_err(|_| app_detail("pending calls at Quit", "generation lock poisoned"))?;
+            self.answer_pending_calls_locked(
+                &mut current,
+                attempt,
+                &CallError::generation_retired(),
+            );
+            self.auth
+                .as_ref()
+                .map_or(Ok(()), |auth| auth.retire(attempt))
+        })();
+        if let Some(auth) = &self.auth {
+            // Close physical admission even when caller bookkeeping failed.
             // Native stop/poll remains the sole proof of physical drain.
             auth.stop_tail();
-            retired
-        })
+        }
+        retired
     }
 
     fn lifecycle_quit(
@@ -7871,7 +7878,7 @@ impl PrimaryRouterHandle {
         }
         window_end?;
         #[cfg(target_os = "macos")]
-        let auth_retirement = self.retire_auth_for_quit(attempt);
+        let auth_retirement = self.retire_pending_for_quit(attempt);
         #[cfg(not(target_os = "macos"))]
         let auth_retirement = Ok(());
         if let Err(fs_error) = self.quiesce_and_drain_fs() {
@@ -8349,10 +8356,10 @@ impl PrimaryRouterHandle {
             // window delivery. Start the reader only after replay, so a call
             // cannot overtake Ready or observe the same Close via both paths.
             if self.window_ready.load(Ordering::Acquire) {
-                self.write_event_guarded(LifecycleEvent::Ready)?;
+                self.write_event_guarded(&LifecycleEvent::Ready)?;
             }
             if self.windows.is_none() && self.last_window_closed.load(Ordering::Acquire) {
-                self.write_event_guarded(LifecycleEvent::LastWindowClosed)?;
+                self.write_event_guarded(&LifecycleEvent::LastWindowClosed)?;
             }
         }
         let handle = self.clone();
@@ -9258,7 +9265,14 @@ fn read_primary_frames(
         let frame = match frame {
             Ok(Some(frame)) => frame,
             Ok(None) => {
-                if handle.shutdown.cause() == SESSION_CLI_LEASE_LOST {
+                // Reservation publishes the reader stop before the claimant can
+                // publish acceptance. Sample after that transition, but release
+                // the guard before the tail takes it for its own work.
+                let cause = {
+                    let _transition = handle.shutdown.transition_guard();
+                    handle.shutdown.cause()
+                };
+                if cause == SESSION_CLI_LEASE_LOST {
                     handle.cli_lease_lost()?;
                 }
                 return Ok(());

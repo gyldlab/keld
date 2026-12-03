@@ -9,10 +9,22 @@ module order separately. They do not replace this installed launch.
 1. Use the current `keld create` output and the existing approved renderer/policy
    fixture. Copy `main.ts`, `early.ts` and `ready-witness.ts` into `src/`.
    The test driver writes `src/witness-config.ts` with one literal export:
-   `readyWitnessConfig = { directory, nonce } as const`. Use a new, empty,
-   driver-owned evidence directory and a fresh 64-character lowercase hex nonce.
-   The witness configuration is test observation data, never production launch
-   facts, an environment carrier or an extra app argument.
+   `export const readyWitnessConfig = { directory, nonce, allowedRoot, deniedFile } as const;`
+   Use a new, empty, driver-owned witness directory (absolute path) and a fresh
+   64-character lowercase hex nonce. The existing
+   `macos_local_package_launch_facts.py` driver also stages two separate,
+   disposable directories under its evidence root:
+   - `allowedRoot`: absolute path to `broker-allowed`, with a real
+     `sentinel.txt` containing `GH1404_ALLOWED_SENTINEL` followed by a newline.
+   - `deniedFile`: absolute path to the real `broker-denied/sentinel.txt`,
+     containing `GH1404_DENIED_SENTINEL` followed by a newline. This is outside
+     the test application's granted scope.
+
+   Use the driver's existing test policy: only `allowedRoot/**` is granted for
+   application file reads and writes. Keep the denied sentinel outside that
+   scope; a missing file is not evidence of a permission refusal. The witness
+   configuration is test observation data, never production launch facts,
+   an environment carrier or an extra app argument.
 2. Stage the current framework production `src/` files and `package.json` for
    `@keld/electron`, `@keld/api` and `@keld/kipc` below
    `node_modules/@keld/<package>/`. Preserve the package layout. Exclude test files,
@@ -45,7 +57,11 @@ Compare the full JSON against the copied app location, the independently read
 sealed metadata, the actual Host/Guardian/Bun process census and the input Bun
 digest. Before requesting Quit, require the atomic `<pid>.json` witness in that
 directory. It is written only after actual `app.whenReady()`, `app.isReady()` and
-all fact assertions, through an exclusive mode-0600 partial file followed by rename.
+all fact assertions and the broker controls: successful allowed read and write,
+`KELD-GUARD002` for both out-of-scope operations, and a healthy allowed read after
+the denials. The driver independently checks that the denied sentinel has not
+changed. The witness is published through an exclusive mode-0600 partial file
+followed by rename.
 Its exact shape is `{nonce,pid,ppid,ready:true,facts}`; `facts` is the full
 BEFORE_READY record. Bind PID/parent PID to independently observed live process
 identities and require the unique nonce. Also require the native window. Guardian

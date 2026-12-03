@@ -19,8 +19,9 @@ After that receipt, the bounded production implementation belongs only in:
 `src/index.ts` already shares the dialog object. GH478's existing
 Native/Core/WV owners and generated dialog codec are consumed unchanged;
 this consumer does not implement the missing parentless/hidden fallback.
-The mapped GH477 test/corpus may change only after its declared real
-native proof; source-only tests cannot qualify a broader cell.
+The mapped GH477 test may change to verify the current source refusal.
+Keep the cell expected-fail until its declared real native proof passes.
+Source-only tests cannot qualify a broader cell.
 
 MUST NOT modify `packages/@keld/kipc/src/transport.ts`, GH527/GH531
 specs, Host/Core/WV/Native production, Guard policy, channel/schema/error
@@ -80,8 +81,9 @@ They control only the LifecycleLink Host seam and establish no native
 click, Guard, visibility, WorkerLink park or physical-cleanup acceptance.
 They were prepared before production and are **unrun** in this amendment.
 
-Keep the existing unsupported-only test unchanged until stronger real
-native positive and negative proof permits its explicit bounded update.
+The mapped test may verify the current typed pre-Ready refusal.
+Keep its expected-fail verdict until the required real native positive and
+negative controls pass.
 A 257-cycle successful-click test does not satisfy S8's 257 local expiries.
 Root owns actual Bun/Cargo/native execution and must retain the observed
 RED, corrected GREEN and independent mutation failures. S2 and S13 remain
@@ -120,7 +122,7 @@ unqualified as stated; no source-only result flips full compatibility.
   - **Positive observable:** Unmodified draw.io dirty text survives Cancel/failed Save; correlate app Save-success ACK to destruction, then independently reopen the saved file and compare modified bytes
   - **Independent negative control:** Treat the app ACK as disk proof, omit immediate preventDefault, cross-bind stale Save or skip the independent file read: fail
 - **AC:** S11
-  - **Positive observable:** GH566 corpus flips only on real Mac pass, frozen lifecycle unchanged
+  - **Positive observable:** The mapped GH477 synchronous cell flips only on a real macOS pass; the GH566 validator and frozen lifecycle manifest remain unchanged
   - **Independent negative control:** Remove mapped test/keep implementing ticket after pass; validator fails
 - **AC:** S12
   - **Positive observable:** exact existing Host/Guardian/link limits, no global buffer growth

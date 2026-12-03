@@ -386,6 +386,8 @@ pub enum RendererBridgeOperation {
     Send {
         /// Exact literal channel.
         channel: String,
+        /// Native original invocation which owns the preflight reservation.
+        invocation_id: u32,
     },
     /// Original app-world consumer completed an addressed event.
     Consumed {
@@ -1863,6 +1865,124 @@ fn handle_message(
     }
 }
 
+enum CompatIngress<F> {
+    Trusted(WvLinkEnvelope, Option<F>),
+    RetainedConsumer(WvLinkEnvelope),
+    RetainedCall(AppWvLinkEnvelope),
+    SourceBound(Result<AppWvLinkEnvelope, WvLinkRejectReason>, Option<F>),
+}
+
+fn route_compat_ingress<F>(
+    role: HandlerRole,
+    text: &str,
+    capture_facts: impl FnOnce() -> Result<Option<F>, WvError>,
+    check_frame: impl FnOnce() -> Result<(), WvError>,
+) -> Result<CompatIngress<F>, WvError> {
+    if role != HandlerRole::App {
+        let facts = capture_facts()?;
+        let envelope = decode_wv_link_for_mode(text.as_bytes(), WvLinkMode::CompatV2)
+            .map_err(|reason| bridge_error(reject_detail(reason)))?;
+        return Ok(CompatIngress::Trusted(envelope, facts));
+    }
+    // Terminal receipts independently prove retained custody. Keep native
+    // frame binding, but do not acquire fresh source-data credit to finish.
+    match decode_app_wv_link(text.as_bytes()) {
+        Ok(AppWvLinkEnvelope::Transport(envelope @ WvLinkEnvelope::Consumed { .. })) => {
+            check_frame()?;
+            Ok(CompatIngress::RetainedConsumer(envelope))
+        }
+        Ok(control @ AppWvLinkEnvelope::CallFinished { .. }) => {
+            check_frame()?;
+            Ok(CompatIngress::RetainedCall(control))
+        }
+        input => Ok(CompatIngress::SourceBound(input, capture_facts()?)),
+    }
+}
+
+#[cfg(test)]
+mod compat_ingress_tests {
+    use super::*;
+
+    const CONSUMED: &str = r#"{"v":2,"kind":"consumed","document":"0123456789abcdef0123456789abcdef","delivery":1,"disposition":{"status":"consumed"}}"#;
+    const FINISHED: &str =
+        r#"{"v":1,"kind":"call-finished","document":"0123456789abcdef0123456789abcdef","call":2}"#;
+
+    #[test]
+    fn typed_app_terminal_receipts_use_only_the_frame_gate() {
+        let frame_checks = std::cell::Cell::new(0);
+        for (input, consumed) in [(CONSUMED, true), (FINISHED, false)] {
+            let selected = route_compat_ingress::<()>(
+                HandlerRole::App,
+                input,
+                || Err(bridge_error("unexpected source-metadata gate")),
+                || {
+                    frame_checks.set(frame_checks.get() + 1);
+                    Ok(())
+                },
+            )
+            .expect("exact typed terminal receipt");
+            assert!(match selected {
+                CompatIngress::RetainedConsumer(WvLinkEnvelope::Consumed { .. }) => consumed,
+                CompatIngress::RetainedCall(AppWvLinkEnvelope::CallFinished {
+                    call: 2, ..
+                }) => !consumed,
+                _ => false,
+            });
+            assert!(
+                route_compat_ingress(
+                    HandlerRole::App,
+                    input,
+                    || Ok(Some(())),
+                    || Err(bridge_error("native frame refused")),
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(frame_checks.get(), 2);
+    }
+
+    #[test]
+    fn trusted_nonterminal_and_malformed_messages_keep_source_gate() {
+        let malformed = FINISHED.replace(r#""call":2"#, r#""call":0"#);
+        let release = FINISHED.replace("call-finished", "release-call");
+        let meta_checks = std::cell::Cell::new(0);
+        for (role, input) in [
+            (HandlerRole::Trusted, CONSUMED),
+            (HandlerRole::Trusted, FINISHED),
+            (HandlerRole::App, release.as_str()),
+            (HandlerRole::App, malformed.as_str()),
+        ] {
+            assert!(
+                route_compat_ingress::<()>(
+                    role,
+                    input,
+                    || {
+                        meta_checks.set(meta_checks.get() + 1);
+                        Err(bridge_error("source metadata refused"))
+                    },
+                    || Ok(()),
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(meta_checks.get(), 4);
+        assert!(matches!(
+            route_compat_ingress(HandlerRole::Trusted, CONSUMED, || Ok(Some(())), || Ok(())),
+            Ok(CompatIngress::Trusted(
+                WvLinkEnvelope::Consumed { .. },
+                Some(())
+            ))
+        ));
+        assert!(matches!(
+            route_compat_ingress(HandlerRole::App, &release, || Ok(Some(())), || Ok(())),
+            Ok(CompatIngress::SourceBound(
+                Ok(AppWvLinkEnvelope::ReleaseCall { .. }),
+                Some(())
+            ))
+        ));
+    }
+}
+
 fn handle_compat_message(
     handler: &KeldScriptMessageHandler,
     webview: &WKWebView,
@@ -1870,37 +1990,40 @@ fn handle_compat_message(
     text: &str,
 ) -> Result<(), WvError> {
     let ivars = handler.ivars();
-    let facts = ivars
-        .app
-        .as_ref()
-        .and_then(|app| app.borrow().document.borrow().source_binding())
-        .map(|source| capture_native_message_facts(frame, webview, &source))
-        .transpose();
-    let facts = facts?;
-    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-    if ivars.role == HandlerRole::App
-        && let Some(facts) = &facts
-    {
-        match fixture_origin_probe(handler, text, facts) {
-            Ok(true) => return Ok(()),
-            Ok(false) => {}
-            Err(error) => return Err(error),
+    let capture_facts = || {
+        ivars
+            .app
+            .as_ref()
+            .and_then(|app| app.borrow().document.borrow().source_binding())
+            .map(|source| capture_native_message_facts(frame, webview, &source))
+            .transpose()
+    };
+    let (input, facts) = match route_compat_ingress(ivars.role, text, capture_facts, || {
+        check_native_message_frame(frame, webview)
+    })? {
+        CompatIngress::Trusted(envelope, facts) => {
+            return handle_compat_envelope(handler, webview, envelope, facts);
         }
+        CompatIngress::RetainedConsumer(envelope) => {
+            return handle_compat_envelope(handler, webview, envelope, None);
+        }
+        CompatIngress::RetainedCall(control) => {
+            return handle_app_control(handler, webview, control);
+        }
+        CompatIngress::SourceBound(input, facts) => (input, facts),
+    };
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    if let Some(facts) = &facts
+        && fixture_origin_probe(handler, text, facts)?
+    {
+        return Ok(());
     }
-    if ivars.role == HandlerRole::App {
-        decode_app_wv_link(text.as_bytes())
-            .map_err(|reason| bridge_error(reject_detail(reason)))
-            .and_then(|input| match input {
-                AppWvLinkEnvelope::Transport(envelope) => {
-                    handle_compat_envelope(handler, webview, envelope, facts)
-                }
-                AppWvLinkEnvelope::Call(call) => handle_app_call(handler, webview, call, facts),
-                local => handle_app_control(handler, webview, local),
-            })
-    } else {
-        decode_wv_link_for_mode(text.as_bytes(), WvLinkMode::CompatV2)
-            .map_err(|reason| bridge_error(reject_detail(reason)))
-            .and_then(|envelope| handle_compat_envelope(handler, webview, envelope, facts))
+    match input.map_err(|reason| bridge_error(reject_detail(reason)))? {
+        AppWvLinkEnvelope::Transport(envelope) => {
+            handle_compat_envelope(handler, webview, envelope, facts)
+        }
+        AppWvLinkEnvelope::Call(call) => handle_app_call(handler, webview, call, facts),
+        local => handle_app_control(handler, webview, local),
     }
 }
 
@@ -2446,6 +2569,41 @@ fn handle_app_call(
             "early, retired, missing or swapped app credential; no work retained",
         ));
     }
+    // These are the page's already-copied callback slots. Ordinary ingress
+    // refusal owns no queued call, so release just these slots in the same
+    // authenticated document. Do not send any original application result.
+    let call_id = call.call;
+    let credential = call.document.clone();
+    match queue_current_app_call(ivars, &mut state, call, facts) {
+        Ok(false) => Ok(()), // Dedicated held-ingress fixture.
+        Ok(true) => {
+            drop(state);
+            pump_original_call(webview, &ivars.world, app)
+        }
+        Err(error) => {
+            if state.retiring_at.is_none() && state.authentic(&credential, HandlerRole::App) {
+                let token = serde_json::to_string(&credential)
+                    .map_err(|_| bridge_error("private ingress refusal serialization failed"))?;
+                drop(state);
+                evaluate_owned(
+                    webview,
+                    &ivars.world,
+                    &format!("globalThis.__keldAppNativeRefusal({token},{call_id});"),
+                    app.clone(),
+                    EvaluationPurpose::Control,
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+fn queue_current_app_call(
+    ivars: &HandlerIvars,
+    state: &mut AppNativeState,
+    call: AppPageCall,
+    facts: Option<NativeMessageFacts>,
+) -> Result<bool, WvError> {
     let channel = original_call_channel(&call)?;
     if state.control_fault || (channel.is_some() && lock_state(&ivars.state).pending.is_some()) {
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -2494,7 +2652,7 @@ fn handle_app_call(
         state.fixture.held_credential = Some(call.document.clone());
         state.fixture.held_call=Some(serde_json::to_string(&serde_json::json!({"v":1,"kind":"call","document":call.document,"call":call.call,"method":call.method,"args":call.args})).map_err(|_|bridge_error("held message serialization refused"))?);
         let _ = state.wake.send_event(super::WkUserEvent::RendererCustody);
-        return Ok(());
+        return Ok(false);
     }
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     {
@@ -2504,9 +2662,8 @@ fn handle_app_call(
             "local-function-scheduled"
         };
     }
-    queue_original(&mut state, call, lease, channel, facts)?;
-    drop(state);
-    pump_original_call(webview, &ivars.world, app)
+    queue_original(state, call, lease, channel, facts)?;
+    Ok(true)
 }
 
 fn original_call_channel(call: &AppPageCall) -> Result<Option<String>, WvError> {
@@ -2740,32 +2897,7 @@ fn handle_compat_envelope(
             document,
             delivery,
             disposition,
-        } => {
-            if ivars.role != HandlerRole::App {
-                return Err(bridge_error("wrong world for app consumer completion"));
-            }
-            let mut state = app.borrow_mut();
-            // Terminal cleanup authenticates against the retained ORIGINAL event
-            // record even after logical revocation; it grants no new delivery.
-            let event = state
-                .pending_event
-                .as_mut()
-                .filter(|event| {
-                    event.id == delivery.get()
-                        && event.credential == document
-                        && !event.consumed_sent
-                        && event.disposition.is_none()
-                })
-                .ok_or_else(|| {
-                    bridge_error("stale, unsolicited or duplicate consumer completion")
-                })?;
-            event.disposition = Some(disposition);
-            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-            {
-                state.fixture.consumed_receipts += 1;
-            }
-            state.flush_controls();
-        }
+        } => return complete_compat_consumer(ivars.role, app, &document, delivery, disposition),
         WvLinkEnvelope::Invoke {
             document,
             request,
@@ -2778,29 +2910,91 @@ fn handle_compat_envelope(
             {
                 return Err(bridge_error("numeric invoke used wrong world credential"));
             }
-            if state.pending_call.is_some()
+
+            let request = request.get();
+            let refusal = if state.pending_call.is_some()
                 || state.active_call.is_some()
                 || state.pending_send.is_some()
             {
-                return Err(bridge_error("shared native DATA floor is occupied"));
-            }
-            let mut call = lock_state(&ivars.state)
-                .admit_invoke(&document, request.get(), channel.get(), payload)
-                .map_err(bridge_error)?;
-            let stamp = state
-                .current()
-                .ok_or_else(|| bridge_error("native document retired"))?;
-            call.document_lease = state
-                .document
-                .borrow()
-                .lease_for(stamp)
-                .map(super::MacNativeDocumentLease);
-            ivars
-                .requests
-                .try_send(call)
-                .map_err(|_| bridge_error("existing renderer endpoint unavailable"))?;
+                "shared native DATA floor is occupied"
+            } else {
+                let stamp = state
+                    .current()
+                    .ok_or_else(|| bridge_error("native document retired"))?;
+                let lease = state
+                    .document
+                    .borrow()
+                    .lease_for(stamp)
+                    .map(super::MacNativeDocumentLease);
+                let admitted = lock_state(&ivars.state).admit_invoke(
+                    &document,
+                    request,
+                    channel.get(),
+                    payload,
+                );
+                match admitted {
+                    Ok(mut call) => {
+                        call.document_lease = lease;
+                        match ivars.requests.try_send(call) {
+                            Ok(()) => return Ok(()),
+                            Err(TrySendError::Full(call) | TrySendError::Disconnected(call)) => {
+                                lock_state(&ivars.state).settle(call.navigation, call.request);
+                                "host renderer dispatch queue is unavailable"
+                            }
+                        }
+                    }
+                    Err(detail) => detail,
+                }
+            };
+            drop(state);
+            let result = serde_json::json!({
+                "v": 2,
+                "kind": "invoke-result",
+                "document": document,
+                "request": request,
+                "result": {"status": "error", "code": "KELD-WV-011", "detail": refusal},
+            });
+            evaluate_owned(
+                webview,
+                &ivars.world,
+                &format!("globalThis.__keldBridgeV2Result({result});"),
+                app.clone(),
+                EvaluationPurpose::Control,
+            );
         }
     }
+    Ok(())
+}
+
+fn complete_compat_consumer(
+    role: HandlerRole,
+    app: &SharedAppState,
+    document: &str,
+    delivery: std::num::NonZeroU32,
+    disposition: WvConsumerDisposition,
+) -> Result<(), WvError> {
+    if role != HandlerRole::App {
+        return Err(bridge_error("wrong world for app consumer completion"));
+    }
+    let mut state = app.borrow_mut();
+    // Terminal cleanup authenticates against the retained ORIGINAL event
+    // record even after logical revocation; it grants no new delivery.
+    let event = state
+        .pending_event
+        .as_mut()
+        .filter(|event| {
+            event.id == delivery.get()
+                && event.credential == document
+                && !event.consumed_sent
+                && event.disposition.is_none()
+        })
+        .ok_or_else(|| bridge_error("stale, unsolicited or duplicate consumer completion"))?;
+    event.disposition = Some(disposition);
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    {
+        state.fixture.consumed_receipts += 1;
+    }
+    state.flush_controls();
     Ok(())
 }
 
@@ -2907,7 +3101,10 @@ fn send_compat_message(
     let mut request = request_for_lease(
         lease.clone(),
         message.get(),
-        RendererBridgeOperation::Send { channel },
+        RendererBridgeOperation::Send {
+            channel,
+            invocation_id: active.id,
+        },
         payload,
     );
     request.native_facts = facts;
@@ -4229,15 +4426,11 @@ impl NativeMessageFacts {
     }
 }
 
-/// Capture only an actual callback's checked main frame on the `AppKit` UI owner.
-/// The caller separately verifies receiving controller/content-world and live
-/// document credentials. `WKFrameInfo` is transient, never frame identity.
-#[allow(unsafe_code)] // Exact GH540 UI-only native frame/origin getters.
-pub(super) fn capture_native_message_facts(
+#[allow(unsafe_code)] // UI-only native frame and view getters.
+fn check_native_message_frame(
     frame: &WKFrameInfo,
     expected_view: &WKWebView,
-    source: &Arc<super::AdmittedWebAppSource>,
-) -> Result<NativeMessageFacts, WvError> {
+) -> Result<(), WvError> {
     // SAFETY: live WKFrameInfo borrowed only for this actual UI callback.
     if !unsafe { frame.isMainFrame() } {
         return Err(bridge_error("native message frame is not main frame"));
@@ -4248,6 +4441,19 @@ pub(super) fn capture_native_message_facts(
     if !std::ptr::eq(actual_view.as_ref(), expected_view) {
         return Err(bridge_error("native frame belongs to another view"));
     }
+    Ok(())
+}
+
+/// Capture only an actual callback's checked main frame on the `AppKit` UI owner.
+/// The caller separately verifies receiving controller/content-world and live
+/// document credentials. `WKFrameInfo` is transient, never frame identity.
+#[allow(unsafe_code)] // Exact GH540 UI-only native frame/origin getters.
+pub(super) fn capture_native_message_facts(
+    frame: &WKFrameInfo,
+    expected_view: &WKWebView,
+    source: &Arc<super::AdmittedWebAppSource>,
+) -> Result<NativeMessageFacts, WvError> {
+    check_native_message_frame(frame, expected_view)?;
     // SAFETY: actual same-frame request metadata, not a body/page-supplied URI.
     let request = unsafe { frame.request() };
     let url = request

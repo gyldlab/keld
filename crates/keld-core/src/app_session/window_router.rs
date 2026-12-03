@@ -215,8 +215,9 @@ impl WindowSession {
         self.original_selection = Some(std::sync::Arc::new(selection));
         Ok(())
     }
-    /// Read-only selection on the same subscribed owner; the parent separately
-    /// holds its current-role/Ready/transition fence through intent publication.
+    /// Read-only original source selection shared by native lifecycle routes;
+    /// each caller separately holds its current-role/Ready/
+    /// transition fence through publication.
     #[cfg(target_os = "macos")]
     pub(super) fn original_menu_quit_selected(&self, owner: WindowOwner) -> bool {
         self.native_supported && self.original_selection.is_some() && self.subscribed == Some(owner)
@@ -982,27 +983,40 @@ impl PrimaryRouterHandle {
             window_retirement
         }
     }
+    fn retire_failed_window_write(
+        &self,
+        current: &mut Option<ActivePrimaryGeneration>,
+        failed: Option<u32>,
+        result: &Result<(), HostAppError>,
+    ) -> Result<(), HostAppError> {
+        match (failed, result) {
+            (Some(attempt), Err(_)) => {
+                // No windows guard survives the operation closure. Writer loss or
+                // an owned-correlation violation retires this link before unlock.
+                self.retire_current_generation_locked(
+                    current,
+                    attempt,
+                    "window session failed",
+                    "failed window session close",
+                )
+            }
+            _ => Ok(()),
+        }
+    }
     fn finish_window_write(
         &self,
         current: &mut Option<ActivePrimaryGeneration>,
         failed: Option<u32>,
         result: Result<(), HostAppError>,
     ) -> Result<(), HostAppError> {
-        match (failed, result) {
-            (Some(attempt), Err(primary)) => {
-                // No windows guard survives the operation closure. Writer loss or
-                // an owned-correlation violation retires this link before unlock.
-                eprintln!("{primary}");
-                let retirement = self.retire_current_generation_locked(
-                    current,
-                    attempt,
-                    "window session failed",
-                    "failed window session close",
-                );
-                Err(append_app_cleanup(primary, [retirement]))
-            }
-            (_, result) => result,
+        // A request/Subscribe failure is still returned to its caller. Keep
+        // its original diagnostic; the native-event owner decides separately
+        // whether recovery succeeded before reporting a terminal failure.
+        if let (Some(_), Err(primary)) = (failed, &result) {
+            eprintln!("{primary}");
         }
+        let retirement = self.retire_failed_window_write(current, failed, &result);
+        result.map_err(|primary| append_app_cleanup(primary, [retirement]))
     }
     pub(super) fn subscribe_window(
         &self,
@@ -1256,6 +1270,7 @@ impl PrimaryRouterHandle {
             WindowRequest::DestroyOriginalDocument {
                 window,
                 document_generation,
+                close_seq,
             } => {
                 #[cfg(target_os = "macos")]
                 {
@@ -1264,13 +1279,13 @@ impl PrimaryRouterHandle {
                         active,
                         correlation,
                         window,
-                        document_generation,
+                        (document_generation, close_seq),
                         failed,
                     )
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    let _ = (window, document_generation);
+                    let _ = (window, document_generation, close_seq);
                     call_error(active, correlation, "KELD-CORE-042", "KELD-CORE-042: original-document teardown requires its qualified native adapter.".to_owned(), failed)
                 }
             }
@@ -1439,7 +1454,7 @@ impl PrimaryRouterHandle {
         active: &mut ActivePrimaryGeneration,
         correlation: CorrelationId,
         window: keld_ipc::window::WindowRef,
-        document_generation: u32,
+        (document_generation, close_seq): (u32, u64),
         failed: &mut Option<u32>,
     ) -> Result<(), HostAppError> {
         let caller = owner(active);
@@ -1467,6 +1482,8 @@ impl PrimaryRouterHandle {
             caller,
             correlation,
             window,
+            document_generation,
+            close_seq,
             std::sync::Arc::clone(&admission),
         ) {
             return call_error(active, correlation, error.code(), error.to_string(), failed);
@@ -1741,7 +1758,9 @@ impl PrimaryRouterHandle {
                         .registry
                         .for_each_registered_renderer_route(owner, |route| {
                             if route.window == window {
-                                self.compat_registered_route_ready_locked(&caller, active, route)?;
+                                self.compat_registered_route_ready_locked(
+                                    &caller, active, route, failed,
+                                )?;
                             }
                             Ok(())
                         })?;
@@ -1838,6 +1857,34 @@ impl PrimaryRouterHandle {
         else {
             return call_error(active, correlation, "KELD-CORE-051", "KELD-CORE-051: verified source and original preload selection are unavailable; prepare the graph and resolved window policy before CreateWithPreload.".to_owned(), failed);
         };
+        let caller = owner(active);
+        if session.registry.has_adoptable_window(caller) {
+            if let Err(error) =
+                selection.revalidate_preload(&preload_absolute, &additional_arguments)
+            {
+                return call_error(
+                    active,
+                    correlation,
+                    "KELD-CORE-051",
+                    format!(
+                        "KELD-CORE-051: {error}; use the exact original preload and bounded captured arguments"
+                    ),
+                    failed,
+                );
+            }
+            let outcome = session.registry.adopt_with_original_preload(
+                caller,
+                &selection,
+                &additional_arguments,
+            );
+            return self.window_create_result(
+                active,
+                correlation,
+                outcome,
+                WindowBuildResources::default(),
+                failed,
+            );
+        }
         let preload_image = match selection.prepare_preload(&preload_absolute, additional_arguments)
         {
             Ok(image) => image,
@@ -2115,6 +2162,42 @@ impl PrimaryRouterHandle {
         }
     }
 
+    // Caller owns transition -> current -> windows. Native original intents
+    // are not renderer calls, filesystem grants, or terminal commands.
+    #[cfg(target_os = "macos")]
+    fn publish_original_lifecycle_locked(
+        &self,
+        session: &WindowSession,
+        current: &mut Option<ActivePrimaryGeneration>,
+        lifecycle: &LifecycleEvent,
+        failed: &mut Option<u32>,
+    ) -> Result<(), HostAppError> {
+        if let LifecycleEvent::OpenFileRequested { path } = lifecycle
+            && !keld_ipc::lifecycle::valid_native_open_file_path(path)
+        {
+            return Ok(());
+        }
+        if self.shutdown.is_running()
+            && self.window_ready.load(Ordering::Acquire)
+            && let Some(recipient) = session.subscribed
+            && session.original_menu_quit_selected(recipient)
+            && let Some(active) = active_owner(current, recipient)
+        {
+            let mut scratch = [0_u8; keld_ipc::lifecycle::MAX_NATIVE_OPEN_FILE_PATH_BYTES + 8];
+            let bytes = keld_ipc::codec::encode_into(lifecycle, &mut scratch)
+                .map_err(|source| app_ipc("native original lifecycle intent encode", &source))?;
+            write_payload(
+                active,
+                FrameKind::Event,
+                LIFECYCLE_CHANNEL,
+                CorrelationId(0),
+                bytes,
+                failed,
+            )?;
+        }
+        Ok(())
+    }
+
     // Caller owns transition -> current -> windows. This dispatch performs the
     // registry transition and its ordered effects without changing lock custody.
     fn window_native_event_locked(
@@ -2126,6 +2209,24 @@ impl PrimaryRouterHandle {
     ) -> Result<(), HostAppError> {
         let subscribed = session.subscribed;
         let fact = match native_event {
+            #[cfg(target_os = "macos")]
+            AppWindowEvent::NativeOriginalReopenRequested => {
+                return self.publish_original_lifecycle_locked(
+                    session,
+                    current,
+                    &LifecycleEvent::ReopenRequested,
+                    failed,
+                );
+            }
+            #[cfg(target_os = "macos")]
+            AppWindowEvent::NativeOriginalOpenFileRequested { path } => {
+                return self.publish_original_lifecycle_locked(
+                    session,
+                    current,
+                    &LifecycleEvent::OpenFileRequested { path },
+                    failed,
+                );
+            }
             #[cfg(target_os = "macos")]
             AppWindowEvent::DesktopObserved { facts } => {
                 return desktop_observed_locked(session, current, facts, failed);
@@ -2192,13 +2293,23 @@ impl PrimaryRouterHandle {
                 ));
             }
             #[cfg(target_os = "macos")]
-            AppWindowEvent::MacDialogFinished { .. } => {
+            AppWindowEvent::MacDialogFinished { .. } | AppWindowEvent::MacNativeQuitRequested => {
                 return Err(app_detail(
                     "window native event",
-                    "dialog completion must be dispatched by the event coordinator",
+                    "native dialog and application Quit facts belong to the event coordinator",
                 ));
             }
         };
+        Self::publish_native_fact_locked(session, current, subscribed, fact, failed)
+    }
+
+    fn publish_native_fact_locked(
+        session: &mut WindowSession,
+        current: &mut Option<ActivePrimaryGeneration>,
+        subscribed: Option<WindowOwner>,
+        fact: FactOutcome,
+        failed: &mut Option<u32>,
+    ) -> Result<(), HostAppError> {
         match fact {
             FactOutcome::Event(fact) => owned_event(
                 current,
@@ -2221,7 +2332,7 @@ impl PrimaryRouterHandle {
         native_event: AppWindowEvent,
     ) -> Result<(), HostAppError> {
         let mut failed = None;
-        let result = {
+        let (result, retirement) = {
             let _transition = self.shutdown.transition_guard();
             let mut current = self
                 .current
@@ -2245,15 +2356,25 @@ impl PrimaryRouterHandle {
                 )
             })();
             // The closure releases windows before retirement can re-enter it.
-            self.finish_window_write(&mut current, failed, result)
+            let retirement = self.retire_failed_window_write(&mut current, failed, &result);
+            (result, retirement)
         };
         // Recovery belongs to the existing Runtime owner, after releasing every lock.
         if let Some(attempt) = failed {
             let owner_result = self.link_failed(attempt);
-            if owner_result.is_ok() {
+            // Runtime acknowledges the generation failure, not the independent
+            // Core/native cleanup already attempted under the transition.
+            if retirement.is_ok() && owner_result.is_ok() {
                 return Ok(());
             }
-            collapse_app_results([result, owner_result])
+            let failure = collapse_app_results([
+                result.map_err(|primary| append_app_cleanup(primary, [retirement])),
+                owner_result,
+            ]);
+            if let Err(error) = &failure {
+                eprintln!("{error}");
+            }
+            failure
         } else {
             result
         }

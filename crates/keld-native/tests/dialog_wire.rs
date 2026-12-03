@@ -200,7 +200,8 @@ fn cancel_uses_a_distinct_wire_variant_and_a_nonzero_nonce() {
     assert_eq!(encode(&request).expect("encode Cancel"), bytes);
     assert!(decode_dialog_request(&[1, 0]).is_err(), "zero nonce");
     assert!(decode_dialog_request(&[1, 1, 0]).is_err(), "trailing byte");
-    assert!(decode_dialog_request(&[2, 1]).is_err(), "unknown variant");
+    assert!(decode_dialog_request(&[2, 1]).is_err(), "truncated Open");
+    assert!(decode_dialog_request(&[4, 1]).is_err(), "unknown variant");
 }
 
 #[test]

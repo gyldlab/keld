@@ -10,6 +10,8 @@ import {
   encodeVarint,
   encodeU64Varint,
   kipcError,
+  stateByteLength,
+  stateIsUint8Array,
 } from "@keld/kipc";
 
 /** Owned diagnostic value inside this one canonical KIPC postcard DTO. */
@@ -61,9 +63,9 @@ function checkedIncarnation(value: bigint): Uint8Array {
 }
 
 function readIncarnation(bytes: Uint8Array, at: number): [bigint, number] {
-  const [value, next] = decodeU64Varint(bytes, at);
-  if (value === 0n) return invalid("zero window incarnation");
-  return [value, next];
+  const decoded = decodeU64Varint(bytes, at);
+  if (decoded[0] === 0n) return invalid("zero window incarnation");
+  return decoded;
 }
 
 function checkedText(value: string, max: number): Uint8Array {
@@ -85,7 +87,26 @@ function checkedBytes(value: Uint8Array): Uint8Array {
 }
 
 function validCode(value: string): boolean {
-  return value.length <= 64 && /^KELD-[A-Z0-9-]+$/.test(value);
+  if (
+    value.length < 6 ||
+    value.length > 64 ||
+    value[0] !== "K" ||
+    value[1] !== "E" ||
+    value[2] !== "L" ||
+    value[3] !== "D" ||
+    value[4] !== "-"
+  )
+    return false;
+  for (let i = 5; i < value.length; i++) {
+    const char = value[i]!;
+    if (
+      !(char >= "A" && char <= "Z") &&
+      !(char >= "0" && char <= "9") &&
+      char !== "-"
+    )
+      return false;
+  }
+  return true;
 }
 
 function encodeDiagnostic(value: CompatDiagnostic): Uint8Array {
@@ -102,9 +123,9 @@ function encodeDiagnostic(value: CompatDiagnostic): Uint8Array {
 }
 
 function readIdentity(bytes: Uint8Array, at: number): [number, number] {
-  const [value, next] = decodeVarint(bytes, at);
-  if (value === 0) return invalid("zero compat native identity");
-  return [value, next];
+  const decoded = decodeVarint(bytes, at);
+  if (decoded[0] === 0) return invalid("zero compat native identity");
+  return decoded;
 }
 
 function readText(
@@ -112,15 +133,18 @@ function readText(
   at: number,
   max: number,
 ): [string, number] {
-  const [value, next] = decodePostcardStringAt(bytes, at);
-  if (new TextEncoder().encode(value).byteLength > max)
+  // The postcard prefix measures UTF-8 bytes, not JavaScript code units.
+  // Bound it before decoding with the canonical framework-owned operations.
+  if (decodeVarint(bytes, at)[0] > max)
     return invalid("compat string exceeds declared bound");
-  return [value, next];
+  return decodePostcardStringAt(bytes, at);
 }
 
 function readBytes(bytes: Uint8Array, at: number): [Uint8Array, number] {
-  const [count, start] = decodeVarint(bytes, at);
-  if (count > VALUE_MAX || count > bytes.byteLength - start)
+  const decoded = decodeVarint(bytes, at);
+  const count = decoded[0];
+  const start = decoded[1];
+  if (count > VALUE_MAX || count > stateByteLength(bytes) - start)
     return invalid("compat endpoint bytes exceed declared bound");
   const copied = new OwnedPayloadBytes(count);
   for (let i = 0; i < count; i++) copied[i] = bytes[start + i]!;
@@ -131,10 +155,11 @@ function readDiagnostic(
   bytes: Uint8Array,
   at: number,
 ): [CompatDiagnostic, number] {
-  const [code, afterCode] = readText(bytes, at, 64);
-  const [message, afterMessage] = readText(bytes, afterCode, 512);
+  const codeRecord = readText(bytes, at, 64);
+  const code = codeRecord[0];
+  const messageRecord = readText(bytes, codeRecord[1], 512);
   if (!validCode(code)) return invalid("invalid compat diagnostic code");
-  return [{ code, message }, afterMessage];
+  return [{ code, message: messageRecord[0] }, messageRecord[1]];
 }
 
 export type ConsumerDisposition =
@@ -222,7 +247,9 @@ function decodeConsumerDispositionAt(
   wireBytes: Uint8Array,
   start: number,
 ): [ConsumerDisposition, number] {
-  const [tag, afterTag] = decodeVarint(wireBytes, start);
+  const tagRecord = decodeVarint(wireBytes, start);
+  const tag = tagRecord[0];
+  const afterTag = tagRecord[1];
   switch (tag) {
     case 0: {
       let at = afterTag;
@@ -234,8 +261,9 @@ function decodeConsumerDispositionAt(
     }
     case 2: {
       let at = afterTag;
-      const [error, next_error] = readDiagnostic(wireBytes, at);
-      at = next_error;
+      const decoded_error = readDiagnostic(wireBytes, at);
+      const error = decoded_error[0];
+      at = decoded_error[1];
       return [{ variant: "Refused", error }, at];
     }
     default:
@@ -260,7 +288,9 @@ function decodeDispatchCertaintyAt(
   wireBytes: Uint8Array,
   start: number,
 ): [DispatchCertainty, number] {
-  const [tag, afterTag] = decodeVarint(wireBytes, start);
+  const tagRecord = decodeVarint(wireBytes, start);
+  const tag = tagRecord[0];
+  const afterTag = tagRecord[1];
   switch (tag) {
     case 0: {
       let at = afterTag;
@@ -304,7 +334,9 @@ function decodeTerminalDispositionAt(
   wireBytes: Uint8Array,
   start: number,
 ): [TerminalDisposition, number] {
-  const [tag, afterTag] = decodeVarint(wireBytes, start);
+  const tagRecord = decodeVarint(wireBytes, start);
+  const tag = tagRecord[0];
+  const afterTag = tagRecord[1];
   switch (tag) {
     case 0: {
       let at = afterTag;
@@ -320,17 +352,16 @@ function decodeTerminalDispositionAt(
     }
     case 3: {
       let at = afterTag;
-      const [error, next_error] = readDiagnostic(wireBytes, at);
-      at = next_error;
+      const decoded_error = readDiagnostic(wireBytes, at);
+      const error = decoded_error[0];
+      at = decoded_error[1];
       return [{ variant: "Refused", error }, at];
     }
     case 4: {
       let at = afterTag;
-      const [certainty, next_certainty] = decodeDispatchCertaintyAt(
-        wireBytes,
-        at,
-      );
-      at = next_certainty;
+      const decoded_certainty = decodeDispatchCertaintyAt(wireBytes, at);
+      const certainty = decoded_certainty[0];
+      at = decoded_certainty[1];
       return [{ variant: "RouteRetired", certainty }, at];
     }
     default:
@@ -385,28 +416,37 @@ function decodeCompatControlRequestAt(
   wireBytes: Uint8Array,
   start: number,
 ): [CompatControlRequest, number] {
-  const [tag, afterTag] = decodeVarint(wireBytes, start);
+  const tagRecord = decodeVarint(wireBytes, start);
+  const tag = tagRecord[0];
+  const afterTag = tagRecord[1];
   switch (tag) {
     case 0: {
       let at = afterTag;
-      const [webview, next_webview] = readIdentity(wireBytes, at);
-      at = next_webview;
-      const [topic, next_topic] = readText(wireBytes, at, 256);
-      at = next_topic;
-      const [payload, next_payload] = readBytes(wireBytes, at);
-      at = next_payload;
+      const decoded_webview = readIdentity(wireBytes, at);
+      const webview = decoded_webview[0];
+      at = decoded_webview[1];
+      const decoded_topic = readText(wireBytes, at, 256);
+      const topic = decoded_topic[0];
+      at = decoded_topic[1];
+      const decoded_payload = readBytes(wireBytes, at);
+      const payload = decoded_payload[0];
+      at = decoded_payload[1];
       return [{ variant: "DeliverToCurrentMain", webview, topic, payload }, at];
     }
     case 1: {
       let at = afterTag;
-      const [webview, next_webview] = readIdentity(wireBytes, at);
-      at = next_webview;
-      const [navigation, next_navigation] = readIdentity(wireBytes, at);
-      at = next_navigation;
-      const [topic, next_topic] = readText(wireBytes, at, 256);
-      at = next_topic;
-      const [payload, next_payload] = readBytes(wireBytes, at);
-      at = next_payload;
+      const decoded_webview = readIdentity(wireBytes, at);
+      const webview = decoded_webview[0];
+      at = decoded_webview[1];
+      const decoded_navigation = readIdentity(wireBytes, at);
+      const navigation = decoded_navigation[0];
+      at = decoded_navigation[1];
+      const decoded_topic = readText(wireBytes, at, 256);
+      const topic = decoded_topic[0];
+      at = decoded_topic[1];
+      const decoded_payload = readBytes(wireBytes, at);
+      const payload = decoded_payload[0];
+      at = decoded_payload[1];
       return [
         {
           variant: "DeliverToOriginalDocument",
@@ -420,17 +460,18 @@ function decodeCompatControlRequestAt(
     }
     case 2: {
       let at = afterTag;
-      const [webview, next_webview] = readIdentity(wireBytes, at);
-      at = next_webview;
-      const [navigation, next_navigation] = readIdentity(wireBytes, at);
-      at = next_navigation;
-      const [message, next_message] = readIdentity(wireBytes, at);
-      at = next_message;
-      const [disposition, next_disposition] = decodeConsumerDispositionAt(
-        wireBytes,
-        at,
-      );
-      at = next_disposition;
+      const decoded_webview = readIdentity(wireBytes, at);
+      const webview = decoded_webview[0];
+      at = decoded_webview[1];
+      const decoded_navigation = readIdentity(wireBytes, at);
+      const navigation = decoded_navigation[0];
+      at = decoded_navigation[1];
+      const decoded_message = readIdentity(wireBytes, at);
+      const message = decoded_message[0];
+      at = decoded_message[1];
+      const decoded_disposition = decodeConsumerDispositionAt(wireBytes, at);
+      const disposition = decoded_disposition[0];
+      at = decoded_disposition[1];
       return [
         {
           variant: "ReleaseConsumed",
@@ -498,31 +539,39 @@ function decodeCompatControlEventAt(
   wireBytes: Uint8Array,
   start: number,
 ): [CompatControlEvent, number] {
-  const [tag, afterTag] = decodeVarint(wireBytes, start);
+  const tagRecord = decodeVarint(wireBytes, start);
+  const tag = tagRecord[0];
+  const afterTag = tagRecord[1];
   switch (tag) {
     case 0: {
       let at = afterTag;
-      const [webview, next_webview] = readIdentity(wireBytes, at);
-      at = next_webview;
-      const [navigation, next_navigation] = readIdentity(wireBytes, at);
-      at = next_navigation;
-      const [message, next_message] = readIdentity(wireBytes, at);
-      at = next_message;
-      const [window_id, next_window_id] = readIdentity(wireBytes, at);
-      at = next_window_id;
-      const [window_incarnation, next_window_incarnation] = readIncarnation(
-        wireBytes,
-        at,
-      );
-      at = next_window_incarnation;
-      const [url, next_url] = readText(wireBytes, at, 4096);
-      at = next_url;
-      const [origin, next_origin] = readText(wireBytes, at, 1024);
-      at = next_origin;
-      const [topic, next_topic] = readText(wireBytes, at, 256);
-      at = next_topic;
-      const [payload, next_payload] = readBytes(wireBytes, at);
-      at = next_payload;
+      const decoded_webview = readIdentity(wireBytes, at);
+      const webview = decoded_webview[0];
+      at = decoded_webview[1];
+      const decoded_navigation = readIdentity(wireBytes, at);
+      const navigation = decoded_navigation[0];
+      at = decoded_navigation[1];
+      const decoded_message = readIdentity(wireBytes, at);
+      const message = decoded_message[0];
+      at = decoded_message[1];
+      const decoded_window_id = readIdentity(wireBytes, at);
+      const window_id = decoded_window_id[0];
+      at = decoded_window_id[1];
+      const decoded_window_incarnation = readIncarnation(wireBytes, at);
+      const window_incarnation = decoded_window_incarnation[0];
+      at = decoded_window_incarnation[1];
+      const decoded_url = readText(wireBytes, at, 4096);
+      const url = decoded_url[0];
+      at = decoded_url[1];
+      const decoded_origin = readText(wireBytes, at, 1024);
+      const origin = decoded_origin[0];
+      at = decoded_origin[1];
+      const decoded_topic = readText(wireBytes, at, 256);
+      const topic = decoded_topic[0];
+      at = decoded_topic[1];
+      const decoded_payload = readBytes(wireBytes, at);
+      const payload = decoded_payload[0];
+      at = decoded_payload[1];
       return [
         {
           variant: "RendererMessage",
@@ -541,25 +590,28 @@ function decodeCompatControlEventAt(
     }
     case 1: {
       let at = afterTag;
-      const [webview, next_webview] = readIdentity(wireBytes, at);
-      at = next_webview;
-      const [navigation, next_navigation] = readIdentity(wireBytes, at);
-      at = next_navigation;
+      const decoded_webview = readIdentity(wireBytes, at);
+      const webview = decoded_webview[0];
+      at = decoded_webview[1];
+      const decoded_navigation = readIdentity(wireBytes, at);
+      const navigation = decoded_navigation[0];
+      at = decoded_navigation[1];
       return [{ variant: "DocumentRetired", webview, navigation }, at];
     }
     case 2: {
       let at = afterTag;
-      const [webview, next_webview] = readIdentity(wireBytes, at);
-      at = next_webview;
-      const [navigation, next_navigation] = readIdentity(wireBytes, at);
-      at = next_navigation;
-      const [window_id, next_window_id] = readIdentity(wireBytes, at);
-      at = next_window_id;
-      const [window_incarnation, next_window_incarnation] = readIncarnation(
-        wireBytes,
-        at,
-      );
-      at = next_window_incarnation;
+      const decoded_webview = readIdentity(wireBytes, at);
+      const webview = decoded_webview[0];
+      at = decoded_webview[1];
+      const decoded_navigation = readIdentity(wireBytes, at);
+      const navigation = decoded_navigation[0];
+      at = decoded_navigation[1];
+      const decoded_window_id = readIdentity(wireBytes, at);
+      const window_id = decoded_window_id[0];
+      at = decoded_window_id[1];
+      const decoded_window_incarnation = readIncarnation(wireBytes, at);
+      const window_incarnation = decoded_window_incarnation[0];
+      at = decoded_window_incarnation[1];
       return [
         {
           variant: "DocumentBound",
@@ -598,15 +650,15 @@ function decodeCompatControlResponseAt(
   wireBytes: Uint8Array,
   start: number,
 ): [CompatControlResponse, number] {
-  const [tag, afterTag] = decodeVarint(wireBytes, start);
+  const tagRecord = decodeVarint(wireBytes, start);
+  const tag = tagRecord[0];
+  const afterTag = tagRecord[1];
   switch (tag) {
     case 0: {
       let at = afterTag;
-      const [disposition, next_disposition] = decodeTerminalDispositionAt(
-        wireBytes,
-        at,
-      );
-      at = next_disposition;
+      const decoded_disposition = decodeTerminalDispositionAt(wireBytes, at);
+      const disposition = decoded_disposition[0];
+      at = decoded_disposition[1];
       return [{ variant: "Deliver", disposition }, at];
     }
     case 1: {
@@ -631,12 +683,16 @@ export function encodeCompatControlRequest(
 export function decodeCompatControlRequest(
   payload: Uint8Array,
 ): CompatControlRequest {
-  if (!(payload instanceof Uint8Array) || payload.byteLength > DATA_MAX)
+  if (!stateIsUint8Array(payload) || stateByteLength(payload) > DATA_MAX)
     return invalid("invalid compat frame envelope");
-  const [value, after] = decodeCompatControlRequestAt(payload, 0);
-  if (after !== payload.byteLength)
+  const decoded = decodeCompatControlRequestAt(payload, 0);
+  const value = decoded[0];
+  if (decoded[1] !== stateByteLength(payload))
     return invalid("trailing bytes after compat frame");
-  if (value.variant === "ReleaseConsumed" && payload.byteLength > CONTROL_MAX)
+  if (
+    value.variant === "ReleaseConsumed" &&
+    stateByteLength(payload) > CONTROL_MAX
+  )
     return invalid("release exceeds control limit");
   return value;
 }
@@ -653,10 +709,11 @@ export function encodeCompatControlEvent(
 export function decodeCompatControlEvent(
   payload: Uint8Array,
 ): CompatControlEvent {
-  if (!(payload instanceof Uint8Array) || payload.byteLength > DATA_MAX)
+  if (!stateIsUint8Array(payload) || stateByteLength(payload) > DATA_MAX)
     return invalid("invalid compat frame envelope");
-  const [value, after] = decodeCompatControlEventAt(payload, 0);
-  if (after !== payload.byteLength)
+  const decoded = decodeCompatControlEventAt(payload, 0);
+  const value = decoded[0];
+  if (decoded[1] !== stateByteLength(payload))
     return invalid("trailing bytes after compat frame");
 
   return value;
@@ -675,10 +732,11 @@ export function encodeCompatControlResponse(
 export function decodeCompatControlResponse(
   payload: Uint8Array,
 ): CompatControlResponse {
-  if (!(payload instanceof Uint8Array) || payload.byteLength > CONTROL_MAX)
+  if (!stateIsUint8Array(payload) || stateByteLength(payload) > CONTROL_MAX)
     return invalid("invalid compat frame envelope");
-  const [value, after] = decodeCompatControlResponseAt(payload, 0);
-  if (after !== payload.byteLength)
+  const decoded = decodeCompatControlResponseAt(payload, 0);
+  const value = decoded[0];
+  if (decoded[1] !== stateByteLength(payload))
     return invalid("trailing bytes after compat frame");
 
   return value;

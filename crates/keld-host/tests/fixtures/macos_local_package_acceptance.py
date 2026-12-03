@@ -412,6 +412,9 @@ def cleanup_verified_roles(evidence: Evidence, install_root: pathlib.Path) -> No
     A partial unproven chain is recorded as a blocker, not guessed or killed.
     """
     witnesses = list(reversed(evidence.owned_roles))
+    if not witnesses:
+        evidence.record(step="failure-cleanup-unverified", observed_roles=0)
+        return
     for signo in (signal.SIGTERM, signal.SIGKILL):
         for fact in witnesses:
             if not pathlib.Path(fact.executable).is_relative_to(install_root):
@@ -714,7 +717,8 @@ def ready_snapshot(directory: pathlib.Path) -> dict[str, tuple[int, int, int, in
 
 
 def wait_ready_echo(evidence: Evidence, role: ProcessFact, directory: pathlib.Path,
-                    nonce: str, before: dict[str, tuple[int, int, int, int]], phase: str) -> None:
+                    nonce: str, before: dict[str, tuple[int, int, int, int]], phase: str, *,
+                    crash_control: bool = False) -> None:
     leaf = directory / f"{role.pid}.json"
     deadline = time.monotonic() + PROCESS_TIMEOUT
     while time.monotonic() < deadline:
@@ -727,7 +731,10 @@ def wait_ready_echo(evidence: Evidence, role: ProcessFact, directory: pathlib.Pa
             require(value == {"nonce": nonce, "pid": role.pid, "ready": True,
                               "echo": {"message": "keld", "count": 1}},
                     "stale or invalid authenticated Ready/echo witness")
-            evidence.record(step=phase + "-ready-echo-before-quit", role=asdict(role), witness=value)
+            if crash_control:
+                evidence.record(step=phase + "-authenticated-ready-echo", fact=asdict(role), witness=value)
+            else:
+                evidence.record(step=phase + "-ready-echo-before-quit", role=asdict(role), witness=value)
             return
         time.sleep(0.05)  # Poll a fresh atomic witness, never pass from elapsed time.
     raise RuntimeError(f"{phase}: authenticated Ready/echo witness was not observed")

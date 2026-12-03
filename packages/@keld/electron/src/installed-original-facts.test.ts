@@ -44,12 +44,13 @@ function observe(value: unknown) {
 }
 function observed(value: unknown) {
   const child = observe(value);
-  expect(child.exitCode).toBe(0);
   expect(child.stderr.toString()).toBe("");
-  const line = child.stdout
-    .toString()
-    .split("\n")
-    .find((value) => value.startsWith("GH1404_ORIGINAL_FACTS "));
+  expect(child.exitCode).toBe(0);
+  const lines = child.stdout.toString().split("\n");
+  expect(lines).toContain("GH1404_ORIGINAL_DEPENDENCY_STARTED");
+  const line = lines.find((value) =>
+    value.startsWith("GH1404_ORIGINAL_FACTS "),
+  );
   expect(line).toBeDefined();
   return JSON.parse(line!.slice("GH1404_ORIGINAL_FACTS ".length));
 }
@@ -120,6 +121,9 @@ test("invalid installed original facts stop before the first application depende
     const child = observe(value);
     expect(child.exitCode).not.toBe(0);
     expect(child.stderr.toString()).toContain("KELD-IPC-029");
+    expect(child.stdout.toString()).not.toContain(
+      "GH1404_ORIGINAL_DEPENDENCY_STARTED",
+    );
     expect(child.stdout.toString()).not.toContain(
       "GH1404_ORIGINAL_DEPENDENCY_REACHED",
     );
