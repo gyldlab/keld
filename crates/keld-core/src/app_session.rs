@@ -2786,6 +2786,10 @@ fn run_app(
         })
         .transpose()?;
 
+    // The installed original source belongs to Core's managed-window router,
+    // not Wv's legacy initial-resource slot. Preserve that exact admission for
+    // the UI-loop native lifecycle route before transferring source custody.
+    let original_lifecycle_admitted = original_selection.is_some();
     let (window_commands_tx, window_commands_rx) = mpsc::channel();
     let main_thread = objc2::MainThreadMarker::new().ok_or_else(|| {
         app_detail(
@@ -2976,7 +2980,7 @@ fn run_app(
         window_commands_rx,
         window_events_tx,
         primary_view,
-        ready_trigger,
+        (ready_trigger, original_lifecycle_admitted),
         &mut |main_thread, anchor, dialog_parent, request_close, stopping| {
             if let Err(error) = presentation_router.window_main_owner_stopping(stopping) {
                 let detail = error.to_string();
@@ -6883,11 +6887,11 @@ impl PrimaryRouterHandle {
                 return Ok(());
             }
             if self.recovery_armed.load(Ordering::Acquire) {
-                self.write_event_guarded(LifecycleEvent::Ready)?;
+                self.write_event_guarded(&LifecycleEvent::Ready)?;
                 self.window_ready.store(true, Ordering::Release);
                 return Ok(());
             }
-            if let Err(error) = self.write_event_guarded(LifecycleEvent::Ready) {
+            if let Err(error) = self.write_event_guarded(&LifecycleEvent::Ready) {
                 self.guardian.deny_recovery();
                 return Err(error.into());
             }
@@ -6934,7 +6938,7 @@ impl PrimaryRouterHandle {
     fn signal_last_window_closed(&self) -> Result<Instant, HostAppError> {
         let _transition = self.shutdown.transition_guard();
         self.last_window_closed.store(true, Ordering::Release);
-        self.write_event_guarded(LifecycleEvent::LastWindowClosed)?;
+        self.write_event_guarded(&LifecycleEvent::LastWindowClosed)?;
         Ok(Instant::now())
     }
 
@@ -7693,8 +7697,8 @@ impl PrimaryRouterHandle {
 
     // Caller retains shutdown.transition through the write and any admission
     // command that must precede a terminal claim.
-    fn write_event_guarded(&self, event: LifecycleEvent) -> Result<(), PrimaryGenerationFailure> {
-        let payload = encode(&event).map_err(|source| app_ipc("lifecycle event", &source))?;
+    fn write_event_guarded(&self, event: &LifecycleEvent) -> Result<(), PrimaryGenerationFailure> {
+        let payload = encode(event).map_err(|source| app_ipc("lifecycle event", &source))?;
         let mut current = self
             .current
             .lock()
@@ -8351,10 +8355,10 @@ impl PrimaryRouterHandle {
             // window delivery. Start the reader only after replay, so a call
             // cannot overtake Ready or observe the same Close via both paths.
             if self.window_ready.load(Ordering::Acquire) {
-                self.write_event_guarded(LifecycleEvent::Ready)?;
+                self.write_event_guarded(&LifecycleEvent::Ready)?;
             }
             if self.windows.is_none() && self.last_window_closed.load(Ordering::Acquire) {
-                self.write_event_guarded(LifecycleEvent::LastWindowClosed)?;
+                self.write_event_guarded(&LifecycleEvent::LastWindowClosed)?;
             }
         }
         let handle = self.clone();

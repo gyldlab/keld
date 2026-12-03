@@ -23,17 +23,48 @@ pub const LIFECYCLE_CHANNEL: ChannelId = crate::channel_table::LIFECYCLE.id();
 
 /// Host → app-process notifications on [`LIFECYCLE_CHANNEL`].
 ///
-/// Encoded as a postcard unit enum (varint discriminant). Pinned in tests:
-/// `Ready` is `0x00`, `LastWindowClosed` is `0x01`, scoped `QuitRequested` is `0x02`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Append-only postcard enum: existing unit tags 0 through 2 are unchanged.
+/// Reopen (3) and bounded local file-open (4) are original-app intents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LifecycleEvent {
     /// The host is ready for the app process to create windows / run.
     Ready,
     /// The last host-owned window closed.
     LastWindowClosed,
-    /// An already-authorized native menu Quit intent for the qualified original
-    /// composition. The app still owns veto/preflight; this is not termination.
+    /// An admitted native Quit intent for the qualified original composition
+    /// (native menu or `AppKit` application termination request). The app still
+    /// owns veto/preflight; this is not termination.
     QuitRequested,
+    /// Actual post-Ready macOS reopen intent with no visible windows.
+    ReopenRequested,
+    /// Actual post-Ready macOS single local file-open intent; data, not a grant.
+    OpenFileRequested {
+        /// Actual local path; data only, not a filesystem grant.
+        #[serde(deserialize_with = "deserialize_native_open_file_path")]
+        path: String,
+    },
+}
+
+/// Bound the decoded native path independently of the outer frame.
+pub const MAX_NATIVE_OPEN_FILE_PATH_BYTES: usize = 4096;
+
+/// The same POSIX-only path grammar as the native local file chooser.
+#[must_use]
+pub fn valid_native_open_file_path(path: &str) -> bool {
+    path.len() <= MAX_NATIVE_OPEN_FILE_PATH_BYTES
+        && path.starts_with('/')
+        && !path.contains(['\0', '\\'])
+        && !path.split('/').any(|part| part == "..")
+}
+
+fn deserialize_native_open_file_path<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let path = <&str>::deserialize(deserializer)?;
+    if !valid_native_open_file_path(path) {
+        return Err(serde::de::Error::custom("invalid native open-file path"));
+    }
+    Ok(path.to_owned())
 }
 
 /// App-process → host requests on [`LIFECYCLE_CHANNEL`].
@@ -258,12 +289,44 @@ mod tests {
             decode::<LifecycleEvent>(&[2]).expect("decode"),
             LifecycleEvent::QuitRequested
         );
-        for bytes in [&[][..], &[3][..], &[2, 0][..]] {
+        for bytes in [&[][..], &[4][..], &[5][..], &[2, 0][..]] {
             assert!(
                 decode::<LifecycleEvent>(bytes).is_err(),
                 "strict unit payload: {bytes:?}"
             );
         }
+    }
+
+    #[test]
+    fn native_reopen_and_file_open_preserve_append_only_bounded_wire() {
+        assert_eq!(
+            encode(&LifecycleEvent::ReopenRequested).expect("encode"),
+            [3]
+        );
+        let event = LifecycleEvent::OpenFileRequested {
+            path: "/private/tmp/a.drawio".into(),
+        };
+        let encoded = encode(&event).expect("encode");
+        assert_eq!(encoded[0], 4);
+        assert_eq!(decode::<LifecycleEvent>(&encoded).expect("decode"), event);
+        for path in [
+            "relative",
+            "/private/tmp/../a",
+            "/private/tmp/a\0b",
+            "/private/tmp/a\\b",
+        ] {
+            let bad =
+                encode(&LifecycleEvent::OpenFileRequested { path: path.into() }).expect("negative");
+            assert!(decode::<LifecycleEvent>(&bad).is_err());
+        }
+        let bad = encode(&LifecycleEvent::OpenFileRequested {
+            path: format!("/{}", "a".repeat(4096)),
+        })
+        .expect("oversize");
+        assert!(decode::<LifecycleEvent>(&bad).is_err());
+        let mut trailing = encoded;
+        trailing.push(0);
+        assert!(decode::<LifecycleEvent>(&trailing).is_err());
     }
 
     #[test]

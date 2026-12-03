@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""GH-1404 / #1510: signed original-graph fourth-leaf refusal controls only.
+
+Run on the interactive arm64 Mac, AFTER independently qualifying a signed
+positive of this exact artifact and its durable first-dependency/entry/Ready
+witness. This runner never builds the product or modifies the positive app.
+It consumes the existing signed artifact receipt and copies the app twice.
+It reuses the shipping acceptance census, evidence, and the repository's
+prearmed native absence watcher (all windows, direct children, sessions).
+No native acceptance is implied by preparing this driver.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import re
+import select
+import stat
+import subprocess
+import sys
+import time
+
+LEAF = "Contents/Resources/app/keld-installed-runtime-entry.mjs"
+BOOT = "Contents/Resources/app/keld.boot.json"
+GRAPH = "Contents/Resources/app/keld.stage-graph.json"
+INFO = "Contents/Info.plist"
+HOST = "Contents/MacOS/keld-host"
+BUN = "Contents/Helpers/bun"
+POLICY = "Contents/Resources/app/keld.permissions.jsonc"
+SEAL = "Contents/_CodeSignature/CodeResources"
+LEDGER = "[startup-resource-attempts listener=0 child=0 window=0]"
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+def exact_path(raw):
+    path = Path(raw).expanduser()
+    require(path.is_absolute() and path.resolve(strict=True) == path,
+            f"absolute canonical existing path required: {path}")
+    return path
+
+def pin(path, digest):
+    require(smoke.HEX_256.fullmatch(digest) is not None, "invalid external SHA256")
+    require(path.is_file() and not path.is_symlink() and smoke.file_hash(path) == digest,
+            f"external pin mismatch: {path}")
+
+def inventory(app):
+    rows = crashes.inventory(app)
+    return {row["path"]: row for row in rows}
+
+def only_changes(before, after, allowed):
+    changed = {key for key in before.keys() | after.keys()
+               if before.get(key) != after.get(key)}
+    require(changed <= set(allowed), f"unexpected bundle changes: {sorted(changed - set(allowed))}")
+    return changed
+
+def witness_snapshot(directory):
+    rows = {}
+    for path in directory.iterdir():
+        meta = path.lstat()
+        require(stat.S_ISREG(meta.st_mode), f"non-regular witness: {path}")
+        require(meta.st_size <= facts.LOG_LIMIT, f"oversized witness: {path}")
+        rows[path.name] = (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns,
+                           smoke.file_hash(path))
+    require(len(rows) <= 32, "witness directory exceeds bound")
+    return rows
+
+class WitnessObserver:
+    """Retain directory and old-file vnode notifications before the Host runs."""
+    def __init__(self, directory):
+        self.directory = directory
+        self.before = witness_snapshot(directory)
+        self.queue = select.kqueue()
+        self.fds = []
+        try:
+            flags = (select.KQ_NOTE_WRITE | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME
+                     | select.KQ_NOTE_ATTRIB | select.KQ_NOTE_EXTEND | select.KQ_NOTE_REVOKE)
+            changes = []
+            for path in [directory, *(directory / name for name in self.before)]:
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                self.fds.append(fd)
+                changes.append(select.kevent(fd, filter=select.KQ_FILTER_VNODE,
+                    flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR, fflags=flags))
+            require(not self.queue.control(changes, 0, 0), "witness watch registration failed")
+            require(witness_snapshot(directory) == self.before, "witness changed during arm")
+        except BaseException:
+            self.close()
+            raise
+
+    def assert_quiet(self):
+        events = self.queue.control(None, len(self.fds), 0)
+        require(not events, f"entry/Ready witness vnode activity: {events}")
+        require(witness_snapshot(self.directory) == self.before, "entry/Ready witness changed")
+
+    def close(self):
+        self.queue.close()
+        for fd in self.fds:
+            os.close(fd)
+
+def compile_existing_watcher(evidence, source):
+    # Single owner: extract the exact existing Swift watcher, do not fork its
+    # implementation or change stock three-leaf launch-facts acceptance.
+    owner = source / "crates/keld-host/tests/no_flag/macos/support/admission.rs"
+    text = owner.read_text(encoding="utf-8")
+    tail = text.split("impl NativeAbsenceWatcher {", 1)[1]
+    match = re.search(r'const SOURCE: &str = r#"(.*?)"#;', tail, re.S)
+    require(match is not None, "existing native absence watcher source not found")
+    swift = evidence.root / "native-absence.swift"
+    swift.write_text(match.group(1), encoding="utf-8")
+    executable = evidence.root / "native-absence"
+    evidence.command("compile-existing-native-absence", [
+        "/usr/bin/xcrun", "swiftc", "-O", str(swift), "-o", str(executable)], timeout=120)
+    evidence.record(step="native-absence-owner", owner=str(owner),
+                    owner_sha256=smoke.file_hash(owner), source_sha256=smoke.file_hash(swift),
+                    executable_sha256=smoke.file_hash(executable))
+    return executable
+
+def wait_stopped(child):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        require(child.poll() is None, "suspended wrapper exited before observation")
+        state = subprocess.run(["/bin/ps", "-o", "state=", "-p", str(child.pid)],
+                               capture_output=True, text=True, timeout=3)
+        if state.returncode == 0 and state.stdout.strip().startswith("T"):
+            return smoke.native_process_birth(child.pid)
+    raise RuntimeError("wrapper did not stop before exec")
+
+def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostile_path):
+    require(not security.exact_census(app), "candidate already has live or unknown processes")
+    paths = [evidence.root / "logs" / f"{case}-{name}"
+             for name in ("host.stdout", "host.stderr", "native.stdout", "native.stderr")]
+    # A broken admission check must not fall into the user's real app data.
+    home = evidence.root / (case + "-private-home")
+    (home / "Library/Application Support").mkdir(mode=0o700, parents=True)
+    home.chmod(0o700)
+    env = {"HOME": str(home), "CFFIXED_USER_HOME": str(home),
+           "PATH": str(hostile_path) + ":/usr/bin:/bin", "LC_ALL": "C"}
+    witness = WitnessObserver(directory)
+    child = watcher = None
+    try:
+        with paths[0].open("xb") as out, paths[1].open("xb") as err, \
+             paths[2].open("xb") as native_out, paths[3].open("xb") as native_err:
+            # Same existing boot_admission.rs stop/exec pattern. The watcher
+            # samples the stopped PID before sending SIGCONT. exec preserves
+            # PID/birth; no Keld flag or private environment is supplied.
+            wrapper = ["/bin/sh", "-c", 'kill -STOP $$; exec "$1"',
+                       "gh1404-fourth-leaf", str(app / HOST)]
+            child = subprocess.Popen(wrapper, cwd="/", env=env, stdin=subprocess.DEVNULL,
+                                     stdout=out, stderr=err, close_fds=True)
+            birth = wait_stopped(child)
+            evidence.record(step=case + "-stopped-before-exec", pid=child.pid,
+                            birth=birth, host_argv=[str(app / HOST)], env=env)
+            require(smoke.native_process_birth(child.pid) == birth, "stopped PID birth changed")
+            watcher = subprocess.Popen([str(watcher_exe), str(child.pid)],
+                stdin=subprocess.DEVNULL, stdout=native_out, stderr=native_err, close_fds=True)
+            code = child.wait(timeout=30)
+            watch_code = watcher.wait(timeout=15)
+        stdout, stderr, native_stdout, native_stderr = [
+            facts.bounded_logs((path,)) for path in paths]
+        evidence.record(step=case + "-no-flag-refusal", pid=child.pid, birth=birth,
+                        host_exit=code, observer_exit=watch_code,
+                        logs={path.name: smoke.file_hash(path) for path in paths})
+        require(code > 0, "Host did not return an ordinary nonzero refusal")
+        security.refusal_scope(case, code, stdout, stderr)
+        require("KELD-CORE-036:" in stderr and LEDGER in stderr,
+                "wrong typed code or nonempty startup-resource attempts")
+        if case.endswith("remove"):
+            # open_relative_file -> target_error: shared target-validation
+            # phase, bootstrap kind and ENOENT; the exact single deletion
+            # below identifies the leaf even when the OS error omits its path.
+            require("staged target validation" in stderr and "installed launch bootstrap:" in stderr
+                    and "os error 2" in stderr, "missing leaf did not reach bootstrap open")
+        else:
+            require("installed launch bootstrap" in stderr and
+                    "generated owner bytes differ or changed: keld-installed-runtime-entry.mjs" in stderr,
+                    "tamper did not reach exact compiled-owner byte comparison")
+        require(watch_code == 0 and native_stdout == "READY\nDONE\n" and not native_stderr,
+                f"native observer failed or saw a resource: {native_stdout!r} {native_stderr!r}")
+        require(not any(marker in stdout + stderr for marker in markers),
+                "positive dependency/entry/Ready marker appeared in refusal logs")
+        witness.assert_quiet()
+        remaining = security.exact_census(app)
+        require(not remaining, f"owned or unknown process survived: {remaining}")
+        return {"case": case, "exit_code": code, "stderr": stderr,
+                "native_observation": native_stdout.splitlines(), "startup_resource_attempts": [0, 0, 0],
+                "witness_unchanged": True, "owned_processes_after": remaining,
+                "observer_scope": "prearmed sampled all-window/direct-child/session census plus vnode and Host ledger"}
+    except BaseException as error:
+        try:
+            census = security.exact_census(app)
+        except BaseException as census_error:
+            census = {"error": str(census_error)}
+        evidence.record(step=case + "-failure-before-cleanup", reason=str(error), census=census)
+        raise
+    finally:
+        # Failure cleanup never converts a failed observation into a pass.
+        for process in (child, watcher):
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+        witness.close()
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("source-root", "app", "receipt", "receipt-sha256", "positive-receipt",
+                 "positive-receipt-sha256", "witness-directory", "evidence", "install-root"):
+        parser.add_argument("--" + name, required=True)
+    parser.add_argument("--positive-log", action="append", required=True,
+                        help="actual retained positive log/trace with calibrated markers")
+    parser.add_argument("--first-marker", required=True)
+    parser.add_argument("--entry-marker", required=True)
+    parser.add_argument("--ready-marker", required=True)
+    args = parser.parse_args()
+    require(sys.platform == "darwin" and platform.machine() == "arm64", "arm64 macOS required")
+    source, app, receipt, positive, directory = map(exact_path, [
+        args.source_root, args.app, args.receipt, args.positive_receipt, args.witness_directory])
+    sys.path.insert(0, str(source / "crates/keld-host/tests/fixtures"))
+    global smoke, security, facts, crashes
+    import macos_local_package_acceptance as smoke
+    import macos_local_package_security as security
+    import macos_local_package_launch_facts as facts
+    import macos_local_package_crashes as crashes
+    pin(receipt, args.receipt_sha256)
+    pin(positive, args.positive_receipt_sha256)
+    require(app.is_dir() and app.suffix == ".app", "signed original-graph app required")
+    require(directory.is_dir() and directory != app and app not in directory.parents,
+            "real dedicated witness directory outside signed app required")
+    install, output = map(lambda value: Path(value).expanduser(), [args.install_root, args.evidence])
+    applications = Path.home() / "Applications"
+    require(install.is_absolute() and install.parent == applications
+            and applications.resolve(strict=True) == applications, "new immediate ~/Applications child required")
+    require(output.is_absolute() and output.parent.resolve(strict=True) == output.parent,
+            "canonical existing evidence parent required")
+    require(not install.exists() and not output.exists() and install != output
+            and install not in output.parents and output not in install.parents,
+            "output roots must be new and disjoint")
+    require(all(root != protected and root not in protected.parents and protected not in root.parents
+                for root in (install, output) for protected in (app, directory, source)),
+            "output roots must not overlap source, signed app or witness directory")
+    evidence = smoke.Evidence(output)
+    result = {"state": "INCOMPLETE", "controls": [],
+              "scope": "signed original-graph fourth-leaf refusals only"}
+    try:
+        record = json.loads(receipt.read_bytes())
+        require(record["schema"] == 1 and record["artifactClass"] == "local-adhoc", "wrong artifact class")
+        baseline = inventory(app)
+        signed = {row["path"]: row for row in record["signedApplicationFiles"]}
+        require(len(signed) == len(record["signedApplicationFiles"]) and signed == baseline,
+                "signed app inventory differs from independently pinned receipt")
+        pin(app / HOST, record["finalHostSha256"])
+        pin(app / BUN, record["finalBunSha256"])
+        info = plistlib.loads((app / INFO).read_bytes())
+        require(info["CFBundleExecutable"] == "keld-host" and
+                info["KELDLocalBundle"]["bunSha256"] == record["finalBunSha256"], "wrong sealed runtime")
+        app_id = info["CFBundleIdentifier"]
+        require(record["application"]["id"] == app_id, "signed application ID differs from receipt")
+        boot = json.loads((app / BOOT).read_bytes())
+        require(boot["schema"] == 6 and boot["graph"]["file"] == "keld.stage-graph.json"
+                and boot["graph"]["content_sha256"] == "sha256:" + smoke.file_hash(app / GRAPH)
+                and boot["permissions"]["content_sha256"] == "sha256:" + smoke.file_hash(app / POLICY),
+                "original graph/policy pins not intact")
+        graph = json.loads((app / GRAPH).read_bytes())
+        rows = [row for row in graph["files"] if row["path"] == Path(LEAF).name]
+        require(len(rows) <= 1, "duplicate fourth leaf in graph")
+        if rows:
+            require(rows[0]["size"] == baseline[LEAF]["size"] and
+                    rows[0]["sha256"] == "sha256:" + baseline[LEAF]["sha256"],
+                    "fourth leaf graph row differs from signed bytes")
+        require(baseline[LEAF]["kind"] == "file", "graph fourth leaf not a regular file")
+        markers = [args.first_marker, args.entry_marker, args.ready_marker]
+        require(all(markers) and len(set(markers)) == 3, "three distinct calibrated markers required")
+        positive_logs = [exact_path(path) for path in args.positive_log]
+        positive_text = facts.bounded_logs(tuple(positive_logs))
+        require(all(marker in positive_text for marker in markers), "positive marker calibration absent")
+        require(bool(witness_snapshot(directory)), "positive durable witness directory is empty")
+        evidence.record(step="exact-positive-inputs", app=str(app), artifact_receipt_sha256=args.receipt_sha256,
+                        positive_receipt_sha256=args.positive_receipt_sha256,
+                        positive_logs={str(path): smoke.file_hash(path) for path in positive_logs},
+                        graph_leaf_rows=rows, boot_sha256=smoke.file_hash(app / BOOT),
+                        graph_sha256=smoke.file_hash(app / GRAPH), info_sha256=smoke.file_hash(app / INFO),
+                        original_leaf_sha256=baseline[LEAF]["sha256"], markers=markers)
+        evidence.command("positive-strict-signature", ["/usr/bin/codesign", "--verify",
+                         "--deep", "--strict", "--verbose=2", str(app)], timeout=60)
+        require(not security.exact_census(app), "positive app not retired before controls")
+        watcher_exe = compile_existing_watcher(evidence, source)
+        smoke.new_dir(install)
+        hostile_path = evidence.root / "empty-path"
+        hostile_path.mkdir(mode=0o700)
+        for mutation in ("remove", "tamper"):
+            case = "graph-fourth-" + mutation
+            copy = install / (case + ".app")
+            evidence.command(case + "-copy", ["/usr/bin/ditto", str(app), str(copy)], timeout=120)
+            require(inventory(copy) == baseline, "ditto copy differs before mutation")
+            leaf = copy / LEAF
+            before = leaf.read_bytes()
+            if mutation == "remove":
+                leaf.unlink()
+            else:
+                end = before.find(b"*/", 3)
+                require(before.startswith(b"/**") and end > 3, "leading generated comment missing")
+                offset = next((i for i in range(3, end)
+                               if 65 <= before[i] <= 90 or 97 <= before[i] <= 122), None)
+                require(offset is not None, "no alphabetic comment byte to mutate")
+                after = before[:offset] + bytes([before[offset] ^ 0x20]) + before[offset + 1:]
+                require(len(after) == len(before) and after != before, "tamper must be same-size")
+                leaf.write_bytes(after)
+            mutated = inventory(copy)
+            require(only_changes(baseline, mutated, [LEAF]) == {LEAF}, "mutation not isolated")
+            # Outer only: no --deep during signing. Nested Bun is unchanged.
+            evidence.command(case + "-outer-resign", ["/usr/bin/codesign", "--sign", "-", "--force",
+                             "--timestamp=none", "--identifier", app_id, str(copy)], timeout=60)
+            evidence.command(case + "-strict-signature", ["/usr/bin/codesign", "--verify",
+                             "--deep", "--strict", "--verbose=2", str(copy)], timeout=60)
+            signed_mutation = inventory(copy)
+            # codesign can rewrite the main executable's signature and resource seal.
+            only_changes(mutated, signed_mutation, [HOST, SEAL])
+            require(signed_mutation.get(LEAF) == mutated.get(LEAF), "resigning changed mutation")
+            for relative in (BOOT, GRAPH, INFO, BUN, POLICY):
+                require(signed_mutation[relative] == baseline[relative], f"pin changed: {relative}")
+            row = observe_refusal(evidence, copy, case, watcher_exe, directory, markers, hostile_path)
+            row.update(original_sha256=baseline[LEAF]["sha256"],
+                       mutated_leaf=signed_mutation.get(LEAF), outer_signature_valid=True,
+                       unchanged_pins={relative: baseline[relative]["sha256"]
+                                       for relative in (BOOT, GRAPH, INFO, BUN, POLICY)})
+            require(inventory(copy) == signed_mutation, "refusal changed the signed mutation")
+            result["controls"].append(row)
+            evidence.record(step="fourth-leaf-refusal", **row)
+            evidence.write_result(result)
+        require(inventory(app) == baseline, "positive source app changed")
+        result["state"] = "PASS"
+        evidence.write_result(result)
+        print(json.dumps(result, indent=2))
+        return 0
+    except BaseException as error:
+        result.update(state="FAIL", reason=f"{type(error).__name__}: {error}")
+        evidence.write_result(result)
+        print(json.dumps(result, indent=2), file=sys.stderr)
+        return 1
+
+if __name__ == "__main__":
+    sys.exit(main())

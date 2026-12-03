@@ -569,7 +569,7 @@ pub(super) fn run(source: Arc<AdmittedWebAppSource>, case: &str) -> Result<Value
         incoming_commands,
         events,
         None,
-        AppReadyTrigger::HostInitialized,
+        (AppReadyTrigger::HostInitialized, false),
         &mut |_, _, _, _, terminal| {
             if Instant::now() >= scenario_deadline {
                 return Err(failure("absolute scenario failure deadline"));
