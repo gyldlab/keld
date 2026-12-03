@@ -375,6 +375,44 @@ impl PrimaryRouterHandle {
             Ok(windows.original_menu_quit_selected(window_owner(caller)))
         })
     }
+    /// Deliver an OS-originated intent to the existing original-app Quit owner.
+    /// Do not require a window or an installed menu item to exist: Cmd+Q after
+    /// the last window closes still belongs to the subscribed app generation.
+    pub(super) fn request_original_native_quit(&self) -> Result<(), HostAppError> {
+        let _transition = self.shutdown.transition_guard();
+        if !self.shutdown.is_running() {
+            return Ok(());
+        }
+        let mut current = self
+            .current
+            .lock()
+            .map_err(|_| app_detail("OS Quit intent", "generation lock poisoned"))?;
+        let Some(active) = current.as_mut().filter(|active| {
+            active.identity.is_primary() && !active.reader_stop.load(super::Ordering::Acquire)
+        }) else {
+            return Ok(());
+        };
+        let caller = PrimaryCallerContext {
+            attempt: active.attempt,
+            identity: active.identity,
+            reader_stop: Arc::clone(&active.reader_stop),
+        };
+        if !self.original_menu_quit_selected(&caller)? {
+            return Ok(());
+        }
+        let Some(menu) = &self.menu else {
+            return Ok(());
+        };
+        if let Ok(Err(source)) = menu.authorize(|| publish_quit_requested(active)) {
+            return Err(quit_intent_write_failure(
+                self,
+                &mut current,
+                caller.attempt,
+                &source,
+            ));
+        }
+        Ok(())
+    }
     pub(super) fn dispatch_menu(
         &self,
         caller: &PrimaryCallerContext,
@@ -430,8 +468,8 @@ impl PrimaryRouterHandle {
     }
 }
 
-// Called only inside the final canonical menu Guard effect and current-role
-// fence. This unit carries intent, not a terminal Quit/permission/window cause.
+// Called only inside the canonical menu Guard effect and current-role fence.
+// This unit carries intent, not a terminal Quit/permission/window cause.
 fn publish_quit_requested(active: &mut ActivePrimaryGeneration) -> Result<(), IpcError> {
     let payload = encode(&LifecycleEvent::QuitRequested)?;
     write_frame(
@@ -453,6 +491,14 @@ fn retire_quit_intent_write_failure(
     // Retirement re-enters this same menu owner. The current/transition fence
     // remains held by the caller, while the menu state lock ends before it.
     drop(menu_state);
+    quit_intent_write_failure(router, current, attempt, source)
+}
+fn quit_intent_write_failure(
+    router: &PrimaryRouterHandle,
+    current: &mut Option<ActivePrimaryGeneration>,
+    attempt: u32,
+    source: &IpcError,
+) -> HostAppError {
     let primary = app_ipc("native menu QuitRequested write", source);
     let retirement = router.retire_current_generation_locked(
         current,

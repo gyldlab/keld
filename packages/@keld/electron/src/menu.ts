@@ -104,6 +104,13 @@ function existing(item: MenuItem, build: BuildState, depth: number): MenuItem {
   }
   return item;
 }
+function inspectMenuArray<T>(read: () => T): T {
+  try {
+    return read();
+  } catch {
+    return invalid("menu array cannot be inspected");
+  }
+}
 function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
   if (depth > 8) return invalid("menu exceeds depth bound");
   const output = Object.create(Menu.prototype) as Menu;
@@ -118,24 +125,25 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
     for (const item of children(input as Menu)) existing(item, build, depth);
     return input as Menu;
   }
-  let descriptors: PropertyDescriptorMap;
-  try {
-    if (
-      !Array.isArray(input) ||
-      Object.getPrototypeOf(input) !== Array.prototype
+  if (
+    !inspectMenuArray(
+      () =>
+        Array.isArray(input) &&
+        Object.getPrototypeOf(input) === Array.prototype,
     )
-      return invalid("menu template must be a plain array");
-    if (build.seen.has(input))
-      return invalid("menu array sharing or cycles are unsupported");
-    build.seen.add(input);
-    descriptors = Object.getOwnPropertyDescriptors(
-      input,
-    ) as unknown as PropertyDescriptorMap;
-  } catch (error) {
-    if (error instanceof MenuTemplateError) throw error;
-    return invalid("menu array cannot be inspected");
-  }
-  const length: unknown = descriptors.length?.value;
+  )
+    return invalid("menu template must be a plain array");
+  const array = input as unknown[];
+  if (build.seen.has(array))
+    return invalid("menu array sharing or cycles are unsupported");
+  build.seen.add(array);
+  const lengthDescriptor = inspectMenuArray(() =>
+    Object.getOwnPropertyDescriptor(array, "length"),
+  );
+  const length: unknown =
+    lengthDescriptor && "value" in lengthDescriptor
+      ? lengthDescriptor.value
+      : undefined;
   if (
     typeof length !== "number" ||
     !Number.isSafeInteger(length) ||
@@ -143,7 +151,12 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
     length > 256
   )
     return invalid("menu exceeds node bound");
-  for (const key of Reflect.ownKeys(descriptors)) {
+  // The own-key census is still needed to reject extras. Do it only after
+  // checking length, then inspect descriptors for bounded indices only.
+  const keys = inspectMenuArray(() => Reflect.ownKeys(array));
+  if (keys.length !== length + 1)
+    return invalid("menu array does not have exactly its indexed entries");
+  for (const key of keys) {
     if (
       key !== "length" &&
       (typeof key !== "string" ||
@@ -154,7 +167,9 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
   }
   const result: MenuItem[] = [];
   for (let index = 0; index < length; index++) {
-    const descriptor = descriptors[String(index)];
+    const descriptor = inspectMenuArray(() =>
+      Object.getOwnPropertyDescriptor(array, String(index)),
+    );
     if (!descriptor || !("value" in descriptor) || !descriptor.enumerable)
       return invalid("menu array has a hole or accessor");
     const value: unknown = descriptor.value;
@@ -233,11 +248,10 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
     let label = field("label");
     if (label === undefined) {
       label = metadata?.label ?? "";
-      if ((label as string).includes("{app}"))
-        label = (label as string).replace(
-          "{app}",
-          readSessionFact("name", "MenuItem role default label"),
-        );
+      if ((label as string).includes("{app}")) {
+        const name = readSessionFact("name", "MenuItem role default label");
+        label = (label as string).replace("{app}", () => name);
+      }
     }
     const item = Object.create(MenuItem.prototype) as MenuItem;
     itemState.set(item, {
