@@ -10,3 +10,8 @@
 69ce0730c2b23a631dc8324bafb4264f90a4e394:packages/@keld/electron/src/preload-runtime.test.ts:generic-api-key:21
 60160f3ebf4681f6a97ef2ab2e465d5bbbdecc49:packages/@keld/electron/src/preload-runtime.test.ts:generic-api-key:21
 bd71f5a4ed7c8a8891294650e1a9cd8860a5c238:packages/@keld/electron/src/preload-runtime.test.ts:generic-api-key:21
+
+# False positive: historical apiCwdTransport SHA-256 fixture for packed transport
+# byte-identity equality, removed by the canonical producer correction.
+# Match only this exact historical commit, path, rule and line.
+2109d6d2ac3468bb1455c4b2a42b4b163cab4119:packages/@keld/api/src/window-source-semantic-release.test-role.ts:generic-api-key:76
