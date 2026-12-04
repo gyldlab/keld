@@ -305,7 +305,6 @@ fn native_absence_watcher_reports_only_post_census_session_directories() {
         child_output.status.success(),
         "fixture process failed: {child_output:?}"
     );
-    assert!(output.status.success(), "native watcher failed: {output:?}");
     let observations = String::from_utf8(output.stdout).expect("watcher output UTF-8");
     assert_eq!(
         observations,

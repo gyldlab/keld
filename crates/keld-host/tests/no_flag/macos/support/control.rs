@@ -249,8 +249,6 @@ fn accept_before_refuses_a_queued_peer_after_the_original_deadline() {
     let deadline = Instant::now();
     let peer = TcpStream::connect(listener.local_addr().expect("native listener address"))
         .expect("queued native peer");
-    // A completed connect leaves a queued peer. Check with one nonblocking
-    // accept so a regression that consumes it fails instead of hanging.
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         accept_before(&listener, deadline)
     }));
@@ -259,9 +257,27 @@ fn accept_before_refuses_a_queued_peer_after_the_original_deadline() {
         panic.downcast_ref::<&str>().copied(),
         Some("fixture peer was not accepted before its deadline")
     );
-    let late = listener
-        .accept()
-        .expect("the queued peer was left unaccepted");
+    // Connect may complete before the peer becomes acceptable. Test the queue
+    // independently of the expired-deadline helper and bound that check too.
+    let queue_deadline = Instant::now() + crate::support::EVENT_DEADLINE;
+    let late = loop {
+        assert!(
+            Instant::now() < queue_deadline,
+            "the queued peer was not left unaccepted"
+        );
+        match listener.accept() {
+            Ok(connection) => break connection,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                thread::yield_now();
+            }
+            Err(error) => panic!("inspect the queued peer: {error}"),
+        }
+    };
     assert_eq!(
         late.1,
         peer.local_addr().expect("queued native peer address")
