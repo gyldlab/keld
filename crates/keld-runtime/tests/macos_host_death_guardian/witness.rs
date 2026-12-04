@@ -242,14 +242,14 @@ mod tests {
         let (mut reader, mut writer) = UnixStream::pair().expect("real native witness pair");
         // The peer drips genuine record bytes well within each individual
         // read timeout but finishes after the single original phase budget.
+        let deadline = Instant::now() + Duration::from_millis(75);
         let peer = thread::spawn(move || {
             for byte in b"EOF_OBSERVED\n" {
                 writer.write_all(&[*byte]).expect("drip witness byte");
                 thread::sleep(Duration::from_millis(20));
             }
         });
-        let began = Instant::now();
-        let result = read_eof_record_before(&mut reader, began + Duration::from_millis(75));
+        let result = read_eof_record_before(&mut reader, deadline);
         peer.join().expect("test-owned slow witness peer joined");
         assert_eq!(
             result
