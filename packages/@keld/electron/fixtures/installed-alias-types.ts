@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 
 type Run = (
   command: string[],
@@ -126,23 +126,38 @@ export function checkInstalledDeclarations(
     readFileSync(platformManifestPath, "utf8"),
   );
   assert.equal(platformManifest.version, compilerManifest.version);
-  const compilerLib = join(dirname(platformManifestPath), "lib");
+  const compilerLib = realpathSync.native(
+    join(dirname(platformManifestPath), "lib"),
+  );
+  const consumerRoot = realpathSync.native(consumer);
+  const installed = join(consumer, "node_modules/@types/node");
+  const installedNodeTypes = realpathSync.native(installed);
+  // Native canonical paths put short Windows temp names and long compiler
+  // paths in the same namespace without admitting paths outside either root.
+  function isWithin(root: string, file: string): boolean {
+    const entry = relative(root, file);
+    return (
+      entry !== ".." && !entry.startsWith(".." + sep) && !isAbsolute(entry)
+    );
+  }
   const files = compiled.stdout
     .split(/\r?\n/)
-    .filter((line) => isAbsolute(line));
+    .filter((line) => isAbsolute(line))
+    .map((file) => realpathSync.native(file));
   assert(
-    files.some((file) => file.includes("/node_modules/@types/node/")),
+    files.some((file) => isWithin(installedNodeTypes, file)),
     "Consumer must use its installed Node declarations",
   );
-  for (const file of files) {
-    const path = realpathSync(file);
+  for (const path of files) {
     assert(
-      path.startsWith(consumer + sep) || path.startsWith(compilerLib + sep),
+      isWithin(consumerRoot, path) || isWithin(compilerLib, path),
       "Compiler escaped the installed graph: " + path,
     );
-    assert(!path.includes("/bun-types/") && !path.includes("/@types/bun/"));
+    const slashes = path.split(sep).join("/");
+    assert(
+      !slashes.includes("/bun-types/") && !slashes.includes("/@types/bun/"),
+    );
   }
-  const installed = join(consumer, "node_modules/@types/node");
   const removed = join(scratch, "removed-node-types");
   renameSync(installed, removed);
   try {
