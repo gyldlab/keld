@@ -7,10 +7,6 @@ set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
-if ! command -v bun >/dev/null 2>&1; then
-  echo "pre-commit: Bun is required for the JavaScript/TypeScript formatting gate." >&2
-  exit 1
-fi
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/keld-precommit.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 # A process substitution hides the producer's exit status from the loop.
@@ -51,6 +47,13 @@ while IFS= read -r -d '' path; do
     100644|100755) ;;
     *) printf 'pre-commit: unknown staged file mode for %q.\n' "$path" >&2; exit 1 ;;
   esac
+  # Bun is required only when a staged, regular JS/TS blob needs formatting.
+  # Documentation/Rust-only commits and source-suffix symlinks must not
+  # depend on a JavaScript runtime.
+  if ! command -v bun >/dev/null 2>&1; then
+    echo "pre-commit: Bun is required for staged JavaScript/TypeScript files." >&2
+    exit 1
+  fi
   git cat-file blob "$blob" >"$scratch/staged"
   # The checked-out tree is untrusted, including executable Prettier configs,
   # editorconfig, ignore rules and package scripts. Use the reviewed native
