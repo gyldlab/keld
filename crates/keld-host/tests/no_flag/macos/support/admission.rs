@@ -147,7 +147,7 @@ func parseProcessID(_ field: Substring) -> Int32? {
   return Int32(field)
 }
 
-func sample() {
+func sample(requireTarget: Bool = false) {
   let rows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as! [[String: Any]]
   for row in rows {
     let owner = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
@@ -184,12 +184,17 @@ func sample() {
     processCensusFailure("invalid process census encoding or incomplete output")
   }
   // This is a sample, not an exhaustive lifecycle trace.
+  var sawTarget = false
   for line in text.dropLast().split(separator: "\n", omittingEmptySubsequences: false) {
     let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
     guard fields.count == 2, let parent = parseProcessID(fields[0]), let child = parseProcessID(fields[1]) else {
       processCensusFailure("invalid process census row")
     }
+    if child == target { sawTarget = true }
     if parent == target { children.insert(Int(child)) }
+  }
+  if requireTarget && !sawTarget {
+    processCensusFailure("initial process census did not contain the stopped target")
   }
 }
 
@@ -216,7 +221,8 @@ func finalSampleRequested() -> Bool {
   }
 }
 
-sample()
+// Rust retains the stopped child until this first sample completes.
+sample(requireTarget: true)
 print("READY")
 fflush(stdout)
 while !finalSampleRequested() { sample() }
@@ -338,12 +344,18 @@ fn native_absence_watcher_rejects_incomplete_process_census() {
     let roots = SessionDirCensus::before_launch_in(vec![fixture.path().to_path_buf()])
         .watcher_roots()
         .expect("encode the private fixture root");
-    let unrelated = format!(" 0 {pid}\n");
+    let target_only = format!(" 0 {pid}\n");
+    let unrelated_only = format!(" 0 {}\n", pid + 1);
     let observed_child = format!(" 0 {pid}\n {pid} 174\n");
     let malformed = format!(" 0 {pid}\n malformed\n");
     let incomplete = format!(" 0 {pid}");
     for (rows, status, expected) in [
-        (unrelated.as_bytes(), "0", Some(b"READY\nDONE\n".as_slice())),
+        (
+            target_only.as_bytes(),
+            "0",
+            Some(b"READY\nDONE\n".as_slice()),
+        ),
+        (unrelated_only.as_bytes(), "0", None),
         (
             observed_child.as_bytes(),
             "0",
@@ -379,7 +391,192 @@ fn native_absence_watcher_rejects_incomplete_process_census() {
                 "{output:?}"
             );
         }
+        if rows == unrelated_only.as_bytes() {
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains("did not contain the stopped target"),
+                "{output:?}",
+            );
+        }
     }
     // No watcher owns this PID or resumes the synthetic census target.
     await_process_state(pid, 'T');
+}
+
+#[test]
+fn native_absence_watcher_requires_a_complete_final_process_census() {
+    use crate::support::control::wait_owned_child_output_observing;
+    use crate::support::process::{SessionDirCensus, await_process_state};
+    use std::io::Write as _;
+
+    let fixture = tempfile::tempdir().expect("create private terminal census fixture");
+    // Disable intervening samples only. The real Swift census runs before
+    // READY and after F; the fixture selects distinct data for those calls.
+    let loop_source = "while !finalSampleRequested() { sample() }";
+    let ps_source = r#"task.arguments = ["-axo", "ppid=,pid="]"#;
+    assert_eq!(NATIVE_ABSENCE_SOURCE.matches(loop_source).count(), 1);
+    assert_eq!(NATIVE_ABSENCE_SOURCE.matches(ps_source).count(), 1);
+    let source = NATIVE_ABSENCE_SOURCE
+        .replace(loop_source, "guard getchar() == 70 else { invalidArguments() }")
+        .replace("/bin/ps", "/bin/sh")
+        .replace(
+            ps_source,
+            r#"task.arguments = ["-c", "set -eu; if [ ! -e \"$1/initial-read\" ]; then : > \"$1/initial-read\"; exec /bin/cat \"$1/initial\"; fi; /bin/cat \"$1/final\"; exit \"$(/bin/cat \"$1/status\")\"", "terminal-census-fixture", roots.first!]"#,
+        );
+    let watcher = NativeAbsenceWatcher::compile_source(fixture.path(), &source);
+    let target = ReapOnDrop(
+        Command::new("/bin/sh")
+            .args(["-c", "kill -STOP $$"])
+            .spawn()
+            .expect("start inert terminal census target"),
+    );
+    let pid = target.0.id();
+    await_process_state(pid, 'T');
+    let roots = SessionDirCensus::before_launch_in(vec![fixture.path().to_path_buf()])
+        .watcher_roots()
+        .expect("encode the private fixture root");
+    fs::write(fixture.path().join("initial"), format!(" 0 {pid}\n"))
+        .expect("write initial census with the stopped target");
+    // This synthetic terminal table deliberately omits the target row.
+    // Its distinct child row must appear only in the final sample.
+    let final_child = pid + 1;
+    fs::write(
+        fixture.path().join("final"),
+        format!(" {pid} {final_child}\n"),
+    )
+    .expect("write final-only child row");
+
+    for status in ["0", "1"] {
+        fs::write(fixture.path().join("status"), status).expect("write final census status");
+        let mut watcher = watcher.spawn(pid, &roots, Vec::new());
+        watcher
+            .0
+            .stdin
+            .as_mut()
+            .expect("owned sampler control input")
+            .write_all(b"F")
+            .expect("request final sample");
+        let output = wait_owned_child_output_observing(watcher, EVENT_DEADLINE, || {});
+        if status == "0" {
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(
+                output.stdout,
+                format!("READY\nCHILD {final_child}\nDONE\n").as_bytes()
+            );
+        } else {
+            assert_eq!(output.status.code(), Some(4), "{output:?}");
+            assert_eq!(
+                output.stdout, b"READY\n",
+                "late failure published observations"
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains("process census failed: ps did not exit successfully (status 1)"),
+                "{output:?}"
+            );
+        }
+        fs::remove_file(fixture.path().join("initial-read")).expect("reset census fixture");
+    }
+    await_process_state(pid, 'T');
+}
+
+#[test]
+fn native_absence_samples_do_not_claim_between_sample_directory_coverage() {
+    use crate::support::control::observe_owned_stopped_child;
+    use crate::support::process::{FixtureDirectoryWrites, SessionDirCensus, await_process_state};
+    use std::io::{ErrorKind, Write as _};
+
+    let fixture = tempfile::tempdir().expect("create private sampler fixture");
+    let observed = fixture.path().join("observed");
+    fs::create_dir(&observed).expect("create private scan root");
+    // Keep the real initial and final sample paths. Block only the injected
+    // observer's intervening loop until the owner requests its final sample.
+    let loop_source = "while !finalSampleRequested() { sample() }";
+    assert_eq!(NATIVE_ABSENCE_SOURCE.matches(loop_source).count(), 1);
+    let source = NATIVE_ABSENCE_SOURCE.replace(
+        loop_source,
+        "guard getchar() == 70 else { invalidArguments() }",
+    );
+    let watcher = NativeAbsenceWatcher::compile_source(fixture.path(), &source);
+    let census = SessionDirCensus::before_launch_in(vec![observed.clone()]);
+    let roots = census.watcher_roots().expect("encode owned root");
+    let mut child = ReapOnDrop(
+        Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"set -eu
+kill -STOP $$
+name=$(printf 'kb-%x-between-samples' "$$")
+path=$1/$name
+/bin/mkdir "$path"
+IFS= read -r release
+[ "$release" = "retire" ]
+/bin/rmdir "$path""#,
+                "between-sample-fixture",
+            ])
+            .arg(&observed)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("start inert directory fixture"),
+    );
+    let pid = child.0.id();
+    await_process_state(pid, 'T');
+    let path = observed.join(format!("kb-{pid:x}-between-samples"));
+    let mut release = child.0.stdin.take();
+    assert_eq!(
+        fs::symlink_metadata(&path)
+            .expect_err("fixture starts absent")
+            .kind(),
+        ErrorKind::NotFound,
+    );
+    let writes = FixtureDirectoryWrites::arm(&observed);
+    assert!(
+        !writes.take_write(),
+        "private directory must start without an event"
+    );
+    let native = watcher.spawn(pid, &roots, census.watcher_baseline(pid));
+    let (child_output, native_output) =
+        observe_owned_stopped_child(child, native, EVENT_DEADLINE, || {
+            let Some(waiting) = release.as_mut() else {
+                return;
+            };
+            match fs::symlink_metadata(&path) {
+                Ok(info) => {
+                    assert!(
+                        info.file_type().is_dir(),
+                        "owned fixture must be a directory"
+                    );
+                    if !writes.take_write() {
+                        return;
+                    }
+                    // The child cannot remove the exact PID-matched directory
+                    // until this independent observation releases it.
+                    waiting
+                        .write_all(b"retire\n")
+                        .expect("release owned directory");
+                    release.take();
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => panic!("inspect owned fixture directory: {error}"),
+            }
+        });
+    assert!(child_output.status.success(), "{child_output:?}");
+    assert!(
+        release.is_none(),
+        "creation was never observed independently"
+    );
+    assert_eq!(
+        fs::symlink_metadata(&path)
+            .expect_err("owned directory was retired")
+            .kind(),
+        ErrorKind::NotFound,
+    );
+    // The first event was consumed before removal was permitted. The held
+    // private directory must report the independent retirement event as well.
+    assert!(
+        writes.take_write(),
+        "retirement generated no directory event"
+    );
+    // A sample-only oracle is deliberately blind to this verified lifecycle.
+    assert_eq!(native_output.stdout, b"READY\nDONE\n");
 }
