@@ -1073,13 +1073,13 @@ impl WkWebViewEngine {
                         }
                     }
                     Event::UserEvent(WkUserEvent::NativeQuitRequested) => {
+                        native_quit.consume_intent();
                         if original_facade_quit_route(
                             ready_trigger,
                             host_init_emitted,
                             original_lifecycle_admitted,
                             selected_resource.is_some(),
                         ) {
-                            native_quit.consume_intent();
                             // Preserve the AppKit veto. The existing app Quit
                             // owner decides how to close or settle; no native
                             // window receives performClose from this branch.
@@ -1087,22 +1087,9 @@ impl WkWebViewEngine {
                                 eprintln!("KELD-WV-004: native Quit retained; the app lifecycle coordinator is unavailable");
                             }
                         } else {
-                            match native_quit.request_renderer_close(
-                            ready_trigger,
-                            navigation_finished(&startup_in_loop),
-                            &views,
-                            &closing,
-                        ) {
-                            Ok(true) => {}
-                            Ok(false) => eprintln!(
-                                "KELD-WV-004: native Quit retained; this window composition has no admitted renderer close route"
-                            ),
-                            Err(error) => {
-                                main_owner_failure.get_or_insert(error);
-                                fatal_in_loop.store(true, Ordering::Release);
-                                terminal_requested = true;
-                            }
-                            }
+                            eprintln!(
+                                "KELD-WV-004: native Quit retained; renderer-owned veto is not qualified for this window composition"
+                            );
                         }
                     }
                     Event::WindowEvent {
