@@ -44,19 +44,13 @@ impl EofWitness {
         mut after_native_accept: impl FnMut(&UnixStream),
     ) {
         loop {
-            assert!(
-                now() < deadline,
-                "EOF witness accept deadline expired"
-            );
+            assert!(now() < deadline, "EOF witness accept deadline expired");
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     after_native_accept(&stream);
                     // Accept can succeed after the original budget expires;
                     // no accepted stream becomes proof of timely readiness.
-                    assert!(
-                        now() < deadline,
-                        "EOF witness accept deadline expired"
-                    );
+                    assert!(now() < deadline, "EOF witness accept deadline expired");
                     self.stream = Some(stream);
                     return;
                 }
@@ -224,19 +218,24 @@ mod tests {
         let now = std::cell::Cell::new(before);
         let mut accepted = 0;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            witness.accept_before_with_hook(deadline, || now.get(), |stream| {
-                accepted += 1;
-                // The callback runs only after the actual UnixListener::accept
-                // succeeded. Read a real byte from that accepted socket so a
-                // mock receipt cannot make this oracle pass.
-                let mut accepted_stream = stream.try_clone().expect("clone owned accepted stream");
-                let mut receipt = [0_u8; 1];
-                accepted_stream
-                    .read_exact(&mut receipt)
-                    .expect("read peer's actual native receipt");
-                assert_eq!(receipt, *b"W");
-                now.set(deadline);
-            });
+            witness.accept_before_with_hook(
+                deadline,
+                || now.get(),
+                |stream| {
+                    accepted += 1;
+                    // The callback runs only after the actual UnixListener::accept
+                    // succeeded. Read a real byte from that accepted socket so a
+                    // mock receipt cannot make this oracle pass.
+                    let mut accepted_stream =
+                        stream.try_clone().expect("clone owned accepted stream");
+                    let mut receipt = [0_u8; 1];
+                    accepted_stream
+                        .read_exact(&mut receipt)
+                        .expect("read peer's actual native receipt");
+                    assert_eq!(receipt, *b"W");
+                    now.set(deadline);
+                },
+            );
         }));
         assert_eq!(
             accepted, 1,
