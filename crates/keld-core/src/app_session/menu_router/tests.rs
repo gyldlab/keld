@@ -502,6 +502,18 @@ fn assert_os_quit_intent_is_nonterminal(
     );
 }
 
+fn assert_original_window_subscription(peer: &mut app::BootstrapStream) {
+    let (header, body) = read_frame(peer).expect("actual correlated Subscribe reply");
+    assert_eq!(
+        (header.kind, header.channel, header.corr),
+        (FrameKind::Reply, LIFECYCLE_CHANNEL, CorrelationId(79))
+    );
+    assert_eq!(
+        decode::<keld_ipc::LifecycleResponse>(&body).expect("decode"),
+        keld_ipc::LifecycleResponse::Subscribed
+    );
+}
+
 #[test]
 fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_current_caller() {
     let (mut handle, mut peer, owner_commands, _ui) =
@@ -543,15 +555,7 @@ fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_cur
             keld_ipc::channel_table::WINDOW.wire_id(),
         )
         .expect("existing component Subscribe route");
-    let (header, body) = read_frame(&mut peer).expect("actual correlated Subscribe reply");
-    assert_eq!(
-        (header.kind, header.channel, header.corr),
-        (FrameKind::Reply, LIFECYCLE_CHANNEL, CorrelationId(79))
-    );
-    assert_eq!(
-        decode::<keld_ipc::LifecycleResponse>(&body).expect("decode"),
-        keld_ipc::LifecycleResponse::Subscribed
-    );
+    assert_original_window_subscription(&mut peer);
     assert_eq!(
         selected(&who),
         (true, false),
