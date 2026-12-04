@@ -104,7 +104,9 @@ function runFixture(
               schema: 1,
               kind: "development",
               name: "GH491 replay fixture",
-              root: fixtures,
+              // Schema 1 uses a POSIX-shaped launch root even on Windows.
+              // Replay reads isPackaged, not resources from this fixture fact.
+              root: "/gh491-replay-fixture",
             })}`,
           ]
         : []),
@@ -120,18 +122,21 @@ function runFixture(
     killSignal: "SIGKILL",
   });
   const stdout = child.stdout.toString();
+  const stderr = child.stderr.toString();
   const line = (prefix: string): Record<string, unknown> => {
     const found = stdout
       .split("\n")
       .find((candidate) => candidate.startsWith(prefix));
     if (found === undefined) {
-      throw new Error(`${script}: no ${prefix.trim()} line in\n${stdout}`);
+      throw new Error(
+        `${script}: missing ${prefix.trim()} (child exit ${child.exitCode})\nstdout:\n${stdout}\nstderr:\n${stderr}`,
+      );
     }
     return JSON.parse(found.slice(prefix.length)) as Record<string, unknown>;
   };
   return {
     code: child.exitCode,
-    stderr: child.stderr.toString(),
+    stderr,
     result: line("GH491_RESULT "),
     probe: line("GH491_PROBE ") as unknown as Probe,
   };
