@@ -196,7 +196,14 @@ async function pack(destination: string | undefined): Promise<void> {
         `${JSON.stringify(source, null, 2)}\n`,
       );
       run(
-        [process.execPath, "pm", "pack", "--ignore-scripts", "--destination", output],
+        [
+          process.execPath,
+          "pm",
+          "pack",
+          "--ignore-scripts",
+          "--destination",
+          output,
+        ],
         path,
       );
     }
