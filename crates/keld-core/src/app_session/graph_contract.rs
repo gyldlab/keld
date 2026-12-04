@@ -730,6 +730,13 @@ fn read_hash(mut file: impl std::io::Read) -> Result<([u8; 32], u64), HostAppErr
     Ok((hasher.finalize().into(), bytes))
 }
 
+fn read_hash_bounded(
+    file: impl std::io::Read,
+    expected: u64,
+) -> Result<([u8; 32], u64), HostAppError> {
+    read_hash(file.take(expected.saturating_add(1)))
+}
+
 fn check_files(root: &Path, dir: &OwnedFd, doc: &GraphDocument) -> Result<(), HostAppError> {
     let actual = census(root, dir)?;
     let selected: Vec<_> = doc.files.iter().map(|row| row.path.as_str()).collect();
@@ -760,7 +767,7 @@ fn check_files(root: &Path, dir: &OwnedFd, doc: &GraphDocument) -> Result<(), Ho
         let held = file
             .try_clone()
             .map_err(|source| graph_error("file retained identity", source))?;
-        let (actual_sha, count) = read_hash(file)?;
+        let (actual_sha, count) = read_hash_bounded(file, row.size)?;
         if count != row.size || actual_sha != parse_sha(&row.sha256)? {
             return Err(graph_error("file digest", &row.path));
         }
@@ -1372,8 +1379,12 @@ fn admit_graph_against_expected(
         open_relative_file(&retained_root, Path::new("package.json"), "graph package")?;
     let root_lock =
         open_relative_file(&retained_root, Path::new("package-lock.json"), "graph lock")?;
-    if read_hash(root_package)?.0 != expected.expected_package_sha256
-        || read_hash(root_lock)?.0 != expected.expected_lock_sha256
+    let (package_sha, package_size) = read_hash_bounded(root_package, MAX_JSON_BYTES as u64)?;
+    let (lock_sha, lock_size) = read_hash_bounded(root_lock, MAX_JSON_BYTES as u64)?;
+    if package_size > MAX_JSON_BYTES as u64
+        || lock_size > MAX_JSON_BYTES as u64
+        || package_sha != expected.expected_package_sha256
+        || lock_sha != expected.expected_lock_sha256
     {
         return Err(graph_error(
             "approved package/lock",
@@ -1474,7 +1485,10 @@ fn make_graph_leaf_on_retained_root(
             if !same_identity(&metadata, &observed.metadata) {
                 return Err(graph_error("graph source census", &path));
             }
-            let (digest, size) = read_hash(file)?;
+            let (digest, size) = read_hash_bounded(file, metadata.len())?;
+            if size != metadata.len() {
+                return Err(graph_error("graph source size", &path));
+            }
             let current = fs::symlink_metadata(root_path.join(&path))
                 .map_err(|source| graph_error("graph source", source))?;
             if !same_identity(&current, &observed.metadata) {
@@ -1860,7 +1874,7 @@ impl AdmittedStageGraph {
             .ok_or_else(|| graph_error(phase, format!("{description} is absent")))?;
         root_identity(&self.root, &self.retained_root)?;
         let file = open_relative_file(&self.retained_root, Path::new(member), phase)?;
-        let (digest, size) = read_hash(file)?;
+        let (digest, size) = read_hash_bounded(file, row.size)?;
         if size != row.size || digest != parse_sha(&row.sha256)? {
             return Err(graph_error(phase, format!("{description} changed")));
         }

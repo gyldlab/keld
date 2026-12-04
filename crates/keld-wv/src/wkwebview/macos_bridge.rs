@@ -1602,12 +1602,12 @@ impl MacRendererBridge {
                     let token = state.app_credential.as_ref().ok_or_else(|| {
                         bridge_error("terminal result has no current app binding")
                     })?;
-                    let json=serde_json::to_string(&serde_json::json!({"v":2,"kind":"send-result","document":token,"message":request,"disposition":disposition})).map_err(|_|bridge_error("private terminal serialization failed"))?;
+                    let script = compat_send_terminal_script(token, request, &disposition)?;
                     drop(state);
                     evaluate_owned(
                         webview,
                         world,
-                        &format!("globalThis.__keldAppNativeTerminal({json});"),
+                        &script,
                         app.clone(),
                         EvaluationPurpose::Control,
                     );
@@ -2892,7 +2892,19 @@ fn handle_compat_envelope(
             message,
             channel,
             payload,
-        } => return send_compat_message(handler, app, &document, message, channel, payload, facts),
+        } => {
+            if let Some(script) =
+                send_compat_message(handler, app, &document, message, channel, payload, facts)?
+            {
+                evaluate_owned(
+                    webview,
+                    &ivars.world,
+                    &script,
+                    app.clone(),
+                    EvaluationPurpose::Control,
+                );
+            }
+        }
         WvLinkEnvelope::Consumed {
             document,
             delivery,
@@ -3049,6 +3061,22 @@ fn bind_compat_document(
     Ok(())
 }
 
+fn compat_send_terminal_script(
+    document: &str,
+    message: u32,
+    disposition: &crate::wv_link::WvTerminalDisposition,
+) -> Result<String, WvError> {
+    let json = serde_json::to_string(&serde_json::json!({
+        "v": 2,
+        "kind": "send-result",
+        "document": document,
+        "message": message,
+        "disposition": disposition,
+    }))
+    .map_err(|_| bridge_error("private terminal serialization failed"))?;
+    Ok(format!("globalThis.__keldAppNativeTerminal({json});"))
+}
+
 fn send_compat_message(
     handler: &KeldScriptMessageHandler,
     app: &SharedAppState,
@@ -3057,7 +3085,7 @@ fn send_compat_message(
     channel: String,
     payload: Vec<u8>,
     facts: Option<NativeMessageFacts>,
-) -> Result<(), WvError> {
+) -> Result<Option<String>, WvError> {
     let ivars = handler.ivars();
     if ivars.role != HandlerRole::App {
         return Err(bridge_error("trusted world cannot send app topics"));
@@ -3108,10 +3136,18 @@ fn send_compat_message(
         payload,
     );
     request.native_facts = facts;
-    state
-        .requests
-        .try_send(request)
-        .map_err(|_| bridge_error("existing bounded renderer endpoint unavailable"))?;
+    if state.requests.try_send(request).is_err() {
+        // No request reached Core. Return the private local refusal on the
+        // same authenticated document, without taking a pending send slot.
+        // The existing call completion owns separate preflight retirement.
+        let disposition = crate::wv_link::WvTerminalDisposition::Refused {
+            code: String::from("KELD-WV-011"),
+            message: String::from(
+                "original send was not dispatched: renderer endpoint unavailable",
+            ),
+        };
+        return compat_send_terminal_script(document, message.get(), &disposition).map(Some);
+    }
     state.pending_send = Some(PendingAppSend {
         id: message.get(),
         lease,
@@ -3119,7 +3155,7 @@ fn send_compat_message(
     if let Some(active) = state.active_call.as_mut() {
         active.send_forwarded = true;
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]

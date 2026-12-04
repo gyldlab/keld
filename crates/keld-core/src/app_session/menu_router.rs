@@ -401,7 +401,7 @@ impl PrimaryRouterHandle {
     /// Do not require a window or an installed menu item to exist: Cmd+Q after
     /// the last window closes still belongs to the subscribed app generation.
     pub(super) fn request_original_native_quit(&self) -> Result<(), HostAppError> {
-        let _transition = self.shutdown.transition_guard();
+        let transition = self.shutdown.transition_guard();
         if !self.shutdown.is_running() {
             return Ok(());
         }
@@ -426,12 +426,10 @@ impl PrimaryRouterHandle {
             return Ok(());
         };
         if let Ok(Err(source)) = menu.authorize(|| publish_quit_requested(active)) {
-            return Err(quit_intent_write_failure(
-                self,
-                &mut current,
-                caller.attempt,
-                &source,
-            ));
+            let failure = quit_intent_write_failure(self, &mut current, caller.attempt, &source);
+            drop(current);
+            drop(transition);
+            return failure.finish(self);
         }
         Ok(())
     }
@@ -509,7 +507,7 @@ fn retire_quit_intent_write_failure(
     attempt: u32,
     source: &IpcError,
     menu_state: std::sync::MutexGuard<'_, MenuState>,
-) -> HostAppError {
+) -> QuitIntentWriteFailure {
     // Retirement re-enters this same menu owner. The current/transition fence
     // remains held by the caller, while the menu state lock ends before it.
     drop(menu_state);
@@ -520,7 +518,7 @@ fn quit_intent_write_failure(
     current: &mut Option<ActivePrimaryGeneration>,
     attempt: u32,
     source: &IpcError,
-) -> HostAppError {
+) -> QuitIntentWriteFailure {
     let primary = app_ipc("native menu QuitRequested write", source);
     let retirement = router.retire_current_generation_locked(
         current,
@@ -528,7 +526,44 @@ fn quit_intent_write_failure(
         "native menu Quit intent retired after failed write",
         "native menu Quit intent link close",
     );
-    super::append_app_cleanup(primary, [retirement])
+    QuitIntentWriteFailure {
+        primary,
+        retirement,
+        attempt,
+        link_lost: matches!(source, IpcError::Io(_) | IpcError::Timeout),
+    }
+}
+
+struct QuitIntentWriteFailure {
+    primary: HostAppError,
+    retirement: Result<(), HostAppError>,
+    attempt: u32,
+    link_lost: bool,
+}
+
+impl QuitIntentWriteFailure {
+    /// The original intent belongs to the old role. Recover the session after
+    /// dropping the writer fence; do not send that intent to the next role.
+    fn finish(self, router: &PrimaryRouterHandle) -> Result<(), HostAppError> {
+        let Self {
+            primary,
+            retirement,
+            attempt,
+            link_lost,
+        } = self;
+        if !link_lost {
+            return Err(super::append_app_cleanup(primary, [retirement]));
+        }
+        match (retirement, router.link_failed(attempt)) {
+            (Ok(()), Ok(())) => {
+                eprintln!("{primary}");
+                Ok(())
+            }
+            (retirement, recovery) => {
+                Err(super::append_app_cleanup(primary, [retirement, recovery]))
+            }
+        }
+    }
 }
 
 /// Main-thread-only native owner composed into the existing WV service closure.
@@ -637,6 +672,7 @@ impl MenuMainOwner {
             return Ok(());
         };
         let mut entered = false;
+        let mut failure = None;
         let result = with_primary_caller_locked(
             &router.current,
             &router.shutdown,
@@ -699,13 +735,14 @@ impl MenuMainOwner {
                 if let Some(source) = quit_write_failure {
                     // Retirement re-enters the existing menu owner: release that
                     // state lock first while retaining transition/current fences.
-                    return Err(retire_quit_intent_write_failure(
+                    failure = Some(retire_quit_intent_write_failure(
                         router,
                         current,
                         owner.caller.attempt,
                         &source,
                         state,
                     ));
+                    return Ok(());
                 }
                 finish_menu_activation(
                     &mut self.native,
@@ -723,7 +760,8 @@ impl MenuMainOwner {
             self.session
                 .clear_native_installation(Some(&owner.caller), "menu retirement")?;
         }
-        result
+        result?;
+        failure.map_or(Ok(()), |failure| failure.finish(router))
     }
 }
 fn discard_invalid_activation(
