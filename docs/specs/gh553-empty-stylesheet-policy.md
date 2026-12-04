@@ -1,8 +1,14 @@
 # Spec: Explicit empty-stylesheet admission for installed original content
-Status: proposed (exact independent permission review required before implementation)
-Tracker: GH-553 / GH-1404 · Owner: Guard catalog and original-source composition · Updated: 2026-11-06
 
-## 1. Goal and non-goals
+- Status: draft
+- Tracker: GH-553
+- Owner: Guard catalog and original-source composition
+- Updated: 2026-12-04
+- Pin: 00ac1cffa67b0c2e3b35895bf42cbf3c13506f4d
+
+## 1. Goal & non-goals
+
+This proposal still needs exact independent permission review before implementation (B-1). GH-1404 continues to own the installed application qualification.
 
 Support a verified application that creates an empty stylesheet and populates it
 through CSSOM (the browser's stylesheet object API). Preserve the existing strict
@@ -14,7 +20,7 @@ nonempty inline style text, inline style attributes, inline scripts or a new nat
 principal. Do not patch draw.io or its spinner. This is not proof of complete editor
 styling, iframe/print behavior, public release readiness or another platform.
 
-## 2. Existing contracts and evidence
+## 2. Spec refs
 
 The predecessor is GH-553's `gh553-verified-csp-admission-d1.md`, immutable source
 `53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`. Its original H2 policy remains unchanged.
@@ -61,10 +67,22 @@ identifies its exact path separately from the original worker source.
    Run original editor workflows and negative controls on those bytes. A spinner
    mechanism pass alone cannot qualify the editor, its print path or all styles.
 
-## 4. Design and rejected alternatives
+### AC-1: Preserve the strict selector
+
+- **Given:** Both named selectors are available in the verified Guard catalog.
+- **When:** The original document uses an initially empty stylesheet through CSSOM.
+- **Then:** Only the explicitly selected H2E policy admits this behavior.
+- **Negative control:** Keep the document fixed and select the existing H2 policy.
+- **Single fault:** Use H2 instead of the separately named H2E selector.
+- **At-risk precondition:** The same admitted original document has an empty stylesheet.
+- **Expected RED:** H2 refuses use of the empty stylesheet. Its exact response is unchanged.
+
+## 4. Design
 
 The sole Guard catalog adds `OriginalEditorOfflineEmptyStyle`, serialized as
-`original-editor-offline-empty-style`. Its exact header H2E is:
+`original-editor-offline-empty-style`. FACT: The candidate source contains this
+selector (`crates/keld-guard/src/window_csp.rs:14`). Its presence does not close
+B-1. The exact header H2E is:
 
 ```text
 default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; font-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'
@@ -94,7 +112,7 @@ existing selected semantics); editing the original app/spinner (not framework
 compatibility); intercepting DOM constructors (another implicit policy owner);
 loosening source hashes or native resource checks (unrelated authority bypass).
 
-## 5. Implementation boundaries
+## 5. Boundaries
 
 Guard `window_csp.rs`, `verified_manifest.rs` and their existing tests own policy.
 Core installed source/facts carries the actual resolved selector. The canonical
@@ -103,7 +121,7 @@ the decoded record. The native handler already consumes `ResolvedWindowCsp` and
 must not gain raw-header overrides. The original app's declared manifest changes
 only its selected catalog name; source, preload, channels and other grants do not.
 
-## 6. Ordered tasks
+## 6. Tasks
 
 - [ ] Exact independent design approval and owning tracker record.
 - [ ] Failure-first parser/catalog/mixed-ambiguity and schema7 controls.
@@ -111,7 +129,19 @@ only its selected catalog name; source, preload, channels and other grants do no
 - [ ] Qualified fresh providers/Host, explicit manifest, signed original app and
   real workflow, including the required denied-resource and cleanup controls.
 
-## 7. Failure-first validation
+### T-1: Record exact independent permission review
+
+- **Blocked by:** none
+
+Ask the named owners to record the disposition of B-1.
+
+### T-2: Qualify the explicit selector and preserve the predecessor
+
+- **Blocked by:** B-1
+
+Retain the old header checks. Run AC-1 before claiming policy parity.
+
+## 7. Test plan & evidence
 
 Keep old exact-header assertions. New selector must reject before implementation.
 Its selected header must differ from H2 by exactly one hash token. Mutating that
@@ -121,23 +151,31 @@ signature cannot substitute for manifest provenance or actual resource denial.
 Use the same canonical schema7 literal vectors in Rust/JS metadata tests; the
 decoder's acceptance is not native authority. Preserve every native failed run.
 
-## 8. Review gates
+## 8. Review gates triggered
 
 Permission model and public configuration: independent exact-source security and
 architecture review. No new unsafe operation, dependency or wire channel is planned.
 Do not score this as full GH-553/473 completion or dismiss existing review requests.
 
-## 9. Performance
+## 9. Perf impact
 
 One cold catalog selection and one constant header; no new process, queue, runtime,
 DOM interception or per-frame allocation. No performance improvement is claimed.
 
-## 10. Remaining evidence and sources
+## 10. Open questions, blockers & unknowns
 
 The native extended resource-denial controls, complete installed editor, final
 exact-source review, repository gates and second-Mac acceptance remain separate.
 New failures in other style constructors must be traced and reviewed, not met with
 an automatic broader inline allowance.
+
+### B-1: Independent permission approval remains open
+
+- **Status:** open
+- **Owner:** Guard catalog and original-source composition owners
+- **Impact:** The implemented candidate selector is not an approved capability.
+- **Check:** Record exact-source permission and architecture review on GH-553. Retain the installed qualification under GH-1404.
+
 
 Primary semantic references: W3C CSP3 Working Draft 2026-10-27, sections 6.1.13 and
 6.7.3.3; WebKit `InlineStyleSheetOwner.cpp` and `ContentSecurityPolicy.cpp`, commit

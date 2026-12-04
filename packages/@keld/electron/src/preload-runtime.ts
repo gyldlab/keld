@@ -1060,8 +1060,8 @@ export function installApp(
               releaseCall(request.call);
             };
           } else if (
-            response.error ||
-            (!request.watchPath && !request.unwatchPath)
+            response.error &&
+            (request.watchPath || request.unwatchPath)
           ) {
             // A refused watch or stop changes no acknowledged event owner.
             // Settle this wrapper's request even if the original callback

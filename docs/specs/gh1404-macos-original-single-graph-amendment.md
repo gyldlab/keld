@@ -1,42 +1,44 @@
-# GH-1404 proposed original-graph entry bootstrap amendment
+# Spec: GH-1404 proposed original-graph entry bootstrap amendment
 
-Status: **PROPOSED — NOT APPROVED FOR SIGNED RELEASE** (2026-11-10).
-Tracking: [GH-1404](https://github.com/gyldlab/keld/issues/1404).
-Source review: [draft PR #1469](https://github.com/gyldlab/keld/pull/1469).
+- Status: draft
+- Tracker: GH-1404
+- Owner: 0monish
+- Updated: 2026-12-04
+- Pin: 3d63d8fa125d1bf9a4668a673ddd45db074e7e6a
 
-This is an amendment proposal, not a replacement for the exact-content
-approvals of [macOS local packaging](macos-local-app-packaging.md) and
-[installed graph source](macos-installed-graph-source.md). Any adoption of
-changed launch semantics REQUIRES fresh security, CODEOWNERS, and original-app
+FACT: This is the historical proposal from [draft PR #1469](https://github.com/gyldlab/keld/pull/1469).
+The owner field attributes the proposal. It does not confer independent approval.
+The proposal was **not approved for signed release** on 2026-11-10.
+This format migration records no adoption decision or new qualification.
+
+## 1. Goal & non-goals
+
+The proposal uses one authenticated Bun module graph for installed original startup.
+It does not replace existing exact-content approvals or claim equivalent original-app behavior.
+
+## 2. Spec refs
+
+This proposal does not replace the exact-content approvals of
+[macOS local packaging](gh1404-macos-local-app-packaging/index.md) and
+[installed graph source](gh1404-macos-installed-graph-source.md).
+Changed launch semantics require fresh security, CODEOWNERS, and original-app
 compatibility approval. Earlier approvals do not apply automatically.
 
-## 1. Problem and evidence
+## 3. Acceptance criteria
 
-The reviewed original-graph Guardian launches pinned Bun with the immutable
-installed launch-facts preload, the graph-verified API runtime-facts preload,
-and then the verified original app entry. Bun 1.4.4 on Windows evaluates CLI
-`--preload` and the entry in different module caches. The preload authenticates
-the Host link and receives RuntimeProcessInit ACK; the entry creates a second
-authenticated link whose first lifecycle CALL is Subscribe rather than Init.
-The original entry then fails its genuine Host Ready deadline with
-`KELD-IPC-006`. Increasing the timeout, reimporting the wrapper by another
-package alias, or guarding `parentPort` did not repair it.
+### AC-1: The installed original requires its exact generated bootstrap
 
-The root-level single-graph proof [run 42809556689](https://github.com/gyldlab/keld/actions/runs/42809556689)
-passed on actual Windows Bun with published API/KIPC packages: one link,
-genuine HELLO/Init ACK/subscriptions/Host Ready, then user entry and clean
-exit. The independently Host-selected package-private
-`bootHostSelectedEntry` helper has additional missing selector/endpoint,
-invalid loader and rejected Init ACK refusals. This evidence does NOT prove
-that the signed macOS original application accepts new main-entry semantics.
+- **Given:** A signed installed original graph has its boot-selected original entry.
+- **When:** Host and Guardian admit the generated bootstrap for a child generation.
+- **Then:** Admission compares the retained file to the Core-rendered bytes. An absent or mismatched file causes refusal before user code.
+- **Negative control:**
+  - **Single fault:** Remove only the fourth generated source file.
+  - **At-risk precondition:** The signed control reaches the generated-source check with the other sealed inputs intact.
+  - **Expected RED:** The check fails unless absence causes refusal before user code.
 
-After negative Windows runs on runtime-variable path imports, the exact
-app-root **static literal** import compiled from the original selection
-passed hosted Windows in [run 42827682061](https://github.com/gyldlab/keld/actions/runs/42827682061):
-the real packed test entered the original after Init/ACK on one link and
-received Ready. The two old CLI dual-phase preload tests remained failed.
+## 4. Design
 
-## 2. Proposed source and custody
+### Proposed source and custody
 
 The installed original graph SHALL have a **fourth Core-owned generated
 file**, `keld-installed-runtime-entry.mjs`, at the signed app root. For an
@@ -74,7 +76,7 @@ authentication source, global capability registry, retry, fake Ready, or
 relaxed I/O deadline is introduced. The trust boundary remains the signed
 Host, its retained boot and graph, the Guardian, and the actual KIPC token.
 
-## 3. Module and path compatibility
+### Module and path compatibility
 
 Running a private bootstrap as Bun main **changes the imported original's**
 `import.meta.main`, `Bun.main`, and `process.argv[1]`. The approved original
@@ -105,7 +107,24 @@ pre-sign producer, with runtime physical identity check against the Host
 argument. This is a **compatibility limitation requiring approval**, not a
 claim that all graph-v1 names are supported.
 
-## 4. Mandatory regression and acceptance gates
+## 5. Boundaries
+
+The proposal changes the independently admitted installed-original launch only.
+The five dirty GH-1404 owner files remain out of scope until explicit transfer
+or a reviewed migration from their owner.
+
+## 6. Tasks
+
+### T-1: Reconcile the proposed adoption after independent acceptance
+
+- **Blocked by:** B-1, B-2, B-3
+
+Preserve the original unsigned-source and signed-native scopes.
+Use the existing owner and approval path. A source-only pass does not authorize release.
+
+## 7. Test plan & evidence
+
+### Mandatory regression and acceptance gates
 
 1. **Pure source tests:** assert precisely four Core-generated owner leaves
    and byte-for-byte identity, including the fourth root bootstrap. Confirm
@@ -144,7 +163,84 @@ claim that all graph-v1 names are supported.
    scanner exclusion, hidden secret, history rewrite or forged green status
    is permitted.
 
-## 5. Approval and disposition
+### Original problem and supporting evidence
+
+FACT (historical report):
+
+The reviewed original-graph Guardian launches pinned Bun with the immutable
+installed launch-facts preload, the graph-verified API runtime-facts preload,
+and then the verified original app entry. Bun 1.4.4 on Windows evaluates CLI
+`--preload` and the entry in different module caches. The preload authenticates
+the Host link and receives RuntimeProcessInit ACK; the entry creates a second
+authenticated link whose first lifecycle CALL is Subscribe rather than Init.
+The original entry then fails its genuine Host Ready deadline with
+`KELD-IPC-006`. Increasing the timeout, reimporting the wrapper by another
+package alias, or guarding `parentPort` did not repair it.
+
+The root-level single-graph proof [run 42809556689](https://github.com/gyldlab/keld/actions/runs/42809556689)
+passed on actual Windows Bun with published API/KIPC packages: one link,
+genuine HELLO/Init ACK/subscriptions/Host Ready, then user entry and clean
+exit. The independently Host-selected package-private
+`bootHostSelectedEntry` helper has additional missing selector/endpoint,
+invalid loader and rejected Init ACK refusals. This evidence does NOT prove
+that the signed macOS original application accepts new main-entry semantics.
+
+After negative Windows runs on runtime-variable path imports, the exact
+app-root **static literal** import compiled from the original selection
+passed hosted Windows in [run 42827682061](https://github.com/gyldlab/keld/actions/runs/42827682061):
+the real packed test entered the original after Init/ACK on one link and
+received Ready. The two old CLI dual-phase preload tests remained failed.
+
+### E-1: Root-level single-graph proof
+
+- **Run:** [42809556689](https://github.com/gyldlab/keld/actions/runs/42809556689).
+- **n:** One recorded hosted run.
+- **Environment:** Windows with Bun 1.4.4 and published API/KIPC packages.
+- **Limits:** This does not qualify signed macOS original-entry semantics.
+
+### E-2: Rendered static-literal proof
+
+- **Run:** [42827682061](https://github.com/gyldlab/keld/actions/runs/42827682061).
+- **n:** One recorded hosted run.
+- **Environment:** Windows with Bun 1.4.4 and the real packed test.
+- **Limits:** The two old CLI dual-phase preload tests remained failed.
+
+## 8. Review gates triggered
+
+Signed original startup changes application compatibility and launch semantics.
+The exact final diff requires independent security, CODEOWNERS, and signed-original review.
+The proposal introduces no KIPC channel, new principal, authorization source, or retry.
+This format migration changes none of those review gates.
+
+## 9. Perf impact
+
+UNKNOWN: The original proposal records no performance measurement.
+It does not introduce a retry or relax an I/O deadline.
+
+## 10. Open questions, blockers & unknowns
+
+### B-1: Independent approval and signed-original acceptance
+
+- **Status:** open
+- **Owner:** Independent security, CODEOWNERS, and signed-original owners.
+- **Impact:** The proposal cannot be adopted or approved for signed release.
+- **Check:** Record independent approval of the exact diff and verify signed pristine draw.io acceptance.
+
+### B-2: Owner-controlled legacy test migration
+
+- **Status:** open
+- **Owner:** The existing owner of the legacy runtime-preload test.
+- **Impact:** The proposal cannot replace the old Windows test or waive its assertions.
+- **Check:** The owner commits a reviewed migration or explicitly transfers ownership. Keep all strict checks.
+
+### B-3: Main-based security and CI qualification
+
+- **Status:** open
+- **Owner:** Security owner and CI maintainers.
+- **Impact:** Stacked source checks cannot authorize integration.
+- **Check:** Security adjudicates the historical Gitleaks ancestor. The main-based exact-head checks pass.
+
+### Disposition of the historical proposal
 
 The source candidate SHALL stay in a draft, unmerged PR until the required
 independent security and signed-original owners approve its exact final
