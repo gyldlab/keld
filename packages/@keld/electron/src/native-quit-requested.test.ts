@@ -76,6 +76,10 @@ const modes = [
   "same-drain-intents-ended-after-ready",
   "same-drain-intents-quit-veto",
   "same-drain-intents-overflow",
+  "optional-file-missing",
+  "optional-reopen-missing",
+  "capacity-byte-quit-veto",
+  "capacity-record-quit-veto",
   "retired",
   "ended",
   "wrong-session",
@@ -157,5 +161,5 @@ for (const { facts, mode } of cases) {
     expect(child.stdout.toString()).toBe(
       `PASS native-quit-requested-source ${mode}\n`,
     );
-  });
+  }, 5_000);
 }

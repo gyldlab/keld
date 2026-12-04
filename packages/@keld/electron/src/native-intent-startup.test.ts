@@ -213,24 +213,28 @@ async function runHeldDependency(
       });
     } else {
       child.send({ kind: "enroll-activate" });
-      // Activate is registered first, but a later reopen must not overtake
-      // the earlier file-open whose first real consumer is still absent.
-      expect(await next()).toEqual({ kind: "activate-only", events: [] });
+      // Consumer streams are independent once one consumer is enrolled: the
+      // queued reopen is delivered, while file-open remains retained for its
+      // own first consumer.
+      expect(await next()).toEqual({
+        kind: "activate-only",
+        events: ["activate"],
+      });
       child.send({ kind: "enroll-file" });
       expect(await next()).toEqual({
         kind: "startup",
-        events: [startupPath, "activate"],
+        events: ["activate", startupPath],
       });
       expect(await next()).toEqual({
         kind: "main",
         trueMain: true,
-        events: [startupPath, "activate"],
+        events: ["activate", startupPath],
       });
       await event(open(laterPath));
       await event(Uint8Array.of(3));
       expect(await next()).toEqual({
         kind: "later",
-        events: [startupPath, "activate", laterPath, "activate"],
+        events: ["activate", startupPath, laterPath, "activate"],
       });
     }
     expect(connections).toBe(1);
