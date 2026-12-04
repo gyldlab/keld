@@ -445,6 +445,11 @@ fn linux_pre_ready_write_shutdown_beats_a_released_ready_without_successor() {
         ),
         "a successor reached the control service: {stderr}"
     );
+    assert_pre_ready_write_shutdown_cause(&stderr);
+}
+
+#[cfg(debug_assertions)]
+fn assert_pre_ready_write_shutdown_cause(stderr: &str) {
     // The owner's typed pre-Ready cause is the host's primary error: the first
     // diagnostic line, whatever toolkit output precedes it.
     assert!(
