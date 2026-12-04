@@ -34,6 +34,10 @@ sha2 = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
 cap-std = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# GH-1404: one native assembly owner; no installer implementation on other hosts.
+keld-pack = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 windows-permissions = { workspace = true }
 windows-sys = { workspace = true }
