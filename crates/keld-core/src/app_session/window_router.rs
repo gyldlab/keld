@@ -2293,7 +2293,9 @@ impl PrimaryRouterHandle {
                 ));
             }
             #[cfg(target_os = "macos")]
-            AppWindowEvent::MacDialogFinished { .. } | AppWindowEvent::MacNativeQuitRequested => {
+            AppWindowEvent::MacDialogPresentationReturned { .. }
+            | AppWindowEvent::MacDialogFinished { .. }
+            | AppWindowEvent::MacNativeQuitRequested => {
                 return Err(app_detail(
                     "window native event",
                     "native dialog and application Quit facts belong to the event coordinator",

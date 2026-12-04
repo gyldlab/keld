@@ -483,17 +483,20 @@ function receiveNativeIntent(
       : intent.kind === "open-file-requested"
         ? nativeOpenFileEnrolled
         : false;
+  // Enrollment belongs to this kind, not to the shared retention map.
+  // Drop new absent-listener data without touching records already retained.
+  if (enrolled && !hasConsumer) return;
   const hasBacklog =
     stateMapSize(pendingNativeIntents) !== 0 ||
     pendingNativeQuitAt !== undefined;
-  if (nativeIntentDeliveryReady && !nativeIntentFlushing && !hasBacklog) {
-    if (hasConsumer) {
-      dispatchNativeIntent(session, intent);
-      return;
-    }
-    // After first real enrollment and completion of the startup backlog,
-    // ordinary events without a listener retain normal non-replay semantics.
-    if (enrolled) return;
+  if (
+    nativeIntentDeliveryReady &&
+    !nativeIntentFlushing &&
+    !hasBacklog &&
+    hasConsumer
+  ) {
+    dispatchNativeIntent(session, intent);
+    return;
   }
   {
     // Reopen/file-open share bounded optional-data budgets. Quit has one

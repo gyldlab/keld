@@ -50,9 +50,11 @@ const worker = {
       // Ready opens the API's retention path, never public Ready itself.
       for (const bytes of [
         Uint8Array.of(3),
+        Uint8Array.of(2),
         openFile,
         Uint8Array.of(0),
         Uint8Array.of(3),
+        Uint8Array.of(2),
         openFile,
       ]) {
         apply(bytes);
@@ -61,6 +63,7 @@ const worker = {
       assert.deepEqual(seen, [
         "raw-ready",
         "reopen-requested",
+        "quit-requested",
         "open-file:/private/tmp/owned.drawio",
       ]);
     }
@@ -121,6 +124,7 @@ if (replayGap) {
   assert.deepEqual(seen, [
     "raw-ready",
     "reopen-requested",
+    "quit-requested",
     "open-file:/private/tmp/owned.drawio",
     "ready",
   ]);

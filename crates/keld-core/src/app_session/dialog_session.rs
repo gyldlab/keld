@@ -108,12 +108,35 @@ pub(super) enum DialogWorkOptions {
     Save(SaveDialogOptions),
 }
 
+#[derive(Clone, Copy)]
+struct PendingCancel {
+    owner: DialogOwner,
+    correlation: CorrelationId,
+}
+
 struct DialogState {
     custody: DialogCustody,
     pending: Option<DialogWork>,
+    pending_cancel: Option<PendingCancel>,
     /// File paths are captured only after the actual native callback and
     /// physical sheet drain. No duplicate authority or new socket exists.
     file_result: Option<(DialogOwner, DialogReplyV1)>,
+}
+
+impl DialogState {
+    fn take_cancel_for(
+        &mut self,
+        identity: PrimaryLinkIdentity,
+        attempt: u32,
+    ) -> Option<PendingCancel> {
+        if self.pending_cancel.is_some_and(|cancel| {
+            cancel.owner.identity == identity && cancel.owner.attempt == attempt
+        }) {
+            self.pending_cancel.take()
+        } else {
+            None
+        }
+    }
 }
 
 /// The verified manifest is immutable; native effects and current-generation
@@ -133,6 +156,7 @@ impl DialogSession {
             state: Mutex::new(DialogState {
                 custody: DialogCustody::default(),
                 pending: None,
+                pending_cancel: None,
                 file_result: None,
             }),
             wake,
@@ -208,36 +232,83 @@ impl DialogSession {
         Ok(())
     }
 
-    /// Cancel is allowed while the one Message reservation occupies capacity.
-    /// Caller, Guard and Cancel's *own* correlation are checked by Core first.
+    fn owns_cancel_correlation(
+        &self,
+        identity: PrimaryLinkIdentity,
+        attempt: u32,
+        correlation: CorrelationId,
+    ) -> Result<bool, HostAppError> {
+        Ok(self
+            .state
+            .lock()
+            .map_err(|_| app_detail("dialog Cancel correlation", "custody lock poisoned"))?
+            .pending_cancel
+            .is_some_and(|cancel| {
+                cancel.owner.identity == identity
+                    && cancel.owner.attempt == attempt
+                    && cancel.correlation == correlation
+            }))
+    }
+
+    #[cfg(test)]
     pub(super) fn cancel(
         &self,
         identity: PrimaryLinkIdentity,
         attempt: u32,
         nonce: u64,
-        cancel_correlation: CorrelationId,
+        correlation: CorrelationId,
     ) -> Result<CancelDisposition, DialogFault> {
+        self.cancel_for_wire(identity, attempt, nonce, correlation)?
+            .ok_or(DialogFault::Busy)
+    }
+
+    /// Caller, Guard and Cancel's own correlation are checked by Core first.
+    /// None means the one bounded Cancel reply is retained until native begin
+    /// returns; the primary reader can continue handling unrelated calls.
+    fn cancel_for_wire(
+        &self,
+        identity: PrimaryLinkIdentity,
+        attempt: u32,
+        nonce: u64,
+        cancel_correlation: CorrelationId,
+    ) -> Result<Option<CancelDisposition>, DialogFault> {
         let mut state = self.state.lock().map_err(|_| DialogFault::NativeFailure)?;
-        if state.custody.active_owner().is_some_and(|owner| {
-            owner.identity == identity
-                && owner.attempt == attempt
-                && owner.nonce == nonce
-                && owner.correlation == cancel_correlation
-        }) {
+        let owner = state.custody.active_owner().filter(|owner| {
+            owner.identity == identity && owner.attempt == attempt && owner.nonce == nonce
+        });
+        if owner.is_some_and(|owner| owner.correlation == cancel_correlation) {
             // The original CALL and Cancel must occupy different correlations;
             // an ACK for the same ID would leave the original abandoned forever.
             return Err(DialogFault::InvalidRequest);
         }
+        if state
+            .pending_cancel
+            .is_some_and(|pending| Some(pending.owner) == owner)
+        {
+            return Err(DialogFault::Busy);
+        }
         let outcome = state.custody.cancel(identity, attempt, nonce);
+        let deferred = owner.filter(|owner| {
+            outcome == CancelResult::Requested && state.custody.presentation_beginning(*owner)
+        });
+        if let Some(owner) = deferred {
+            state.pending_cancel = Some(PendingCancel {
+                owner,
+                correlation: cancel_correlation,
+            });
+            // Main is already inside its bounded begin turn. It observes the
+            // tombstone before the next native operation and signals begin return.
+            return Ok(None);
+        }
         drop(state);
         match outcome {
             CancelResult::Requested => {
                 self.wake
                     .send(AppWindowCommand::MacDialogWake)
                     .map_err(|_| DialogFault::NativeFailure)?;
-                Ok(CancelDisposition::Requested)
+                Ok(Some(CancelDisposition::Requested))
             }
-            CancelResult::AlreadyCompleted => Ok(CancelDisposition::AlreadyCompleted),
+            CancelResult::AlreadyCompleted => Ok(Some(CancelDisposition::AlreadyCompleted)),
             CancelResult::NotFound => Err(DialogFault::InvalidRequest),
         }
     }
@@ -250,6 +321,7 @@ impl DialogSession {
         // the shared Host queue. This also keeps existing FS/Ready teardown
         // ordering unchanged when the policy happens to include `dialog`.
         let wake_needed = if let Ok(mut state) = self.state.lock() {
+            let _ = state.take_cancel_for(identity, attempt);
             state.custody.retire(identity, attempt)
         } else {
             false
@@ -262,6 +334,7 @@ impl DialogSession {
     /// Pending original correlation for the *current authenticated* generation.
     /// Existing Core retirement writes IPC023 before closing the sole writer;
     /// a completed original never gets a second terminal on that path.
+    #[cfg(test)]
     pub(super) fn pending_original_for(
         &self,
         identity: PrimaryLinkIdentity,
@@ -272,6 +345,51 @@ impl DialogSession {
             .ok()?
             .custody
             .original_pending_for(identity, attempt)
+    }
+
+    /// Terminal retirement and native publication claim the same wire reply
+    /// under the generation writer fence. Physical custody drains separately.
+    pub(super) fn claim_retirement_dialog_calls(
+        &self,
+        identity: PrimaryLinkIdentity,
+        attempt: u32,
+    ) -> Result<[Option<CorrelationId>; 2], HostAppError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| app_detail("dialog retirement", "custody lock poisoned"))?;
+        let cancel = state.take_cancel_for(identity, attempt);
+        let original = state
+            .custody
+            .claim_retirement_original_for(identity, attempt);
+        drop(state);
+        if original.is_some() {
+            let _ = self.wake.send(AppWindowCommand::MacDialogWake);
+        }
+        Ok([cancel.map(|cancel| cancel.correlation), original])
+    }
+
+    fn take_cancel_after_presentation(
+        &self,
+        identity: PrimaryLinkIdentity,
+        attempt: u32,
+        nonce: u64,
+    ) -> Result<Option<CorrelationId>, HostAppError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| app_detail("dialog Cancel publication", "custody lock poisoned"))?;
+        let ready = state.pending_cancel.is_some_and(|cancel| {
+            cancel.owner.identity == identity
+                && cancel.owner.attempt == attempt
+                && cancel.owner.nonce == nonce
+                && state.custody.presentation_returned(cancel.owner)
+        });
+        Ok(if ready {
+            state.pending_cancel.take().map(|cancel| cancel.correlation)
+        } else {
+            None
+        })
     }
 
     pub(super) fn has_capacity(&self) -> bool {
@@ -302,6 +420,31 @@ impl DialogSession {
             .map_err(|_| app_detail("native dialog presentation", "custody lock poisoned"))?
             .custody
             .may_present(owner))
+    }
+
+    fn claim_presentation(&self, owner: DialogOwner) -> Result<bool, HostAppError> {
+        Ok(self
+            .state
+            .lock()
+            .map_err(|_| app_detail("native dialog presentation", "custody lock poisoned"))?
+            .custody
+            .claim_presentation(owner))
+    }
+
+    fn finish_presentation(&self, owner: DialogOwner) -> Result<bool, HostAppError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| app_detail("native dialog presentation", "custody lock poisoned"))?;
+        if !state.custody.finish_presentation(owner) {
+            return Err(app_detail(
+                "native dialog presentation",
+                "begin returned without the exact presentation claim",
+            ));
+        }
+        Ok(state
+            .pending_cancel
+            .is_some_and(|cancel| cancel.owner == owner))
     }
 
     fn expire(&self, owner: DialogOwner) -> Result<(), HostAppError> {
@@ -357,13 +500,25 @@ impl DialogSession {
         Ok(())
     }
 
-    /// A native result is delivered to Core only after physical quiescence.
-    /// Nothing here is a trusted caller: outcome may no longer have a live role.
+    #[cfg(test)]
     pub(super) fn complete(
         &self,
         attempt: u32,
         nonce: u64,
         outcome: MacDialogUiOutcome,
+    ) -> Result<Option<DialogTerminal>, HostAppError> {
+        self.complete_native(attempt, nonce, outcome, |_| true)
+    }
+
+    /// A native result is delivered only after physical quiescence. A caller
+    /// holding the current writer fence may claim the wire terminal; otherwise
+    /// retain that correlation for the retirement owner.
+    pub(super) fn complete_native(
+        &self,
+        attempt: u32,
+        nonce: u64,
+        outcome: MacDialogUiOutcome,
+        may_claim_wire: impl FnOnce(DialogOwner) -> bool,
     ) -> Result<Option<DialogTerminal>, HostAppError> {
         let mut state = self
             .state
@@ -381,9 +536,9 @@ impl DialogSession {
         // the outcome on the UI thread before sending this event. An observed
         // Cancel/expiry/retirement already owns the cause if it happened first.
         let file_result = state.file_result.take();
-        let terminal = state
-            .custody
-            .take_original_terminal(owner)
+        let terminal = may_claim_wire(owner)
+            .then(|| state.custody.take_original_terminal(owner))
+            .flatten()
             .map(|(_, kind)| {
                 let result = match (kind, outcome) {
                     (

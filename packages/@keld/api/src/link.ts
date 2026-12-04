@@ -98,7 +98,7 @@ export type LifecycleHandler = {
   /** Endpoint consumer of native-stamped facts; never an authority minter. */
   onCompatEvent?: CompatConsumer;
   onCompatError?: (error: unknown) => void;
-  /** Authenticated Host Ready, before replay and public Ready publication. */
+  /** Authenticated raw Ready handoff. This consumer owns original-intent retention before public Ready. */
   onRawReady?: (session: LifecycleLink) => void;
   onReady: () => void;
   onLastWindowClosed: () => void;
@@ -274,10 +274,15 @@ export class LifecycleLink {
     let rawReady = false;
     let replayComplete = !facadeWindows;
     let readyPublished = false;
+    let pendingNativeQuit = false;
     const maybePublishReady = (): void => {
       if (!rawReady || !replayComplete || readyPublished) return;
       readyPublished = true;
       handlers.onReady();
+      const dispatchQuit = pendingNativeQuit;
+      pendingNativeQuit = false;
+      if (dispatchQuit && session.windowAdmissionOpen)
+        handlers.onQuitRequested?.(session);
     };
     // A lifecycle EVENT this role cannot decode ends the link (a throwing
     // applier, §4.6) before any listener runs; the listener then dispatches it.
@@ -295,8 +300,14 @@ export class LifecycleLink {
       } else if (event === "quit-requested") {
         // A buffered old/terminal event cannot become a successor's app effect.
         // The API owner additionally selects the exact original composition.
-        if (rawReady && session.windowAdmissionOpen)
+        if (!rawReady || !session.windowAdmissionOpen) return;
+        if (readyPublished || handlers.onRawReady !== undefined) {
           handlers.onQuitRequested?.(session);
+        } else if (facadeCompat) {
+          // Direct consumers keep the parent replay gate. The API's raw-Ready
+          // handoff instead owns Quit ordering with the other original intents.
+          pendingNativeQuit = true;
+        }
       } else if (event === "reopen-requested") {
         if (rawReady && session.windowAdmissionOpen)
           handlers.onReopenRequested?.(session);
@@ -324,6 +335,7 @@ export class LifecycleLink {
       resolveEchoCall(ECHO_CHANNEL, payload, handlers.onApplicationCall),
     );
     workerLink.onEnd((err: KeldCallError) => {
+      pendingNativeQuit = false;
       session.#compatSource?.end();
       // onEnd follows the earlier-record drain even when local Quit already
       // marked the session closed. Always release the retained source here.

@@ -173,3 +173,53 @@ fn expiration_is_not_a_user_cancel_and_retains_capacity_until_native_drains() {
         .expect("actual native panel drained");
     custody.reserve(successor).expect("next operation");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn presentation_start_orders_cancel_without_losing_the_native_owner() {
+    let mut custody = DialogCustody::default();
+    let before = owner(1, 11);
+    custody.reserve(before).expect("first panel");
+    assert!(custody.may_present(before));
+    assert_eq!(
+        custody.cancel(before.identity, before.attempt, before.nonce),
+        CancelResult::Requested
+    );
+    assert!(!custody.claim_presentation(before));
+    assert!(custody.take_original_terminal(before).is_some());
+    custody
+        .quiesced(before)
+        .expect("cancelled before presentation");
+
+    let after = owner(1, 12);
+    custody.reserve(after).expect("second panel");
+    assert!(custody.claim_presentation(after));
+    assert!(!custody.claim_presentation(after));
+    assert_eq!(
+        custody.cancel(after.identity, after.attempt, after.nonce),
+        CancelResult::Requested
+    );
+    assert!(custody.active_owner() == Some(after));
+    assert!(!custody.may_present(after), "active panel needs dismissal");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn physical_completion_keeps_one_terminal_for_the_retirement_writer() {
+    let mut custody = DialogCustody::default();
+    let original = owner(1, 13);
+    custody.reserve(original).expect("panel");
+    assert!(custody.commit_native_result(original));
+    custody.quiesced(original).expect("panel drained");
+    assert!(custody.active_owner() == Some(original));
+    assert_eq!(
+        custody.claim_retirement_original_for(original.identity, original.attempt),
+        Some(original.correlation)
+    );
+    assert_eq!(
+        custody.claim_retirement_original_for(original.identity, original.attempt),
+        None
+    );
+    assert!(custody.take_original_terminal(original).is_none());
+    assert!(custody.active_owner().is_none());
+}
