@@ -649,11 +649,23 @@ mod tests {
                 "producer and installed reader need identical bytes"
             );
             assert!(!text.contains("__KELD_SELECTED_ENTRY__"));
-            assert!(
-                text.contains(&format!(
-                    "await bootHostSelectedEntry(() => import(\"./{relative}\"));"
-                )),
-                "the import argument must be a literal in generated source"
+            let (_, callback) = text
+                .rsplit_once("await bootHostSelectedEntry(() => {\n")
+                .expect("the original import must be inside the startup callback");
+            let statements: Vec<_> = callback
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with("//"))
+                .collect();
+            let literal_import = format!("return import(\"./{relative}\");");
+            assert_eq!(
+                statements,
+                [
+                    "process.argv.splice(1, 2, selectedEntry);",
+                    literal_import.as_str(),
+                    "});",
+                ],
+                "rewrite the existing argv before importing the exact literal"
             );
             assert!(
                 text.contains(&format!("join(canonicalRoot, \"{relative}\")")),
