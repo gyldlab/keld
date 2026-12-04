@@ -451,18 +451,6 @@ fn assert_product_cleanup(
     Ok(())
 }
 
-fn app_session_dir(app_ready: &Value) -> SmokeResult<PathBuf> {
-    let endpoint = Path::new(
-        app_ready["endpoint"]
-            .as_str()
-            .ok_or("missing ordinary app endpoint")?,
-    );
-    Ok(endpoint
-        .parent()
-        .ok_or("missing app endpoint parent")?
-        .to_path_buf())
-}
-
 fn assert_application_link_provenance(host: u32, bun: u32, app_ready: &Value) -> SmokeResult<()> {
     let bun_image = process_image_path(bun);
     let reported_image = app_ready["executable"]
@@ -595,7 +583,13 @@ fn run_case(
     let windows = window.as_mut().map_or_else(Vec::new, |window| {
         window.expect_initial(host, "actual public auth stock Host window")
     });
-    let session_dir = app_session_dir(&app_ready)?;
+    let endpoint = app_ready["endpoint"]
+        .as_str()
+        .ok_or("missing ordinary app endpoint")?;
+    let session_dir = Path::new(endpoint)
+        .parent()
+        .ok_or("missing app endpoint parent")?
+        .to_path_buf();
     assert_application_link_provenance(host, bun, &app_ready)?;
     require(
         page_ready["marker"] == "KEL89_AUTH_SMOKE_WINDOW",
