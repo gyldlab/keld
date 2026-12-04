@@ -415,18 +415,35 @@ pub(crate) fn observe_owned_stopped_child(
 
     // The kernel reported the exact child's terminal state, but Rust has not
     // reaped it. The watcher has no authority to signal or retire the child.
-    watcher_control
-        .write_all(b"F")
-        .expect("request watcher final sample");
+    let token = format!(
+        "{:016x}",
+        std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), ())
+    );
+    writeln!(watcher_control, "F{token}").expect("request watcher final sample");
     drop(watcher_control);
     let watcher_status = watcher_capture.wait(&mut watcher.0, deadline, || {
         child_capture.drain();
     });
+    let completion = format!("\nDONE {token}\n");
     assert!(
-        watcher_status.success() && watcher_capture.stdout.bytes.ends_with(b"\nDONE\n"),
+        watcher_status.success()
+            && watcher_capture
+                .stdout
+                .bytes
+                .ends_with(completion.as_bytes()),
         "watcher did not complete final sample: {watcher_status}, {:?}",
         String::from_utf8_lossy(&watcher_capture.stderr.bytes),
     );
+    // Return the existing report grammar only after verifying the wire receipt.
+    let receipt_start = watcher_capture.stdout.bytes.len() - completion.len();
+    assert!(
+        !watcher_capture.stdout.bytes[..receipt_start]
+            .split(|byte| *byte == b'\n')
+            .any(|line| line == b"DONE" || line.starts_with(b"DONE ")),
+        "watcher reported completion before the final sample"
+    );
+    watcher_capture.stdout.bytes.truncate(receipt_start + 1);
+    watcher_capture.stdout.bytes.extend_from_slice(b"DONE\n");
     drop(watcher);
 
     let status = child_capture.wait(&mut child.0, deadline, || {});
@@ -492,6 +509,67 @@ fn native_watch_handoff_refuses_invalid_ready_and_early_eof() {
             !resumed.exists(),
             "child resumed before verified watcher READY"
         );
+    }
+}
+
+#[test]
+fn native_watch_handoff_requires_completion_bound_to_final_request() {
+    use crate::support::process::await_process_state;
+    use std::process::{Command, Stdio};
+
+    let child_script =
+        r#"kill -STOP "$$"; : > "$1/started"; while [ ! -f "$1/released" ]; do sleep 0.01; done"#;
+    let watcher_script = r#"
+set -eu
+printf 'READY\n'
+while [ ! -f "$1/started" ]; do sleep 0.01; done
+if [ "$2" != ordered ]; then printf 'DONE\n'; fi
+: > "$1/released"
+IFS= read -r request
+if [ "$2" != early ]; then printf 'DONE %s\n' "${request#F}"; fi
+"#;
+    for mode in ["early", "duplicate", "ordered"] {
+        let fixture = tempfile::tempdir().expect("create handoff order fixture");
+        let child = ReapOnDrop(
+            Command::new("/bin/sh")
+                .args(["-c", child_script, "handoff-child"])
+                .arg(fixture.path())
+                .spawn()
+                .expect("start owned shell"),
+        );
+        await_process_state(child.0.id(), 'T');
+        let watcher = ReapOnDrop(
+            Command::new("/bin/sh")
+                .args(["-c", watcher_script, "handoff-watcher"])
+                .arg(fixture.path())
+                .arg(mode)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("start ordered watcher fixture"),
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            observe_owned_stopped_child(child, watcher, crate::support::EVENT_DEADLINE, || {})
+        }));
+        if mode == "ordered" {
+            let (child, watcher) = result.expect("ordered handoff succeeds");
+            assert!(child.status.success());
+            assert_eq!(watcher.stdout, b"READY\nDONE\n");
+        } else {
+            let failure = result.expect_err("premature completion must be rejected");
+            let message = failure
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| failure.downcast_ref::<&str>().copied())
+                .expect("handoff assertion");
+            let expected = if mode == "early" {
+                "watcher did not complete final sample"
+            } else {
+                "watcher reported completion before the final sample"
+            };
+            assert!(message.contains(expected), "{message}");
+        }
     }
 }
 
