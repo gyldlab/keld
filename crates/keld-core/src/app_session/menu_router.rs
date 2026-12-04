@@ -330,6 +330,17 @@ fn install_error(
     result: &'static str,
     fix: &'static str,
 ) -> Result<(), HostAppError> {
+    write_install_error(active, correlation, error, result, fix)
+        .map_err(|source| app_ipc("menu correlated ERR", &source))
+}
+
+fn write_install_error(
+    active: &mut ActivePrimaryGeneration,
+    correlation: CorrelationId,
+    error: &CallError,
+    result: &'static str,
+    fix: &'static str,
+) -> Result<(), IpcError> {
     diagnostic(&Diagnostic {
         error,
         phase: "install",
@@ -347,15 +358,14 @@ fn install_error(
         correlation,
         error,
     )
-    .map_err(|source| app_ipc("menu correlated ERR", &source))
 }
 fn install_reply(
     active: &mut ActivePrimaryGeneration,
     correlation: CorrelationId,
     receipt: MenuInstallReceipt,
-) -> Result<(), HostAppError> {
+) -> Result<(), (&'static str, IpcError)> {
     let result = (|| {
-        let bytes = encode(&receipt).map_err(|source| app_ipc("menu receipt encode", &source))?;
+        let bytes = encode(&receipt).map_err(|source| ("menu receipt encode", source))?;
         write_frame(
             &mut active.writer,
             FrameKind::Reply,
@@ -364,7 +374,7 @@ fn install_reply(
             correlation,
             &bytes,
         )
-        .map_err(|source| app_ipc("menu correlated receipt", &source))
+        .map_err(|source| ("menu correlated receipt", source))
     })();
     if result.is_err() {
         diagnostic(&Diagnostic {
@@ -422,10 +432,9 @@ impl PrimaryRouterHandle {
         if !self.original_menu_quit_selected(&caller)? {
             return Ok(());
         }
-        let Some(menu) = &self.menu else {
-            return Ok(());
-        };
-        if let Ok(Err(source)) = menu.authorize(|| publish_quit_requested(active)) {
+        // The typed OS notification is a lifecycle intent, not an app-owned
+        // menu effect. The selected current owner's Quit handler may veto it.
+        if let Err(source) = publish_quit_requested(active) {
             let failure = quit_intent_write_failure(self, &mut current, caller.attempt, &source);
             drop(current);
             drop(transition);
@@ -488,7 +497,8 @@ impl PrimaryRouterHandle {
     }
 }
 
-// Called only inside the canonical menu Guard effect and current-role fence.
+// The current-role fence covers both the typed OS notification and app menu
+// activation. The latter also requires its canonical Guard effect.
 // This unit carries intent, not a terminal Quit/permission/window cause.
 fn publish_quit_requested(active: &mut ActivePrimaryGeneration) -> Result<(), IpcError> {
     let payload = encode(&LifecycleEvent::QuitRequested)?;
@@ -507,7 +517,7 @@ fn retire_quit_intent_write_failure(
     attempt: u32,
     source: &IpcError,
     menu_state: std::sync::MutexGuard<'_, MenuState>,
-) -> QuitIntentWriteFailure {
+) -> MenuWriteFailure {
     // Retirement re-enters this same menu owner. The current/transition fence
     // remains held by the caller, while the menu state lock ends before it.
     drop(menu_state);
@@ -518,15 +528,32 @@ fn quit_intent_write_failure(
     current: &mut Option<ActivePrimaryGeneration>,
     attempt: u32,
     source: &IpcError,
-) -> QuitIntentWriteFailure {
-    let primary = app_ipc("native menu QuitRequested write", source);
-    let retirement = router.retire_current_generation_locked(
+) -> MenuWriteFailure {
+    retire_menu_write_failure(
+        router,
         current,
         attempt,
+        source,
+        "native menu QuitRequested write",
         "native menu Quit intent retired after failed write",
         "native menu Quit intent link close",
-    );
-    QuitIntentWriteFailure {
+    )
+}
+
+fn retire_menu_write_failure(
+    router: &PrimaryRouterHandle,
+    current: &mut Option<ActivePrimaryGeneration>,
+    attempt: u32,
+    source: &IpcError,
+    phase: &'static str,
+    pending_detail: &'static str,
+    link_phase: &'static str,
+) -> MenuWriteFailure {
+    // The exact caller and transition are still fenced by the caller.
+    let primary = app_ipc(phase, source);
+    let retirement =
+        router.retire_current_generation_locked(current, attempt, pending_detail, link_phase);
+    MenuWriteFailure {
         primary,
         retirement,
         attempt,
@@ -534,16 +561,16 @@ fn quit_intent_write_failure(
     }
 }
 
-struct QuitIntentWriteFailure {
+struct MenuWriteFailure {
     primary: HostAppError,
     retirement: Result<(), HostAppError>,
     attempt: u32,
     link_lost: bool,
 }
 
-impl QuitIntentWriteFailure {
-    /// The original intent belongs to the old role. Recover the session after
-    /// dropping the writer fence; do not send that intent to the next role.
+impl MenuWriteFailure {
+    /// Recover only after dropping the writer fence. Do not replay the old
+    /// role's native effect, intent, or correlated response.
     fn finish(self, router: &PrimaryRouterHandle) -> Result<(), HostAppError> {
         let Self {
             primary,
@@ -564,6 +591,55 @@ impl QuitIntentWriteFailure {
             }
         }
     }
+}
+
+fn settle_install(
+    router: &PrimaryRouterHandle,
+    current: &mut Option<ActivePrimaryGeneration>,
+    mut state: std::sync::MutexGuard<'_, MenuState>,
+    work: MenuWork,
+    installed: Result<Result<MenuInstallReceipt, IpcError>, CallError>,
+) -> Result<Option<MenuWriteFailure>, HostAppError> {
+    let active = current
+        .as_mut()
+        .ok_or_else(|| app_detail("menu install", "current caller disappeared"))?;
+    let attempt = work.caller.attempt;
+    let correlation = work.correlation;
+    let write_error = |active, error: &CallError, result, fix| {
+        write_install_error(active, correlation, error, result, fix)
+            .map_err(|source| ("menu correlated ERR", source))
+    };
+    let write = match installed {
+        Err(error) => write_error(active, &error, "denied", GUARD_FIX),
+        Ok(Err(_)) => write_error(
+            active,
+            &MenuFault::NativeFailure.call_error(),
+            "native-failed",
+            MenuFault::NativeFailure.fix(),
+        ),
+        Ok(Ok(receipt)) => {
+            state.installed = Some(InstalledOwner {
+                caller: work.caller,
+                generation: receipt.generation,
+            });
+            install_reply(active, correlation, receipt)
+        }
+    };
+    let Err((phase, source)) = write else {
+        return Ok(None);
+    };
+    // Retirement takes this same state lock. Retain the current/transition
+    // fences but release menu state before it re-enters the menu owner.
+    drop(state);
+    Ok(Some(retire_menu_write_failure(
+        router,
+        current,
+        attempt,
+        &source,
+        phase,
+        "menu installation retired after failed terminal write",
+        "menu installation link close",
+    )))
 }
 
 /// Main-thread-only native owner composed into the existing WV service closure.
@@ -611,12 +687,10 @@ impl MenuMainOwner {
             return Ok(());
         };
         let mut entered = false;
+        let mut failure = None;
         let result =
             with_primary_caller_locked(&router.current, &router.shutdown, &caller, |current| {
                 entered = true;
-                let active = current
-                    .as_mut()
-                    .ok_or_else(|| app_detail("menu install", "current caller disappeared"))?;
                 let mut state = self
                     .session
                     .state
@@ -629,31 +703,15 @@ impl MenuMainOwner {
                 let installed = self
                     .session
                     .authorize(|| self.native.install(&work.request));
-                match installed {
-                    Err(error) => {
-                        install_error(active, work.correlation, &error, "denied", GUARD_FIX)
-                    }
-                    Ok(Err(_)) => install_error(
-                        active,
-                        work.correlation,
-                        &MenuFault::NativeFailure.call_error(),
-                        "native-failed",
-                        MenuFault::NativeFailure.fix(),
-                    ),
-                    Ok(Ok(receipt)) => {
-                        state.installed = Some(InstalledOwner {
-                            caller: work.caller,
-                            generation: receipt.generation,
-                        });
-                        install_reply(active, work.correlation, receipt)
-                    }
-                }
+                failure = settle_install(router, current, state, work, installed)?;
+                Ok(())
             });
         if !entered {
             self.session
                 .clear_native_installation(Some(&caller), "menu retirement")?;
         }
-        result
+        result?;
+        failure.map_or(Ok(()), |failure| failure.finish(router))
     }
     fn dispatch_activation(
         &mut self,
