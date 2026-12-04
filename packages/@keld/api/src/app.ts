@@ -349,24 +349,26 @@ function hasNativeIntentConsumer(kind: NativeIntent["kind"]): boolean {
   return false;
 }
 
+function hasEligiblePendingNativeIntent(): boolean {
+  return (
+    (pendingNativeQuitAt !== undefined &&
+      hasNativeIntentConsumer("quit-requested")) ||
+    (pendingNativeReopenCount !== 0 &&
+      hasNativeIntentConsumer("reopen-requested")) ||
+    (pendingNativeOpenFileCount !== 0 &&
+      hasNativeIntentConsumer("open-file-requested"))
+  );
+}
+
 function scheduleNativeIntentFlush(): void {
   if (
     !hostReady ||
     linkDead !== undefined ||
     nativeIntentFlushScheduled ||
-    nativeIntentFlushing
+    nativeIntentFlushing ||
+    (nativeIntentDeliveryReady && !hasEligiblePendingNativeIntent())
   )
     return;
-  if (nativeIntentDeliveryReady) {
-    const eligible =
-      (pendingNativeQuitAt !== undefined &&
-        hasNativeIntentConsumer("quit-requested")) ||
-      (pendingNativeReopenCount !== 0 &&
-        hasNativeIntentConsumer("reopen-requested")) ||
-      (pendingNativeOpenFileCount !== 0 &&
-        hasNativeIntentConsumer("open-file-requested"));
-    if (!eligible) return;
-  }
   nativeIntentFlushScheduled = true;
   // This task only avoids reentrant listener registration and orders Ready
   // continuations. It is not a clock-based startup enrollment deadline.
@@ -486,14 +488,13 @@ function receiveNativeIntent(
   // Enrollment belongs to this kind, not to the shared retention map.
   // Drop new absent-listener data without touching records already retained.
   if (enrolled && !hasConsumer) return;
-  const hasBacklog =
-    stateMapSize(pendingNativeIntents) !== 0 ||
-    pendingNativeQuitAt !== undefined;
+  // Only older deliverable work needs to stay ahead of this intent. A
+  // parked kind must not charge retention budget to a live consumer.
   if (
     nativeIntentDeliveryReady &&
     !nativeIntentFlushing &&
-    !hasBacklog &&
-    hasConsumer
+    hasConsumer &&
+    !hasEligiblePendingNativeIntent()
   ) {
     dispatchNativeIntent(session, intent);
     return;

@@ -272,6 +272,14 @@ if (mode === "optional-file-missing") {
     }
   }
   assert.equal(admitted, true, "legal data capacity must keep the link live");
+  let activated = 0;
+  app.on("activate", () => {
+    activated += 1;
+  });
+  handlers.onReopenRequested?.(current);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(activated, 1, "parked file-open must not block activate");
+  assert.equal(admitted, true, "activate must retain the same live session");
   handlers.onQuitRequested?.(current);
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(before, 1, "full optional data capacity must not suppress Quit");
