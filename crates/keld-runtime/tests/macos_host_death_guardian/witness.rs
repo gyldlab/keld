@@ -142,8 +142,11 @@ fn read_eof_record_before_with_would_block(
                 {
                     if error.kind() == ErrorKind::WouldBlock {
                         on_would_block();
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        thread::sleep(std::time::Duration::from_millis(1).min(remaining));
+                    } else {
+                        thread::yield_now();
                     }
-                    thread::yield_now();
                 }
                 Err(error) => return Err(error),
                 Ok(_) => unreachable!("one-byte EOF witness read"),
