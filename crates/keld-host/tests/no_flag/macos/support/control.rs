@@ -174,6 +174,28 @@ fn accept_before_retries_interruption_without_observing_an_empty_queue() {
 }
 
 #[test]
+fn expired_accept_deadline_does_not_attempt_native_accept() {
+    struct NoAttempt;
+
+    impl FixtureListener for NoAttempt {
+        type Stream = ();
+
+        fn accept_stream(&self) -> std::io::Result<()> {
+            panic!("expired deadline attempted accept");
+        }
+
+        fn normalize_blocking(_stream: &()) -> std::io::Result<()> {
+            panic!("expired deadline attempted normalization");
+        }
+    }
+
+    let result = try_accept_before_observing(&NoAttempt, Instant::now(), || {
+        panic!("expired deadline observed an empty queue");
+    });
+    assert!(matches!(result, Err(AcceptFailure::Deadline)));
+}
+
+#[test]
 fn accept_before_waits_for_a_peer_that_connects_after_real_would_block() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("own native listener");
     listener
