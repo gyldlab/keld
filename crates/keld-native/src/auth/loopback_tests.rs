@@ -6,17 +6,13 @@ use std::thread;
 use std::time::Duration;
 
 fn flow() -> (LoopbackFlow, String) {
-    flow_with_timeout(Duration::from_secs(5))
-}
-
-fn flow_with_timeout(timeout: Duration) -> (LoopbackFlow, String) {
     let profile = provider_profile("entra-common").expect("closed profile");
     let plan = RedirectPlan::new(profile, None).expect("dynamic plan");
     let pending = PendingAuthorization::generate().expect("OS entropy");
     let flow = LoopbackFlow::bind(
         plan,
         pending,
-        Instant::now() + timeout,
+        Instant::now() + Duration::from_secs(5),
         Arc::new(AtomicBool::new(false)),
     )
     .expect("real loopback bind");
@@ -47,13 +43,7 @@ fn client(flow: &LoopbackFlow) -> TcpStream {
     stream
 }
 fn finish(flow: &mut LoopbackFlow) -> Result<CorrelatedAuthorization, LoopbackError> {
-    finish_before(flow, Instant::now() + Duration::from_secs(6))
-}
-
-fn finish_before(
-    flow: &mut LoopbackFlow,
-    kill_switch: Instant,
-) -> Result<CorrelatedAuthorization, LoopbackError> {
+    let kill_switch = Instant::now() + Duration::from_secs(6);
     loop {
         if let LoopbackProgress::Complete(result) = flow.poll() {
             return result;
@@ -425,72 +415,64 @@ fn cancel_and_absolute_bound_release_quiet_real_peer_then_allow_healthy_flow() {
     }
     actual_dynamic_bind_fragmented_get_and_single_use_correlation();
 }
-#[test]
-fn real_http_frame_maximum_and_maximum_plus_one_use_existing_envelope() {
-    for excess in [0, 1] {
-        // This is the real 16 MiB framing boundary, not a throughput test.
-        // Slow hosted loopback peers need a larger *fixture* budget; the
-        // production poll deadline and the dedicated deadline/cancel tests
-        // remain unchanged. Both cases still require every wire byte.
-        let (mut flow, state) = flow_with_timeout(Duration::from_secs(60));
-        let mut peer = client(&flow);
-        let mut wire = format!(
-            "GET /callback?code=C&state={state} HTTP/1.1\r\nHost: localhost:{}\r\nX-Pad: ",
-            flow.bound_port
-        )
-        .into_bytes();
-        wire.resize(MAX_OAUTH_TEXT_BYTES - 4 + excess, b'x');
-        wire.extend_from_slice(b"\r\n\r\n");
-        assert_eq!(wire.len(), MAX_OAUTH_TEXT_BYTES + excess);
-        let writer = thread::spawn(move || {
-            let mut accepted = 0;
-            let mut write_stop = None;
-            while accepted < wire.len() {
-                match peer.write(&wire[accepted..]) {
-                    Ok(0) => {
-                        write_stop = Some("zero-write".to_owned());
-                        break;
-                    }
-                    Err(error) => {
-                        write_stop = Some(format!(
-                            "error kind={:?} raw_code={:?}",
-                            error.kind(),
-                            error.raw_os_error()
-                        ));
-                        break;
-                    }
-                    Ok(count) => accepted += count,
-                }
+fn frame_boundary(
+    extra_bytes: usize,
+) -> (
+    LoopbackFlow,
+    TcpStream,
+    Result<CorrelatedAuthorization, LoopbackError>,
+) {
+    let (mut flow, state) = flow();
+    let peer = client(&flow);
+    assert!(matches!(flow.poll(), LoopbackProgress::Pending));
+    assert!(flow.accepted.is_some(), "real loopback peer admitted");
+    let mut wire = format!(
+        "GET /callback?code=C&state={state} HTTP/1.1\r\nHost: localhost:{}\r\nX-Pad: ",
+        flow.bound_port
+    )
+    .into_bytes();
+    wire.resize(MAX_OAUTH_TEXT_BYTES - 4 + extra_bytes, b'x');
+    wire.extend_from_slice(b"\r\n\r\n");
+    assert_eq!(wire.len(), MAX_OAUTH_TEXT_BYTES + extra_bytes);
+
+    // Exercise the production framing method with its real read quantum.
+    // Socket fragmentation, correlation and reply are exercised by
+    // actual_dynamic_bind_fragmented_get_and_single_use_correlation.
+    // Do not make this limit assertion depend on sustained TCP throughput
+    // under a fixed deadline on a shared runner.
+    let mut chunks = wire.chunks(1024).peekable();
+    while let Some(chunk) = chunks.next() {
+        assert!(flow.stop_requested().is_none(), "frame fixture deadline");
+        match flow.receive_chunk(chunk) {
+            LoopbackProgress::Pending => {}
+            LoopbackProgress::Complete(result) => {
+                assert!(chunks.peek().is_none(), "frame ended before its last chunk");
+                return (flow, peer, result);
             }
-            // Keep the client socket owned in the JoinHandle return until
-            // callback/reply processing finishes; early local EOF is no oracle.
-            (accepted, peer, write_stop)
-        });
-        let kill_switch = flow.deadline + Duration::from_secs(1);
-        let result = finish_before(&mut flow, kill_switch);
-        let (accepted, mut peer, write_stop) = writer.join().expect("writer owner joined");
-        let receive_outcome = match &result {
-            Ok(_) => "accepted",
-            Err(error) => error.code(),
-        };
-        assert_eq!(
-            accepted,
-            MAX_OAUTH_TEXT_BYTES + excess,
-            "not all bounded frame bytes were accepted: excess={excess} writer={write_stop:?} receiver={receive_outcome}"
-        );
-        if excess == 0 {
-            assert!(result.is_ok(), "maximum frame must remain accepted");
-            assert!(read_page(&mut peer).starts_with(b"HTTP/1.1 200 OK\r\n"));
-        } else {
-            let error = result.expect_err("max-plus-one HTTP frame rejected");
-            assert_eq!(error.code(), "KELD-AUTH-016");
-            assert!(matches!(
-                error.failure,
-                Failure::Primitive(PrimitiveError::InputLimit)
-            ));
         }
-        assert!(flow.listener.is_none() && flow.accepted.is_none());
     }
+    let result = finish(&mut flow);
+    (flow, peer, result)
+}
+
+#[test]
+fn http_frame_maximum_uses_existing_envelope() {
+    let (flow, mut peer, result) = frame_boundary(0);
+    assert!(result.is_ok(), "maximum frame must remain accepted");
+    assert!(read_page(&mut peer).starts_with(b"HTTP/1.1 200 OK\r\n"));
+    assert!(flow.listener.is_none() && flow.accepted.is_none());
+}
+
+#[test]
+fn http_frame_maximum_plus_one_uses_existing_envelope() {
+    let (flow, _peer, result) = frame_boundary(1);
+    let error = result.expect_err("max-plus-one HTTP frame rejected");
+    assert_eq!(error.code(), "KELD-AUTH-016");
+    assert!(matches!(
+        error.failure,
+        Failure::Primitive(PrimitiveError::InputLimit)
+    ));
+    assert!(flow.listener.is_none() && flow.accepted.is_none());
 }
 
 #[test]

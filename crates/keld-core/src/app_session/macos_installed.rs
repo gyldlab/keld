@@ -1207,6 +1207,34 @@ mod tests {
     }
 
     #[test]
+    fn installed_file_open_reads_regular_leaf_and_refuses_directory() {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        use std::io::Read as _;
+        use std::path::Path;
+
+        let root = tempfile::tempdir().expect("fixture directory");
+        let canonical = root.path().canonicalize().expect("physical fixture path");
+        fs::write(canonical.join("regular"), b"ordinary bytes").expect("regular file");
+        fs::create_dir(canonical.join("directory")).expect("ordinary subdirectory");
+        let directory = open_absolute_directory(&canonical).expect("retained fixture root");
+
+        let mut regular = super::open_file(&directory, Path::new("regular"), "fixture leaf")
+            .expect("admit ordinary file");
+        let flags = OFlag::from_bits_truncate(
+            fcntl(&regular, FcntlArg::F_GETFL).expect("read descriptor status flags"),
+        );
+        assert!(flags.contains(OFlag::O_NONBLOCK));
+        let mut bytes = Vec::new();
+        regular.read_to_end(&mut bytes).expect("read ordinary file");
+        assert_eq!(bytes, b"ordinary bytes");
+
+        let denied = super::open_file(&directory, Path::new("directory"), "fixture leaf")
+            .expect_err("directory is not an installed file");
+        assert_eq!(denied.code(), "KELD-CORE-036");
+        assert_eq!(denied.detail, "fixture leaf: target is not a regular file");
+    }
+
+    #[test]
     fn guardian_private_bundle_digest_fields_require_exact_canonical_hex() {
         let bun = "0123456789abcdef".repeat(4);
         let boot = "ff".repeat(32);
