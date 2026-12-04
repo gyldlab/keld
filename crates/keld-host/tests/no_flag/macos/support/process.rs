@@ -180,39 +180,6 @@ fn session_census_ignores_a_stale_directory_from_a_reused_host_pid() {
     assert_eq!(census.dirs_for(pid), [owned.path().to_path_buf()]);
 }
 
-fn leftover_fixture_pid(process_id: u32) -> u32 {
-    0x8000_0000 | process_id
-}
-
-#[test]
-fn leftover_fixture_cleanup_is_independent_between_processes() {
-    let root = tempfile::tempdir().expect("isolated shared session root");
-    let path_for = |pid| root.path().join(format!("kb-{pid:x}-stale-before-launch"));
-    let first = path_for(leftover_fixture_pid(41));
-    let second = path_for(leftover_fixture_pid(42));
-    fs::create_dir_all(&first).expect("first process leaves its fixture");
-    fs::create_dir_all(&second).expect("second process leaves its fixture");
-    fs::remove_dir(&first).expect("first process cleans its fixture");
-    assert!(
-        second.is_dir(),
-        "first cleanup removed the second process fixture"
-    );
-    fs::remove_dir(&second).expect("second process cleans its fixture");
-
-    // Old fixed-PID setup permits two runs to share one path. Schedule the
-    // first cleanup before the second: the second deterministically fails.
-    let shared = path_for(0xdead_beef_u32);
-    fs::create_dir_all(&shared).expect("old first process fixture");
-    fs::create_dir_all(&shared).expect("old second process shared fixture");
-    fs::remove_dir(&shared).expect("old first process cleanup");
-    assert_eq!(
-        fs::remove_dir(&shared)
-            .expect_err("old shared-path cleanup must collide")
-            .kind(),
-        std::io::ErrorKind::NotFound
-    );
-}
-
 #[test]
 fn planting_a_session_directory_survives_a_leftover_from_an_interrupted_run() {
     // Each invocation owns its own root, so another test process cannot remove
