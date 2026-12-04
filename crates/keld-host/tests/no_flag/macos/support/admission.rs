@@ -311,7 +311,10 @@ fn native_absence_watcher_reports_only_post_census_session_directories() {
         .expect("encode the private fixture root");
     fs::create_dir(&new).expect("plant the ordinary post-census directory");
 
-    let native = watcher.spawn(pid, &roots, census.watcher_baseline(pid));
+    let baseline = census
+        .watcher_baseline(pid)
+        .expect("prelaunch session baseline exceeds watcher argument budget");
+    let native = watcher.spawn(pid, &roots, baseline);
     let (child_output, output) = observe_owned_stopped_child(child, native, EVENT_DEADLINE, || {});
     assert!(
         child_output.status.success(),
@@ -545,7 +548,10 @@ IFS= read -r release
         !writes.take_write(),
         "private directory must start without an event"
     );
-    let native = watcher.spawn(pid, &roots, census.watcher_baseline(pid));
+    let baseline = census
+        .watcher_baseline(pid)
+        .expect("prelaunch session baseline exceeds watcher argument budget");
+    let native = watcher.spawn(pid, &roots, baseline);
     let (child_output, native_output) =
         observe_owned_stopped_child(child, native, EVENT_DEADLINE, || {
             let Some(waiting) = release.as_mut() else {
