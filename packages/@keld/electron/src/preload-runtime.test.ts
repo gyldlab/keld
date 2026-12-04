@@ -872,6 +872,80 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("a one-way Send refusal does not synthesize a response or stop a later Send", () => {
+    const f = fixture();
+    const errors: unknown[] = [];
+    const observed: unknown[] = [];
+    const released: unknown[] = [];
+    f.page.document.addEventListener("__keld_page_refusal_data_v1", (event) => {
+      released.push((event as CustomEvent<unknown>).detail);
+    });
+    const previousError = console.error;
+    console.error = (...values: unknown[]) => errors.push(...values);
+    try {
+      const request = () =>
+        f.call(
+          "request",
+          { action: "isFullscreen" },
+          (value: unknown) => observed.push(value),
+          (value: unknown) => observed.push(value),
+        );
+      const other = request();
+      const otherMessage = f.sends().at(-1)!.message;
+      const refused = request();
+      const first = f.sends().at(-1)!;
+      const terminal = f.app.__keldAppNativeTerminal as (
+        value: unknown,
+      ) => void;
+      const disposition = {
+        status: "refused",
+        code: "KELD-WV-011",
+        message:
+          "original send was not dispatched: renderer endpoint unavailable",
+      };
+      const receipt = {
+        v: 2,
+        kind: "send-result",
+        document: token,
+        disposition,
+      };
+      terminal({ ...receipt, message: otherMessage });
+      expect(released).toEqual([]);
+      const setRoute = f.app.__keldAppRouteState as (
+        document: string,
+        ready: boolean,
+      ) => void;
+      setRoute(token, false);
+      const local = {
+        ...receipt,
+        message: first.message,
+        localBeforeEnqueue: true,
+      };
+      terminal(local);
+      expect(errors).toEqual([
+        "KELD-WV-011: original send was not dispatched: renderer endpoint unavailable",
+        "KELD-WV-011: original send was not dispatched: renderer endpoint unavailable",
+      ]);
+      expect(observed).toEqual([]);
+      expect(released).toEqual([refused.call]);
+      expect(released).not.toContain(other.call);
+      terminal(local);
+      expect(released).toEqual([refused.call]);
+
+      setRoute(token, true);
+      request();
+      const second = f.sends().at(-1)!;
+      expect(f.sends()).toHaveLength(3);
+      expect(second.message).not.toBe(first.message);
+      expect(
+        decodeEndpointArguments(new Uint8Array(second.payload as number[]))[0],
+      ).toMatchObject({ action: "isFullscreen" });
+      expect(observed).toEqual([]);
+    } finally {
+      console.error = previousError;
+      f.restore();
+    }
+  });
   test("prequeue refusal frees only the current document's copied callbacks", () => {
     const f = fixture();
     try {
