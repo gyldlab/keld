@@ -384,12 +384,24 @@ function flushNativeIntents(): void {
   nativeIntentDeliveryReady = true;
   const session = pendingNativeSession;
   if (!session) return;
+  // Listener membership is one drain-pass boundary. A callback may add a
+  // consumer, but that newly eligible kind waits for the next pass so a later
+  // record cannot overtake an earlier retained record of the same kind.
+  const reopenEligibleAtStart = hasNativeIntentConsumer("reopen-requested");
+  const openFileEligibleAtStart = hasNativeIntentConsumer(
+    "open-file-requested",
+  );
+  const quitEligibleAtStart = hasNativeIntentConsumer("quit-requested");
   nativeIntentFlushing = true;
   try {
     const pending = stateMapValues(pendingNativeIntents);
     let quitAt = pendingNativeQuitAt;
     const dispatchQuit = (): boolean => {
-      if (quitAt === undefined || !hasNativeIntentConsumer("quit-requested"))
+      if (
+        quitAt === undefined ||
+        !quitEligibleAtStart ||
+        !hasNativeIntentConsumer("quit-requested")
+      )
         return false;
       pendingNativeQuitAt = undefined;
       quitAt = undefined;
@@ -414,7 +426,11 @@ function flushNativeIntents(): void {
       // Optional data event kinds have independent consumers. Preserve order
       // within each kind, but do not let an absent file-open consumer starve
       // an enrolled reopen consumer (or vice versa).
-      if (!hasNativeIntentConsumer(intent.kind)) continue;
+      const eligibleAtStart =
+        intent.kind === "reopen-requested"
+          ? reopenEligibleAtStart
+          : openFileEligibleAtStart;
+      if (!eligibleAtStart || !hasNativeIntentConsumer(intent.kind)) continue;
       stateMapDelete(pendingNativeIntents, record.id);
       pendingNativeBytes -= record.bytes;
       if (intent.kind === "reopen-requested") pendingNativeReopenCount -= 1;
@@ -488,16 +504,24 @@ function receiveNativeIntent(
   // Enrollment belongs to this kind, not to the shared retention map.
   // Drop new absent-listener data without touching records already retained.
   if (enrolled && !hasConsumer) return;
-  // Only older deliverable work needs to stay ahead of this intent. A
-  // parked kind must not charge retention budget to a live consumer.
-  if (
-    nativeIntentDeliveryReady &&
-    !nativeIntentFlushing &&
-    hasConsumer &&
-    !hasEligiblePendingNativeIntent()
-  ) {
-    dispatchNativeIntent(session, intent);
-    return;
+  if (nativeIntentDeliveryReady && !nativeIntentFlushing && hasConsumer) {
+    // A live consumer must not be charged to an unrelated parked optional
+    // backlog. Drain every older *eligible* callback first (including the
+    // separately admitted Quit control), then deliver this new event directly.
+    // Each pass is finite: it removes at least one currently eligible record;
+    // listener enrollment created by a callback becomes eligible next pass.
+    while (hasEligiblePendingNativeIntent()) {
+      flushNativeIntents();
+      if (currentOriginalWindowSession() !== session) return;
+    }
+    if (hasNativeIntentConsumer(intent.kind)) {
+      dispatchNativeIntent(session, intent);
+      return;
+    }
+    // A callback may have removed this kind's last consumer while draining
+    // older work. Once enrolled, ordinary absent-listener events are not
+    // replayed on a later re-enrollment.
+    if (enrolled) return;
   }
   {
     // Reopen/file-open share bounded optional-data budgets. Quit has one
