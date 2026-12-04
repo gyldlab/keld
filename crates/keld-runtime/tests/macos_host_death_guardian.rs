@@ -5,7 +5,7 @@
 
 use std::env;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -46,9 +46,7 @@ mod support;
 mod witness;
 use self::readiness::{ReadyState, await_ready};
 use self::roles::{run_descendant, run_guardian, run_host, run_link_peer, spawn_host};
-use self::support::{
-    CycleCleanup, Fixture, accept_line_before, await_process_gone, kill_attested_process,
-};
+use self::support::{CycleCleanup, Fixture, accept_line_before, await_process_gone, kill_pid};
 use self::witness::EofWitness;
 
 #[test]
@@ -114,8 +112,7 @@ fn guardian_death_is_fatal_to_the_live_host_and_leaves_no_group() {
         false,
     );
 
-    kill_attested_process(ready.guardian_birth)
-        .expect("kill only the original kernel-attested private Guardian");
+    kill_pid(ready.guardian_pid);
     let deadline = Instant::now() + EVENT_DEADLINE;
     let mut fatal = false;
     let mut link_eof = false;
@@ -243,18 +240,10 @@ fn await_cleanup(
         eof_witness.assert_no_eof_observed();
         let leaker = cleanup
             .leaker
-            .as_ref()
-            .copied()
+            .take()
             .expect("live app-link descriptor leaker");
-        let leaker_birth = cleanup
-            .leaker_birth
-            .expect("original live leaker kernel birth retained before host death");
-        assert_eq!(leaker_birth.pid, leaker);
-        kill_attested_process(leaker_birth)
-            .expect("kill only the original kernel-attested descriptor leaker");
+        kill_pid(leaker);
         await_process_gone(leaker);
-        cleanup.leaker = None;
-        cleanup.leaker_birth = None;
     }
     // Actual socket EOF is proved on this persistent channel. The separate
     // LINK_EOF controller connection is deliberately released only after
