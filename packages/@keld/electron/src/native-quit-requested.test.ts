@@ -82,6 +82,8 @@ const modes = [
   "capacity-record-quit-veto",
   "full-data-quit-before-live-activate",
   "listener-enroll-during-flush",
+  "listener-reenroll-during-flush",
+  "listener-continuous-during-flush",
   "retired",
   "ended",
   "wrong-session",

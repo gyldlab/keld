@@ -87,6 +87,21 @@ LifecycleLink.connect = (async (
           "/private/tmp/reentrant-second.drawio",
         );
       }
+      if (
+        mode === "listener-reenroll-during-flush" ||
+        mode === "listener-continuous-during-flush"
+      ) {
+        selected.onReopenRequested?.(current);
+        selected.onOpenFileRequested?.(
+          current,
+          "/private/tmp/reentrant-first.drawio",
+        );
+        selected.onReopenRequested?.(current);
+        selected.onOpenFileRequested?.(
+          current,
+          "/private/tmp/reentrant-second.drawio",
+        );
+      }
       if (mode === "full-data-quit-before-live-activate") {
         // Retain one pre-enrollment reopen through the first delivery pass.
         // Later activate enrollment makes it eligible and schedules a drain.
@@ -145,6 +160,24 @@ if (mode === "listener-enroll-during-flush") {
     });
   });
 }
+if (
+  mode === "listener-reenroll-during-flush" ||
+  mode === "listener-continuous-during-flush"
+) {
+  const file = (_event: unknown, path: unknown) => {
+    sameDrainEffects.push(["open-file", path]);
+  };
+  app.on("open-file", file);
+  let activations = 0;
+  app.on("activate", () => {
+    activations += 1;
+    sameDrainEffects.push(["activate", activations]);
+    if (mode === "listener-reenroll-during-flush") {
+      if (activations === 1) app.removeListener("open-file", file);
+      else if (activations === 2) app.on("open-file", file);
+    }
+  });
+}
 function registerIntentListeners() {
   app.on("activate", (_event: unknown, visible: unknown) => {
     assert.equal(app.isReady(), true);
@@ -193,6 +226,24 @@ if (mode === "listener-enroll-during-flush") {
     ["open-file", "/private/tmp/reentrant-first.drawio"],
     ["open-file", "/private/tmp/reentrant-second.drawio"],
   ]);
+}
+if (
+  mode === "listener-reenroll-during-flush" ||
+  mode === "listener-continuous-during-flush"
+) {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const first = ["open-file", "/private/tmp/reentrant-first.drawio"];
+  const second = ["open-file", "/private/tmp/reentrant-second.drawio"];
+  assert.deepEqual(
+    sameDrainEffects,
+    mode === "listener-reenroll-during-flush"
+      ? [["activate", 1], ["activate", 2], first, second]
+      : [["activate", 1], first, ["activate", 2], second],
+    "same-kind order must survive listener removal and re-enrollment",
+  );
+  assert.equal(admitted, true);
+  assert.equal(requests, 0);
+  assert.equal(terminals, 0);
 }
 if (mode === "full-data-quit-before-live-activate") {
   const current = session as unknown as LifecycleLink;
@@ -250,6 +301,8 @@ if (mode === "same-drain-intents-overflow") {
 }
 if (
   mode === "listener-enroll-during-flush" ||
+  mode === "listener-reenroll-during-flush" ||
+  mode === "listener-continuous-during-flush" ||
   mode === "full-data-quit-before-live-activate"
 ) {
   // Assertions for these dedicated scheduler regressions run above.
