@@ -338,6 +338,8 @@ struct Entry {
     created: bool,
     dropped: u64,
     last_close_seq: u64,
+    #[cfg(target_os = "macos")]
+    original_close_document: Option<(u64, u32)>,
     // Only admitted cold Destroy calls allocate this metadata. It carries no
     // stream or handle, and native Released is the sole completion input.
     destroy_calls: Vec<PendingWindowCall>,
@@ -425,6 +427,7 @@ impl Entry {
     }
     #[cfg(target_os = "macos")]
     fn retire_renderer_document(&mut self) {
+        self.original_close_document = None;
         self.renderer.committed = None;
         self.renderer.document = None;
         self.renderer.native_url = None;
@@ -564,6 +567,8 @@ impl WindowRegistry {
                 created: false,
                 dropped: 0,
                 last_close_seq: 0,
+                #[cfg(target_os = "macos")]
+                original_close_document: None,
                 destroy_calls: Vec::new(),
                 #[cfg(target_os = "macos")]
                 original_destroy: None,
@@ -596,6 +601,37 @@ impl WindowRegistry {
     }
     /// Exact image/source association for the same entry the existing Create
     /// owner admitted. The caller prepared immutable bytes before this method.
+    #[cfg(target_os = "macos")]
+    pub(super) fn retained_original_preload(
+        &self,
+        owner: WindowOwner,
+        selection: &std::sync::Arc<super::original_webapp::OriginalLoadSelection>,
+        additional_arguments: &[String],
+    ) -> Result<Option<std::sync::Arc<keld_wv::wkwebview::AppPreloadImage>>, WindowError> {
+        self.require_ready()?;
+        let Some(entry) = self
+            .entries
+            .values()
+            .find(|entry| entry.adoptable_for(owner))
+        else {
+            return Ok(None);
+        };
+        let existing = entry
+            .original_selection
+            .as_ref()
+            .ok_or(WindowError::OriginalSourceUnavailable)?;
+        // The same selection pins the graph digest for both paths. Arguments
+        // and Host facts must still match the already qualified image.
+        if !std::sync::Arc::ptr_eq(&existing.selection, selection)
+            || existing.selection.window_key() != selection.window_key()
+            || existing.preload_image.additional_arguments() != additional_arguments
+            || existing.preload_image.versions() != selection.runtime_versions()
+        {
+            return Err(WindowError::OriginalSourceUnavailable);
+        }
+        Ok(Some(std::sync::Arc::clone(&existing.preload_image)))
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn create_with_original_preload(
         &mut self,
@@ -826,6 +862,32 @@ impl WindowRegistry {
         match self.checked_entry(owner, window)?.phase {
             Phase::Open(native) | Phase::ClosePending(native, _) => Ok(native.view),
             _ => Err(WindowError::StaleWindow),
+        }
+    }
+
+    /// Dialog admission distinguishes an unknown reference from an exact,
+    /// previously admitted parent that has retired.
+    #[cfg(target_os = "macos")]
+    pub(super) fn resolve_dialog_parent(
+        &self,
+        owner: WindowOwner,
+        window: WindowRef,
+    ) -> Result<WebviewId, super::dialog_session::DialogFault> {
+        use super::dialog_session::DialogFault;
+        self.require_ready()
+            .map_err(|_| DialogFault::InvalidParent)?;
+        let entry = self
+            .entries
+            .get(&window.id.0)
+            .filter(|entry| entry.window == window)
+            .ok_or(DialogFault::InvalidParent)?;
+        if !entry.owner_live || entry.owner != owner {
+            return Err(DialogFault::ParentRetired);
+        }
+        match entry.phase {
+            Phase::Open(native) | Phase::ClosePending(native, _) => Ok(native.view),
+            Phase::Destroyed(_) => Err(DialogFault::ParentRetired),
+            _ => Err(DialogFault::InvalidParent),
         }
     }
     /// Resolve the authentic current native view to the existing Host pair.
@@ -1386,12 +1448,32 @@ impl WindowRegistry {
         Self::begin_close(entry)
     }
     fn begin_close(entry: &mut Entry) -> CloseOutcome {
+        #[cfg(target_os = "macos")]
+        if entry.original_destroy.as_ref().is_some_and(|pending| {
+            use keld_wv::wkwebview::OriginalDocumentDestroyDecision::{Accepted, Pending};
+            matches!(pending.admission.decision(), Pending | Accepted)
+        }) {
+            // The scoped teardown already owns this close attempt. A second
+            // attempt cannot overtake native admission of the first one.
+            return CloseOutcome::AlreadyClosing;
+        }
         match entry.phase {
             Phase::Open(native) => {
                 let Some(close_seq) = entry.last_close_seq.checked_add(1) else {
                     return CloseOutcome::Exhausted;
                 };
                 entry.last_close_seq = close_seq;
+                #[cfg(target_os = "macos")]
+                {
+                    entry.original_close_document = entry
+                        .renderer
+                        .committed
+                        .filter(|_| {
+                            entry.renderer.registered
+                                && entry.renderer.bound_owner == Some(entry.owner)
+                        })
+                        .map(|document| (close_seq, document.observed_generation()));
+                }
                 entry.phase = Phase::ClosePending(native, close_seq);
                 CloseOutcome::Requested {
                     close_seq,
@@ -1479,15 +1561,21 @@ impl WindowRegistry {
         owner: WindowOwner,
         correlation: CorrelationId,
         window: WindowRef,
+        document_generation: u32,
+        close_seq: u64,
         admission: std::sync::Arc<keld_wv::wkwebview::OriginalDocumentDestroyAdmission>,
     ) -> Result<WebviewId, WindowError> {
         use keld_wv::wkwebview::OriginalDocumentDestroyDecision;
         let entry = self.checked_entry(owner, window)?;
-        let view = match entry.phase {
-            Phase::Open(native) | Phase::ClosePending(native, _) => native.view,
-            _ => return Err(WindowError::OriginalDocumentCloseRefused),
+        // Only the matching Veto reopens a live window without clearing its
+        // captured close witness. Pending, retired and superseded attempts
+        // cannot transfer native teardown custody.
+        let Phase::Open(native) = entry.phase else {
+            return Err(WindowError::OriginalDocumentCloseRefused);
         };
-        if entry.original_destroy.is_some()
+        if close_seq == 0
+            || entry.original_close_document != Some((close_seq, document_generation))
+            || entry.original_destroy.is_some()
             || entry.pending_destroy_count() >= MAX_PENDING_DESTROYS_PER_WINDOW
             || admission.decision() != OriginalDocumentDestroyDecision::Pending
         {
@@ -1501,7 +1589,7 @@ impl WindowRegistry {
             call: Some(PendingWindowCall { owner, correlation }),
             admission,
         });
-        Ok(view)
+        Ok(native.view)
     }
     #[cfg(target_os = "macos")]
     pub(super) fn original_document_destroy_decision(
@@ -1745,6 +1833,7 @@ impl WindowRegistry {
             entry.destroy_calls.clear();
             #[cfg(target_os = "macos")]
             {
+                entry.original_close_document = None;
                 entry.renderer.bound_owner = None;
             }
             #[cfg(any(target_os = "macos", test))]

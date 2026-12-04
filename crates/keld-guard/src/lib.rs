@@ -757,7 +757,19 @@ pub fn load_manifest(path: &Path) -> Result<PermissionsManifest, ManifestError> 
             }
         }
     })?;
-    let bytes = read_manifest_bytes(file, path)?;
+    load_manifest_from_reader(file, path)
+}
+
+/// Reads and parses a manifest from an already selected reader. The path is
+/// diagnostic only. The caller owns file selection and type validation.
+///
+/// # Errors
+/// Returns the same read, size, encoding and parse errors as [`load_manifest`].
+pub fn load_manifest_from_reader(
+    reader: impl Read,
+    path: &Path,
+) -> Result<PermissionsManifest, ManifestError> {
+    let bytes = read_manifest_bytes(reader, path)?;
     let text = String::from_utf8(bytes).map_err(|error| ManifestError::Read {
         path: path.to_path_buf(),
         detail: error.to_string(),

@@ -144,11 +144,50 @@ pub fn run_checks(project_root: Option<&Path>) -> Vec<Check> {
     checks
 }
 
+fn select_profile_manifest(
+    path: &Path,
+) -> Result<keld_guard::PermissionsManifest, keld_guard::ManifestError> {
+    use keld_guard::ManifestError;
+    let read_error = |error: std::io::Error| ManifestError::Read {
+        path: path.to_path_buf(),
+        detail: error.to_string(),
+    };
+    #[cfg(unix)]
+    let source = {
+        use rustix::fs::{Mode, OFlags, open};
+        open(
+            path,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map(fs::File::from)
+        .map_err(std::io::Error::from)
+    };
+    #[cfg(not(unix))]
+    let source = fs::File::open(path);
+    let source = source.map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            ManifestError::NotFound {
+                path: path.to_path_buf(),
+            }
+        } else {
+            read_error(error)
+        }
+    })?;
+    if !source.metadata().map_err(read_error)?.is_file() {
+        return Err(ManifestError::Read {
+            path: path.to_path_buf(),
+            detail: "permissions manifest must be a regular file".into(),
+        });
+    }
+    keld_guard::load_manifest_from_reader(source, path)
+}
+
 fn check_security_profile(root: &Path) -> Check {
     use keld_guard::{DeclaredProfile, ManifestError};
 
     let path = root.join("keld.permissions.jsonc");
-    let manifest = match keld_guard::load_manifest(&path) {
+    let manifest = match select_profile_manifest(&path) {
         Ok(manifest) => manifest,
         Err(ManifestError::NotFound { .. }) => keld_guard::PermissionsManifest::default(),
         Err(source) => {
@@ -441,6 +480,21 @@ mod tests {
 
     use super::*;
     use std::fs;
+
+    #[test]
+    fn profile_check_preserves_missing_policy_and_refuses_nonregular_input() {
+        let root = tempfile::tempdir().expect("project root");
+        let path = root.path().join("keld.permissions.jsonc");
+        assert!(check_security_profile(root.path()).ok);
+        fs::create_dir(&path).expect("not a permissions file");
+        assert!(matches!(
+            select_profile_manifest(&path),
+            Err(keld_guard::ManifestError::Read { .. })
+        ));
+        fs::remove_dir(&path).expect("remove the directory");
+        fs::write(&path, r#"{"profile":"legacy"}"#).expect("write valid regular policy");
+        assert!(check_security_profile(root.path()).ok);
+    }
 
     fn project_check(root: Option<&Path>) -> Check {
         run_checks(root)

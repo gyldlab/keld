@@ -260,6 +260,39 @@ def mutate(app: Path, kind: str) -> bool:
     return False
 
 
+# The unsigned controls intentionally fail the outer code-signature check;
+# the re-signed semantic controls must reach their intended admission stage.
+SIGNATURE_REFUSAL = ("KELD-CORE-036:", "current local code signature")
+LEASE_REFUSAL = ("KELD-CORE-036:", "local bundle lease admission")
+EXPECTED_REFUSALS = {
+    "modified-resource": SIGNATURE_REFUSAL,
+    "missing-entry": SIGNATURE_REFUSAL,
+    "missing-bun": SIGNATURE_REFUSAL,
+    "modified-bun": SIGNATURE_REFUSAL,
+    "bun-not-executable": ("KELD-CORE-036:", "bundled Bun", "exact POSIX mode 0755"),
+    "missing-local-record": ("KELD-CORE-036:", "sealed Info.plist", "local bundle record is missing"),
+    "unknown-local-field": ("KELD-CORE-036:", "sealed Info.plist", "unknown local bundle field"),
+    "wrong-runtime-pin": ("KELD-CORE-036:", "bundled Bun digest"),
+    "invalid-app-identifier": ("KELD-CORE-036:", "local application id"),
+    "strict-rehashed-policy": ("KELD-GUARD008:", "required strict primitive",
+                               "[startup-resource-attempts listener=0 child=0 window=0]"),
+    "duplicate-local-key": ("KELD-CORE-036:", "sealed Info.plist", "duplicate metadata key"),
+    "dev-lease-stdin-v1": LEASE_REFUSAL,
+    "dev-lease-invalid": LEASE_REFUSAL,
+    "unauthenticated-guardian": ("KELD-CORE-037:", "macOS guardian liveness descriptor validation",
+                                 "host-liveness descriptor is not a pipe"),
+}
+
+
+def require_expected_refusal(kind: str, stderr: str) -> None:
+    code, *details = EXPECTED_REFUSALS[kind]
+    # All stage markers must appear with the expected typed error, not merely
+    # elsewhere in a log from an unrelated rejection.
+    matched = any(line.startswith(code) and all(detail in line for detail in details)
+                  for line in stderr.splitlines())
+    smoke.require(matched, f"{kind}: expected {code} {'; '.join(details)}: {stderr[-2000:]}")
+
+
 def refusal(evidence: smoke.Evidence, app: Path, kind: str, hostile_path: Path) -> dict[str, object]:
     host = app / "Contents/MacOS/keld-host"
     app_root = app / "Contents/Resources/app"
@@ -295,13 +328,7 @@ def refusal(evidence: smoke.Evidence, app: Path, kind: str, hostile_path: Path) 
             kind + "-launch", arguments, cwd=Path("/"), env=environment,
             stdin=pipe_read, timeout=15, expect_success=False)
         smoke.require(status != 0, f"{kind}: invalid bundle returned success")
-        smoke.require("KELD-CORE-" in stderr or "KELD-GUARD-" in stderr or "KELD-GUARD008:" in stderr,
-                      f"{kind}: no typed refusal: {stderr[-2000:]}")
-        if kind == "strict-rehashed-policy":
-            smoke.require("KELD-GUARD008:" in stderr
-                          and "required strict primitive" in stderr
-                          and "[startup-resource-attempts listener=0 child=0 window=0]" in stderr,
-                          "Strict must fail at the existing pre-resource Guard boundary")
+        require_expected_refusal(kind, stderr)
         smoke.require("ipc-echo ok:" not in stdout + stderr, f"{kind}: application main ran")
         if pipe_read is not None:
             actual_flags = fcntl.fcntl(pipe_read, fcntl.F_GETFL)

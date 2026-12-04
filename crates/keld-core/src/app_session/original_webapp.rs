@@ -185,6 +185,15 @@ pub(super) struct OriginalLoadSelection {
 }
 
 impl OriginalLoadSelection {
+    pub(super) fn recheck_retained_preload(
+        &self,
+        absolute_selector: &str,
+    ) -> Result<(), HostAppError> {
+        self.prepared
+            .graph
+            .recheck_selected_preload_selector(Path::new(absolute_selector))
+    }
+
     pub(super) fn prepare_preload(
         &self,
         absolute_selector: &str,

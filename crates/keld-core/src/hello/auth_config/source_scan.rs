@@ -504,9 +504,9 @@ fn prefixed_method_key(token: &SourceToken, scan: &SourceScan<'_>) -> Option<&'s
     }
 }
 
-// Bounded TS type-argument lookahead, only committed for an angle span followed
-// by a call/parameter list. Thus root commas in f<A, profile, B>(...) are not
-// object-member separators, while a relational a < b, profile: ... still is.
+// Bounded TS type-argument lookahead, committed for a call/parameter list
+// or a complete bare instantiation at an object member boundary. A real
+// member colon still rejects the angle-span interpretation of a relational comma.
 // This is intentionally not a TypeScript expression evaluator.
 fn skip_type_arguments(scan: &mut SourceScan<'_>) -> bool {
     let mut preview = scan.clone();
@@ -539,10 +539,9 @@ fn skip_type_arguments(scan: &mut SourceScan<'_>) -> bool {
                 angle_depth -= 1;
                 if angle_depth == 0 {
                     let mut suffix = preview.clone();
-                    if suffix
-                        .next()
-                        .is_some_and(|next| next.kind == ConfigToken::Symbol('('))
-                    {
+                    if suffix.next().is_some_and(|next| {
+                        matches!(next.kind, ConfigToken::Symbol('(' | ',' | '}'))
+                    }) {
                         *scan = preview;
                         return true;
                     }
@@ -570,6 +569,15 @@ fn skip_type_arguments(scan: &mut SourceScan<'_>) -> bool {
                     return false;
                 }
                 after_comma = true;
+            }
+            ConfigToken::Symbol('.')
+                if bracket_closers.is_empty()
+                    && preview
+                        .source
+                        .get(token.start..)
+                        .is_some_and(|rest| rest.starts_with("...")) =>
+            {
+                return false;
             }
             ConfigToken::Symbol(':' | ';' | '\0') if bracket_closers.is_empty() => {
                 return false;

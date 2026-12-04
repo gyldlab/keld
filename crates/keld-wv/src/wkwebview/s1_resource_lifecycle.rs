@@ -586,7 +586,9 @@ pub(super) fn run(source: Arc<AdmittedWebAppSource>, case: &str) -> Result<Value
         std::mem::forget(engine);
         std::mem::forget(probe);
         std::mem::forget(source);
-        let _ = controller.join();
+        // The controller may still be waiting on the parent pipe. This
+        // dedicated child exits on failure without waiting for that input.
+        drop(controller);
         return Err(error);
     }
     let report = probe.borrow().final_report()?;

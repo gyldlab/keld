@@ -167,6 +167,7 @@ impl DialogMainOwner {
                 self.notify(work.owner, MacDialogUiOutcome::Failed, None)?;
             }
         }
+        let mut next = None;
         if let Some((owner, parent_view, panel, deadline)) = self.active.as_mut() {
             // A registry window may be destroyed while its sheet was visible.
             // Never retain the native panel solely because the former NSWindow
@@ -179,16 +180,37 @@ impl DialogMainOwner {
                 let owner = *owner;
                 self.notify(owner, outcome, file_result)?;
                 self.active = None;
-            } else if Instant::now() >= *deadline {
-                self.session.expire(*owner)?;
-                panel.request_cancel()?;
+            } else {
+                let now = Instant::now();
+                if now >= *deadline {
+                    self.session.expire(*owner)?;
+                    panel.request_cancel()?;
+                }
+                next = Some(next_panel_wake(now, *deadline));
             }
         }
-        let next = self.active.as_ref().map(|(_, _, _, deadline)| {
-            // After a native cancellation the callback can precede physical
-            // invisibility by one main turn; wake promptly to check quiescence.
-            (*deadline).min(Instant::now() + Duration::from_millis(20))
-        });
         Ok((self.active.is_none() && self.session.fully_drained(), next))
     }
+}
+
+// Keep the native drain polling cadence after the request deadline has
+// expired; a callback can still precede physical invisibility.
+fn next_panel_wake(now: Instant, deadline: Instant) -> Instant {
+    let poll = now + Duration::from_millis(20);
+    if deadline > now {
+        deadline.min(poll)
+    } else {
+        poll
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn expired_panel_deadline_schedules_a_future_quiescence_poll() {
+    let now = Instant::now();
+    let soon = now + Duration::from_millis(5);
+    let later = now + Duration::from_secs(1);
+    assert_eq!(next_panel_wake(now, soon), soon);
+    assert_eq!(next_panel_wake(now, now), now + Duration::from_millis(20));
+    assert_eq!(next_panel_wake(now, later), now + Duration::from_millis(20));
 }

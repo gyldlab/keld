@@ -1,8 +1,8 @@
 use super::{
     ActivePrimaryGeneration, CallError, CorrelationId, DialogFault, DialogOwner, DialogReplyV1,
     DialogSession, DialogWorkOptions, FrameKind, HostAppError, MacDialogUiOutcome,
-    PrimaryCallerContext, PrimaryRouterHandle, WebviewId, WindowError, WindowOwner, app_detail,
-    app_ipc, encode, with_primary_caller_locked, write_frame,
+    PrimaryCallerContext, PrimaryRouterHandle, WebviewId, WindowOwner, app_detail, app_ipc, encode,
+    with_primary_caller_locked, write_frame,
 };
 
 fn write_error(
@@ -44,12 +44,7 @@ impl PrimaryRouterHandle {
     ) -> Result<WebviewId, DialogFault> {
         let windows = self.windows.as_ref().ok_or(DialogFault::Unsupported)?;
         let mut windows = windows.lock().map_err(|_| DialogFault::NativeFailure)?;
-        windows
-            .admitted_dialog_view(owner, parent)
-            .map_err(|reason| match reason {
-                WindowError::StaleWindow | WindowError::WrongOwner => DialogFault::ParentRetired,
-                _ => DialogFault::InvalidParent,
-            })
+        windows.admitted_dialog_view(owner, parent)
     }
 
     fn admit_dialog_effect(

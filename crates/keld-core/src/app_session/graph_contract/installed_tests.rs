@@ -373,3 +373,14 @@ fn retained_graph_parser_is_closed_and_does_not_normalize_duplicate_or_unsorted_
         );
     }
 }
+
+#[test]
+fn census_children_use_remaining_budget_and_sort_only_accepted_entries() {
+    let root = tempfile::tempdir().expect("census root");
+    fs::write(root.path().join("z"), []).expect("first entry");
+    fs::write(root.path().join("a"), []).expect("second entry");
+    assert!(super::sorted_census_children(root.path(), 1).is_err());
+    let entries = super::sorted_census_children(root.path(), 2).expect("fits remaining budget");
+    assert_eq!(entries[0].file_name(), "a");
+    assert_eq!(entries[1].file_name(), "z");
+}

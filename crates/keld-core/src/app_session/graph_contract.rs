@@ -519,11 +519,19 @@ fn check_census_directory(
     Ok(())
 }
 
-fn sorted_census_children(directory: &Path) -> Result<Vec<fs::DirEntry>, HostAppError> {
-    let mut children = fs::read_dir(directory)
-        .map_err(|source| graph_error("directory census", source))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|source| graph_error("directory census", source))?;
+fn sorted_census_children(
+    directory: &Path,
+    remaining: usize,
+) -> Result<Vec<fs::DirEntry>, HostAppError> {
+    let mut children = Vec::new();
+    for child in
+        fs::read_dir(directory).map_err(|source| graph_error("directory census", source))?
+    {
+        if children.len() == remaining {
+            return Err(graph_error("census", "more than 65536 filesystem entries"));
+        }
+        children.push(child.map_err(|source| graph_error("directory census", source))?);
+    }
     children.sort_by_key(fs::DirEntry::file_name);
     Ok(children)
 }
@@ -539,14 +547,9 @@ fn census(root: &Path, retained: &OwnedFd) -> Result<Vec<ObservedFile>, HostAppE
     while let Some((directory, prefix, expected_dir)) = pending.pop() {
         let held = census_directory(retained, &prefix)?;
         check_census_directory(&directory, &held, &expected_dir)?;
-        let children = sorted_census_children(&directory)?;
+        let children = sorted_census_children(&directory, MAX_ENTRIES - entries)?;
+        entries += children.len();
         for child in children {
-            entries = entries
-                .checked_add(1)
-                .ok_or_else(|| graph_error("census", "entry overflow"))?;
-            if entries > MAX_ENTRIES {
-                return Err(graph_error("census", "more than 65536 filesystem entries"));
-            }
             let name = child
                 .file_name()
                 .into_string()
@@ -1659,17 +1662,12 @@ impl AdmittedStageGraph {
         Ok(())
     }
 
-    /// Read only the installed boot-selected preload bytes from the retained
-    /// source root. This is data intake, before the separate `WebKit` budget,
-    /// isolated JS preload and document-owner admission.
-    ///
-    /// # Errors
-    /// Refuses any alternate absolute selector, byte mismatch, inode swap,
-    /// missing graph row, nonregular leaf or preload larger than 512 KiB.
-    pub fn read_selected_preload_bytes(
+    /// Recheck the same admitted source and exact selector before reusing a
+    /// previously verified image. This does not allocate another preload image.
+    pub(super) fn recheck_selected_preload_selector(
         &self,
         absolute_selector: &Path,
-    ) -> Result<Vec<u8>, HostAppError> {
+    ) -> Result<(), HostAppError> {
         let selected_source = self.selected_source()?;
         let selected = absolute_selector
             .to_str()
@@ -1689,7 +1687,22 @@ impl AdmittedStageGraph {
                 "not the exact sealed boot-selected preload member",
             ));
         }
-        self.recheck()?;
+        self.recheck()
+    }
+
+    /// Read only the installed boot-selected preload bytes from the retained
+    /// source root. This is data intake, before the separate `WebKit` budget,
+    /// isolated JS preload and document-owner admission.
+    ///
+    /// # Errors
+    /// Refuses any alternate absolute selector, byte mismatch, inode swap,
+    /// missing graph row, nonregular leaf or preload larger than 512 KiB.
+    pub fn read_selected_preload_bytes(
+        &self,
+        absolute_selector: &Path,
+    ) -> Result<Vec<u8>, HostAppError> {
+        let selected_source = self.selected_source()?;
+        self.recheck_selected_preload_selector(absolute_selector)?;
         let preload_path = selected_source
             .preload_path
             .to_str()
@@ -1716,7 +1729,16 @@ impl AdmittedStageGraph {
         let before = file
             .metadata()
             .map_err(|source| graph_error("preload metadata", source))?;
-        if !before.is_file() || before.len() != row.size {
+        let Some((_, admitted_preload)) = self.selected_file_identities.as_ref() else {
+            return Err(graph_error(
+                "preload identity",
+                "admitted preload identity absent",
+            ));
+        };
+        if !before.is_file()
+            || before.len() != row.size
+            || !same_identity(&before, admitted_preload)
+        {
             return Err(graph_error(
                 "preload metadata",
                 "preload is changed or not regular",

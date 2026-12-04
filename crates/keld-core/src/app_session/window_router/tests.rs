@@ -129,6 +129,9 @@ impl Fixture {
         Ok(())
     }
     fn error(&mut self, correlation: u32, code: &str) -> TestResult {
+        self.error_detail(correlation, code).map(|_| ())
+    }
+    fn error_detail(&mut self, correlation: u32, code: &str) -> TestResult<CallError> {
         let (header, bytes) = read_frame(&mut self.peer)?;
         assert_eq!(
             (header.kind, header.channel, header.corr),
@@ -138,8 +141,9 @@ impl Fixture {
                 CorrelationId(correlation)
             )
         );
-        assert_eq!(decode::<CallError>(&bytes)?.code, code);
-        Ok(())
+        let error = decode::<CallError>(&bytes)?;
+        assert_eq!(error.code, code);
+        Ok(error)
     }
     fn build(&mut self, correlation: u32, view: u32) -> TestResult<keld_ipc::window::WindowRef> {
         self.call(

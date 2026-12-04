@@ -60,7 +60,7 @@ pub fn literal_config_from_ts(
     if source.len() > MAX_CONFIG_BYTES {
         return Err(auth_config_error("authoring file exceeds 64 KiB").into());
     }
-    let tokens = config_tokens(source)?;
+    let tokens = config_tokens(source.strip_prefix('\u{feff}').unwrap_or(source))?;
     let mut reader = ConfigReader {
         tokens: &tokens,
         position: 0,
@@ -173,6 +173,17 @@ mod tests {
             LiteralConfigValue::Strings(vec![String::from("b"), String::from("a")])
         );
         assert!(matches!(&fields["bun"], LiteralConfigValue::Object(value) if value.len() == 2));
+    }
+
+    #[test]
+    fn initial_bom_counts_toward_the_byte_limit() {
+        let source = "export default { name: 'A' };";
+        assert_eq!(
+            literal_config_from_ts(&format!("\u{feff}{source}")).expect("BOM-prefixed config"),
+            literal_config_from_ts(source).expect("config without BOM")
+        );
+        let padding = " ".repeat(MAX_CONFIG_BYTES - source.len());
+        assert!(literal_config_from_ts(&format!("\u{feff}{padding}{source}")).is_err());
     }
 
     #[test]

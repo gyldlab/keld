@@ -184,6 +184,8 @@ fn retirement_takes_correlation_once_and_never_drops_successor_request() {
         .dispatch_menu(&old, CorrelationId(31), &encode(&request()).expect("tree"))
         .expect("reserve");
     wake.try_recv().expect("wake");
+    menu.clear_native_installation(None)
+        .expect("native stops first");
     let error = CallError::generation_retired();
     assert_eq!(
         menu.take_pending_for_retirement(window_owner(&old), &error)

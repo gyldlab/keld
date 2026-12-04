@@ -164,6 +164,8 @@ fn native_view_numbers_do_not_mint_logical_window_ids() -> TestResult {
 #[cfg(target_os = "macos")]
 #[test]
 fn dialog_parent_resolution_never_changes_window_adoption_state() -> TestResult {
+    use crate::app_session::dialog_session::DialogFault;
+
     let mut registry = ready();
     let current = owner(1);
     let window = complete(&mut registry, current, 1, 7)?;
@@ -187,6 +189,18 @@ fn dialog_parent_resolution_never_changes_window_adoption_state() -> TestResult 
     assert_eq!(
         registry.admitted_dialog_view(owner(2), window),
         Err(WindowError::WrongOwner)
+    );
+    assert_eq!(
+        registry.resolve_dialog_parent(current, window),
+        Ok(WebviewId(7))
+    );
+    assert_eq!(
+        registry.resolve_dialog_parent(current, forged),
+        Err(DialogFault::InvalidParent)
+    );
+    assert_eq!(
+        registry.resolve_dialog_parent(owner(2), window),
+        Err(DialogFault::ParentRetired)
     );
     assert!(registry.entries.get(&window.id.0).unwrap().adoptable);
     Ok(())

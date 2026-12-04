@@ -337,6 +337,87 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("throwing callbacks release refused requests without retiring the acknowledged watcher", () => {
+    const f = fixture();
+    try {
+      const path = "/test/watch-callback-failure.xml";
+      const released: number[] = [];
+      let events = 0;
+      let refusedEvents = 0;
+      f.page.document.addEventListener(
+        "__keld_page_refusal_data_v1",
+        (event) => {
+          released.push((event as CustomEvent<number>).detail);
+        },
+      );
+      function request(
+        action: string,
+        success: () => void,
+        failure: () => void,
+        listener = () => {
+          events++;
+        },
+      ) {
+        const call = f.call(
+          "request",
+          action === "watchFile"
+            ? { action, path, listener }
+            : { action, path },
+          success,
+          failure,
+        );
+        const { reqId } = decodeEndpointArguments(
+          new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        )[0] as { reqId: number };
+        return { call: call.call as number, reqId };
+      }
+      const throwing = () => {
+        throw new Error("page callback failure");
+      };
+      const noop = () => {};
+      const watch = request("watchFile", noop, noop);
+      f.event("mainResp", [{ reqId: watch.reqId, data: true }]);
+      const failedStop = request("unwatchFile", noop, throwing);
+      expect(
+        f.event(
+          "mainResp",
+          [{ reqId: failedStop.reqId, error: "not stopped" }],
+          2,
+        ).disposition,
+      ).toMatchObject({ status: "refused", code: "KELD-COMPAT-103" });
+      expect(released).toEqual([failedStop.call]);
+      const denied = request(
+        "watchFile",
+        noop,
+        throwing,
+        () => refusedEvents++,
+      );
+      expect(
+        f.event("mainResp", [{ reqId: denied.reqId, error: "not replaced" }], 3)
+          .disposition,
+      ).toMatchObject({ status: "refused", code: "KELD-COMPAT-103" });
+      expect(released).toEqual([failedStop.call, denied.call]);
+      expect(
+        f.event("fileChanged", [{ path, curr: 1, prev: 0 }], 4).disposition,
+      ).toEqual({ status: "consumed" });
+      expect(events).toBe(1);
+      expect(refusedEvents).toBe(0);
+      const stopped = request("unwatchFile", throwing, noop);
+      expect(
+        f.event("mainResp", [{ reqId: stopped.reqId, data: true }], 5)
+          .disposition,
+      ).toMatchObject({ status: "refused", code: "KELD-COMPAT-103" });
+      expect(released).toEqual([
+        failedStop.call,
+        denied.call,
+        watch.call,
+        stopped.call,
+      ]);
+    } finally {
+      f.restore();
+    }
+  });
+
   test("local registration has no send dependency and once removes before reentry", () => {
     const f = fixture();
     try {

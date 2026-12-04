@@ -302,14 +302,11 @@ impl WindowSession {
         &mut self,
         owner: WindowOwner,
         window: keld_ipc::window::WindowRef,
-    ) -> Result<keld_wv::WebviewId, WindowError> {
-        if self.subscribed != Some(owner) {
-            return Err(WindowError::WrongOwner);
+    ) -> Result<keld_wv::WebviewId, super::dialog_session::DialogFault> {
+        if self.subscribed != Some(owner) || !self.native_supported {
+            return Err(super::dialog_session::DialogFault::InvalidParent);
         }
-        if !self.native_supported {
-            return Err(WindowError::NotReady);
-        }
-        self.registry.admitted_dialog_view(owner, window)
+        self.registry.resolve_dialog_parent(owner, window)
     }
 }
 
@@ -1256,6 +1253,7 @@ impl PrimaryRouterHandle {
             WindowRequest::DestroyOriginalDocument {
                 window,
                 document_generation,
+                close_seq,
             } => {
                 #[cfg(target_os = "macos")]
                 {
@@ -1264,13 +1262,13 @@ impl PrimaryRouterHandle {
                         active,
                         correlation,
                         window,
-                        document_generation,
+                        (document_generation, close_seq),
                         failed,
                     )
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    let _ = (window, document_generation);
+                    let _ = (window, document_generation, close_seq);
                     call_error(active, correlation, "KELD-CORE-042", "KELD-CORE-042: original-document teardown requires its qualified native adapter.".to_owned(), failed)
                 }
             }
@@ -1439,7 +1437,7 @@ impl PrimaryRouterHandle {
         active: &mut ActivePrimaryGeneration,
         correlation: CorrelationId,
         window: keld_ipc::window::WindowRef,
-        document_generation: u32,
+        (document_generation, close_seq): (u32, u64),
         failed: &mut Option<u32>,
     ) -> Result<(), HostAppError> {
         let caller = owner(active);
@@ -1467,6 +1465,8 @@ impl PrimaryRouterHandle {
             caller,
             correlation,
             window,
+            document_generation,
+            close_seq,
             std::sync::Arc::clone(&admission),
         ) {
             return call_error(active, correlation, error.code(), error.to_string(), failed);
@@ -1838,8 +1838,27 @@ impl PrimaryRouterHandle {
         else {
             return call_error(active, correlation, "KELD-CORE-051", "KELD-CORE-051: verified source and original preload selection are unavailable; prepare the graph and resolved window policy before CreateWithPreload.".to_owned(), failed);
         };
-        let preload_image = match selection.prepare_preload(&preload_absolute, additional_arguments)
-        {
+        let owner = owner(active);
+        let prepared = match session.registry.retained_original_preload(
+            owner,
+            &selection,
+            &additional_arguments,
+        ) {
+            Ok(Some(image)) => selection
+                .recheck_retained_preload(&preload_absolute)
+                .map(|()| image),
+            Ok(None) => selection.prepare_preload(&preload_absolute, additional_arguments),
+            Err(error) => {
+                return self.window_create_result(
+                    active,
+                    correlation,
+                    Err(error),
+                    WindowBuildResources::default(),
+                    failed,
+                );
+            }
+        };
+        let preload_image = match prepared {
             Ok(image) => image,
             Err(error) => {
                 return call_error(
@@ -1854,10 +1873,7 @@ impl PrimaryRouterHandle {
             }
         };
         let outcome = session.registry.create_with_original_preload(
-            super::window_registry::PendingWindowCall {
-                owner: owner(active),
-                correlation,
-            },
+            super::window_registry::PendingWindowCall { owner, correlation },
             (width, height),
             (x, y),
             std::sync::Arc::clone(&selection),

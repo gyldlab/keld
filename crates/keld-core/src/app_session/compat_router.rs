@@ -1504,6 +1504,7 @@ impl PrimaryRouterHandle {
                 state.subscribed = None;
             }
             state.ledger.role_retired(&caller);
+            let mut terminals = [Ok(()), Ok(()), Ok(())];
             for direction in [Direction::RendererToMain, Direction::MainToRenderer] {
                 let Some(charge) = &mut state.ledger.data[direction.index()] else {
                     continue;
@@ -1513,7 +1514,7 @@ impl PrimaryRouterHandle {
                 }
                 let key = charge.key;
                 if let Some(correlation) = charge.pending_reply {
-                    write_response(
+                    let reply = write_response(
                         active,
                         correlation,
                         &CompatControlResponse::Deliver {
@@ -1521,21 +1522,24 @@ impl PrimaryRouterHandle {
                                 certainty: compat_control::DispatchCertainty::OutcomeUnknown,
                             },
                         },
-                    )?;
-                    charge.pending_reply = None;
+                    );
+                    if reply.is_ok() {
+                        charge.pending_reply = None;
+                    }
+                    terminals[direction.index()] = reply;
                 }
                 if direction == Direction::RendererToMain {
-                    state.send(RendererBridgeOutcome::SendResult {
+                    terminals[2] = state.send(RendererBridgeOutcome::SendResult {
                         webview: WebviewId(key.webview),
                         navigation: u64::from(key.navigation),
                         request: key.message,
                         disposition: WvTerminalDisposition::RouteRetired {
                             certainty: keld_wv::wv_link::WvDispatchCertainty::OutcomeUnknown,
                         },
-                    })?;
+                    });
                 }
             }
-            Ok(())
+            super::collapse_app_results(terminals)
         })();
         super::collapse_app_results([availability, settlement])
     }

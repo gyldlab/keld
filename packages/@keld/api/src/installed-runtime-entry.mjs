@@ -135,4 +135,9 @@ try {
 // source. On Windows Bun 1.4.4 a variable import creates a second isolated
 // SDK instance, even when both forms resolve to the same physical file.
 // The original is evaluated only after authentic Init ACK and subscriptions.
-await bootHostSelectedEntry(() => import("./__KELD_SELECTED_ENTRY__"));
+await bootHostSelectedEntry(() => {
+  // Expose the original as the entry and remove the checked internal selector
+  // without replacing the argv object captured by startup code.
+  process.argv.splice(1, 2, selectedEntry);
+  return import("./__KELD_SELECTED_ENTRY__");
+});
