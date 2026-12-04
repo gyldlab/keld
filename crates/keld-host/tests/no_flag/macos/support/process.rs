@@ -372,7 +372,9 @@ fn session_census_exempts_only_the_same_ordinary_prelaunch_object() {
     fs::create_dir(&stale).expect("create stale directory");
     std::os::unix::fs::symlink(&stale, &alias).expect("create matching symlink");
     let census = SessionDirCensus::before_launch_in(vec![root.path().to_path_buf()]);
-    let baseline = census.watcher_baseline(0xdead_bef0);
+    let baseline = census
+        .watcher_baseline(0xdead_bef0)
+        .expect("watcher baseline");
     assert_eq!(baseline.len(), 1);
     assert!(baseline[0].ends_with(" kb-deadbef0-before launch"));
     assert_eq!(census.dirs_for(0xdead_bef0), std::slice::from_ref(&alias));
@@ -401,10 +403,31 @@ fn watcher_roots_preserve_the_frozen_census_roots_and_aliases() {
         roots,
         ["2", root.to_str().unwrap(), alias.to_str().unwrap()]
     );
-    let keys = census.watcher_baseline(0xdead_bef0);
+    let keys = census
+        .watcher_baseline(0xdead_bef0)
+        .expect("watcher baseline");
     assert_eq!(keys.len(), 1, "alias must not duplicate the fingerprint");
     assert!(keys[0].ends_with(name));
-    assert_eq!(census.watcher_baseline(1), [] as [&str; 0]);
+    assert_eq!(census.watcher_baseline(1), Some(Vec::new()));
+}
+
+#[test]
+fn watcher_baseline_distinguishes_empty_from_oversized() {
+    const PID: u32 = 0xdead_bef0;
+    let temp = tempfile::tempdir().expect("scan root");
+    let roots = vec![temp.path().to_path_buf()];
+    let empty = SessionDirCensus::before_launch_in(roots.clone());
+    assert_eq!(empty.watcher_baseline(PID), Some(Vec::new()));
+
+    for index in 0..150 {
+        let path = temp
+            .path()
+            .join(format!("kb-{PID:x}-{index:03}-{}", "x".repeat(64)));
+        fs::create_dir(path).expect("plant prelaunch directory");
+    }
+    let oversized = SessionDirCensus::before_launch_in(roots);
+    assert!(oversized.dirs_for(PID).is_empty());
+    assert_eq!(oversized.watcher_baseline(PID), None);
 }
 
 #[test]
@@ -486,8 +509,8 @@ impl SessionDirCensus {
         Some(args)
     }
 
-    /// Ordinary prelaunch objects for this PID, encoded for the native watcher.
-    pub(crate) fn watcher_baseline(&self, pid: u32) -> Vec<&str> {
+    /// Ordinary prelaunch objects for this PID, or `None` if they do not fit.
+    pub(crate) fn watcher_baseline(&self, pid: u32) -> Option<Vec<&str>> {
         let prefix = format!("kb-{pid:x}-");
         let mut bytes = 0;
         let mut entries = Vec::new();
@@ -500,14 +523,12 @@ impl SessionDirCensus {
             {
                 bytes += entry.len() + 1;
                 if bytes > 8192 {
-                    // Do not treat a truncated baseline as complete. With no
-                    // exemptions, any matching observed name fails the test.
-                    return Vec::new();
+                    return None;
                 }
                 entries.push(entry.as_str());
             }
         }
-        entries
+        Some(entries)
     }
 
     /// Matching paths that are new or could not be verified, reported once
