@@ -31,7 +31,7 @@ type Message = {
 async function launch(
   observer: boolean,
   mutant = false,
-  installed?: { wrapper: string; entry: string },
+  installed?: { wrapper?: string; entry: string },
 ) {
   const dir = mkdtempSync(join(tmpdir(), "krp-"));
   const endpoint =
@@ -65,8 +65,9 @@ async function launch(
   });
   const messages: Message[] = [];
   let pending: ((message: Message) => void) | undefined;
-  let wrapper =
-    installed?.wrapper ?? join(import.meta.dir, "runtime-preload.ts");
+  let wrapper = installed
+    ? installed.wrapper
+    : join(import.meta.dir, "runtime-preload.ts");
   if (mutant) {
     wrapper = join(import.meta.dir, "runtime-preload-no-await.fixture.ts");
     writeFileSync(
@@ -88,8 +89,7 @@ async function launch(
           join(import.meta.dir, "runtime-preload-observer.fixture.mjs"),
         ]
       : []),
-    "--preload",
-    wrapper,
+    ...(wrapper ? ["--preload", wrapper] : []),
     installed?.entry ??
       join(import.meta.dir, "runtime-preload-entry.fixture.mjs"),
   ];
@@ -184,7 +184,7 @@ async function launch(
       socket.end();
       server.stop(true);
       rmSync(dir, { recursive: true, force: true });
-      if (mutant) rmSync(wrapper, { force: true });
+      if (mutant && wrapper) rmSync(wrapper, { force: true });
     },
   };
 }
@@ -299,18 +299,33 @@ test("actual packed API wrapper captures and ACKs over its same stamped installe
     const text = readFileSync(wrapper, "utf8");
     expect(text).toContain('from "@keld/kipc"');
     expect(text).toContain('from "./app.js"');
-    const run = await launch(false, false, { wrapper, entry });
-    try {
-      await run.ack();
-      await run.subscribe();
-      const entered = await run.message();
-      expect(entered.kind).toBe("entry");
-      expect(run.captured.versions).toEqual(entered.before!);
-      expect(run.captured.versions.__keld_late).toBeUndefined();
-      expect((await run.message()).kind).toBe("ready");
-      expect(run.connections()).toBe(1);
-    } finally {
-      await run.dispose();
+    // Bun 1.4.4 Windows does not share the module cache across CLI preload
+    // and main. Exercise the actual packed wrapper in one graph there rather
+    // than requiring the split realms to share an API singleton. This wrapper
+    // fixture is not the production bootstrap; the packed-startup suite owns
+    // that separate exact-template proof.
+    const joined = join(stage, "single-graph-wrapper.mjs");
+    writeFileSync(
+      joined,
+      'await import("./node_modules/@keld/api/runtime-preload.js");\n' +
+        'await import("./entry.mjs");\n',
+    );
+    const modes: { wrapper?: string; entry: string }[] = [{ entry: joined }];
+    if (process.platform !== "win32") modes.push({ entry, wrapper });
+    for (const mode of modes) {
+      const run = await launch(false, false, mode);
+      try {
+        await run.ack();
+        await run.subscribe();
+        const entered = await run.message();
+        expect(entered.kind).toBe("entry");
+        expect(run.captured.versions).toEqual(entered.before!);
+        expect(run.captured.versions.__keld_late).toBeUndefined();
+        expect((await run.message()).kind).toBe("ready");
+        expect(run.connections()).toBe(1);
+      } finally {
+        await run.dispose();
+      }
     }
   } finally {
     rmSync(stage, { recursive: true, force: true });

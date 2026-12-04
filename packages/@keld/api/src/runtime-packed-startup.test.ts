@@ -37,7 +37,7 @@ type Message = {
   entryIdentity?: {
     importMetaMain: boolean;
     bunMainMatchesArgv1: boolean;
-    originalMatchesArgv2: boolean;
+    originalMatchesArgv1: boolean;
     argc: number;
   };
   payload?: number[];
@@ -70,9 +70,8 @@ function withEntryMainIdentityProbe(source: string): string {
     importMetaMain: import.meta.main,
     bunMainMatchesArgv1:
       sameUsablePhysicalFile(Bun.main, process.argv[1]),
-    originalMatchesArgv2:
-      process.argv[2] !== undefined &&
-      sameUsablePhysicalFile(process.argv[2], fileURLToPath(import.meta.url)),
+    originalMatchesArgv1:
+      sameUsablePhysicalFile(process.argv[1], fileURLToPath(import.meta.url)),
     argc: process.argv.length,
   },
 });`,
@@ -494,30 +493,28 @@ async function provePackedHandshake(
     const entered = await withIoDeadline(Promise.resolve(next()));
     expect(entered.kind).toBe("entry");
     expect(entered.before).toEqual(captured.versions);
-    // The source change deliberately alters *observable* original-entry
-    // semantics. Prove both contracts, do not secretly emulate Bun.main or
-    // argv with a global. Native original-app review must explicitly accept
-    // the imported-entry contract before signed release.
-    expect(entered.entryIdentity?.bunMainMatchesArgv1).toBe(true);
+    // An imported original and a true Bun main are distinct even when the
+    // sealed original bootstrap presents the same application argv shape.
+    // Check exact physical argv entry identity without emulating Bun.main.
     if (verifiedOriginalEntry) {
       expect(entered.entryIdentity).toEqual({
         importMetaMain: false,
-        bunMainMatchesArgv1: true,
-        originalMatchesArgv2: true,
-        argc: 3,
+        bunMainMatchesArgv1: false,
+        originalMatchesArgv1: true,
+        argc: 2,
       });
     } else if (singleGraphBootstrap) {
       expect(entered.entryIdentity).toEqual({
         importMetaMain: false,
         bunMainMatchesArgv1: true,
-        originalMatchesArgv2: false,
+        originalMatchesArgv1: false,
         argc: 2,
       });
     } else {
       expect(entered.entryIdentity).toEqual({
         importMetaMain: true,
         bunMainMatchesArgv1: true,
-        originalMatchesArgv2: false,
+        originalMatchesArgv1: true,
         argc: 2,
       });
     }
@@ -1058,9 +1055,9 @@ await bootHostSelectedEntry(() => import("./real-user-entry.mjs"));
       installedBootstrap,
       ownerTemplate.replaceAll(marker, selectedOriginal),
     );
-    expect(readFileSync(installedBootstrap, "utf8")).toContain(
-      'await bootHostSelectedEntry(() => import("./real-user-entry.mjs"));',
-    );
+    const rendered = readFileSync(installedBootstrap, "utf8");
+    expect(rendered).toContain("await bootHostSelectedEntry(() => {");
+    expect(rendered).toContain('return import("./real-user-entry.mjs");');
     await provePackedHandshake(
       stage,
       wrapper,
