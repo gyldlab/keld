@@ -167,7 +167,15 @@ pub(crate) fn run_lpac_probe(temp: &Path, stage_path: &Path, install: Option<&Pa
         .grant_path(&private, WindowsLpacPathAccess::RolePrivate)
         .expect("role-private control ACL");
 
-    let mut output = tempfile::tempfile_in(&private).expect("captured LPAC output");
+    // The owning fixture removes this capture after the inherited handle is
+    // closed. A delete-on-close tempfile can still be pending deletion here.
+    let mut output = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(private.join("probe-output.txt"))
+        .expect("captured LPAC output");
     let input = File::open("NUL").expect("null LPAC stdin");
     let mut environment = vec![
         (OsString::from(LPAC_HELPER_ENV), OsString::from("probe")),
