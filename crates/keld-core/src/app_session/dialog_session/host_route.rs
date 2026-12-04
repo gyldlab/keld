@@ -1,6 +1,6 @@
 use super::{
-    ActivePrimaryGeneration, CallError, CorrelationId, DialogFault, DialogOwner, DialogReplyV1,
-    DialogSession, DialogWorkOptions, FrameKind, HostAppError, MacDialogUiOutcome,
+    ActivePrimaryGeneration, CallError, CancelDisposition, CorrelationId, DialogFault, DialogOwner,
+    DialogReplyV1, DialogSession, DialogWorkOptions, FrameKind, HostAppError, MacDialogUiOutcome,
     PrimaryCallerContext, PrimaryRouterHandle, WebviewId, WindowOwner, app_detail, app_ipc, encode,
     with_primary_caller_locked, write_frame,
 };
@@ -125,6 +125,12 @@ impl PrimaryRouterHandle {
                     &DialogFault::InvalidRequest.call_error(),
                 );
             }
+            if dialog.owns_cancel_correlation(active.identity, active.attempt, correlation)? {
+                return Err(app_detail(
+                    "dialog Cancel correlation",
+                    "DIALOG CALL reuses a pending Cancel correlation",
+                ));
+            }
             if let Err(denied) = dialog.authorize() {
                 return write_error(active, correlation, &denied);
             }
@@ -137,10 +143,16 @@ impl PrimaryRouterHandle {
             };
             match request {
                 keld_native::dialog::DialogRequestV1::Cancel { nonce } => {
-                    match dialog.cancel(active.identity, active.attempt, nonce, correlation) {
-                        Ok(disposition) => {
+                    match dialog.cancel_for_wire(
+                        active.identity,
+                        active.attempt,
+                        nonce,
+                        correlation,
+                    ) {
+                        Ok(Some(disposition)) => {
                             write_reply(active, correlation, &DialogReplyV1::Cancel { disposition })
                         }
+                        Ok(None) => Ok(()),
                         Err(reason) => write_error(active, correlation, &reason.call_error()),
                     }
                 }
@@ -184,6 +196,57 @@ impl PrimaryRouterHandle {
         })
     }
 
+    /// This is an internal main-thread receipt, not a wire event. Recheck the
+    /// exact still-current role before publishing the retained Cancel response.
+    pub(in super::super) fn dialog_presentation_returned(
+        &self,
+        attempt: u32,
+        nonce: u64,
+    ) -> Result<(), HostAppError> {
+        let Some(dialog) = &self.dialog else {
+            return Ok(());
+        };
+        let transition = self.shutdown.transition_guard();
+        let mut current = self.current.lock().map_err(|_| {
+            app_detail(
+                "dialog Cancel publication",
+                "generation writer lock poisoned",
+            )
+        })?;
+        let Some(active) = current.as_mut().filter(|active| {
+            self.shutdown.is_running()
+                && active.attempt == attempt
+                && !active
+                    .reader_stop
+                    .load(std::sync::atomic::Ordering::Acquire)
+        }) else {
+            return Ok(());
+        };
+        let Some(correlation) =
+            dialog.take_cancel_after_presentation(active.identity, attempt, nonce)?
+        else {
+            return Ok(());
+        };
+        let Err(primary) = write_reply(
+            active,
+            correlation,
+            &DialogReplyV1::Cancel {
+                disposition: CancelDisposition::Requested,
+            },
+        ) else {
+            return Ok(());
+        };
+        let cleanup = self.retire_current_generation_locked(
+            &mut current,
+            attempt,
+            "dialog Cancel write lost",
+            "dialog Cancel write link close",
+        );
+        drop(current);
+        drop(transition);
+        self.finish_dialog_write_failure(attempt, primary, cleanup)
+    }
+
     /// Called by the Core UI event coordinator after the genuine `AppKit` sheet
     /// completed, not by the untrusted caller or the background reader.
     pub(in super::super) fn dialog_native_finished(
@@ -195,26 +258,25 @@ impl PrimaryRouterHandle {
         let Some(dialog) = &self.dialog else {
             return Ok(());
         };
-        let terminal = dialog.complete(attempt, nonce, outcome)?;
-        let Some((owner, result)) = terminal else {
-            return Ok(());
-        };
         let transition = self.shutdown.transition_guard();
         let mut current = self
             .current
             .lock()
             .map_err(|_| app_detail("dialog native terminal", "generation writer lock poisoned"))?;
-        if !self.shutdown.is_running() {
-            return Ok(());
-        }
-        let Some(active) = current.as_mut().filter(|active| {
-            active.attempt == owner.attempt
-                && active.identity == owner.identity
+        let active = current.as_mut().filter(|active| {
+            self.shutdown.is_running()
+                && active.attempt == attempt
                 && !active
                     .reader_stop
                     .load(std::sync::atomic::Ordering::Acquire)
-        }) else {
-            return Ok(()); // Retired generations cannot be answered by a late UI callback.
+        });
+        let terminal = dialog.complete_native(attempt, nonce, outcome, |owner| {
+            active
+                .as_ref()
+                .is_some_and(|active| active.identity == owner.identity)
+        })?;
+        let (Some(active), Some((owner, result))) = (active, terminal) else {
+            return Ok(()); // Quiescence never authorizes a reply on a retired link.
         };
         // The real AppKit sheet's callback can arrive after the Host accepted
         // Window Destroy. The same registry which admitted the parent must
@@ -245,7 +307,16 @@ impl PrimaryRouterHandle {
         // before waiting for its acknowledgment, just as auth publication does.
         drop(current);
         drop(transition);
-        let recovery = self.link_failed(owner.attempt);
+        self.finish_dialog_write_failure(owner.attempt, primary, cleanup)
+    }
+
+    fn finish_dialog_write_failure(
+        &self,
+        attempt: u32,
+        primary: HostAppError,
+        cleanup: Result<(), HostAppError>,
+    ) -> Result<(), HostAppError> {
+        let recovery = self.link_failed(attempt);
         match (cleanup, recovery) {
             (Ok(()), Ok(())) => {
                 eprintln!("{primary}");

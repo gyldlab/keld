@@ -414,6 +414,15 @@ pub enum AppWindowEvent {
         /// Actual native observation for that operation.
         fact: MacOriginalNavigationFact,
     },
+    /// The owned native begin call returned. An already-admitted Cancel can
+    /// now receive its reply; this fact does not imply physical sheet drain.
+    #[cfg(target_os = "macos")]
+    MacDialogPresentationReturned {
+        /// Original authenticated Host generation attempt.
+        attempt: u32,
+        /// Original nonzero nonce, not a new authority handle.
+        nonce: u64,
+    },
     /// `AppKit` reported a physically drained Message sheet (or a refused
     /// presentation that never created one). The Core custody owner decides
     /// whether the original correlation is still live and which reply to send.

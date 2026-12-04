@@ -405,3 +405,128 @@ fn appkit_observed_native_click_is_terminal_before_event_coordinator_receives_it
         }))) if owner == first));
     assert!(session.fully_drained());
 }
+
+#[test]
+fn cancel_reply_waits_for_native_begin_return_and_is_claimed_once() {
+    let (session, _wake, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+    let original = original(90);
+    session
+        .reserve(original, options(), WebviewId(3))
+        .expect("reservation");
+    assert!(session.take_work().expect("main owner").is_some());
+    assert!(session.claim_presentation(original).expect("begin claim"));
+    let ack = CorrelationId(91);
+    assert_eq!(
+        session.cancel_for_wire(original.identity, original.attempt, original.nonce, ack),
+        Ok(None),
+        "the reader retains a reply without waiting for the main thread"
+    );
+    assert!(
+        session
+            .owns_cancel_correlation(original.identity, original.attempt, ack)
+            .expect("exact waiter")
+    );
+    assert_eq!(
+        session
+            .take_cancel_after_presentation(original.identity, original.attempt, original.nonce)
+            .expect("same role"),
+        None,
+        "a begin claim alone must never permit an ACK"
+    );
+    let other = CorrelationId(92);
+    assert_eq!(
+        session.cancel_for_wire(original.identity, original.attempt, original.nonce, other),
+        Err(DialogFault::Busy),
+        "do not replace the existing owed response"
+    );
+    assert!(
+        session
+            .finish_presentation(original)
+            .expect("native begin returned")
+    );
+    assert_eq!(
+        session
+            .take_cancel_after_presentation(original.identity, original.attempt + 1, original.nonce)
+            .expect("successor refusal"),
+        None
+    );
+    assert_eq!(
+        session
+            .take_cancel_after_presentation(original.identity, original.attempt, original.nonce)
+            .expect("exact waiter"),
+        Some(ack)
+    );
+    assert_eq!(
+        session
+            .take_cancel_after_presentation(original.identity, original.attempt, original.nonce)
+            .expect("duplicate internal receipt"),
+        None
+    );
+    session
+        .record_native_outcome(original, MacDialogUiOutcome::Dismissed, None)
+        .expect("physical dismissal");
+    let terminal = session
+        .complete(
+            original.attempt,
+            original.nonce,
+            MacDialogUiOutcome::Dismissed,
+        )
+        .expect("separate original terminal");
+    assert!(terminal == Some((original, Err(DialogFault::Cancelled))));
+    assert!(session.fully_drained());
+}
+
+#[test]
+fn generation_retirement_claims_cancel_and_original_before_the_begin_receipt() {
+    let (session, _wake, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+    let original = original(94);
+    let cancel = CorrelationId(95);
+    session
+        .reserve(original, options(), WebviewId(3))
+        .expect("reservation");
+    assert!(session.take_work().expect("main owner").is_some());
+    assert!(session.claim_presentation(original).expect("begin claim"));
+    assert_eq!(
+        session.cancel_for_wire(original.identity, original.attempt, original.nonce, cancel),
+        Ok(None)
+    );
+    assert_eq!(
+        session
+            .claim_retirement_dialog_calls(original.identity, original.attempt + 1)
+            .expect("successor retirement"),
+        [None, None]
+    );
+    assert_eq!(
+        session
+            .claim_retirement_dialog_calls(original.identity, original.attempt)
+            .expect("current writer claims both owed correlations"),
+        [Some(cancel), Some(original.correlation)]
+    );
+    assert!(
+        !session
+            .finish_presentation(original)
+            .expect("native begin returned")
+    );
+    assert_eq!(
+        session
+            .take_cancel_after_presentation(original.identity, original.attempt, original.nonce)
+            .expect("retired waiter"),
+        None
+    );
+    assert!(
+        !session.has_capacity(),
+        "writer retirement does not prove physical drain"
+    );
+    assert!(
+        session
+            .complete_native(
+                original.attempt,
+                original.nonce,
+                MacDialogUiOutcome::Dismissed,
+                |_| false
+            )
+            .expect("physical retirement only")
+            .is_none()
+    );
+    assert!(session.fully_drained());
+}

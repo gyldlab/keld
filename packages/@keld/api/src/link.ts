@@ -270,10 +270,15 @@ export class LifecycleLink {
     let rawReady = false;
     let replayComplete = !facadeWindows;
     let readyPublished = false;
+    let pendingNativeQuit = false;
     const maybePublishReady = (): void => {
       if (!rawReady || !replayComplete || readyPublished) return;
       readyPublished = true;
       handlers.onReady();
+      const dispatchQuit = pendingNativeQuit;
+      pendingNativeQuit = false;
+      if (dispatchQuit && session.windowAdmissionOpen)
+        handlers.onQuitRequested?.(session);
     };
     // A lifecycle EVENT this role cannot decode ends the link (a throwing
     // applier, §4.6) before any listener runs; the listener then dispatches it.
@@ -290,8 +295,11 @@ export class LifecycleLink {
       } else if (event === "quit-requested") {
         // A buffered old/terminal event cannot become a successor's app effect.
         // The API owner additionally selects the exact original composition.
-        if (readyPublished && session.windowAdmissionOpen)
-          handlers.onQuitRequested?.(session);
+        if (!rawReady || !session.windowAdmissionOpen) return;
+        if (readyPublished) handlers.onQuitRequested?.(session);
+        // Core can publish a qualified intent before the compat replay ACK.
+        // Keep at most one intent on this original link through that gap.
+        else if (facadeCompat) pendingNativeQuit = true;
       } else {
         session.#dispatchedLastWindowClosed += 1;
         // A native Destroy may already have claimed this Host milestone
@@ -310,6 +318,7 @@ export class LifecycleLink {
       resolveEchoCall(ECHO_CHANNEL, payload, handlers.onApplicationCall),
     );
     workerLink.onEnd((err: KeldCallError) => {
+      pendingNativeQuit = false;
       session.#compatSource?.end();
       // onEnd follows the earlier-record drain even when local Quit already
       // marked the session closed. Always release the retained source here.

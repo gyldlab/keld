@@ -552,3 +552,18 @@ fn retained_graph_parser_requires_object_syntax_at_both_levels() {
         assert!(error.to_string().contains("closed graph JSON"), "{error}");
     }
 }
+
+#[test]
+fn file_hash_reads_exact_bytes_or_one_overrun_byte() {
+    let content = b"bounded regular input";
+    let exact = content.len() as u64;
+    let (digest, count) = super::read_hash_bounded(&content[..], exact).expect("exact digest");
+    assert_eq!(digest, <[u8; 32]>::from(Sha256::digest(content)));
+    assert_eq!(count, exact);
+
+    let mut longer = std::io::Cursor::new(content);
+    let allowed = exact - 2;
+    let (_, overrun) = super::read_hash_bounded(&mut longer, allowed).expect("overrun count");
+    assert_eq!(overrun, allowed + 1);
+    assert_eq!(longer.position(), overrun);
+}
