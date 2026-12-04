@@ -426,7 +426,7 @@ fn watcher_baseline_distinguishes_empty_from_oversized() {
         fs::create_dir(path).expect("plant prelaunch directory");
     }
     let oversized = SessionDirCensus::before_launch_in(roots);
-    assert!(oversized.dirs_for(PID).is_empty());
+    assert_eq!(oversized.dirs_for(PID), [] as [PathBuf; 0]);
     assert_eq!(oversized.watcher_baseline(PID), None);
 }
 
