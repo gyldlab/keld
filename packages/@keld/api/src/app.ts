@@ -54,6 +54,7 @@ import {
 // Do not consult a replaceable global when committing public Ready after the
 // remaining authenticated WorkerLink records in the current task.
 const intrinsicQueueMicrotask = queueMicrotask;
+const intrinsicSetImmediate = setImmediate;
 let runtimeInitPayload: Uint8Array | undefined;
 /** Internal cold preload entry: captures before any link attempt or user entry. */
 export function preloadRuntimeProcessFacts(versions: unknown): Promise<void> {
@@ -205,6 +206,7 @@ let readyWaiters: ReadyWaiter[] = [];
 let linkPromise: Promise<LifecycleLink> | undefined;
 let connectedLink: LifecycleLink | undefined;
 let pendingNativeQuit: LifecycleLink | undefined;
+let nativeQuitFlushScheduled = false;
 
 let nextListenerId = 1;
 type ObservedLifecycleEvent = "last-window-closed" | "quit-requested";
@@ -284,9 +286,7 @@ function onHostReady(): void {
     const waiters = readyWaiters;
     readyWaiters = [];
     for (const waiter of waiters) waiter.resolve();
-    const pendingQuit = pendingNativeQuit;
-    pendingNativeQuit = undefined;
-    if (pendingQuit) onHostQuitRequested(pendingQuit);
+    flushNativeQuit();
     // Late Electron imports get a one-shot authenticated mirror catch-up.
     for (const catchUp of [...readyWindowCatchUps]) {
       setImmediate(() => safelyCatchUpWindow(catchUp));
@@ -326,20 +326,36 @@ function dispatchObservedLifecycle(
 function onLastWindowClosed(): void {
   dispatchObservedLifecycle("last-window-closed");
 }
-function onHostQuitRequested(session: LifecycleLink): void {
-  if (currentOriginalWindowSession(hostReady || nativeReadyQueued) !== session)
-    return;
-  if (!hostReady) {
-    // The link has authenticated Ready, but public Ready is not published.
-    // Retain only this session's coalesced intent until publication.
-    pendingNativeQuit = session;
+function flushNativeQuit(): void {
+  const session = pendingNativeQuit;
+  if (!hostReady || !session) return;
+  if (currentOriginalWindowSession() !== session) {
+    pendingNativeQuit = undefined;
     return;
   }
+  const snapshot = stateMapValues(lifecycleListeners);
+  let enrolled = false;
+  for (let index = 0; index < snapshot.length; index += 1) {
+    if (snapshot[index]!.event !== "quit-requested") continue;
+    enrolled = true;
+    break;
+  }
+  if (!enrolled) return;
+  // Consume before application code can reenter the lifecycle owner.
+  pendingNativeQuit = undefined;
   dispatchObservedLifecycle(
     "quit-requested",
     () =>
       connectedLink === session && currentOriginalWindowSession() === session,
   );
+}
+function onHostQuitRequested(session: LifecycleLink): void {
+  if (currentOriginalWindowSession(hostReady || nativeReadyQueued) !== session)
+    return;
+  // One slot for the admitted session: wait for both public Ready and the
+  // actual Electron owner, including entry modules that import it late.
+  pendingNativeQuit = session;
+  if (!nativeQuitFlushScheduled) flushNativeQuit();
 }
 function observeLifecycle(
   event: ObservedLifecycleEvent,
@@ -357,7 +373,17 @@ function observeLifecycle(
 }
 /** @internal Framework observer on the existing lifecycle owner; not menu authority. */
 export function onNativeQuitRequested(listener: () => void): Unsubscribe {
-  return observeLifecycle("quit-requested", listener);
+  const unsubscribe = observeLifecycle("quit-requested", listener);
+  if (hostReady && pendingNativeQuit && !nativeQuitFlushScheduled) {
+    nativeQuitFlushScheduled = true;
+    // Electron registers during module evaluation; let its public listeners
+    // initialize before handing a retained startup intent to the owner.
+    intrinsicSetImmediate(() => {
+      nativeQuitFlushScheduled = false;
+      flushNativeQuit();
+    });
+  }
+  return unsubscribe;
 }
 function failReadyWaiters(err: Error): void {
   pendingNativeQuit = undefined;
@@ -432,6 +458,7 @@ function closedByQuit(): Error {
 }
 
 function sendQuit(): Promise<void> {
+  pendingNativeQuit = undefined;
   // The already-Ready role owns one connected LifecycleLink. Close its public
   // admission *synchronously* before returning from app.quit(). Waiting on a
   // resolved `ensureLink().then(...)` inserts a microtask in which app code

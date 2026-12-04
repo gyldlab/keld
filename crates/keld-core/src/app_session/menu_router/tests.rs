@@ -262,7 +262,7 @@ fn received_guard_err_has_exactly_one_actual_stderr_record_and_no_private_label(
 }
 
 #[test]
-fn native_quit_intent_unit_is_written_only_inside_existing_menu_guard() {
+fn app_menu_quit_intent_unit_is_written_only_inside_existing_menu_guard() {
     for (policy, allowed) in [
         (r#"{"app":{"system":["menu"]}}"#, true),
         (r#"{"app":{"system":["dialog"]}}"#, false),
@@ -408,9 +408,13 @@ fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_cur
     handle.windows = Some(Arc::new(std::sync::Mutex::new(
         app::window_router::WindowSession::new(true),
     )));
-    let (menu, _menu_wake, _menu_policy) = session(r#"{"app":{"system":["menu"]}}"#);
+    let (menu, _menu_wake, _menu_policy) = session(r#"{"app":{"system":["dialog"]}}"#);
     handle.menu = Some(menu);
     let who = caller(&handle);
+    handle
+        .dispatch_menu(&who, CorrelationId(78), &encode(&request()).expect("tree"))
+        .expect("app menu request remains Guard-denied");
+    assert_err(&mut peer, 78, "KELD-GUARD001");
     let selected = |candidate: &PrimaryCallerContext| {
         selected_original_menu_quit(&handle, candidate).expect("actual caller gate")
     };
