@@ -2376,7 +2376,20 @@ fn run_app(
         "initial app-link authentication",
     ) {
         Ok(Some(initial)) => initial,
-        Ok(None) => return Ok(()),
+        Ok(None) => {
+            // Lease loss before Bound requires orderly S, not Bun-accepted Q.
+            // S denies recovery under the lock that orders initial PREPARE.
+            return match guardian.shutdown() {
+                Ok(_) => Ok(()),
+                Err(source) => Err(HostRunFailure::with_guardian(
+                    app_guardian_fatal(
+                        "orderly shutdown after dev lease loss before Bound",
+                        &source,
+                    ),
+                    Some(Box::new(guardian)),
+                )),
+            };
+        }
         Err(error) => return Err(failed_pre_actor_guardian(error, guardian)),
     };
 
@@ -4466,16 +4479,6 @@ fn await_bound_generation(
         if let Some(lease) = dev_lease.as_deref_mut()
             && lease.poll_lost()?
         {
-            // Lease loss is a host shutdown, not a Bun-accepted Quit. Before
-            // the first generation exists the Guardian refuses Q; orderly S
-            // is acknowledged at every startup stage and denies recovery
-            // under the lock that orders it against initial PREPARE.
-            guardian.shutdown().map_err(|source| {
-                app_guardian_fatal(
-                    "orderly shutdown after dev lease loss before Bound",
-                    &source,
-                )
-            })?;
             return Ok(None);
         }
         let now = Instant::now();
