@@ -41,6 +41,8 @@ interface RuntimeWindow extends Window {
   __keldAppRouteState?: (document: string, ready: boolean) => void;
   __keldAppNativeTerminal?: (value: {
     document: string;
+    message: number;
+    localBeforeEnqueue?: true;
     disposition: { status: string; code?: string; message?: string };
   }) => void;
   __keldPageReady?: (ready: boolean) => void;
@@ -805,10 +807,32 @@ export function installApp(
     if (value.document !== credential) return;
     if (value.disposition.status === "route-retired")
       w.__keldAppRouteState?.(value.document, false);
-    else if (value.disposition.status !== "consumed")
-      for (const record of requests.values())
-        if (record.message === (value as { message?: number }).message)
-          record.active = false;
+    else if (value.disposition.status !== "consumed") {
+      const localRefusal =
+        value.disposition.status === "refused" &&
+        value.localBeforeEnqueue === true;
+      for (const [id, record] of requests) {
+        if (
+          record.message !== value.message ||
+          (!record.active && !localRefusal)
+        )
+          continue;
+        record.active = false;
+        // No response can retire this wrapper-owned copy, even if route
+        // deactivation already marked it inactive. Leave original maps alone.
+        if (localRefusal) {
+          requests.delete(id);
+          charged -= record.bytes;
+          if (record.watchPath) {
+            retireIdleWatchRoute(record.watchPath);
+            retireUnownedWatch(record.call);
+          } else {
+            releaseCall(record.call);
+          }
+        }
+        break;
+      }
+    }
     if (value.disposition.status === "refused")
       console.error(
         (value.disposition.code ?? "KELD-COMPAT-103") +

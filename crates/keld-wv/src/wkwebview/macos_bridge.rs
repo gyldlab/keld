@@ -1602,7 +1602,7 @@ impl MacRendererBridge {
                     let token = state.app_credential.as_ref().ok_or_else(|| {
                         bridge_error("terminal result has no current app binding")
                     })?;
-                    let script = compat_send_terminal_script(token, request, &disposition)?;
+                    let script = compat_send_terminal_script(token, request, &disposition, false)?;
                     drop(state);
                     evaluate_owned(
                         webview,
@@ -3065,15 +3065,20 @@ fn compat_send_terminal_script(
     document: &str,
     message: u32,
     disposition: &crate::wv_link::WvTerminalDisposition,
+    local_before_enqueue: bool,
 ) -> Result<String, WvError> {
-    let json = serde_json::to_string(&serde_json::json!({
+    let mut value = serde_json::json!({
         "v": 2,
         "kind": "send-result",
         "document": document,
         "message": message,
         "disposition": disposition,
-    }))
-    .map_err(|_| bridge_error("private terminal serialization failed"))?;
+    });
+    if local_before_enqueue {
+        value["localBeforeEnqueue"] = serde_json::Value::Bool(true);
+    }
+    let json = serde_json::to_string(&value)
+        .map_err(|_| bridge_error("private terminal serialization failed"))?;
     Ok(format!("globalThis.__keldAppNativeTerminal({json});"))
 }
 
@@ -3146,7 +3151,7 @@ fn send_compat_message(
                 "original send was not dispatched: renderer endpoint unavailable",
             ),
         };
-        return compat_send_terminal_script(document, message.get(), &disposition).map(Some);
+        return compat_send_terminal_script(document, message.get(), &disposition, true).map(Some);
     }
     state.pending_send = Some(PendingAppSend {
         id: message.get(),
