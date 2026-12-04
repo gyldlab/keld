@@ -32,20 +32,20 @@ impl EofWitness {
     }
 
     pub(super) fn accept_before(&mut self, deadline: Instant) {
-        self.accept_before_with_hook(deadline, |_| {});
+        self.accept_before_with_hook(deadline, Instant::now, |_| {});
     }
 
-    // A no-op in the shipping fixture; a native test can pause ONLY after a
-    // genuine successful accept to falsify removal of the post-accept fence.
-    // This is private test-helper instrumentation, never a process authority.
+    // Normal callers use real time. The test advances its clock only after a
+    // genuine successful accept to exercise the post-accept check.
     fn accept_before_with_hook(
         &mut self,
         deadline: Instant,
+        now: impl Fn() -> Instant,
         mut after_native_accept: impl FnMut(&UnixStream),
     ) {
         loop {
             assert!(
-                Instant::now() < deadline,
+                now() < deadline,
                 "EOF witness accept deadline expired"
             );
             match self.listener.accept() {
@@ -54,7 +54,7 @@ impl EofWitness {
                     // Accept can succeed after the original budget expires;
                     // no accepted stream becomes proof of timely readiness.
                     assert!(
-                        Instant::now() < deadline,
+                        now() < deadline,
                         "EOF witness accept deadline expired"
                     );
                     self.stream = Some(stream);
@@ -219,10 +219,12 @@ mod tests {
         let mut witness = EofWitness::bind(&fixture.control);
         let mut peer = UnixStream::connect(witness.path()).expect("queue real native EOF peer");
         peer.write_all(b"W").expect("write accepted peer witness");
-        let deadline = Instant::now() + Duration::from_millis(150);
+        let before = Instant::now();
+        let deadline = before + Duration::from_secs(1);
+        let now = std::cell::Cell::new(before);
         let mut accepted = 0;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            witness.accept_before_with_hook(deadline, |stream| {
+            witness.accept_before_with_hook(deadline, || now.get(), |stream| {
                 accepted += 1;
                 // The callback runs only after the actual UnixListener::accept
                 // succeeded. Read a real byte from that accepted socket so a
@@ -233,9 +235,7 @@ mod tests {
                     .read_exact(&mut receipt)
                     .expect("read peer's actual native receipt");
                 assert_eq!(receipt, *b"W");
-                while Instant::now() < deadline {
-                    thread::yield_now();
-                }
+                now.set(deadline);
             });
         }));
         assert_eq!(
