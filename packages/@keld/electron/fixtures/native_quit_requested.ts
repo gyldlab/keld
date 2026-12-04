@@ -86,6 +86,21 @@ if (mode === "observer-retires") {
     admitted = false;
   });
 }
+const lateObserver = mode?.startsWith("late-observer") ?? false;
+if (lateObserver) {
+  const { app: apiApp } = await import("../../api/src/app.ts");
+  await apiApp.whenReady();
+  assert.ok(handlers);
+  handlers.onQuitRequested?.(session as unknown as LifecycleLink);
+  handlers.onQuitRequested?.(session as unknown as LifecycleLink);
+  if (mode === "late-observer-retired") {
+    handlers.onLinkDead(
+      new Error("KELD-IPC-004: controlled pending owner ended"),
+    );
+  } else if (mode === "late-observer-quit") {
+    await apiApp.quit();
+  }
+}
 const { app } = await import("../src/app.ts");
 const { captureOriginalWindowQuitScope } = await import("../../api/src/app.ts");
 let before = 0;
@@ -93,12 +108,19 @@ let nested: Promise<void> | undefined;
 app.on("before-quit", (event: unknown) => {
   before++;
   nested = app.quit();
-  if (mode === "veto") (event as { preventDefault(): void }).preventDefault();
+  if (mode === "veto" || lateObserver)
+    (event as { preventDefault(): void }).preventDefault();
 });
 const ready = app.whenReady();
 if (mode !== "pre-ready") await ready;
 assert.ok(handlers);
-if (mode === "same-drain" || mode === "same-drain-retired") {
+if (lateObserver) {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(before, mode === "late-observer" ? 1 : 0);
+  assert.equal(requests, 0);
+  assert.equal(terminals, mode === "late-observer-quit" ? 1 : 0);
+  await nested;
+} else if (mode === "same-drain" || mode === "same-drain-retired") {
   if (mode === "same-drain") {
     assert.equal(
       before,

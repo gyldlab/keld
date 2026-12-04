@@ -422,10 +422,9 @@ impl PrimaryRouterHandle {
         if !self.original_menu_quit_selected(&caller)? {
             return Ok(());
         }
-        let Some(menu) = &self.menu else {
-            return Ok(());
-        };
-        if let Ok(Err(source)) = menu.authorize(|| publish_quit_requested(active)) {
+        // The typed OS notification is a lifecycle intent, not an app-owned
+        // menu effect. The selected current owner's Quit handler may veto it.
+        if let Err(source) = publish_quit_requested(active) {
             let failure = quit_intent_write_failure(self, &mut current, caller.attempt, &source);
             drop(current);
             drop(transition);
@@ -488,7 +487,8 @@ impl PrimaryRouterHandle {
     }
 }
 
-// Called only inside the canonical menu Guard effect and current-role fence.
+// The current-role fence covers both the typed OS notification and app menu
+// activation. The latter also requires its canonical Guard effect.
 // This unit carries intent, not a terminal Quit/permission/window cause.
 fn publish_quit_requested(active: &mut ActivePrimaryGeneration) -> Result<(), IpcError> {
     let payload = encode(&LifecycleEvent::QuitRequested)?;
