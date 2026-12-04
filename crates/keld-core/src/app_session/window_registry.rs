@@ -525,12 +525,29 @@ impl WindowRegistry {
         x: Option<i32>,
         y: Option<i32>,
     ) -> Result<CreateOutcome, WindowError> {
+        self.create_for_kind(owner, correlation, (width, height), (x, y), false)
+    }
+
+    fn create_for_kind(
+        &mut self,
+        owner: WindowOwner,
+        correlation: CorrelationId,
+        (width, height): (u32, u32),
+        (x, y): (Option<i32>, Option<i32>),
+        original: bool,
+    ) -> Result<CreateOutcome, WindowError> {
+        #[cfg(not(target_os = "macos"))]
+        let _ = original;
         self.require_ready()?;
         if let Some(entry) = self
             .entries
             .values_mut()
             .find(|entry| entry.adoptable_for(owner))
         {
+            #[cfg(target_os = "macos")]
+            if entry.original_selection.is_some() != original {
+                return Err(WindowError::OriginalSourceUnavailable);
+            }
             entry.adoptable = false;
             return Ok(CreateOutcome::Adopted(entry.window));
         }
@@ -667,7 +684,7 @@ impl WindowRegistry {
                 return Err(WindowError::OriginalSourceUnavailable);
             }
         }
-        let outcome = self.create(owner, correlation, width, height, x, y)?;
+        let outcome = self.create_for_kind(owner, correlation, (width, height), (x, y), true)?;
         if let CreateOutcome::Build { window, .. } = outcome {
             let entry = self
                 .entries

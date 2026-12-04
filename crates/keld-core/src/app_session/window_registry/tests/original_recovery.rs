@@ -156,6 +156,11 @@ fn exact_original_survivor_adopts_without_another_preload_reservation() -> TestR
     ));
     assert!(registry.has_adoptable_window(successor));
     assert!(matches!(
+        registry.create(successor, CorrelationId(22), 640, 480, None, None),
+        Err(super::super::WindowError::OriginalSourceUnavailable)
+    ));
+    assert!(registry.has_adoptable_window(successor));
+    assert!(matches!(
         registry.adopt_with_original_preload(successor, &selection, &[]),
         Ok(CreateOutcome::Adopted(adopted)) if adopted == window
     ));

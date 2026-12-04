@@ -156,14 +156,37 @@ impl DialogMainOwner {
             } else if let Some(parent) = resolve(work.parent) {
                 match NativePanel::prepare(main, work.options) {
                     Ok(mut panel) => {
-                        if let Err(error) = panel.begin_sheet(&parent) {
-                            // A failed begin is still in Prepared state, so
-                            // no physical sheet needs draining. Preserve the
-                            // original correlation instead of killing Host.
-                            eprintln!("{error}");
-                            self.notify(work.owner, MacDialogUiOutcome::Failed, None)?;
+                        if Instant::now() >= work.deadline {
+                            self.session.expire(work.owner)?;
+                            self.notify(work.owner, MacDialogUiOutcome::Dismissed, None)?;
+                        } else if !self.session.claim_presentation(work.owner)? {
+                            self.notify(work.owner, MacDialogUiOutcome::Dismissed, None)?;
                         } else {
-                            self.active = Some((work.owner, work.parent, panel, work.deadline));
+                            let began = panel.begin_sheet(&parent);
+                            if began.is_ok() {
+                                // Retain real native custody before fallible
+                                // notification. Never drop a begun panel on error.
+                                self.active = Some((work.owner, work.parent, panel, work.deadline));
+                            }
+                            if self.session.finish_presentation(work.owner)? {
+                                self.events
+                                    .send(AppWindowEvent::MacDialogPresentationReturned {
+                                        attempt: work.owner.attempt,
+                                        nonce: work.owner.nonce,
+                                    })
+                                    .map_err(|_| {
+                                        app_detail(
+                                            "native dialog presentation",
+                                            "Core event coordinator unavailable",
+                                        )
+                                    })?;
+                            }
+                            if let Err(error) = began {
+                                // A failed begin is still in Prepared state;
+                                // preserve the original correlation.
+                                eprintln!("{error}");
+                                self.notify(work.owner, MacDialogUiOutcome::Failed, None)?;
+                            }
                         }
                     }
                     Err(error) => {

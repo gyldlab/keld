@@ -305,7 +305,7 @@ fn native_quit_intent_unit_is_written_only_inside_existing_menu_guard() {
 
 #[test]
 fn native_quit_intent_write_failure_keeps_actual_cause_and_retires_same_generation() {
-    let (mut handle, peer, _guardian, _ui) = app::tests::initial_ready_router_with_window_loop();
+    let (mut handle, peer, guardian, _ui) = app::tests::initial_ready_router_with_window_loop();
     let (menu, _wake, _temp) = session(r#"{"app":{"system":["menu"]}}"#);
     handle.menu = Some(Arc::clone(&menu));
     let who = caller(&handle);
@@ -324,16 +324,19 @@ fn native_quit_intent_write_failure_keeps_actual_cause_and_retires_same_generati
             .expect("same menu state held through attempted publication");
         let error = retire_quit_intent_write_failure(&handle, current, who.attempt, &source, state);
         assert!(
-            error.to_string().contains(&actual_cause),
+            error.primary.to_string().contains(&actual_cause),
             "preserve actual failed write cause"
         );
+        assert!(error.link_lost);
+        assert!(error.retirement.is_ok());
         observed = Some(error);
         Ok(())
     })
     .expect("same role fence");
+    let failure = observed.expect("actual write failure");
     assert!(
-        observed
-            .expect("actual write failure")
+        failure
+            .primary
             .to_string()
             .contains("native menu QuitRequested write")
     );
@@ -342,6 +345,22 @@ fn native_quit_intent_write_failure_keeps_actual_cause_and_retires_same_generati
         stop.load(Ordering::Acquire),
         "same generation reader is retired"
     );
+    let expected_attempt = who.attempt;
+    std::thread::scope(|scope| {
+        let owner = scope.spawn(move || {
+            let command = guardian
+                .recv_timeout(Duration::from_secs(5))
+                .expect("recovery request");
+            assert!(
+                matches!(command, app::GuardianOwnerCommand::FailGeneration(attempt, reply)
+                if attempt == expected_attempt && reply.send(Ok(())).is_ok())
+            );
+        });
+        failure
+            .finish(&handle)
+            .expect("ordinary link loss allows recovery");
+        owner.join().expect("guardian test owner");
+    });
 }
 
 fn selected_original_menu_quit(

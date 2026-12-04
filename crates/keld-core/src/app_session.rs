@@ -1953,10 +1953,12 @@ fn open_relative_file(
     let parent = opened_parent
         .as_ref()
         .map_or_else(|| root.as_fd(), std::os::fd::AsFd::as_fd);
+    // Type validation needs a retained handle; opening a nonregular leaf
+    // must not wait before we can refuse it. Regular-file reads are unchanged.
     let fd = openat(
         parent,
         *leaf,
-        OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
+        OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK,
         Mode::empty(),
     )
     .map_err(|source| target_error(kind, source.to_string()))?;
@@ -4920,11 +4922,9 @@ fn start_renderer_dispatch(
                     .send(RendererBridgeOutcome::ControlCapacity)
                     .is_err()
                 {
-                    let _ = router.window_commands.send(AppWindowCommand::Fatal);
-                    return Err(app_detail(
-                        "renderer control capacity",
-                        "existing native outcome endpoint ended",
-                    ));
+                    // As with an ordinary outcome, a closed native endpoint
+                    // ends dispatch. The native loop reports its own result.
+                    return Ok(());
                 }
                 let request = match router.dispatch_renderer_request(request) {
                     Ok(Some(request)) => request,
@@ -5395,6 +5395,10 @@ fn coordinate_window_events(
                 &desktop_seen,
                 facts,
             ),
+            #[cfg(target_os = "macos")]
+            AppWindowEvent::MacDialogPresentationReturned { attempt, nonce } => {
+                router.dialog_presentation_returned(attempt, nonce)
+            }
             #[cfg(target_os = "macos")]
             AppWindowEvent::MacDialogFinished {
                 attempt,
@@ -7328,8 +7332,14 @@ impl PrimaryRouterHandle {
         let dialog_pending = self
             .dialog
             .as_ref()
-            .and_then(|dialog| dialog.pending_original_for(active.identity, attempt))
-            .map(|corr| (keld_ipc::channel_table::DIALOG.id(), corr));
+            .map_or(Ok([None; 2]), |dialog| {
+                dialog.claim_retirement_dialog_calls(active.identity, attempt)
+            })
+            .unwrap_or_else(|error| {
+                eprintln!("{error}");
+                let _ = self.window_commands.send(AppWindowCommand::Fatal);
+                [None; 2]
+            });
         #[cfg(target_os = "macos")]
         let menu_pending = match self
             .menu
@@ -7375,7 +7385,11 @@ impl PrimaryRouterHandle {
             pending.into_iter().flatten().chain(auth_pending).chain({
                 #[cfg(target_os = "macos")]
                 {
-                    dialog_pending.into_iter().chain(menu_pending)
+                    dialog_pending
+                        .into_iter()
+                        .flatten()
+                        .map(|corr| (keld_ipc::channel_table::DIALOG.id(), corr))
+                        .chain(menu_pending)
                 }
                 #[cfg(not(target_os = "macos"))]
                 {

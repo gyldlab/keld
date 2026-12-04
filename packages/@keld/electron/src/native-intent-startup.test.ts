@@ -220,6 +220,24 @@ async function runHeldDependency(
         kind: "activate-only",
         events: ["activate"],
       });
+      child.send({ kind: "remove-activate" });
+      expect(await next()).toEqual({
+        kind: "activate-removed",
+        events: ["activate"],
+      });
+      await event(Uint8Array.of(3));
+      // Same-link order proves the absent-listener reopen arrived before
+      // re-enrollment. The other kind's startup file remains retained.
+      await event(Uint8Array.of(1));
+      expect(await next()).toEqual({
+        kind: "absent-observed",
+        events: ["activate"],
+      });
+      child.send({ kind: "re-enroll-activate" });
+      expect(await next()).toEqual({
+        kind: "activate-re-enrolled",
+        events: ["activate"],
+      });
       child.send({ kind: "enroll-file" });
       expect(await next()).toEqual({
         kind: "startup",
@@ -349,6 +367,18 @@ if (action === "retire-held") {
   await app.whenReady().then(() => app.on("activate", activate));
   await turn(); await turn();
   report("activate-only");
+  assert.equal(await next(), "remove-activate");
+  app.removeListener("activate", activate);
+  const observeAbsent = () => {
+    app.removeListener("window-all-closed", observeAbsent);
+    report("absent-observed");
+  };
+  app.on("window-all-closed", observeAbsent);
+  report("activate-removed");
+  assert.equal(await next(), "re-enroll-activate");
+  app.on("activate", activate);
+  await turn(); await turn();
+  report("activate-re-enrolled");
   assert.equal(await next(), "enroll-file");
   await app.whenReady().then(() => app.on("open-file", file));
   await startup;
