@@ -18,6 +18,7 @@ import {
   renderAuthBinding,
   renderEchoDeclarations,
   renderFsBinding,
+  renderLifecycleUnitEvents,
   renderRuntimeProcessBinding,
 } from "./echo-codegen.ts";
 import {
@@ -1031,4 +1032,34 @@ test("GH563 lifecycle generation retains old unit tags and appends only QuitRequ
       ),
     ),
   ).toThrow();
+});
+
+test("lifecycle units retain their Rust tags across an appended structured event", () => {
+  const events = [
+    { name: "Ready", fields: [] },
+    { name: "LastWindowClosed", fields: [] },
+    { name: "QuitRequested", fields: [] },
+    { name: "ReopenRequested", fields: [] },
+    {
+      name: "OpenFileRequested",
+      fields: [{ name: "path", rustType: "String" as const }],
+    },
+    { name: "FutureUnit", fields: [] },
+  ];
+  const names = {
+    Ready: "ready",
+    LastWindowClosed: "last-window-closed",
+    QuitRequested: "quit-requested",
+    ReopenRequested: "reopen-requested",
+    FutureUnit: "future-unit",
+  };
+  const output = renderLifecycleUnitEvents(events, names);
+  expect(output.cases).toContain('case 3: return "reopen-requested";');
+  expect(output.cases).not.toContain("case 4:");
+  expect(output.cases).toContain('case 5: return "future-unit";');
+  expect(output.names).toContain('"future-unit"');
+  const { FutureUnit: _future, ...unapproved } = names;
+  expect(() => renderLifecycleUnitEvents(events, unapproved)).toThrow(
+    "unsupported lifecycle unit event FutureUnit",
+  );
 });

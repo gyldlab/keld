@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Installed via just hooks-install into Git's common directory after review.
+# Use Bun's formatter only: do not execute scripts from the checked-out revision.
+# Check the exact index blobs that Git is about to commit, never unstaged
+# working-tree content. This gate must not rewrite either the index or files.
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+if ! command -v bun >/dev/null 2>&1; then
+  echo "pre-commit: Bun is required for the JavaScript/TypeScript formatting gate." >&2
+  exit 1
+fi
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/keld-precommit.XXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
+# A process substitution hides the producer's exit status from the loop.
+# Require the complete NUL-delimited census before inspecting any blob.
+if ! git diff --cached --name-only --diff-filter=ACMRT -z -- >"$scratch/paths"; then
+  echo "pre-commit: cannot enumerate staged files." >&2
+  exit 1
+fi
+while IFS= read -r -d '' path; do
+  case "$path" in
+    *.js|*.jsx|*.mjs|*.cjs|*.ts|*.tsx|*.mts|*.cts) ;;
+    *) continue ;;
+  esac
+  # Only ordinary indexed file blobs are source code. Git records a symlink's
+  # target text as mode 120000, even if its pathname ends in .ts or .js.
+  # Read a NUL-terminated index row with an exact literal pathspec. No glob,
+  # whitespace or newline in a path may select another index entry.
+  stage_row=''
+  if ! git ls-files --stage -z -- ":(literal)$path" >"$scratch/index-row"; then
+    printf 'pre-commit: cannot inspect staged index row for %q.\n' "$path" >&2
+    exit 1
+  fi
+  IFS= read -r -d '' stage_row <"$scratch/index-row" || :
+  # Parse the metadata and literal pathname from the same stage-0 row. A
+  # pathname such as 0:example.ts must never become Git's :0:path syntax.
+  if [[ "$stage_row" != *$'\t'* ]]; then
+    printf 'pre-commit: missing staged index row for %q.\n' "$path" >&2
+    exit 1
+  fi
+  IFS=' ' read -r mode blob stage extra <<<"${stage_row%%$'\t'*}"
+  if [[ "$stage" != 0 || -n "$extra" || "${stage_row#*$'\t'}" != "$path" ||
+        ! "$blob" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+    printf 'pre-commit: invalid staged index row for %q.\n' "$path" >&2
+    exit 1
+  fi
+  case "$mode" in
+    120000) continue ;;
+    100644|100755) ;;
+    *) printf 'pre-commit: unknown staged file mode for %q.\n' "$path" >&2; exit 1 ;;
+  esac
+  git cat-file blob "$blob" >"$scratch/staged"
+  # The checked-out tree is untrusted, including executable Prettier configs,
+  # editorconfig, ignore rules and package scripts. Use the reviewed native
+  # defaults in a private directory; only the language suffix crosses over.
+  if ! (cd "$scratch" &&
+    bun fmt --no-script --no-config --no-editorconfig --flavor=prettier \
+      --ignore-path=/dev/null --stdin-filepath="staged.${path##*.}") \
+    <"$scratch/staged" >"$scratch/formatted"; then
+    printf 'pre-commit: cannot format staged file %q.\n' "$path" >&2
+    exit 1
+  fi
+  if ! cmp -s "$scratch/staged" "$scratch/formatted"; then
+    printf 'pre-commit: staged file %q needs Bun formatting.\n' "$path" >&2
+    exit 1
+  fi
+done <"$scratch/paths"

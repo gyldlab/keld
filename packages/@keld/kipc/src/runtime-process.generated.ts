@@ -6,16 +6,55 @@ import {
   encodePostcardString,
   kipcError,
   stateByteLength,
+  stateFreeze,
 } from "@keld/kipc";
 import { isProxy } from "node:util/types";
 export type LifecycleEventName =
-  "ready" | "last-window-closed" | "quit-requested";
-/** Strict owning unit enum; source order alone owns postcard discriminants. */
-export function decodeLifecycleEvent(payload: Uint8Array): LifecycleEventName {
-  if (stateByteLength(payload) !== 1)
+  "ready" | "last-window-closed" | "quit-requested" | "reopen-requested";
+export type LifecycleEvent =
+  LifecycleEventName | Readonly<{ kind: "open-file-requested"; path: string }>;
+/** Strict owning enum; the original four unit tags remain single bytes. */
+export function decodeLifecycleEvent(payload: Uint8Array): LifecycleEvent {
+  const length = stateByteLength(payload);
+  if (length > 4096 + 8 || length === 0)
+    throw kipcError("KELD-IPC-003", "invalid native lifecycle envelope");
+  if (payload[0] === 4) {
+    // The synchronous WorkerLink applier must never consult application-mutable
+    // string/array methods, iterators, Buffer helpers or Object.freeze.
+    // ASCII separators cannot occur inside a UTF-8 multibyte scalar. Validate
+    // the Rust path grammar on the bounded wire bytes, then strictly decode UTF-8.
+    const bounds = decodeVarint(payload, 1);
+    const size = bounds[0],
+      start = bounds[1];
+    if (
+      size === 0 ||
+      size > 4096 ||
+      start + size !== length ||
+      payload[start] !== 47
+    )
+      throw kipcError("KELD-IPC-003", "invalid native open-file path");
+    let component = start;
+    for (let at = start; at <= length; at++) {
+      const byte = at === length ? 47 : payload[at];
+      if (byte === 0 || byte === 92)
+        throw kipcError("KELD-IPC-003", "invalid native open-file path");
+      if (byte === 47) {
+        if (
+          at - component === 2 &&
+          payload[component] === 46 &&
+          payload[component + 1] === 46
+        )
+          throw kipcError("KELD-IPC-003", "invalid native open-file path");
+        component = at + 1;
+      }
+    }
+    const decoded = decodePostcardStringAt(payload, 1);
+    return stateFreeze({ kind: "open-file-requested", path: decoded[0] });
+  }
+  if (length !== 1)
     throw kipcError(
       "KELD-IPC-003",
-      "lifecycle enum must be a single postcard varint byte",
+      "lifecycle unit enum must be a single postcard varint byte",
     );
   switch (payload[0]) {
     case 0:
@@ -24,6 +63,8 @@ export function decodeLifecycleEvent(payload: Uint8Array): LifecycleEventName {
       return "last-window-closed";
     case 2:
       return "quit-requested";
+    case 3:
+      return "reopen-requested";
   }
   throw kipcError(
     "KELD-IPC-003",

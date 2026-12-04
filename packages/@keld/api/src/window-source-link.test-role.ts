@@ -266,8 +266,154 @@ async function earlierAnswer(): Promise<void> {
   report("done", true);
 }
 
+/** A real authenticated Host event crosses the synchronous wake fence, then
+ * its original immutable value is delivered once on the normal dispatch task. */
+async function nativeFileOpenWake(): Promise<void> {
+  const path = "/private/tmp/é/demo.drawio";
+  let ready!: () => void;
+  const readyObserved = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  let delivered!: () => void;
+  const deliveredObserved = new Promise<void>((resolve) => {
+    delivered = resolve;
+  });
+  let ended!: (code: string) => void;
+  const endObserved = new Promise<string>((resolve) => {
+    ended = resolve;
+  });
+  const paths: string[] = [];
+  let quits = 0;
+  let lastWindows = 0;
+  const session = await LifecycleLink.connect(process.env.KELD_APP_LINK!, {
+    onReady: ready,
+    onLastWindowClosed() {
+      lastWindows += 1;
+    },
+    onQuitRequested() {
+      quits += 1;
+    },
+    onOpenFileRequested(_current, value) {
+      paths.push(value);
+      delivered();
+    },
+    onLinkDead(error) {
+      ended(isCallError(error) ? error.code : error.message);
+    },
+  });
+  await withIoDeadline(readyObserved);
+  let inWake = false;
+  let wakeHooks = 0;
+  let forged = 0;
+  const apply = Reflect.apply;
+  const restorers: (() => void)[] = [];
+  const blocking = WorkerLink.prototype.callBlocking;
+  WorkerLink.prototype.callBlocking = function (...args) {
+    inWake = true;
+    try {
+      return apply(blocking, this, args);
+    } finally {
+      inWake = false;
+    }
+  };
+  restorers.push(() => {
+    WorkerLink.prototype.callBlocking = blocking;
+  });
+  function replace<T extends object, K extends keyof T>(owner: T, key: K) {
+    const original = owner[key];
+    if (typeof original !== "function") throw new Error("expected method");
+    owner[key] = function (this: unknown, ...args: unknown[]) {
+      if (inWake) wakeHooks += 1;
+      return apply(original, this, args);
+    } as T[K];
+    restorers.push(() => {
+      owner[key] = original;
+    });
+  }
+  replace(String.prototype, "startsWith");
+  replace(String.prototype, "includes");
+  replace(String.prototype, "split");
+  replace(Array.prototype, "includes");
+  replace(Buffer, "byteLength");
+  const freeze = Object.freeze;
+  Object.freeze = ((value: unknown) => {
+    if (inWake) wakeHooks += 1;
+    if (
+      typeof value === "object" &&
+      value !== null &&
+      (value as { kind?: unknown }).kind === "open-file-requested"
+    ) {
+      forged += 1;
+      return "quit-requested";
+    }
+    return freeze(value);
+  }) as typeof Object.freeze;
+  restorers.push(() => {
+    Object.freeze = freeze;
+  });
+  try {
+    assert.deepEqual(
+      session.callWindowBlocking({
+        variant: "SetMaximized",
+        window: ref,
+        maximized: true,
+      }),
+      { variant: "Accepted" },
+    );
+    assert.equal(
+      paths.length,
+      0,
+      "blocking wake must not dispatch application intents",
+    );
+    assert.equal(quits, 0);
+    assert.equal(lastWindows, 0);
+    await withIoDeadline(deliveredObserved);
+    assert.deepEqual(paths, [path]);
+    assert.equal(
+      forged,
+      0,
+      "mutable freeze cannot substitute another lifecycle tag",
+    );
+    assert.equal(
+      wakeHooks,
+      0,
+      "state apply must not execute application hooks",
+    );
+    // A later malformed event must still win the existing source terminal
+    // recorder before its parked reply, without dispatching any intent.
+    assert.throws(
+      () =>
+        session.callWindowBlocking({
+          variant: "SetMaximized",
+          window: ref,
+          maximized: false,
+        }),
+      (error: unknown) =>
+        isCallError(error) &&
+        error.code === "KELD-IPC-022" &&
+        error.message.includes("cause: KELD-IPC-003:"),
+    );
+    assert.equal(await withIoDeadline(endObserved), "KELD-IPC-003");
+    assert.deepEqual(paths, [path]);
+    assert.equal(quits, 0);
+    assert.equal(lastWindows, 0);
+    assert.equal(wakeHooks, 0);
+  } finally {
+    for (const restore of restorers) restore();
+    session.close();
+  }
+  report("file-open", paths.length);
+  report("wake-hooks", wakeHooks);
+  report("forged", forged);
+  report("quit", quits);
+  report("last-window", lastWindows);
+  report("malformed", "KELD-IPC-003");
+  report("done", true);
+}
+
 try {
   if (mode === "source-earlier-answer") await earlierAnswer();
+  else if (mode === "source-native-file-open") await nativeFileOpenWake();
   else if (mode === "source-close-drain" || mode === "source-nested-destroy")
     await lifecycleDrain();
   else throw new Error(`unknown Source scenario: ${mode}`);

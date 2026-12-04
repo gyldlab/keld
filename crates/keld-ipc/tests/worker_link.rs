@@ -2150,6 +2150,56 @@ fn source_nested_destroy_keeps_each_terminal_until_its_own_throwing_dispatch() {
 }
 
 #[test]
+fn native_file_open_wake_is_hook_free_and_dispatches_only_the_original_intent() {
+    use keld_ipc::codec::{decode, encode};
+    use keld_ipc::lifecycle::LifecycleEvent;
+    use keld_ipc::window::{WindowRequest, WindowResponse};
+    let (mut stream, role, window) = source_replay("source-native-file-open");
+    for (maximized, path) in [
+        (true, "/private/tmp/é/demo.drawio"),
+        (false, "/private/tmp/../escape"),
+    ] {
+        let (fence, bytes) = read_call(&mut stream);
+        assert_eq!(fence.channel, keld_ipc::channel_table::WINDOW.id());
+        assert_eq!(
+            decode::<WindowRequest>(&bytes).expect("fence codec"),
+            WindowRequest::SetMaximized { window, maximized }
+        );
+        // Serde validates path grammar on decode, not encode. The second
+        // frame deliberately represents a malformed peer event.
+        host_write(
+            &mut stream,
+            FrameKind::Event,
+            LIFECYCLE_CHANNEL,
+            CorrelationId(0),
+            &encode(&LifecycleEvent::OpenFileRequested {
+                path: path.to_owned(),
+            })
+            .expect("lifecycle wire codec"),
+        );
+        host_reply(
+            &mut stream,
+            fence,
+            &encode(&WindowResponse::Accepted).expect("fence reply codec"),
+        );
+    }
+    read_until_link_loss(&mut stream);
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("file-open", "1"),
+            ("wake-hooks", "0"),
+            ("forged", "0"),
+            ("quit", "0"),
+            ("last-window", "0"),
+            ("malformed", "KELD-IPC-003"),
+            ("done", "true"),
+        ],
+    );
+}
+
+#[test]
 fn source_earlier_reply_applied_survives_later_bad_fact_in_fenced_drain() {
     use keld_ipc::codec::{decode, encode};
     use keld_ipc::window::{CloseVerdict, WindowEvent, WindowRequest, WindowResponse};

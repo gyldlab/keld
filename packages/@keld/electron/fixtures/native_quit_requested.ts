@@ -69,11 +69,27 @@ LifecycleLink.connect = (async (
   selected.onConnected?.(session as unknown as LifecycleLink);
   if (mode !== "pre-ready") {
     queueMicrotask(() => {
+      const current = session as unknown as LifecycleLink;
+      selected.onRawReady?.(current);
+      if (mode === "same-drain-intents-replay-gap") {
+        selected.onReopenRequested?.(current);
+        selected.onOpenFileRequested?.(current, "/private/tmp/replay.drawio");
+      }
       selected.onReady();
       if (mode === "same-drain" || mode === "same-drain-retired") {
         selected.onQuitRequested?.(session as unknown as LifecycleLink);
         selected.onQuitRequested?.(session as unknown as LifecycleLink);
         if (mode === "same-drain-retired") admitted = false;
+      }
+      if (mode?.startsWith("same-drain-intents")) {
+        const current = session as unknown as LifecycleLink;
+        selected.onReopenRequested?.(current);
+        selected.onOpenFileRequested?.(current, "/private/tmp/first.drawio");
+        selected.onReopenRequested?.(current);
+        selected.onOpenFileRequested?.(current, "/private/tmp/second.drawio");
+        if (mode === "same-drain-intents-retired") admitted = false;
+        if (mode === "same-drain-intents-replaced")
+          selected.onConnected?.({ ...session } as unknown as LifecycleLink);
       }
     });
   }
@@ -93,12 +109,216 @@ let nested: Promise<void> | undefined;
 app.on("before-quit", (event: unknown) => {
   before++;
   nested = app.quit();
-  if (mode === "veto") (event as { preventDefault(): void }).preventDefault();
+  if (
+    mode === "veto" ||
+    mode === "same-drain-intents-quit-veto" ||
+    mode === "capacity-byte-quit-veto" ||
+    mode === "capacity-record-quit-veto"
+  )
+    (event as { preventDefault(): void }).preventDefault();
 });
+const sameDrainEffects: unknown[] = [];
+function registerIntentListeners() {
+  app.on("activate", (_event: unknown, visible: unknown) => {
+    assert.equal(app.isReady(), true);
+    sameDrainEffects.push(["activate", visible]);
+    if (mode === "same-drain-intents-observer-retires") admitted = false;
+  });
+  app.on("open-file", (_event: unknown, path: unknown) => {
+    assert.equal(app.isReady(), true);
+    sameDrainEffects.push(["open-file", path]);
+  });
+}
 const ready = app.whenReady();
+if (mode?.startsWith("same-drain-intents")) {
+  if (mode === "same-drain-intents-late-listener")
+    void ready.then(registerIntentListeners);
+  else if (
+    mode === "same-drain-intents-quit-veto" ||
+    mode === "same-drain-intents-overflow"
+  ) {
+    // Hold actual enrollment beyond Ready.
+  } else registerIntentListeners();
+}
 if (mode !== "pre-ready") await ready;
 assert.ok(handlers);
-if (mode === "same-drain" || mode === "same-drain-retired") {
+if (mode === "same-drain-intents-late-listener") {
+  assert.deepEqual(
+    sameDrainEffects,
+    [],
+    "delivery precedes Ready continuations",
+  );
+  handlers.onOpenFileRequested?.(
+    session as unknown as LifecycleLink,
+    "/private/tmp/after-ready.drawio",
+  );
+}
+if (mode === "same-drain-intents-ended-after-ready")
+  handlers.onLinkDead(new Error("KELD-IPC-004: controlled retirement"));
+// The Ready continuations precede the single deferred intent delivery task.
+if (mode !== "pre-ready")
+  await new Promise<void>((resolve) => setImmediate(resolve));
+if (mode === "same-drain-intents-quit-veto") {
+  assert.deepEqual(sameDrainEffects, []);
+  handlers.onQuitRequested?.(session as unknown as LifecycleLink);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(before, 1, "missing optional listener must not withhold Quit");
+  assert.equal(requests, 0);
+  assert.equal(terminals, 0);
+  await nested;
+  registerIntentListeners();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+if (mode === "same-drain-intents-overflow") {
+  assert.deepEqual(sameDrainEffects, []);
+  const path = "/" + "a".repeat(4095);
+  for (let index = 0; index < 100; index += 1)
+    handlers.onOpenFileRequested?.(session as unknown as LifecycleLink, path);
+  assert.equal(
+    admitted,
+    false,
+    "startup enrollment byte budget must retire the link",
+  );
+  registerIntentListeners();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(sameDrainEffects, []);
+}
+if (mode === "optional-file-missing") {
+  const activate = (_event: unknown, visible: unknown) => {
+    assert.equal(visible, false);
+    sameDrainEffects.push(["activate", false]);
+  };
+  app.on("activate", activate);
+  handlers.onOpenFileRequested?.(
+    session as unknown as LifecycleLink,
+    "/private/tmp/parked.drawio",
+  );
+  handlers.onReopenRequested?.(session as unknown as LifecycleLink);
+  handlers.onReopenRequested?.(session as unknown as LifecycleLink);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    sameDrainEffects,
+    [
+      ["activate", false],
+      ["activate", false],
+    ],
+    "missing file consumer cannot starve enrolled activate",
+  );
+  const openFile = (_event: unknown, path: unknown) =>
+    sameDrainEffects.push(["open-file", path]);
+  app.on("open-file", openFile);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(sameDrainEffects.at(-1), [
+    "open-file",
+    "/private/tmp/parked.drawio",
+  ]);
+  app.removeListener("open-file", openFile);
+  handlers.onOpenFileRequested?.(
+    session as unknown as LifecycleLink,
+    "/private/tmp/dropped-after-removal.drawio",
+  );
+  handlers.onReopenRequested?.(session as unknown as LifecycleLink);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(sameDrainEffects.at(-1), ["activate", false]);
+  assert.equal(
+    sameDrainEffects.some(
+      (value) =>
+        Array.isArray(value) &&
+        value[1] === "/private/tmp/dropped-after-removal.drawio",
+    ),
+    false,
+  );
+} else if (mode === "optional-reopen-missing") {
+  app.on("open-file", (_event: unknown, path: unknown) => {
+    sameDrainEffects.push(["open-file", path]);
+  });
+  handlers.onReopenRequested?.(session as unknown as LifecycleLink);
+  handlers.onOpenFileRequested?.(
+    session as unknown as LifecycleLink,
+    "/private/tmp/first-only-file.drawio",
+  );
+  handlers.onOpenFileRequested?.(
+    session as unknown as LifecycleLink,
+    "/private/tmp/second-only-file.drawio",
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(sameDrainEffects, [
+    ["open-file", "/private/tmp/first-only-file.drawio"],
+    ["open-file", "/private/tmp/second-only-file.drawio"],
+  ]);
+  app.on("activate", (_event: unknown, visible: unknown) =>
+    sameDrainEffects.push(["activate", visible]),
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(sameDrainEffects.at(-1), ["activate", false]);
+} else if (
+  mode === "capacity-byte-quit-veto" ||
+  mode === "capacity-record-quit-veto"
+) {
+  const current = session as unknown as LifecycleLink;
+  let expected = 0;
+  if (mode === "capacity-byte-quit-veto") {
+    const maximum = "/" + "a".repeat(4095);
+    for (let index = 0; index < 85; index += 1) {
+      handlers.onOpenFileRequested?.(current, maximum);
+      expected += 1;
+    }
+    handlers.onOpenFileRequested?.(current, "/" + "b".repeat(1135));
+    expected += 1;
+  } else {
+    for (let index = 0; index < 16_384; index += 1) {
+      handlers.onOpenFileRequested?.(current, "/");
+      expected += 1;
+    }
+  }
+  assert.equal(admitted, true, "legal data capacity must keep the link live");
+  let activated = 0;
+  app.on("activate", () => {
+    activated += 1;
+  });
+  handlers.onReopenRequested?.(current);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(activated, 1, "parked file-open must not block activate");
+  assert.equal(admitted, true, "activate must retain the same live session");
+  handlers.onQuitRequested?.(current);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(before, 1, "full optional data capacity must not suppress Quit");
+  assert.equal(admitted, true, "veto must keep the same session admitted");
+  assert.equal(requests, 0);
+  assert.equal(terminals, 0);
+  await nested;
+  let delivered = 0;
+  app.on("open-file", () => {
+    delivered += 1;
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(delivered, expected, "veto must preserve the retained data");
+} else if (mode?.startsWith("same-drain-intents")) {
+  const baseEffects = [
+    ["activate", false],
+    ["open-file", "/private/tmp/first.drawio"],
+    ["activate", false],
+    ["open-file", "/private/tmp/second.drawio"],
+  ];
+  assert.deepEqual(
+    sameDrainEffects,
+    mode === "same-drain-intents" || mode === "same-drain-intents-quit-veto"
+      ? baseEffects
+      : mode === "same-drain-intents-replay-gap"
+        ? [
+            ["activate", false],
+            ["open-file", "/private/tmp/replay.drawio"],
+            ...baseEffects,
+          ]
+        : mode === "same-drain-intents-late-listener"
+          ? [...baseEffects, ["open-file", "/private/tmp/after-ready.drawio"]]
+          : mode === "same-drain-intents-observer-retires"
+            ? [["activate", false]]
+            : [],
+  );
+  assert.equal(requests, 0);
+  assert.equal(terminals, 0);
+} else if (mode === "same-drain" || mode === "same-drain-retired") {
   if (mode === "same-drain") {
     assert.equal(
       before,
@@ -152,6 +372,38 @@ if (mode === "same-drain" || mode === "same-drain-retired") {
       new Error("KELD-IPC-004: controlled predecessor ended"),
     );
   const current = mode === "wrong-session" ? { ...session } : session;
+  const lifecycleEffects: unknown[] = [];
+  app.on("activate", (_event: unknown, visible: unknown) =>
+    lifecycleEffects.push(["activate", visible]),
+  );
+  app.on("open-file", (event: unknown, path: unknown) => {
+    (event as { preventDefault(): void }).preventDefault();
+    lifecycleEffects.push(["open-file", path]);
+  });
+  handlers.onReopenRequested?.(current as unknown as LifecycleLink);
+  handlers.onOpenFileRequested?.(
+    current as unknown as LifecycleLink,
+    "/private/tmp/owned.drawio",
+  );
+  const deniedLifecycle = [
+    "missing-selection",
+    "schema-denied",
+    "facade-disabled",
+    "runtime-disabled",
+    "pre-ready",
+    "retired",
+    "ended",
+    "wrong-session",
+  ].includes(mode!);
+  assert.deepEqual(
+    lifecycleEffects,
+    deniedLifecycle
+      ? []
+      : [
+          ["activate", false],
+          ["open-file", "/private/tmp/owned.drawio"],
+        ],
+  );
   handlers.onQuitRequested?.(current as unknown as LifecycleLink);
   if (
     [
