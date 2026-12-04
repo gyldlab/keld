@@ -270,6 +270,7 @@ struct FsRecoveryOrderingCleanup {
     recovery_reply: Option<mpsc::SyncSender<Result<Instant, String>>>,
     acknowledged: bool,
     installer: Option<thread::JoinHandle<()>>,
+    successor_peer: Option<std::os::unix::net::UnixStream>,
     router: Option<PrimaryRouter>,
     report: Option<mpsc::SyncSender<Result<(), String>>>,
     finished: bool,
@@ -352,6 +353,7 @@ impl FsRecoveryOrderingCleanup {
         {
             errors.push(format!("router shutdown failed: {error}"));
         }
+        drop(self.successor_peer.take());
         if errors.is_empty() {
             Ok(())
         } else {
@@ -530,6 +532,7 @@ fn exercise_fs_recovery_ordering(
         recovery_reply: None,
         acknowledged: false,
         installer: None,
+        successor_peer: None,
         router: Some(router),
         report,
         finished: false,
@@ -560,7 +563,9 @@ fn exercise_fs_recovery_ordering(
         "failed terminal write did not retire G1 before owner notification"
     );
 
-    let (g2_server, _g2_client) = UnixStream::pair().expect("G2 recovery ordering pair");
+    let (g2_server, g2_client) = UnixStream::pair().expect("G2 recovery ordering pair");
+    // Keep the successor connected through router shutdown, including unwind.
+    cleanup.successor_peer = Some(g2_client);
     let g2_handle = handle.clone();
     let (installed_tx, installed_rx) = mpsc::sync_channel(1);
     cleanup.installer = Some(thread::spawn(move || {
