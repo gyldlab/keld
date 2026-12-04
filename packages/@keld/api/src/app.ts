@@ -495,6 +495,18 @@ function receiveNativeIntent(
     ) !== session
   )
     return;
+  // Coalesce at admission, before any direct delivery can drain and consume
+  // the pending slot. A duplicate that arrived while this Quit was pending
+  // must not become a second attempt just because the drain completes a veto.
+  // A distinct arrival after consumption still gets the usual fresh attempt.
+  if (
+    intent.kind === "quit-requested" &&
+    pendingNativeSession === session &&
+    pendingNativeQuitAt !== undefined
+  ) {
+    scheduleNativeIntentFlush();
+    return;
+  }
   const hasConsumer = hasNativeIntentConsumer(intent.kind);
   const enrolled =
     intent.kind === "reopen-requested"

@@ -133,6 +133,26 @@ if (mode === "observer-retires") {
     admitted = false;
   });
 }
+const lateObserver = mode?.startsWith("late-observer") ?? false;
+if (lateObserver) {
+  const { app: apiApp } = await import("../../api/src/app.ts");
+  await apiApp.whenReady();
+  // Finish the initial Ready drain before admitting a Quit without a
+  // consumer. The actual Electron import below enrolls the late owner.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.ok(handlers);
+  const current = session as unknown as LifecycleLink;
+  handlers.onQuitRequested?.(current);
+  handlers.onQuitRequested?.(current);
+  assert.equal(admitted, true);
+  if (mode === "late-observer-retired") {
+    handlers.onLinkDead(
+      new Error("KELD-IPC-004: controlled pending owner ended"),
+    );
+  } else if (mode === "late-observer-quit") {
+    await apiApp.quit();
+  }
+}
 const { app } = await import("../src/app.ts");
 const { captureOriginalWindowQuitScope } = await import("../../api/src/app.ts");
 let before = 0;
@@ -144,6 +164,7 @@ app.on("before-quit", (event: unknown) => {
   nested = app.quit();
   if (
     mode === "veto" ||
+    lateObserver ||
     mode === "same-drain-intents-quit-veto" ||
     mode === "capacity-byte-quit-veto" ||
     mode === "capacity-record-quit-veto" ||
@@ -151,6 +172,13 @@ app.on("before-quit", (event: unknown) => {
   )
     (event as { preventDefault(): void }).preventDefault();
 });
+if (mode === "late-observer-duplicate") {
+  assert.ok(handlers);
+  assert.equal(before, 0, "late owner has not drained the retained Quit");
+  // This is a duplicate of the still-pending control, not a fresh attempt
+  // after its veto. Keep the arrival in the enrollment turn.
+  handlers.onQuitRequested?.(session as unknown as LifecycleLink);
+}
 const sameDrainEffects: unknown[] = [];
 if (mode === "listener-enroll-during-flush") {
   app.on("activate", () => {
@@ -306,6 +334,21 @@ if (
   mode === "full-data-quit-before-live-activate"
 ) {
   // Assertions for these dedicated scheduler regressions run above.
+} else if (lateObserver) {
+  const live = mode === "late-observer" || mode === "late-observer-duplicate";
+  assert.equal(before, live ? 1 : 0, "pending Quit must coalesce");
+  assert.equal(requests, 0);
+  assert.equal(terminals, mode === "late-observer-quit" ? 1 : 0);
+  await nested;
+  if (live) {
+    assert.equal(admitted, true, "veto retains the same live session");
+    handlers.onQuitRequested?.(session as unknown as LifecycleLink);
+    assert.equal(before, 2, "a distinct post-veto Quit is a fresh attempt");
+    await nested;
+    assert.equal(admitted, true);
+    assert.equal(requests, 0);
+    assert.equal(terminals, 0);
+  }
 } else if (mode === "optional-file-missing") {
   const activate = (_event: unknown, visible: unknown) => {
     assert.equal(visible, false);
