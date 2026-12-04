@@ -508,7 +508,9 @@ export interface OriginalWindowQuitScope {
 }
 
 /** Select existing original-runtime metadata plus the actual current native Source. */
-function currentOriginalWindowSession(ready = hostReady): LifecycleLink | undefined {
+function currentOriginalWindowSession(
+  ready = hostReady,
+): LifecycleLink | undefined {
   const session = connectedLink;
   if (
     !nativeFacadeBootSelected ||
