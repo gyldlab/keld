@@ -8454,9 +8454,22 @@ impl PrimaryRouterHandle {
     /// recovery arm are refused, whether or not the owner has handled the
     /// failure yet.
     fn latch_pre_ready_link_failure(&self) {
-        let _transition = self.shutdown.transition_guard();
-        if !self.window_ready.load(Ordering::Acquire) {
-            self.pre_ready_link_failed.store(true, Ordering::Release);
+        let transition = self.shutdown.transition_guard();
+        if self.window_ready.load(Ordering::Acquire) {
+            return;
+        }
+        self.pre_ready_link_failed.store(true, Ordering::Release);
+        drop(transition);
+        // Same opt-in as the Linux supervisor-attempt witness. Emit only after
+        // the latch, so the fixture can release navigation in the right order.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", debug_assertions))]
+        if std::env::var_os("KELD_T3_SUPERVISOR_ATTEMPTS").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
+            let _ = std::io::Write::write_all(
+                &mut std::io::stderr().lock(),
+                b"KELD_TEST_PRE_READY_LINK_FAILURE_LATCHED\n",
+            );
         }
     }
 
