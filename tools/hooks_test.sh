@@ -92,6 +92,36 @@ fi
 grep -Fq 'just research-sync' "$fixture/checkout.out"
 grep -Fq 'just competitors-sync' "$fixture/checkout.out"
 
+# The formatter has no reason to require Bun when the staged index contains
+# no ordinary JS/TS file. Run real commits with a deliberately Bun-free PATH,
+# even on machines that normally have the pinned runtime installed.
+no_bun_bin="$fixture/no-bun-path"
+mkdir -p "$no_bun_bin"
+for executable in bash git mktemp rm; do
+  ln -s "$(command -v "$executable")" "$no_bun_bin/$executable"
+done
+if PATH="$no_bun_bin" "$no_bun_bin/bash" -c 'command -v bun >/dev/null 2>&1'; then
+  echo "error: the negative-control PATH unexpectedly exposes Bun" >&2
+  exit 1
+fi
+printf 'Only documentation.\n' >"$fixture/docs-without-bun.md"
+git -C "$fixture" add docs-without-bun.md
+if ! PATH="$no_bun_bin" "$no_bun_bin/git" -C "$fixture" commit -qm 'hook: allow docs without Bun' \
+  >"$fixture/allow-no-bun.out" 2>&1; then
+  echo "error: installed pre-commit blocked a docs-only staged commit without Bun" >&2
+  cat "$fixture/allow-no-bun.out" >&2
+  exit 1
+fi
+printf 'const verified = { ok: true };\n' >"$fixture/needs-bun.ts"
+git -C "$fixture" add needs-bun.ts
+if PATH="$no_bun_bin" "$no_bun_bin/git" -C "$fixture" commit -qm 'hook: require Bun for JS' \
+  >"$fixture/deny-no-bun.out" 2>&1; then
+  echo "error: installed pre-commit admitted a JS source without Bun" >&2
+  exit 1
+fi
+grep -Fq 'Bun is required for staged JavaScript/TypeScript files' "$fixture/deny-no-bun.out"
+git -C "$fixture" reset -q HEAD -- needs-bun.ts
+
 # Run actual Git commits through the installed hook, not a hand-run script.
 # A no-op pre-commit mutation must fail the staged-unformatted case.
 printf 'const ready = { ok: true };\n' >"$fixture/checked.ts"
