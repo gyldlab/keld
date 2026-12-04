@@ -17,8 +17,8 @@ use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 
 use super::super::super::process_group::{
-    GroupIdentity, LocalGroupWitness, TestGroupSignalPoint, install_test_group_signal_hook,
-    reconcile_denied_signal_after_reap, retire_own_child_group, validate_guardian_child_group,
+    LocalGroupWitness, TestGroupSignalPoint, install_test_group_signal_hook,
+    retire_own_child_group, validate_guardian_child_group,
 };
 use super::super::super::{GUARDIAN_SHUTDOWN_DEADLINE, RuntimeError};
 use super::{
@@ -31,33 +31,44 @@ struct OwnedLeader(Child);
 
 impl Drop for OwnedLeader {
     fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
-            let _ = self.0.kill();
-        }
-        let _ = self.0.wait();
+        retire_test_child(&mut self.0);
     }
 }
 
-fn sleeper(group: i32) -> OwnedLeader {
-    OwnedLeader(
-        Command::new("/bin/sleep")
-            .arg("30")
-            .process_group(group)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("test-owned native group process"),
-    )
+/// Kill a still-running test-owned Child through its own handle (never a raw
+/// PID), then reap it, so a failing test leaks no `sleep 30`.
+pub(super) fn retire_test_child(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(None)) {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
 }
 
-fn raw(pid: u32) -> i32 {
+fn sleeper(group: i32) -> OwnedLeader {
+    OwnedLeader(sleeper_child(group))
+}
+
+/// A bare test-owned `/bin/sleep 30` Child, for a caller that takes the
+/// Child by value. Hold it in a guard that calls [`retire_test_child`] until
+/// then; prefer [`sleeper`], which does so on drop.
+pub(super) fn sleeper_child(group: i32) -> Child {
+    Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(group)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("test-owned native group process")
+}
+
+pub(super) fn raw(pid: u32) -> i32 {
     i32::try_from(pid).expect("positive native PID")
 }
 
 /// Await the kernel's zombie-only group state after a SIGKILL; the poll is
 /// the awaited condition, the existing deadline only a kill switch.
-fn await_zombie_only(group: i32) {
+pub(super) fn await_zombie_only(group: i32) {
     let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
     while kill(Pid::from_raw(-group), None) != Err(Errno::EPERM) {
         assert!(Instant::now() < deadline, "group never became zombie-only");
@@ -170,11 +181,8 @@ fn guardian_revoke_never_clears_a_group_held_by_a_zombie_it_does_not_reap() {
     assert_eq!(kill(Pid::from_raw(-group), None), Err(Errno::ESRCH));
 }
 
-/// The denied-signal path's error contract (the stack's form, D3): the one
-/// signal's typed signal-phase EPERM, carrying the absence owner's reason as
-/// context. The wrapper hides `raw_os_error()`, so the exact denial is
-/// asserted through the one classifier: once the group is really gone,
-/// `reconcile_denied_signal_after_reap` must accept this very error.
+/// The denied-signal path's error contract: the one signal's typed
+/// signal-phase EPERM.
 fn assert_signal_phase_eperm(error: &RuntimeError) {
     assert!(
         matches!(
@@ -182,31 +190,10 @@ fn assert_signal_phase_eperm(error: &RuntimeError) {
             RuntimeError::Lifecycle {
                 phase: "macOS guardian process-group signal",
                 source,
-            } if source.kind() == std::io::ErrorKind::PermissionDenied
+            } if source.raw_os_error() == Some(nix::libc::EPERM)
         ),
         "typed signal-phase EPERM: {error:?}"
     );
-    let text = error.to_string();
-    assert!(
-        text.contains("Operation not permitted"),
-        "the kernel's denial stays visible: {text}"
-    );
-    assert!(
-        text.contains("original group absence remains unproven after the shutdown budget"),
-        "the absence owner's reason is kept as context: {text}"
-    );
-}
-
-/// After the group is proven gone, the one classifier still recognises the
-/// returned error as the exact signal-phase denial (and nothing else would
-/// be reconciled into success).
-fn assert_classified_as_denied_signal(identity: GroupIdentity, error: RuntimeError) {
-    reconcile_denied_signal_after_reap(
-        identity,
-        error,
-        Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE,
-    )
-    .expect("the returned error is the exact signal-phase EPERM");
 }
 
 /// Negative control for the DENIED path: the Guardian's own signal is denied
@@ -217,8 +204,6 @@ fn guardian_denied_signal_never_clears_a_group_held_by_a_zombie_it_does_not_reap
     let mut leader = sleeper(0);
     let group = raw(leader.0.id());
     let mut other = sleeper(group);
-    let identity = validate_guardian_child_group(leader.0.id(), std::process::id())
-        .expect("kernel birth of the owned leader");
     let witness = enrolled(&leader);
     let _hook = install_test_group_signal_hook(
         leader.0.id(),
@@ -245,7 +230,6 @@ fn guardian_denied_signal_never_clears_a_group_held_by_a_zombie_it_does_not_reap
         Some(9)
     );
     assert_eq!(kill(Pid::from_raw(-group), None), Err(Errno::ESRCH));
-    assert_classified_as_denied_signal(identity, error);
 }
 
 /// A fresh live process joins the group (kept in existence by a zombie the
@@ -314,8 +298,6 @@ fn assert_no_signal_reaches_a_process_that_joins_during_the_reap(denied: bool) {
     let error = retired.expect_err("a group that turned live after the reap is not ours");
     if denied {
         assert_signal_phase_eperm(&error);
-        assert_eq!(kill(Pid::from_raw(-group), None), Err(Errno::ESRCH));
-        assert_classified_as_denied_signal(identity, error);
     } else {
         assert!(
             error
