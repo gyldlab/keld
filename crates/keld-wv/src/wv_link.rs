@@ -377,13 +377,13 @@ impl<'de> Deserialize<'de> for BoundedLocalArguments {
         impl<'de> DeserializeSeed<'de> for RejectSeventeenth {
             type Value = ();
             fn deserialize<D: Deserializer<'de>>(self, _deserializer: D) -> Result<(), D::Error> {
-                Err(D::Error::custom("more than16 local arguments"))
+                Err(D::Error::custom("more than 16 local arguments"))
             }
         }
         impl<'de> Visitor<'de> for Arguments {
             type Value = BoundedLocalArguments;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("at most16 bounded local arguments")
+                f.write_str("at most 16 bounded local arguments")
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut budget = LocalSyntaxBudget::default();

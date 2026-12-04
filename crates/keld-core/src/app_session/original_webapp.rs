@@ -196,7 +196,7 @@ impl OriginalLoadSelection {
         if additional_arguments.iter().any(|arg| arg.contains('\0')) {
             return Err(app_detail(
                 "selected original preload image",
-                "preload arguments exceed their byte bound",
+                "preload arguments must not contain a NUL character",
             ));
         }
         Ok(())
