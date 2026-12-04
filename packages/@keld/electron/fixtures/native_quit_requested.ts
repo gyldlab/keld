@@ -109,7 +109,12 @@ let nested: Promise<void> | undefined;
 app.on("before-quit", (event: unknown) => {
   before++;
   nested = app.quit();
-  if (mode === "veto" || mode === "same-drain-intents-quit-veto")
+  if (
+    mode === "veto" ||
+    mode === "same-drain-intents-quit-veto" ||
+    mode === "capacity-byte-quit-veto" ||
+    mode === "capacity-record-quit-veto"
+  )
     (event as { preventDefault(): void }).preventDefault();
 });
 const sameDrainEffects: unknown[] = [];
@@ -178,7 +183,109 @@ if (mode === "same-drain-intents-overflow") {
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(sameDrainEffects, []);
 }
-if (mode?.startsWith("same-drain-intents")) {
+if (mode === "optional-file-missing") {
+  const activate = (_event: unknown, visible: unknown) => {
+    assert.equal(visible, false);
+    sameDrainEffects.push(["activate", false]);
+  };
+  app.on("activate", activate);
+  handlers.onOpenFileRequested?.(
+    session as unknown as LifecycleLink,
+    "/private/tmp/parked.drawio",
+  );
+  handlers.onReopenRequested?.(session as unknown as LifecycleLink);
+  handlers.onReopenRequested?.(session as unknown as LifecycleLink);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    sameDrainEffects,
+    [
+      ["activate", false],
+      ["activate", false],
+    ],
+    "missing file consumer cannot starve enrolled activate",
+  );
+  const openFile = (_event: unknown, path: unknown) =>
+    sameDrainEffects.push(["open-file", path]);
+  app.on("open-file", openFile);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(sameDrainEffects.at(-1), [
+    "open-file",
+    "/private/tmp/parked.drawio",
+  ]);
+  app.removeListener("open-file", openFile);
+  handlers.onOpenFileRequested?.(
+    session as unknown as LifecycleLink,
+    "/private/tmp/dropped-after-removal.drawio",
+  );
+  handlers.onReopenRequested?.(session as unknown as LifecycleLink);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(sameDrainEffects.at(-1), ["activate", false]);
+  assert.equal(
+    sameDrainEffects.some(
+      (value) =>
+        Array.isArray(value) &&
+        value[1] === "/private/tmp/dropped-after-removal.drawio",
+    ),
+    false,
+  );
+} else if (mode === "optional-reopen-missing") {
+  app.on("open-file", (_event: unknown, path: unknown) => {
+    sameDrainEffects.push(["open-file", path]);
+  });
+  handlers.onReopenRequested?.(session as unknown as LifecycleLink);
+  handlers.onOpenFileRequested?.(
+    session as unknown as LifecycleLink,
+    "/private/tmp/first-only-file.drawio",
+  );
+  handlers.onOpenFileRequested?.(
+    session as unknown as LifecycleLink,
+    "/private/tmp/second-only-file.drawio",
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(sameDrainEffects, [
+    ["open-file", "/private/tmp/first-only-file.drawio"],
+    ["open-file", "/private/tmp/second-only-file.drawio"],
+  ]);
+  app.on("activate", (_event: unknown, visible: unknown) =>
+    sameDrainEffects.push(["activate", visible]),
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(sameDrainEffects.at(-1), ["activate", false]);
+} else if (
+  mode === "capacity-byte-quit-veto" ||
+  mode === "capacity-record-quit-veto"
+) {
+  const current = session as unknown as LifecycleLink;
+  let expected = 0;
+  if (mode === "capacity-byte-quit-veto") {
+    const maximum = "/" + "a".repeat(4095);
+    for (let index = 0; index < 85; index += 1) {
+      handlers.onOpenFileRequested?.(current, maximum);
+      expected += 1;
+    }
+    handlers.onOpenFileRequested?.(current, "/" + "b".repeat(1135));
+    expected += 1;
+  } else {
+    for (let index = 0; index < 16_384; index += 1) {
+      handlers.onOpenFileRequested?.(current, "/");
+      expected += 1;
+    }
+  }
+  assert.equal(admitted, true, "legal data capacity must keep the link live");
+  handlers.onQuitRequested?.(current);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(before, 1, "full optional data capacity must not suppress Quit");
+  assert.equal(admitted, true, "veto must keep the same session admitted");
+  assert.equal(requests, 0);
+  assert.equal(terminals, 0);
+  await nested;
+  let delivered = 0;
+  app.on("open-file", () => {
+    delivered += 1;
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(delivered, expected, "veto must preserve the retained data");
+} else if (mode?.startsWith("same-drain-intents")) {
   const baseEffects = [
     ["activate", false],
     ["open-file", "/private/tmp/first.drawio"],
