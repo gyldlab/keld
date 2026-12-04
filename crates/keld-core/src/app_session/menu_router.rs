@@ -123,6 +123,26 @@ impl MenuSession {
         report_retired_install(error, attempt, correlation);
         Ok(Some(correlation))
     }
+    /// Native UI teardown never owns a pending installation correlation.
+    fn clear_native_installation(
+        &self,
+        owner: Option<&InstalledOwner>,
+    ) -> Result<(), HostAppError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| app_detail("menu shutdown", "menu lock poisoned"))?;
+        if owner.is_none_or(|owner| {
+            state.installed.as_ref().is_some_and(|installed| {
+                installed.generation == owner.generation
+                    && same_caller(&installed.caller, &owner.caller)
+            })
+        }) {
+            state.installed = None;
+        }
+        Ok(())
+    }
+
     /// All role-retirement paths already converge on Core's window-owner
     /// retirement; no second generation state machine is introduced here.
     pub(super) fn retire(&self, retired: WindowOwner) -> Result<(), HostAppError> {
@@ -460,20 +480,9 @@ impl MenuMainOwner {
     ) -> Result<(), HostAppError> {
         if stopping || !router.shutdown.is_running() {
             self.native.cancel();
-            let mut state = self
-                .session
-                .state
-                .lock()
-                .map_err(|_| app_detail("menu shutdown", "menu lock poisoned"))?;
-            state.installed = None;
-            if let Some(work) = state.pending.take() {
-                report_retired_install(
-                    &CallError::generation_retired(),
-                    work.caller.attempt,
-                    work.correlation,
-                );
-            }
-            return Ok(());
+            // Core owns retirement of the accepted correlation. Cancel only
+            // native work here so its best-effort writer can still answer.
+            return self.session.clear_native_installation(None);
         }
         self.install_pending(router)?;
         self.dispatch_activation(router, request_close)
@@ -490,49 +499,40 @@ impl MenuMainOwner {
         let Some(caller) = caller else {
             return Ok(());
         };
-        let mut entered = false;
-        let result =
-            with_primary_caller_locked(&router.current, &router.shutdown, &caller, |current| {
-                entered = true;
-                let active = current
-                    .as_mut()
-                    .ok_or_else(|| app_detail("menu install", "current caller disappeared"))?;
-                let mut state = self
-                    .session
-                    .state
-                    .lock()
-                    .map_err(|_| app_detail("menu install", "menu lock poisoned"))?;
-                let work = state
-                    .pending
-                    .take()
-                    .ok_or_else(|| app_detail("menu install", "reserved request disappeared"))?;
-                let installed = self
-                    .session
-                    .authorize(|| self.native.install(&work.request));
-                match installed {
-                    Err(error) => {
-                        install_error(active, work.correlation, &error, "denied", GUARD_FIX)
-                    }
-                    Ok(Err(_)) => install_error(
-                        active,
-                        work.correlation,
-                        &MenuFault::NativeFailure.call_error(),
-                        "native-failed",
-                        MenuFault::NativeFailure.fix(),
-                    ),
-                    Ok(Ok(receipt)) => {
-                        state.installed = Some(InstalledOwner {
-                            caller: work.caller,
-                            generation: receipt.generation,
-                        });
-                        install_reply(active, work.correlation, receipt)
-                    }
+        with_primary_caller_locked(&router.current, &router.shutdown, &caller, |current| {
+            let active = current
+                .as_mut()
+                .ok_or_else(|| app_detail("menu install", "current caller disappeared"))?;
+            let mut state = self
+                .session
+                .state
+                .lock()
+                .map_err(|_| app_detail("menu install", "menu lock poisoned"))?;
+            let work = state
+                .pending
+                .take()
+                .ok_or_else(|| app_detail("menu install", "reserved request disappeared"))?;
+            let installed = self
+                .session
+                .authorize(|| self.native.install(&work.request));
+            match installed {
+                Err(error) => install_error(active, work.correlation, &error, "denied", GUARD_FIX),
+                Ok(Err(_)) => install_error(
+                    active,
+                    work.correlation,
+                    &MenuFault::NativeFailure.call_error(),
+                    "native-failed",
+                    MenuFault::NativeFailure.fix(),
+                ),
+                Ok(Ok(receipt)) => {
+                    state.installed = Some(InstalledOwner {
+                        caller: work.caller,
+                        generation: receipt.generation,
+                    });
+                    install_reply(active, work.correlation, receipt)
                 }
-            });
-        if !entered {
-            self.session.retire(window_owner(&caller))?;
-        }
-        result
+            }
+        })
     }
     fn dispatch_activation(
         &mut self,
@@ -634,7 +634,7 @@ impl MenuMainOwner {
         );
         if !entered {
             self.native.cancel();
-            self.session.retire(window_owner(&owner.caller))?;
+            self.session.clear_native_installation(Some(&owner))?;
         }
         result
     }

@@ -427,6 +427,8 @@ fn generic_type_commas_are_not_root_keys_but_relational_commas_are() {
     for source in [
         "export default { other: id<A, auth, profile>(7) };",
         "export default { other: id<A, profile<B>, C>(7) };",
+        "export default { other: id<A, profile> };",
+        "export default { other: id<A, auth>, helper: 1 };",
         "export default { other: id<{ auth: string, profile: string }, Other>(7) };",
         "export default { other: <T, profile>(x: T) => x };",
         "export default { other<T, profile>(value: T) { return value; } };",
@@ -453,6 +455,7 @@ fn generic_type_commas_are_not_root_keys_but_relational_commas_are() {
     for source in [
         "export default { other: a < b, profile: 'legacy' };",
         "export default { other: id<A, profile>(7), profile: 'legacy' };",
+        "export default { other: id<A, auth>, profile: 'legacy' };",
     ] {
         let error = auth_configuration_from_config_ts(source)
             .expect_err("genuine root key after expression must be rejected");

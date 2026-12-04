@@ -3,6 +3,7 @@ import {
   WINDOW_CHANNEL,
   stateFreeze,
   stateDefineProperty,
+  stateOwnData,
   stateMap,
   stateMapGet,
   stateMapHas,
@@ -291,12 +292,14 @@ export class WindowSource implements MirrorSource<WindowEvent> {
       let state: WindowState = previous.state;
       let pending_close = previous.pending_close;
       let host_destroyed = false;
-      let document = previous.document;
+      let document = stateOwnData(previous, "document");
       switch (fact.variant) {
         case "DocumentRecovered":
         case "NavigationCommitted":
           if (
-            !Number.isInteger(fact.document_generation) ||
+            // Primitive-only validation cannot invoke application-replaced globals.
+            typeof fact.document_generation !== "number" ||
+            fact.document_generation % 1 !== 0 ||
             fact.document_generation <= 0 ||
             fact.document_generation > 0xffffffff
           )
@@ -369,18 +372,19 @@ export class WindowSource implements MirrorSource<WindowEvent> {
   /** A native retirement may invalidate only its exact already-observed document. */
   retireNativeDocument(window: WindowRef, generation: number): void {
     const previous = this.get(window);
+    const document = stateOwnData(previous, "document");
     if (
       !previous ||
       previous.host_destroyed ||
-      previous.document?.generation !== generation ||
-      !previous.document.current
+      document?.generation !== generation ||
+      !document.current
     )
       return;
     stateMapSet(
       this.#windows,
       window.id,
       snapshot(window, previous.state, previous.pending_close, false, {
-        ...previous.document,
+        ...document,
         current: false,
       }),
     );
@@ -426,7 +430,13 @@ export class WindowSource implements MirrorSource<WindowEvent> {
       stateMapSet(
         this.#windows,
         window.id,
-        snapshot(window, previous.state, null, false, previous.document),
+        snapshot(
+          window,
+          previous.state,
+          null,
+          false,
+          stateOwnData(previous, "document"),
+        ),
       );
     // An older ack still advances the dispatched receipt watermark; only the
     // exact pending sequence above may clear current Source state.

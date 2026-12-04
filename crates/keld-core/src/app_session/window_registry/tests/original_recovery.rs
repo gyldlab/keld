@@ -206,10 +206,23 @@ fn recovery_refuses_incomplete_or_pending_effects_before_retirement_normalizes_s
                 registry.admit_original_load(owner(1), CorrelationId(3), window)?;
             }
             "pending-destroy" => {
+                use super::super::CloseOutcome;
+                use keld_ipc::window::CloseVerdict;
+                let CloseOutcome::Requested { close_seq, .. } =
+                    registry.request_close(owner(1), window)?
+                else {
+                    return Err("fixture expected a new close attempt".into());
+                };
+                assert_eq!(
+                    registry.close_reply(owner(1), window, close_seq, CloseVerdict::Veto)?,
+                    CloseOutcome::Vetoed
+                );
                 registry.reserve_original_document_destroy(
                     owner(1),
                     CorrelationId(3),
                     window,
+                    native.document().stamp().observed_generation(),
+                    close_seq,
                     Arc::new(keld_wv::wkwebview::OriginalDocumentDestroyAdmission::new()),
                 )?;
                 registry.cancel_native_admissions(owner(1), |_| {});
@@ -365,5 +378,41 @@ fn recovery_rechecks_exact_admitted_source_not_matching_numeric_stamp() -> TestR
             .renderer_route(owner(2), context.view(), None)
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn successor_selects_the_same_preload_image_without_allocating_a_new_one() -> TestResult {
+    let mut registry = ready();
+    let (_owned, _native, window, _context) =
+        registry.fixture_original_document(owner(1), WebviewId(701), Some(false), true)?;
+    let existing = registry.entries[&window.id.0]
+        .original_selection
+        .as_ref()
+        .ok_or("fixture original selection")?;
+    let selection = Arc::clone(&existing.selection);
+    let retained = Arc::clone(&existing.preload_image);
+    registry.role_lost(owner(1), |_| {});
+    registry.subscribe_successor(owner(2));
+
+    assert!(
+        registry
+            .retained_original_preload(owner(2), &selection, &["other".to_owned()])
+            .is_err()
+    );
+    let reuse = registry
+        .retained_original_preload(owner(2), &selection, &[])?
+        .ok_or("successor must reuse the retained image")?;
+    assert!(Arc::ptr_eq(&reuse, &retained));
+    assert!(matches!(
+        registry.create_with_original_preload(
+            PendingWindowCall { owner: owner(2), correlation: CorrelationId(3) },
+            (640, 480),
+            (None, None),
+            selection,
+            reuse,
+        )?,
+        CreateOutcome::Adopted(actual) if actual == window
+    ));
     Ok(())
 }

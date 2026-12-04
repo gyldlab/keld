@@ -288,3 +288,60 @@ fn native_refusal_never_becomes_a_consumed_receipt() {
     );
     assert_ne!(observed, ConsumerDisposition::Consumed);
 }
+
+#[test]
+fn closed_native_endpoint_does_not_skip_independent_deliver_retirement() {
+    use super::{Direction, NativeRouteKey};
+    use keld_ipc::link::{AppLinkDeadlines as _, read_frame};
+
+    let (mut handle, mut peer, _guardian, _window) =
+        super::super::tests::initial_ready_router_with_window_loop();
+    peer.set_app_link_deadlines(Some(std::time::Duration::from_secs(3)))
+        .expect("socket deadline");
+    let caller = active_caller(&handle);
+    let (mut session, outcomes) = availability_session();
+    let key = NativeRouteKey {
+        webview: 1,
+        navigation: 1,
+        message: 1,
+    };
+    for direction in [Direction::RendererToMain, Direction::MainToRenderer] {
+        session
+            .ledger
+            .reserve(direction, key, &caller, 0)
+            .expect("independent lane");
+    }
+    let slot = Direction::MainToRenderer.index();
+    session.ledger.data[slot]
+        .as_mut()
+        .expect("Deliver lane")
+        .pending_reply = Some(CorrelationId(83));
+    drop(outcomes);
+    let state = Arc::new(Mutex::new(session));
+    handle.compat = Some(Arc::clone(&state));
+    let mut current = handle.current.lock().expect("current role");
+    assert!(
+        handle
+            .retire_compat_locked(current.as_mut().expect("active"))
+            .is_err()
+    );
+    let (header, _bytes) = read_frame(&mut peer).expect("Deliver terminal still written");
+    assert_eq!(
+        (header.kind, header.channel, header.corr),
+        (
+            FrameKind::Reply,
+            keld_ipc::channel_table::COMPAT_CONTROL.id(),
+            CorrelationId(83)
+        )
+    );
+    let state = state
+        .lock()
+        .expect("ledger retained pending physical drain");
+    assert_eq!(
+        state.ledger.data[slot]
+            .as_ref()
+            .expect("charge retained")
+            .pending_reply,
+        None
+    );
+}

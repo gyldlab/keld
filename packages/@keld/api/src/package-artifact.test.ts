@@ -338,7 +338,10 @@ console.log(JSON.stringify({
       new TextDecoder().decode(negativeInstall.stderr),
     ).toBe(0);
     expect(existsSync(join(negative, "node_modules/@keld/kipc"))).toBe(false);
-    writeFileSync(join(negative, "probe.mjs"), readFileSync(probe));
+    writeFileSync(
+      join(negative, "probe.mjs"),
+      'import "@keld/api";\nimport "@keld/api/internal/link";\nimport "@keld/api/runtime-preload";\n',
+    );
     for (const runtime of ["bun", "node"]) {
       const negativeImport = Bun.spawnSync([runtime, "probe.mjs"], {
         cwd: negative,

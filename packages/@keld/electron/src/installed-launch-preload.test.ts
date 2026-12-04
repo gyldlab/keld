@@ -148,3 +148,12 @@ test("a conflicting resourcesPath prevents every process-property write", () => 
   expect(Object.hasOwn(target.versions, "electron")).toBe(false);
   expect(Reflect.get(target, "resourcesPath")).toBe("/foreign");
 });
+
+test("a missing Electron fact on a non-extensible versions object refuses before all process writes", () => {
+  const target = { versions: Object.preventExtensions({}) };
+  expect(() =>
+    installMainProcessFacts(target, { resourcesPath: record.resourcesRoot }),
+  ).toThrow("KELD-COMPAT-014");
+  expect(Object.keys(target)).toEqual(["versions"]);
+  expect(Object.keys(target.versions)).toEqual([]);
+});

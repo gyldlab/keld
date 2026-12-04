@@ -457,10 +457,23 @@ pub fn decode_wv_link_for_mode(
     // A serde error can quote a caller-controlled JSON key. Never derive a
     // privileged rejection code from its displayed text; payload overflow is
     // recorded by the bounded visitor and classified below instead.
-    let raw: RawCompatEnvelope =
-        serde_json::from_slice(input).map_err(|_| WvLinkRejectReason::MalformedEnvelope)?;
+    let raw = decode_named_compat(input)?;
     decode_raw_compat(raw, input.len())
 }
+fn decode_named_compat(input: &[u8]) -> Result<RawCompatEnvelope, WvLinkRejectReason> {
+    // Serde's struct decoder also accepts positional sequences. This private
+    // protocol requires a JSON object; keep the existing bounded field visitors.
+    if input
+        .iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())
+        != Some(b'{')
+    {
+        return Err(WvLinkRejectReason::MalformedEnvelope);
+    }
+    serde_json::from_slice(input).map_err(|_| WvLinkRejectReason::MalformedEnvelope)
+}
+
 fn local_fields_absent(raw: &RawCompatEnvelope) -> bool {
     matches!(
         (&raw.call, &raw.method, &raw.args, &raw.methods),
@@ -795,8 +808,7 @@ pub fn decode_app_wv_link(input: &[u8]) -> Result<AppWvLinkEnvelope, WvLinkRejec
     if input.len() > MAX_APP_WV_LINK_ENVELOPE_LEN {
         return Err(WvLinkRejectReason::MalformedEnvelope);
     }
-    let raw: RawCompatEnvelope =
-        serde_json::from_slice(input).map_err(|_| WvLinkRejectReason::MalformedEnvelope)?;
+    let raw = decode_named_compat(input)?;
     if raw.v == 2 {
         return decode_raw_compat(raw, input.len()).map(AppWvLinkEnvelope::Transport);
     }

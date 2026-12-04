@@ -98,7 +98,13 @@ const FIX =
  */
 function plan(fact: Fact): Plan {
   const existing = Object.getOwnPropertyDescriptor(fact.owner, fact.name);
-  if (existing === undefined) return { fact, write: true };
+  if (existing === undefined) {
+    if (!Object.isExtensible(fact.owner))
+      throw new Error(
+        `KELD-COMPAT-014: ${fact.label} is absent but its owner is not extensible. ${FIX}`,
+      );
+    return { fact, write: true };
+  }
   const sameValue = "value" in existing && existing.value === fact.value;
   if (!sameValue) {
     throw new Error(

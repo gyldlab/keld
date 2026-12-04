@@ -412,6 +412,10 @@ def cleanup_verified_roles(evidence: Evidence, install_root: pathlib.Path) -> No
     A partial unproven chain is recorded as a blocker, not guessed or killed.
     """
     witnesses = list(reversed(evidence.owned_roles))
+    if not witnesses:
+        evidence.record(step="failure-cleanup-unverified", observed_roles=0,
+                        reason="no complete owned chain was observed")
+        return
     for signo in (signal.SIGTERM, signal.SIGKILL):
         for fact in witnesses:
             if not pathlib.Path(fact.executable).is_relative_to(install_root):
@@ -436,7 +440,8 @@ def cleanup_verified_roles(evidence: Evidence, install_root: pathlib.Path) -> No
             except RuntimeError:
                 retired = False  # Bounded observation may recover; unknown is not gone.
             if retired:
-                evidence.record(step="failure-cleanup-retired", observed_roles=len(witnesses))
+                evidence.record(step="failure-cleanup-retired", observed_roles=len(witnesses),
+                                scope="previously witnessed process births only")
                 return
             time.sleep(0.05)
     remaining = []
@@ -713,20 +718,32 @@ def ready_snapshot(directory: pathlib.Path) -> dict[str, tuple[int, int, int, in
     return result
 
 
+def ready_leaf_identity(leaf: pathlib.Path) -> tuple[int, int, int, int] | None:
+    try:
+        metadata = leaf.lstat()
+    except FileNotFoundError:
+        return None
+    require(stat.S_ISREG(metadata.st_mode), "non-regular Ready witness")
+    return (metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns, metadata.st_size)
+
+
 def wait_ready_echo(evidence: Evidence, role: ProcessFact, directory: pathlib.Path,
                     nonce: str, before: dict[str, tuple[int, int, int, int]], phase: str) -> None:
     leaf = directory / f"{role.pid}.json"
+    seconds, microseconds = (int(part) for part in role.start.split("."))
+    birth_ns = seconds * 1_000_000_000 + microseconds * 1_000
     deadline = time.monotonic() + PROCESS_TIMEOUT
     while time.monotonic() < deadline:
         require(current_exact_role(role), f"{phase}: Bun exited before the Ready/echo witness")
-        identity = ready_snapshot(directory).get(leaf.name)
-        if identity is not None and identity != before.get(leaf.name):
+        identity = ready_leaf_identity(leaf)
+        if identity is not None and identity != before.get(leaf.name) and identity[2] >= birth_ns:
             require(identity[3] <= 1024, "Ready witness exceeded 1 KiB")
             value = json.loads(leaf.read_bytes())
-            require(ready_snapshot(directory).get(leaf.name) == identity, "Ready witness changed during read")
+            require(ready_leaf_identity(leaf) == identity, "Ready witness changed during read")
             require(value == {"nonce": nonce, "pid": role.pid, "ready": True,
                               "echo": {"message": "keld", "count": 1}},
                     "stale or invalid authenticated Ready/echo witness")
+            require(current_exact_role(role), f"{phase}: Bun exited during Ready witness observation")
             evidence.record(step=phase + "-ready-echo-before-quit", role=asdict(role), witness=value)
             return
         time.sleep(0.05)  # Poll a fresh atomic witness, never pass from elapsed time.

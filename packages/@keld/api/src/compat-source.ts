@@ -161,7 +161,10 @@ export class CompatSource implements MirrorSource<CompatFact> {
     | undefined {
     if (this.#ended) return undefined;
     let selected: DocumentObservation | undefined;
-    for (const record of stateMapValues(this.#documents)) {
+    const records = stateMapValues(this.#documents);
+    for (let index = 0; index < records.length; index++) {
+      const record = records[index];
+      if (record === undefined) continue;
       if (
         record.windowId !== ref.id ||
         record.incarnation !== ref.incarnation ||

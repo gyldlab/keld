@@ -51,7 +51,14 @@ fn missing_original_source_and_oversize_preflight_are_correlated_nonfatal_withou
         (22, "x".repeat(8193)),
     ] {
         fixture.call(&WindowRequest::LoadUrl { window, uri }, corr)?;
-        fixture.error(corr, "KELD-CORE-051")?;
+        let error = fixture.error_detail(corr, "KELD-CORE-051")?;
+        if corr == 22 {
+            assert!(
+                error
+                    .message
+                    .contains("exceeds the bounded original-load request size")
+            );
+        }
         assert!(
             fixture.commands.try_recv().is_err(),
             "preflight refusal enqueues no native command"

@@ -297,6 +297,7 @@ const NATIVE_SCHEMAS: Readonly<Record<NativeEnumName, NativeSchema>> = {
     DestroyOriginalDocument: {
       window: "WindowRef",
       document_generation: "u32",
+      close_seq: "u64",
     },
   },
   WindowResponse: {
@@ -1912,6 +1913,8 @@ export function renderWindowCodecBinding(
   ];
   const tsType = (field: NativeField): string => {
     switch (field.rustType) {
+      case "u64":
+        return "bigint";
       case "u32":
         return "number";
       case "String":
@@ -1929,6 +1932,8 @@ export function renderWindowCodecBinding(
   const encodeField = (field: NativeField): string => {
     const value = "value." + field.name;
     switch (field.rustType) {
+      case "u64":
+        return "encodeU64Varint(" + value + ")";
       case "u32":
         return (
           (field.name === "document_generation"
@@ -1958,6 +1963,8 @@ export function renderWindowCodecBinding(
   };
   const decodeField = (field: NativeField): string => {
     switch (field.rustType) {
+      case "u64":
+        return "decodeU64Varint(wireBytes, at)";
       case "u32":
         return (
           (field.name === "document_generation"
@@ -2027,7 +2034,9 @@ export function renderWindowCodecBinding(
         "ExtensionAt(wireBytes: Uint8Array, offset: number): [" +
         name +
         "Extension, number] {",
-      "  const [tag, afterTag] = decodeVarint(wireBytes, offset);",
+      "  const tagRecord = decodeVarint(wireBytes, offset);",
+      "  const tag = tagRecord[0];",
+      "  const afterTag = tagRecord[1];",
       "  switch (tag) {",
     );
     for (const [index, variant] of suffix.entries()) {
@@ -2037,14 +2046,13 @@ export function renderWindowCodecBinding(
       );
       for (const field of variant.fields) {
         output.push(
-          "      const [" +
+          "      const decoded_" +
             field.name +
-            ", next_" +
-            field.name +
-            "] = " +
+            " = " +
             decodeField(field) +
             ";",
-          "      at = next_" + field.name + ";",
+          "      const " + field.name + " = decoded_" + field.name + "[0];",
+          "      at = decoded_" + field.name + "[1];",
         );
       }
       output.push(

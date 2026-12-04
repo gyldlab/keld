@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:1d12fb54f4d7a65334eeb37fb5ddf162113a5cf2485440b0f18372340b2986be
+// @keld/kipc-transport sha256:47f3837fe3773ad42a909294f0074820984462fd6996096eaddcd55cb342ec53
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -506,6 +506,13 @@ export const stateFreeze: <T>(value: T) => Readonly<T> = intrinsicFreeze;
 /** @internal Define an own framework property without application hooks. */
 export const stateDefineProperty: typeof Object.defineProperty =
   intrinsicDefineProperty;
+/** @internal Read an optional own-data Source property without inherited hooks. */
+export function stateOwnData<T extends object, K extends keyof T & string>(
+  value: T | undefined,
+  name: K,
+): T[K] | undefined {
+  return stateErrorData(value, name) as T[K] | undefined;
+}
 /** @internal Construct Source-owned state with the captured native constructor. */
 export function stateMap<K, V>(): Map<K, V> {
   return new IntrinsicMap<K, V>();

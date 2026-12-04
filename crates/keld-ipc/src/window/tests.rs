@@ -350,6 +350,7 @@ fn window_requests_match_shared_vectors() {
             WindowRequest::DestroyOriginalDocument {
                 window: WINDOW,
                 document_generation: 5,
+                close_seq: 300,
             },
         ),
         (
@@ -407,8 +408,14 @@ fn window_responses_match_shared_vectors() {
 
 #[test]
 fn window_payloads_reject_unknown_discriminants_and_invalid_scalar_values() {
+    // Tag 10 is DocumentRecovered: this is a truncated known event.
     assert!(matches!(
         decode::<WindowEvent>(&[10]),
+        Err(IpcError::Codec(_))
+    ));
+    // Tag 0x7f is unassigned: reject an actually unknown event discriminant.
+    assert!(matches!(
+        decode::<WindowEvent>(&[0x7f]),
         Err(IpcError::Codec(_))
     ));
     assert!(matches!(
@@ -522,13 +529,21 @@ fn original_document_destroy_keeps_its_selector_and_generic_destroy_bytes() {
     let a = WindowRequest::DestroyOriginalDocument {
         window: WINDOW,
         document_generation: 5,
+        close_seq: 300,
     };
     let b = WindowRequest::DestroyOriginalDocument {
         window: WINDOW,
         document_generation: 6,
+        close_seq: 301,
     };
-    assert_eq!(encode(&a).expect("original A selector"), [8, 7, 0xac, 2, 5]);
-    assert_eq!(encode(&b).expect("original B selector"), [8, 7, 0xac, 2, 6]);
+    assert_eq!(
+        encode(&a).expect("original A selectors"),
+        [8, 7, 0xac, 2, 5, 0xac, 2]
+    );
+    assert_eq!(
+        encode(&b).expect("original B selectors"),
+        [8, 7, 0xac, 2, 6, 0xad, 2]
+    );
     assert_eq!(
         encode(&WindowRequest::Destroy { window: WINDOW }).expect("generic contract unchanged"),
         [5, 7, 0xac, 2]
