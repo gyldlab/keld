@@ -76,6 +76,22 @@ LifecycleLink.connect = (async (
         selected.onOpenFileRequested?.(current, "/private/tmp/replay.drawio");
       }
       selected.onReady();
+      if (mode === "listener-enroll-during-flush") {
+        selected.onOpenFileRequested?.(
+          current,
+          "/private/tmp/reentrant-first.drawio",
+        );
+        selected.onReopenRequested?.(current);
+        selected.onOpenFileRequested?.(
+          current,
+          "/private/tmp/reentrant-second.drawio",
+        );
+      }
+      if (mode === "full-data-quit-before-live-activate") {
+        // Retain one pre-enrollment reopen through the first delivery pass.
+        // Later activate enrollment makes it eligible and schedules a drain.
+        selected.onReopenRequested?.(current);
+      }
       if (mode === "same-drain" || mode === "same-drain-retired") {
         selected.onQuitRequested?.(session as unknown as LifecycleLink);
         selected.onQuitRequested?.(session as unknown as LifecycleLink);
@@ -106,18 +122,29 @@ const { app } = await import("../src/app.ts");
 const { captureOriginalWindowQuitScope } = await import("../../api/src/app.ts");
 let before = 0;
 let nested: Promise<void> | undefined;
+const controlOrder: string[] = [];
 app.on("before-quit", (event: unknown) => {
   before++;
+  if (mode === "full-data-quit-before-live-activate") controlOrder.push("quit");
   nested = app.quit();
   if (
     mode === "veto" ||
     mode === "same-drain-intents-quit-veto" ||
     mode === "capacity-byte-quit-veto" ||
-    mode === "capacity-record-quit-veto"
+    mode === "capacity-record-quit-veto" ||
+    mode === "full-data-quit-before-live-activate"
   )
     (event as { preventDefault(): void }).preventDefault();
 });
 const sameDrainEffects: unknown[] = [];
+if (mode === "listener-enroll-during-flush") {
+  app.on("activate", () => {
+    sameDrainEffects.push(["activate"]);
+    app.on("open-file", (_event: unknown, path: unknown) => {
+      sameDrainEffects.push(["open-file", path]);
+    });
+  });
+}
 function registerIntentListeners() {
   app.on("activate", (_event: unknown, visible: unknown) => {
     assert.equal(app.isReady(), true);
@@ -158,6 +185,44 @@ if (mode === "same-drain-intents-ended-after-ready")
 // The Ready continuations precede the single deferred intent delivery task.
 if (mode !== "pre-ready")
   await new Promise<void>((resolve) => setImmediate(resolve));
+if (mode === "listener-enroll-during-flush") {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(sameDrainEffects, [
+    ["activate"],
+    ["open-file", "/private/tmp/reentrant-first.drawio"],
+    ["open-file", "/private/tmp/reentrant-second.drawio"],
+  ]);
+}
+if (mode === "full-data-quit-before-live-activate") {
+  const current = session as unknown as LifecycleLink;
+  app.on("activate", () => {
+    controlOrder.push("activate");
+  });
+  // The first retained reopen is now eligible and has a scheduled flush, but
+  // that task has not run yet. Fill the unrelated optional file budget to
+  // 1,048,575 bytes (one byte below the legal limit, including the older
+  // 8-byte reopen), then admit Quit and another live reopen in this same turn.
+  const maximum = "/" + "a".repeat(4095);
+  for (let index = 0; index < 85; index += 1)
+    handlers.onOpenFileRequested?.(current, maximum);
+  handlers.onOpenFileRequested?.(current, "/" + "b".repeat(1132));
+  assert.equal(admitted, true, "legal full optional-data queue must stay live");
+  handlers.onQuitRequested?.(current);
+  handlers.onReopenRequested?.(current);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    controlOrder,
+    ["activate", "quit", "activate"],
+    "older activation, admitted Quit veto, then live activation must keep order",
+  );
+  assert.equal(before, 1);
+  assert.equal(admitted, true, "Quit veto must preserve the live session");
+  assert.equal(requests, 0);
+  assert.equal(terminals, 0);
+  await nested;
+}
 if (mode === "same-drain-intents-quit-veto") {
   assert.deepEqual(sameDrainEffects, []);
   handlers.onQuitRequested?.(session as unknown as LifecycleLink);
@@ -183,7 +248,12 @@ if (mode === "same-drain-intents-overflow") {
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(sameDrainEffects, []);
 }
-if (mode === "optional-file-missing") {
+if (
+  mode === "listener-enroll-during-flush" ||
+  mode === "full-data-quit-before-live-activate"
+) {
+  // Assertions for these dedicated scheduler regressions run above.
+} else if (mode === "optional-file-missing") {
   const activate = (_event: unknown, visible: unknown) => {
     assert.equal(visible, false);
     sameDrainEffects.push(["activate", false]);

@@ -80,6 +80,8 @@ const modes = [
   "optional-reopen-missing",
   "capacity-byte-quit-veto",
   "capacity-record-quit-veto",
+  "full-data-quit-before-live-activate",
+  "listener-enroll-during-flush",
   "retired",
   "ended",
   "wrong-session",
