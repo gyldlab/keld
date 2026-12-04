@@ -384,13 +384,12 @@ function flushNativeIntents(): void {
   nativeIntentDeliveryReady = true;
   const session = pendingNativeSession;
   if (!session) return;
-  // Listener membership is one drain-pass boundary. A callback may add a
-  // consumer, but that newly eligible kind waits for the next pass so a later
-  // record cannot overtake an earlier retained record of the same kind.
-  const reopenEligibleAtStart = hasNativeIntentConsumer("reopen-requested");
-  const openFileEligibleAtStart = hasNativeIntentConsumer(
-    "open-file-requested",
-  );
+  // A kind that starts without a consumer, or whose earlier retained record
+  // cannot be delivered, remains blocked for this entire pass. Re-enrollment
+  // inside another callback must not allow a later record to overtake it.
+  // Independent kinds and the cancelable Quit control can still make progress.
+  let reopenBlocked = !hasNativeIntentConsumer("reopen-requested");
+  let openFileBlocked = !hasNativeIntentConsumer("open-file-requested");
   const quitEligibleAtStart = hasNativeIntentConsumer("quit-requested");
   nativeIntentFlushing = true;
   try {
@@ -426,11 +425,13 @@ function flushNativeIntents(): void {
       // Optional data event kinds have independent consumers. Preserve order
       // within each kind, but do not let an absent file-open consumer starve
       // an enrolled reopen consumer (or vice versa).
-      const eligibleAtStart =
-        intent.kind === "reopen-requested"
-          ? reopenEligibleAtStart
-          : openFileEligibleAtStart;
-      if (!eligibleAtStart || !hasNativeIntentConsumer(intent.kind)) continue;
+      const blocked =
+        intent.kind === "reopen-requested" ? reopenBlocked : openFileBlocked;
+      if (blocked || !hasNativeIntentConsumer(intent.kind)) {
+        if (intent.kind === "reopen-requested") reopenBlocked = true;
+        else openFileBlocked = true;
+        continue;
+      }
       stateMapDelete(pendingNativeIntents, record.id);
       pendingNativeBytes -= record.bytes;
       if (intent.kind === "reopen-requested") pendingNativeReopenCount -= 1;
