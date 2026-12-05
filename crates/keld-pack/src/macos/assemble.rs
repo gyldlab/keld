@@ -86,13 +86,7 @@ fn require_approved_local_target(metadata: &MacosBundleMetadata) -> Result<(), M
     Ok(())
 }
 
-fn produce_transaction<F>(
-    input: &MacosPackageInput,
-    finalize: Option<F>,
-) -> Result<ProducedMacosLocal, MacosPackError>
-where
-    F: FnOnce(&Path, &File, &[FileReceipt]) -> Result<MacosGraphCompiled, MacosPackError>,
-{
+fn validate_transaction_inputs(input: &MacosPackageInput) -> Result<(), MacosPackError> {
     require_approved_local_target(&input.metadata)?;
     input
         .metadata
@@ -105,6 +99,17 @@ where
             "sealed Bun/icon facts do not match the admitted inputs",
         ));
     }
+    Ok(())
+}
+
+fn produce_transaction<F>(
+    input: &MacosPackageInput,
+    finalize: Option<F>,
+) -> Result<ProducedMacosLocal, MacosPackError>
+where
+    F: FnOnce(&Path, &File, &[FileReceipt]) -> Result<MacosGraphCompiled, MacosPackError>,
+{
+    validate_transaction_inputs(input)?;
     let app_name = artifact_name(&input.metadata.name, "app")?;
     let dmg_name = artifact_name(&input.metadata.name, "dmg")?;
     let capture = if finalize.is_some() {
