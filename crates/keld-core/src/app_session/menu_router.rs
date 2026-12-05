@@ -583,7 +583,7 @@ impl MenuWriteFailure {
         }
         match (retirement, router.link_failed(attempt)) {
             (Ok(()), Ok(())) => {
-                eprintln!("{primary}");
+                let _ = writeln!(std::io::stderr().lock(), "{primary}");
                 Ok(())
             }
             (retirement, recovery) => {

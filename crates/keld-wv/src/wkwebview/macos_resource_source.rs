@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
@@ -560,6 +560,25 @@ impl AdmittedWebAppSource {
     }
 }
 
+// Retry one interrupted syscall, without starting a new operation or ignoring
+// the existing reader cancellation. A second interruption remains an I/O error.
+fn read_with_one_interrupt_retry(
+    file: &mut File,
+    buffer: &mut [u8],
+    cancelled: &AtomicBool,
+) -> Result<usize, ResourceSourceError> {
+    match file.read(buffer) {
+        Ok(count) => Ok(count),
+        Err(error) if error.kind() == ErrorKind::Interrupted => {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(ResourceSourceError::Cancelled);
+            }
+            file.read(buffer).map_err(|_| ResourceSourceError::Io)
+        }
+        Err(_) => Err(ResourceSourceError::Io),
+    }
+}
+
 // The worker's existing admitted result allocation is the read buffer. The
 // one-byte stack probe detects growth without reserving any extra retained byte.
 fn read_verified_file(
@@ -581,9 +600,8 @@ fn read_verified_file(
         let end = read_bytes
             .checked_add((64 * 1024).min(checked_size - read_bytes))
             .ok_or(ResourceSourceError::SourceChanged)?;
-        let count = file
-            .read(&mut result[read_bytes..end])
-            .map_err(|_| ResourceSourceError::Io)?;
+        let count =
+            read_with_one_interrupt_retry(&mut file, &mut result[read_bytes..end], cancelled)?;
         if count == 0 {
             break;
         }
@@ -599,11 +617,7 @@ fn read_verified_file(
     }
     if read_bytes == checked_size {
         let mut overrun = [0_u8; 1];
-        if file
-            .read(&mut overrun)
-            .map_err(|_| ResourceSourceError::Io)?
-            != 0
-        {
+        if read_with_one_interrupt_retry(&mut file, &mut overrun, cancelled)? != 0 {
             return Err(ResourceSourceError::SourceChanged);
         }
     }

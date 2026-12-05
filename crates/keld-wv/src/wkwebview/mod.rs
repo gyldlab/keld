@@ -1270,7 +1270,20 @@ impl WkWebViewEngine {
                     )
                 }))
             .then_some(navigation_deadline);
-            let wake=[navigation_wake,owner_deadline,managed_windows::resource_shutdown_deadline(&views),pending_renderer_retirement_deadline(&views, &renderer_bridges)].into_iter().flatten().min();
+            // While the main owner is still draining, retirement cannot consume an
+            // expired deadline. Keep its cutoff for release_all, but do not use
+            // it to wake this turn again ahead of the main owner's next poll.
+            let now = Instant::now();
+            let can_wake = |deadline: &Instant| !terminal_requested || *deadline > now;
+            let wake = [
+                navigation_wake,
+                owner_deadline,
+                managed_windows::resource_shutdown_deadline(&views).filter(can_wake),
+                pending_renderer_retirement_deadline(&views, &renderer_bridges).filter(can_wake),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             *control_flow = wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         });
         // Tao drops its stored callback on every return, including external

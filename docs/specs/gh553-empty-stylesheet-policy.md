@@ -22,9 +22,12 @@ styling, iframe/print behavior, public release readiness or another platform.
 
 The predecessor is GH-553's `gh553-verified-csp-admission-d1.md`, immutable source
 `53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`. Its original H2 policy remains unchanged.
-GH-1404's approved installed graph/source and runtime-facts contracts retain exact
-Host/provider qualification, explicit Legacy, verified manifest, current document,
-fixed original preload, resource confinement and authenticated process ownership.
+GH-1404's [installed graph/source](gh1404-macos-installed-graph-source.md) and
+[runtime-facts](gh1404-macos-installed-original-runtime-facts.md) specifications
+retain exact Host/provider qualification, explicit Legacy, verified manifest,
+current document, fixed original preload, resource confinement and authenticated
+process ownership. Exact graph/source approval is pending; the recorded runtime-facts
+approval covers a prior revision, not the revised text.
 
 The pristine original app reached a real installed WebKit document but stopped at
 `m.insertRule`. An independent native control using the original `spin.min.js`
