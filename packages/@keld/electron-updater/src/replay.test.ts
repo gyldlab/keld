@@ -115,7 +115,9 @@ function runFixture(script: string, edit: EnvEdit = () => {}): Run {
       .split("\n")
       .find((candidate) => candidate.startsWith(prefix));
     if (found === undefined) {
-      throw new Error(`${script}: no ${prefix.trim()} line in\n${stdout}`);
+      throw new Error(
+        `${script}: no ${prefix.trim()} line (exitCode=${child.exitCode}) in\n${stdout}`,
+      );
     }
     return JSON.parse(found.slice(prefix.length)) as Record<string, unknown>;
   };
