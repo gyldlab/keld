@@ -268,7 +268,10 @@ pub(crate) fn assert_invalid_stage_is_resource_free(
     let _dev_lease = child.0.stdin.take();
     let host_pid = child.0.id();
     await_process_state(host_pid, 'T');
-    let native = watcher.spawn(host_pid, &roots, sessions.watcher_baseline(host_pid));
+    let baseline = sessions
+        .watcher_baseline(host_pid)
+        .expect("prelaunch session baseline exceeds watcher argument budget");
+    let native = watcher.spawn(host_pid, &roots, baseline);
     let mut forbidden_control = false;
     let (output, native_output) =
         observe_owned_stopped_child(child, native, EVENT_DEADLINE, || match listener.accept() {

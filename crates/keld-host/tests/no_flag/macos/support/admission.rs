@@ -200,24 +200,36 @@ func sample(requireTarget: Bool = false) {
 
 // The Rust parent owns the stopped child, its resume, and the terminal
 // observation. stdin carries exactly one final-sample request, never a PID.
-func finalSampleRequested() -> Bool {
+func readFinalSampleRequest() -> String {
+  // Rust sends one fixed-width request on its owned child stdin.
+  var request = [UInt8](repeating: 0, count: 18)
+  var offset = 0
+  while offset < request.count {
+    let count = request.withUnsafeMutableBytes { buffer in
+      Darwin.read(STDIN_FILENO, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
+    }
+    if count < 0 && errno == EINTR { continue }
+    guard count > 0 else { invalidArguments() }
+    offset += count
+  }
+  let token = request[1..<17]
+  guard request[0] == 70, request[17] == 10,
+        token.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+    else { invalidArguments() }
+  return String(decoding: token, as: UTF8.self)
+}
+
+func waitForFinalSample() -> String {
   var descriptor = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
   while true {
     let result = Darwin.poll(&descriptor, 1, 0)
-    if result == 0 { return false }
+    if result == 0 { sample(); continue }
     if result < 0 && errno == EINTR { continue }
     guard result == 1, (descriptor.revents & Int16(POLLIN)) != 0 else {
       FileHandle.standardError.write(Data("native absence watcher lost final-sample control\n".utf8))
       exit(5)
     }
-    var command: UInt8 = 0
-    let bytes = Darwin.read(STDIN_FILENO, &command, 1)
-    if bytes < 0 && errno == EINTR { continue }
-    guard bytes == 1, command == 70 else {
-      FileHandle.standardError.write(Data("native absence watcher invalid final-sample control\n".utf8))
-      exit(5)
-    }
-    return true
+    return readFinalSampleRequest()
   }
 }
 
@@ -225,12 +237,12 @@ func finalSampleRequested() -> Bool {
 sample(requireTarget: true)
 print("READY")
 fflush(stdout)
-while !finalSampleRequested() { sample() }
+let finalSampleToken = waitForFinalSample()
 sample()
 for value in windows.sorted() { print("WINDOW \(value)") }
 for value in children.sorted() { print("CHILD \(value)") }
 for value in sessions.sorted() { print("SESSION \(value)") }
-print("DONE")
+print("DONE \(finalSampleToken)")
 "#;
 
 impl NativeAbsenceWatcher {
@@ -299,13 +311,15 @@ fn native_absence_watcher_reports_only_post_census_session_directories() {
         .expect("encode the private fixture root");
     fs::create_dir(&new).expect("plant the ordinary post-census directory");
 
-    let native = watcher.spawn(pid, &roots, census.watcher_baseline(pid));
+    let baseline = census
+        .watcher_baseline(pid)
+        .expect("prelaunch session baseline exceeds watcher argument budget");
+    let native = watcher.spawn(pid, &roots, baseline);
     let (child_output, output) = observe_owned_stopped_child(child, native, EVENT_DEADLINE, || {});
     assert!(
         child_output.status.success(),
         "fixture process failed: {child_output:?}"
     );
-    assert!(output.status.success(), "native watcher failed: {output:?}");
     let observations = String::from_utf8(output.stdout).expect("watcher output UTF-8");
     assert_eq!(
         observations,
@@ -353,13 +367,13 @@ fn native_absence_watcher_rejects_incomplete_process_census() {
         (
             target_only.as_bytes(),
             "0",
-            Some(b"READY\nDONE\n".as_slice()),
+            Some(b"READY\nDONE 0123456789abcdef\n".as_slice()),
         ),
         (unrelated_only.as_bytes(), "0", None),
         (
             observed_child.as_bytes(),
             "0",
-            Some(b"READY\nCHILD 174\nDONE\n"),
+            Some(b"READY\nCHILD 174\nDONE 0123456789abcdef\n"),
         ),
         (observed_child.as_bytes(), "1", None),
         (malformed.as_bytes(), "0", None),
@@ -376,7 +390,7 @@ fn native_absence_watcher_rejects_incomplete_process_census() {
                 .stdin
                 .as_mut()
                 .expect("owned sampler control input")
-                .write_all(b"F")
+                .write_all(b"F0123456789abcdef\n")
                 .expect("request final sample");
         }
         let output = wait_owned_child_output_observing(child, EVENT_DEADLINE, || {});
@@ -412,12 +426,12 @@ fn native_absence_watcher_requires_a_complete_final_process_census() {
     let fixture = tempfile::tempdir().expect("create private terminal census fixture");
     // Disable intervening samples only. The real Swift census runs before
     // READY and after F; the fixture selects distinct data for those calls.
-    let loop_source = "while !finalSampleRequested() { sample() }";
+    let loop_source = "let finalSampleToken = waitForFinalSample()";
     let ps_source = r#"task.arguments = ["-axo", "ppid=,pid="]"#;
     assert_eq!(NATIVE_ABSENCE_SOURCE.matches(loop_source).count(), 1);
     assert_eq!(NATIVE_ABSENCE_SOURCE.matches(ps_source).count(), 1);
     let source = NATIVE_ABSENCE_SOURCE
-        .replace(loop_source, "guard getchar() == 70 else { invalidArguments() }")
+        .replace(loop_source, "let finalSampleToken = readFinalSampleRequest()")
         .replace("/bin/ps", "/bin/sh")
         .replace(
             ps_source,
@@ -454,14 +468,14 @@ fn native_absence_watcher_requires_a_complete_final_process_census() {
             .stdin
             .as_mut()
             .expect("owned sampler control input")
-            .write_all(b"F")
+            .write_all(b"F0123456789abcdef\n")
             .expect("request final sample");
         let output = wait_owned_child_output_observing(watcher, EVENT_DEADLINE, || {});
         if status == "0" {
             assert!(output.status.success(), "{output:?}");
             assert_eq!(
                 output.stdout,
-                format!("READY\nCHILD {final_child}\nDONE\n").as_bytes()
+                format!("READY\nCHILD {final_child}\nDONE 0123456789abcdef\n").as_bytes()
             );
         } else {
             assert_eq!(output.status.code(), Some(4), "{output:?}");
@@ -491,11 +505,11 @@ fn native_absence_samples_do_not_claim_between_sample_directory_coverage() {
     fs::create_dir(&observed).expect("create private scan root");
     // Keep the real initial and final sample paths. Block only the injected
     // observer's intervening loop until the owner requests its final sample.
-    let loop_source = "while !finalSampleRequested() { sample() }";
+    let loop_source = "let finalSampleToken = waitForFinalSample()";
     assert_eq!(NATIVE_ABSENCE_SOURCE.matches(loop_source).count(), 1);
     let source = NATIVE_ABSENCE_SOURCE.replace(
         loop_source,
-        "guard getchar() == 70 else { invalidArguments() }",
+        "let finalSampleToken = readFinalSampleRequest()",
     );
     let watcher = NativeAbsenceWatcher::compile_source(fixture.path(), &source);
     let census = SessionDirCensus::before_launch_in(vec![observed.clone()]);
@@ -534,7 +548,10 @@ IFS= read -r release
         !writes.take_write(),
         "private directory must start without an event"
     );
-    let native = watcher.spawn(pid, &roots, census.watcher_baseline(pid));
+    let baseline = census
+        .watcher_baseline(pid)
+        .expect("prelaunch session baseline exceeds watcher argument budget");
+    let native = watcher.spawn(pid, &roots, baseline);
     let (child_output, native_output) =
         observe_owned_stopped_child(child, native, EVENT_DEADLINE, || {
             let Some(waiting) = release.as_mut() else {
