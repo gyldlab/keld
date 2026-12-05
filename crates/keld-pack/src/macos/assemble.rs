@@ -890,9 +890,9 @@ fn attached_device(entities: &[serde_json::Value]) -> Option<String> {
 }
 
 fn recover_observed_attachment(dmg: &Path) -> Result<Option<String>, MacosPackError> {
-    let expected = dmg.to_str().ok_or_else(|| {
-        MacosPackError::new("DMG attachment recovery", "image path is not UTF-8")
-    })?;
+    let expected = dmg
+        .to_str()
+        .ok_or_else(|| MacosPackError::new("DMG attachment recovery", "image path is not UTF-8"))?;
     let output = run_with_timeout(
         command("/usr/bin/hdiutil").args(["info", "-plist"]),
         "DMG attachment recovery",
