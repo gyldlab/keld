@@ -1012,7 +1012,7 @@ impl PrimaryRouterHandle {
         // its original diagnostic; the native-event owner decides separately
         // whether recovery succeeded before reporting a terminal failure.
         if let (Some(_), Err(primary)) = (failed, &result) {
-            eprintln!("{primary}");
+            let _ = writeln!(std::io::stderr().lock(), "{primary}");
         }
         let retirement = self.retire_failed_window_write(current, failed, &result);
         result.map_err(|primary| append_app_cleanup(primary, [retirement]))
@@ -2309,7 +2309,7 @@ impl PrimaryRouterHandle {
                 owner_result,
             ]);
             if let Err(error) = &failure {
-                eprintln!("{error}");
+                let _ = writeln!(std::io::stderr().lock(), "{error}");
             }
             failure
         } else {
@@ -2395,7 +2395,11 @@ impl PrimaryRouterHandle {
             }
             #[cfg(any(target_os = "macos", test))]
             SessionEffect::OriginalLoadInterrupted(call) => {
-                eprintln!("admitted original load {} interrupted by session end; native custody drains under its existing owner", call.correlation.0);
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "admitted original load {} interrupted by session end; native custody drains under its existing owner",
+                    call.correlation.0,
+                );
             }
             SessionEffect::CloseAbandoned(close) => report_abandoned(close),
         });

@@ -1,3 +1,5 @@
+use std::io::Write as _;
+
 use super::{
     ActivePrimaryGeneration, CallError, CancelDisposition, CorrelationId, DialogFault, DialogOwner,
     DialogReplyV1, DialogSession, DialogWorkOptions, FrameKind, HostAppError, MacDialogUiOutcome,
@@ -319,7 +321,7 @@ impl PrimaryRouterHandle {
         let recovery = self.link_failed(attempt);
         match (cleanup, recovery) {
             (Ok(()), Ok(())) => {
-                eprintln!("{primary}");
+                let _ = writeln!(std::io::stderr().lock(), "{primary}");
                 Ok(())
             }
             (cleanup, recovery) => Err(super::super::append_app_cleanup(
