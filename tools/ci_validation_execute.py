@@ -1,0 +1,170 @@
+"""Fresh ordinary whole-package execution from the existing candidate router.
+
+This is a native-platform execution component, not a required-check authority.
+It neither enables new target exclusions nor admits prior results. Special
+hosted lanes and every other required check remain independently required.
+"""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import ci_validation_plan as planner
+import ci_validation_receipt as outcomes
+import ci_validation_run as native
+
+
+SCHEMA = "keld.ci-validation-package-execution/v1"
+NATIVE_PLATFORMS = {"linux": "ubuntu-latest", "darwin": "macos-latest",
+                    "win32": "windows-latest"}
+
+
+def package_inventory(inventory: bytes) -> dict:
+    """Compare binary and case identities, not just passing totals."""
+    inspected = outcomes.inspect_inventory(inventory)
+    if inspected["filtered"] or inspected["undiscovered_suites"]:
+        raise ValueError("package observation requires unfiltered ordinary inventories")
+    suites = json.loads(inventory)["rust-suites"]
+    result = {}
+    for binary, suite in suites.items():
+        entry = result.setdefault(suite["package-name"], {"suites": set(), "selected": set(),
+                                                          "ignored": set()})
+        entry["suites"].add((binary, suite["kind"], suite["binary-name"]))
+    for group in ("selected", "ignored"):
+        for case in inspected[group]:
+            binary = case["binary_id"]
+            result[suites[binary]["package-name"]][group].add((binary, case["test_name"]))
+    return result
+
+
+def completed(directory: Path, identity: dict, *, allow_empty: bool):
+    """Reconcile a freshly produced receipt against its actual native reports."""
+    receipt = json.loads((directory / "receipt.json").read_text(encoding="utf-8"))
+    if (receipt["schema"] != native.SCHEMA or receipt["invocation"]["candidate"] != identity
+            or receipt["native_exit_code"] != 0 or receipt["reuse"]["admissible"] is not False):
+        raise ValueError("unexpected candidate or incomplete fresh invocation")
+    for name in ("inventory.json", "junit.xml", "reporting.toml"):
+        if receipt["artifacts"][name] != native.digest(directory / name):
+            raise ValueError("fresh native report changed: " + name)
+    inventory = (directory / "inventory.json").read_bytes()
+    verified = outcomes.reconcile(inventory, (directory / "junit.xml").read_bytes(),
+                                  0, allow_empty=allow_empty)
+    if receipt["outcomes"] != verified:
+        raise ValueError("receipt disagrees with its native reports")
+    return receipt, package_inventory(inventory)
+
+
+def routed_packages(plan: dict, platform: str) -> list[str]:
+    if (plan["schema"] != planner.SCHEMA or plan["mode"] != "packages"
+            or plan["router_source"] != "existing-router" or plan["result_reuse"] != "unsupported"):
+        raise ValueError("execution supports the existing package route only")
+    names = []
+    for unit in plan["units"]:
+        package = unit["package"]
+        if (unit["kind"] != "rust-nextest" or unit["target"] != {"kind": "all", "name": "*"}
+                or not planner.IDENTIFIER.fullmatch(package)):
+            raise ValueError("unexpected whole-package execution unit")
+        if platform in unit["platforms"]:
+            names.append(package)
+    if len(names) != len(set(names)):
+        raise ValueError("duplicate routed package")
+    return sorted(names)
+
+
+def existing_route_packages(plan: dict, platform: str) -> list[str]:
+    """Require exact agreement with the existing router, retaining its order."""
+    selected = routed_packages(plan, platform)
+    router = plan["preserved_router"]
+    if router["rust"] != "true" or platform not in json.loads(router["check_os"]):
+        raise ValueError("no applicable ordinary package lane on this native platform")
+    key = "ubuntu_packages" if platform == "ubuntu-latest" else "packages"
+    expected = router[key].split()
+    if not expected or sorted(expected) != selected:
+        raise ValueError("ordinary package units disagree with the existing route")
+    return expected
+
+
+def run_packages(root, destination, identity, names, *, xvfb_for, baseline=None):
+    """Run every supplied whole package fresh; propagate the first native failure."""
+    entries = []
+    empty = {"suites": set(), "selected": set(), "ignored": set()}
+    for package in names:
+        if native.candidate(root) != identity:
+            raise ValueError("candidate changed between fresh invocations")
+        package_path = destination / "packages" / package
+        status = native.run(root, ["--locked", "-p", package], output=package_path,
+                            allow_empty=True, xvfb=xvfb_for(package))
+        if status:
+            return status, entries
+        receipt, actual = completed(package_path, identity, allow_empty=True)
+        if set(actual) - {package}:
+            raise ValueError("native inventory contains an unexpected package: " + package)
+        if baseline is not None and actual.get(package, empty) != baseline.get(package, empty):
+            raise ValueError("full/package inventory mismatch: " + package)
+        entries.append({"package": package, "receipt_sha256": native.digest(package_path / "receipt.json"),
+                        "counts": receipt["outcomes"]["counts"], "seconds": receipt["seconds"]})
+    return 0, entries
+
+
+def execute(root: Path, comparison: dict, output: Path | None) -> int:
+    started = time.monotonic()
+    root = root.resolve()
+    platform = NATIVE_PLATFORMS.get(sys.platform)
+    if platform is None:
+        raise ValueError("unsupported native package execution platform")
+    identity = native.candidate(root)
+    if identity["dirty"]:
+        raise ValueError("package execution requires a clean checkout")
+    plan = planner.build_plan(root, **comparison)
+    if (plan["candidate"]["tested_commit"] != identity["commit"]
+            or plan["candidate"]["tested_tree"] != identity["committed_tree"]
+            or native.candidate(root) != identity):
+        raise ValueError("package plan does not match execution candidate")
+    names = existing_route_packages(plan, platform)
+    destination = native.allocate_output(root, native.output_path(root, output))
+    plan_file = destination / "plan.json"
+    native.write_json(plan_file, plan)
+    plan_hash = native.digest(plan_file)
+    status, entries = run_packages(
+        root, destination, identity, names,
+        xvfb_for=lambda name: platform == "ubuntu-latest" and name == "keld-host")
+    if status:
+        return status
+    if (native.candidate(root) != identity or native.digest(plan_file) != plan_hash
+            or [entry["package"] for entry in entries] != names):
+        raise ValueError("candidate, plan or completed package set changed")
+    report = {
+        "schema": SCHEMA, "role": "fresh-existing-whole-package-route",
+        "required_check_authority": False, "candidate": identity,
+        "platform": platform, "plan_sha256": plan_hash, "packages": entries,
+        "counts": {"passed": sum(row["counts"]["passed"] for row in entries),
+                   "ignored": sum(row["counts"]["ignored"] for row in entries)},
+        "elapsed_seconds": time.monotonic() - started,
+        "reuse": {"admissible": False, "reason": "fresh native execution only"},
+    }
+    native.write_json(destination / "execution.json", report)
+    print(json.dumps({"required_check_authority": False, "counts": report["counts"]},
+                     sort_keys=True))
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    native.add_comparison_arguments(parser)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    comparison = native.comparison_from_options(args)
+    if comparison is None:
+        raise ValueError("explicit candidate comparison is required")
+    return execute(Path.cwd(), comparison, args.output)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        print(f"ci-validation-execute: {error}; no completed package report", file=sys.stderr)
+        sys.exit(1)

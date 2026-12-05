@@ -353,14 +353,7 @@ function checkWebkitgtkAptCache(
 
 /** B3: only protected-main push may save any reviewed Cargo build cache. */
 function checkB3RustCacheWritePolicy(stepsByJob: Map<string, Mapping[]>): void {
-  const owners = new Set([
-    "check",
-    "windows-media",
-    "doctest",
-    "linux-gui-smoke",
-    "msrv",
-    "deny",
-  ]);
+  const owners = new Set(["check", "windows-media", "linux-gui-smoke", "deny"]);
   const withFailureCache = new Set([
     "check",
     "windows-media",
@@ -916,9 +909,7 @@ const rustToolchainInstallerJobs = new Set([
   "macos-gui",
   "macos-router",
   "windows-media",
-  "doctest",
   "linux-gui-smoke",
-  "msrv",
   "deny",
   "hygiene",
   "mermaid",
@@ -934,7 +925,7 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_RESULT_CHECK: "${{ needs.check.result }}",
   KELD_RESULT_BUN: "${{ needs['bun-test'].result }}",
   KELD_RESULT_GUI: "${{ needs['linux-gui-smoke'].result }}",
-  KELD_RESULT_MSRV: "${{ needs.msrv.result }}",
+  KELD_RESULT_MSRV: "${{ needs.check.result }}",
   KELD_RESULT_DENY: "${{ needs.deny.result }}",
   KELD_RESULT_SECRETS: "${{ needs.secrets.result }}",
   KELD_RESULT_HYGIENE: "${{ needs.hygiene.result }}",
@@ -962,7 +953,7 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_ROUTE_RUST_DOCUMENTATION_ONLY:
     "${{ needs.changes.outputs.rust_documentation_only }}",
   KELD_ROUTE_CHECK_OS: "${{ needs.changes.outputs.check_os }}",
-  KELD_RESULT_DOCTEST: "${{ needs.doctest.result }}",
+  KELD_RESULT_DOCTEST: "${{ needs.check.result }}",
   KELD_ROUTE_DOCTEST: "${{ needs.changes.outputs.doctest }}",
   KELD_RESULT_MEDIA: "${{ needs['windows-media'].result }}",
   KELD_ROUTE_MEDIA:
@@ -980,7 +971,7 @@ const reviewedRequiredMacosBindings = {
   KELD_MACOS_INVENTORY_3: "${{ needs['macos-gui'].outputs.inventory_3 }}",
 };
 const reviewedRequiredMacosRun =
-  'tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER" "$KELD_MACOS_INVENTORY_1" "$KELD_MACOS_INVENTORY_2" "$KELD_MACOS_INVENTORY_3"';
+  'tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER" "$KELD_MACOS_INVENTORY_1" "$KELD_MACOS_INVENTORY_2" "$KELD_MACOS_INVENTORY_3" "$KELD_ROUTE_WORKSPACE" "$KELD_ROUTE_DOCTEST"';
 const reviewedRequiredRun =
   [
     "tools/ci_required.sh test",
@@ -1864,7 +1855,9 @@ export function checkWorkflowSecurity(source: string): void {
     "macos-gui":
       "90dab3699074455390140d5df750d37b7ad40e9e8eab6eea9973c33916f338b8",
     "macos-router":
-      "0f1ece585bb71c50f960f350c04d3f08ac1ed1eb07f2010b8229d359459221da",
+      "c07d897fea872b06bf3096664da3d12faf043311740128549bfc4330e69e9e21",
+    "workspace-contracts":
+      "c5fe077760130c05d941cbc2424a55f1dd50f9bbbb8fc635e51313b18b8d1961",
   })) {
     if (
       !jobs[name] ||
@@ -1913,7 +1906,6 @@ export function checkWorkflowSecurity(source: string): void {
     "check",
     "bun-test",
     "linux-gui-smoke",
-    "msrv",
     "deny",
     "secrets",
     "hygiene",
@@ -1923,7 +1915,6 @@ export function checkWorkflowSecurity(source: string): void {
     "codeql-actions",
     "dependency-review",
     "workspace-contracts",
-    "doctest",
     "windows-media",
     "macos-gui",
     "macos-router",
@@ -2089,7 +2080,7 @@ export function checkWorkflowSecurity(source: string): void {
     fmt: "5021013ee751a651b110df9c3f45d96425b8a51ca5f6b7e13ce107c4a0042ea9",
     "windows-media":
       "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
-    check: "965fcfc88f5b876dd631569ab2b0cd6229a99e721abb70465afeddc989c4c1b1",
+    check: "4c37b5506decde8ef3db0285b8b2b059674160ed7d899a66631eda13797bbee0",
     "codeql-rust":
       "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
     "codeql-javascript-typescript":

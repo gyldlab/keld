@@ -1,4 +1,4 @@
-"""Consumer input contract used only through the shared CI router.
+"""Consumer input contract shared by the CI router and validation planner.
 
 tools/ci-inputs.json owns the reviewed consumer scopes: which changed inputs select
 which gates, and which reader sources implement each consumer. The contract is
@@ -16,6 +16,8 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+
+import ci_validation_plan
 
 SCHEMA = "keld.ci-inputs/v2"
 RETIRED_DIGEST_KEYS = ("sha256", "membership_sha256")
@@ -60,6 +62,15 @@ def tree_paths(root: Path, revision: str) -> set[str]:
     return {item.decode("utf-8", "strict") for item in data.split(b"\0") if item}
 
 
+def require_observable_index(root: Path) -> None:
+    """Reject index hints that can conceal source changes from a candidate check."""
+    entries = subprocess.check_output(["git", "ls-files", "-v", "-z"], cwd=root)
+    for entry in entries.split(b"\0"):
+        # -v uses lowercase for assume-unchanged; S marks skip-worktree.
+        if entry and (entry[:1].islower() or entry[:1] == b"S"):
+            raise ValueError("candidate index uses assume-unchanged or skip-worktree flags")
+
+
 def load(root: Path) -> dict:
     data = json.loads((root / "tools/ci-inputs.json").read_text(encoding="utf-8"))
     if isinstance(data, dict) and data.get("schema") == "keld.ci-inputs/v1":
@@ -87,6 +98,7 @@ def load(root: Path) -> dict:
         if retired:
             raise ValueError(f"rust_source_census still records {', '.join(retired)}; CI-INPUTS-V1-RETIRED: "
                              "membership is compared against the base tree, delete the entry (GH-1275)")
+    ci_validation_plan.validate_contract(data)
     return data
 
 
