@@ -53,19 +53,53 @@ function Run-Case([string]$name, [string]$policy, [bool]$syntaxOnly, [int]$expec
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     $start.CreateNoWindow = $true
+    $timeoutMs = 20000
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     $child = [Diagnostics.Process]::Start($start)
-    $stdout = $child.StandardOutput.ReadToEnd()
-    $stderr = $child.StandardError.ReadToEnd()
-    if (-not $child.WaitForExit(20000)) {
-        $child.Kill()
-        throw ('Preflight child timed out: '+$name)
+    $captureComplete = $false
+    try {
+        # Read both pipes while the child runs. Exit and EOF share one budget:
+        # even a pipe still held open after child exit must not block this test.
+        $stdoutTask = $child.StandardOutput.ReadToEndAsync()
+        $stderrTask = $child.StandardError.ReadToEndAsync()
+        $drains = [System.Threading.Tasks.Task[]]@($stdoutTask, $stderrTask)
+        $remaining = [int][Math]::Max(0, ($timeoutMs - $clock.ElapsedMilliseconds))
+        if ($remaining -eq 0 -or -not $child.WaitForExit($remaining)) {
+            throw ('Preflight child timed out: '+$name)
+        }
+        $remaining = [int][Math]::Max(0, ($timeoutMs - $clock.ElapsedMilliseconds))
+        if ($remaining -eq 0 -or -not [System.Threading.Tasks.Task]::WaitAll($drains, $remaining)) {
+            throw ('Preflight child output timed out: '+$name)
+        }
+        $result = $stdoutTask.GetAwaiter().GetResult() + [Environment]::NewLine + $stderrTask.GetAwaiter().GetResult()
+        $exitCode = $child.ExitCode
+        $captureComplete = $true
+    } finally {
+        if (-not $captureComplete) {
+            # Preserve the original failure. Cleanup owns only this exact
+            # process and never waits for capture tasks after their deadline.
+            try {
+                if (-not $child.HasExited) {
+                    $child.Kill()
+                }
+            } catch {
+                Write-Warning ('Preflight child termination not confirmed: '+$name) -WarningAction Continue
+            }
+            try {
+                if (-not $child.WaitForExit(2000)) {
+                    Write-Warning ('Preflight child exit not confirmed: '+$name) -WarningAction Continue
+                }
+            } catch {
+                Write-Warning ('Preflight child exit could not be observed: '+$name) -WarningAction Continue
+            }
+        }
+        $child.Dispose()
     }
-    $result = $stdout + [Environment]::NewLine + $stderr
-    if ($child.ExitCode -ne $expectedExit -or $result -notmatch [regex]::Escape($expectedText)) {
-        throw ('Case '+$name+' expected exit '+$expectedExit+', got '+$child.ExitCode+': '+$result.Substring(0,[Math]::Min($result.Length,700)))
+    if ($exitCode -ne $expectedExit -or $result -notmatch [regex]::Escape($expectedText)) {
+        throw ('Case '+$name+' expected exit '+$expectedExit+', got '+$exitCode+': '+$result.Substring(0,[Math]::Min($result.Length,700)))
     }
     $script:caseCount++
-    Write-Output ('R78_CASE_PASS '+$name+' exit='+$child.ExitCode)
+    Write-Output ('R78_CASE_PASS '+$name+' exit='+$exitCode)
 }
 $goodJson = $fixture | ConvertTo-Json -Depth 4
 $good = Save-Case 'closed-policy' $goodJson
