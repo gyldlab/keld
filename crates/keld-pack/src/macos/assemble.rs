@@ -1265,8 +1265,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        MacosPackError, ToolOutput, attached_device, finish_dmg_checks, valid_disk_device,
-        verify_signature_facts,
+        MacosPackError, ToolOutput, attached_device, finish_dmg_checks, observed_image_path_matches,
+        valid_disk_device, verify_signature_facts,
     };
 
     #[test]
