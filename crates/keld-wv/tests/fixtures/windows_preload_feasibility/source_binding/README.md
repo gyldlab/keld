@@ -122,13 +122,24 @@ complete payload remained fixed, and the actual sink lost the second and third
 values. The annotation mutation catches a wrong manual corpus expectation;
 it is not a production classifier mutation.
 
-Both healthy suites then passed again, exits 0. The original deliberate failure
-output and recovery are preserved in
-`evidence/20261104T234229Z-source-checks.txt`. PowerShell's stderr conversion
-inserts RemoteException text between some Python output lines; the named
-assertion, test count and child exit status are retained. Temporary test
-directories are scoped beneath this directory and removed on completion.
-No native windows, application profiles or GUI resources are created here.
+Both healthy suites then passed again, exits 0. The tracked transcript,
+`evidence/20261104T234229Z-source-checks.txt`, records the deliberate failure
+output and recovery. PowerShell's stderr conversion inserts RemoteException text
+between some Python output lines; the named assertion, test count and child exit
+status are retained. Temporary test directories are scoped beneath this directory
+and removed on completion. No native windows, application profiles or GUI
+resources are created here.
+
+The tracked transcript uses LF (12,545 bytes; SHA-256
+`134296922728388cfaba0a04738c11f9a3ae6b19badfc4dff174a38e44b705e6`).
+The adjacent input record's historical `result_sha256` is
+`6846789eb856cfabc2a4d1576fc3c11b263ad5f4c298516f4d02df16e7f9667c`.
+Replacing each LF with CRLF in memory reproduces that historical digest
+(12,751 bytes). The record does not say when or where the line endings changed;
+this comparison does not authenticate the original capture. Both tracked
+evidence files remain unchanged. The input record's README hash describes the
+historical README, before this note; its exact bytes remain available at Git
+commit `843ef5e0081f1c85627e4b6ffce007ae976bf0fb`.
 
 Before source work, a remote directory creation attempt encountered a transient
 device-offline response and dependent nested writes returned ENOENT. Directory
