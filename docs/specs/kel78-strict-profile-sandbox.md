@@ -563,13 +563,11 @@ Electron `sandbox` / `appSandbox: "off"` while `requested` is `Strict` is
 returning an error: no replacement child. T1 implements this state machine
 without claiming OS containment.
 
-Capabilities / manifest: a future `keld.permissions.jsonc` / `keld.config.ts`
-key may declare `profile: "strict" | "legacy"`. The key does not exist today.
-Adding it is a permission-model + public-API review gate. Electron
-`sandbox` / `appSandbox` is not this key and MUST NOT be read as `legacy`
-or `strict`. No VS Code or package-name branch.
+Capabilities / manifest: only root `keld.permissions.jsonc.profile` selects
+strict or legacy. Omission never selects legacy. See the [profile contract](../architecture/03-security.md).
 
-Wire/protocol: none. `KELD_APP_LINK` stays `<endpoint>#<64 hex chars>`.
+Wire/protocol: KIPC and `KELD_APP_LINK=<endpoint>#<64 hex chars>` stay unchanged.
+Schemas 1/2 lack a declaration. Schemas 3/4 carry one. Renderer uses 1/3; facade 2/4.
 
 ### Packaging and reporting
 
