@@ -282,6 +282,17 @@ has no required-check authority and cannot authorize cross-commit reuse.
 The native fixture checks that the selected package executes without an extra full
 workspace run, binds the report to the candidate plan and receipt, and preserves
 the native failure status.
+The opt-in hosted observer compares the candidate plan with the existing
+ordinary Rust route and describes the existing command vectors.
+Its `--evidence-dir` mode reads a completed PR attempt's saved API metadata and
+ordinary job logs from the actual clean merge checkout. It compares logged
+checkout and package identities, native platform membership and summary counts.
+These logs are not exact native case receipts or authenticated reuse evidence.
+The report distinguishes matching, different and unavailable observations.
+No workflow condition or required result consumes the report.
+The proposed inline observation and hosted Linux fixture steps are not adopted
+until the existing workflow validators and independent review accept them.
+The required workflow and native execution commands remain unchanged.
 AC-6 asserts executed arguments and failure propagation against the same plan.
 AC-7 needs compatible and invalidated historical-unit receipts before activation.
 AC-8 counts metadata process invocations and compares full router outputs.

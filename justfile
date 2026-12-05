@@ -347,6 +347,12 @@ ci-validation-execute *args:
     set -euo pipefail
     {{python_command}} -B tools/ci_validation_execute.py "$@"
 
+# Read-only comparison of a saved hosted attempt on its exact merge checkout.
+ci-validation-hosted *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_hosted.py "$@"
+
 # KEL-159: checkout hooks must never execute code from the incoming revision.
 hooks-test:
     tools/hooks_test.sh

@@ -1,0 +1,258 @@
+"""Observe the actual hosted candidate and existing ordinary test commands.
+
+The observation is written to standard output. It is not a routing output, execution
+receipt, required-check verdict or reusable result. Existing native commands
+remain authoritative even when the comparison is unavailable or differs.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import ci_validation_execute as executor
+import ci_validation_plan as planner
+
+
+SCHEMA = "keld.ci-validation-hosted-observation/v1"
+ROUTE_KEYS = ("rust", "check_os", "packages", "ubuntu_packages", "gui")
+
+
+def ordinary_route(values: dict) -> dict:
+    """Retain platform and package order, ignoring only JSON/word spacing."""
+    if values["rust"] not in ("true", "false") or values["gui"] not in ("true", "false"):
+        raise ValueError("ordinary route must contain explicit Rust and GUI applicability")
+    platforms = json.loads(values["check_os"])
+    if (not isinstance(platforms, list) or len(platforms) != len(set(platforms))
+            or any(value not in planner.PLATFORMS for value in platforms)):
+        raise ValueError("invalid ordinary route platforms")
+    result = {"rust": values["rust"], "gui": values["gui"], "check_os": platforms}
+    for key in ("packages", "ubuntu_packages"):
+        names = values[key].split()
+        if len(names) != len(set(names)) or any(not planner.IDENTIFIER.fullmatch(name) for name in names):
+            raise ValueError("invalid ordinary package route: " + key)
+        result[key] = names
+    if not set(result["ubuntu_packages"]).issubset(result["packages"]):
+        raise ValueError("Ubuntu package route is not a subset")
+    return result
+
+
+def ordinary_commands(plan: dict, route: dict) -> dict:
+    """Describe, but do not execute, the current hosted ordinary package loop."""
+    if plan["mode"] != "packages":
+        raise ValueError("whole-package observation does not qualify narrower plans")
+    if route["rust"] == "false":
+        if plan["units"] or route["packages"] or route["ubuntu_packages"]:
+            raise ValueError("non-Rust observation has unexpected package units")
+        return {}
+    result = {}
+    for platform in route["check_os"]:
+        commands = []
+        for package in executor.existing_route_packages(plan, platform):
+            command = ["cargo", "nextest", "run", "-p", package, "--profile", "ci", "--no-tests=pass"]
+            if platform == "ubuntu-latest" and package == "keld-host":
+                command = ["xvfb-run", "-a", *command]
+            elif platform == "macos-latest" and package == "keld-host":
+                # Describe the existing ordinary loop. The existing native GUI
+                # shard job owns this binary independently.
+                command.extend(["-E", "!binary(=no_flag_macos)"])
+            commands.append(command)
+        result[platform] = commands
+    if not result:
+        raise ValueError("Rust route has no platform")
+    return result
+
+
+def compare(plan: dict, expected: dict) -> dict:
+    actual_route = ordinary_route(expected)
+    planned_route = ordinary_route(plan["preserved_router"])
+    differences = [key for key in ROUTE_KEYS if actual_route[key] != planned_route[key]]
+    report = {
+        "schema": SCHEMA, "advisory_only": True, "execution_observed": False,
+        "result_reuse": "unsupported", "candidate_plan": plan,
+        "existing_route": actual_route, "planned_route": planned_route,
+        "different_fields": differences,
+        "status": "different" if differences else "matched",
+    }
+    if not differences:
+        report["ordinary_commands"] = ordinary_commands(plan, actual_route)
+    return report
+
+
+def observe(root: Path, environment: dict) -> dict:
+    try:
+        event = environment["GITHUB_EVENT_NAME"]
+        comparison = {
+            "base": environment["KELD_TIA_BASE_SHA"], "tested": environment["GITHUB_SHA"],
+            "event": event,
+            "source_head": environment["KELD_TIA_SOURCE_SHA"] if event == "pull_request" else None,
+        }
+        expected = {key: environment["KELD_TIA_" + key.upper()] for key in ROUTE_KEYS}
+        plan = planner.build_plan(root, **comparison)
+        return compare(plan, expected)
+    except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        # Missing history and unsupported candidate shapes do not supply a
+        # successful observation. Do not replace the existing full fallback.
+        return {
+            "schema": SCHEMA, "advisory_only": True, "execution_observed": False,
+            "result_reuse": "unsupported", "status": "unavailable",
+            "reason": type(error).__name__ + ": " + str(error),
+        }
+
+
+def log_payloads(text: str) -> list[str]:
+    # GitHub CLI's formatted job log can contain real ANSI or visible ^[ escapes.
+    clean = re.sub(r"(?:\x1b|\^\[)\[[0-?]*[ -/]*[@-~]", "", text)
+    return [line.split("\t", 2)[-1].partition(" ")[2]
+            for line in clean.splitlines() if line.count("\t") >= 2]
+
+
+def logged_checkout(lines: list[str]) -> str:
+    revisions = [lines[i + 1].strip() for i, line in enumerate(lines[:-1])
+                 if line.startswith("[command]") and line.endswith(" log -1 --format=%H")]
+    if len(revisions) != 1 or not planner.COMMIT.fullmatch(revisions[0]):
+        raise ValueError("missing or ambiguous logged checkout revision")
+    return revisions[0]
+
+
+def logged_ordinary_step(lines: list[str]) -> dict:
+    """Read successful ordinary-loop summaries, not native case receipts."""
+    groups = [i for i, line in enumerate(lines) if line.startswith("##[group]Run ")]
+    sections = [lines[start:end] for start, end in zip(groups, groups[1:] + [len(lines)])]
+    ordinary = [section for section in sections
+                if section[0] == '##[group]Run packages="$KELD_CI_PACKAGES"'
+                and any('cargo nextest run -p "$package" --profile ci --no-tests=pass' in line
+                        for line in section[:30])]
+    if len(ordinary) != 1:
+        raise ValueError("missing or ambiguous ordinary test step log")
+    section = ordinary[0]
+    end = section.index("##[endgroup]")
+    header, output = section[:end], section[end + 1:]
+    result = {}
+    for key in ("packages", "ubuntu_packages"):
+        prefix = "KELD_CI_" + key.upper() + ":"
+        values = [line.strip()[len(prefix):].split() for line in header
+                  if line.strip().startswith(prefix)]
+        if len(values) != 1 or len(set(values[0])) != len(values[0]):
+            raise ValueError("missing or ambiguous logged package selection")
+        result[key] = values[0]
+    summaries, run_ids = [], []
+    summary = re.compile(r"Summary\s+\[\s*([0-9]+\.[0-9]+)s\]\s+([0-9]+) tests? run:"
+                         r"\s+([0-9]+) passed,\s+([0-9]+) skipped")
+    for line in output:
+        line = line.strip()
+        if line.startswith("Nextest run ID "):
+            run_id = re.fullmatch(r"Nextest run ID ([0-9a-f-]{36}) with nextest profile: ci", line)
+            if not run_id:
+                raise ValueError("unsupported native run heading")
+            run_ids.append(run_id[1])
+        if line.startswith("Summary"):
+            match = summary.fullmatch(line)
+            if not match or int(match[2]) != int(match[3]):
+                raise ValueError("unsupported or unsuccessful native summary")
+            summaries.append({"seconds": float(match[1]), "passed": int(match[3]),
+                              "skipped": int(match[4])})
+    if len(run_ids) != len(summaries) or len(set(run_ids)) != len(run_ids):
+        raise ValueError("native run headings and summaries disagree")
+    return {**result, "native_summary_count": len(summaries),
+            "reported_passed": sum(row["passed"] for row in summaries),
+            "reported_skipped": sum(row["skipped"] for row in summaries),
+            "reported_suite_seconds": round(sum(row["seconds"] for row in summaries), 3)}
+
+
+def observe_completed_pr(root: Path, evidence: Path) -> dict:
+    """Compare a saved completed PR attempt with its actual clean merge checkout.
+
+    The input is operator-collected GitHub API metadata and ordinary job logs.
+    This report does not authenticate the archive or prove exact test identities.
+    """
+    run = json.loads((evidence / "run.json").read_text(encoding="utf-8"))
+    if (run["event"] != "pull_request" or run["status"] != "completed"
+            or run["conclusion"] != "success" or len(run["pull_requests"]) != 1
+            or type(run["id"]) is not int or run["id"] <= 0
+            or type(run["run_attempt"]) is not int or run["run_attempt"] <= 0):
+        raise ValueError("observation requires one completed successful PR attempt")
+    pr = run["pull_requests"][0]
+    if pr["head"] != run["head_sha"]:
+        raise ValueError("run source head disagrees with PR")
+    jobs = [json.loads(line) for line in (evidence / "jobs.jsonl").read_text(encoding="utf-8").splitlines()]
+    ids = [job["id"] for job in jobs]
+    if any(type(value) is not int or value <= 0 for value in ids) or len(ids) != len(set(ids)):
+        raise ValueError("invalid or duplicate hosted job identity")
+    if any((job["run_id"], job["run_attempt"], job["head_sha"]) !=
+           (run["id"], run["run_attempt"], run["head_sha"]) for job in jobs):
+        raise ValueError("job metadata belongs to a different run, attempt or source head")
+
+    def payloads(job):
+        if job["status"] != "completed" or job["conclusion"] != "success":
+            raise ValueError("observed hosted job did not succeed")
+        return log_payloads((evidence / f"job-{job['id']}.log").read_text(encoding="utf-8"))
+
+    routers = [job for job in jobs if job["name"] == "change router"]
+    if len(routers) != 1:
+        raise ValueError("missing or ambiguous change router job")
+    lines = payloads(routers[0])
+    tested = logged_checkout(lines)
+    for key, value in (("KELD_CI_BASE_SHA", pr["base"]), ("KELD_CI_HEAD_SHA", pr["head"])):
+        if [line.strip() for line in lines if line.strip().startswith(key + ":")] != [key + ": " + value]:
+            raise ValueError("logged router comparison differs from saved PR identity")
+    plan = planner.build_plan(root, base=pr["base"], tested=tested, event="pull_request",
+                              source_head=pr["head"])
+    route = ordinary_route(plan["preserved_router"])
+    expected = ordinary_commands(plan, route)
+    observed = {}
+    differences = []
+    for job in jobs:
+        name = re.fullmatch(r"clippy \+ test \(([^)]+)\)", job["name"])
+        if not name or job["conclusion"] == "skipped":
+            continue
+        platform = name[1]
+        if platform not in planner.PLATFORMS or platform in observed:
+            raise ValueError("unknown or duplicate native job")
+        if [step["conclusion"] for step in job["steps"] if step["name"] == "test"] != ["success"]:
+            raise ValueError("ordinary test step did not complete successfully")
+        lines = payloads(job)
+        if logged_checkout(lines) != tested:
+            raise ValueError("ordinary job checkout differs from router checkout")
+        item = logged_ordinary_step(lines)
+        observed[platform] = {"job_id": job["id"], **item}
+        for key in ("packages", "ubuntu_packages"):
+            if item[key] != route[key]:
+                differences.append(platform + ":" + key)
+        if item["native_summary_count"] != len(expected.get(platform, [])):
+            differences.append(platform + ":summary-count")
+    if set(observed) != set(expected):
+        differences.append("native-platforms")
+    return {"schema": SCHEMA, "role": "completed-hosted-log-observation", "advisory_only": True,
+            "execution_receipt": False, "result_reuse": "unsupported",
+            "status": "different" if differences else "matched",
+            "run_id": run["id"], "run_attempt": run["run_attempt"],
+            "candidate_plan": plan, "observed_native_jobs": observed,
+            "different_fields": differences,
+            "limits": "Package arguments and native log summary counts only; not exact case outcomes."}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--evidence-dir", type=Path,
+                        help="saved successful PR attempt metadata and ordinary job logs")
+    options = parser.parse_args()
+    root = Path.cwd().resolve()
+    if options.evidence_dir is None:
+        report = observe(root, dict(os.environ))
+    else:
+        try:
+            report = observe_completed_pr(root, options.evidence_dir.resolve())
+        except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+            report = {"schema": SCHEMA, "advisory_only": True, "execution_receipt": False,
+                      "result_reuse": "unsupported", "status": "unavailable",
+                      "reason": type(error).__name__ + ": " + str(error)}
+    print(json.dumps(report, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

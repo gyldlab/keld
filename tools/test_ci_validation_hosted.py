@@ -1,0 +1,167 @@
+"""Report-only hosted route comparison contracts."""
+
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+import ci_validation_hosted as hosted
+import ci_validation_plan as planner
+
+
+def fixture_plan(platforms=None, *, rust="true"):
+    platforms = list(planner.PLATFORMS) if platforms is None else platforms
+    packages = ["ordinary", "keld-host"] if rust == "true" else []
+    route = {"rust": rust, "gui": rust, "check_os": json.dumps(platforms),
+             "packages": " ".join(packages), "ubuntu_packages": " ".join(packages)}
+    metadata = {package: {} for package in packages}
+    return {"schema": planner.SCHEMA, "mode": "packages", "router_source": "existing-router",
+            "result_reuse": "unsupported", "preserved_router": route,
+            "candidate": {"tested_commit": "b" * 40, "tested_tree": "c" * 40},
+            "units": planner.legacy_units(route, metadata)}
+
+
+class HostedObservationTests(unittest.TestCase):
+    def test_matching_plan_preserves_order_and_native_command_shapes(self):
+        plan = fixture_plan()
+        report = hosted.compare(plan, plan["preserved_router"])
+        self.assertEqual(report["status"], "matched")
+        self.assertTrue(report["advisory_only"])
+        self.assertFalse(report["execution_observed"])
+        self.assertEqual(report["result_reuse"], "unsupported")
+        base = ["cargo", "nextest", "run", "-p"]
+        suffix = ["--profile", "ci", "--no-tests=pass"]
+        expected = [base + ["ordinary"] + suffix, base + ["keld-host"] + suffix]
+        self.assertEqual(report["ordinary_commands"]["windows-latest"], expected)
+        self.assertEqual(report["ordinary_commands"]["ubuntu-latest"],
+                         [expected[0], ["xvfb-run", "-a", *expected[1]]])
+        self.assertEqual(report["ordinary_commands"]["macos-latest"],
+                         [expected[0], expected[1] + ["-E", "!binary(=no_flag_macos)"]])
+
+    def test_documentation_only_windows_and_non_rust_routes(self):
+        plan = fixture_plan(["windows-latest"])
+        self.assertEqual(list(hosted.compare(plan, plan["preserved_router"])["ordinary_commands"]),
+                         ["windows-latest"])
+        plan = fixture_plan(rust="false")
+        self.assertEqual(hosted.compare(plan, plan["preserved_router"])["ordinary_commands"], {})
+
+    def test_route_difference_does_not_emit_commands(self):
+        plan = fixture_plan()
+        changed = dict(plan["preserved_router"], packages="keld-host ordinary")
+        report = hosted.compare(plan, changed)
+        self.assertEqual(report["status"], "different")
+        self.assertEqual(report["different_fields"], ["packages"])
+        self.assertNotIn("ordinary_commands", report)
+        self.assertFalse(report["execution_observed"])
+
+    def test_missing_package_or_future_narrowed_plan_is_not_described_as_matching(self):
+        plan = fixture_plan()
+        for edit in ("missing", "narrow"):
+            value = copy.deepcopy(plan)
+            if edit == "missing":
+                value["units"].pop()
+            else:
+                value["mode"] = "reviewed-targets"
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                hosted.compare(value, value["preserved_router"])
+
+    def test_actual_event_and_candidate_forwarding(self):
+        plan = fixture_plan()
+        env = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": "b" * 40,
+               "KELD_TIA_BASE_SHA": "a" * 40, "KELD_TIA_SOURCE_SHA": "d" * 40}
+        env.update({"KELD_TIA_" + key.upper(): value
+                    for key, value in plan["preserved_router"].items()})
+        with mock.patch.object(hosted.planner, "build_plan", return_value=plan) as build:
+            result = hosted.observe(Path("."), env)
+            build.assert_called_once_with(Path("."), base="a" * 40, tested="b" * 40,
+                                          event="pull_request", source_head="d" * 40)
+            self.assertEqual(result["status"], "matched")
+        env["GITHUB_EVENT_NAME"] = "push"
+        with mock.patch.object(hosted.planner, "build_plan", return_value=plan) as build:
+            hosted.observe(Path("."), env)
+            build.assert_called_once_with(Path("."), base="a" * 40, tested="b" * 40,
+                                          event="push", source_head=None)
+        with mock.patch.object(hosted.planner, "build_plan", side_effect=ValueError("missing history")):
+            result = hosted.observe(Path("."), env)
+            self.assertEqual(result["status"], "unavailable")
+            self.assertIn("missing history", result["reason"])
+            self.assertNotIn("ordinary_commands", result)
+
+    @staticmethod
+    def ordinary_log():
+        lines = [
+            "[command]git log -1 --format=%H", "b" * 40,
+            '##[group]Run packages="$KELD_CI_PACKAGES"',
+            'cargo clippy -p "$package"', "##[endgroup]",
+            '##[group]Run packages="$KELD_CI_PACKAGES"',
+            'cargo nextest run -p "$package" --profile ci --no-tests=pass',
+            "  KELD_CI_PACKAGES: ordinary keld-host",
+            "  KELD_CI_UBUNTU_PACKAGES: ordinary keld-host",
+            "##[endgroup]",
+            "Nextest run ID 00000000-0000-0000-0000-000000000001 with nextest profile: ci",
+            "^[[32;1mSummary^[[0m [   0.100s] 2 tests run: 2 passed, 1 skipped",
+            "Nextest run ID 00000000-0000-0000-0000-000000000002 with nextest profile: ci",
+            "Summary [   0.200s] 1 test run: 1 passed, 0 skipped",
+            "##[group]Run cargo test --doc",
+            "Summary [   9.000s] 50 tests run: 50 passed, 0 skipped",
+        ]
+        return "\n".join("job\tUNKNOWN STEP\t2026-12-05T12:00:00Z " + line for line in lines)
+
+    def test_log_reader_limits_counts_to_ordinary_step(self):
+        lines = hosted.log_payloads(self.ordinary_log())
+        self.assertEqual(hosted.logged_checkout(lines), "b" * 40)
+        observed = hosted.logged_ordinary_step(lines)
+        self.assertEqual(observed["native_summary_count"], 2)
+        self.assertEqual(observed["reported_passed"], 3)
+        self.assertEqual(observed["reported_skipped"], 1)
+        self.assertEqual(observed["reported_suite_seconds"], 0.3)
+        with self.assertRaises(ValueError):
+            hosted.logged_ordinary_step(hosted.log_payloads(
+                self.ordinary_log().replace("2 passed, 1 skipped", "1 passed, 1 failed")))
+
+    def test_completed_pr_archive_comparison_and_checkout_mismatch(self):
+        plan = fixture_plan(["windows-latest"])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run = {"id": 10, "run_attempt": 1, "event": "pull_request",
+                   "status": "completed", "conclusion": "success", "head_sha": "d" * 40,
+                   "pull_requests": [{"base": "a" * 40, "head": "d" * 40}]}
+            jobs = [
+                {"id": 1, "name": "change router", "status": "completed", "conclusion": "success"},
+                {"id": 2, "name": "clippy + test (windows-latest)", "status": "completed",
+                 "conclusion": "success", "steps": [{"name": "test", "conclusion": "success"}]},
+            ]
+            for job in jobs:
+                job.update(run_id=10, run_attempt=1, head_sha="d" * 40)
+            (root / "run.json").write_text(json.dumps(run), encoding="utf-8")
+            (root / "jobs.jsonl").write_text("\n".join(json.dumps(job) for job in jobs), encoding="utf-8")
+            lines = ["[command]git log -1 --format=%H", "b" * 40,
+                     "  KELD_CI_BASE_SHA: " + "a" * 40,
+                     "  KELD_CI_HEAD_SHA: " + "d" * 40]
+            (root / "job-1.log").write_text("\n".join(
+                "job\tUNKNOWN STEP\t2026-12-05T12:00:00Z " + line for line in lines), encoding="utf-8")
+            path = root / "job-2.log"
+            path.write_text(self.ordinary_log(), encoding="utf-8")
+            with mock.patch.object(hosted.planner, "build_plan", return_value=plan) as build:
+                report = hosted.observe_completed_pr(root, root)
+                build.assert_called_once_with(root, base="a" * 40, tested="b" * 40,
+                                              event="pull_request", source_head="d" * 40)
+                self.assertEqual(report["status"], "matched")
+                self.assertFalse(report["execution_receipt"])
+                self.assertEqual(report["observed_native_jobs"]["windows-latest"]["reported_passed"], 3)
+                path.write_text(self.ordinary_log().replace("ordinary keld-host", "keld-host ordinary"),
+                                encoding="utf-8")
+                self.assertEqual(hosted.observe_completed_pr(root, root)["status"], "different")
+                path.write_text(self.ordinary_log().replace("b" * 40, "e" * 40), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "checkout differs"):
+                    hosted.observe_completed_pr(root, root)
+                jobs[1]["run_attempt"] = 2
+                (root / "jobs.jsonl").write_text("\n".join(json.dumps(job) for job in jobs), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "different run, attempt or source head"):
+                    hosted.observe_completed_pr(root, root)
+
+
+if __name__ == "__main__":
+    unittest.main()
