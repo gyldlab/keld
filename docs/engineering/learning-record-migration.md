@@ -1,7 +1,7 @@
 # Agent learning-record migration
 
 Status: proposed KEL-264 capacity/retrieval repair. Independent instruction review is pending.
-This branch targets the PR1319 profile branch. The published parent is unchanged.
+This branch targets the PR1319 profile branch. The migration does not modify that parent.
 No product boundary changes.
 
 ## Cause and correction
@@ -17,7 +17,7 @@ The manifest registers every file. The old index allowance decreases to 2,048 by
 The directory AGENTS.md owns lookup, capture and record rules. Root contains its link.
 The lookup index contains only owner, evidence and area links.
 
-Records contain more stored metadata: 161,071 bytes across all cards.
+The initial 168-card migration stored 161,071 bytes of records and metadata.
 This is not a claim of lower repository size or faster execution.
 Names, metadata and selected facts are separate retrieval steps. Related links do
 not cause automatic reads. Historical entries remain historical until revalidated.
@@ -34,8 +34,9 @@ entries use their complete published text. Original profile worktrees remain fro
 
 ## Instruction cost and alternatives
 
-Root: 13309 → 13307 bytes.
-Router: 4054 → 4081 bytes.
+At the original migration snapshot, root instructions changed from 13,309 to
+13,307 bytes.
+The router changed from 4,054 to 4,081 bytes at that snapshot.
 New path-local owner: 3471 bytes,
 with a 3,584-byte registered allowance. Root and existing automatic-chain caps stay unchanged.
 
@@ -66,6 +67,10 @@ are not acceptance mechanisms.
 
 ## Validation and remaining gates
 
+Current forward sync: the record checker passes all 169 records (168 archived
+records and the separately pinned GH-1275 record). The 13 learning-record tests
+pass. Earlier test receipts below retain their original scope.
+
 - Source reconstruction: 168 records pass.
 - New real-filesystem contract tests: 13 pass.
 - Instruction classifier tests: 16 pass; new evidence-class test failed before the fix.
@@ -74,15 +79,15 @@ are not acceptance mechanisms.
 - Existing closeout/hook/workspace tests pass; nine platform-specific workspace cases skip.
 - Actual metadata-only reads leave selected record bodies unread.
 
-`ci_inputs.py --check` and one router test currently fail on six stale reader
-fingerprints after the owning recipe/checker changes. The fail-safe remains active.
-Candidate values are prepared, but renewal waits for the user's independent reviewer.
-No check, assertion, input edge or reviewed-scope exclusion is weakened.
+The v1 router previously rejected stale reader fingerprints. Schema v2 no longer
+stores or renews those fingerprints. Changed reader source instead widens test
+selection for its registered consumers against the comparison base. The
+independent instruction/process review remains required.
 
 Full current-head CI, fresh native workspace acceptance and independent review are
 not claimed. Existing SDK/product, memory, Docker and Drawio gates remain separate.
-After review, renew the verified bindings, run exact-head gates, and integrate the
-reviewed migration into the profile branch. Do not mark the parent ready from this report.
+After independent review, run the exact-head gates and integrate only when the
+existing hold is cleared. Do not mark the parent ready from this report.
 
 ## Rollback
 
