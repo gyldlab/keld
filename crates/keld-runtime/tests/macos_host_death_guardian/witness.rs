@@ -32,19 +32,25 @@ impl EofWitness {
     }
 
     pub(super) fn accept_before(&mut self, deadline: Instant) {
+        self.accept_before_with_hook(deadline, Instant::now, |_| {});
+    }
+
+    // Normal callers use real time. The test advances its clock only after a
+    // genuine successful accept to exercise the post-accept check.
+    fn accept_before_with_hook(
+        &mut self,
+        deadline: Instant,
+        now: impl Fn() -> Instant,
+        mut after_native_accept: impl FnMut(&UnixStream),
+    ) {
         loop {
-            assert!(
-                Instant::now() < deadline,
-                "EOF witness accept deadline expired"
-            );
+            assert!(now() < deadline, "EOF witness accept deadline expired");
             match self.listener.accept() {
                 Ok((stream, _)) => {
+                    after_native_accept(&stream);
                     // Accept can succeed after the original budget expires;
                     // no accepted stream becomes proof of timely readiness.
-                    assert!(
-                        Instant::now() < deadline,
-                        "EOF witness accept deadline expired"
-                    );
+                    assert!(now() < deadline, "EOF witness accept deadline expired");
                     self.stream = Some(stream);
                     return;
                 }
@@ -205,6 +211,56 @@ mod tests {
     }
 
     #[test]
+    fn timely_native_accept_cannot_cross_original_deadline_before_storage() {
+        let fixture = Fixture::new();
+        let mut witness = EofWitness::bind(&fixture.control);
+        let mut peer = UnixStream::connect(witness.path()).expect("queue real native EOF peer");
+        peer.write_all(b"W").expect("write accepted peer witness");
+        let before = Instant::now();
+        let deadline = before + Duration::from_secs(1);
+        let now = std::cell::Cell::new(before);
+        let mut accepted = 0;
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            witness.accept_before_with_hook(
+                deadline,
+                || now.get(),
+                |stream| {
+                    accepted += 1;
+                    // The callback runs only after the actual UnixListener::accept
+                    // succeeded. Read a real byte from that accepted socket so a
+                    // mock receipt cannot make this oracle pass.
+                    let mut accepted_stream =
+                        stream.try_clone().expect("clone owned accepted stream");
+                    let mut receipt = [0_u8; 1];
+                    accepted_stream
+                        .read_exact(&mut receipt)
+                        .expect("read peer's actual native receipt");
+                    assert_eq!(receipt, *b"W");
+                    now.set(deadline);
+                },
+            );
+        }));
+        assert_eq!(
+            accepted, 1,
+            "must exercise one actual successful native accept"
+        );
+        let panic = outcome.expect_err("late post-accept fence must reject accepted peer");
+        let detail = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("non-string panic");
+        assert!(
+            detail.contains("EOF witness accept deadline expired"),
+            "expected post-accept deadline refusal after native success: {detail}"
+        );
+        assert!(
+            witness.stream.is_none(),
+            "expired native accept cannot be promoted into EOF witness custody"
+        );
+    }
+
+    #[test]
     fn nonblocking_eof_witness_waits_for_observed_eof_and_preserves_release() {
         let fixture = super::super::support::Fixture::new();
         let mut witness = EofWitness::bind(&fixture.control);
@@ -268,11 +324,13 @@ mod tests {
             read_eof_record_before(&mut reader, Instant::now() + Duration::from_millis(100));
         // Keep the peer alive through the read so EOF and final-string mismatch
         // cannot substitute for the length guard's InvalidData rejection.
-        drop(writer);
         assert_eq!(
             result.expect_err("oversized unterminated record").kind(),
             std::io::ErrorKind::InvalidData,
         );
+        writer
+            .write_all(b"Q")
+            .expect("peer remains open through verdict");
     }
 
     #[test]
