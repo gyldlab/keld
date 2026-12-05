@@ -20,6 +20,11 @@ const observed: string[] = [];
 onWindowFactApplied((fact) =>
   observed.push(`fact:${fact.variant}:${app.isReady()}`),
 );
+let catchUps = 0;
+const catchUp = () => {
+  catchUps += 1;
+};
+const unsubscribeBeforeReady = onWindowFactApplied(() => {}, catchUp);
 const ready = app.whenReady().then(() => observed.push("application:ready"));
 assert.ok(
   hooks,
@@ -69,6 +74,24 @@ assert.deepEqual(observed, [
 assert.deepEqual(getDispatchedPendingWindowCloses(), [
   { window: ref, closeSeq: 7n },
 ]);
+
+// Both scheduling branches defer until after application Ready. Retiring
+// either owner in that interval must suppress its queued immediate, even if
+// the before-Ready callback is enrolled again on a fresh owner.
+unsubscribeBeforeReady();
+let lateCancelledCatchUps = 0;
+const unsubscribeAfterReady = onWindowFactApplied(
+  () => {},
+  () => {
+    lateCancelledCatchUps += 1;
+  },
+);
+unsubscribeAfterReady();
+const unsubscribeReplacement = onWindowFactApplied(() => {}, catchUp);
+await new Promise<void>((resolve) => setImmediate(resolve));
+unsubscribeReplacement();
+assert.equal(catchUps, 1, "only the replacement catch-up is delivered");
+assert.equal(lateCancelledCatchUps, 0, "late unsubscribe cancels delivery");
 
 // P1 real-API negative: a user listener and the user-replaceable logger can
 // both throw. The canonical link's next valid fact must still reach another
