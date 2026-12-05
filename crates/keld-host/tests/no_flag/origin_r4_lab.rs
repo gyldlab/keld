@@ -29,7 +29,7 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -227,9 +227,101 @@ impl LaunchSpec {
     }
 }
 
+/// Owns only the process returned by a fixture's spawn.
+pub(crate) struct OwnedFixtureChild {
+    child: Child,
+    cleanup_attempted: bool,
+}
+
+struct ChildCleanup {
+    status: Option<ExitStatus>,
+    kill_attempted: bool,
+    kill_error: Option<String>,
+    reap_error: Option<String>,
+}
+
+impl OwnedFixtureChild {
+    pub(crate) fn new(child: Child) -> Self {
+        Self {
+            child,
+            cleanup_attempted: false,
+        }
+    }
+
+    pub(crate) fn child(&mut self) -> &mut Child {
+        &mut self.child
+    }
+
+    fn stop(&mut self, deadline: Instant) -> ChildCleanup {
+        self.cleanup_attempted = true;
+        if let Ok(Some(status)) = self.child.try_wait() {
+            return ChildCleanup {
+                status: Some(status),
+                kill_attempted: false,
+                kill_error: None,
+                reap_error: None,
+            };
+        }
+        let kill_error = self.child.kill().err().map(|error| error.to_string());
+        // Exit can race with kill, so always try to reap even when kill failed.
+        let (status, reap_error) = loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => break (Some(status), None),
+                Ok(None) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break (
+                            None,
+                            Some(String::from("child exit not observed before cleanup deadline")),
+                        );
+                    }
+                    thread::sleep(remaining.min(Duration::from_millis(10)));
+                }
+                Err(error) => break (None, Some(error.to_string())),
+            }
+        };
+        ChildCleanup {
+            status,
+            kill_attempted: true,
+            kill_error,
+            reap_error,
+        }
+    }
+}
+
+fn cleanup_deadline() -> Instant {
+    Instant::now() + Duration::from_secs(2)
+}
+
+impl Drop for OwnedFixtureChild {
+    fn drop(&mut self) {
+        if !self.cleanup_attempted {
+            let _ = self.stop(cleanup_deadline());
+        }
+    }
+}
+
+fn capture_before(
+    reader: Option<JoinHandle<String>>,
+    deadline: Instant,
+) -> Result<Option<String>, &'static str> {
+    let Some(reader) = reader else {
+        return Ok(None);
+    };
+    while !reader.is_finished() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            // Dropping the handle detaches the reader; no pipe EOF wait here.
+            return Err("capture did not finish before cleanup deadline");
+        }
+        thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+    reader.join().map(Some).map_err(|_| "capture reader failed")
+}
+
 /// Sole owner of one harness process and its control connection.
 pub(crate) struct Lab {
-    child: Option<Child>,
+    child: Option<OwnedFixtureChild>,
     reader: BufReader<TcpStream>,
     writer: TcpStream,
     stdout: Option<JoinHandle<String>>,
@@ -291,22 +383,27 @@ impl Lab {
             binary.display()
         );
         let mut command = spec.command(port);
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn origin lab");
-        let stdout = drain(child.stdout.take());
-        let stderr = drain(child.stderr.take());
-        let stream = match accept_before(&listener, &mut child, deadline) {
+        let mut child = OwnedFixtureChild::new(
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn origin lab"),
+        );
+        let stdout = drain(child.child().stdout.take());
+        let stderr = drain(child.child().stderr.take());
+        let stream = match accept_before(&listener, child.child(), deadline) {
             Ok(stream) => stream,
             Err(reason) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let out = stdout.join().unwrap_or_default();
-                let err = stderr.join().unwrap_or_default();
-                panic!("{reason}; lab stdout={out:?} stderr={err:?}");
+                let deadline = cleanup_deadline();
+                let cleanup = child.stop(deadline);
+                let out = capture_before(Some(stdout), deadline);
+                let err = capture_before(Some(stderr), deadline);
+                panic!(
+                    "{reason}; lab stdout={out:?} stderr={err:?}; kill={:?} reap={:?}",
+                    cleanup.kill_error, cleanup.reap_error,
+                );
             }
         };
         // BSD accept() inherits the listener's O_NONBLOCK; read deadlines need
@@ -342,7 +439,7 @@ impl Lab {
         let status = self
             .child
             .as_mut()
-            .and_then(|child| child.try_wait().ok().flatten())
+            .and_then(|owner| owner.child().try_wait().ok().flatten())
             .map(|status| status.to_string());
         format!("lab status={status:?} events={:?}", self.events)
     }
@@ -419,62 +516,79 @@ impl Lab {
     /// Hard-kills the harness (`SIGKILL` / `TerminateProcess`): the round-5 X5
     /// "no clean quit" arm. Returns the same record shape as `quit`.
     pub(crate) fn kill(mut self) -> Value {
-        let mut child = self.child.take().expect("lab child");
-        let killed = child.kill().map_err(|error| error.to_string());
-        let status = child.wait().ok().map(|status| status.to_string());
-        let stdout = self
-            .stdout
-            .take()
-            .map(|handle| handle.join().unwrap_or_default());
-        let stderr = self
-            .stderr
-            .take()
-            .map(|handle| handle.join().unwrap_or_default());
-        json!({
-            "quit_ack": Value::Null, "killed": killed.err(), "status": status, "stdout": stdout,
-            "stderr": stderr, "events": std::mem::take(&mut self.events),
-        })
+        let mut owner = self.child.take().expect("lab child");
+        let deadline = cleanup_deadline();
+        let cleanup = owner.stop(deadline);
+        let kill_error = if cleanup.kill_attempted {
+            cleanup.kill_error
+        } else {
+            Some(String::from("child had already exited; hard kill not attempted"))
+        };
+        self.finish(
+            None,
+            cleanup.status,
+            kill_error,
+            cleanup.reap_error,
+            deadline,
+        )
     }
 
     /// Quits through the control plane (kill as the fallback) and returns the
     /// exit status, captured output and every event.
     pub(crate) fn quit(mut self, deadline: Instant) -> Value {
         let acknowledged = self.command("quit", deadline);
-        let mut child = self.child.take().expect("lab child");
+        let mut owner = self.child.take().expect("lab child");
         let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status.to_string()),
-                Ok(None) if Instant::now() < deadline => {
-                    thread::park_timeout(Duration::from_millis(20));
+            match owner.child().try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break None;
+                    }
+                    thread::park_timeout(remaining.min(Duration::from_millis(20)));
                 }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
+                Err(_) => break None,
             }
         };
-        let stdout = self
-            .stdout
-            .take()
-            .map(|handle| handle.join().unwrap_or_default());
-        let stderr = self
-            .stderr
-            .take()
-            .map(|handle| handle.join().unwrap_or_default());
+        let cleanup_at = cleanup_deadline();
+        if status.is_some() {
+            return self.finish(acknowledged, status, None, None, cleanup_at);
+        }
+        let cleanup = owner.stop(cleanup_at);
+        // Preserve the clean-quit verdict; forced cleanup is not a clean exit.
+        self.finish(
+            acknowledged,
+            None,
+            cleanup.kill_error,
+            cleanup.reap_error,
+            cleanup_at,
+        )
+    }
+
+    fn finish(
+        &mut self,
+        quit_ack: Option<String>,
+        status: Option<ExitStatus>,
+        kill_error: Option<String>,
+        reap_error: Option<String>,
+        deadline: Instant,
+    ) -> Value {
+        let stdout = capture_before(self.stdout.take(), deadline);
+        let stderr = capture_before(self.stderr.take(), deadline);
+        let stdout_error = stdout.as_ref().err().copied();
+        let stderr_error = stderr.as_ref().err().copied();
         json!({
-            "quit_ack": acknowledged, "status": status, "stdout": stdout, "stderr": stderr,
+            "quit_ack": quit_ack,
+            "killed": kill_error,
+            "status": status.map(|status| status.to_string()),
+            "reap_error": reap_error,
+            "stdout": stdout.ok().flatten(),
+            "stderr": stderr.ok().flatten(),
+            "stdout_error": stdout_error,
+            "stderr_error": stderr_error,
             "events": std::mem::take(&mut self.events),
         })
-    }
-}
-
-impl Drop for Lab {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
     }
 }
 

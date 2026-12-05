@@ -7,7 +7,7 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use serde_json::{Value, json};
@@ -16,6 +16,7 @@ use windows_sys::Win32::System::JobObjects::{CreateJobObjectW, IsProcessInJob};
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
 use crate::crash_recovery_r1_heartbeat::{Heartbeat, same_document};
+use crate::origin_r4_lab::OwnedFixtureChild;
 use crate::support::control::{accept_ready_generation, read_control_line};
 use crate::support::handles::{duplicate_handles_of_type, own_handle_type_index};
 use crate::support::product::ProductFixture;
@@ -29,8 +30,8 @@ pub(crate) fn deadline() -> Instant {
 
 /// One staged host launch and its current generation's control stream.
 pub(crate) struct Launch {
+    child: OwnedFixtureChild,
     _stage: keld_cli::boot::DevBootStage,
-    child: Child,
     pub(crate) host: u32,
     pub(crate) reader: BufReader<TcpStream>,
     pub(crate) writer: TcpStream,
@@ -46,14 +47,16 @@ impl Launch {
         )
         .expect("stage gh1081 host");
         let port = control.local_addr().expect("control address").port();
-        let mut child = dev_stage_command(stage.root(), stage.host())
-            .env("KELD_T1B_CONTROL", port.to_string())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("launch gh1081 host");
-        let host = child.id();
-        let (reader, writer, bun, link) = accept_ready_generation(control, &mut child);
+        let mut child = OwnedFixtureChild::new(
+            dev_stage_command(stage.root(), stage.host())
+                .env("KELD_T1B_CONTROL", port.to_string())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("launch gh1081 host"),
+        );
+        let host = child.child().id();
+        let (reader, writer, bun, link) = accept_ready_generation(control, child.child());
         Self {
             _stage: stage,
             child,
@@ -74,7 +77,7 @@ impl Launch {
         let started = Instant::now();
         let mut closed = String::new();
         let _ = self.reader.read_line(&mut closed);
-        let (reader, writer, bun, link) = accept_ready_generation(control, &mut self.child);
+        let (reader, writer, bun, link) = accept_ready_generation(control, self.child.child());
         let to_ready = started.elapsed();
         self.reader = reader;
         self.writer = writer;
@@ -88,7 +91,7 @@ impl Launch {
         self.writer.flush().expect("flush Quit");
         assert_eq!(read_control_line(&mut self.reader), "QUIT_REPLY");
         assert_eq!(read_control_line(&mut self.reader), "LINK_EOF");
-        let status = wait_child(&mut self.child, deadline());
+        let status = wait_child(self.child.child(), deadline());
         assert!(status.success(), "gh1081 host exited {status}");
     }
 }
