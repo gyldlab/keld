@@ -1686,6 +1686,141 @@ pub(crate) fn process_handle_count() -> io::Result<u32> {
     Ok(count)
 }
 
+#[cfg(test)]
+const HANDLE_CENSUS_CHILD_ENV: &str = "KELD_TEST_PIPE_HANDLE_CENSUS_CHILD";
+
+#[cfg(test)]
+struct HandleCensusChild(Option<std::process::Child>);
+
+#[cfg(test)]
+impl Drop for HandleCensusChild {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(test)]
+fn drain_census_output(mut reader: impl std::io::Read) -> io::Result<(Vec<u8>, bool)> {
+    const LIMIT: usize = 64 * 1024;
+    let mut captured = Vec::new();
+    let mut truncated = false;
+    let mut buffer = [0_u8; 8192];
+    loop {
+        let size = reader.read(&mut buffer)?;
+        if size == 0 {
+            return Ok((captured, truncated));
+        }
+        let retained = size.min(LIMIT.saturating_sub(captured.len()));
+        captured.extend_from_slice(&buffer[..retained]);
+        truncated |= retained != size;
+    }
+}
+
+/// Runs a process-wide HANDLE census in a single exactly selected test process.
+/// Returns true in the child and false in the parent after the child passes.
+/// Only use for scenarios that do not spawn descendants. An inherited writer
+/// can keep a drain thread alive after its deadline; that is a failed test, not
+/// evidence that a descendant was reaped.
+#[cfg(test)]
+pub(crate) fn isolated_handle_census(selector: &str) -> bool {
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    if std::env::var_os(HANDLE_CENSUS_CHILD_ENV).is_some_and(|value| value == selector) {
+        return true;
+    }
+    let child = Command::new(std::env::current_exe().expect("current test binary"))
+        .args(["--exact", selector, "--nocapture"])
+        .env(HANDLE_CENSUS_CHILD_ENV, selector)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start isolated handle census");
+    let mut guard = HandleCensusChild(Some(child));
+    let stdout = guard
+        .0
+        .as_mut()
+        .expect("owned census child")
+        .stdout
+        .take()
+        .expect("census child stdout");
+    let stderr = guard
+        .0
+        .as_mut()
+        .expect("owned census child")
+        .stderr
+        .take()
+        .expect("census child stderr");
+    let (stdout_sent, stdout_result) = mpsc::sync_channel(1);
+    let (stderr_sent, stderr_result) = mpsc::sync_channel(1);
+    let stdout_reader = std::thread::spawn(move || {
+        let _ = stdout_sent.send(drain_census_output(stdout));
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let _ = stderr_sent.send(drain_census_output(stderr));
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if guard
+            .0
+            .as_mut()
+            .expect("owned census child")
+            .try_wait()
+            .expect("check census child")
+            .is_some()
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let child = guard.0.as_mut().expect("owned census child");
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("isolated handle census exceeded its kill-switch deadline: {selector}");
+        }
+        std::thread::park_timeout(Duration::from_millis(5));
+    }
+    let status = guard
+        .0
+        .take()
+        .expect("owned census child")
+        .wait()
+        .expect("collect isolated handle census status");
+    let (stdout, stdout_truncated) = stdout_result
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .expect("stdout drain did not finish before deadline")
+        .expect("read child stdout");
+    let (stderr, stderr_truncated) = stderr_result
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .expect("stderr drain did not finish before deadline")
+        .expect("read child stderr");
+    stdout_reader.join().expect("join stdout reader");
+    stderr_reader.join().expect("join stderr reader");
+    assert!(
+        !stdout_truncated && !stderr_truncated,
+        "isolated census output exceeded its bound: status={:?}, stdout prefix={}, stderr prefix={}",
+        status.code(),
+        String::from_utf8_lossy(&stdout[..stdout.len().min(256)]),
+        String::from_utf8_lossy(&stderr[..stderr.len().min(256)])
+    );
+    assert!(
+        status.success(),
+        "isolated handle census failed: status={:?}, stdout={}, stderr={}",
+        status.code(),
+        String::from_utf8_lossy(&stdout),
+        String::from_utf8_lossy(&stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&stdout).contains("test result: ok. 1 passed; 0 failed;"),
+        "isolated handle census must execute exactly one test: {}",
+        String::from_utf8_lossy(&stdout)
+    );
+    false
+}
+
 /// This process's own primary token, opened for `TOKEN_QUERY` only.
 #[cfg(test)]
 pub(crate) fn current_process_query_token() -> io::Result<OwnedHandle> {
@@ -1709,6 +1844,50 @@ mod cancellation_tests {
         CancelledOperation, connect_deadline_error, duration_to_wait_ms, effective_timeout,
         timeout_io_result, validate_timeout,
     };
+
+    macro_rules! isolated_census {
+        ($name:ident) => {
+            if !super::isolated_handle_census(concat!(
+                "windows_named_pipe::cancellation_tests::",
+                stringify!($name)
+            )) {
+                return;
+            }
+        };
+    }
+
+    #[test]
+    fn isolated_census_rejects_an_unmatched_test_selector() {
+        let result = std::panic::catch_unwind(|| {
+            super::isolated_handle_census(
+                "windows_named_pipe::cancellation_tests::missing_selector",
+            )
+        });
+        assert!(result.is_err(), "zero selected tests must not be a pass");
+    }
+
+    #[test]
+    fn isolated_census_drains_and_rejects_oversized_child_output() {
+        use std::io::Write as _;
+
+        const SELECTOR: &str = "windows_named_pipe::cancellation_tests::isolated_census_drains_and_rejects_oversized_child_output";
+        if std::env::var_os(super::HANDLE_CENSUS_CHILD_ENV).is_some_and(|value| value == SELECTOR) {
+            let bytes = [b'x'; 8192];
+            for _ in 0..32 {
+                std::io::stdout()
+                    .write_all(&bytes)
+                    .expect("write verbose child output");
+                std::io::stderr()
+                    .write_all(&bytes)
+                    .expect("write verbose child error");
+            }
+            return;
+        }
+        let error = std::panic::catch_unwind(|| super::isolated_handle_census(SELECTOR))
+            .expect_err("oversized output must be rejected");
+        let detail = error.downcast_ref::<String>().map_or("", String::as_str);
+        assert!(detail.starts_with("isolated census output exceeded its bound"));
+    }
 
     /// A deadline-bounded wait never ends before its deadline: a fractional
     /// millisecond rounds up, a whole one stays exact, zero waits one
@@ -1876,6 +2055,8 @@ mod cancellation_tests {
 
         use super::{WaitOutcome, WindowsNamedPipeServer, process_handle_count};
         use crate::bootstrap::{TestConsumeGate, random_test_locator};
+
+        isolated_census!(cancelled_issuer_holds_io_lock_after_final_check_until_native_read_starts);
 
         // First use of named-pipe ACL APIs can initialize unrelated process
         // handles: compare counts only after the same native path was warmed.
@@ -2076,6 +2257,8 @@ mod cancellation_tests {
 
         use super::process_handle_count;
 
+        isolated_census!(terminal_close_keeps_borrowed_stream_handle_live_until_read_is_observed);
+
         let (baseline, server, client, mut stream) = warmed_silent_server_stream("close");
         stream
             .set_read_timeout(Some(Duration::from_millis(850)))
@@ -2187,6 +2370,8 @@ mod cancellation_tests {
         use windows_sys::Win32::Foundation::GetHandleInformation;
 
         use super::{AFTER_PENDING_IO_ISSUE, process_handle_count};
+
+        isolated_census!(terminal_close_after_pending_read_issue_keeps_the_read_handle_valid);
 
         let (baseline, server, client, mut stream) = warmed_silent_server_stream("pending");
         // Kill switch only: the terminal close cancels the read long before.
@@ -2336,6 +2521,8 @@ mod cancellation_tests {
 
         use super::process_handle_count;
 
+        isolated_census!(shutdown_waits_for_an_issuing_read_and_then_cancels_it);
+
         let (baseline, server, mut client, mut stream) = warmed_silent_server_stream("issue");
         // Kill switch only: the shutdown aborts the read long before.
         stream
@@ -2426,6 +2613,8 @@ mod cancellation_tests {
         use windows_sys::Win32::Foundation::GetHandleInformation;
 
         use super::{AFTER_PENDING_IO_ISSUE, process_handle_count};
+
+        isolated_census!(shutdown_after_pending_read_issue_keeps_the_read_handle_until_observed);
 
         let (baseline, server, mut client, mut stream) = warmed_silent_server_stream("shutpend");
         // Kill switch only: the shutdown cancels the read long before.
@@ -2525,6 +2714,8 @@ mod cancellation_tests {
 
         use super::{AFTER_PENDING_IO_ISSUE, process_handle_count};
 
+        isolated_census!(shutdown_with_a_failed_cancel_still_forces_the_peer_off);
+
         let (baseline, server, client, mut stream) = warmed_silent_server_stream("cancelfail");
         // Kill switch only: the disconnect ends the read long before.
         stream
@@ -2596,6 +2787,8 @@ mod cancellation_tests {
         use super::{WindowsNamedPipeServer, process_handle_count};
         use crate::bootstrap::{TestConsumeGate, random_test_locator};
         use windows_sys::Win32::Foundation::GetHandleInformation;
+
+        isolated_census!(terminal_close_cannot_invalidate_a_borrowed_accept_handle);
 
         // Prime the native pipe/ACL path before counting possible leaked OS handles.
         let warm = WindowsNamedPipeServer::bind(&format!(
@@ -2683,6 +2876,8 @@ mod cancellation_tests {
 
         use super::{WindowsNamedPipeServer, process_handle_count};
         use crate::bootstrap::{TestConsumeGate, random_test_locator};
+
+        isolated_census!(terminal_close_cannot_be_followed_by_late_accept_ready_publication);
 
         let warm = WindowsNamedPipeServer::bind(&format!(
             r"\\.\pipe\keld-gh920-publication-warm-{}",
