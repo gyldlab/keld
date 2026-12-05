@@ -1,17 +1,21 @@
 //! Snapshot rules over an in-memory store (gh532 AC16, rule 2 order; gh566 D5), plus the
-//! Git normalisation check over one temporary file.
+//! Git normalisation check over one temporary file and the owner's store reader over a
+//! temporary tree (gh566 C11, A5).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 
 use serde_json::json;
 
 use super::v1_fixture::{
-    COMMIT, PAGE, READY, SNAPSHOT, V0_COMMIT, V1, edit, manifest, parse_with, store,
+    COMMIT, PAGE, READY, SNAPSHOT, V0_COMMIT, V1, bytes, denominator, edit, manifest, parse_with,
+    store,
 };
 use crate::corpus_manifest::{
-    CorpusError, check_checkout_attributes, check_normalisation, sha256_uri, workspace_root,
+    Corpus, CorpusError, SNAPSHOT_DIR, check_checkout_attributes, check_normalisation, join_rel,
+    read_store_snapshot, sha256_uri, snapshot_repo_path, workspace_root,
 };
+use crate::registry::TempDir;
 
 /// gh532 AC16: a fabricated quote is rejected even with its own correct digest, and the
 /// rejection names the cell and the page. The substring check runs before the quote
@@ -79,29 +83,51 @@ fn snapshot_entry_file_and_digest_bind_the_page() {
     );
 }
 
-/// Removes its directory when the test ends, pass or fail.
-struct TempDir(PathBuf);
+/// gh566 C11 (A5): the owner's store reader reads a cited page only from the shared
+/// store. A page filed only under a corpus directory's `doc-snapshots/` is never read,
+/// so its citation fails with `MissingSnapshotFile`. The same bytes in the store parse.
+#[test]
+fn corpus_local_page_is_not_read_by_the_store_reader() {
+    let root = TempDir::new("keld-compat-store-reader").expect("own temporary store");
+    let rel = format!("{SNAPSHOT_DIR}/{COMMIT}/{PAGE}");
+    let base = manifest();
+    let manifest_bytes = bytes(&base);
+    let denominator_bytes = denominator(&manifest_bytes, &base);
+    let parse_from = |workspace: &Path| {
+        Corpus::parse_with_snapshots(&V1, &manifest_bytes, &denominator_bytes, &|key: &str| {
+            read_store_snapshot(workspace, key)
+        })
+    };
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+    let local = join_rel(
+        root.path(),
+        &format!("crates/keld-compat/{}/{rel}", V1.fixture_dir),
+    );
+    fs::create_dir_all(local.parent().expect("corpus-local parent")).expect("create local dir");
+    fs::write(&local, SNAPSHOT).expect("write corpus-local page");
+    match parse_from(root.path()) {
+        Err(CorpusError::MissingSnapshotFile { page, .. }) => assert_eq!(page, PAGE),
+        other => panic!("a corpus-local page must not satisfy a citation: {other:?}"),
     }
+
+    let stored = join_rel(root.path(), &snapshot_repo_path(&rel));
+    fs::create_dir_all(stored.parent().expect("store parent")).expect("create store dir");
+    fs::write(&stored, SNAPSHOT).expect("write store page");
+    parse_from(root.path()).unwrap_or_else(|error| panic!("the store page must parse: {error}"));
 }
 
 /// gh566 D5: Git must store a snapshot byte-for-byte. CRLF bytes would be normalised on
 /// commit, so they are rejected; LF bytes and a lone CR are stored unchanged.
 #[test]
 fn snapshot_would_be_normalised_rejects_crlf() {
-    let dir =
-        TempDir(std::env::temp_dir().join(format!("keld-compat-snapshot-{}", std::process::id())));
-    fs::create_dir_all(&dir.0).expect("create temp dir");
-    let repo_rel = format!("crates/keld-compat/fixtures/example/doc-snapshots/{COMMIT}/{PAGE}");
+    let dir = TempDir::new("keld-compat-snapshot").expect("own temporary snapshot directory");
+    let repo_rel = snapshot_repo_path(&format!("{SNAPSHOT_DIR}/{COMMIT}/{PAGE}"));
     for (label, bytes, normalised) in [
         ("crlf", &b"line one\r\nline two\r\n"[..], true),
         ("lf", &b"line one\nline two\n"[..], false),
         ("lone cr", &b"a\rb\n"[..], false),
     ] {
-        let file = dir.0.join(format!("{label}.md"));
+        let file = dir.path().join(format!("{label}.md"));
         fs::write(&file, bytes).expect("write snapshot");
         let result = check_normalisation(&repo_rel, &file);
         if normalised {
@@ -120,17 +146,15 @@ fn snapshot_would_be_normalised_rejects_crlf() {
 /// controls run in a throwaway Git repository with one `.gitattributes` each.
 #[test]
 fn snapshot_checkout_attributes_reject_transforming_filters() {
-    let page = format!("crates/keld-compat/fixtures/example/doc-snapshots/{COMMIT}/{PAGE}");
+    // The repository's own attributes on the real store path (gh566 D5 A5).
+    let page = snapshot_repo_path(&format!("{SNAPSHOT_DIR}/{COMMIT}/{PAGE}"));
     check_checkout_attributes(&workspace_root(), &page)
         .unwrap_or_else(|error| panic!("the repository's own attributes: {error}"));
 
-    let dir = TempDir(
-        std::env::temp_dir().join(format!("keld-compat-attributes-{}", std::process::id())),
-    );
-    fs::create_dir_all(&dir.0).expect("create temp repo");
+    let dir = TempDir::new("keld-compat-attributes").expect("own temporary Git repository");
     let init = std::process::Command::new("git")
         .args(["-c", "init.defaultBranch=main", "init", "-q"])
-        .current_dir(&dir.0)
+        .current_dir(dir.path())
         .status()
         .expect("run git init");
     assert!(init.success(), "git init");
@@ -146,8 +170,8 @@ fn snapshot_checkout_attributes_reject_transforming_filters() {
         ("* text=auto eol=lf\n", None),
         ("*.md -text\n", None),
     ] {
-        fs::write(dir.0.join(".gitattributes"), attributes).expect("write attributes");
-        let result = check_checkout_attributes(&dir.0, PAGE);
+        fs::write(dir.path().join(".gitattributes"), attributes).expect("write attributes");
+        let result = check_checkout_attributes(dir.path(), PAGE);
         match rejected {
             Some(name) => assert!(
                 matches!(&result, Err(CorpusError::SnapshotCheckoutFilter { attribute, .. }) if attribute == name),
