@@ -27,7 +27,6 @@ import receipt from "./fixtures/gh1404_api_source_built.receipt.json";
 
 const repo = resolve(import.meta.dir, "..");
 const api = join(repo, "packages/@keld/api");
-const producer = join(repo, "packages/@keld/kipc/scripts/package-artifacts.ts");
 const originalSource = join(api, "src");
 const apiArchiveName = "keld-api-0.0.1.tgz";
 const kipcArchiveName = "keld-kipc-0.0.1.tgz";
@@ -309,34 +308,85 @@ test("selected source and canonical compiler/producer yield identical API bytes,
   expect(receipt.scope).toContain("source-only");
   expect(receipt.api.files.length).toBe(37);
   expect(Bun.version).toBe(receipt.toolchain.bun);
-  expect(
-    JSON.parse(
-      readFileSync(join(api, "node_modules/typescript/package.json"), "utf8"),
-    ).version,
-  ).toBe(receipt.toolchain.typescript);
-  expect(
-    JSON.parse(
-      readFileSync(join(api, "node_modules/@types/bun/package.json"), "utf8"),
-    ).version,
-  ).toBe(receipt.toolchain.typesBun);
-  expect(digest(readFileSync(producer), "sha256")).toBe(receipt.producerSha256);
-  expect(run(["git", "rev-parse", "HEAD:packages/@keld/kipc/scripts"])).toBe(
-    receipt.producerGitTree,
-  );
-  expect(
-    run(["git", "diff", "--name-only", "HEAD", "--", "packages/@keld/api/src"]),
-  ).toBe("");
-  expect(emittedSourceFacts(repo)).toEqual([]);
-  expect(buildMetadataProblems(receipt.selectedSourceCommit)).toEqual([]);
 
   const scratch = mkdtempSync(join(tmpdir(), "keld-gh1404-row6-"));
   try {
+    // The evidence file lives in this checkout, but its source/producer inputs
+    // are a historical cohort. Use a private checkout of that exact commit;
+    // never follow this branch's HEAD or its workspace-local SDK package links.
+    const frozen = join(scratch, "frozen");
+    run(["git", "clone", "--shared", "--no-checkout", "--", repo, frozen]);
+    run(["git", "checkout", "--detach", receipt.selectedSourceCommit], frozen);
+    expect(run(["git", "rev-parse", "HEAD"], frozen)).toBe(
+      receipt.selectedSourceCommit,
+    );
+    const frozenApi = join(frozen, "packages/@keld/api");
+    const frozenProducer = join(
+      frozen,
+      "packages/@keld/kipc/scripts/package-artifacts.ts",
+    );
+    // Install against the selected cohort's own lockfile so its local KIPC
+    // edge cannot resolve to the current repository's node_modules.
+    run(
+      [
+        process.execPath,
+        "install",
+        "--frozen-lockfile",
+        "--ignore-scripts",
+        "--prefer-offline",
+      ],
+      frozenApi,
+    );
+    expect(realpathSync(join(frozenApi, "node_modules/@keld/kipc"))).toBe(
+      realpathSync(join(frozen, "packages/@keld/kipc")),
+    );
+    expect(
+      JSON.parse(
+        readFileSync(
+          join(frozenApi, "node_modules/typescript/package.json"),
+          "utf8",
+        ),
+      ).version,
+    ).toBe(receipt.toolchain.typescript);
+    expect(
+      JSON.parse(
+        readFileSync(
+          join(frozenApi, "node_modules/@types/bun/package.json"),
+          "utf8",
+        ),
+      ).version,
+    ).toBe(receipt.toolchain.typesBun);
+    expect(digest(readFileSync(frozenProducer), "sha256")).toBe(
+      receipt.producerSha256,
+    );
+    expect(
+      run(["git", "rev-parse", "HEAD:packages/@keld/kipc/scripts"], frozen),
+    ).toBe(receipt.producerGitTree);
+    expect(
+      run(
+        [
+          "git",
+          "diff",
+          "--name-only",
+          "HEAD",
+          "--",
+          "packages/@keld/api",
+          "packages/@keld/kipc",
+        ],
+        frozen,
+      ),
+    ).toBe("");
+    expect(emittedSourceFacts(frozen)).toEqual([]);
+    expect(buildMetadataProblems(receipt.selectedSourceCommit, frozen)).toEqual(
+      [],
+    );
+
     const first = join(scratch, "first");
     const second = join(scratch, "second");
     mkdirSync(first);
     mkdirSync(second);
-    run([process.execPath, producer, first], repo);
-    run([process.execPath, producer, second], api);
+    run([process.execPath, frozenProducer, first], frozen);
+    run([process.execPath, frozenProducer, second], frozenApi);
     for (const [name, expected] of [
       [apiArchiveName, receipt.api],
       [kipcArchiveName, receipt.kipc],
@@ -421,7 +471,7 @@ test("selected source and canonical compiler/producer yield identical API bytes,
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-});
+}, 180_000);
 
 test("receipt selected commit must exist, be ancestral and bind the API and producer trees", () => {
   expect(selectedCommitProblems(receipt.selectedSourceCommit)).toEqual([]);
