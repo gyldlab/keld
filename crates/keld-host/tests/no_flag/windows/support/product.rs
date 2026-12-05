@@ -204,8 +204,17 @@ pub(crate) fn copy_public_packages(repo: &std::path::Path, destination: &std::pa
         junction.status.success(),
         "create staged KIPC junction: {junction:?}"
     );
+    let resolved = fs::canonicalize(&link).unwrap_or_else(|error| {
+        let registered_target = fs::read_link(&link);
+        let target_is_directory = fs::metadata(&kipc).map(|entry| entry.is_dir());
+        panic!(
+            "resolve staged API KIPC junction: {error}; link={link:?}; \
+             requested_target={kipc:?}; registered_target={registered_target:?}; \
+             target_is_directory={target_is_directory:?}; Bun output={junction:?}"
+        );
+    });
     assert_eq!(
-        fs::canonicalize(link).expect("resolved API KIPC package"),
+        resolved,
         fs::canonicalize(kipc).expect("staged KIPC package")
     );
 }
