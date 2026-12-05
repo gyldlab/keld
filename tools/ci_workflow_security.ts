@@ -1255,6 +1255,7 @@ const approvedPythonVersion = "3.15.2";
 const pythonInstallerPositions = new Map([
   ["changes", 2],
   ["router-contracts", 2],
+  ["check", 2],
   ["workspace-contracts", 1],
   ["hygiene", 2],
   ["macos-gui", 2],
@@ -1676,7 +1677,31 @@ export function checkWorkflowSecurity(source: string): void {
     ],
     [
       "test",
-      'packages="$KELD_CI_PACKAGES"\nif [ "${{ matrix.os }}" = ubuntu-latest ]; then\n  packages="$KELD_CI_UBUNTU_PACKAGES"\nfi\nfor package in $packages; do\n  if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then\n    xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass\n  elif [ "${{ matrix.os }}" = macos-latest ] && [ "$package" = keld-host ]; then\n    # The required macos-gui matrix owns this exact binary.\n    cargo nextest run -p "$package" --profile ci --no-tests=pass -E \'!binary(=no_flag_macos)\'\n  else\n    cargo nextest run -p "$package" --profile ci --no-tests=pass\n  fi\ndone\n',
+      [
+        'packages="$KELD_CI_PACKAGES"',
+        'if [ "${{ matrix.os }}" = ubuntu-latest ]; then',
+        '  packages="$KELD_CI_UBUNTU_PACKAGES"',
+        "fi",
+        "python_command=python3",
+        'if [ "${{ matrix.os }}" = windows-latest ]; then',
+        "  python_command=python",
+        "fi",
+        '"$python_command" -B tools/ci_validation_hosted_receipt.py begin',
+        "for package in $packages; do",
+        '  reporting="$("$python_command" -B tools/ci_validation_hosted_receipt.py prepare "$package")"',
+        '  if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then',
+        '    xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass --tool-config-file "$reporting"',
+        '  elif [ "${{ matrix.os }}" = macos-latest ] && [ "$package" = keld-host ]; then',
+        "    # The required macos-gui matrix owns this exact binary.",
+        '    cargo nextest run -p "$package" --profile ci --no-tests=pass -E \'!binary(=no_flag_macos)\' --tool-config-file "$reporting"',
+        "  else",
+        '    cargo nextest run -p "$package" --profile ci --no-tests=pass --tool-config-file "$reporting"',
+        "  fi",
+        '  "$python_command" -B tools/ci_validation_hosted_receipt.py complete "$package"',
+        "done",
+        '"$python_command" -B tools/ci_validation_hosted_receipt.py finish',
+        "",
+      ].join("\n"),
     ],
   ] as const) {
     const selected = namedStep(nativeSteps, name);
@@ -2080,7 +2105,9 @@ export function checkWorkflowSecurity(source: string): void {
     fmt: "5021013ee751a651b110df9c3f45d96425b8a51ca5f6b7e13ce107c4a0042ea9",
     "windows-media":
       "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
-    check: "4c37b5506decde8ef3db0285b8b2b059674160ed7d899a66631eda13797bbee0",
+    // The exact native test loop now adds fresh discovery and reconciliation.
+    // No package, platform, native status or separate lane is removed.
+    check: "b720edf3c4ea0a29f5832dda5e656312faf546d1348cd8341ec0e2bf7d96c69d",
     "codeql-rust":
       "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
     "codeql-javascript-typescript":

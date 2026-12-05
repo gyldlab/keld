@@ -1,0 +1,358 @@
+"""Record fresh evidence around the existing literal native CI test loop.
+
+The workflow, not this program, runs the native test command and owns its
+exit status. This helper adds discovery and reconciliation; it never selects
+fewer packages, supplies a required-check verdict, or accepts old results.
+Hosted log records are diagnostic evidence, not authenticated reuse inputs.
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import time
+
+import ci_validation_build_inputs as build_inputs
+import ci_validation_execute as executor
+import ci_validation_plan as planner
+import ci_validation_receipt as outcomes
+import ci_validation_run as native
+
+
+SCHEMA = "keld.ci-hosted-fresh-evidence/v1"
+ORIGIN_KEYS = ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")
+LOG_PREFIX = "KELD_TIA_FRESH_EVIDENCE_V1"
+
+
+def read(path):
+    return outcomes._inventory_json(path.read_bytes())
+
+
+def hosted_directory(root, environment):
+    # Hosted evidence must not be restored from the Cargo build cache. The
+    # runner's own temporary directory is outside that cache. Local native
+    # fixtures supply their own ignored, isolated temporary directory.
+    temporary = Path(environment["RUNNER_TEMP"])
+    if not temporary.is_absolute() or not temporary.is_dir():
+        raise ValueError("hosted evidence requires an existing absolute runner temp directory")
+    return native.output_path(root, temporary / "keld-tia-hosted")
+
+
+def route(root, environment):
+    """Bind the existing selected package lists to this actual checkout."""
+    native_os = executor.NATIVE_PLATFORMS.get(sys.platform)
+    if native_os is None:
+        raise ValueError("unsupported native OS")
+    identity = native.candidate(root)
+    if identity["dirty"] or identity["commit"] != environment["GITHUB_SHA"]:
+        raise ValueError("hosted evidence requires the clean actual event checkout")
+    lists = {}
+    for key in ("KELD_CI_PACKAGES", "KELD_CI_UBUNTU_PACKAGES"):
+        names = environment[key].split()
+        if len(names) != len(set(names)) or any(not planner.IDENTIFIER.fullmatch(n) for n in names):
+            raise ValueError("invalid existing package handoff")
+        lists[key] = names
+    if not set(lists["KELD_CI_UBUNTU_PACKAGES"]).issubset(lists["KELD_CI_PACKAGES"]):
+        raise ValueError("Ubuntu handoff differs from the existing package universe")
+    names = lists["KELD_CI_UBUNTU_PACKAGES" if native_os == "ubuntu-latest" else "KELD_CI_PACKAGES"]
+    if not names:
+        raise ValueError("selected hosted job has no ordinary packages")
+    return {"schema": SCHEMA, "candidate": identity, "platform": native_os,
+            "architecture": platform.machine(), "existing_route": lists,
+            "packages": names, "origin": {key: environment.get(key) for key in ORIGIN_KEYS},
+            "required_check_authority": False, "reuse": {"admissible": False}}
+
+
+def checked_route(root, directory, environment):
+    record = read(directory / "route.json")
+    if record != route(root, environment):
+        raise ValueError("hosted checkout or existing package handoff changed")
+    return record
+
+
+def begin(root, directory, environment):
+    record = route(root, environment)
+    version = native.capture(root, ["cargo", "nextest", "--version"])
+    if not version.startswith(f"cargo-nextest {native.NEXTEST_VERSION} ("):
+        raise ValueError("unexpected Nextest version")
+    native.allocate_output(root, directory)
+    native.write_json(directory / "route.json", record)
+    native.write_json(directory / "tools.json", {
+        "nextest": version, "rustc": native.capture(root, ["rustc", "-Vv"]),
+        "python": sys.version,
+    })
+
+
+def package_commands(package, native_os, config):
+    original = executor.existing_hosted_command(package, native_os)
+    # Retain the literal required command, adding only the reporting defaults.
+    run = [*original, "--tool-config-file", "keld-ci:" + config.as_posix()]
+    listed = run.copy()
+    index = listed.index("nextest") + 1
+    listed[index] = "list"
+    listed.remove("--no-tests=pass")
+    listed.extend(["--message-format", "json"])
+    return listed, run
+
+
+def prepare(root, directory, environment, package):
+    record = checked_route(root, directory, environment)
+    if package not in record["packages"]:
+        raise ValueError("package is not in the existing route")
+    index = record["packages"].index(package)
+    if any(not (directory / p / "receipt.json").is_file() for p in record["packages"][:index]):
+        raise ValueError("previous selected package has no fresh receipt")
+    dest = native.allocate_output(root, directory / package)
+    config = dest / "reporting.toml"
+    config.write_text('[profile.ci.junit]\npath = '
+                      + json.dumps(str(dest / "junit.xml"), ensure_ascii=False).replace("\x7f", "\\u007f")
+                      + '\nreport-skipped = "none"\nstore-success-output = false\nstore-failure-output = false\n',
+                      encoding="utf-8", newline="\n")
+    listed, run = package_commands(package, record["platform"], config)
+    invocation = {"schema": "keld.ci-validation-invocation/v1", "candidate": record["candidate"],
+                  "platform": {"os": sys.platform, "architecture": record["architecture"]},
+                  **read(directory / "tools.json"), "profile": "ci", "allow_empty": True,
+                  "list_command": listed, "run_command": run, "origin": record["origin"],
+                  "route_sha256": native.digest(directory / "route.json"),
+                  "build_input_observation": True, "adapter_sha256": {
+                      name: native.digest(Path(__file__).with_name(name)) for name in (
+                          "ci_validation_hosted_receipt.py", "ci_validation_run.py",
+                          "ci_validation_receipt.py", "ci_validation_execute.py",
+                          "ci_validation_build_inputs.py")}}
+    native.write_json(dest / "invocation.json", invocation)
+    started = time.monotonic()
+    with (dest / "inventory.json").open("xb") as stream:
+        result = subprocess.run(listed, cwd=root, stdout=stream)
+    elapsed = time.monotonic() - started
+    if result.returncode:
+        return native.preserve_native_failure(dest, "discovery", result.returncode)
+    inventory = (dest / "inventory.json").read_bytes()
+    spec = executor.ordinary_invocation(package, record["platform"], hosted_ordinary=True)
+    actual = executor.package_inventory(inventory, omitted_binary=spec["omitted_binary"])
+    if set(actual) - {package}:
+        raise ValueError("native discovery returned an unexpected package")
+    native.write_json(dest / "build-inputs.json", build_inputs.observe(root, inventory))
+    checked_route(root, directory, environment)
+    native.write_json(dest / "prepared.json", {
+        "artifacts": {name: native.digest(dest / name) for name in (
+            "invocation.json", "inventory.json", "reporting.toml", "build-inputs.json")},
+        "discovery_seconds": elapsed, "prepared_at": time.monotonic()})
+    # The shell passes this one quoted argument to the literal Nextest command.
+    sys.stdout.buffer.write(("keld-ci:" + config.as_posix() + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
+    return 0
+
+
+def canonical_bytes(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                      allow_nan=False).encode("ascii")
+
+
+def emit(kind, package, value):
+    """Retain a bounded machine-readable record in ordinary hosted logs."""
+    raw = canonical_bytes(value)
+    digest = hashlib.sha256(raw).hexdigest()
+    encoded = base64.b64encode(raw).decode("ascii")
+    chunks = [encoded[i:i + 4000] for i in range(0, len(encoded), 4000)]
+    for index, chunk in enumerate(chunks, 1):
+        print(f"{LOG_PREFIX} {kind} {package} {index}/{len(chunks)} {digest} {chunk}", flush=True)
+
+
+def envelope(directory, receipt):
+    return {"receipt": receipt, "build_inputs": read(directory / "build-inputs.json"),
+            "inventory": outcomes.inspect_inventory((directory / "inventory.json").read_bytes())}
+
+
+def complete(root, directory, environment, package):
+    # This is called only after the literal native command exits zero.
+    record = checked_route(root, directory, environment)
+    if package not in record["packages"]:
+        raise ValueError("package is not in the existing route")
+    dest = directory / package
+    prepared = read(dest / "prepared.json")
+    for name in ("invocation.json", "inventory.json", "reporting.toml", "build-inputs.json"):
+        if native.digest(dest / name) != prepared["artifacts"][name]:
+            raise ValueError("prepared evidence changed during native execution")
+    invocation = read(dest / "invocation.json")
+    if invocation["route_sha256"] != native.digest(directory / "route.json"):
+        raise ValueError("package receipt route differs")
+    listed, run = package_commands(package, record["platform"], dest / "reporting.toml")
+    if (invocation["candidate"] != record["candidate"] or invocation["list_command"] != listed
+            or invocation["run_command"] != run):
+        raise ValueError("package receipt command or candidate differs")
+    inventory = (dest / "inventory.json").read_bytes()
+    before = read(dest / "build-inputs.json")
+    after = build_inputs.observe(root, inventory)
+    if before != after:
+        raise ValueError("observed binary/input bytes changed during native execution")
+    verified = outcomes.reconcile(inventory, (dest / "junit.xml").read_bytes(), 0, allow_empty=True)
+    checked_route(root, directory, environment)
+    receipt = {"schema": native.SCHEMA, "invocation": invocation, "outcomes": verified,
+               "native_exit_code": 0, "artifacts": {name: native.digest(dest / name) for name in (
+                   "inventory.json", "junit.xml", "reporting.toml", "build-inputs.json")},
+               "seconds": {"discovery": prepared["discovery_seconds"],
+                           "post_discovery_wall": time.monotonic() - prepared["prepared_at"]},
+               "reuse": {"admissible": False, "reason": "observed hosted origin is not authenticated"}}
+    native.write_json(dest / "receipt.json", receipt)
+    emit("package", package, envelope(dest, receipt))
+
+
+def finish(root, directory, environment):
+    record = checked_route(root, directory, environment)
+    rows = []
+    for package in record["packages"]:
+        dest = directory / package
+        spec = executor.ordinary_invocation(package, record["platform"], hosted_ordinary=True)
+        receipt, inventory = executor.completed(dest, record["candidate"], allow_empty=True,
+                                                omitted_binary=spec["omitted_binary"])
+        if set(inventory) - {package} or receipt["invocation"]["route_sha256"] != native.digest(directory / "route.json"):
+            raise ValueError("receipt differs from the existing package handoff")
+        rows.append({"package": package, "receipt_sha256": native.digest(dest / "receipt.json"),
+                     "logged_record_sha256": hashlib.sha256(canonical_bytes(envelope(dest, receipt))).hexdigest(),
+                     "counts": receipt["outcomes"]["counts"]})
+    checked_route(root, directory, environment)
+    report = {**record, "package_receipts": rows, "route_sha256": native.digest(directory / "route.json")}
+    native.write_json(directory / "execution.json", report)
+    emit("job", record["platform"], report)
+
+
+def decode_records(text):
+    """Read exported ordinary job logs. No log record can authorize reuse."""
+    import re
+
+    groups = {}
+    pattern = re.compile(
+        rf"{LOG_PREFIX} (package|job) ([A-Za-z0-9_][A-Za-z0-9_-]*) "
+        r"([1-9][0-9]*)/([1-9][0-9]*) ([0-9a-f]{64}) ([A-Za-z0-9+/=]+)$")
+    for line in text.splitlines():
+        # Match only an actual output record, not a shell command or JSON
+        # string containing the marker. GitHub prefixes output with timestamps.
+        match = re.fullmatch(r"(?:[^\t]*\t[^\t]*\t)?(?:\d{4}-\d\d-\d\dT\S+ )?(.*)", line)
+        payload = match[1]
+        if not payload.startswith(LOG_PREFIX + " "):
+            continue
+        entry = pattern.fullmatch(payload)
+        if entry is None:
+            raise ValueError("malformed hosted evidence log record")
+        kind, name, index, total, digest, data = entry.groups()
+        index, total = int(index), int(total)
+        if total > 12000 or index > total or len(data) > 4000:
+            raise ValueError("hosted evidence log record exceeds bounds")
+        key = (kind, name)
+        previous = groups.setdefault(key, {"total": total, "digest": digest, "chunks": {}})
+        if previous["total"] != total or previous["digest"] != digest or index in previous["chunks"]:
+            raise ValueError("duplicate or inconsistent hosted evidence record")
+        previous["chunks"][index] = data
+    result = {}
+    for key, group in groups.items():
+        if len(group["chunks"]) != group["total"]:
+            raise ValueError("incomplete hosted evidence record")
+        encoded = "".join(group["chunks"][i] for i in range(1, group["total"] + 1))
+        raw = base64.b64decode(encoded, validate=True)
+        if hashlib.sha256(raw).hexdigest() != group["digest"]:
+            raise ValueError("hosted evidence record digest differs")
+        result[key] = outcomes._inventory_json(raw)
+        if canonical_bytes(result[key]) != raw:
+            raise ValueError("hosted evidence record is not canonical")
+    return result
+
+
+def logged_execution(text):
+    records = decode_records(text)
+    jobs = [(key, value) for key, value in records.items() if key[0] == "job"]
+    if len(jobs) != 1:
+        raise ValueError("missing or ambiguous complete hosted job record")
+    (_, platform_name), job = jobs[0]
+    if (job["schema"] != SCHEMA or job["platform"] != platform_name
+            or job["reuse"] != {"admissible": False}
+            or job["required_check_authority"] is not False):
+        raise ValueError("unsupported hosted job observation")
+    names = job["packages"]
+    if platform_name not in planner.PLATFORMS:
+        raise ValueError("unsupported recorded native platform")
+    selected = job["existing_route"]["KELD_CI_UBUNTU_PACKAGES" if platform_name == "ubuntu-latest"
+                                     else "KELD_CI_PACKAGES"]
+    if (not names or len(names) != len(set(names))
+            or names != selected
+            or [row["package"] for row in job["package_receipts"]] != names
+            or set(records) != {("job", platform_name)} | {("package", name) for name in names}):
+        raise ValueError("hosted package record set differs from the completed job")
+    route_record = {key: value for key, value in job.items()
+                    if key not in ("package_receipts", "route_sha256")}
+    raw_route = json.dumps(route_record, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+    if hashlib.sha256(raw_route.encode("utf-8")).hexdigest() != job["route_sha256"]:
+        raise ValueError("hosted route record digest differs")
+    packages = {}
+    for row in job["package_receipts"]:
+        name = row["package"]
+        value = records[("package", name)]
+        receipt, inventory = value["receipt"], value["inventory"]
+        invocation, result = receipt["invocation"], receipt["outcomes"]
+        compiler = value["build_inputs"]
+        raw_receipt = json.dumps(receipt, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+        if (hashlib.sha256(canonical_bytes(value)).hexdigest() != row["logged_record_sha256"]
+                or hashlib.sha256(raw_receipt.encode("utf-8")).hexdigest() != row["receipt_sha256"]
+                or receipt["schema"] != native.SCHEMA
+                or receipt["reuse"]["admissible"] is not False
+                or receipt["native_exit_code"] != 0 or result["native_exit_code"] != 0
+                or result["complete"] is not True or result["counts"] != row["counts"]
+                or invocation["candidate"] != job["candidate"]
+                or invocation["origin"] != job["origin"]
+                or compiler["schema"] != build_inputs.SCHEMA
+                or compiler["reuse"] != {"admissible": False}
+                or set(compiler["suites"]) != set(inventory["suite_ids"])
+                or invocation["route_sha256"] != job["route_sha256"]):
+            raise ValueError("hosted package receipt differs from completed job record")
+        # The original raw XML is not published in logs. Reconcile the
+        # already validated, normalized case identity groups without claiming
+        # independent native execution or authenticated origin.
+        ids = lambda rows: {(entry["binary_id"], entry["test_name"]) for entry in rows}
+        selected, passed = inventory["selected"], result["passed"]
+        if (ids(selected) != ids(passed) or len(ids(selected)) != len(selected)
+                or len(ids(passed)) != len(passed)
+                or result["counts"]["selected"] != len(selected)
+                or result["counts"]["passed"] != len(passed)
+                or result["ignored"] != inventory["ignored"]
+                or result["filtered"] != inventory["filtered"]
+                or result["undiscovered_suites"] != inventory["undiscovered_suites"]):
+            raise ValueError("hosted normalized case identities differ")
+        packages[name] = value
+    return {"schema": SCHEMA, "job": job, "packages": packages,
+            "origin_authenticated": False, "required_check_authority": False,
+            "reuse": {"admissible": False}}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=("begin", "prepare", "complete", "finish", "read-log"))
+    parser.add_argument("package", nargs="?")
+    args = parser.parse_args()
+    if args.phase == "read-log":
+        if args.package is None:
+            parser.error("read-log requires an exported ordinary job log")
+        try:
+            print(json.dumps(logged_execution(Path(args.package).read_text(encoding="utf-8")), indent=2))
+            return 0
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            print(f"hosted log evidence: {error}", file=sys.stderr)
+            return 1
+    if (args.package is None) != (args.phase in ("begin", "finish")):
+        parser.error("package is required only for prepare/complete")
+    root = Path.cwd().resolve()
+    function = {"begin": begin, "prepare": prepare, "complete": complete, "finish": finish}[args.phase]
+    try:
+        environment = dict(os.environ)
+        arguments = (root, hosted_directory(root, environment), environment)
+        return function(*arguments, args.package) if args.package is not None else function(*arguments)
+    except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        print(f"hosted native evidence: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

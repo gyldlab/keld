@@ -350,6 +350,7 @@ test("Python installers and developer pin select the same exact stable version",
   const jobs = [
     "changes",
     "router-contracts",
+    "check",
     "workspace-contracts",
     "hygiene",
     "macos-gui",
@@ -376,6 +377,7 @@ test("Python installation cannot drift, disappear, move, or accept extra control
   for (const jobName of [
     "changes",
     "router-contracts",
+    "check",
     "workspace-contracts",
     "hygiene",
     "macos-gui",

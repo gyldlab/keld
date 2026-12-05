@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -392,6 +393,84 @@ class NativeValidationFixture(unittest.TestCase):
         return {"KELD_TIA_RUST": "true", "KELD_TIA_GUI": "true" if gui else "false",
                 "KELD_TIA_CHECK_OS": '["ubuntu-latest","macos-latest","windows-latest"]',
                 "KELD_TIA_PACKAGES": package, "KELD_TIA_UBUNTU_PACKAGES": package}
+
+    def test_literal_hosted_receipt_loop_fresh_coverage_and_failure(self):
+        import ci_validation_hosted_receipt as hosted
+        import ci_validation_hosted as observer
+        import ci_validation_execute as executor
+
+        # Exercise the actual checked-in shell block, not a Python recreation
+        # of the command loop. The fixture has no product/security side effects.
+        source = WRAPPER.parent.parent / ".github/workflows/ci.yml"
+        start = source.read_text(encoding="utf-8").split("      - name: test\n", 1)[1]
+        block = start.split("        run: |\n", 1)[1]
+        lines = []
+        for line in block.splitlines():
+            if not line.startswith("          "):
+                break
+            lines.append(line[10:])
+        platform_name = {"linux": "ubuntu-latest", "darwin": "macos-latest",
+                         "win32": "windows-latest"}[sys.platform]
+        script = "\n".join(lines).replace("${{ matrix.os }}", platform_name) + "\n"
+        self.assertIn("cargo nextest run", script)
+        for name in ("ci_validation_hosted_receipt.py", "ci_validation_execute.py",
+                     "ci_validation_run.py", "ci_validation_receipt.py",
+                     "ci_validation_build_inputs.py", "ci_validation_plan.py", "ci_inputs.py"):
+            self.write("tools/" + name, (WRAPPER.parent / name).read_text(encoding="utf-8"))
+        self.write("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
+                   'version = "0.1.0"\nedition = "2021"\n[workspace]\nmembers = ["empty"]\n')
+        self.write("empty/Cargo.toml", '[package]\nname = "empty-fixture"\n'
+                   'version = "0.1.0"\nedition = "2021"\n[lib]\ntest = false\n')
+        self.write("empty/src/lib.rs", "pub fn arithmetic() -> u32 { 2 + 2 }\n")
+        self.command("cargo", "generate-lockfile", "--offline")
+        self.command("git", "add", ".")
+        self.command("git", "commit", "-qm", "hosted ordinary receipt fixture")
+        head = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        env = {"GITHUB_SHA": head, "KELD_CI_PACKAGES": "tia-native-fixture empty-fixture",
+               "KELD_CI_UBUNTU_PACKAGES": "tia-native-fixture empty-fixture",
+               "GITHUB_REPOSITORY": "fixture/ordinary", "GITHUB_RUN_ID": "1",
+               "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "check",
+               "RUNNER_TEMP": str(self.root / "target")}
+        # Use the same fail-fast Bash invocation GitHub Actions specifies.
+        bash = shutil.which("bash", path=self.env["PATH"])
+        self.assertIsNotNone(bash)
+        script_path = self.root / "target" / "hosted-receipt-loop.sh"
+        script_path.parent.mkdir(parents=True, exist_ok=True)
+        script_path.write_text(script, encoding="utf-8", newline="\n")
+        result = self.command(bash, "--noprofile", "--norc", "-eo", "pipefail",
+                              str(script_path), extra=env)
+        decoded = hosted.logged_execution(result.stdout)
+        self.assertEqual(decoded["job"]["candidate"]["commit"], head)
+        self.assertEqual(decoded["job"]["packages"], ["tia-native-fixture", "empty-fixture"])
+        self.assertFalse(decoded["origin_authenticated"])
+        self.assertFalse(decoded["reuse"]["admissible"])
+        self.assertEqual(decoded["packages"]["tia-native-fixture"]["receipt"]["outcomes"]["counts"]["passed"], 7)
+        self.assertEqual(decoded["packages"]["empty-fixture"]["receipt"]["outcomes"]["counts"]["passed"], 0)
+        package_names = ["tia-native-fixture", "empty-fixture"]
+        plan = {"candidate": {"tested_commit": head,
+                              "tested_tree": self.command("git", "rev-parse", "HEAD^{tree}").stdout.strip()},
+                "changed_paths": ["tests/basic.rs"]}
+        route = {"packages": package_names, "ubuntu_packages": package_names}
+        commands = [executor.existing_hosted_command(p, platform_name) for p in package_names]
+        observed = observer.receipt_observation(result.stdout.splitlines(), {"id": 1, "run_attempt": 1},
+                                                plan, route, platform_name, commands)
+        self.assertEqual(observed["passed"], 7)
+        self.assertEqual(observed["ignored"], 1)
+        self.assertTrue(any("integration" in edge["passed_cases"] and "tests/basic.rs" in edge["changed_paths"]
+                            for edge in observed["observed_changed_input_edges"]))
+        self.assertFalse(observed["reuse"]["admissible"])
+        with self.assertRaisesRegex(ValueError, "observed run identity differs"):
+            observer.receipt_observation(result.stdout.splitlines(), {"id": 1, "run_attempt": 2},
+                                         plan, route, platform_name, commands)
+        destination = hosted.hosted_directory(self.root, env)
+        destination.rename(self.root / "target" / "completed-hosted")
+        failed = self.command(bash, "--noprofile", "--norc", "-eo", "pipefail",
+                              str(script_path), extra=env | {"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)
+        self.assertEqual(failed.returncode, 100, failed.stdout + failed.stderr)
+        self.assertFalse((destination / "execution.json").exists())
+        self.assertFalse((destination / "tia-native-fixture" / "receipt.json").exists())
+        self.assertFalse((destination / "empty-fixture").exists())
+        self.assertNotIn(hosted.LOG_PREFIX, failed.stdout)
 
     def test_hosted_ordinary_executor_runs_fresh_existing_selection(self):
         tested, args = self.routed_fixture()

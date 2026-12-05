@@ -14,6 +14,7 @@ import subprocess
 import sys
 
 import ci_validation_execute as executor
+import ci_validation_hosted_receipt as fresh
 import ci_validation_plan as planner
 
 
@@ -138,6 +139,60 @@ def logged_ordinary_step(lines: list[str]) -> dict:
             "reported_suite_seconds": round(sum(row["seconds"] for row in summaries), 3)}
 
 
+def receipt_observation(lines, run, plan, route, platform, commands):
+    """Bind normalized fresh receipt logs to the observed job and its plan.
+
+    This still does not authenticate the operator-supplied archive, reconstruct
+    raw native XML, or authorize reuse or omission.
+    """
+    decoded = fresh.logged_execution("\n".join(lines))
+    recorded = decoded["job"]
+    identity = recorded["candidate"]
+    expected_route = {"KELD_CI_PACKAGES": route["packages"],
+                      "KELD_CI_UBUNTU_PACKAGES": route["ubuntu_packages"]}
+    expected_packages = route["ubuntu_packages"] if platform == "ubuntu-latest" else route["packages"]
+    if (recorded["platform"] != platform or identity["dirty"] is not False
+            or identity["commit"] != plan["candidate"]["tested_commit"]
+            or identity["committed_tree"] != plan["candidate"]["tested_tree"]
+            or recorded["existing_route"] != expected_route
+            or recorded["packages"] != expected_packages
+            or recorded["origin"]["GITHUB_RUN_ID"] != str(run["id"])
+            or recorded["origin"]["GITHUB_RUN_ATTEMPT"] != str(run["run_attempt"])
+            or recorded["origin"]["GITHUB_JOB"] != "check"):
+        raise ValueError("fresh receipt candidate, route or observed run identity differs")
+    if len(commands) != len(expected_packages):
+        raise ValueError("fresh receipt package count differs from ordinary commands")
+    changed = set(plan["changed_paths"])
+    positive_edges = []
+    unresolved = []
+    passed = ignored = 0
+    for package, command in zip(expected_packages, commands):
+        row = decoded["packages"][package]
+        receipt = row["receipt"]
+        actual = receipt["invocation"]["run_command"]
+        if (actual[:-2] != command or actual[-2] != "--tool-config-file"
+                or not actual[-1].startswith("keld-ci:")):
+            raise ValueError("fresh receipt ordinary native command differs")
+        result = receipt["outcomes"]
+        passed += result["counts"]["passed"]
+        ignored += result["counts"]["ignored"]
+        for binary, info in sorted(row["build_inputs"]["suites"].items()):
+            direct = info["direct_inputs"]
+            matches = sorted(changed & set(direct["tracked_inputs"]))
+            if matches:
+                positive_edges.append({"package": package, "binary_id": binary,
+                                       "changed_paths": matches,
+                                       "passed_cases": [case["test_name"] for case in result["passed"]
+                                                        if case["binary_id"] == binary]})
+            if (info["status"] != "observed" or direct["status"] != "observed"):
+                unresolved.append({"package": package, "binary_id": binary})
+    return {"status": "normalized-fresh-receipts-matched", "packages": expected_packages,
+            "passed": passed, "ignored": ignored, "observed_changed_input_edges": positive_edges,
+            "unavailable_compiler_evidence": unresolved, "origin_authenticated": False,
+            "required_check_authority": False, "reuse": {"admissible": False},
+            "absence_is_not_independence": True}
+
+
 def observe_completed_pr(root: Path, evidence: Path) -> dict:
     """Compare a saved completed PR attempt with its actual clean merge checkout.
 
@@ -192,7 +247,22 @@ def observe_completed_pr(root: Path, evidence: Path) -> dict:
         lines = payloads(job)
         if logged_checkout(lines) != tested:
             raise ValueError("ordinary job checkout differs from router checkout")
-        item = logged_ordinary_step(lines)
+        # Historical runs retain the old summary-only interpretation. A new
+        # record must be complete and agree with the actual observed plan.
+        workflow = root / ".github/workflows/ci.yml"
+        expects_receipts = (workflow.is_file() and
+                            "tools/ci_validation_hosted_receipt.py begin" in
+                            workflow.read_text(encoding="utf-8"))
+        if expects_receipts or any(line.startswith(fresh.LOG_PREFIX + " ") for line in lines):
+            recorded = receipt_observation(lines, run, plan, route, platform,
+                                           expected.get(platform, []))
+            item = {"packages": route["packages"], "ubuntu_packages": route["ubuntu_packages"],
+                    "native_summary_count": len(recorded["packages"]),
+                    "reported_passed": recorded["passed"], "reported_skipped": recorded["ignored"],
+                    "count_source": "normalized-receipts-ignored-not-all-skips",
+                    "fresh_receipts": recorded}
+        else:
+            item = logged_ordinary_step(lines)
         observed[platform] = {"job_id": job["id"], **item}
         for key in ("packages", "ubuntu_packages"):
             if item[key] != route[key]:
@@ -207,7 +277,8 @@ def observe_completed_pr(root: Path, evidence: Path) -> dict:
             "run_id": run["id"], "run_attempt": run["run_attempt"],
             "candidate_plan": plan, "observed_native_jobs": observed,
             "different_fields": differences,
-            "limits": "Package arguments and native log summary counts only; not exact case outcomes."}
+            "limits": "Historical summary counts or normalized fresh case receipts; "
+                      "raw native reports and authenticated origin are not established by this archive."}
 
 
 def main() -> int:

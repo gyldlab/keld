@@ -337,9 +337,22 @@ checkout and package identities, native platform membership and summary counts.
 These logs are not exact native case receipts or authenticated reuse evidence.
 The report distinguishes matching, different and unavailable observations.
 No workflow condition or required result consumes the report.
-The proposed inline observation and hosted Linux fixture steps are not adopted
-until the existing workflow validators and independent review accept them.
-The required workflow and native execution commands remain unchanged.
+The ordinary hosted `test` step now retains its literal native package loop
+and adds fresh discovery, an isolated Nextest JUnit reporting configuration,
+per-package reconciliation, and final ordered job receipt coverage.
+The pinned Python installer and exact revised step inventory are required by
+the existing workflow validator; no prior gate or package/OS condition is removed.
+The native process still controls failure, including exit 100.
+Evidence is exclusively allocated beneath the runner temporary directory, not
+the Cargo build cache. A zero-case package retains an explicit receipt.
+The ordinary macOS lane still excludes only its already separated GUI binary.
+Normalized, digest-bound package and job receipts are emitted in bounded log
+records without raw test stdout/stderr. The observer can reconcile those records
+to the observed merge checkout, attempt, route, native command and positive
+compiler-input edges. Historical logs remain summary-only observations.
+Neither an exported log nor its recorded environment proves authenticated
+origin or complete input closure. No report changes current applicability,
+admits historical results, or substitutes for the independent native gates.
 AC-6 asserts executed arguments and failure propagation against the same plan.
 AC-7 needs compatible and invalidated historical-unit receipts before activation.
 AC-8 counts metadata process invocations and compares full router outputs.

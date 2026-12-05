@@ -218,6 +218,9 @@ jobs:
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -358,16 +361,24 @@ jobs:
           if [ "${{ matrix.os }}" = ubuntu-latest ]; then
             packages="$KELD_CI_UBUNTU_PACKAGES"
           fi
+          python_command=python3
+          if [ "${{ matrix.os }}" = windows-latest ]; then
+            python_command=python
+          fi
+          "$python_command" -B tools/ci_validation_hosted_receipt.py begin
           for package in $packages; do
+            reporting="$("$python_command" -B tools/ci_validation_hosted_receipt.py prepare "$package")"
             if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then
-              xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass
+              xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass --tool-config-file "$reporting"
             elif [ "${{ matrix.os }}" = macos-latest ] && [ "$package" = keld-host ]; then
               # The required macos-gui matrix owns this exact binary.
-              cargo nextest run -p "$package" --profile ci --no-tests=pass -E '!binary(=no_flag_macos)'
+              cargo nextest run -p "$package" --profile ci --no-tests=pass -E '!binary(=no_flag_macos)' --tool-config-file "$reporting"
             else
-              cargo nextest run -p "$package" --profile ci --no-tests=pass
+              cargo nextest run -p "$package" --profile ci --no-tests=pass --tool-config-file "$reporting"
             fi
+            "$python_command" -B tools/ci_validation_hosted_receipt.py complete "$package"
           done
+          "$python_command" -B tools/ci_validation_hosted_receipt.py finish
       - name: Real Linux foreign-owner refusal (KEL-167)
         if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
         shell: bash
