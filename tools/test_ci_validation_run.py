@@ -223,6 +223,21 @@ class ValidationRunProcessTests(unittest.TestCase):
                 for name in ("inventory.json", "junit.xml", "reporting.toml"):
                     self.assertEqual(receipt["artifacts"][name], hashlib.sha256((output / name).read_bytes()).hexdigest())
 
+    def test_locked_serial_slice_preserves_native_arguments(self):
+        arguments = ["--locked", "-p", "wrapper-fixture", "--test", "smoke",
+                     "--partition", "slice:2/3", "--serial"]
+        result, output, calls = self.invoke(arguments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        common = ["--profile", "ci", "--tool-config-file",
+                  "keld-ci:" + str(output / "reporting.toml"), "--locked",
+                  "-p", "wrapper-fixture", "--test", "smoke", "--partition", "slice:2/3"]
+        commands = [c["args"] for c in calls if c["tool"] == "cargo" and c["args"][1] != "--version"]
+        self.assertEqual(commands, [
+            ["nextest", "list", *common, "--message-format", "json"],
+            ["nextest", "run", *common, "--test-threads", "1", "--retries", "0",
+             "--status-level", "pass", "--no-tests=fail"],
+        ])
+
     def test_native_nonzero_is_preserved_even_with_passing_xml(self):
         result, output, calls = self.invoke(scenario={"run_exit": 37})
         self.assertEqual(result.returncode, 37, result.stderr)
@@ -275,6 +290,15 @@ class ValidationRunProcessTests(unittest.TestCase):
                 self.assertTrue((output / "junit.xml").is_file())
                 self.assertTrue((output / "receipt.json").is_file())
                 self.assertEqual(self.phases(calls), ["--version", "list", "run"])
+
+    def test_unicode_receipt_path_on_ascii_redirected_stdout(self):
+        self.env["PYTHONIOENCODING"] = "ascii:strict"
+        output = self.root / "target" / "unicode-\U0001f600"
+        result, output, calls = self.invoke(output=output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(r"unicode-\U0001f600", result.stdout)
+        self.assertTrue((output / "receipt.json").is_file())
+        self.assertEqual(self.phases(calls), ["--version", "list", "run"])
 
     def test_unignored_checkout_output_is_rejected_before_native_work(self):
         output = self.root / "unignored-evidence"
@@ -333,7 +357,9 @@ class ValidationRunProcessTests(unittest.TestCase):
         self.assertEqual(list(empty.iterdir()), [])
 
     def test_invalid_partitions_fail_before_any_native_call(self):
-        for partition in ("hash:0/3", "hash:4/3", "count:1/0", "count:01/3", "other:1/3", "hash:1/2 trailing"):
+        for partition in ("hash:0/3", "hash:4/3", "count:1/0", "count:01/3",
+                          "slice:0/3", "slice:4/3", "slice:1/0", "slice:01/3",
+                          "other:1/3", "hash:1/2 trailing"):
             with self.subTest(partition=partition):
                 result, output, calls = self.invoke(["--workspace", "--partition", partition])
                 self.assert_no_success(result, output)

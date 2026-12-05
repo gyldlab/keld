@@ -75,6 +75,15 @@ def write_json(path: Path, value: dict) -> None:
         stream.write("\n")
 
 
+def announce_receipt(path: Path) -> None:
+    # A redirected console may not represent every valid filesystem character.
+    # Escape only unrepresentable characters; the receipt path itself is unchanged.
+    message = f"CI validation receipt: {path}"
+    if sys.stdout.encoding:
+        message = message.encode(sys.stdout.encoding, errors="backslashreplace").decode(sys.stdout.encoding)
+    print(message, flush=True)
+
+
 def allocate_output(root: Path, requested: Path | None) -> Path:
     if requested is not None:
         destination = requested if requested.is_absolute() else root / requested
@@ -112,7 +121,7 @@ def output_path(root: Path, requested: Path | None) -> Path | None:
 
 
 def run(root: Path, selection: list[str], *, output: Path | None = None,
-        allow_empty: bool = False, xvfb: bool = False) -> int:
+        allow_empty: bool = False, xvfb: bool = False, serial: bool = False) -> int:
     started = time.monotonic()
     root = root.resolve()
     identity = candidate(root)
@@ -137,7 +146,8 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
     common = ["--profile", "ci", "--tool-config-file", "keld-ci:" + str(config), *selection]
     prefix = ["xvfb-run", "-a"] if xvfb else []
     list_command = [*prefix, "cargo", "nextest", "list", *common, "--message-format", "json"]
-    run_command = [*prefix, "cargo", "nextest", "run", *common,
+    scheduling = ["--test-threads", "1", "--retries", "0", "--status-level", "pass"] if serial else []
+    run_command = [*prefix, "cargo", "nextest", "run", *common, *scheduling,
                    "--no-tests=" + ("pass" if allow_empty else "fail")]
     invocation = {
         "schema": "keld.ci-validation-invocation/v1",
@@ -201,7 +211,7 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
                   "reason": "input-environment-and-origin-compatibility-not-qualified"},
     }
     write_json(destination / "receipt.json", receipt)
-    print(f"CI validation receipt: {destination / 'receipt.json'}", flush=True)
+    announce_receipt(destination / "receipt.json")
     return 0
 
 
@@ -210,7 +220,9 @@ def process_status(code: int) -> int:
 
 
 def parse_selection(options) -> list[str]:
-    selected = ["--workspace"] if options.workspace else []
+    selected = ["--locked"] if options.locked else []
+    if options.workspace:
+        selected.append("--workspace")
     for name in options.package or []:
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", name):
             raise ValueError("package names must be unambiguous Cargo names")
@@ -226,9 +238,9 @@ def parse_selection(options) -> list[str]:
             raise ValueError("filterset cannot be empty")
         selected.extend(["-E", options.filterset])
     if options.partition is not None:
-        match = re.fullmatch(r"(hash|count):([1-9][0-9]*)/([1-9][0-9]*)", options.partition)
+        match = re.fullmatch(r"(hash|count|slice):([1-9][0-9]*)/([1-9][0-9]*)", options.partition)
         if not match or int(match[2]) > int(match[3]):
-            raise ValueError("partition must identify an existing hash/count slice")
+            raise ValueError("partition must identify an existing hash/count/slice partition")
         selected.extend(["--partition", options.partition])
     return selected
 
@@ -242,12 +254,16 @@ def main() -> int:
     parser.add_argument("--test", action="append")
     parser.add_argument("-E", "--filterset")
     parser.add_argument("--partition")
+    parser.add_argument("--locked", action="store_true",
+                        help="require an up-to-date Cargo.lock for discovery and execution")
+    parser.add_argument("--serial", action="store_true",
+                        help="run one test at a time, no retries, with pass status output")
     parser.add_argument("--allow-empty", action="store_true")
     parser.add_argument("--xvfb", action="store_true")
     parser.add_argument("--output", type=Path)
     options = parser.parse_args()
     return run(Path.cwd(), parse_selection(options), output=options.output,
-               allow_empty=options.allow_empty, xvfb=options.xvfb)
+               allow_empty=options.allow_empty, xvfb=options.xvfb, serial=options.serial)
 
 
 if __name__ == "__main__":

@@ -324,6 +324,10 @@ ci-validation-run *args:
     set -euo pipefail
     {{python_command}} -B tools/ci_validation_run.py "$@"
 
+# Opt-in real native adapter qualification; not a replacement for product tests.
+ci-validation-native-test:
+    {{python_command}} -B tools/test_ci_validation_native.py
+
 # KEL-159: checkout hooks must never execute code from the incoming revision.
 hooks-test:
     tools/hooks_test.sh
