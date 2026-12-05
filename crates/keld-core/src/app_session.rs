@@ -46,7 +46,8 @@ pub use self::graph_contract::{
 };
 #[cfg(target_os = "macos")]
 pub use self::launch_facts::{
-    DevelopmentLaunchFacts, MACOS_LOCAL_LAUNCH_PRELOAD_PATH, macos_local_launch_bootstrap_sources,
+    DevelopmentLaunchFacts, MACOS_LOCAL_LAUNCH_PRELOAD_PATH, MACOS_LOCAL_RUNTIME_ENTRY_PATH,
+    macos_local_launch_bootstrap_sources, macos_local_original_entry_bootstrap_source,
 };
 #[cfg(target_os = "macos")]
 mod macos_installed;
@@ -2786,8 +2787,10 @@ fn run_app(
             Ok::<_, HostAppError>(prepared.with_runtime_versions(versions.clone()))
         })
         .transpose()?;
-    let installed_original_facade = original_selection.is_some();
-
+    // The installed original source belongs to Core's managed-window router,
+    // not Wv's legacy initial-resource slot. Preserve that exact admission for
+    // the UI-loop native lifecycle route before transferring source custody.
+    let original_lifecycle_admitted = original_selection.is_some();
     let (window_commands_tx, window_commands_rx) = mpsc::channel();
     let main_thread = objc2::MainThreadMarker::new().ok_or_else(|| {
         app_detail(
@@ -2974,14 +2977,11 @@ fn run_app(
     let presentation_router = router.handle();
     let mut presentation_unproved = None;
     let mut retains_main_custody = false;
-    if installed_original_facade {
-        engine.enable_installed_original_facade_quit_route();
-    }
     let window_result = engine.run_app_until_quit_with_main_owner(
         window_commands_rx,
         window_events_tx,
         primary_view,
-        ready_trigger,
+        (ready_trigger, original_lifecycle_admitted),
         &mut |main_thread, anchor, dialog_parent, request_close, stopping| {
             if let Err(error) = presentation_router.window_main_owner_stopping(stopping) {
                 let detail = error.to_string();
@@ -6890,11 +6890,11 @@ impl PrimaryRouterHandle {
                 return Ok(());
             }
             if self.recovery_armed.load(Ordering::Acquire) {
-                self.write_event_guarded(LifecycleEvent::Ready)?;
+                self.write_event_guarded(&LifecycleEvent::Ready)?;
                 self.window_ready.store(true, Ordering::Release);
                 return Ok(());
             }
-            if let Err(error) = self.write_event_guarded(LifecycleEvent::Ready) {
+            if let Err(error) = self.write_event_guarded(&LifecycleEvent::Ready) {
                 self.guardian.deny_recovery();
                 return Err(error.into());
             }
@@ -6941,7 +6941,7 @@ impl PrimaryRouterHandle {
     fn signal_last_window_closed(&self) -> Result<Instant, HostAppError> {
         let _transition = self.shutdown.transition_guard();
         self.last_window_closed.store(true, Ordering::Release);
-        self.write_event_guarded(LifecycleEvent::LastWindowClosed)?;
+        self.write_event_guarded(&LifecycleEvent::LastWindowClosed)?;
         Ok(Instant::now())
     }
 
@@ -7710,8 +7710,8 @@ impl PrimaryRouterHandle {
 
     // Caller retains shutdown.transition through the write and any admission
     // command that must precede a terminal claim.
-    fn write_event_guarded(&self, event: LifecycleEvent) -> Result<(), PrimaryGenerationFailure> {
-        let payload = encode(&event).map_err(|source| app_ipc("lifecycle event", &source))?;
+    fn write_event_guarded(&self, event: &LifecycleEvent) -> Result<(), PrimaryGenerationFailure> {
+        let payload = encode(event).map_err(|source| app_ipc("lifecycle event", &source))?;
         let mut current = self
             .current
             .lock()
@@ -8370,10 +8370,10 @@ impl PrimaryRouterHandle {
             // window delivery. Start the reader only after replay, so a call
             // cannot overtake Ready or observe the same Close via both paths.
             if self.window_ready.load(Ordering::Acquire) {
-                self.write_event_guarded(LifecycleEvent::Ready)?;
+                self.write_event_guarded(&LifecycleEvent::Ready)?;
             }
             if self.windows.is_none() && self.last_window_closed.load(Ordering::Acquire) {
-                self.write_event_guarded(LifecycleEvent::LastWindowClosed)?;
+                self.write_event_guarded(&LifecycleEvent::LastWindowClosed)?;
             }
         }
         let handle = self.clone();

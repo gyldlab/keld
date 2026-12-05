@@ -289,12 +289,12 @@ fn windows_shutdown_claim_blocks_late_ui_startup() {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn assert_lifecycle_event(client: &mut std::os::unix::net::UnixStream, expected: LifecycleEvent) {
+fn assert_lifecycle_event(client: &mut std::os::unix::net::UnixStream, expected: &LifecycleEvent) {
     let (header, payload) = keld_ipc::link::read_frame(client).expect("lifecycle Event");
     assert_eq!(header.kind, FrameKind::Event);
     assert_eq!(header.channel, LIFECYCLE_CHANNEL);
     assert_eq!(
-        keld_ipc::codec::decode::<LifecycleEvent>(&payload).expect("lifecycle payload"),
+        &keld_ipc::codec::decode::<LifecycleEvent>(&payload).expect("lifecycle payload"),
         expected
     );
 }

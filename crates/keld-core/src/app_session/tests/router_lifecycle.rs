@@ -76,7 +76,7 @@ fn one_router_carries_ready_two_echo_calls_and_ordered_quit() {
     .expect("primary router");
 
     router.handle().signal_ready().expect("Ready");
-    assert_lifecycle_event(&mut client, LifecycleEvent::Ready);
+    assert_lifecycle_event(&mut client, &LifecycleEvent::Ready);
 
     for (correlation, message) in [(41_u32, "first"), (42_u32, "second")] {
         assert_echo_call(&mut client, correlation, message);
@@ -86,7 +86,7 @@ fn one_router_carries_ready_two_echo_calls_and_ordered_quit() {
         .handle()
         .signal_last_window_closed()
         .expect("LastWindowClosed");
-    assert_lifecycle_event(&mut client, LifecycleEvent::LastWindowClosed);
+    assert_lifecycle_event(&mut client, &LifecycleEvent::LastWindowClosed);
 
     write_frame(
         &mut client,
@@ -180,7 +180,7 @@ fn accepted_quit_with_failed_owner_shutdown_still_ends_the_ui_loop_as_fatal() {
     )
     .expect("primary router");
     router.handle().signal_ready().expect("Ready");
-    assert_lifecycle_event(&mut client, LifecycleEvent::Ready);
+    assert_lifecycle_event(&mut client, &LifecycleEvent::Ready);
 
     write_frame(
         &mut client,
@@ -251,7 +251,7 @@ fn retired_generation_eof_cannot_fail_or_replace_the_successor() {
     .expect("generation router");
     let handle = router.handle();
     handle.signal_ready().expect("g1 Ready");
-    assert_lifecycle_event(&mut g1_client, LifecycleEvent::Ready);
+    assert_lifecycle_event(&mut g1_client, &LifecycleEvent::Ready);
 
     handle.retire_generation(1).expect("retire g1");
     handle
@@ -262,8 +262,8 @@ fn retired_generation_eof_cannot_fail_or_replace_the_successor() {
         .set_app_link_deadlines(Some(Duration::from_secs(5)))
         .expect("g2 deadlines");
     handle.install_generation(2, g2_server).expect("install g2");
-    assert_lifecycle_event(&mut g2_client, LifecycleEvent::Ready);
-    assert_lifecycle_event(&mut g2_client, LifecycleEvent::LastWindowClosed);
+    assert_lifecycle_event(&mut g2_client, &LifecycleEvent::Ready);
+    assert_lifecycle_event(&mut g2_client, &LifecycleEvent::LastWindowClosed);
     // A stale Quit returns before it reads; the peerless reader is unused.
     let (mut stale_reader, stale_peer) = UnixStream::pair().expect("stale Quit reader");
     drop(stale_peer);
@@ -311,7 +311,7 @@ fn recovered_generation_orders_window_events_once_across_installation() {
         .expect("router");
         let handle = router.handle();
         handle.signal_ready().expect("initial Ready");
-        assert_lifecycle_event(&mut g1_client, LifecycleEvent::Ready);
+        assert_lifecycle_event(&mut g1_client, &LifecycleEvent::Ready);
         handle.retire_generation(1).expect("retire g1");
         if close_at == "gap" {
             handle.signal_last_window_closed().expect("gap Close");

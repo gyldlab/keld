@@ -666,11 +666,14 @@ revision, and `just competitors-sync` for the pinned local competitor trees.
 `just research-push` applies only to the nested research repository; never stage that
 repository from the Keld root.
 
-After reviewing their bytes, `just hooks-install` copies notification-only hooks into
-the clone's Git common directory and sets its local `core.hooksPath`. Checkout and
-merge do not run incoming repository code. The hooks print the explicit sync commands;
-Git does not enable them on clone. Rerun installation only when intending to trust
-updated hook bytes.
+After reviewing their bytes, `just hooks-install` copies notification-only checkout
+and merge hooks, plus a blocking staged JavaScript/TypeScript format check, into the
+clone's Git common directory and sets its local `core.hooksPath`. Checkout and
+merge do not run incoming repository code. The checkout/merge hooks print explicit
+sync commands; pre-commit checks regular staged JS/TS blobs using the pinned Bun
+formatter (Bun must be on `PATH` for those commits). Rust/docs-only commits and
+source-suffix symlink changes do not need Bun. Git does not enable the hooks on
+clone. Rerun installation only when intending to trust updated hook bytes.
 
 ### Agent session hooks
 

@@ -343,7 +343,7 @@ fn failed_close_write_cannot_mint_ready_replay_recovery() {
     let (handle, client, _owner_rx) = initial_ready_router();
     drop(client);
     let error = handle
-        .write_event_guarded(LifecycleEvent::LastWindowClosed)
+        .write_event_guarded(&LifecycleEvent::LastWindowClosed)
         .expect_err("closed primary must fail Close");
     assert!(
         error.error.to_string().contains("lifecycle event"),
