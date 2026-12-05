@@ -75,7 +75,8 @@ def validate_inventory(recipes: dict, name: str) -> list[str]:
     return gates
 
 
-def execute(root: Path, recipes: dict, name: str, selected: dict[str, bool]) -> int:
+def execute(root: Path, recipes: dict, name: str, selected: dict[str, bool], *,
+            record_native: bool = False) -> int:
     validate_inventory(recipes, name)
 
     def run(recipe_name: str) -> int:
@@ -83,6 +84,13 @@ def execute(root: Path, recipes: dict, name: str, selected: dict[str, bool]) -> 
         if recipe["body"]:
             if not selected[recipe_name]:
                 return 0
+            if record_native and recipe_name == "test":
+                # Keep the existing full workspace selection, including Linux's
+                # virtual display. Only collect additional execution evidence.
+                command = ["just", "--no-deps", "ci-validation-run", "--workspace"]
+                if sys.platform == "linux":
+                    command.append("--xvfb")
+                return subprocess.run(command, cwd=root).returncode
             return subprocess.run(["just", "--no-deps", recipe_name], cwd=root).returncode
         children = [item["recipe"] for item in recipe["dependencies"]]
         if "parallel" in recipe["attributes"]:
@@ -103,6 +111,10 @@ def execute(root: Path, recipes: dict, name: str, selected: dict[str, bool]) -> 
 def main() -> int:
     root = Path.cwd()
     name = sys.argv[1]
+    options = sys.argv[2:]
+    if options not in ([], ["--record-native"]):
+        raise ValueError("unknown local CI execution option")
+    record_native = bool(options)
     recipes = inventory(root)
     gates = validate_inventory(recipes, name)
     output = subprocess.check_output(
@@ -114,7 +126,7 @@ def main() -> int:
     print("Local CI selected: " + " ".join(g for g in gates if selected[g]), flush=True)
     print("Local CI omitted: " + " ".join(g for g in gates if not selected[g]), flush=True)
 
-    return execute(root, recipes, name, selected)
+    return execute(root, recipes, name, selected, record_native=record_native)
 
 
 if __name__ == "__main__":

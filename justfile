@@ -23,6 +23,10 @@ hello:
 ci:
     {{python_command}} -B tools/ci_local.py ci-inventory
 
+# Opt-in local native execution evidence; the ordinary test gate retains full workspace scope.
+ci-evidence:
+    {{python_command}} -B tools/ci_local.py ci-inventory --record-native
+
 # Executable inventory; direct invocation runs every declared gate.
 [private]
 ci-inventory: ci-policy js-fmt-check typescript fmt-check clippy test doc deny
