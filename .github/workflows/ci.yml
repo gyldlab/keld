@@ -68,6 +68,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
         with:
           toolchain: 1.99.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
       - name: Product status contract
         run: |
           mkdir -p target/product-status
@@ -161,6 +164,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
         with:
           toolchain: 1.99.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
       - name: Router contract tests
         run: tools/ci_changes_test.sh
 
@@ -294,18 +300,6 @@ jobs:
         with:
           bun-version: "1.4.4"
           no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
-      # The Rust compatibility corpus executes actual Bun package sources. A
-      # fresh hosted checkout has no package-local node_modules, even when
-      # another matrix job installs them in its own isolated checkout.
-      - name: Prepare frozen SDK fixtures for Rust-hosted Bun corpus
-        shell: bash
-        run: |
-          for package in packages/@keld/kipc packages/@keld/api packages/@keld/electron; do
-            (
-              cd "$package"
-              bun install --frozen-lockfile
-            )
-          done
       - name: clippy (warnings deny)
         shell: bash
         env:
@@ -328,21 +322,13 @@ jobs:
         run: |
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
           New-Item -ItemType Directory -Force -Path (Join-Path $cargoHome 'bin') | Out-Null
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: nextest@0.9.149,just@1.58.0
           fallback: none
       - name: Verify cargo-nextest 0.9.149
         shell: bash
         run: cargo nextest --version | grep -E '^cargo-nextest 0[.]9[.]149 [(]'
-      - name: Run local router and formatter-order contracts with system Bash
-        if: matrix.os == 'macos-latest'
-        shell: bash
-        run: |
-          export PATH="/bin:$PATH"
-          /bin/bash tools/fmt_included.sh test
-          /bin/bash tools/fmt_included.sh --check
-          just --shell /bin/bash ci-router-test
       # The rest of the `cache-check-test` ci-policy recipe, hosted on all three
       # runners: "Worktree cache tool native tests" above runs the
       # worktree_cache.rs unit tests, and this runs
@@ -351,6 +337,17 @@ jobs:
       - name: Worktree cache tool provenance test
         shell: bash
         run: bash tools/cache_tool_provenance_test.sh
+      # The committed Bun-oracle corpora spawn `bun --no-install`, which also
+      # disables local workspace `link:` resolution. `just ci` satisfies that
+      # through the `typescript` recipe; this job runs the same frozen installs
+      # so a selected keld-compat cannot fail only because CI skipped them.
+      - name: Install JS workspace links for Bun oracles
+        shell: bash
+        run: |
+          set -euo pipefail
+          for package in kipc api electron; do
+            (cd "packages/@keld/$package" && bun install --frozen-lockfile)
+          done
       - name: test
         shell: bash
         env:
@@ -364,8 +361,20 @@ jobs:
           for package in $packages; do
             if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then
               xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass
+            elif [ "${{ matrix.os }}" = macos-latest ] && [ "$package" = keld-host ]; then
+              # The required macos-gui matrix owns this exact binary.
+              cargo nextest run -p "$package" --profile ci --no-tests=pass -E '!binary(=no_flag_macos)'
             else
               cargo nextest run -p "$package" --profile ci --no-tests=pass
+            fi
+            # Keep the ordinary product refusal above. Exercise the approved
+            # debug-only Windows facade admission separately (GH-1188 D2).
+            if [ "${{ matrix.os }}" = windows-latest ]; then
+              if [ "$package" = keld-core ]; then
+                cargo nextest run --locked -p keld-core --features profile-test-hooks --profile ci --no-tests=fail -E 'test(=app_session::tests::windows_profile_preflight_preserves_the_facade_admission_matrix)'
+              elif [ "$package" = keld-host ]; then
+                cargo nextest run --locked -p keld-host --features profile-test-hooks --test no_flag_windows --profile ci --no-tests=fail --test-threads 1 -E 'test(/^facade_ready::admitted::/)'
+              fi
             fi
           done
       - name: Real Linux foreign-owner refusal (KEL-167)
@@ -473,7 +482,7 @@ jobs:
         run: |
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
           New-Item -ItemType Directory -Force -Path (Join-Path $cargoHome 'bin') | Out-Null
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: nextest@0.9.149
           fallback: none
@@ -606,6 +615,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
       - name: Local workspace path and process contracts
         shell: bash
         run: |
@@ -691,6 +703,15 @@ jobs:
         with:
           bun-version: "1.4.4"
           no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
+      # GH-502's real installed-package oracle requires Node 26. The hosted
+      # runner's ambient Node 24 must not silently substitute for that test.
+      # The official action and exact Node version are SHA/version pinned;
+      # PR-controlled package-manager caching is disabled.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.10.0"
+          check-latest: false
+          package-manager-cache: false
       - name: frozen install, typecheck, and bun test
         shell: bash
         env:
@@ -703,9 +724,8 @@ jobs:
             echo "::error::TypeScript lane ran with no Bun suite; check the router's ts_packages output"
             exit 1
           fi
-          # Complete every pinned package's dependency setup before the API
-          # suite consumes the KIPC compiler and package graph. These are
-          # separate GitHub jobs; no node_modules survives between them.
+          # API's package tests use KIPC's local compiler. Install all
+          # selected packages before running any of their tests.
           for package in $KELD_CI_TS_PACKAGES; do
             (
               cd "$package"
@@ -930,6 +950,9 @@ jobs:
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
@@ -1050,7 +1073,7 @@ jobs:
   # language that skipped and an unselected one that ran.
   codeql-rust:
     name: CodeQL (rust)
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: changes
     if: ${{ !cancelled() && (needs.changes.outputs.codeql_rust == 'true' || (github.event_name == 'push' && needs.changes.result != 'success')) }}
@@ -1066,14 +1089,19 @@ jobs:
           toolchain: 1.99.1
       # Rust none mode still executes build.rs/proc macros. Keep this on hosted
       # pull_request runners without secrets or repository write permission.
-      # macOS avoids another GTK apt lane; this is not all-OS containment proof.
+      # Preserve the reviewed Apple ARM64 analysis target without a macOS runner.
+      # Evidence: hosted comparison 46932178436; not all-OS containment proof.
+      - name: Prepare macOS analysis target
+        run: |
+          rustup target add aarch64-apple-darwin
+          echo 'CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET=aarch64-apple-darwin' >> "$GITHUB_ENV"
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3, bundle 2.27.4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
         with:
           languages: rust
           build-mode: none
       - name: Analyze and upload CodeQL results
-        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3, bundle 2.27.4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
         with:
           category: /language:rust
           upload: always
@@ -1094,12 +1122,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3, bundle 2.27.4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
         with:
           languages: javascript-typescript
           build-mode: none
       - name: Analyze and upload CodeQL results
-        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3, bundle 2.27.4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
         with:
           category: /language:javascript-typescript
           upload: always
@@ -1120,12 +1148,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3, bundle 2.27.4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
         with:
           languages: actions
           build-mode: none
       - name: Analyze and upload CodeQL results
-        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3, bundle 2.27.4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
         with:
           category: /language:actions
           upload: always
@@ -1152,7 +1180,7 @@ jobs:
       # GitHub's supported manifest graph is the oracle. bun.lock transitive
       # coverage is not implied; see docs/engineering/security-ci.md.
       - name: Review dependency vulnerabilities
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           base-ref: ${{ github.event.pull_request.base.sha || github.event.before }}
           head-ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -1164,6 +1192,111 @@ jobs:
           retry-on-snapshot-warnings: false
           warn-only: false
           show-openssf-scorecard: false
+
+  macos-gui:
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest') && contains(format(' {0} ', needs.changes.outputs.packages), ' keld-host ') }}
+    name: macOS native GUI (${{ matrix.shard }}/3)
+    runs-on: macos-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    outputs:
+      inventory_1: ${{ steps.inventory.outputs.inventory_1 }}
+      inventory_2: ${{ steps.inventory.outputs.inventory_2 }}
+      inventory_3: ${{ steps.inventory.outputs.inventory_3 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: "1.4.4"
+          no-cache: true
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c
+        with:
+          tool: nextest@0.9.149
+          fallback: none
+      - name: Verify cargo-nextest 0.9.149
+        shell: bash
+        run: cargo nextest --version | grep -E '^cargo-nextest 0[.]9[.]149 [(]'
+      - name: Install JS workspace links
+        shell: bash
+        run: |
+          set -euo pipefail
+          for package in kipc api electron; do
+            (cd "packages/@keld/$package" && bun install --frozen-lockfile)
+          done
+      - name: Build sibling KELD CLI on this runner
+        shell: bash
+        run: cargo build --locked -p keld-cli --bin keld
+      - name: Build and verify exact test inventory
+        id: inventory
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          inventory="$RUNNER_TEMP/macos-shards"
+          mkdir -p "$inventory"
+          args=(--locked -p keld-host --test no_flag_macos --profile ci --message-format json)
+          cargo nextest list "${args[@]}" > "$inventory/full.json"
+          target_dir="$(jq -er '."rust-build-meta"."target-directory"' "$inventory/full.json")"
+          test -x "$target_dir/debug/keld"
+          test -x "$target_dir/debug/keld-host"
+          for shard in 1 2 3; do
+            cargo nextest list "${args[@]}" --partition "slice:$shard/3" > "$inventory/$shard.json"
+          done
+          python3 tools/ci_macos_shard_inventory.py "$inventory" "$SHARD" "$GITHUB_OUTPUT"
+      - name: Run native GUI shard serially
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          cargo nextest run --locked -p keld-host --test no_flag_macos --profile ci \
+            --partition "slice:$SHARD/3" --test-threads 1 --retries 0 --no-tests=fail --status-level pass
+  macos-router:
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest') }}
+    name: macOS router and formatter contracts
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: "1.4.4"
+          no-cache: true
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c
+        with:
+          tool: just@1.58.0
+          fallback: none
+      - name: Router and formatter-order contracts with system Bash
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="/bin:$PATH"
+          /bin/bash tools/fmt_included.sh test
+          /bin/bash tools/fmt_included.sh --check
+          just --shell /bin/bash ci-router-test
 
   required:
     name: CI required
@@ -1187,6 +1320,8 @@ jobs:
       - workspace-contracts
       - doctest
       - windows-media
+      - macos-gui
+      - macos-router
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -1230,6 +1365,12 @@ jobs:
           KELD_RESULT_MEDIA: ${{ needs['windows-media'].result }}
           KELD_ROUTE_MEDIA: ${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}
           KELD_RESULT_ROUTER_CONTRACTS: ${{ needs['router-contracts'].result }}
+          KELD_MACOS_PACKAGES: ${{ needs.changes.outputs.packages }}
+          KELD_RESULT_MACOS_GUI: ${{ needs['macos-gui'].result }}
+          KELD_RESULT_MACOS_ROUTER: ${{ needs['macos-router'].result }}
+          KELD_MACOS_INVENTORY_1: ${{ needs['macos-gui'].outputs.inventory_1 }}
+          KELD_MACOS_INVENTORY_2: ${{ needs['macos-gui'].outputs.inventory_2 }}
+          KELD_MACOS_INVENTORY_3: ${{ needs['macos-gui'].outputs.inventory_3 }}
         run: |
           tools/ci_required.sh test
           tools/ci_required.sh check \
@@ -1268,3 +1409,4 @@ jobs:
             "$KELD_RESULT_MEDIA" \
             "$KELD_ROUTE_MEDIA" \
             "$KELD_RESULT_ROUTER_CONTRACTS"
+          tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER" "$KELD_MACOS_INVENTORY_1" "$KELD_MACOS_INVENTORY_2" "$KELD_MACOS_INVENTORY_3"

@@ -1673,6 +1673,8 @@ fn check_required_job(text: &str) -> Result<(), String> {
         "workspace-contracts",
         "doctest",
         "windows-media",
+        "macos-gui",
+        "macos-router",
     ];
     let actual_needs = workflow_job_sequence_values(&block, "needs").ok_or_else(|| {
         format!("CI-HYGIENE: `{WORKFLOW}` `required` must declare a structured `needs` sequence.")
@@ -1759,6 +1761,27 @@ fn check_required_job(text: &str) -> Result<(), String> {
             "KELD_ROUTE_MEDIA",
             "${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}",
         ),
+        (
+            "KELD_MACOS_PACKAGES",
+            "${{ needs.changes.outputs.packages }}",
+        ),
+        ("KELD_RESULT_MACOS_GUI", "${{ needs['macos-gui'].result }}"),
+        (
+            "KELD_MACOS_INVENTORY_1",
+            "${{ needs['macos-gui'].outputs.inventory_1 }}",
+        ),
+        (
+            "KELD_MACOS_INVENTORY_2",
+            "${{ needs['macos-gui'].outputs.inventory_2 }}",
+        ),
+        (
+            "KELD_MACOS_INVENTORY_3",
+            "${{ needs['macos-gui'].outputs.inventory_3 }}",
+        ),
+        (
+            "KELD_RESULT_MACOS_ROUTER",
+            "${{ needs['macos-router'].result }}",
+        ),
     ];
     let actual_evaluator_env =
         workflow_named_step_mapping(&block, "Verify required CI results", "env").ok_or_else(
@@ -1802,12 +1825,17 @@ fn check_required_job(text: &str) -> Result<(), String> {
     let expected_commands = [
         "tools/ci_required.sh test".to_owned(),
         expected_check_command.to_owned(),
+        concat!(
+            "tools/ci_required.sh check-macos \"$KELD_ROUTE_RUST\" \"$KELD_ROUTE_CHECK_OS\" \"$KELD_MACOS_PACKAGES\" \"$KELD_RESULT_MACOS_GUI\" \"$KELD_RESULT_MACOS_ROUTER\" ",
+            "\"$KELD_MACOS_INVENTORY_1\" \"$KELD_MACOS_INVENTORY_2\" \"$KELD_MACOS_INVENTORY_3\""
+        )
+        .to_owned(),
     ];
     let actual_commands = workflow_named_step_shell_commands(&block, "Verify required CI results")
         .unwrap_or_default();
     if actual_commands != expected_commands {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `required` evaluator run block must contain only its self-test and the exact ordered 35-argument check, without control flow, reassignment, wrappers, or exit-status suppression."
+            "CI-HYGIENE: `{WORKFLOW}` `required` evaluator run block must contain only its self-test, exact ordered 35-argument check, and macOS check, without control flow, reassignment, wrappers, or exit-status suppression."
         ));
     }
 

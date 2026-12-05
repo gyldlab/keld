@@ -373,6 +373,8 @@ fn valid_workflow() -> String {
             "      - workspace-contracts",
             "      - doctest",
             "      - windows-media",
+            "      - macos-gui",
+            "      - macos-router",
             "    steps:",
             "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0",
             "        with:",
@@ -414,6 +416,12 @@ fn valid_workflow() -> String {
             "          KELD_ROUTE_DOCTEST: ${{ needs.changes.outputs.doctest }}",
             "          KELD_RESULT_MEDIA: ${{ needs['windows-media'].result }}",
             "          KELD_ROUTE_MEDIA: ${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}",
+            "          KELD_MACOS_PACKAGES: ${{ needs.changes.outputs.packages }}",
+            "          KELD_RESULT_MACOS_GUI: ${{ needs['macos-gui'].result }}",
+            "          KELD_MACOS_INVENTORY_1: ${{ needs['macos-gui'].outputs.inventory_1 }}",
+            "          KELD_MACOS_INVENTORY_2: ${{ needs['macos-gui'].outputs.inventory_2 }}",
+            "          KELD_MACOS_INVENTORY_3: ${{ needs['macos-gui'].outputs.inventory_3 }}",
+            "          KELD_RESULT_MACOS_ROUTER: ${{ needs['macos-router'].result }}",
             "        run: |",
             "          tools/ci_required.sh test",
             "          tools/ci_required.sh check \\",
@@ -435,6 +443,7 @@ fn valid_workflow() -> String {
             "            \"$KELD_RESULT_DOCTEST\" \"$KELD_ROUTE_DOCTEST\" \\",
             "            \"$KELD_RESULT_MEDIA\" \"$KELD_ROUTE_MEDIA\" \\",
             "            \"$KELD_RESULT_ROUTER_CONTRACTS\"",
+            "          tools/ci_required.sh check-macos \"$KELD_ROUTE_RUST\" \"$KELD_ROUTE_CHECK_OS\" \"$KELD_MACOS_PACKAGES\" \"$KELD_RESULT_MACOS_GUI\" \"$KELD_RESULT_MACOS_ROUTER\" \"$KELD_MACOS_INVENTORY_1\" \"$KELD_MACOS_INVENTORY_2\" \"$KELD_MACOS_INVENTORY_3\"",
             "",
         ]
         .join("\n")
@@ -1209,6 +1218,8 @@ fn required_result_must_observe_security_jobs() {
         "workspace-contracts",
         "doctest",
         "windows-media",
+        "macos-gui",
+        "macos-router",
     ] {
         let workflow = valid_workflow().replacen(&format!("      - {job}\n"), "", 1);
         let error = check_required_job(&workflow).expect_err("missing security job must fail");
