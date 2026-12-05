@@ -102,10 +102,21 @@ def completed(directory: Path, identity: dict, *, allow_empty: bool, omitted_bin
     if (receipt["schema"] != native.SCHEMA or receipt["invocation"]["candidate"] != identity
             or receipt["native_exit_code"] != 0 or receipt["reuse"]["admissible"] is not False):
         raise ValueError("unexpected candidate or incomplete fresh invocation")
-    for name in ("inventory.json", "junit.xml", "reporting.toml"):
+    invocation = receipt["invocation"]
+    artifacts = ["inventory.json", "junit.xml", "reporting.toml"]
+    if invocation.get("build_input_observation") is True:
+        artifacts.append("build-inputs.json")
+    if invocation.get("preparation") is not None:
+        if (invocation["preparation"].get("mode") != "fresh-build-once"
+                or invocation.get("build_input_observation") is not True):
+            raise ValueError("unsupported fresh preparation receipt")
+        artifacts.extend(["cargo-metadata.json", "binaries.json"])
+    for name in artifacts:
         if receipt["artifacts"][name] != native.digest(directory / name):
             raise ValueError("fresh native report changed: " + name)
     inventory = (directory / "inventory.json").read_bytes()
+    if invocation.get("preparation") is not None:
+        native.check_prepared_inventory((directory / "binaries.json").read_bytes(), inventory)
     verified = outcomes.reconcile(inventory, (directory / "junit.xml").read_bytes(),
                                   0, allow_empty=allow_empty)
     if receipt["outcomes"] != verified:
@@ -144,7 +155,7 @@ def existing_route_packages(plan: dict, platform: str) -> list[str]:
 
 
 def run_packages(root, destination, identity, names, *, xvfb_for, baseline=None,
-                 hosted_platform=None):
+                 hosted_platform=None, record_build_inputs=False, build_once=False):
     """Run every supplied whole package fresh; propagate the first native failure."""
     entries = []
     empty = {"suites": set(), "selected": set(), "ignored": set()}
@@ -156,8 +167,12 @@ def run_packages(root, destination, identity, names, *, xvfb_for, baseline=None,
                 if hosted_platform is not None else
                 {"selection": ["--locked", "-p", package], "xvfb": xvfb_for(package),
                  "omitted_binary": None})
-        status = native.run(root, spec["selection"], output=package_path,
-                            allow_empty=True, xvfb=spec["xvfb"])
+        options = {"output": package_path, "allow_empty": True, "xvfb": spec["xvfb"]}
+        if record_build_inputs or build_once:
+            options["record_build_inputs"] = True
+        if build_once and hosted_platform is None and not spec["xvfb"]:
+            options["build_once"] = True
+        status = native.run(root, spec["selection"], **options)
         if status:
             return status, entries
         receipt, actual = completed(package_path, identity, allow_empty=True,
@@ -170,13 +185,20 @@ def run_packages(root, destination, identity, names, *, xvfb_for, baseline=None,
                         "counts": receipt["outcomes"]["counts"], "seconds": receipt["seconds"]})
         if hosted_platform is not None:
             entries[-1]["separate_undiscovered_suites"] = receipt["outcomes"]["undiscovered_suites"]
+        if record_build_inputs or build_once:
+            entries[-1]["build_inputs_sha256"] = receipt["artifacts"]["build-inputs.json"]
+            entries[-1]["preparation_mode"] = (
+                "fresh-build-once" if options.get("build_once") else "ordinary-native")
     return 0, entries
 
 
 def execute(root: Path, comparison: dict, output: Path | None, *,
-            hosted_ordinary: bool = False, expected_route: dict | None = None) -> int:
+            hosted_ordinary: bool = False, expected_route: dict | None = None,
+            record_build_inputs: bool = False, build_once: bool = False) -> int:
     started = time.monotonic()
     root = root.resolve()
+    if build_once and hosted_ordinary:
+        raise ValueError("build-once is not qualified for the existing hosted ordinary layout")
     platform = NATIVE_PLATFORMS.get(sys.platform)
     if platform is None:
         raise ValueError("unsupported native package execution platform")
@@ -199,7 +221,8 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
     status, entries = run_packages(
         root, destination, identity, names,
         xvfb_for=lambda name: platform == "ubuntu-latest" and name == "keld-host",
-        hosted_platform=platform if hosted_ordinary else None)
+        hosted_platform=platform if hosted_ordinary else None,
+        record_build_inputs=record_build_inputs, build_once=build_once)
     if status:
         return status
     if (native.candidate(root) != identity or native.digest(plan_file) != plan_hash
@@ -227,6 +250,9 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--hosted-ordinary", action="store_true",
                         help="execute the existing ordinary layout; requires matching KELD_TIA route environment")
+    parser.add_argument("--record-build-inputs", action="store_true")
+    parser.add_argument("--build-once", action="store_true",
+                        help="opt-in fresh build preparation for supported local ordinary packages")
     args = parser.parse_args()
     comparison = native.comparison_from_options(args)
     if comparison is None:
@@ -234,7 +260,8 @@ def main() -> int:
     expected = ({key: os.environ["KELD_TIA_" + key.upper()] for key in ROUTE_KEYS}
                 if args.hosted_ordinary else None)
     return execute(Path.cwd(), comparison, args.output,
-                   hosted_ordinary=args.hosted_ordinary, expected_route=expected)
+                   hosted_ordinary=args.hosted_ordinary, expected_route=expected,
+                   record_build_inputs=args.record_build_inputs, build_once=args.build_once)
 
 
 if __name__ == "__main__":

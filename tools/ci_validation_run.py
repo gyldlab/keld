@@ -122,10 +122,20 @@ def output_path(root: Path, requested: Path | None) -> Path | None:
 
 def run(root: Path, selection: list[str], *, output: Path | None = None,
         allow_empty: bool = False, xvfb: bool = False, serial: bool = False,
-        comparison: dict | None = None) -> int:
+        comparison: dict | None = None, record_build_inputs: bool = False,
+        build_once: bool = False) -> int:
     started = time.monotonic()
     root = root.resolve()
     identity = candidate(root)
+    if build_once:
+        # This is same-invocation build preparation, never result reuse.
+        # Keep the initial supported scope narrow; special lanes still use
+        # their original compilation, discovery and execution commands.
+        if identity["dirty"] or xvfb or serial or comparison is not None:
+            raise ValueError("build-once requires a clean ordinary native invocation")
+        if not build_once_selection(selection):
+            raise ValueError("build-once requires locked unfiltered ordinary selection")
+        record_build_inputs = True
     output = output_path(root, output)
     observed_plan = None
     if comparison is not None:
@@ -161,8 +171,22 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         + json.dumps(str(junit_path), ensure_ascii=False).replace("\x7f", "\\u007f") + '\n'
         'report-skipped = "none"\nstore-success-output = false\n'
         'store-failure-output = false\n', encoding="utf-8", newline="\n")
-    common = ["--profile", "ci", "--tool-config-file", "keld-ci:" + str(config), *selection]
+    reporting = ["--profile", "ci", "--tool-config-file", "keld-ci:" + str(config)]
+    common = [*reporting, *selection]
     prefix = ["xvfb-run", "-a"] if xvfb else []
+    preparation = None
+    preparation_paths = ()
+    if build_once:
+        metadata_path = destination / "cargo-metadata.json"
+        binaries_path = destination / "binaries.json"
+        preparation_paths = (metadata_path, binaries_path)
+        metadata_args = ["--cargo-metadata", str(metadata_path)]
+        build_command = ["cargo", "nextest", "list", *common, *metadata_args,
+                         "--list-type", "binaries-only", "--message-format", "json"]
+        metadata_command = ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"]
+        preparation = {"mode": "fresh-build-once", "selection": selection,
+                       "metadata_command": metadata_command, "build_command": build_command}
+        common = [*reporting, *metadata_args, "--binaries-metadata", str(binaries_path)]
     list_command = [*prefix, "cargo", "nextest", "list", *common, "--message-format", "json"]
     scheduling = ["--test-threads", "1", "--retries", "0", "--status-level", "pass"] if serial else []
     run_command = [*prefix, "cargo", "nextest", "run", *common, *scheduling,
@@ -190,8 +214,30 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         invocation["comparison_plan"] = {
             "role": "full-workspace-observation", "sha256": plan_hash,
         }
+    if record_build_inputs:
+        from ci_validation_build_inputs import observe as observe_build_inputs
+        invocation["build_input_observation"] = True
+        invocation["adapter_sha256"]["ci_validation_build_inputs.py"] = digest(
+            Path(__file__).with_name("ci_validation_build_inputs.py"))
+    if preparation is not None:
+        invocation["preparation"] = preparation
     write_json(destination / "invocation.json", invocation)
     planning_seconds = time.monotonic() - started
+    preparation_seconds = None
+    preparation_hashes = {}
+    if preparation is not None:
+        prepared_at = time.monotonic()
+        for name, command, path in (
+                ("metadata", preparation["metadata_command"], metadata_path),
+                ("build", preparation["build_command"], binaries_path)):
+            with path.open("xb") as stream:
+                result = subprocess.run(command, cwd=root, stdout=stream)
+            if result.returncode:
+                return preserve_native_failure(destination, name, result.returncode)
+        preparation_seconds = time.monotonic() - prepared_at
+        preparation_hashes = {path.name: digest(path) for path in preparation_paths}
+        if candidate(root) != identity:
+            raise ValueError("candidate changed during fresh build preparation")
     listed_at = time.monotonic()
     with inventory_path.open("xb") as stream:
         listed = subprocess.run(list_command, cwd=root, stdout=stream)
@@ -200,6 +246,20 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         return preserve_native_failure(destination, "discovery", listed.returncode)
     inventory = inventory_path.read_bytes()
     ci_validation_receipt.inspect_inventory(inventory)
+    if preparation is not None:
+        check_prepared_inventory(binaries_path.read_bytes(), inventory)
+    build_inputs = None
+    build_inputs_hash = None
+    if record_build_inputs:
+        build_inputs = observe_build_inputs(root, inventory)
+        write_json(destination / "build-inputs.json", build_inputs)
+        build_inputs_hash = digest(destination / "build-inputs.json")
+        if build_once and any(row["status"] != "observed" for row in build_inputs["suites"].values()):
+            raise ValueError("fresh prepared binary bytes are unavailable")
+        if candidate(root) != identity:
+            raise ValueError("candidate changed before recorded native execution")
+        if any(digest(path) != preparation_hashes[path.name] for path in preparation_paths):
+            raise ValueError("fresh preparation metadata changed before execution")
     ran_at = time.monotonic()
     executed = subprocess.run(run_command, cwd=root)
     execution_seconds = time.monotonic() - ran_at
@@ -215,6 +275,12 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
             raise ValueError("checkout identity changed during native execution")
         if plan_hash is not None and digest(destination / "plan.json") != plan_hash:
             raise ValueError("comparison plan changed during native execution")
+        if build_inputs is not None:
+            if (digest(destination / "build-inputs.json") != build_inputs_hash
+                    or observe_build_inputs(root, inventory) != build_inputs):
+                raise ValueError("observed native binary or direct compiler inputs changed during execution")
+        if any(digest(path) != preparation_hashes[path.name] for path in preparation_paths):
+            raise ValueError("fresh preparation metadata changed during execution")
     except (ValueError, OSError) as error:
         write_json(destination / "failure.json", {
             "phase": "outcomes", "native_exit_code": executed.returncode,
@@ -236,9 +302,40 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
     }
     if plan_hash is not None:
         receipt["artifacts"]["plan.json"] = plan_hash
+    if build_inputs is not None:
+        receipt["artifacts"]["build-inputs.json"] = build_inputs_hash
+    if preparation_seconds is not None:
+        receipt["seconds"]["preparation"] = preparation_seconds
+        receipt["artifacts"].update(preparation_hashes)
     write_json(destination / "receipt.json", receipt)
     announce_receipt(destination / "receipt.json")
     return 0
+
+
+def build_once_selection(selection: list[str]) -> bool:
+    if selection == ["--locked", "--workspace"]:
+        return True
+    if len(selection) < 3 or selection[:2] != ["--locked", "-p"]:
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", selection[2]):
+        return False
+    tail = selection[3:]
+    return tail in ([], ["--lib"]) or (
+        len(tail) == 2 and tail[0] == "--test"
+        and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", tail[1]) is not None)
+
+
+def check_prepared_inventory(binaries: bytes, inventory: bytes) -> None:
+    """Require the exact freshly compiled binary membership and native context."""
+    prepared = json.loads(binaries)
+    listed = json.loads(inventory)
+    fields = ("binary-id", "binary-name", "binary-path", "package-id", "kind", "build-platform")
+    expected = prepared["rust-binaries"]
+    actual = listed["rust-suites"]
+    if (prepared["rust-build-meta"] != listed["rust-build-meta"] or set(expected) != set(actual)
+            or any(tuple(expected[key][field] for field in fields) !=
+                   tuple(actual[key][field] for field in fields) for key in expected)):
+        raise ValueError("freshly prepared binaries disagree with native inventory")
 
 
 def process_status(code: int) -> int:
@@ -312,12 +409,17 @@ def main() -> int:
                         help="run one test at a time, no retries, with pass status output")
     parser.add_argument("--allow-empty", action="store_true")
     parser.add_argument("--xvfb", action="store_true")
+    parser.add_argument("--record-build-inputs", action="store_true",
+                        help="retain direct compiler inputs and test-binary bytes")
+    parser.add_argument("--build-once", action="store_true",
+                        help="compile once in this invocation, then discover and execute fresh cases")
     parser.add_argument("--output", type=Path)
     add_comparison_arguments(parser)
     options = parser.parse_args()
     return run(Path.cwd(), parse_selection(options), output=options.output,
                allow_empty=options.allow_empty, xvfb=options.xvfb, serial=options.serial,
-               comparison=comparison_from_options(options))
+               comparison=comparison_from_options(options),
+               record_build_inputs=options.record_build_inputs, build_once=options.build_once)
 
 
 if __name__ == "__main__":

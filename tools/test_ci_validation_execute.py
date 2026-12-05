@@ -94,6 +94,28 @@ class ExecutionTests(unittest.TestCase):
                                      ["alpha"], xvfb_for=lambda _: False)
             run.assert_not_called()
 
+    def test_explicit_preparation_preserves_native_special_lane(self):
+        identity = {"commit": "fixture"}
+        receipt = {"artifacts": {"build-inputs.json": "observed"},
+                   "outcomes": {"counts": {}}, "seconds": {}}
+        with patch.object(execute.native, "candidate", return_value=identity), \
+                patch.object(execute.native, "run", return_value=0) as run, \
+                patch.object(execute, "completed", return_value=(receipt, {})), \
+                patch.object(execute.native, "digest", return_value="receipt"):
+            code, rows = execute.run_packages(Path("."), Path("output"), identity,
+                                               ["alpha", "keld-host"],
+                                               xvfb_for=lambda name: name == "keld-host",
+                                               build_once=True)
+            self.assertEqual(code, 0)
+            self.assertEqual(run.call_args_list[0].kwargs,
+                             {"output": Path("output/packages/alpha"), "allow_empty": True,
+                              "xvfb": False, "record_build_inputs": True, "build_once": True})
+            self.assertEqual(run.call_args_list[1].kwargs,
+                             {"output": Path("output/packages/keld-host"), "allow_empty": True,
+                              "xvfb": True, "record_build_inputs": True})
+            self.assertEqual([row["preparation_mode"] for row in rows],
+                             ["fresh-build-once", "ordinary-native"])
+
     def test_hosted_ordinary_route_mismatch_refuses_before_execution(self):
         value = plan()
         value["preserved_router"]["gui"] = "true"

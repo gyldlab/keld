@@ -1,0 +1,217 @@
+"""Observe real Rust test binaries and their direct compiler dependency files.
+
+This is evidence of observed build inputs, not a complete transitive dependency
+closure. Dynamic libraries, generated inputs, build-script effects, runtime
+readers and environment values remain outside the claim. Never use absence from
+this observation as authority to omit validation or reuse test results.
+"""
+
+from collections import Counter
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+import ci_validation_receipt
+
+
+SCHEMA = "keld.ci-validation-build-inputs/v1"
+
+
+def file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def make_words(text: str) -> list[str]:
+    """Read the limited Make-word syntax emitted by rustc dep-info.
+
+    Do not expand variables, evaluate Make syntax, or guess unsupported escapes.
+    Windows native backslashes before ordinary path characters are separators.
+    """
+    words, word = [], []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        index += 1
+        if char.isspace():
+            if word:
+                words.append("".join(word))
+                word = []
+        elif char == "\\":
+            if index == len(text):
+                raise ValueError("dangling dependency escape")
+            following = text[index]
+            if following in (" ", "\t", "\\", "#", ":", "$"):
+                word.append(following)
+                index += 1
+            elif os.name == "nt":
+                word.append(char)
+            else:
+                raise ValueError("unsupported dependency escape")
+        elif char == "$":
+            if index == len(text) or text[index] != "$":
+                raise ValueError("unsupported dependency variable")
+            word.append("$")
+            index += 1
+        elif char == "#":
+            raise ValueError("unsupported dependency comment in rule")
+        else:
+            word.append(char)
+    if word:
+        words.append("".join(word))
+    return words
+
+
+def dep_info_rule(text: str) -> tuple[str, list[str], int]:
+    """Read the first rustc rule; never retain environment-dependency values."""
+    lines = text.splitlines()
+    first = next((index for index, line in enumerate(lines) if line.strip()), None)
+    if first is None:
+        raise ValueError("empty compiler dependency file")
+    rule = lines[first]
+    following = first + 1
+    while rule.endswith("\\"):
+        if following == len(lines):
+            raise ValueError("incomplete dependency continuation")
+        rule = rule[:-1] + " " + lines[following]
+        following += 1
+    # A Windows drive colon is not followed by whitespace. Rustc separates
+    # its first target and prerequisite list with a colon followed by space.
+    matches = list(re.finditer(r"(?<!\\):(?=\s|$)", rule))
+    if len(matches) != 1:
+        raise ValueError("ambiguous compiler dependency rule")
+    split = matches[0].start()
+    targets = make_words(rule[:split])
+    if len(targets) != 1:
+        raise ValueError("dependency rule must have exactly one target")
+    inputs = make_words(rule[split + 1:])
+    if not inputs:
+        raise ValueError("dependency rule has no observed inputs")
+    return targets[0], inputs, sum(line.startswith("# env-dep:") for line in lines)
+
+
+def absolute_from(root: Path, value: str) -> Path:
+    path = Path(value)
+    return Path(os.path.abspath(path if path.is_absolute() else root / path))
+
+
+def tracked_names(root: Path) -> set[str]:
+    data = subprocess.check_output(["git", "ls-files", "--cached", "-z"], cwd=root)
+    return {item.decode("utf-8", "strict") for item in data.split(b"\0") if item}
+
+
+def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
+    # A regular local .d file is expected beside the native test executable.
+    # An unsupported file cannot be treated as evidence of zero dependencies.
+    try:
+        if dependency.is_symlink() or not dependency.is_file():
+            raise ValueError("compiler dependency file missing or not regular")
+        target, inputs, environment_records = dep_info_rule(dependency.read_text(encoding="utf-8"))
+        if absolute_from(root, target).resolve() != dependency.resolve():
+            raise ValueError("compiler dependency target differs from native artifact")
+        files = {}
+        outside, generated, unavailable = set(), set(), set()
+        for value in inputs:
+            path = absolute_from(root, value)
+            if not path.is_relative_to(root):
+                outside.add(value)
+                continue
+            relative = path.relative_to(root).as_posix()
+            if relative not in tracked:
+                generated.add(relative)
+                continue
+            # Do not follow a generated or symlinked file outside the observed
+            # checkout. Only regular tracked source bytes are fingerprinted.
+            if path.resolve() != path or not path.is_file():
+                unavailable.add(relative)
+                continue
+            files[relative] = file_digest(path)
+        return {"status": "observed", "tracked_inputs": dict(sorted(files.items())),
+                "external_input_count": len(outside), "untracked_input_count": len(generated),
+                "unavailable_tracked_count": len(unavailable),
+                "environment_record_count": environment_records}
+    except (OSError, UnicodeError, ValueError) as error:
+        return {"status": "unavailable", "reason": str(error).splitlines()[0],
+                "tracked_inputs": {}}
+
+
+def observe(root: Path, inventory: bytes) -> dict:
+    """Capture exact test-binary bytes and direct tracked dep-info input bytes."""
+    root = root.resolve()
+    inspected = ci_validation_receipt.inspect_inventory(inventory)
+    data = json.loads(inventory)
+    meta = data["rust-build-meta"]
+    roots = []
+    for key in ("target-directory", "build-directory"):
+        value = meta.get(key)
+        if isinstance(value, str) and Path(value).is_absolute():
+            roots.append(Path(value).resolve())
+    tracked = tracked_names(root)
+    selected_counts = Counter(case["binary_id"] for case in inspected["selected"])
+    ignored_counts = Counter(case["binary_id"] for case in inspected["ignored"])
+    suites = {}
+    for binary_id in inspected["suite_ids"]:
+        suite = data["rust-suites"][binary_id]
+        row = {"package": suite["package-name"], "kind": suite["kind"],
+               "binary_name": suite["binary-name"],
+               "selected_cases": selected_counts[binary_id],
+               "ignored_cases": ignored_counts[binary_id]}
+        value = suite.get("binary-path")
+        try:
+            if not isinstance(value, str) or not Path(value).is_absolute():
+                raise ValueError("native binary path is missing")
+            binary = Path(value)
+            if (binary.is_symlink() or not binary.is_file()
+                    or not any(binary.resolve().is_relative_to(directory) for directory in roots)):
+                raise ValueError("native binary is outside the reported build directories or not regular")
+            dep = binary.with_suffix(".d") if binary.suffix.lower() == ".exe" else Path(str(binary) + ".d")
+            row.update(status="observed", binary_sha256=file_digest(binary),
+                       binary_bytes=binary.stat().st_size, direct_inputs=direct_inputs(root, dep, tracked))
+        except (OSError, UnicodeError, ValueError) as error:
+            row.update(status="unavailable", reason=str(error).splitlines()[0],
+                       direct_inputs={"status": "unavailable", "tracked_inputs": {}})
+        suites[binary_id] = row
+    return {"schema": SCHEMA, "scope": "direct-compiler-input-observation",
+            "suites": suites, "required_check_authority": False,
+            "reuse": {"admissible": False},
+            "unqualified": ["transitive-library-inputs", "runtime-source-and-resource-readers",
+                            "external-and-generated-input-bytes", "effective-environment-values",
+                            "authenticated-origin"]}
+
+
+def compare_direct_inputs(earlier: dict, later: dict, changed_paths: list[str]) -> dict:
+    if earlier.get("schema") != SCHEMA or later.get("schema") != SCHEMA:
+        raise ValueError("unsupported compiler input observation")
+    changed = set(changed_paths)
+    old, new = earlier["suites"], later["suites"]
+    matching_paths = {}
+    changed_binaries, changed_inputs, unavailable = [], [], []
+    for key in sorted(set(old) | set(new)):
+        a, b = old.get(key), new.get(key)
+        inputs = set()
+        for row in (a, b):
+            if row is not None:
+                inputs.update(row["direct_inputs"]["tracked_inputs"])
+        if changed & inputs:
+            matching_paths[key] = sorted(changed & inputs)
+        if a is None or b is None or a["status"] != "observed" or b["status"] != "observed":
+            unavailable.append(key)
+            continue
+        if a["binary_sha256"] != b["binary_sha256"]:
+            changed_binaries.append(key)
+        if a["direct_inputs"]["status"] != "observed" or b["direct_inputs"]["status"] != "observed":
+            unavailable.append(key)
+            continue
+        if a["direct_inputs"] != b["direct_inputs"]:
+            changed_inputs.append(key)
+    return {"observed_changed_path_matches": matching_paths,
+            "changed_binary_bytes": changed_binaries, "changed_direct_input_observations": changed_inputs,
+            "unavailable_suites": unavailable,
+            "unmatched_changed_paths": sorted(changed - {p for paths in matching_paths.values() for p in paths}),
+            "reuse": {"admissible": False}, "absence_is_not_independence": True}

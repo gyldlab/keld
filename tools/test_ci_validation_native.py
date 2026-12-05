@@ -159,6 +159,63 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertFalse((refused / "receipt.json").exists())
         print(f"Native {sys.platform}: empty package 0 selected, 0 passed; explicit policy preserved")
 
+    def test_fresh_build_once_preserves_full_native_case_identity_and_input_bytes(self):
+        normal_path, _ = self.invoke("build-normal", "-p", "tia-native-fixture", "--record-build-inputs")
+        normal = self.receipt(normal_path)
+        prepared_path, _ = self.invoke("build-once", "-p", "tia-native-fixture", "--build-once")
+        prepared = self.receipt(prepared_path)
+        self.assertEqual(normal["outcomes"], prepared["outcomes"])
+        self.assertEqual(prepared["outcomes"]["counts"]["passed"], 7)
+        self.assertEqual(prepared["outcomes"]["counts"]["ignored"], 1)
+        self.assertEqual(prepared["invocation"]["preparation"]["mode"], "fresh-build-once")
+        self.assertIn("--list-type", prepared["invocation"]["preparation"]["build_command"])
+        self.assertIn("--binaries-metadata", prepared["invocation"]["run_command"])
+        for name in ("cargo-metadata.json", "binaries.json", "build-inputs.json"):
+            self.assertEqual(prepared["artifacts"][name],
+                             hashlib.sha256((prepared_path / name).read_bytes()).hexdigest())
+        normal_inputs = json.loads((normal_path / "build-inputs.json").read_text(encoding="utf-8"))
+        prepared_inputs = json.loads((prepared_path / "build-inputs.json").read_text(encoding="utf-8"))
+        self.assertEqual(normal_inputs, prepared_inputs)
+        observed = prepared_inputs["suites"]
+        self.assertEqual(len(observed), 2)
+        self.assertTrue(all(row["status"] == "observed" for row in observed.values()))
+        self.assertTrue(all(row["direct_inputs"]["status"] == "observed" for row in observed.values()))
+        all_paths = {path for row in observed.values() for path in row["direct_inputs"]["tracked_inputs"]}
+        self.assertEqual(all_paths, {"src/lib.rs", "tests/basic.rs"})
+        qualification = self.command(sys.executable, "-B", str(WRAPPER.with_name("ci_validation_qualify.py")),
+                                     "inputs", str(normal_path), str(prepared_path))
+        compared = json.loads(qualification.stdout)
+        self.assertEqual(compared["observed_differences"], [])
+        self.assertEqual(compared["compiler_input_comparison"]["changed_binary_bytes"], [])
+        self.assertFalse(compared["reuse"]["admissible"])
+        failed, result = self.invoke("prepared-failure", "-p", "tia-native-fixture", "--build-once",
+                                     extra={"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)
+        self.assertEqual(result.returncode, 100, result.stderr)
+        self.assertFalse((failed / "receipt.json").exists())
+        print(f"Native {sys.platform}: fresh prepared build, 7 ordinary cases, one ignored; native failure 100")
+
+    def test_fresh_compiler_input_change_maps_actual_test_binaries(self):
+        before_path, _ = self.invoke("inputs-before", "-p", "tia-native-fixture", "--record-build-inputs")
+        before = self.receipt(before_path)
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(9 + 9, 18); }\n")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "ordinary fixture input change")
+        after_path, _ = self.invoke("inputs-after", "-p", "tia-native-fixture", "--record-build-inputs")
+        after = self.receipt(after_path)
+        self.assertEqual(before["outcomes"], after["outcomes"])
+        self.assertNotEqual(before["invocation"]["candidate"], after["invocation"]["candidate"])
+        tool = WRAPPER.with_name("ci_validation_qualify.py")
+        result = self.command(sys.executable, "-B", str(tool), "inputs", str(before_path), str(after_path))
+        comparison = json.loads(result.stdout)
+        observed = comparison["compiler_input_comparison"]
+        self.assertEqual(comparison["changed_tracked_paths"], ["tests/basic.rs"])
+        self.assertEqual(observed["observed_changed_path_matches"],
+                         {"tia-native-fixture::basic": ["tests/basic.rs"]})
+        self.assertIn("tia-native-fixture::basic", observed["changed_direct_input_observations"])
+        self.assertEqual(observed["unavailable_suites"], [])
+        self.assertFalse(comparison["reuse"]["admissible"])
+        self.assertEqual(comparison["reuse"]["decision"], "fresh-required")
+
     def test_real_split_binary_and_slices_reconcile_full_fresh_inventory(self):
         # Independent arithmetic fixture representing two separately scheduled
         # ordinary test binaries. Every baseline case must execute again across
@@ -435,6 +492,15 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertEqual(report["packages"][0]["receipt_sha256"],
                          hashlib.sha256((destination / "packages" / "ordinary-other"
                                          / "receipt.json").read_bytes()).hexdigest())
+        prepared = self.root / "target" / "execute-prepared"
+        self.command(sys.executable, "-B", str(EXECUTOR), *args, "--build-once",
+                     "--output", str(prepared))
+        prepared_report = json.loads((prepared / "execution.json").read_text(encoding="utf-8"))
+        self.assertEqual(prepared_report["counts"], report["counts"])
+        self.assertEqual(prepared_report["packages"][0]["preparation_mode"], "fresh-build-once")
+        self.assertEqual(prepared_report["packages"][0]["build_inputs_sha256"],
+                         hashlib.sha256((prepared / "packages" / "ordinary-other"
+                                         / "build-inputs.json").read_bytes()).hexdigest())
         self.write("other/src/lib.rs", "#[test]\nfn arithmetic() { assert_eq!(1 + 1, 3); }\n")
         self.command("git", "add", "other/src/lib.rs")
         self.command("git", "commit", "-qm", "failing ordinary fixture")

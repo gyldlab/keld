@@ -303,11 +303,32 @@ tree and compare one unfiltered ordinary package target with its full-package
 projection. The current real `keld-compat` macOS observation contains 110 full
 and 57 library cases; the exact target identities match. This does not prove
 the other 53 cases unaffected by a change.
-`just ci-validation-qualify inputs EARLIER_DIR LATER_DIR` compares complete
-observed native contexts, selections, suite identities and actual tracked
+`just ci-validation-qualify inputs EARLIER_DIR LATER_DIR` compares recorded
+tool/platform contexts, selections, suite identities and actual tracked
 revision changes. Even identical observations require fresh execution until
 the origin, full transitive inputs, features, generated inputs and relevant
 environment are qualified. Neither mode admits reuse.
+`just ci-validation-run --locked -p PACKAGE --record-build-inputs` additionally
+records test executable digests and regular tracked source inputs from actual
+Rust compiler dependency files, before and after fresh execution. Unknown or
+unsupported dependency records remain explicit; external/generated inputs,
+environment values, linked dependency closure and runtime readers are not
+proved. The report never treats the absence of a recorded edge as independence.
+Input comparison reports observed changed-file matches and actual binary/input
+differences when both receipts contain these records.
+`--build-once` is an opt-in fresh execution experiment for clean, locked,
+unfiltered ordinary selections. It generates new Cargo and Nextest binary
+metadata in the invocation's exclusively allocated evidence directory. It
+builds once, checks native inventory and actual binary membership, executes
+every selected case fresh, and verifies the recorded artifacts and inputs.
+It never accepts old build metadata or historical test outcomes as input.
+The default and existing hosted commands remain unchanged. The warm macOS
+library experiment showed a modest median improvement and an expensive first
+metadata load; adoption as a default is not qualified by those samples.
+The explicit local package-plan executor accepts the same evidence option and
+build-once option. The latter is not qualified for hosted-ordinary execution;
+Linux packages needing Xvfb keep their existing native compilation commands.
+The aggregate identifies the actual preparation mode for each fresh receipt.
 The opt-in hosted observer compares the candidate plan with the existing
 ordinary Rust route and describes the existing command vectors.
 Its `--evidence-dir` mode reads a completed PR attempt's saved API metadata and
