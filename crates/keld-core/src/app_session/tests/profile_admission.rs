@@ -105,6 +105,15 @@ fn verified_profile_preflight_checks_both_version_and_entry_before_admission() {
     use keld_guard::ProfileState;
     use sha2::{Digest as _, Sha256};
 
+    // Independent GH-1188 D2 oracle: only the explicit child environment on
+    // a feature-enabled Windows debug build admits a profile-free schema 2.
+    let windows_test_facade = cfg!(all(
+        windows,
+        feature = "profile-test-hooks",
+        debug_assertions
+    )) && std::env::var_os("KELD_TEST_WINDOWS_ADMIT_FACADE_BOOT")
+        .as_deref()
+        == Some(std::ffi::OsStr::new("1"));
     let root = tempfile::tempdir().expect("owned policy files");
     for (name, bytes, explicit) in [
         ("default", b"{}".as_slice(), false),
@@ -131,7 +140,9 @@ fn verified_profile_preflight_checks_both_version_and_entry_before_admission() {
                         "KELD-CORE-035",
                         "{name}/{schema}/{diagnostic}"
                     );
-                } else if !cfg!(target_os = "macos") && (explicit || facade) {
+                } else if !cfg!(target_os = "macos")
+                    && (explicit || (facade && !windows_test_facade))
+                {
                     assert_eq!(
                         result
                             .expect_err("unsupported target/mode stays refused")
@@ -158,6 +169,31 @@ fn verified_profile_preflight_checks_both_version_and_entry_before_admission() {
                 }
             }
         }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_profile_preflight_preserves_the_facade_admission_matrix() {
+    // Use child-owned environments; changing the process environment of a
+    // parallel Rust test would race other launch fixtures.
+    const SELECTOR: &str = "app_session::tests::verified_profile_preflight_checks_both_version_and_entry_before_admission";
+    const ADMISSION: &str = "KELD_TEST_WINDOWS_ADMIT_FACADE_BOOT";
+    for value in [None, Some("0"), Some("1"), Some("unknown")] {
+        let mut command = Command::new(std::env::current_exe().expect("exact test executable"));
+        command.args(["--exact", SELECTOR, "--nocapture"]);
+        match value {
+            Some(value) => command.env(ADMISSION, value),
+            None => command.env_remove(ADMISSION),
+        };
+        let output = command.output().expect("run isolated preflight matrix");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed; 0 failed"),
+            "admission={value:?}, status={}, stdout={stdout}, stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 }
 

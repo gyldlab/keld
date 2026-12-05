@@ -40,7 +40,7 @@ ci-route:
     tools/ci_changes.sh local
 
 # Hosted CI runs every ci-policy gate (#650) except hooks-test, which needs the
-# hook runner's incoming recipe. The macOS Rust-check matrix installs pinned Just
+# hook runner's incoming recipe. The macOS router job installs pinned Just
 # and runs ci-router-test with stock system Bash for the portability contract below.
 # - hooks-test: the hooks under test execute `just` (its negative control runs
 #   the incoming branch's recipe through it); it fails, never skips, without just.
@@ -74,12 +74,12 @@ mermaid-full: mermaid-test mermaid-check mermaid-render-check
 # Verify the package compiler and runtime contracts from one frozen dependency graph.
 typescript:
     cd packages/@keld/kipc && bun install --frozen-lockfile
+    cd packages/@keld/api && bun install --frozen-lockfile
+    cd packages/@keld/electron && bun install --frozen-lockfile
     cd packages/@keld/kipc && bun run typecheck
     cd packages/@keld/kipc && bun test
-    cd packages/@keld/api && bun install --frozen-lockfile
     cd packages/@keld/api && bun run typecheck
     cd packages/@keld/api && bun test
-    cd packages/@keld/electron && bun install --frozen-lockfile
     cd packages/@keld/electron && bun run typecheck
     cd packages/@keld/electron && bun test
 
@@ -311,6 +311,7 @@ hygiene:
 ci-router-test:
     tools/ci_changes_test.sh
     {{python_command}} -B tools/test_ci_local.py ExecutorTests
+    {{python_command}} -B tools/test_ci_macos_shard_inventory.py
 
 # KEL-159: checkout hooks must never execute code from the incoming revision.
 hooks-test:
