@@ -94,12 +94,12 @@ where
             mut sequence: A,
         ) -> Result<Self::Value, A::Error> {
             if sequence.size_hint().is_some_and(|size| size > N) {
-                return Err(de::Error::custom("too many native native entries"));
+                return Err(de::Error::custom("too many native entries"));
             }
             let mut entries = Vec::new();
             while let Some(value) = sequence.next_element()? {
                 if entries.len() == N {
-                    return Err(de::Error::custom("too many native native entries"));
+                    return Err(de::Error::custom("too many native entries"));
                 }
                 entries.push(value);
             }
