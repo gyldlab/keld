@@ -243,6 +243,11 @@ AC-4 and AC-5 use exact native-format fixtures and a small real Nextest project.
 The oracle compares the exact six ordinary library test names against three disjoint slices,
 keeps the ignored case separate, checks the separate integration target, and preserves a native failure.
 The fixture is opt-in and does not replace product qualification or enable receipt reuse.
+`just ci-evidence` uses the existing local gate selection and scheduling.
+When its ordinary Rust test gate is selected, the native adapter runs the full workspace
+with the existing CI profile and Linux virtual display, retaining per-invocation evidence.
+The other gates, default `just ci`, `just ci-full`, and direct `just test` are unchanged.
+This opt-in local path does not implement hosted plan admission or new test exclusions.
 AC-6 asserts executed arguments and failure propagation against the same plan.
 AC-7 needs compatible and invalidated historical-unit receipts before activation.
 AC-8 counts metadata process invocations and compares full router outputs.
