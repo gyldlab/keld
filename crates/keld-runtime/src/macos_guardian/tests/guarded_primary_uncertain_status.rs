@@ -45,6 +45,7 @@ fn externally_reaped_guardian_does_not_authorize_control_cancellation() {
         })),
         shutdown_attributed: true,
         shutdown_failed: false,
+        orderly_acknowledged: false,
         shutdown_sent: None,
         shutdown_denial_fence: None,
     };

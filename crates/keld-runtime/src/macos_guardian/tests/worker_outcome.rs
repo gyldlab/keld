@@ -466,6 +466,7 @@ fn prepared_guardian_worker_fixture() -> (GuardedPrimary, UnixStream) {
         worker: Some(worker),
         shutdown_attributed: true, // Synthetic Guardian cannot emit S/KSA.
         shutdown_failed: false,
+        orderly_acknowledged: false,
         shutdown_sent: None,
         shutdown_denial_fence: None,
     };
