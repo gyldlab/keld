@@ -4,7 +4,7 @@
 - Tracker: KEL-313
 - Owner: Monish Khandelwal
 - Updated: 2026-12-05
-- Pin: 8ca03565652e62c38acbbd032665dc5d3c654666
+- Pin: 6906db678d3088c7bc8082dc596c54fde089f230
 
 ## 1. Goal & non-goals
 
