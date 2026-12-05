@@ -233,9 +233,9 @@ export async function fixture(
     try {
       if (child.exitCode === null) {
         child.send({ command: "finish", id: ++commandId });
-        const exit = await t.withIoDeadline(child.exited, 5000);
-        assert.equal(exit, 0, "owned role did not exit cleanly");
       }
+      const exit = await t.withIoDeadline(child.exited, 5000);
+      assert.equal(exit, 0, "owned role did not exit cleanly");
       await t.withIoDeadline(peerClosed.promise);
     } catch (error) {
       cleanupError = error;
