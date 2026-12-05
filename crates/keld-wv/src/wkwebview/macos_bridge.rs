@@ -118,14 +118,19 @@ impl AppPreloadReservation {
         let argument_bytes = additional_arguments
             .iter()
             .try_fold(0_usize, |total, value| {
-                if value.len() > 256 || value.contains('\0') {
-                    return None;
+                if value.len() > 256 {
+                    return Err(preload_error("preload arguments exceed their byte bound"));
                 }
-                total.checked_add(value.len())
-            })
-            .filter(|total| *total <= 2_048)
-            .ok_or_else(|| preload_error("preload arguments exceed their byte bound"))?;
-        let _ = argument_bytes;
+                if value.contains('\0') {
+                    return Err(preload_error("preload arguments contain an embedded NUL"));
+                }
+                total
+                    .checked_add(value.len())
+                    .ok_or_else(|| preload_error("preload arguments exceed their byte bound"))
+            })?;
+        if argument_bytes > 2_048 {
+            return Err(preload_error("preload arguments exceed their byte bound"));
+        }
         let fact_bytes = versions.iter().try_fold(0_usize, |total, (key, value)| {
             if key.is_empty()
                 || key.len() > 128
