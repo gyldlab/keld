@@ -271,6 +271,32 @@ def parse_selection(options) -> list[str]:
     return selected
 
 
+def add_comparison_arguments(parser) -> None:
+    parser.add_argument("--compare-base")
+    parser.add_argument("--compare-tested")
+    parser.add_argument("--compare-event", choices=("pull_request", "push"))
+    parser.add_argument("--compare-source-head")
+
+
+def comparison_from_options(options) -> dict | None:
+    if not any(value is not None for value in (options.compare_base, options.compare_tested,
+                                               options.compare_event, options.compare_source_head)):
+        return None
+    if not all((options.compare_base, options.compare_tested, options.compare_event)):
+        raise ValueError("comparison requires base, tested and event")
+    return {"base": options.compare_base, "tested": options.compare_tested,
+            "event": options.compare_event, "source_head": options.compare_source_head}
+
+
+def comparison_arguments(comparison: dict) -> list[str]:
+    args = ["--compare-base", comparison["base"],
+            "--compare-tested", comparison["tested"],
+            "--compare-event", comparison["event"]]
+    if comparison["source_head"] is not None:
+        args.extend(["--compare-source-head", comparison["source_head"]])
+    return args
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     scope = parser.add_mutually_exclusive_group(required=True)
@@ -287,21 +313,11 @@ def main() -> int:
     parser.add_argument("--allow-empty", action="store_true")
     parser.add_argument("--xvfb", action="store_true")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--compare-base")
-    parser.add_argument("--compare-tested")
-    parser.add_argument("--compare-event", choices=("pull_request", "push"))
-    parser.add_argument("--compare-source-head")
+    add_comparison_arguments(parser)
     options = parser.parse_args()
-    comparison = None
-    if any(value is not None for value in (options.compare_base, options.compare_tested,
-                                            options.compare_event, options.compare_source_head)):
-        if not all((options.compare_base, options.compare_tested, options.compare_event)):
-            raise ValueError("comparison requires base, tested and event")
-        comparison = {"base": options.compare_base, "tested": options.compare_tested,
-                      "event": options.compare_event, "source_head": options.compare_source_head}
     return run(Path.cwd(), parse_selection(options), output=options.output,
                allow_empty=options.allow_empty, xvfb=options.xvfb, serial=options.serial,
-               comparison=comparison)
+               comparison=comparison_from_options(options))
 
 
 if __name__ == "__main__":

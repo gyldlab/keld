@@ -253,6 +253,9 @@ Use the full-workspace adapter with `--compare-base`, `--compare-tested`, and `-
 For a pull request, supply `--compare-source-head` as well.
 The adapter requires a clean checkout and binds the plan hash to the receipt.
 This mode runs the full workspace. It does not use the plan to omit work or admit past results.
+The same explicit comparison options can be passed to `just ci-evidence`.
+Its ordinary test gate must be selected; it refuses a comparison observation if that gate
+is not selected. All other local gates and their ordering remain unchanged.
 The native fixture compares a fresh full run with a fresh target run after one ordinary test edit.
 Both runs execute on the same candidate. The older receipt remains inadmissible for reuse.
 AC-6 asserts executed arguments and failure propagation against the same plan.

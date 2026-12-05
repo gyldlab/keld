@@ -4,6 +4,7 @@ The justfile owns commands, inventory and scheduling. This executor owns only
 selection admission and child status propagation; direct recipes remain full checks.
 """
 
+import argparse
 import concurrent.futures
 import json
 from pathlib import Path
@@ -76,8 +77,17 @@ def validate_inventory(recipes: dict, name: str) -> list[str]:
 
 
 def execute(root: Path, recipes: dict, name: str, selected: dict[str, bool], *,
-            record_native: bool = False) -> int:
+            record_native: bool = False, comparison: dict | None = None) -> int:
     validate_inventory(recipes, name)
+    if comparison is not None:
+        if not record_native:
+            raise ValueError("comparison requires opt-in native evidence")
+        if not selected["test"]:
+            raise ValueError("comparison requires a selected test gate")
+        from ci_validation_run import comparison_arguments
+        observation_args = comparison_arguments(comparison)
+    else:
+        observation_args = []
 
     def run(recipe_name: str) -> int:
         recipe = recipes[recipe_name]
@@ -90,7 +100,7 @@ def execute(root: Path, recipes: dict, name: str, selected: dict[str, bool], *,
                 command = ["just", "--no-deps", "ci-validation-run", "--workspace"]
                 if sys.platform == "linux":
                     command.append("--xvfb")
-                return subprocess.run(command, cwd=root).returncode
+                return subprocess.run(command + observation_args, cwd=root).returncode
             return subprocess.run(["just", "--no-deps", recipe_name], cwd=root).returncode
         children = [item["recipe"] for item in recipe["dependencies"]]
         if "parallel" in recipe["attributes"]:
@@ -109,12 +119,18 @@ def execute(root: Path, recipes: dict, name: str, selected: dict[str, bool], *,
 
 
 def main() -> int:
+    from ci_validation_run import add_comparison_arguments, comparison_from_options
+
     root = Path.cwd()
-    name = sys.argv[1]
-    options = sys.argv[2:]
-    if options not in ([], ["--record-native"]):
-        raise ValueError("unknown local CI execution option")
-    record_native = bool(options)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("name", choices=("ci-inventory", "ci-full-inventory"))
+    parser.add_argument("--record-native", action="store_true")
+    add_comparison_arguments(parser)
+    options = parser.parse_args()
+    name = options.name
+    comparison = comparison_from_options(options)
+    if comparison is not None and not options.record_native:
+        raise ValueError("comparison requires opt-in native evidence")
     recipes = inventory(root)
     gates = validate_inventory(recipes, name)
     output = subprocess.check_output(
@@ -126,7 +142,8 @@ def main() -> int:
     print("Local CI selected: " + " ".join(g for g in gates if selected[g]), flush=True)
     print("Local CI omitted: " + " ".join(g for g in gates if not selected[g]), flush=True)
 
-    return execute(root, recipes, name, selected, record_native=record_native)
+    return execute(root, recipes, name, selected, record_native=options.record_native,
+                   comparison=comparison)
 
 
 if __name__ == "__main__":

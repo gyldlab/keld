@@ -670,6 +670,24 @@ class ExecutorTests(SelectionTests):
             self.assertEqual(observed.read_text().splitlines(),
                              ["live", "fmt", "clippy", expected, "doc", "deny"])
             observed.unlink()
+            comparison = {"base": "a" * 40, "tested": "b" * 40,
+                          "event": "pull_request", "source_head": "c" * 40}
+            self.assertEqual(ci_local.execute(root, recipes, "ci-inventory", selected,
+                                              record_native=True, comparison=comparison), 0)
+            self.assertEqual(observed.read_text().splitlines(),
+                             ["live", "fmt", "clippy", expected
+                              + " --compare-base " + "a" * 40
+                              + " --compare-tested " + "b" * 40
+                              + " --compare-event pull_request --compare-source-head " + "c" * 40,
+                              "doc", "deny"])
+            observed.unlink()
+            omitted = dict(selected, test=False)
+            with self.assertRaisesRegex(ValueError, "selected test gate"):
+                ci_local.execute(root, recipes, "ci-inventory", omitted,
+                                 record_native=True, comparison=comparison)
+            with self.assertRaisesRegex(ValueError, "native evidence"):
+                ci_local.execute(root, recipes, "ci-inventory", selected, comparison=comparison)
+            self.assertFalse(observed.exists())
             self.assertEqual(ci_local.execute(root, recipes, "ci-inventory", selected), 0)
             self.assertEqual(observed.read_text().splitlines(),
                              ["live", "fmt", "clippy", "test", "doc", "deny"])
