@@ -147,8 +147,11 @@ fn doc_snapshots_live_in_one_store() {
     // The filesystem probe itself, on a throwaway tree: a corpus directory with its own
     // `doc-snapshots/` is found, one without it is not.
     let root = TempDir::new("keld-compat-store").expect("own probe tree");
-    fs::create_dir_all(root.path().join("fixtures/with-copy/doc-snapshots/c/docs/api"))
-        .expect("create probe tree");
+    fs::create_dir_all(
+        root.path()
+            .join("fixtures/with-copy/doc-snapshots/c/docs/api"),
+    )
+    .expect("create probe tree");
     fs::create_dir_all(root.path().join("fixtures/without-copy")).expect("create probe tree");
     let with_copy = has_local_snapshots(root.path(), "fixtures/with-copy");
     let without_copy = has_local_snapshots(root.path(), "fixtures/without-copy");
