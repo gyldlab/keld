@@ -26,7 +26,7 @@ use crate::support::process::{
 
 #[path = "actual_auth_app/quit_diagnostics.rs"]
 mod quit_diagnostics;
-use quit_diagnostics::wait_for_auth_cli_quit;
+use quit_diagnostics::{cli_tail_known_codes, wait_for_auth_cli_quit};
 
 type SmokeResult<T> = Result<T, Box<dyn Error>>;
 const TITLE: &str = "Keld Auth Smoke";
@@ -313,6 +313,39 @@ fn phase_summary(report: &Value) -> Value {
             "isSecureContext":report["isSecureContext"].as_bool(),"errorName":error_name}})
 }
 
+// Publish the same bounded, redacted failure receipt that is retained on disk.
+// A hosted runner's temporary root is not accessible after the job ends.
+// Only phase_summary's fixed fields (at most 32 reports), fixed case/status,
+// observed presence flags and the existing diagnostic code scanner cross this
+// boundary. None is authenticated runtime or successful Quit evidence.
+fn record_phase_failure(
+    project: &Path,
+    case: &Case,
+    status: &'static str,
+    phases: &[Value],
+    seen: [bool; 3],
+    observation: &Observation,
+) -> SmokeResult<()> {
+    use std::io::Write as _;
+    let summary = json!({
+        "case": case.name, "status": status, "diagnosticOnly": true,
+        "requiredPhasesSeen": {"appReady":seen[0],"pageReady":seen[1],"callOutcome":seen[2]},
+        "requiredCallPhase": if case.name == "active-begin-quit" { "begin-pending" } else { "app-result" },
+        "lastReceivedPhases": phases,
+        "httpQuitStage": observation.quit_progress.load(std::sync::atomic::Ordering::Acquire),
+        "cliStderrKnownCodes": cli_tail_known_codes(&project.join("cli.stderr")),
+    });
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "KELD_KEL89_PHASE_FAILURE {summary}"
+    );
+    fs::write(
+        project.join("phase-journal.json"),
+        serde_json::to_vec_pretty(&summary)?,
+    )?;
+    Ok(())
+}
+
 // One absolute clock guard for fixture observation phases. A queued record
 // never revives an expired phase; scenario interpretation stays at the caller.
 fn observation_time_left(
@@ -347,7 +380,14 @@ fn await_phases(
                     std::sync::mpsc::RecvTimeoutError::Timeout => "timed-out",
                     std::sync::mpsc::RecvTimeoutError::Disconnected => "observer-disconnected",
                 };
-                persist_phase_status(project, status, &diagnostic_phases)?;
+                record_phase_failure(
+                    project,
+                    case,
+                    status,
+                    &diagnostic_phases,
+                    [app_ready.is_some(), page_ready.is_some(), result.is_some()],
+                    observation,
+                )?;
                 return Err(error.into());
             }
         };
@@ -365,7 +405,14 @@ fn await_phases(
             }
             Some("page-diagnostic") => {} // observation only, never satisfies page-ready or resets deadline
             _ => {
-                persist_phase_status(project, "unexpected-phase", &diagnostic_phases)?;
+                record_phase_failure(
+                    project,
+                    case,
+                    "unexpected-phase",
+                    &diagnostic_phases,
+                    [app_ready.is_some(), page_ready.is_some(), result.is_some()],
+                    observation,
+                )?;
                 return Err("unexpected actual fixture observation phase".into());
             }
         }
@@ -729,7 +776,18 @@ fn consecutive_actual_public_auth_negative_quits_reap_real_hosts_without_graphic
     // first case retires and the second timed out; the same observer/CLI path
     // must stay reusable for the two later negative cases as well.
     for case in &CASES {
-        let _ = run_case(owned.path(), repo, &cli, &host, None, case)?;
+        if let Err(error) = run_case(owned.path(), repo, &cli, &host, None, case) {
+            // Keep only this test's owned diagnostic root on failure. The
+            // ordinary CLI stdout/stderr and phase journal are otherwise
+            // deleted by TempDir Drop before the root owner can classify a
+            // nonzero CLI exit. Preserve the original typed test failure.
+            let _retained = owned.keep();
+            eprintln!(
+                "KELD_KEL89_QUIT_FAILURE_DIAGNOSTICS case={} retained_locally=true",
+                case.name
+            );
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -751,6 +809,76 @@ fn expired_observation_phase_rejects_an_already_queued_record() {
             .try_recv()
             .expect("expired phase must not consume queued data")["phase"],
         "page-diagnostic"
+    );
+}
+
+#[test]
+fn failed_observation_retains_only_bounded_redacted_phase_evidence() {
+    use std::io::{Read as _, Write as _};
+
+    let temp = tempfile::tempdir().expect("private phase diagnostic fixture");
+    let mut observation = Observation::bind();
+    let report = json!({
+        "phase": "app-ready", "pid": 42,
+        "endpoint": "/private/SECRET_ENDPOINT", "executable": "/private/SECRET_IMAGE",
+        "errorName": "SECRET_ERROR", "cryptoType": "SECRET_TYPE",
+        "outcomes": [
+            {"code": "KELD-GUARD001", "message": "SECRET_MESSAGE"},
+            {"code": "SECRET_CODE"},
+            {"code": "KELD-AUTH-015"}
+        ]
+    });
+    let body = serde_json::to_vec(&report).expect("untrusted report");
+    let mut peer = std::net::TcpStream::connect(("127.0.0.1", observation.port))
+        .expect("real observation peer");
+    peer.set_read_timeout(Some(EVENT_DEADLINE))
+        .expect("bounded response");
+    write!(
+        peer,
+        "POST /observe HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .expect("request header");
+    peer.write_all(&body).expect("request body");
+    let mut response = Vec::new();
+    peer.read_to_end(&mut response)
+        .expect("observer acknowledgement");
+    assert!(response.ends_with(b"\r\n\r\nrecorded"));
+    observation.stop_and_join();
+    fs::write(
+        temp.path().join("cli.stderr"),
+        b"KELD-CORE-033: /private/SECRET_LOG\n",
+    )
+    .expect("untrusted CLI redirect");
+
+    let failure = await_phases(&observation, temp.path(), &CASES[0])
+        .expect_err("page and call observations remain missing");
+    assert_eq!(
+        failure.downcast_ref::<std::sync::mpsc::RecvTimeoutError>(),
+        Some(&std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    let receipt = fs::read_to_string(temp.path().join("phase-journal.json"))
+        .expect("same bounded summary retained for local diagnosis");
+    assert!(!receipt.contains("SECRET"));
+    assert!(!receipt.contains("/private/"));
+    let receipt: Value = serde_json::from_str(&receipt).expect("fixed summary JSON");
+    assert_eq!(receipt["status"], "observer-disconnected");
+    assert_eq!(receipt["case"], "default-deny");
+    assert_eq!(receipt["diagnosticOnly"], true);
+    assert_eq!(
+        receipt["requiredPhasesSeen"],
+        json!({"appReady":true,"pageReady":false,"callOutcome":false})
+    );
+    assert_eq!(receipt["requiredCallPhase"], "app-result");
+    assert_eq!(receipt["httpQuitStage"], 0);
+    assert_eq!(receipt["cliStderrKnownCodes"], json!(["KELD-CORE-033"]));
+    assert_eq!(
+        receipt["lastReceivedPhases"],
+        json!([{"phase":"app-ready","reportedPid":42,
+            "knownOutcomeCodes":["KELD-GUARD001","unexpected-code"],
+            "pageFeatures":{"cryptoType":"other-type","randomUUIDType":"other-type",
+                "getRandomValuesType":"other-type","secureContextType":"other-type",
+                "isSecureContext":null,"errorName":"none"}}])
     );
 }
 
