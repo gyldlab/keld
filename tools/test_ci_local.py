@@ -642,6 +642,61 @@ class ExecutorTests(SelectionTests):
                 with self.assertRaises(ValueError):
                     ci_local.validate_inventory(ci_local.inventory(root), "ci-inventory")
 
+    def test_opt_in_native_evidence_preserves_full_workspace_and_gate_order(self):
+        with tempfile.TemporaryDirectory(prefix="keld-ci-evidence-") as temporary:
+            root = Path(temporary)
+            source = (
+                'set positional-arguments\n'
+                'ci-inventory: live fmt-check clippy test doc deny\n'
+                'live:\n    echo live >> observed\n'
+                'fmt-check:\n    echo fmt >> observed\n'
+                'clippy:\n    echo clippy >> observed\n'
+                'test:\n    echo test >> observed\n'
+                'doc:\n    echo doc >> observed\n'
+                'deny:\n    echo deny >> observed\n'
+                'ci-validation-run *args:\n'
+                '    #!/usr/bin/env bash\n'
+                '    printf "native:%s\\n" "$*" >> observed\n'
+            )
+            path = root / "justfile"
+            path.write_text(source, encoding="utf-8")
+            recipes = ci_local.inventory(root)
+            selected = dict.fromkeys(ci_local.leaves(recipes, "ci-inventory"), True)
+            observed = root / "observed"
+            # Opt-in changes only the ordinary Rust test invocation, not other gates.
+            self.assertEqual(ci_local.execute(root, recipes, "ci-inventory", selected,
+                                              record_native=True), 0)
+            expected = "native:--workspace" + (" --xvfb" if sys.platform == "linux" else "")
+            self.assertEqual(observed.read_text().splitlines(),
+                             ["live", "fmt", "clippy", expected, "doc", "deny"])
+            observed.unlink()
+            comparison = {"base": "a" * 40, "tested": "b" * 40,
+                          "event": "pull_request", "source_head": "c" * 40}
+            self.assertEqual(ci_local.execute(root, recipes, "ci-inventory", selected,
+                                              record_native=True, comparison=comparison), 0)
+            self.assertEqual(observed.read_text().splitlines(),
+                             ["live", "fmt", "clippy", expected
+                              + " --compare-base " + "a" * 40
+                              + " --compare-tested " + "b" * 40
+                              + " --compare-event pull_request --compare-source-head " + "c" * 40,
+                              "doc", "deny"])
+            observed.unlink()
+            omitted = dict(selected, test=False)
+            with self.assertRaisesRegex(ValueError, "selected test gate"):
+                ci_local.execute(root, recipes, "ci-inventory", omitted,
+                                 record_native=True, comparison=comparison)
+            with self.assertRaisesRegex(ValueError, "native evidence"):
+                ci_local.execute(root, recipes, "ci-inventory", selected, comparison=comparison)
+            self.assertFalse(observed.exists())
+            self.assertEqual(ci_local.execute(root, recipes, "ci-inventory", selected), 0)
+            self.assertEqual(observed.read_text().splitlines(),
+                             ["live", "fmt", "clippy", "test", "doc", "deny"])
+            observed.unlink()
+            path.write_text(source + "    exit 37\n", encoding="utf-8")
+            self.assertEqual(ci_local.execute(root, ci_local.inventory(root), "ci-inventory", selected,
+                                              record_native=True), 37)
+            self.assertEqual(observed.read_text().splitlines(), ["live", "fmt", "clippy", expected])
+
     def test_typescript_cannot_share_parallel_policy_load_directly_or_through_a_body(self):
         with tempfile.TemporaryDirectory(prefix="keld-ci-ts-schedule-") as temporary:
             root = Path(temporary)
@@ -668,7 +723,7 @@ class RouterFailureBoundaryTests(unittest.TestCase):
                 (repo / "tools").mkdir(parents=True)
                 (repo / ".github").mkdir()
                 (root / "bin").mkdir()
-                for name in ("ci_changes.sh", "ci_inputs.py"):
+                for name in ("ci_changes.sh", "ci_inputs.py", "ci_validation_plan.py"):
                     shutil.copyfile(source / name, repo / "tools" / name)
                 (repo / "tools/ci-inputs.json").write_text("{}" if fault == "helper-exit" else fault, encoding="utf-8")
                 if fault == "helper-exit":

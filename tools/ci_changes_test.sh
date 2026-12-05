@@ -396,7 +396,8 @@ unknown_codeql="$(result_for_paths some-future-dir/thing.bin)"
 expect_flags "unknown path selects every lane" "$all_true" "$unknown_codeql"
 expect_codeql "unknown path selects every CodeQL language" "$codeql_all" "$unknown_codeql"
 # (Negative control: docs_only_pr above is a known path that selects none.)
-for input in tools/ci_changes.sh tools/ci_required.sh tools/ci_inputs.py tools/ci-inputs.json; do
+for input in tools/ci_changes.sh tools/ci_required.sh tools/ci_inputs.py tools/ci-inputs.json \
+    tools/ci_validation_plan.py tools/test_ci_validation_plan.py; do
     expect_codeql "router owner $input selects every CodeQL language" "$codeql_all" "$(result_for_paths "$input")"
 done
 
@@ -670,7 +671,13 @@ expect_flags "router test edit still exercises all jobs" "$workflow_all" "$route
 required_script_classification="$(result_for_paths tools/ci_required.sh)"
 expect_flags "required-result evaluator edit still exercises all jobs" "$workflow_all" "$required_script_classification"
 expect_mermaid_flag "router and required-result changes run the full Mermaid lane" true "$router_script_classification"
-for input in tools/ci_inputs.py tools/ci_local.py tools/test_ci_local.py tools/ci-inputs.json; do
+for input in tools/ci_inputs.py tools/ci_local.py tools/test_ci_local.py tools/ci-inputs.json \
+    tools/ci_validation_plan.py tools/test_ci_validation_plan.py \
+    tools/ci_validation_receipt.py tools/test_ci_validation_receipt.py \
+    tools/ci_validation_run.py tools/test_ci_validation_run.py \
+    tools/ci_validation_observe.py tools/test_ci_validation_observe.py \
+    tools/ci_validation_execute.py tools/test_ci_validation_execute.py \
+    tools/test_ci_validation_native.py; do
     helper_classification="$(result_for_paths "$input")"
     expect_flags "router owner $input selects every job, with Ubuntu WebKitGTK apt" "$workflow_all" "$helper_classification"
 done
@@ -712,12 +719,13 @@ import ci_inputs
 native = next(consumer for consumer in ci_inputs.load(source)["consumers"]
               if consumer["owner"] == "Native JavaScript formatting")
 shutil.copyfile(source / "tools/ci_inputs.py", fixture / "tools/ci_inputs.py")
-reader = {"patterns": ["tools/ci_inputs.py"]}
+shutil.copyfile(source / "tools/ci_validation_plan.py", fixture / "tools/ci_validation_plan.py")
+reader = {"patterns": ["tools/ci_inputs.py", "tools/ci_validation_plan.py"]}
 contract = {"schema": ci_inputs.SCHEMA, "known_inputs": ["*"],
             "reader_sets": {native["reader_set"]: reader}, "consumers": [native]}
 (fixture / "tools/ci-inputs.json").write_text(json.dumps(contract) + "\n", encoding="utf-8")
 PY
-git -C "$temp_dir" add README.md .gitignore tools/ci-inputs.json tools/ci_inputs.py packages
+git -C "$temp_dir" add README.md .gitignore tools/ci-inputs.json tools/ci_inputs.py tools/ci_validation_plan.py packages
 git -C "$temp_dir" commit -qm base
 base_sha="$(git -C "$temp_dir" rev-parse HEAD)"
 real_jq="$(command -v jq)"
@@ -732,6 +740,7 @@ printf '%s\n' \
     '#!/usr/bin/env bash' \
     'set -euo pipefail' \
     'root="$(git rev-parse --show-toplevel)"' \
+    'printf "%s\n" "$*" >>"$root/fake-bin/metadata-calls"' \
     'literal_package=""' \
     'case "$root" in' \
     '  /*)' \
@@ -760,11 +769,27 @@ printf '%s\n' \
     >"$temp_dir/fake-bin/jq"
 chmod +x "$temp_dir/fake-bin/jq"
 
+# Count external cargo process invocations, not shell helper calls. Each router
+# invocation must consume one metadata snapshot even across nested substitutions.
+metadata_calls="$temp_dir/fake-bin/metadata-calls"
+expect_metadata_once() {
+    local label="$1" calls
+    calls="$(tr -d '\r' <"$metadata_calls")"
+    if [[ "$calls" != 'metadata --no-deps --format-version 1' ]]; then
+        echo "FAIL: $label must invoke cargo metadata exactly once" >&2
+        printf '%s\n' "$calls" >&2
+        exit 1
+    fi
+    echo "ok: $label invokes cargo metadata once"
+}
+
 printf 'runtime\n' >"$temp_dir/crates/keld-runtime/src/lib.rs"
 git -C "$temp_dir" add crates/keld-runtime/src/lib.rs
 git -C "$temp_dir" commit -qm runtime
 runtime_sha="$(git -C "$temp_dir" rev-parse HEAD)"
+: >"$metadata_calls"
 pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github)"
+expect_metadata_once "pull-request classification"
 fake_runtime_flags=$'rust=true\ndocs=false\nhygiene=false\ngui=false\nmsrv=true\ndeny=false\nts=false\nwebkitgtk=false'
 expect_flags "pull-request base/head classifies the actual diff" "$fake_runtime_flags" "$pr_result"
 expect_package_token "pull-request base/head selects changed package" keld-runtime "$pr_result"
@@ -773,9 +798,53 @@ expect_exact_output "pull-request Rust change selects the doctest lane" doctest 
 expect_exact_output "pull-request Rust change doctests its library package" doctest_packages keld-runtime "$pr_result"
 # Push mode: a Rust change selects doctests; the docs-only push below is the
 # negative control, and so is this push's own no-library case further down.
+: >"$metadata_calls"
 push_rust_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=push KELD_CI_BEFORE_SHA="$base_sha" GITHUB_SHA="$runtime_sha" "$router" github)"
+expect_metadata_once "push classification"
 expect_exact_output "push Rust change selects the doctest lane" doctest true "$push_rust_result"
 expect_exact_output "push Rust change doctests its library package" doctest_packages keld-runtime "$push_rust_result"
+
+# Repeated changed paths exercise separate package-owner and reverse-closure
+# reads while retaining the same independently asserted package selection.
+: >"$metadata_calls"
+repeated_runtime_result="$(cd "$temp_dir" && printf '%s\0' crates/keld-runtime/src/lib.rs crates/keld-runtime/src/lib.rs | PATH="$temp_dir/fake-bin:$PATH" "$router" classify)"
+expect_metadata_once "repeated package-owner classification"
+expect_exact_output "repeated package owner retains its package set" packages keld-runtime "$repeated_runtime_result"
+
+# A failed cargo may have emitted valid JSON before returning nonzero. Neither
+# that output, malformed JSON, nor no JSON may publish a router selection.
+failed_metadata_dir="$temp_dir/target/failed-metadata"
+mkdir -p "$failed_metadata_dir"
+for metadata_fault in command-failed malformed-json missing-json; do
+    case "$metadata_fault" in
+        command-failed)
+            printf '%s\n' '#!/usr/bin/env bash' \
+                "\"$temp_dir/fake-bin/cargo\" \"\$@\"" 'exit 7' >"$failed_metadata_dir/cargo"
+            ;;
+        malformed-json)
+            printf '%s\n' '#!/usr/bin/env bash' 'printf "{\n"' >"$failed_metadata_dir/cargo"
+            ;;
+        missing-json)
+            printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$failed_metadata_dir/cargo"
+            ;;
+    esac
+    chmod +x "$failed_metadata_dir/cargo"
+    metadata_output="$failed_metadata_dir/$metadata_fault-output"
+    if failed_metadata="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$metadata_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github 2>&1)"; then
+        echo "FAIL: $metadata_fault metadata published a router selection" >&2
+        exit 1
+    fi
+    if grep -q '^rust=' <<<"$failed_metadata" || [[ -e "$metadata_output" ]]; then
+        echo "FAIL: $metadata_fault metadata wrote router outputs" >&2
+        exit 1
+    fi
+    if ! grep -Fq 'ci router: cannot load workspace metadata' <<<"$failed_metadata"; then
+        echo "FAIL: $metadata_fault metadata did not report its input failure" >&2
+        printf '%s\n' "$failed_metadata" >&2
+        exit 1
+    fi
+    echo "ok: $metadata_fault metadata fails before any selection"
+done
 
 # Fail closed: a library-target read that fails must stop the router before it
 # publishes, even though github mode clears errexit inside its substitution.
@@ -1018,7 +1087,9 @@ printf 'import { test } from "bun:test"; // %s\n' "$fixture_path" >"$temp_dir/pa
 git -C "$temp_dir" add packages
 git -C "$temp_dir" commit -qm packages
 ts_sha="$(git -C "$temp_dir" rev-parse HEAD)"
+: >"$metadata_calls"
 ts_pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$untested_sha" KELD_CI_HEAD_SHA="$ts_sha" "$router" github)"
+expect_metadata_once "TypeScript classification"
 fake_ts_flags=$'rust=false\ndocs=false\nhygiene=true\ngui=false\nmsrv=false\ndeny=false\nts=true\nwebkitgtk=false'
 expect_flags "pull-request TypeScript-only diff runs the Bun lane with no Rust consumer" "$fake_ts_flags" "$ts_pr_result"
 expect_output_package_token "pull-request TypeScript-only diff selects the changed Bun suite" ts_packages 'packages/@fake/pkg' "$ts_pr_result"
@@ -1039,7 +1110,9 @@ expect_mermaid_flag "same push base/head skips Mermaid" false "$empty_result"
 expect_codeql "an empty push still analyses every CodeQL language" "$codeql_all" "$empty_result"
 
 git -C "$temp_dir" update-ref refs/remotes/origin/main "$ts_sha"
+: >"$metadata_calls"
 local_plain_markdown="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_BASE_REF="$ts_sha" "$router" local)"
+expect_metadata_once "local classification"
 expect_mermaid_flag "local clean/source-only state skips unchanged Mermaid blocks" false "$local_plain_markdown"
 printf '# Untracked prose only\n' >"$temp_dir/local.md"
 local_untracked_prose="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_BASE_REF="$ts_sha" "$router" local)"
@@ -1074,7 +1147,9 @@ if grep -q '^rust=' <<<"$failed_diff"; then
 fi
 echo "ok: tracked diff failure cannot publish a skipped-green plan"
 
+: >"$metadata_calls"
 unknown_base_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=push KELD_CI_BEFORE_SHA=0000000000000000000000000000000000000000 GITHUB_SHA="$docs_sha" "$router" github)"
+expect_metadata_once "missing-base fallback"
 fake_all_true=$'rust=true\ndocs=true\nhygiene=true\ngui=true\nmsrv=true\ndeny=true\nts=true\nwebkitgtk=true'
 expect_flags "missing comparison base fails safe" "$fake_all_true" "$unknown_base_result"
 expect_mermaid_flag "missing comparison base runs the full Mermaid lane" true "$unknown_base_result"
@@ -1109,3 +1184,8 @@ case "$(uname -s)" in
     *) python_command=python3 ;;
 esac
 "$python_command" -B "$repo_root/tools/test_ci_local.py" InputContractTests ProductionConsumerTests RouterFailureBoundaryTests SelectionTests TempRepositoryMaintenanceTests FmtIncludedBashCompatibilityTests
+"$python_command" -B "$repo_root/tools/test_ci_validation_plan.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_receipt.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_run.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_observe.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_execute.py"
