@@ -112,20 +112,15 @@ fn require_graph_pairing(
 
 const LOCAL_BUILD_TARGET: &str = "macos-arm64";
 
-fn parse_args(args: &[String]) -> Result<&str, BuildError> {
+fn parse_args(args: &[String]) -> Result<(), BuildError> {
     let target = match args {
-        [flag, target] if flag == "--target" => target.as_str(),
-        [arg] => arg
-            .strip_prefix("--target=")
-            .ok_or_else(|| BuildError::invocation("expected exactly --target <macos-arm64>"))?,
-        _ => {
-            return Err(BuildError::invocation(
-                "expected exactly --target <macos-arm64>",
-            ));
-        }
-    };
+        [flag, target] if flag == "--target" => Some(target.as_str()),
+        [arg] => arg.strip_prefix("--target="),
+        _ => None,
+    }
+    .ok_or_else(|| BuildError::invocation("expected exactly --target <macos-arm64>"))?;
     if target == LOCAL_BUILD_TARGET {
-        Ok(target)
+        Ok(())
     } else {
         Err(BuildError::invocation(
             "unsupported macOS architecture target",
@@ -143,22 +138,14 @@ fn parse_args(args: &[String]) -> Result<&str, BuildError> {
 /// missing input pins, invalid permissions and native tool failures. Independent
 /// source/runtime qualification remains the caller's separate evidence obligation.
 pub fn run_build(args: &[String]) -> Result<(), BuildError> {
-    let target = parse_args(args)?;
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return Err(BuildError::invocation(
-            "native macOS tooling on arm64 is required to assemble and sign the requested target",
-        ));
-    }
+    parse_args(args)?;
     #[cfg(target_os = "macos")]
-    {
-        run_macos_native(target)
+    if cfg!(target_arch = "aarch64") {
+        return run_macos_native();
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Err(BuildError::invocation(format!(
-            "{target} packaging is available only on macOS"
-        )))
-    }
+    Err(BuildError::invocation(
+        "native macOS tooling on arm64 is required to assemble and sign the requested target",
+    ))
 }
 
 #[cfg(target_os = "macos")]
@@ -317,7 +304,7 @@ fn installed_generated_sources(
 }
 
 #[cfg(target_os = "macos")]
-fn run_macos_native(requested_target: &str) -> Result<(), BuildError> {
+fn run_macos_native() -> Result<(), BuildError> {
     let root = env::current_dir()
         .and_then(|path| path.canonicalize())
         .map_err(|error| BuildError::input("project directory", error))?;
@@ -328,7 +315,7 @@ fn run_macos_native(requested_target: &str) -> Result<(), BuildError> {
     let build_source = read_authoring(&root, "keld.build.ts")?;
     let app = config::parse_app(&app_source)?;
     let build = config::parse_build(&build_source)?;
-    if build.target != requested_target {
+    if build.target != LOCAL_BUILD_TARGET {
         return Err(BuildError::input(
             "closed target selection",
             "command target and keld.build.ts target must be identical",
@@ -522,19 +509,31 @@ mod tests {
         for args in [
             vec![],
             vec!["macos-arm64".into()],
+            vec!["--target".into(), "macos-arm64".into(), "--sign".into()],
+            vec!["--sign".into(), "adhoc-local".into()],
+        ] {
+            let err = run_build(&args).expect_err("malformed invocation");
+            assert_eq!(err.exit_code(), 2);
+            assert!(err.to_string().contains(
+                "KELD-CLI-052: local macOS build refused during invocation: expected exactly --target <macos-arm64>."
+            ));
+        }
+        for args in [
+            vec!["--target".into(), String::new()],
+            vec!["--target=".into()],
             vec!["--target".into(), "macos-x64".into()],
             vec!["--target=macos-x64".into()],
             vec!["--target".into(), "macos-universal".into()],
             vec!["--target=macos-universal".into()],
             vec!["--target".into(), "macos-arm".into()],
-            vec!["--target".into(), "macos-universal2".into()],
+            vec!["--target=macos-universal2".into()],
             vec!["--target".into(), "windows-x64".into()],
-            vec!["--target".into(), "macos-arm64".into(), "--sign".into()],
-            vec!["--sign".into(), "adhoc-local".into()],
         ] {
-            let err = parse_args(&args).expect_err("unsupported invocation");
+            let err = run_build(&args).expect_err("unsupported target");
             assert_eq!(err.exit_code(), 2);
-            assert!(err.to_string().contains("KELD-CLI-052"));
+            assert!(err.to_string().contains(
+                "KELD-CLI-052: local macOS build refused during invocation: unsupported macOS architecture target."
+            ));
         }
     }
 

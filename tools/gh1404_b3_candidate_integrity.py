@@ -499,7 +499,7 @@ class BoundedTarInfo(tarfile.TarInfo):
         require(len(physical_header) == 512, "archive incomplete raw tar header")
         if not any(physical_header):
             archive._b3_end_header = header_start
-        if any(physical_header):
+        else:
             require(not any(physical_header[500:512]),
                     "archive raw tar header reserved bytes nonzero")
             for field in (physical_header[:100], physical_header[345:500]):
@@ -995,8 +995,7 @@ def main():
             # follow a final symlink to a different file.
             with args.output.open("x", encoding="utf8") as output:
                 output.write(result)
-    except (ValueError, OSError, UnicodeError, tarfile.TarError, KeyError, TypeError,
-            json.JSONDecodeError) as error:
+    except (ValueError, OSError, tarfile.TarError, KeyError, TypeError) as error:
         print("B3_CANDIDATE_REFUSED: " + str(error), file=sys.stderr)
         return 2
     print(result, end="")

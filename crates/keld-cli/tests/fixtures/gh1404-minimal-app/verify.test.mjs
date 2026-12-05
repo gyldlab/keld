@@ -810,25 +810,10 @@ test(
       });
       assert.equal(cfg.status, 0, cfg.stderr || cfg.error?.message);
       const arm64 = cfg.stdout.split(/\r?\n/).includes('target_arch="aarch64"');
-      if (arm64) {
-        assert.match(
-          captured.stdout,
-          /GH1404_B3_PACK_CAPTURE_PASS_REAL_TRANSACTION/,
-        );
-        assert.doesNotMatch(
-          captured.stdout,
-          /GH1404_B3_PACK_CAPTURE_REFUSED_UNSUPPORTED_HOST/,
-        );
-      } else {
-        assert.match(
-          captured.stdout,
-          /GH1404_B3_PACK_CAPTURE_REFUSED_UNSUPPORTED_HOST/,
-        );
-        assert.doesNotMatch(
-          captured.stdout,
-          /GH1404_B3_PACK_CAPTURE_PASS_REAL_TRANSACTION/,
-        );
-      }
+      const passed = /GH1404_B3_PACK_CAPTURE_PASS_REAL_TRANSACTION/;
+      const refused = /GH1404_B3_PACK_CAPTURE_REFUSED_UNSUPPORTED_HOST/;
+      assert.match(captured.stdout, arm64 ? passed : refused);
+      assert.doesNotMatch(captured.stdout, arm64 ? refused : passed);
       assert.equal(existsSync(join(copied, "dist")), false);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
