@@ -383,7 +383,8 @@ impl PreparedFrame {
         state.enqueue(position.index);
         self.reservation.position = None;
         drop(state);
-        shared.changed.notify_one();
+        // Capacity and receipt waiters share this condition with the idle writer.
+        shared.changed.notify_all();
         Ok(WriteReceipt {
             shared,
             position,
