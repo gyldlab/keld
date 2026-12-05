@@ -269,6 +269,19 @@ not an admission verdict, omitted checks or reusable results. OS labels describe
 not equivalence to a particular hosted image or architecture. Full execution is retained
 and the observation adds work, so it is not itself a production speedup.
 Full-first execution also warms the Cargo cache; phase timings are not isolated A/B estimates.
+`just ci-validation-execute` runs the current existing-router ordinary whole-package
+plan directly on the native platform, without the extra full-workspace observation.
+It recomputes the plan from the clean candidate, checks its selected package names
+against the preserved router output, retains router order, and reconciles fresh
+native receipts for every selected package. It refuses an inapplicable or narrowed
+plan and emits no completion report after a failed invocation. Linux host-package
+execution retains its virtual-display prerequisite. The macOS host package remains
+whole, including its GUI binary; this is not yet the split hosted lane. The existing
+workflow, separate acceptance lanes and required checks are unchanged. The report
+has no required-check authority and cannot authorize cross-commit reuse.
+The native fixture checks that the selected package executes without an extra full
+workspace run, binds the report to the candidate plan and receipt, and preserves
+the native failure status.
 AC-6 asserts executed arguments and failure propagation against the same plan.
 AC-7 needs compatible and invalidated historical-unit receipts before activation.
 AC-8 counts metadata process invocations and compares full router outputs.

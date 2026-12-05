@@ -340,6 +340,13 @@ ci-validation-observe *args:
     set -euo pipefail
     {{python_command}} -B tools/ci_validation_observe.py "$@"
 
+# Fresh execution of the existing ordinary package plan on this native platform.
+# Not a substitute for the required CI workflow or its separate acceptance lanes.
+ci-validation-execute *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_execute.py "$@"
+
 # KEL-159: checkout hooks must never execute code from the incoming revision.
 hooks-test:
     tools/hooks_test.sh
