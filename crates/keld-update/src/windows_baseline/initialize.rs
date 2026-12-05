@@ -314,14 +314,16 @@ pub(super) fn acquire_bootstrap_lock(roots: &Roots) -> Result<File, UpdateError>
     create_prepared_bootstrap_lock(prepared)
 }
 
-struct PreparedBootstrapLock<'a> {
+pub(super) struct PreparedBootstrapLock<'a> {
     update: File,
     roots: &'a Roots,
 }
 
 // Read-only preparation. Retaining the parent does not reserve a namespace
 // or grant installation authority.
-fn prepare_bootstrap_lock(roots: &Roots) -> Result<PreparedBootstrapLock<'_>, UpdateError> {
+pub(super) fn prepare_bootstrap_lock(
+    roots: &Roots,
+) -> Result<PreparedBootstrapLock<'_>, UpdateError> {
     let install = roots
         .install()
         .map_err(|cause| error("install root", cause))?;
@@ -343,7 +345,7 @@ fn prepare_bootstrap_lock(roots: &Roots) -> Result<PreparedBootstrapLock<'_>, Up
     Ok(PreparedBootstrapLock { update, roots })
 }
 
-fn create_prepared_bootstrap_lock(
+pub(super) fn create_prepared_bootstrap_lock(
     prepared: PreparedBootstrapLock<'_>,
 ) -> Result<File, UpdateError> {
     let PreparedBootstrapLock { update, roots } = prepared;

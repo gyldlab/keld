@@ -186,11 +186,11 @@ pub(super) fn acquire_bootstrap_lock(roots: &Roots) -> Result<File, UpdateError>
     let prepared = prepare_bootstrap_lock(roots)?;
     create_prepared_bootstrap_lock(prepared)
 }
-struct PreparedBootstrapLock<'a> {
+pub(super) struct PreparedBootstrapLock<'a> {
     update: File,
     roots: &'a Roots,
 }
-fn prepare_bootstrap_lock(roots: &Roots) -> Result<PreparedBootstrapLock<'_>, UpdateError> {
+pub(super) fn prepare_bootstrap_lock(roots: &Roots) -> Result<PreparedBootstrapLock<'_>, UpdateError> {
     let install = roots.install().map_err(|cause| error("install root", cause))?;
     let update_name = roots.trust.installation.update_root.file_name()
         .and_then(|value| value.to_str()).ok_or_else(|| error("topology", "update name absent"))?;
@@ -201,7 +201,7 @@ fn prepare_bootstrap_lock(roots: &Roots) -> Result<PreparedBootstrapLock<'_>, Up
         .map_err(|cause| error("exclusive bootstrap parent", cause))?.into_std_file();
     Ok(PreparedBootstrapLock { update, roots })
 }
-fn create_prepared_bootstrap_lock(
+pub(super) fn create_prepared_bootstrap_lock(
     prepared: PreparedBootstrapLock<'_>,
 ) -> Result<File, UpdateError> {
     let PreparedBootstrapLock { update, roots } = prepared;
@@ -651,6 +651,7 @@ fn check_boundary(source: &str) -> Result<(), &'static str> {
         .count()
         != 1
         || journal.contains("acquire_bootstrap_lock")
+        || journal.contains("create_prepared_bootstrap_lock")
     {
         return Err("D-46 journal entry can perform an effect or skip its only recheck");
     }
@@ -667,8 +668,10 @@ fn check_boundary(source: &str) -> Result<(), &'static str> {
             "self.issuer.revalidate_under_repository_lease(self.ready_revision, self.repository_census)?;",
             "self.issuer.require_durable_creation_armed()?;",
             "self.issuer.require_bound_existing_scaffold(roots)?;",
+            "let prepared = initialize::prepare_bootstrap_lock(roots)?;",
+            "self.repository_lease.revalidate()?;",
             "self.issuer.revalidate_under_repository_lease(self.ready_revision, self.repository_census)?;",
-            "let lock = initialize::acquire_bootstrap_lock(roots)?;",
+            "let lock = initialize::create_prepared_bootstrap_lock(prepared)?;",
             "initialize::recheck_bootstrap_scaffold(roots)?;",
             "self.issuer.revalidate_bootstrap_lock(&lock)?;",
             "initialize::recheck_bootstrap_scaffold(roots)?;",
@@ -679,8 +682,10 @@ fn check_boundary(source: &str) -> Result<(), &'static str> {
         .matches("self.issuer.revalidate_under_repository_lease(self.ready_revision, self.repository_census)?;")
         .count()
         != 2
+        || effect.matches("let prepared = initialize::prepare_bootstrap_lock(roots)?;").count() != 1
+        || effect.contains("initialize::acquire_bootstrap_lock(")
         || effect
-            .matches("initialize::acquire_bootstrap_lock(roots)?;")
+            .matches("initialize::create_prepared_bootstrap_lock(prepared)?;")
             .count()
             != 1
         || effect
@@ -688,7 +693,7 @@ fn check_boundary(source: &str) -> Result<(), &'static str> {
             .count()
             != 2
         || !effect.contains(
-            "self.issuer.revalidate_under_repository_lease(self.ready_revision, self.repository_census)?; let lock = initialize::acquire_bootstrap_lock(roots)?;",
+            "self.issuer.revalidate_under_repository_lease(self.ready_revision, self.repository_census)?; let lock = initialize::create_prepared_bootstrap_lock(prepared)?;",
         )
     {
         return Err("D-46 effect-time checks, final handoff or single bootstrap create changed");
@@ -940,8 +945,8 @@ const SOURCE_MUTATIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "final recheck moved after creation",
-        "self.issuer\n            .revalidate_under_repository_lease(self.ready_revision, self.repository_census)?;\n        let lock = initialize::acquire_bootstrap_lock(roots)?;",
-        "let lock = initialize::acquire_bootstrap_lock(roots)?;\n        self.issuer\n            .revalidate_under_repository_lease(self.ready_revision, self.repository_census)?;",
+        "self.issuer\n            .revalidate_under_repository_lease(self.ready_revision, self.repository_census)?;\n        let lock = initialize::create_prepared_bootstrap_lock(prepared)?;",
+        "let lock = initialize::create_prepared_bootstrap_lock(prepared)?;\n        self.issuer\n            .revalidate_under_repository_lease(self.ready_revision, self.repository_census)?;",
     ),
     (
         "bootstrap owned readback removed",
@@ -955,8 +960,8 @@ const SOURCE_MUTATIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "callback inserted after final revalidation",
-        "self.issuer\n            .revalidate_under_repository_lease(self.ready_revision, self.repository_census)?;\n        let lock = initialize::acquire_bootstrap_lock(roots)?;",
-        "self.issuer\n            .revalidate_under_repository_lease(self.ready_revision, self.repository_census)?;\n        unrelated_callback();\n        let lock = initialize::acquire_bootstrap_lock(roots)?;",
+        "self.issuer\n            .revalidate_under_repository_lease(self.ready_revision, self.repository_census)?;\n        let lock = initialize::create_prepared_bootstrap_lock(prepared)?;",
+        "self.issuer\n            .revalidate_under_repository_lease(self.ready_revision, self.repository_census)?;\n        unrelated_callback();\n        let lock = initialize::create_prepared_bootstrap_lock(prepared)?;",
     ),
 ];
 
