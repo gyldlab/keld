@@ -52,6 +52,20 @@ impl StartupReceipt {
         self.document.same_binding(document)
     }
 
+    pub(super) fn register(
+        &self,
+        binding: &mut OriginalBinding,
+        owner: &NativeDocumentOwner,
+        document: &CheckedNativeDocumentLease,
+        credential: &str,
+        now: Instant,
+    ) -> Result<(), &'static str> {
+        if self.document.same_binding(document) && self.expired(binding, owner, now) {
+            return Err("actual document binding receipt timed out");
+        }
+        binding.register(owner, credential)
+    }
+
     fn received(&self, binding: &OriginalBinding, owner: &NativeDocumentOwner) -> bool {
         self.document.belongs_to_owner(owner)
             && binding.current(owner) == Some(self.document.0.stamp())

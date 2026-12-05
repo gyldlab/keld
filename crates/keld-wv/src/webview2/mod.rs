@@ -2631,6 +2631,7 @@ impl BrowserExitWake {
         proxy: EventLoopProxy<WindowsLoopEvent>,
     ) -> Result<Self, WvError> {
         Self::register_kind(process, proxy, NativeWakeKind::BrowserRelease)
+            .map_err(|(error, _process)| error)
     }
 
     fn register_for_resource_reader(
@@ -2638,13 +2639,14 @@ impl BrowserExitWake {
         proxy: EventLoopProxy<WindowsLoopEvent>,
     ) -> Result<Self, WvError> {
         Self::register_kind(thread, proxy, NativeWakeKind::ResourceReader)
+            .map_err(|(error, _thread)| error)
     }
 
     fn register_kind(
         process: OwnedHandle,
         proxy: EventLoopProxy<WindowsLoopEvent>,
         kind: NativeWakeKind,
-    ) -> Result<Self, WvError> {
+    ) -> Result<Self, (WvError, OwnedHandle)> {
         let proxy = Box::into_raw(Box::new(NativeWakeContext { proxy, kind }));
         let mut wait = HANDLE::default();
         // SAFETY: `process` is a live owned SYNCHRONIZE handle that this
@@ -2667,8 +2669,8 @@ impl BrowserExitWake {
         if registered.is_err() {
             // SAFETY: no wait was registered, so nothing else can reach the box.
             drop(unsafe { Box::from_raw(proxy) });
-            // No wait references `process`, so dropping it here is sound.
-            return Err(if kind.is_resource_reader() {
+            // No wait references this handle; return the exact owner to the caller.
+            let error = if kind.is_resource_reader() {
                 WvError::EventLoop(String::from(
                     "resource reader native termination wait could not be registered",
                 ))
@@ -2677,7 +2679,8 @@ impl BrowserExitWake {
                     ProfileErrorKind::LifecycleUnproven,
                     BROWSER_EXIT_WAKE_UNREGISTERED,
                 )
-            });
+            };
+            return Err((error, process));
         }
         Ok(Self {
             wait: WaitRegistration::Live(wait),
@@ -2936,13 +2939,26 @@ impl ProfileReleaseWait {
     }
 
     fn install_loop_wake(&self, proxy: EventLoopProxy<WindowsLoopEvent>) -> Result<(), WvError> {
+        self.install_loop_wake_with(|process| {
+            BrowserExitWake::register_kind(process, proxy, NativeWakeKind::BrowserRelease)
+        })
+    }
+
+    fn install_loop_wake_with(
+        &self,
+        register: impl FnOnce(OwnedHandle) -> Result<BrowserExitWake, (WvError, OwnedHandle)>,
+    ) -> Result<(), WvError> {
         // The caller retains this release owner before registration. Its native
         // callback only posts the proxy; no RefCell borrow crosses native entry.
         let process = self.process.borrow_mut().take();
         let process = match process {
-            Some(BrowserProcess::Polled(process)) => Some(BrowserProcess::Watched(
-                BrowserExitWake::register(process, proxy)?,
-            )),
+            Some(BrowserProcess::Polled(process)) => match register(process) {
+                Ok(wake) => Some(BrowserProcess::Watched(wake)),
+                Err((error, process)) => {
+                    self.process.replace(Some(BrowserProcess::Polled(process)));
+                    return Err(error);
+                }
+            },
             other => other,
         };
         self.process.replace(process);

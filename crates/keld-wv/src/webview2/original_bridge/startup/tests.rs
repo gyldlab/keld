@@ -83,6 +83,35 @@ fn absolute_bound_starts_at_qualification_not_later_drive() {
 }
 
 #[test]
+fn registration_cannot_settle_startup_at_or_after_its_deadline() {
+    let qualified = Instant::now();
+    let deadline = qualified + RECEIPT_BOUND;
+    for (now, accepted) in [
+        (deadline - Duration::from_nanos(1), true),
+        (deadline, false),
+        (deadline + Duration::from_nanos(1), false),
+    ] {
+        let mut h = Bound::new();
+        let state = StartupReceipt::new(&h.owner, h.lease.clone(), qualified).unwrap();
+        let result = state.register(&mut h.binding, &h.owner, &h.lease, APP, now);
+        if accepted {
+            assert_eq!(result, Ok(()));
+        } else {
+            assert_eq!(
+                result,
+                Err("actual document binding receipt timed out")
+            );
+        }
+        assert_eq!(h.binding.registered(), accepted);
+        assert_eq!(h.binding.registration_notice().is_some(), accepted);
+        assert_eq!(
+            state.next_deadline(&h.binding, &h.owner),
+            (!accepted).then_some(deadline)
+        );
+    }
+}
+
+#[test]
 fn only_one_initial_and_one_actual_dom_retry_may_enter() {
     let h = Bound::new();
     let now = Instant::now();
