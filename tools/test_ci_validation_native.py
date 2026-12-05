@@ -62,8 +62,9 @@ class NativeValidationFixture(unittest.TestCase):
         self.write(".gitignore", "target/\n")
         self.command("cargo", "generate-lockfile", "--offline")
         self.command("git", "init", "-q")
+        self.command("git", "config", "maintenance.auto", "false")
         for key, value in (("user.name", "native-fixture"), ("user.email", "native-fixture@example.invalid"),
-                           ("commit.gpgsign", "false"), ("maintenance.auto", "false")):
+                           ("commit.gpgsign", "false")):
             self.command("git", "config", key, value)
         self.command("git", "add", ".")
         self.command("git", "commit", "-qm", "fixture")
