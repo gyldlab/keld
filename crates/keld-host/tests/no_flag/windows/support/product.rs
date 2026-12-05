@@ -189,6 +189,7 @@ pub(crate) fn copy_public_packages(repo: &std::path::Path, destination: &std::pa
     let link = link_parent.join("kipc");
     // Use a Windows directory junction: the test does not require Developer
     // Mode or symlink privileges, and both import paths share the same files.
+    let junction_target = bun_junction_target(&kipc);
     let junction = Command::new("bun")
         .args([
             "--no-install",
@@ -196,7 +197,7 @@ pub(crate) fn copy_public_packages(repo: &std::path::Path, destination: &std::pa
             "import { symlinkSync } from 'node:fs'; symlinkSync(process.argv[1], process.argv[2], 'junction');",
             "--",
         ])
-        .arg(&kipc)
+        .arg(&junction_target)
         .arg(&link)
         .output()
         .expect("create staged KIPC junction through Bun");
@@ -217,6 +218,36 @@ pub(crate) fn copy_public_packages(repo: &std::path::Path, destination: &std::pa
         resolved,
         fs::canonicalize(kipc).expect("staged KIPC package")
     );
+}
+
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+fn bun_junction_target(path: &std::path::Path) -> std::ffi::OsString {
+    use std::{
+        os::windows::ffi::{OsStrExt, OsStringExt},
+        path::{Component, Prefix},
+    };
+
+    if let Some(Component::Prefix(prefix)) = path.components().next()
+        && matches!(prefix.kind(), Prefix::VerbatimDisk(_))
+    {
+        // Bun adds the Win32 namespace prefix when it records a junction target.
+        // Remove it only for a verbatim local drive, without changing the path
+        // used for the junction readback and canonical identity check.
+        let path: Vec<u16> = path.as_os_str().encode_wide().collect();
+        return std::ffi::OsString::from_wide(&path[4..]);
+    }
+    path.as_os_str().to_os_string()
+}
+
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+#[test]
+fn bun_junction_target_strips_one_verbatim_disk_prefix() {
+    let ordinary = std::path::Path::new(r"C:\fixture with spaces\kipc");
+    let verbatim = std::path::Path::new(r"\\?\C:\fixture with spaces\kipc");
+    let unc = std::path::Path::new(r"\\?\UNC\server\share\kipc");
+    assert_eq!(bun_junction_target(verbatim), ordinary.as_os_str());
+    assert_eq!(bun_junction_target(ordinary), ordinary.as_os_str());
+    assert_eq!(bun_junction_target(unc), unc.as_os_str());
 }
 
 fn bundle_t1b_entry(repo: &std::path::Path, project: &std::path::Path) -> String {
