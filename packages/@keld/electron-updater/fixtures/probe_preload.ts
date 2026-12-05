@@ -1,8 +1,9 @@
 /**
  * Refusing I/O probe, loaded with `bun --preload` before a fixture (GH-491 spec
- * §3 criterion 2). Every network, Worker, child-process and file-write entry
- * point a Bun role could use is replaced by a recorder that throws, so no I/O
- * can happen even under a mutated adapter. At exit it prints one line,
+ * §3 criterion 2). The enumerated network, Worker, child-process and file-write
+ * entry points are replaced by recorders that throw. The receipt is limited to
+ * those entry points; it does not establish that other APIs cannot perform I/O.
+ * At exit it prints one line,
  * `GH491_PROBE <json>`, with the call counts and the list of entry points it
  * covers. `probe_self_check.ts` proves the probe sees real calls, so an inert
  * probe cannot pass the suite; a Bun release that drops one of these entry

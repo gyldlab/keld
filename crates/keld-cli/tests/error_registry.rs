@@ -404,3 +404,23 @@ fn electron_emitter_is_scanned_without_a_rust_shadow() {
         );
     }
 }
+
+/// Registry literals in updater tests must not substitute for its emitter.
+#[test]
+fn updater_emitter_is_scanned_without_test_shadows() {
+    const EMITTER: &str = "packages/@keld/electron-updater/src/error.ts";
+    let root = tempfile::tempdir().expect("isolated registry source roots");
+    for rel in SCAN_REL {
+        fs::create_dir_all(root.path().join(rel)).expect("create scanner root");
+    }
+    fs::write(root.path().join("crates/keld-core/src/lib.rs"), "")
+        .expect("write empty Rust source");
+    let emitter = root.path().join(EMITTER);
+    fs::copy(workspace_root().join(EMITTER), &emitter).expect("copy real updater emitter");
+    assert!(
+        emitted_codes(root.path()).contains("KELD-COMPAT-050"),
+        "the updater code must come from the production emitter"
+    );
+    fs::remove_file(emitter).expect("remove isolated updater emitter");
+    assert!(!emitted_codes(root.path()).contains("KELD-COMPAT-050"));
+}
