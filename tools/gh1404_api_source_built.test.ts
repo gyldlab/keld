@@ -110,6 +110,24 @@ function run(argv: string[], cwd = repo, input?: Buffer): string {
   return new TextDecoder().decode(result.stdout).trim();
 }
 
+function commitFixture(cwd: string, message: string): void {
+  run(
+    [
+      "git",
+      "-c",
+      "user.name=Keld Source Test",
+      "-c",
+      "user.email=source-test@example.invalid",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      "-qm",
+      message,
+    ],
+    cwd,
+  );
+}
+
 /**
  * A receipt is not authority merely because its digests match the current
  * checkout. The selected commit itself must be a real reachable ancestor,
@@ -436,21 +454,7 @@ test("a different committed Git source HEAD cannot reuse the unchanged selected 
       ["git", "add", "packages/@keld/api/src", ...buildMetadataPaths],
       scratch,
     );
-    run(
-      [
-        "git",
-        "-c",
-        "user.name=Keld Source Test",
-        "-c",
-        "user.email=source-test@example.invalid",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "commit",
-        "-qm",
-        "committed selected API source",
-      ],
-      scratch,
-    );
+    commitFixture(scratch, "committed selected API source");
     const healthyHead = run(["git", "rev-parse", "HEAD"], scratch);
     expect(emittedSourceFacts(scratch)).toEqual([]);
 
@@ -472,21 +476,7 @@ test("a different committed Git source HEAD cannot reuse the unchanged selected 
       readFileSync(appPath, "utf8") + "\n// committed source change\n",
     );
     run(["git", "add", "packages/@keld/api/src/app.ts"], scratch);
-    run(
-      [
-        "git",
-        "-c",
-        "user.name=Keld Source Test",
-        "-c",
-        "user.email=source-test@example.invalid",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "commit",
-        "-qm",
-        "change selected committed API source",
-      ],
-      scratch,
-    );
+    commitFixture(scratch, "change selected committed API source");
     expect(run(["git", "rev-parse", "HEAD"], scratch)).not.toBe(healthyHead);
     expect(emittedSourceFacts(scratch)).toEqual(["source-tree", "source-app"]);
     expect(receipt.api.sha256).toBe(unchangedArchive);
@@ -534,21 +524,7 @@ test("foreign Git environment cannot mask a dirty source in the expected checkou
     run(["git", "init", "-q"], foreign);
     run(["git", "config", "maintenance.auto", "false"], foreign);
     run(["git", "add", sourcePath], checkout);
-    run(
-      [
-        "git",
-        "-c",
-        "user.name=Keld Source Test",
-        "-c",
-        "user.email=source-test@example.invalid",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "commit",
-        "-qm",
-        "clean expected source",
-      ],
-      checkout,
-    );
+    commitFixture(checkout, "clean expected source");
 
     process.env.GIT_WORK_TREE = foreign;
     expect(
@@ -600,21 +576,7 @@ test("source checks suppress a repository-local fsmonitor command", () => {
     run(["git", "init", "-q"], checkout);
     run(["git", "config", "maintenance.auto", "false"], checkout);
     run(["git", "add", sourcePath], checkout);
-    run(
-      [
-        "git",
-        "-c",
-        "user.name=Keld Source Test",
-        "-c",
-        "user.email=source-test@example.invalid",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "commit",
-        "-qm",
-        "clean source",
-      ],
-      checkout,
-    );
+    commitFixture(checkout, "clean source");
     run(["git", "config", "--local", "core.fsmonitor", hook], checkout);
 
     const inheritedEnv = {
