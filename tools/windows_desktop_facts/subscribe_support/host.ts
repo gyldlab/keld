@@ -103,26 +103,37 @@ export async function fixture(
     },
   });
   const inbox = new Inbox();
-  const child = Bun.spawn({
-    cmd: [
-      process.execPath,
-      "--no-install",
-      "--no-env-file",
-      join(import.meta.dir, "role.ts"),
-    ],
-    env: {
-      ...process.env,
-      W4_SHARED_ROOT: root,
-      KELD_NATIVE_WINDOW_FACADE: nativeFacade ? "1" : "0",
-      W4_TEST_LINK: endpoint + "#" + token.toString("hex"),
-    },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    ipc(value) {
-      inbox.push(value);
-    },
-  });
+  const child = (() => {
+    try {
+      return Bun.spawn({
+        cmd: [
+          process.execPath,
+          "--no-install",
+          "--no-env-file",
+          join(import.meta.dir, "role.ts"),
+        ],
+        env: {
+          ...process.env,
+          W4_SHARED_ROOT: root,
+          KELD_NATIVE_WINDOW_FACADE: nativeFacade ? "1" : "0",
+          W4_TEST_LINK: endpoint + "#" + token.toString("hex"),
+        },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        ipc(value) {
+          inbox.push(value);
+        },
+      });
+    } catch (error) {
+      try {
+        listener.stop(true);
+      } catch {
+        // Preserve the spawn error if listener cleanup also fails.
+      }
+      throw error;
+    }
+  })();
   const stdout = new Response(child.stdout).text();
   const stderr = new Response(child.stderr).text();
   let socket: Bun.Socket<undefined>;
