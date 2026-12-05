@@ -890,6 +890,9 @@ fn attached_device(entities: &[serde_json::Value]) -> Option<String> {
 }
 
 fn recover_observed_attachment(dmg: &Path) -> Result<Option<String>, MacosPackError> {
+    let expected = dmg.to_str().ok_or_else(|| {
+        MacosPackError::new("DMG attachment recovery", "image path is not UTF-8")
+    })?;
     let output = run_with_timeout(
         command("/usr/bin/hdiutil").args(["info", "-plist"]),
         "DMG attachment recovery",
@@ -902,7 +905,7 @@ fn recover_observed_attachment(dmg: &Path) -> Result<Option<String>, MacosPackEr
         .ok_or_else(|| MacosPackError::new("DMG attachment recovery", "missing images array"))?;
     let mut observed = None;
     for image in images {
-        if image.get("image-path").and_then(serde_json::Value::as_str) != dmg.to_str() {
+        if image.get("image-path").and_then(serde_json::Value::as_str) != Some(expected) {
             continue;
         }
         let Some(entities) = image
@@ -1062,6 +1065,12 @@ fn verify_dmg_copy(
     expected: &[FileReceipt],
     bun_digest: [u8; 32],
 ) -> Result<BTreeMap<&'static str, ToolOutput>, DmgCopyFailure> {
+    if dmg.to_str().is_none() {
+        return Err(DmgCopyFailure::Clean(MacosPackError::new(
+            "DMG attachment identity",
+            "image path is not UTF-8",
+        )));
+    }
     let mountpoint = staging.join("mounted-image");
     fs::create_dir(&mountpoint)
         .map_err(|error| DmgCopyFailure::Clean(MacosPackError::new("DMG mountpoint", error)))?;

@@ -378,11 +378,9 @@ fn capture_with_timeout(
             ));
         }
     };
-    let stdout =
-        String::from_utf8(bytes.stdout).map_err(|error| MacosPackError::new(phase, error))?;
-    let stderr =
-        String::from_utf8(bytes.stderr).map_err(|error| MacosPackError::new(phase, error))?;
     if !status.success() {
+        let stdout = String::from_utf8_lossy(&bytes.stdout);
+        let stderr = String::from_utf8_lossy(&bytes.stderr);
         return Err(MacosPackError::new(
             phase,
             format!(
@@ -392,6 +390,10 @@ fn capture_with_timeout(
             ),
         ));
     }
+    let stdout =
+        String::from_utf8(bytes.stdout).map_err(|error| MacosPackError::new(phase, error))?;
+    let stderr =
+        String::from_utf8(bytes.stderr).map_err(|error| MacosPackError::new(phase, error))?;
     Ok(ToolOutput { stdout, stderr })
 }
 
