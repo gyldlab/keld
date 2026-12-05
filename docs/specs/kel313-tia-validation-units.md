@@ -282,6 +282,13 @@ has no required-check authority and cannot authorize cross-commit reuse.
 The native fixture checks that the selected package executes without an extra full
 workspace run, binds the report to the candidate plan and receipt, and preserves
 the native failure status.
+Two native parity fixtures also exercise the existing command shapes on an
+independent arithmetic workspace. An empty package produces zero selected
+and zero passing cases only with the explicit native no-tests policy.
+A full run of thirteen cases is compared with fresh ordinary and separate
+three-slice executions; every full-run identity must appear exactly once,
+and both distinct ignored cases remain separate. This qualifies receipt
+handling, not the product GUI binary or a new selection rule.
 The opt-in hosted observer compares the candidate plan with the existing
 ordinary Rust route and describes the existing command vectors.
 Its `--evidence-dir` mode reads a completed PR attempt's saved API metadata and

@@ -138,6 +138,71 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertEqual(failure["native_exit_code"], result.returncode)
         print(f"Native {sys.platform}: integration 1; failure {result.returncode}; no success receipt")
 
+    def test_real_empty_package_preserves_native_no_tests_policy(self):
+        # An explicitly empty invocation is not a passing test case.
+        self.write("src/lib.rs", "pub fn arithmetic() -> u32 { 2 + 2 }\n")
+        self.write("tests/basic.rs", "// Empty integration target.\n")
+        self.command("git", "add", "src/lib.rs", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "ordinary empty package")
+        destination, _ = self.invoke("empty-package", "-p", "tia-native-fixture",
+                                     "--allow-empty")
+        receipt = self.receipt(destination)
+        self.assertEqual(receipt["outcomes"]["counts"]["selected"], 0)
+        self.assertEqual(receipt["outcomes"]["counts"]["passed"], 0)
+        self.assertEqual(receipt["outcomes"]["counts"]["ignored"], 0)
+        self.assertEqual(receipt["outcomes"]["passed"], [])
+        self.assertEqual(receipt["outcomes"]["undiscovered_suites"], [])
+        self.assertTrue(receipt["invocation"]["allow_empty"])
+        refused, result = self.invoke("empty-package-refused", "-p", "tia-native-fixture",
+                                      check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((refused / "receipt.json").exists())
+        print(f"Native {sys.platform}: empty package 0 selected, 0 passed; explicit policy preserved")
+
+    def test_real_split_binary_and_slices_reconcile_full_fresh_inventory(self):
+        # Independent arithmetic fixture representing two separately scheduled
+        # ordinary test binaries. Every baseline case must execute again across
+        # the split invocations. This does not qualify a product GUI suite.
+        self.write("tests/partition_fixture.rs", "\n".join(
+            f"#[test]\nfn item_{i}() {{ assert_eq!({i} + 1, {i+1}); }}" for i in range(6))
+            + "\n#[test]\n#[ignore]\nfn later() { assert_eq!(1 + 1, 2); }\n")
+        self.command("git", "add", "tests/partition_fixture.rs")
+        self.command("git", "commit", "-qm", "ordinary split fixture")
+        full_path, _ = self.invoke("split-full", "-p", "tia-native-fixture")
+        full = self.receipt(full_path)
+        identities = lambda rows: {(row["binary_id"], row["test_name"]) for row in rows}
+        expected = identities(full["outcomes"]["passed"])
+        expected_ignored = identities(full["outcomes"]["ignored"])
+        self.assertEqual(len(expected), 13)
+        self.assertEqual(len(expected_ignored), 2)
+
+        ordinary_path, _ = self.invoke("split-ordinary", "-p", "tia-native-fixture",
+                                       "-E", "!binary(=partition_fixture)", "--allow-empty")
+        ordinary = self.receipt(ordinary_path)
+        union = identities(ordinary["outcomes"]["passed"])
+        ignored = identities(ordinary["outcomes"]["ignored"])
+        self.assertEqual(len(union), 7)
+        self.assertEqual(len(ordinary["outcomes"]["undiscovered_suites"]), 1)
+        self.assertEqual(len(ignored), 1)
+        sizes = []
+        for shard in range(1, 4):
+            path, _ = self.invoke(f"split-slice-{shard}", "-p", "tia-native-fixture",
+                                  "--test", "partition_fixture", "--serial",
+                                  "--partition", f"slice:{shard}/3")
+            receipt = self.receipt(path)
+            cases = identities(receipt["outcomes"]["passed"])
+            self.assertFalse(union & cases)
+            union |= cases
+            ignored |= identities(receipt["outcomes"]["ignored"])
+            sizes.append(len(cases))
+            self.assertEqual(receipt["invocation"]["candidate"], full["invocation"]["candidate"])
+        self.assertEqual(sizes, [2, 2, 2])
+        self.assertEqual(union, expected)
+        self.assertEqual(ignored, expected_ignored)
+        self.assertEqual(ordinary["invocation"]["candidate"], full["invocation"]["candidate"])
+        print(f"Native {sys.platform}: full 13 vs ordinary 7 + slices {sizes}; "
+              "exact fresh union; 2 distinct ignored cases; no reuse")
+
     def test_changed_ordinary_target_matches_fresh_full_execution(self):
         # This is a measurement of an independently specified ordinary fixture.
         # Neither the old receipt nor the narrow run replaces a full run.
