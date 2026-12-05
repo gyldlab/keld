@@ -28,13 +28,13 @@ const fixtures = join(import.meta.dir, "..", "fixtures");
  */
 const OBSERVER_KILL_MS = 4_000;
 
-function observe(script: string): {
+function observe(script: string, ...args: string[]): {
   code: number | null;
   stderr: string;
   lines: string[];
 } {
   const child = Bun.spawnSync({
-    cmd: [process.execPath, `./${script}`],
+    cmd: [process.execPath, `./${script}`, ...args],
     cwd: fixtures,
     env: { ...process.env, KELD_APP_LINK: `1#${"ab".repeat(32)}` },
     stdout: "pipe",
@@ -95,6 +95,14 @@ describe("late Ready replay (pass cells)", () => {
       code: 0,
       stderr: "",
       lines: ["GH445_API_FIRST_READY hostReady=true lateListener=0"],
+    });
+  });
+
+  test("two late Electron waiters reject the same link error before public Ready", () => {
+    expect(observe("app_surface_api_ready_first.ts", "link-death")).toEqual({
+      code: 0,
+      stderr: "",
+      lines: ["GH445_API_FIRST_READY_REJECTED hostReady=false lateListener=0"],
     });
   });
 });
