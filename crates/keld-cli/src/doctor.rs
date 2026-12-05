@@ -227,7 +227,8 @@ fn check_project_layout(project_root: Option<&Path>) -> Check {
     // Match the boot compiler's entry resolver, not a hard-coded template
     // location. Real facade apps often have no src/main.ts or index.html.
     let entry = read_config_entry(root).unwrap_or_else(|| DEFAULT_ENTRY.to_owned());
-    let has_main = renderer_path_problem(&entry).is_none() && root.join(&entry).is_file();
+    let portable_entry = crate::boot::validate_relative("entry", &entry).is_ok();
+    let has_main = portable_entry && root.join(&entry).is_file();
     let shown = display_project_path(root);
     if has_config && has_main {
         Check {
@@ -237,7 +238,12 @@ fn check_project_layout(project_root: Option<&Path>) -> Check {
             error: None,
         }
     } else {
-        let fix = format!("missing keld.config.ts or {entry} — run `keld create <name>` first");
+        let fix = if portable_entry {
+            format!("missing keld.config.ts or {entry} — run `keld create <name>` first")
+        } else {
+            "Set entry in keld.config.ts to a portable project-relative path such as src/main.ts."
+                .to_owned()
+        };
         Check {
             label: "project",
             ok: false,
@@ -590,6 +596,25 @@ mod tests {
         assert!(renderer.ok, "{renderer:?}");
         #[cfg(not(target_os = "macos"))]
         assert!(!renderer.ok, "non-macOS facade unsupported: {renderer:?}");
+    }
+
+    #[test]
+    fn project_layout_uses_default_entry_but_rejects_dot_prefixed_entry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("keld.config.ts");
+        fs::create_dir(dir.path().join("src")).expect("src");
+        fs::write(dir.path().join("src/main.ts"), "export {};\n").expect("entry");
+        fs::write(&config, "export default {} as const;\n").expect("default config");
+        assert!(project_check(Some(dir.path())).ok);
+
+        fs::write(
+            &config,
+            "export default {\n  entry: \"./src/main.ts\",\n} as const;\n",
+        )
+        .expect("invalid configured entry");
+        let project = project_check(Some(dir.path()));
+        assert!(!project.ok, "{project:?}");
+        assert!(project.detail.contains("portable project-relative path"));
     }
 
     #[test]

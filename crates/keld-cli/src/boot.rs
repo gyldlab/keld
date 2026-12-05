@@ -5,9 +5,7 @@ use std::fs;
 use std::fs::{File, OpenOptions};
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use std::io::{self, Read, Seek, SeekFrom, Write};
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-use std::path::Component;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use sha2::{Digest, Sha256};
@@ -744,8 +742,8 @@ fn create_launch_root(dev_root: &Path) -> Result<PathBuf, BootCompileError> {
     ))
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-fn validate_relative(kind: &'static str, value: &str) -> Result<(), BootCompileError> {
+/// Shared lexical path check for boot staging and Doctor's configured entry.
+pub(crate) fn validate_relative(kind: &'static str, value: &str) -> Result<(), BootCompileError> {
     if value.is_empty()
         || value.contains('\\')
         || value.contains(':')
