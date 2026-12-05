@@ -4,7 +4,7 @@ use crate::native::Session;
 use crate::pump::wide;
 use crate::scenarios;
 use crate::trace::{Shared, Trace};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 
@@ -24,16 +24,30 @@ fn scope() -> Value {
     })
 }
 
-fn persist(mut file: File, state: &Shared, mut result: Value) -> Result<(), String> {
+fn reconcile_trace_result(result: &mut Value, failure: Option<&str>) -> bool {
+    if result["status"] != "OBSERVED" {
+        return false;
+    }
+    if let Some(error) = failure {
+        result["status"] = json!("FAILED");
+        result["error"] = json!(error);
+        return false;
+    }
+    true
+}
+
+fn persist(mut file: File, state: &Shared, mut result: Value) -> Result<bool, String> {
     state.borrow_mut().flush();
     let trace = state.borrow();
+    let successful = reconcile_trace_result(&mut result, trace.failure.as_deref());
     result["messages"] = json!(trace.messages);
     result["traceFailure"] = json!(trace.failure);
     result["nativeEventCount"] = json!(trace.events.len());
     result["specScope"] = scope();
     serde_json::to_writer_pretty(&mut file, &result).map_err(|e| e.to_string())?;
     file.write_all(b"\n").map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())
+    file.sync_all().map_err(|e| e.to_string())?;
+    Ok(successful)
 }
 
 pub(crate) fn run(config: Config) -> Result<u8, String> {
@@ -127,7 +141,7 @@ pub(crate) fn run(config: Config) -> Result<u8, String> {
     state
         .borrow_mut()
         .push("ProbeFinished", json!({"mechanicsSuccessful": successful}));
-    persist(
+    let successful = persist(
         output,
         &state,
         json!({
@@ -139,4 +153,37 @@ pub(crate) fn run(config: Config) -> Result<u8, String> {
         }),
     )?;
     Ok(if successful { 0 } else { 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn final_trace_failure_revokes_observed_status() {
+        let cleanup = json!({"complete": true});
+        let mut result = json!({"status": "OBSERVED", "error": null, "cleanup": cleanup});
+        assert!(!reconcile_trace_result(
+            &mut result,
+            Some("trace flush failed")
+        ));
+        assert_eq!(result["status"], "FAILED");
+        assert_eq!(result["error"], "trace flush failed");
+        assert_eq!(result["cleanup"], cleanup);
+    }
+
+    #[test]
+    fn healthy_trace_and_existing_failures_keep_their_status() {
+        let mut observed = json!({"status": "OBSERVED", "error": null});
+        assert!(reconcile_trace_result(&mut observed, None));
+        assert_eq!(observed["status"], "OBSERVED");
+
+        let mut failed = json!({"status": "SETUP_FAILED", "error": "setup"});
+        assert!(!reconcile_trace_result(
+            &mut failed,
+            Some("trace flush failed")
+        ));
+        assert_eq!(failed["status"], "SETUP_FAILED");
+        assert_eq!(failed["error"], "setup");
+    }
 }
