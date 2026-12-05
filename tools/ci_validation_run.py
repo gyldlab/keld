@@ -121,17 +121,35 @@ def output_path(root: Path, requested: Path | None) -> Path | None:
 
 
 def run(root: Path, selection: list[str], *, output: Path | None = None,
-        allow_empty: bool = False, xvfb: bool = False, serial: bool = False) -> int:
+        allow_empty: bool = False, xvfb: bool = False, serial: bool = False,
+        comparison: dict | None = None) -> int:
     started = time.monotonic()
     root = root.resolve()
     identity = candidate(root)
     output = output_path(root, output)
+    observed_plan = None
+    if comparison is not None:
+        # A plan is diagnostic context here, never execution authority.
+        if selection not in (["--workspace"], ["--locked", "--workspace"]) or allow_empty:
+            raise ValueError("comparison observations require full nonempty workspace execution")
+        if identity["dirty"]:
+            raise ValueError("comparison observations require a clean checkout")
+        observed_plan = ci_inputs.ci_validation_plan.build_plan(root, **comparison)
+        planned = observed_plan["candidate"]
+        if (planned["tested_commit"] != identity["commit"]
+                or planned["tested_tree"] != identity["committed_tree"]
+                or candidate(root) != identity):
+            raise ValueError("comparison plan does not match execution candidate")
     version = capture(root, ["cargo", "nextest", "--version"])
     if not version.startswith(f"cargo-nextest {NEXTEST_VERSION} ("):
         raise ValueError(f"native reporting requires reviewed cargo-nextest {NEXTEST_VERSION}")
     if xvfb and sys.platform != "linux":
         raise ValueError("xvfb execution is supported only on Linux")
     destination = allocate_output(root, output)
+    plan_hash = None
+    if observed_plan is not None:
+        write_json(destination / "plan.json", observed_plan)
+        plan_hash = digest(destination / "plan.json")
     inventory_path = destination / "inventory.json"
     junit_path = destination / "junit.xml"
     config = destination / "reporting.toml"
@@ -168,6 +186,10 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         "origin": {key: os.environ.get(key) for key in (
             "GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")},
     }
+    if plan_hash is not None:
+        invocation["comparison_plan"] = {
+            "role": "full-workspace-observation", "sha256": plan_hash,
+        }
     write_json(destination / "invocation.json", invocation)
     planning_seconds = time.monotonic() - started
     listed_at = time.monotonic()
@@ -191,6 +213,8 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         after = candidate(root)
         if after != identity:
             raise ValueError("checkout identity changed during native execution")
+        if plan_hash is not None and digest(destination / "plan.json") != plan_hash:
+            raise ValueError("comparison plan changed during native execution")
     except (ValueError, OSError) as error:
         write_json(destination / "failure.json", {
             "phase": "outcomes", "native_exit_code": executed.returncode,
@@ -210,6 +234,8 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         "reuse": {"admissible": False,
                   "reason": "input-environment-and-origin-compatibility-not-qualified"},
     }
+    if plan_hash is not None:
+        receipt["artifacts"]["plan.json"] = plan_hash
     write_json(destination / "receipt.json", receipt)
     announce_receipt(destination / "receipt.json")
     return 0
@@ -261,9 +287,21 @@ def main() -> int:
     parser.add_argument("--allow-empty", action="store_true")
     parser.add_argument("--xvfb", action="store_true")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--compare-base")
+    parser.add_argument("--compare-tested")
+    parser.add_argument("--compare-event", choices=("pull_request", "push"))
+    parser.add_argument("--compare-source-head")
     options = parser.parse_args()
+    comparison = None
+    if any(value is not None for value in (options.compare_base, options.compare_tested,
+                                            options.compare_event, options.compare_source_head)):
+        if not all((options.compare_base, options.compare_tested, options.compare_event)):
+            raise ValueError("comparison requires base, tested and event")
+        comparison = {"base": options.compare_base, "tested": options.compare_tested,
+                      "event": options.compare_event, "source_head": options.compare_source_head}
     return run(Path.cwd(), parse_selection(options), output=options.output,
-               allow_empty=options.allow_empty, xvfb=options.xvfb, serial=options.serial)
+               allow_empty=options.allow_empty, xvfb=options.xvfb, serial=options.serial,
+               comparison=comparison)
 
 
 if __name__ == "__main__":
