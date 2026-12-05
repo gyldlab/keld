@@ -345,3 +345,75 @@ fn closed_native_endpoint_does_not_skip_independent_deliver_retirement() {
         None
     );
 }
+
+// Retirement owns the terminal write after the completion witnesses are
+// recorded but before their ordinary writer-fenced reply is sent.
+#[test]
+fn retirement_releases_only_outbound_custody_with_both_receipts() {
+    use super::{CompatControlResponse, Direction, NativeRouteKey, TerminalDisposition, WebviewId};
+    use keld_ipc::link::{AppLinkDeadlines as _, read_frame};
+
+    let direction = Direction::MainToRenderer;
+    let key = NativeRouteKey {
+        webview: 7,
+        navigation: 3,
+        message: 4,
+    };
+    let correlation = CorrelationId(89);
+    for (consumer_done, native_done) in [(true, true), (true, false), (false, true)] {
+        let (mut handle, mut peer, _guardian, _window) =
+            super::super::tests::initial_ready_router_with_window_loop();
+        peer.set_app_link_deadlines(Some(std::time::Duration::from_secs(3)))
+            .expect("bounded peer read");
+        let (mut compat, outcomes) = availability_session();
+        let caller = active_caller(&handle);
+        compat
+            .ledger
+            .reserve(direction, key, &caller, 32)
+            .expect("owned outbound charge");
+        let charge = compat.ledger.data[direction.index()]
+            .as_mut()
+            .expect("the same reserved charge");
+        charge.consumer_done = consumer_done;
+        charge.native_done = native_done;
+        charge.pending_reply = Some(correlation);
+        charge.terminal = consumer_done.then_some(ConsumerDisposition::Consumed);
+        handle.compat = Some(Arc::new(Mutex::new(compat)));
+
+        let _transition = handle.shutdown.transition_guard();
+        let mut current = handle.current.lock().expect("current writer fence");
+        handle
+            .retire_compat_locked(current.as_mut().expect("same active writer"))
+            .expect("retire the owned route without replay");
+        let (header, body) = read_frame(&mut peer).expect("one retirement reply");
+        assert_eq!(header.kind, FrameKind::Reply);
+        assert_eq!(header.corr, correlation);
+        assert_eq!(header.channel, keld_ipc::channel_table::COMPAT_CONTROL.id());
+        assert!(matches!(
+            keld_ipc::compat_control::decode_response(&body).expect("canonical retirement reply"),
+            CompatControlResponse::Deliver {
+                disposition: TerminalDisposition::RouteRetired { .. }
+            }
+        ));
+
+        let state = handle.compat.as_ref().unwrap().lock().unwrap();
+        if consumer_done && native_done {
+            assert!(!state.ledger.occupied(direction));
+            assert!(matches!(
+                outcomes.try_recv().expect("one physical release marker"),
+                RendererBridgeOutcome::EventReleased {
+                    webview: WebviewId(7),
+                    navigation: 3,
+                    request: 4,
+                }
+            ));
+        } else {
+            let charge = state.ledger.data[direction.index()]
+                .as_ref()
+                .expect("unproved completion retains the exact charge");
+            assert!(charge.retired);
+            assert!(charge.pending_reply.is_none());
+        }
+        assert!(outcomes.try_recv().is_err());
+    }
+}
