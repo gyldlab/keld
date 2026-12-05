@@ -2,8 +2,9 @@
 //! Fixture callers do not qualify Runtime authentication or native registration.
 
 use super::{
-    CallError, CompatSession, ConsumerDisposition, CorrelationId, FrameKind, PrimaryCallerContext,
-    PrimaryRouterHandle, Principal, RendererBridgeOutcome, RendererChannelQuery,
+    CallError, CompatControlResponse, CompatSession, ConsumerDisposition, CorrelationId,
+    Direction, FrameKind, NativeRouteKey, PrimaryCallerContext, PrimaryRouterHandle, Principal,
+    RendererBridgeOutcome, RendererChannelQuery, TerminalDisposition, WebviewId,
     WvConsumerDisposition, consumer, dispatch_privileged_query, encode, preflight_privileged_query,
     write_frame,
 };
@@ -287,4 +288,93 @@ fn native_refusal_never_becomes_a_consumed_receipt() {
         }
     );
     assert_ne!(observed, ConsumerDisposition::Consumed);
+}
+
+// This component starts at the exact interleaving boundary: the final native
+// receipt was recorded, but the writer-fenced reply has not begun.
+#[test]
+fn retirement_releases_only_fully_completed_outbound_custody() {
+    use keld_ipc::link::{AppLinkDeadlines as _, read_frame};
+    let direction = Direction::MainToRenderer;
+    let key = NativeRouteKey {
+        webview: 7,
+        navigation: 3,
+        message: 4,
+    };
+    let correlation = CorrelationId(89);
+    for complete in [false, true] {
+        for link_open in [false, true] {
+            let (mut handle, mut peer, _guardian, _window) =
+                super::super::tests::initial_ready_router_with_window_loop();
+            peer.set_app_link_deadlines(Some(std::time::Duration::from_secs(3)))
+                .expect("bounded peer read");
+            let (mut compat, outcomes) = availability_session();
+            let caller = active_caller(&handle);
+            compat
+                .ledger
+                .reserve(direction, key, &caller, 32)
+                .expect("owned outbound charge");
+            let charge = compat.ledger.data[direction.index()]
+                .as_mut()
+                .expect("the same reserved charge");
+            charge.consumer_done = true;
+            charge.native_done = complete;
+            charge.pending_reply = Some(correlation);
+            charge.terminal = Some(ConsumerDisposition::Consumed);
+            handle.compat = Some(Arc::new(Mutex::new(compat)));
+
+            let _transition = handle.shutdown.transition_guard();
+            let mut current = handle.current.lock().expect("current writer fence");
+            let active = current.as_mut().expect("same active writer");
+            if !link_open {
+                active
+                    .writer
+                    .shutdown(std::net::Shutdown::Write)
+                    .expect("deterministic ordinary writer loss");
+            }
+            handle
+                .retire_compat_locked(active)
+                .expect("retire the owned route without replay");
+            if link_open {
+                let (header, body) = read_frame(&mut peer).expect("one retirement reply");
+                assert_eq!(header.kind, FrameKind::Reply);
+                assert_eq!(header.corr, correlation);
+                assert_eq!(
+                    header.channel,
+                    keld_ipc::channel_table::COMPAT_CONTROL.id()
+                );
+                assert!(matches!(
+                    keld_ipc::compat_control::decode_response(&body)
+                        .expect("canonical retirement reply"),
+                    CompatControlResponse::Deliver {
+                        disposition: TerminalDisposition::RouteRetired { .. }
+                    }
+                ));
+            }
+            let state = handle
+                .compat
+                .as_ref()
+                .expect("existing ledger")
+                .lock()
+                .expect("ledger state");
+            assert_eq!(state.ledger.occupied(direction), !complete);
+            if complete {
+                assert!(matches!(
+                    outcomes.try_recv().expect("one physical release marker"),
+                    RendererBridgeOutcome::EventReleased {
+                        webview: WebviewId(7),
+                        navigation: 3,
+                        request: 4,
+                    }
+                ));
+            } else {
+                let charge = state.ledger.data[direction.index()]
+                    .as_ref()
+                    .expect("unproved native completion retains exact charge");
+                assert!(charge.retired);
+                assert!(charge.pending_reply.is_none(), "do not retry a terminal reply");
+            }
+            assert!(outcomes.try_recv().is_err());
+        }
+    }
 }

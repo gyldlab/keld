@@ -21,7 +21,8 @@ use keld_ipc::compat_control::{
 };
 use keld_ipc::frame::{CorrelationId, FrameKind};
 use keld_ipc::guard_dispatch::{dispatch_privileged_query, preflight_privileged_query};
-use keld_ipc::{CallError, LifecycleResponse, SubscribeRefusal};
+use keld_ipc::link::AppLinkDeadlines as _;
+use keld_ipc::{CallError, IpcError, LifecycleResponse, SubscribeRefusal};
 use keld_wv::WebviewId;
 use keld_wv::wkwebview::{
     MacNativeDocumentLease, RendererBridgeOperation, RendererBridgeOutcome, RendererBridgeRequest,
@@ -349,6 +350,28 @@ impl CompatSession {
             .send(outcome)
             .map_err(|_| app_detail("compat native outcome", "existing native endpoint ended"))
     }
+    // Reply settlement and native custody are separate. Both actual completion
+    // witnesses and a settled reply are required, regardless of retirement order.
+    fn release_completed_native_event(&mut self, key: NativeRouteKey) -> Result<(), HostAppError> {
+        let direction = Direction::MainToRenderer;
+        if self.ledger.data[direction.index()]
+            .as_ref()
+            .is_some_and(|charge| {
+                charge.key == key
+                    && charge.consumer_done
+                    && charge.native_done
+                    && charge.pending_reply.is_none()
+            })
+        {
+            self.send(RendererBridgeOutcome::EventReleased {
+                webview: WebviewId(key.webview),
+                navigation: u64::from(key.navigation),
+                request: key.message,
+            })?;
+            self.ledger.clear_if_complete(direction);
+        }
+        Ok(())
+    }
     fn subscribed_to(&self, caller: &PrimaryCallerContext) -> bool {
         caller.identity.is_primary()
             && !caller.reader_stop.load(Ordering::Acquire)
@@ -439,15 +462,49 @@ fn write_response(
 ) -> Result<(), HostAppError> {
     let payload = compat_control::encode_response(response)
         .map_err(|source| app_ipc("compat response", &source))?;
+    write_response_frame(active, correlation, &payload)
+        .map_err(|source| app_ipc("compat response writer", &source))
+}
+
+fn write_response_frame(
+    active: &mut ActivePrimaryGeneration,
+    correlation: CorrelationId,
+    payload: &[u8],
+) -> Result<(), IpcError> {
     write_frame(
         &mut active.writer,
         FrameKind::Reply,
         0,
         keld_ipc::channel_table::COMPAT_CONTROL.id(),
         correlation,
-        &payload,
+        payload,
     )
-    .map_err(|source| app_ipc("compat response writer", &source))
+}
+
+// As with GH527 terminal ERR delivery, retirement does not depend on an old
+// peer remaining reachable. Encoding faults are not transport loss. The caller
+// closes this writer; a failed/partial reply must never be retried.
+fn write_retirement_response(
+    active: &mut ActivePrimaryGeneration,
+    correlation: CorrelationId,
+) -> Result<(), HostAppError> {
+    let payload = compat_control::encode_response(&CompatControlResponse::Deliver {
+        disposition: TerminalDisposition::RouteRetired {
+            certainty: compat_control::DispatchCertainty::OutcomeUnknown,
+        },
+    })
+    .map_err(|source| app_ipc("compat retirement response", &source))?;
+    if active
+        .writer
+        .set_app_link_write_deadline(Some(super::HOST_ANSWER_BUDGET))
+        .is_err()
+    {
+        return Ok(());
+    }
+    match write_response_frame(active, correlation, &payload) {
+        Ok(()) | Err(IpcError::Io(_) | IpcError::Timeout) => Ok(()),
+        Err(source) => Err(app_ipc("compat retirement response writer", &source)),
+    }
 }
 fn write_error(
     active: &mut ActivePrimaryGeneration,
@@ -1512,17 +1569,8 @@ impl PrimaryRouterHandle {
                     continue;
                 }
                 let key = charge.key;
-                if let Some(correlation) = charge.pending_reply {
-                    write_response(
-                        active,
-                        correlation,
-                        &CompatControlResponse::Deliver {
-                            disposition: TerminalDisposition::RouteRetired {
-                                certainty: compat_control::DispatchCertainty::OutcomeUnknown,
-                            },
-                        },
-                    )?;
-                    charge.pending_reply = None;
+                if let Some(correlation) = charge.pending_reply.take() {
+                    write_retirement_response(active, correlation)?;
                 }
                 if direction == Direction::RendererToMain {
                     state.send(RendererBridgeOutcome::SendResult {
@@ -1533,6 +1581,8 @@ impl PrimaryRouterHandle {
                             certainty: keld_wv::wv_link::WvDispatchCertainty::OutcomeUnknown,
                         },
                     })?;
+                } else {
+                    state.release_completed_native_event(key)?;
                 }
             }
             Ok(())
