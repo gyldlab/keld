@@ -190,7 +190,9 @@ pub(super) struct PreparedBootstrapLock<'a> {
     update: File,
     roots: &'a Roots,
 }
-pub(super) fn prepare_bootstrap_lock(roots: &Roots) -> Result<PreparedBootstrapLock<'_>, UpdateError> {
+pub(super) fn prepare_bootstrap_lock(
+    roots: &Roots,
+) -> Result<PreparedBootstrapLock<'_>, UpdateError> {
     let install = roots.install().map_err(|cause| error("install root", cause))?;
     let update_name = roots.trust.installation.update_root.file_name()
         .and_then(|value| value.to_str()).ok_or_else(|| error("topology", "update name absent"))?;
