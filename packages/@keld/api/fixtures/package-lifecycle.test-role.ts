@@ -132,23 +132,25 @@ try {
     subscribe.header.corr,
     Uint8Array.of(1),
   );
-  // The same current link now installs the named compat reader as a separate
-  // subscription. A window-only ACK must not complete connect or publish Ready.
-  const compatSubscribe = await withIoDeadline(reader.readFrame(), 1500);
-  assert.equal(compatSubscribe.header.kind, FrameKind.Call);
-  assert.equal(compatSubscribe.header.channel, LIFECYCLE_CHANNEL);
-  assert.notEqual(compatSubscribe.header.corr, subscribe.header.corr);
-  assert.deepEqual(
-    compatSubscribe.payload,
-    Uint8Array.of(1, COMPAT_CONTROL_CHANNEL),
-  );
-  await writer.writeFrame(
-    FrameKind.Reply,
-    0,
-    LIFECYCLE_CHANNEL,
-    compatSubscribe.header.corr,
-    Uint8Array.of(1),
-  );
+  // macOS also requires compat replay. Other facades complete after window replay;
+  // the subsequent echo verifies that no extra subscription was sent.
+  if (process.platform === "darwin") {
+    const compatSubscribe = await withIoDeadline(reader.readFrame(), 1500);
+    assert.equal(compatSubscribe.header.kind, FrameKind.Call);
+    assert.equal(compatSubscribe.header.channel, LIFECYCLE_CHANNEL);
+    assert.notEqual(compatSubscribe.header.corr, subscribe.header.corr);
+    assert.deepEqual(
+      compatSubscribe.payload,
+      Uint8Array.of(1, COMPAT_CONTROL_CHANNEL),
+    );
+    await writer.writeFrame(
+      FrameKind.Reply,
+      0,
+      LIFECYCLE_CHANNEL,
+      compatSubscribe.header.corr,
+      Uint8Array.of(1),
+    );
+  }
   const connected = await withIoDeadline(connect, 1500);
   assert.equal(connected, session);
   assert.ok(connected.windowSource);

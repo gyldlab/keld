@@ -230,9 +230,17 @@ async function exchange(
   }
 }
 
-test("main sends from Ready over the existing link before any renderer DATA", () =>
-  exchange("fresh"));
-test("late A retirement cannot redirect the first link delivery from B", () =>
-  exchange("successor"));
-test("bound target does not turn a final Host denial into delivery success", () =>
-  exchange("denied"));
+// The installed compat route is macOS-only; other facades have a separate Ready regression.
+const nativeCompatTest = test.skipIf(process.platform !== "darwin");
+nativeCompatTest(
+  "main sends from Ready over the existing link before any renderer DATA",
+  () => exchange("fresh"),
+);
+nativeCompatTest(
+  "late A retirement cannot redirect the first link delivery from B",
+  () => exchange("successor"),
+);
+nativeCompatTest(
+  "bound target does not turn a final Host denial into delivery success",
+  () => exchange("denied"),
+);

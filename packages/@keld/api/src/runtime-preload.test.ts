@@ -157,7 +157,9 @@ async function launch(
       );
     },
     async subscribe() {
-      for (const channel of [WINDOW_CHANNEL, COMPAT_CONTROL_CHANNEL]) {
+      for (const channel of process.platform === "darwin"
+        ? [WINDOW_CHANNEL, COMPAT_CONTROL_CHANNEL]
+        : [WINDOW_CHANNEL]) {
         const call = await withIoDeadline(reader.readFrame());
         expect(call.header.kind).toBe(FrameKind.Call);
         expect(call.header.channel).toBe(LIFECYCLE_CHANNEL);
