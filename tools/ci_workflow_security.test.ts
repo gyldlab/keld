@@ -311,9 +311,7 @@ const requiredRustInstallerJobs = [
   "macos-gui",
   "macos-router",
   "windows-media",
-  "doctest",
   "linux-gui-smoke",
-  "msrv",
   "deny",
   "hygiene",
   "mermaid",
@@ -924,7 +922,7 @@ test("CI rejects unreviewed external actions, including mutable Docker image tag
 
 test("selected native and MSRV checks cannot become false-green via continue-on-error", () => {
   const msrv = fixture();
-  const selected = step(msrv, "msrv", "cargo check on MSRV toolchain");
+  const selected = step(msrv, "check", "cargo check on MSRV toolchain");
   selected.run = "exit 1";
   selected["continue-on-error"] = true;
   expect(() => check(msrv)).toThrow(
@@ -932,13 +930,13 @@ test("selected native and MSRV checks cannot become false-green via continue-on-
   );
 
   const job = fixture();
-  job.jobs.msrv!["continue-on-error"] = true;
+  job.jobs.check!["continue-on-error"] = true;
   expect(() => check(job)).toThrow(
     "CI workflow jobs and steps must not tolerate failures",
   );
 
   const harmlessLookingFalse = fixture();
-  step(harmlessLookingFalse, "msrv", "cargo check on MSRV toolchain")[
+  step(harmlessLookingFalse, "check", "cargo check on MSRV toolchain")[
     "continue-on-error"
   ] = false;
   expect(() => check(harmlessLookingFalse)).toThrow(
@@ -948,7 +946,7 @@ test("selected native and MSRV checks cannot become false-green via continue-on-
   // GitHub YAML accepts inline flow mappings, which the older line-oriented
   // Rust scanner missed. This must fail against parsed effects, not styling.
   const start = source.indexOf("      - name: cargo check on MSRV toolchain\n");
-  const end = source.indexOf("\n  deny:\n", start);
+  const end = source.indexOf("      - name: cargo test --doc\n", start);
   expect(start).toBeGreaterThan(0);
   expect(end).toBeGreaterThan(start);
   const flow =
@@ -2511,9 +2509,7 @@ test("GH502 Node oracle freezes Bun lane routing and inherited environment", () 
 const b3RustCacheJobs = [
   "check",
   "windows-media",
-  "doctest",
   "linux-gui-smoke",
-  "msrv",
   "deny",
 ] as const;
 
@@ -3587,4 +3583,38 @@ test("macOS required evaluation binds and checks one inventory per shard", () =>
     command.run = String(command.run).replace(' "$' + name + '"', "");
     expect(() => check(noArgument)).toThrow("CI required evaluator");
   }
+});
+
+test("consolidated native checks preserve all selected commands and routes", () => {
+  for (const name of ["cargo check on MSRV toolchain", "cargo test --doc"]) {
+    const skipped = fixture();
+    step(skipped, "check", name).if = "false";
+    expect(() => check(skipped), name).toThrow();
+    const removed = fixture();
+    removed.jobs.check!.steps = removed.jobs.check!.steps.filter(
+      (item) => item.name !== name,
+    );
+    expect(() => check(removed), name).toThrow();
+    const noOp = fixture();
+    step(noOp, "check", name).run = "echo passed";
+    expect(() => check(noOp), name).toThrow();
+  }
+  for (const name of [
+    "Native macOS workspace path and process contracts",
+    "macOS documentation-only doctests",
+    "Router and formatter-order contracts with system Bash",
+  ]) {
+    const skipped = fixture();
+    step(skipped, "macos-router", name).if = "false";
+    expect(() => check(skipped), name).toThrow();
+  }
+  const missingMac = fixture();
+  missingMac.jobs["macos-router"]!.if = "false";
+  expect(() => check(missingMac)).toThrow();
+  const wrongWorkspaceMatrix = fixture();
+  wrongWorkspaceMatrix.jobs["workspace-contracts"]!.strategy = {
+    "fail-fast": false,
+    matrix: { os: ["ubuntu-latest"] },
+  };
+  expect(() => check(wrongWorkspaceMatrix)).toThrow();
 });

@@ -19,7 +19,7 @@ Non-goals:
 - Optimize provider queue time or claim an unmeasured 1000x improvement.
 - Replace Cargo, Nextest, Bun, or the existing input registry.
 - Infer general function dependencies from filenames or historical coverage alone.
-- Adopt another worktree's uncommitted changes.
+- Adopt unreviewed changes from another worktree.
 
 ## 2. Spec refs
 
@@ -298,6 +298,21 @@ Independent review covers the complete implementation diff and required-check ch
 FACT: The original implementation pin was `ec34f5bcc52edfd67d84580ab843c92818365914`.
 The successor branch replays the same CI changes on the current reachable base.
 
+### E-2: GH1061 consolidation reconciliation
+
+- **Run:** Isolated `just ci-router-test` and `just hygiene` on the preserved seven-file proposal.
+- **n:** Both local commands passed. The Rust hygiene suite passed 149 tests.
+- **Environment:** macOS ARM64, base `6906db678d3088c7bc8082dc596c54fde089f230`, 2026-12-05.
+- **Limits:** Local contracts do not prove integrated hosted execution or runner time budgets.
+
+FACT: The owner directed reconciliation of the pending consolidation proposal.
+The complete original patch and all seven files remain preserved with a verified manifest.
+Independent review found no missing ordinary native OS or package obligation.
+The proposal retains the native commands and groups their execution on shared runners.
+The existing dedicated validation remains authoritative until the integrated candidate passes review and hosted CI.
+The proposed allocation reduction is four jobs on a fully selected workflow.
+UNKNOWN: The actual integrated job durations and first-attempt success rate.
+
 ## 8. Review gates triggered
 
 Unsafe, product public API, permission model, dependency addition, and wire protocol: none initially.
@@ -316,10 +331,10 @@ UNKNOWN: The production speedup before implementation and qualification.
 
 ### B-1: Shared workflow sequencing
 
-- **Status:** open
-- **Owner:** KEL-313 implementation owner and the active GH1061 consolidation owner.
-- **Impact:** The existing dirty consolidation patch must remain intact. Shared workflow/gate integration needs explicit sequencing.
-- **Check:** Reconcile writer ownership, compare the complete pending diff, and record the integration order before shared-file edits.
+- **Status:** closed
+- **Owner:** KEL-313 implementation owner.
+- **Impact:** The original GH1061 patch is preserved. The owner authorized reconciliation in the current delivery branch.
+- **Check:** E-2 records the local validation and preservation. T-2 still requires integrated hosted execution and final review.
 
 ### U-1: Native evidence coverage
 
