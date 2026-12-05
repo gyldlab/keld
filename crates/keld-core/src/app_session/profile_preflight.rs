@@ -59,13 +59,19 @@ pub(super) fn validate_profile(
     // secondary-role launcher. State values are not launch capabilities.
     #[cfg(not(target_os = "macos"))]
     {
-        if facade || manifest.declared_profile().is_some() {
+        if manifest.declared_profile().is_some() {
             return Err(HostAppError::new(
                 "KELD-CORE-034",
                 "explicit profile availability",
                 "explicit security profiles are not qualified for this platform's primary launch",
                 "Use a qualified macOS primary host for this profile; do not discard the requested policy.",
             ));
+        }
+        // Window-mode admission belongs to the existing platform predicate.
+        // In particular, GH-1188 D2's profile-free Windows debug fixture
+        // must not be rejected a second time by profile preflight.
+        if facade {
+            super::ensure_initial_window_supported(&super::InitialWindow::None)?;
         }
         // Preserve existing Windows/Linux containment; do not infer a newly
         // declared Strict receipt from platform choice.

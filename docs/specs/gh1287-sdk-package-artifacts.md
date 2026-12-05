@@ -106,9 +106,8 @@ GH-527 owns Worker lifecycle. No architecture deviation is selected.
   - **At-risk precondition:** The installed artifacts pass the Node cold-import probe.
   - **Expected RED:** The existing release-build test detects an option read before typed refusal.
 
-Open follow-up for the GH1301 CI owner: criterion 1 requires pinned tools, but the hosted Bun test lane runs this packed-consumer test with the runner-provided `node` and `npm`; no
-workflow pins Node (`setup-node` and `node-version` appear nowhere in `.github/workflows/*.yml`). Bun (1.4.4) and the compiler (lockfile `typescript` 7.0.2) are pinned. Hosted Node
-and npm evidence is therefore unpinned and is not claimed pinned here until that owner pins Node with a SHA-pinned setup step or scopes Node out of the lane.
+Hosted `bun-test` uses a SHA-pinned `actions/setup-node` with Node 26.10.0. Bun 1.4.4 and the lockfile compiler (TypeScript 7.0.2) are also pinned. The Node pin does not
+establish an exact-head pass, qualify npm independently, or qualify other platforms.
 
 ## 4. Design
 
@@ -144,18 +143,15 @@ producer/tests; this spec.
 
 The branch also changes these shared files, without which hosted CI cannot pass this design (review gates in §8):
 
-- GH1301 CI dependency preparation, carried from d181830c and 4b5c2ade (neither is on main yet). `.github/workflows/ci.yml` installs the frozen kipc, api and electron graphs before
-  the native `check` job's clippy and tests, because the Rust-hosted Bun corpus executes actual package sources that now resolve `@keld/kipc` through the declared edge and a fresh
-  hosted checkout has no package-local `node_modules`. The `bun-test` job installs every selected package before any package's typecheck or test, because the API suite runs KIPC's
-  pinned compiler and package graph and no `node_modules` survives between jobs. `tools/ci_workflow_security.ts` binds the `bun-test` job's execution context (exact keys, name,
-  runner, timeout, needs, condition, OS matrix) and freezes the `check` and `bun-test` step inventories by SHA-256; `tools/ci_workflow_security.test.ts` covers both contracts.
-  `.agents/ci.md` makes CI routing an independently reviewed shared-file concern owned by its own issue (GH1301); if GH1301 lands first, these hunks should become empty on rebase.
-- `tools/ci-inputs.json` rebinds the reader digests whose readers this branch changes (Bun package, Rust test and policy readers).
+- GH1301 CI dependency preparation originated in d181830c and 4b5c2ade. Current main installs frozen kipc, api and electron graphs before the native `check` job's tests and
+  macOS native GUI shards, because Rust-hosted Bun corpora execute package sources through the declared edge. The remaining `bun-test` change installs every selected package
+  before any package's typecheck or test, because the API suite runs KIPC's pinned compiler and no `node_modules` survives between jobs. `tools/ci_workflow_security.ts` binds the
+  `bun-test` execution context and freezes the `check` and `bun-test` step inventories by SHA-256; `tools/ci_workflow_security.test.ts` covers these contracts.
+  `.agents/ci.md` requires independent review of shared CI changes. The stateless `tools/ci-inputs.json` v2 reader policy on main replaces the historical digest rebind; no rebind is needed here.
 - `.gitleaksignore` admits one fingerprint-specific finding: the SHA-256 literal in `window-source-semantic-release.test-role.ts` is a hash oracle, not a credential.
-- Staged-source canonical KIPC resolution (test-only Rust, macOS): `crates/keld-host/tests/no_flag/macos/renderer_bridge.rs` stages byte-identical package manifests plus the one
+- Staged-source canonical KIPC resolution (test-only Rust, macOS and Windows): `crates/keld-host/tests/no_flag/macos/renderer_bridge.rs` stages byte-identical package manifests plus the one
   API-to-staged-KIPC package link, and `staged_source_packages_resolve_one_canonical_kipc_and_refuse_a_missing_edge` proves the staged API consumes canonical KIPC and fails when
-  only that edge is removed.
-- `docs/agents/learnings.md` gains one test-area entry.
+  only that edge is removed. The Windows fixture in `crates/keld-host/tests/no_flag/windows/support/product.rs` copies the same manifests and verifies one canonical junction.
 
 Do not edit canonical transport runtime, Electron implementation, production Rust, root CI/policy beyond the files above, or unrelated owners.
 
@@ -177,8 +173,8 @@ logs `"runtimes":{"bun":"1.4.4","node":"v26.10.0"}` (darwin arm64, 2026-10-31).
 - Historical checklist state: open.
 
 Qualify artifact closure, reproducibility, Worker integrity, lifecycle and Source representation with negative controls and independent review. Landed in
-`package-artifact.test.ts`: missing-edge repack and removed installed KIPC package controls, byte-equal tarballs from two producer directories, a corrupted stamp with zero accepted
-connections, installed initial and recovery lifecycle with two `link.js` mutations, and Source witnesses on installed emitted JS; the staged-source Rust test in §5 (not run in this
+`package-artifact.test.ts`: missing-edge repack, removed emitted module and installed package controls, split public/internal app identity, byte-equal tarballs from two producer
+directories, a corrupted stamp with zero accepted connections, installed initial and recovery lifecycle with two `link.js` mutations, and Source witnesses on installed emitted JS; the staged-source Rust test in §5 (not run in this
 reconciliation). Open: independent security/memory review on the exact final diff (criterion 6).
 
 ### T-3: Reconcile prerequisites and integration gates
@@ -187,7 +183,7 @@ reconciliation). Open: independent security/memory review on the exact final dif
 - Historical checklist state: open.
 
 Reconcile separately owned Node prerequisite, routed gates and integration evidence before merge. Done: the Node prerequisite (fcf013a8, PR #1289) is merged here and criterion 7
-records its result. Open: the §8 gates, hosted `CI required` at the final head, and the unpinned Node/npm follow-up under §3.
+records its result. Open: the §8 gates, hosted `CI required` at the final head, and the remaining hosted evidence under §3.
 
 ## 7. Test plan & evidence
 
@@ -201,7 +197,7 @@ timing or shared module mocks. OS acceptance is not inferred from CI-only eviden
 ## 8. Review gates triggered
 
 Public API and dependency graph: named independent architecture/security review on the exact final diff. CI and shared policy (`.github/workflows/ci.yml`,
-`tools/ci_workflow_security.ts`, `tools/ci-inputs.json`, `.gitleaksignore`): named independent CI/security review on the exact final diff, per `.agents/ci.md`. Unsafe, permission
+`tools/ci_workflow_security.ts`, `tools/ci_workflow_security.test.ts`, `.gitleaksignore`): named independent CI/security review on the exact final diff, per `.agents/ci.md`. Unsafe, permission
 model and wire protocol: none; the Rust change is test-only and adds no `unsafe`.
 
 ## 9. Perf impact
@@ -210,8 +206,7 @@ No performance claim. Architecture 01 §5 Source and memory budgets require qual
 
 ## 10. Open questions, blockers & unknowns
 
-None for the admitted design. Installed-graph Source qualification (criterion 6) is an acceptance hold, not a design decision. Pinning Node in hosted CI (§3 follow-up) belongs to
-the GH1301 CI owner.
+None for the admitted design. Installed-graph Source qualification (criterion 6) is an acceptance hold, not a design decision. The hosted Node pin is present; exact-head and npm qualification remain separate.
 
 ### B-1: Installed-graph Source qualification
 
@@ -224,5 +219,5 @@ the GH1301 CI owner.
 
 - **Status:** open
 - **Owner:** GH1301 CI owner.
-- **Impact:** The existing criterion 1 pinned-tools and criterion 7 hosted qualification limits remain.
-- **Check:** Pin Node with a SHA-pinned setup step or scope Node out of the lane, as already required above.
+- **Impact:** The Node 26.10.0 pin is present. Exact-head hosted results, npm qualification, and remaining platform evidence are separate.
+- **Check:** Record the packed-consumer result and actual Node and npm versions on the final hosted head. Do not infer npm or platform qualification from the Node pin.
