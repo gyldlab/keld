@@ -51,11 +51,20 @@ class LearningIndexTests(unittest.TestCase):
                 self.index.write_text(f"# Learning links\n\n- [Target]({target})\n", encoding="utf-8")
                 self.reject()
 
-    def test_symlink_target_and_missing_index_reject(self):
+    def test_symlink_target_rejects(self):
         alias = self.root / lr.LEARNING_ROOT / "owner-alias.md"
-        alias.symlink_to(self.root / lr.LEARNING_ROOT / "AGENTS.md")
+        try:
+            alias.symlink_to(self.root / lr.LEARNING_ROOT / "AGENTS.md")
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:  # ERROR_PRIVILEGE_NOT_HELD
+                self.skipTest("Windows fixture cannot create a symbolic link")
+            raise
         self.index.write_text("# Learning links\n\n- [Alias](learnings/owner-alias.md)\n", encoding="utf-8")
-        self.reject();alias.unlink();self.index.unlink();self.reject()
+        self.reject()
+
+    def test_missing_index_rejects(self):
+        self.index.unlink()
+        self.reject()
 
 
 if __name__ == "__main__":
