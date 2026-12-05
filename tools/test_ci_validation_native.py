@@ -16,6 +16,7 @@ import unittest
 
 WRAPPER = Path(__file__).with_name("ci_validation_run.py").resolve()
 OBSERVER = Path(__file__).with_name("ci_validation_observe.py").resolve()
+EXECUTOR = Path(__file__).with_name("ci_validation_execute.py").resolve()
 EXPECTED = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta"}
 RUST_SOURCE = """
 #[cfg(test)]
@@ -298,6 +299,36 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertIn("extra_case", self.passed(self.receipt(destination / "full")))
         self.assertEqual(self.passed(self.receipt(destination / "packages" / "ordinary-other")),
                          {"arithmetic"})
+
+    def test_fresh_package_execution_uses_existing_native_route(self):
+        tested, args = self.routed_fixture()
+        destination = self.root / "target" / "execute"
+        self.command(sys.executable, "-B", str(EXECUTOR), *args, "--output", str(destination))
+        report = json.loads((destination / "execution.json").read_text(encoding="utf-8"))
+        self.assertFalse(report["required_check_authority"])
+        self.assertFalse(report["reuse"]["admissible"])
+        self.assertEqual(report["candidate"]["commit"], tested)
+        self.assertEqual(report["counts"], {"passed": 1, "ignored": 0})
+        self.assertEqual([row["package"] for row in report["packages"]], ["ordinary-other"])
+        self.assertEqual(self.passed(self.receipt(destination / "packages" / "ordinary-other")),
+                         {"arithmetic"})
+        self.assertFalse((destination / "full").exists())
+        self.assertEqual(report["plan_sha256"],
+                         hashlib.sha256((destination / "plan.json").read_bytes()).hexdigest())
+        self.assertEqual(report["packages"][0]["receipt_sha256"],
+                         hashlib.sha256((destination / "packages" / "ordinary-other"
+                                         / "receipt.json").read_bytes()).hexdigest())
+        self.write("other/src/lib.rs", "#[test]\nfn arithmetic() { assert_eq!(1 + 1, 3); }\n")
+        self.command("git", "add", "other/src/lib.rs")
+        self.command("git", "commit", "-qm", "failing ordinary fixture")
+        failed_head = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        failed = self.root / "target" / "execute-failure"
+        result = self.command(sys.executable, "-B", str(EXECUTOR),
+                              "--compare-base", tested, "--compare-tested", failed_head,
+                              "--compare-event", "push", "--output", str(failed), check=False)
+        self.assertEqual(result.returncode, 100, result.stdout + result.stderr)
+        self.assertFalse((failed / "execution.json").exists())
+        self.assertFalse((failed / "packages" / "ordinary-other" / "receipt.json").exists())
 
 
 if __name__ == "__main__":
