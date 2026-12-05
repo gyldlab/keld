@@ -35,9 +35,11 @@ succeeds exits 3. Errors have no `sample` field. A runner must inspect
 
 ## Evidence schema (version 1)
 
-Top level: `schemaVersion`, `probe`, `status`, `processId`, `request`
-(`mode`, `control`), `machine`, `dpiContext`, `cleanup`, and either
-`sample` or `error`.
+Every receipt contains `schemaVersion`, `probe`, `status`, `processId`,
+`cleanup`, and either `sample` or `error`. Setup adds `request` (`mode`,
+`control`) after argument parsing, `machine` after reading machine metadata,
+and `dpiContext` after configuring the DPI context. An error receipt can omit
+the field for the failed step and any later setup fields.
 
 - `sample.desktop.displays[]`: `sourceName`, diagnostic
   `observedHandleHex`, `primary`, `bounds`, `workArea`, `dpi`,
