@@ -681,6 +681,24 @@ describe("UnsupportedMemberError classification", () => {
   test("isUnsupportedMemberError accepts only a KELD-COMPAT-013 refusal", () => {
     const refusal = thrownBy(() => electron.shell.beep());
     expect(isUnsupportedMemberError(refusal)).toBe(true);
+    const fields = {
+      code: UNSUPPORTED_MEMBER_CODE,
+      member: "shell.beep",
+      ticket: "GH-565",
+    };
+    expect(isUnsupportedMemberError(Object.assign(new Error(), fields))).toBe(
+      false,
+    );
+    expect(
+      isUnsupportedMemberError(
+        Object.assign(new Error(), fields, { kind: "unknown" }),
+      ),
+    ).toBe(false);
+    for (const kind of ["method", "promise", "property", "constructor"]) {
+      expect(
+        isUnsupportedMemberError(Object.assign(new Error(), fields, { kind })),
+      ).toBe(true);
+    }
     expect(
       isUnsupportedMemberError(new Error("KELD-COMPAT-013: not typed")),
     ).toBe(false);
@@ -689,6 +707,18 @@ describe("UnsupportedMemberError classification", () => {
         Object.assign(new Error("other"), { code: "KELD-COMPAT-012" }),
       ),
     ).toBe(false);
+    let kindReads = 0;
+    const otherError = Object.assign(new Error("other"), fields, {
+      code: "KELD-COMPAT-012",
+    });
+    Object.defineProperty(otherError, "kind", {
+      get() {
+        kindReads += 1;
+        return "method";
+      },
+    });
+    expect(isUnsupportedMemberError(otherError)).toBe(false);
+    expect(kindReads).toBe(0);
     expect(isUnsupportedMemberError(undefined)).toBe(false);
     expect(UNSUPPORTED_MEMBER_CODE).toBe("KELD-COMPAT-013");
   });

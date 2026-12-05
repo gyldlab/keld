@@ -65,10 +65,19 @@ export function isUnsupportedMemberError(
     member?: unknown;
     ticket?: unknown;
   };
+  if (
+    code !== UNSUPPORTED_MEMBER_CODE ||
+    typeof member !== "string" ||
+    typeof ticket !== "string"
+  ) {
+    return false;
+  }
+  const { kind } = value as Error & { kind?: unknown };
   return (
-    code === UNSUPPORTED_MEMBER_CODE &&
-    typeof member === "string" &&
-    typeof ticket === "string"
+    kind === "method" ||
+    kind === "promise" ||
+    kind === "property" ||
+    kind === "constructor"
   );
 }
 
