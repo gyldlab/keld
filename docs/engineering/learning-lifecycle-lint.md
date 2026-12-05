@@ -13,9 +13,11 @@ proves invalidity. These are local Keld rules, not an adoption of a provenance o
 
 The lifecycle owner is routed from .agents/index.md. The directory AGENTS links that owner.
 Root and the lookup index stay link-only. No always-chain or per-record cap increases.
-All168 original records remain byte-identical and reconstruct the unchanged original source hash.
+The 168 archived records still reconstruct the original source hash. The later
+GH-1275 record is retained separately, for 169 records in the forward sync.
 
-Verification:27 filesystem tests pass (13 existing plus14 lifecycle). Actual168-record check passes.
+Historical verification: 27 filesystem tests passed (13 existing and 14
+lifecycle), as did the original 168-record check.
 Context/inventory, atomic protocol, llms/corpus and format gates pass. Missing-route control fails and restores.
 In disposable copies, disabling metadata enforcement makes its regression fail; disabling graph enforcement
 makes the cycle regression fail. Both restored controls pass. Actual metadata-only tests reject peer/body reads.
@@ -27,12 +29,14 @@ The fixture then supplied valid verification evidence so the intended ledger ora
 No assertions or source preservation predicates were weakened.
 
 The implementation was hash-transferred from the original task tree into a new stacked worktree.
-Only owned pending files were restored in the old tree. PR1320 remains at2ed1bdff and clean.
+Only owned pending files were restored in the old tree. At that snapshot,
+PR1320 was at `2ed1bdff`.
 The lifecycle test module is admitted through the existing agent-context-test recipe using unittest discovery.
 
 The combined6af implementation received independent review and refutation. Confirmed corrections
 are recorded in [the correction report](learning-review-corrections.md). Exact corrected-head review is pending.
-Reader fingerprints remain proposed until their independent source review; freshness/full CI is not claimed.
+The historical reader-fingerprint proposal does not apply to schema v2.
+Independent instruction review and fresh full CI remain separate.
 Full native workspace acceptance, default-runtime memory and actual Drawio acceptance remain separate.
 No merge, ready flag, release or production change is authorized by this report.
 
