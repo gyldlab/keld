@@ -8,8 +8,8 @@
 
 ## 1. Goal & non-goals
 
-Independent source-review recommendation only. This revision supersedes sender-only draft SHA256 `3f0b7a43bc7c86281722baa1f4828abd8572afb8774d0bc678d7e58cc4255cfb` after worker-17's confirmed WindowRef-only destruction finding and the user's explicit instruction to finish the explained fix. Prime records delegated approval of this exact
-amendment and the exact application diff after worker-17 crosscheck; no renewed user permission is needed. This document grants no native/product acceptance, merge, or additional runtime authority.
+Independent source-review recommendation only. This revision supersedes sender-only draft SHA256 `3f0b7a43bc7c86281722baa1f4828abd8572afb8774d0bc678d7e58cc4255cfb` after worker-17's confirmed WindowRef-only destruction finding and the user's explicit instruction to finish the explained fix. Worker-17 must crosscheck this exact amendment and application diff before prime records delegated approval.
+That approval remains pending under the existing delegation. This document grants no native/product acceptance, merge, or additional runtime authority.
 
 The earlier sender/close revision `11e24a40e3499a3ecaf452015a90c0698fbd0338b00cf998bfc7a9a98d807933` was approved in GH1404/6696663884 and was actually built and installed as v4. This successor adds only the two independently reviewed, observed application corrections below: no reply for the existing fire-and-forget Exit action, and an
 explicit first-window diagnostic when optional visual-zoom limits are unavailable. Existing v4 results and failures remain separate evidence; final successor acceptance is not inferred.
