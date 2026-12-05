@@ -368,10 +368,11 @@ class PlanTests(unittest.TestCase):
                    "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": "stale-checkout",
                    "GITHUB_OUTPUT": "unexpected-output", "GITHUB_ENV": "unexpected-env",
                    "GITHUB_STEP_SUMMARY": "unexpected-summary"}
-        with mock.patch.dict(os.environ, hostile), mock.patch(
+        bash = str(self.root / "toolchain" / "bash")
+        with mock.patch("shutil.which", return_value=bash), mock.patch.dict(os.environ, hostile), mock.patch(
                 "ci_validation_plan.subprocess.check_output", return_value="rust=false\n") as child:
             self.assertEqual(plan.derive_router(self.root, candidate), {"rust": "false"})
-        self.assertEqual(child.call_args.args[0], ["bash", "tools/ci_changes.sh", "github"])
+        self.assertEqual(child.call_args.args[0], [bash, "tools/ci_changes.sh", "github"])
         environment = child.call_args.kwargs["env"]
         self.assertEqual(environment["KELD_CI_EVENT_NAME"], "pull_request")
         self.assertEqual(environment["KELD_CI_BASE_SHA"], "a" * 40)
@@ -381,6 +382,15 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(environment["GITHUB_EVENT_NAME"], "pull_request")
         self.assertEqual(environment["GIT_NO_REPLACE_OBJECTS"], "1")
         self.assertFalse({"GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STEP_SUMMARY"}.intersection(environment))
+
+    def test_router_requires_discoverable_bash(self):
+        candidate = {"event": "push", "base_commit": "a" * 40,
+                     "source_head": "b" * 40, "tested_commit": "b" * 40}
+        with mock.patch("shutil.which", return_value=None), mock.patch(
+                "ci_validation_plan.subprocess.check_output") as child:
+            with self.assertRaisesRegex(ValueError, "Bash is required"):
+                plan.derive_router(self.root, candidate)
+            child.assert_not_called()
 
     def test_cli_has_no_router_file_authority(self):
         tool = Path(plan.__file__).resolve()

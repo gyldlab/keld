@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import subprocess
 import sys
 
@@ -299,7 +300,10 @@ def derive_router(root: Path, candidate: dict) -> dict:
         "KELD_CI_HEAD_SHA": candidate["tested_commit"],
         "KELD_CI_BEFORE_SHA": candidate["base_commit"],
     })
-    output = subprocess.check_output(["bash", "tools/ci_changes.sh", "github"],
+    bash = shutil.which("bash")
+    if bash is None:
+        raise ValueError("Bash is required for validation plan routing")
+    output = subprocess.check_output([str(Path(bash).resolve()), "tools/ci_changes.sh", "github"],
                                      cwd=root, env=environment, text=True, encoding="utf-8")
     return parse_router(output)
 
