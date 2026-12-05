@@ -297,6 +297,17 @@ On macOS, the existing separate host GUI binary remains undiscovered and
 uncompleted in the ordinary receipt; it is never reported as a passing case.
 The full-package mode is unchanged. This opt-in mode has no required-check
 authority and does not change the hosted workflow or reuse results.
+Use `just ci-validation-qualify target FULL_RECEIPT_DIR TARGET_RECEIPT_DIR`
+to independently reconcile the retained native reports with their recorded Git
+tree and compare one unfiltered ordinary package target with its full-package
+projection. The current real `keld-compat` macOS observation contains 110 full
+and 57 library cases; the exact target identities match. This does not prove
+the other 53 cases unaffected by a change.
+`just ci-validation-qualify inputs EARLIER_DIR LATER_DIR` compares complete
+observed native contexts, selections, suite identities and actual tracked
+revision changes. Even identical observations require fresh execution until
+the origin, full transitive inputs, features, generated inputs and relevant
+environment are qualified. Neither mode admits reuse.
 The opt-in hosted observer compares the candidate plan with the existing
 ordinary Rust route and describes the existing command vectors.
 Its `--evidence-dir` mode reads a completed PR attempt's saved API metadata and

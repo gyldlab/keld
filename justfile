@@ -353,6 +353,12 @@ ci-validation-hosted *args:
     set -euo pipefail
     {{python_command}} -B tools/ci_validation_hosted.py "$@"
 
+# Independently compare full-package and target receipts, or observed inputs.
+ci-validation-qualify *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_qualify.py "$@"
+
 # KEL-159: checkout hooks must never execute code from the incoming revision.
 hooks-test:
     tools/hooks_test.sh
