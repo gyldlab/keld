@@ -15,6 +15,7 @@ import unittest
 
 
 WRAPPER = Path(__file__).with_name("ci_validation_run.py").resolve()
+OBSERVER = Path(__file__).with_name("ci_validation_observe.py").resolve()
 EXPECTED = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta"}
 RUST_SOURCE = """
 #[cfg(test)]
@@ -225,6 +226,78 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertIn("require a clean checkout", result.stderr)
         self.assertFalse((rejected / "receipt.json").exists())
         print(f"Native {sys.platform}: plan bound to fresh full-workspace receipt; 7 cases; no reuse")
+
+    def routed_fixture(self, *, feature_difference=False):
+        # The fixture router selects the changed ordinary package.
+        dependencies = ('[dependencies]\nordinary-other = { path = "other", features = ["extra"] }\n'
+                        if feature_difference else "")
+        self.write("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
+                   'version = "0.1.0"\nedition = "2021"\n'
+                   '[workspace]\nmembers = ["other"]\nresolver = "2"\n' + dependencies)
+        self.write("other/Cargo.toml", '[package]\nname = "ordinary-other"\n'
+                   'version = "0.1.0"\nedition = "2021"\n[features]\nextra = []\n')
+        extra = ('#[cfg(feature = "extra")]\n#[test]\nfn extra_case() { assert_eq!(4 + 4, 8); }\n'
+                 if feature_difference else "")
+        self.write("other/src/lib.rs", "#[test]\nfn arithmetic() { assert_eq!(2 + 2, 4); }\n" + extra)
+        self.command("cargo", "generate-lockfile", "--offline")
+        self.write("tools/ci-inputs.json", json.dumps({
+            "schema": "keld.ci-inputs/v2",
+            "known_inputs": ["Cargo.*", "src/*", "tests/*", "other/*", "tools/*",
+                             ".config/*", ".gitignore"],
+            "reader_sets": {"fixture": {"patterns": ["tools/ci_changes.sh"]}},
+            "consumers": [{"owner": "ordinary fixture", "inputs": ["other/*"],
+                           "reader_set": "fixture", "outputs": ["input_rust", "local_test"]}],
+        }))
+        self.write("tools/ci_changes.sh",
+                   "printf '%s\\n' 'rust=true' "
+                   "'check_os=[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]' "
+                   "'packages=ordinary-other' 'ubuntu_packages=ordinary-other'\n")
+        self.command("git", "add", ".")
+        self.command("git", "commit", "-qm", "two independent ordinary packages")
+        base = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        self.write("other/src/lib.rs", "#[test]\nfn arithmetic() { assert_eq!(3 + 3, 6); }\n" + extra)
+        self.command("git", "add", "other/src/lib.rs")
+        self.command("git", "commit", "-qm", "ordinary test edit")
+        tested = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        return tested, ["--compare-base", base, "--compare-tested", tested, "--compare-event", "push"]
+
+    def test_routed_package_observation_reconciles_fresh_full_and_package_runs(self):
+        tested, args = self.routed_fixture()
+        destination = self.root / "target" / "observe"
+        self.command(sys.executable, "-B", str(OBSERVER), *args, "--output", str(destination))
+        report = json.loads((destination / "observation.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["role"], "fresh-full-vs-routed-packages")
+        self.assertTrue(report["advisory_only"])
+        self.assertFalse(report["reuse"]["admissible"])
+        self.assertEqual(report["candidate"]["commit"], tested)
+        self.assertEqual(report["counts"], {"full_passed": 8, "routed_passed": 1,
+                                            "full_ignored": 1, "routed_ignored": 0})
+        self.assertEqual([row["package"] for row in report["packages"]], ["ordinary-other"])
+        self.assertEqual(self.passed(self.receipt(destination / "full")),
+                         {"tests::" + name for name in EXPECTED} | {"integration", "arithmetic"})
+        self.assertEqual(self.passed(self.receipt(destination / "packages" / "ordinary-other")),
+                         {"arithmetic"})
+        failed = self.root / "target" / "observe-failure"
+        result = self.command(sys.executable, "-B", str(OBSERVER), *args, "--output", str(failed),
+                              extra={"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)
+        self.assertEqual(result.returncode, 100, result.stdout + result.stderr)
+        self.assertFalse((failed / "observation.json").exists())
+        self.assertFalse((failed / "packages").exists())
+        print(f"Native {sys.platform}: full 8 vs routed package 1; both freshly executed; no reuse")
+
+    def test_routed_package_observation_rejects_feature_inventory_difference(self):
+        # A normal dependency's feature changes the actual full-workspace
+        # inventory. Passing package-only tests do not establish parity.
+        _, args = self.routed_fixture(feature_difference=True)
+        destination = self.root / "target" / "observe-feature-difference"
+        result = self.command(sys.executable, "-B", str(OBSERVER), *args,
+                              "--output", str(destination), check=False)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("full/package inventory mismatch", result.stderr)
+        self.assertFalse((destination / "observation.json").exists())
+        self.assertIn("extra_case", self.passed(self.receipt(destination / "full")))
+        self.assertEqual(self.passed(self.receipt(destination / "packages" / "ordinary-other")),
+                         {"arithmetic"})
 
 
 if __name__ == "__main__":
