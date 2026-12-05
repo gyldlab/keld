@@ -889,6 +889,10 @@ fn attached_device(entities: &[serde_json::Value]) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn observed_image_path_matches(image: &serde_json::Value, expected: &str) -> bool {
+    image.get("image-path").and_then(serde_json::Value::as_str) == Some(expected)
+}
+
 fn recover_observed_attachment(dmg: &Path) -> Result<Option<String>, MacosPackError> {
     let expected = dmg
         .to_str()
@@ -905,7 +909,7 @@ fn recover_observed_attachment(dmg: &Path) -> Result<Option<String>, MacosPackEr
         .ok_or_else(|| MacosPackError::new("DMG attachment recovery", "missing images array"))?;
     let mut observed = None;
     for image in images {
-        if image.get("image-path").and_then(serde_json::Value::as_str) != Some(expected) {
+        if !observed_image_path_matches(image, expected) {
             continue;
         }
         let Some(entities) = image
@@ -1311,6 +1315,18 @@ mod tests {
                 std::fs::remove_dir_all(path).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn observed_image_path_requires_a_present_exact_match() {
+        let expected = "/images/owned.dmg";
+        let missing = serde_json::json!({});
+        let different = serde_json::json!({ "image-path": "/images/other.dmg" });
+        let exact = serde_json::json!({ "image-path": expected });
+
+        assert!(!observed_image_path_matches(&missing, expected));
+        assert!(!observed_image_path_matches(&different, expected));
+        assert!(observed_image_path_matches(&exact, expected));
     }
 
     #[test]
