@@ -258,6 +258,17 @@ Its ordinary test gate must be selected; it refuses a comparison observation if 
 is not selected. All other local gates and their ordering remain unchanged.
 The native fixture compares a fresh full run with a fresh target run after one ordinary test edit.
 Both runs execute on the same candidate. The older receipt remains inadmissible for reuse.
+`just ci-validation-observe` accepts the same explicit comparison options and an optional
+`--xvfb` on Linux. It executes a fresh full workspace first and then the existing router's
+whole-package units for the native OS. The experiment retains separate receipts and
+compares the package's exact binary, passing and ignored identities against the full run.
+Feature-induced inventory differences stop the experiment; matching inventories do not
+establish identical feature sets, binaries or behavior. A failure preserves its exit
+status. The advisory observation records actual case counts and phase timings,
+not an admission verdict, omitted checks or reusable results. OS labels describe routing,
+not equivalence to a particular hosted image or architecture. Full execution is retained
+and the observation adds work, so it is not itself a production speedup.
+Full-first execution also warms the Cargo cache; phase timings are not isolated A/B estimates.
 AC-6 asserts executed arguments and failure propagation against the same plan.
 AC-7 needs compatible and invalidated historical-unit receipts before activation.
 AC-8 counts metadata process invocations and compares full router outputs.

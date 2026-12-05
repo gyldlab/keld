@@ -334,6 +334,12 @@ ci-validation-run *args:
 ci-validation-native-test:
     {{python_command}} -B tools/test_ci_validation_native.py
 
+# Advisory fresh full-workspace and routed-package comparison, not a CI gate.
+ci-validation-observe *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_observe.py "$@"
+
 # KEL-159: checkout hooks must never execute code from the incoming revision.
 hooks-test:
     tools/hooks_test.sh
