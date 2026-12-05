@@ -293,18 +293,21 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertFalse((rejected / "receipt.json").exists())
         print(f"Native {sys.platform}: plan bound to fresh full-workspace receipt; 7 cases; no reuse")
 
-    def routed_fixture(self, *, feature_difference=False):
+    def routed_fixture(self, *, feature_difference=False, package="ordinary-other"):
         # The fixture router selects the changed ordinary package.
         dependencies = ('[dependencies]\nordinary-other = { path = "other", features = ["extra"] }\n'
                         if feature_difference else "")
         self.write("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
                    'version = "0.1.0"\nedition = "2021"\n'
                    '[workspace]\nmembers = ["other"]\nresolver = "2"\n' + dependencies)
-        self.write("other/Cargo.toml", '[package]\nname = "ordinary-other"\n'
+        self.write("other/Cargo.toml", f'[package]\nname = "{package}"\n'
                    'version = "0.1.0"\nedition = "2021"\n[features]\nextra = []\n')
         extra = ('#[cfg(feature = "extra")]\n#[test]\nfn extra_case() { assert_eq!(4 + 4, 8); }\n'
                  if feature_difference else "")
         self.write("other/src/lib.rs", "#[test]\nfn arithmetic() { assert_eq!(2 + 2, 4); }\n" + extra)
+        if package == "keld-host":
+            self.write("other/tests/no_flag_macos.rs", "\n".join(
+                f"#[test]\nfn item_{i}() {{ assert_eq!({i} + 1, {i+1}); }}" for i in range(6)))
         self.command("cargo", "generate-lockfile", "--offline")
         self.write("tools/ci-inputs.json", json.dumps({
             "schema": "keld.ci-inputs/v2",
@@ -317,7 +320,8 @@ class NativeValidationFixture(unittest.TestCase):
         self.write("tools/ci_changes.sh",
                    "printf '%s\\n' 'rust=true' "
                    "'check_os=[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]' "
-                   "'packages=ordinary-other' 'ubuntu_packages=ordinary-other'\n")
+                   f"'packages={package}' 'ubuntu_packages={package}' "
+                   "'gui=false'\n")
         self.command("git", "add", ".")
         self.command("git", "commit", "-qm", "two independent ordinary packages")
         base = self.command("git", "rev-parse", "HEAD").stdout.strip()
@@ -326,6 +330,54 @@ class NativeValidationFixture(unittest.TestCase):
         self.command("git", "commit", "-qm", "ordinary test edit")
         tested = self.command("git", "rev-parse", "HEAD").stdout.strip()
         return tested, ["--compare-base", base, "--compare-tested", tested, "--compare-event", "push"]
+
+    def existing_route_environment(self, package, *, gui=False):
+        return {"KELD_TIA_RUST": "true", "KELD_TIA_GUI": "true" if gui else "false",
+                "KELD_TIA_CHECK_OS": '["ubuntu-latest","macos-latest","windows-latest"]',
+                "KELD_TIA_PACKAGES": package, "KELD_TIA_UBUNTU_PACKAGES": package}
+
+    def test_hosted_ordinary_executor_runs_fresh_existing_selection(self):
+        tested, args = self.routed_fixture()
+        destination = self.root / "target" / "hosted-execute"
+        self.command(sys.executable, "-B", str(EXECUTOR), *args, "--hosted-ordinary",
+                     "--output", str(destination), extra=self.existing_route_environment("ordinary-other"))
+        report = json.loads((destination / "execution.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["role"], "fresh-existing-hosted-ordinary-route")
+        self.assertEqual(report["candidate"]["commit"], tested)
+        self.assertFalse(report["required_check_authority"])
+        self.assertFalse(report["reuse"]["admissible"])
+        receipt = self.receipt(destination / "packages" / "ordinary-other")
+        self.assertEqual(self.passed(receipt), {"arithmetic"})
+        self.assertNotIn("--locked", receipt["invocation"]["run_command"])
+        self.assertEqual(report["packages"][0]["separate_undiscovered_suites"], [])
+
+    @unittest.skipUnless(sys.platform == "darwin", "native macOS ordinary split contract")
+    def test_hosted_macos_ordinary_executor_keeps_separate_binary_uncompleted(self):
+        _, args = self.routed_fixture(package="keld-host")
+        destination = self.root / "target" / "hosted-macos"
+        self.command(sys.executable, "-B", str(EXECUTOR), *args, "--hosted-ordinary",
+                     "--output", str(destination), extra=self.existing_route_environment("keld-host"))
+        report = json.loads((destination / "execution.json").read_text(encoding="utf-8"))
+        ordinary = self.receipt(destination / "packages" / "keld-host")
+        self.assertEqual(self.passed(ordinary), {"arithmetic"})
+        self.assertEqual(report["counts"]["passed"], 1)
+        self.assertEqual(report["packages"][0]["separate_undiscovered_suites"],
+                         ordinary["outcomes"]["undiscovered_suites"])
+        self.assertEqual(len(ordinary["outcomes"]["undiscovered_suites"]), 1)
+        self.assertFalse(report["required_check_authority"])
+        full_path, _ = self.invoke("hosted-full", "-p", "keld-host")
+        full = self.receipt(full_path)
+        ids = lambda receipt: {(row["binary_id"], row["test_name"]) for row in receipt["outcomes"]["passed"]}
+        union = ids(ordinary)
+        for shard in range(1, 4):
+            path, _ = self.invoke(f"hosted-separate-{shard}", "-p", "keld-host",
+                                  "--test", "no_flag_macos", "--serial",
+                                  "--partition", f"slice:{shard}/3")
+            part = self.receipt(path)
+            self.assertFalse(union & ids(part))
+            union |= ids(part)
+        self.assertEqual(len(union), 7)
+        self.assertEqual(union, ids(full))
 
     def test_routed_package_observation_reconciles_fresh_full_and_package_runs(self):
         tested, args = self.routed_fixture()

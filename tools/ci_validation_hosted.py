@@ -18,26 +18,8 @@ import ci_validation_plan as planner
 
 
 SCHEMA = "keld.ci-validation-hosted-observation/v1"
-ROUTE_KEYS = ("rust", "check_os", "packages", "ubuntu_packages", "gui")
-
-
-def ordinary_route(values: dict) -> dict:
-    """Retain platform and package order, ignoring only JSON/word spacing."""
-    if values["rust"] not in ("true", "false") or values["gui"] not in ("true", "false"):
-        raise ValueError("ordinary route must contain explicit Rust and GUI applicability")
-    platforms = json.loads(values["check_os"])
-    if (not isinstance(platforms, list) or len(platforms) != len(set(platforms))
-            or any(value not in planner.PLATFORMS for value in platforms)):
-        raise ValueError("invalid ordinary route platforms")
-    result = {"rust": values["rust"], "gui": values["gui"], "check_os": platforms}
-    for key in ("packages", "ubuntu_packages"):
-        names = values[key].split()
-        if len(names) != len(set(names)) or any(not planner.IDENTIFIER.fullmatch(name) for name in names):
-            raise ValueError("invalid ordinary package route: " + key)
-        result[key] = names
-    if not set(result["ubuntu_packages"]).issubset(result["packages"]):
-        raise ValueError("Ubuntu package route is not a subset")
-    return result
+ROUTE_KEYS = executor.ROUTE_KEYS
+ordinary_route = executor.ordinary_route
 
 
 def ordinary_commands(plan: dict, route: dict) -> dict:
@@ -52,14 +34,7 @@ def ordinary_commands(plan: dict, route: dict) -> dict:
     for platform in route["check_os"]:
         commands = []
         for package in executor.existing_route_packages(plan, platform):
-            command = ["cargo", "nextest", "run", "-p", package, "--profile", "ci", "--no-tests=pass"]
-            if platform == "ubuntu-latest" and package == "keld-host":
-                command = ["xvfb-run", "-a", *command]
-            elif platform == "macos-latest" and package == "keld-host":
-                # Describe the existing ordinary loop. The existing native GUI
-                # shard job owns this binary independently.
-                command.extend(["-E", "!binary(=no_flag_macos)"])
-            commands.append(command)
+            commands.append(executor.existing_hosted_command(package, platform))
         result[platform] = commands
     if not result:
         raise ValueError("Rust route has no platform")

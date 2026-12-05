@@ -289,6 +289,14 @@ A full run of thirteen cases is compared with fresh ordinary and separate
 three-slice executions; every full-run identity must appear exactly once,
 and both distinct ignored cases remain separate. This qualifies receipt
 handling, not the product GUI binary or a new selection rule.
+`just ci-validation-execute --hosted-ordinary` executes the existing ordinary
+hosted command layout fresh on the native platform. The explicit existing
+`KELD_TIA_*` route values must match the recomputed candidate plan exactly.
+The observer and executor use one ordinary command specification.
+On macOS, the existing separate host GUI binary remains undiscovered and
+uncompleted in the ordinary receipt; it is never reported as a passing case.
+The full-package mode is unchanged. This opt-in mode has no required-check
+authority and does not change the hosted workflow or reuse results.
 The opt-in hosted observer compares the candidate plan with the existing
 ordinary Rust route and describes the existing command vectors.
 Its `--evidence-dir` mode reads a completed PR attempt's saved API metadata and

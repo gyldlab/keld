@@ -1,5 +1,6 @@
 """Existing-package execution contracts; no required-check or reuse admission."""
 
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -25,6 +26,35 @@ def plan():
 
 
 class ExecutionTests(unittest.TestCase):
+    def test_shared_existing_hosted_command_specification(self):
+        self.assertEqual(execute.existing_hosted_command("ordinary", "windows-latest"),
+                         ["cargo", "nextest", "run", "-p", "ordinary", "--profile", "ci", "--no-tests=pass"])
+        self.assertEqual(execute.ordinary_invocation("keld-host", "ubuntu-latest", hosted_ordinary=True),
+                         {"selection": ["-p", "keld-host"], "xvfb": True, "omitted_binary": None})
+        self.assertEqual(execute.ordinary_invocation("keld-host", "macos-latest", hosted_ordinary=True),
+                         {"selection": ["-p", "keld-host", "-E", "!binary(=no_flag_macos)"],
+                          "xvfb": False, "omitted_binary": ("keld-host", "no_flag_macos")})
+        self.assertEqual(execute.ordinary_invocation("keld-host", "macos-latest", hosted_ordinary=False),
+                         {"selection": ["--locked", "-p", "keld-host"], "xvfb": False, "omitted_binary": None})
+
+    def test_only_exact_existing_separate_binary_is_undiscovered(self):
+        def inventory(name, package="keld-host", kind="test"):
+            return json.dumps({"rust-build-meta": {}, "test-count": 0, "rust-suites": {
+                "keld-host::no_flag_macos": {
+                    "binary-id": "keld-host::no_flag_macos", "binary-name": name,
+                    "package-name": package, "kind": kind, "status": "skipped", "testcases": {}
+                }}}).encode()
+        value = inventory("no_flag_macos")
+        result = execute.package_inventory(value, omitted_binary=("keld-host", "no_flag_macos"))
+        self.assertEqual(result["keld-host"]["selected"], set())
+        for variant in (inventory("another"), inventory("no_flag_macos", package="another"),
+                        inventory("no_flag_macos", kind="lib"),
+                        b'{"rust-build-meta":{},"test-count":0,"rust-suites":{}}'):
+            with self.subTest(variant=variant), self.assertRaisesRegex(ValueError, "exact existing separate"):
+                execute.package_inventory(variant, omitted_binary=("keld-host", "no_flag_macos"))
+        with self.assertRaisesRegex(ValueError, "unfiltered ordinary inventories"):
+            execute.package_inventory(value)
+
     def test_existing_route_order_and_platform(self):
         self.assertEqual(execute.existing_route_packages(plan(), "windows-latest"), ["beta", "alpha"])
         self.assertEqual(execute.existing_route_packages(plan(), "ubuntu-latest"), ["alpha"])
@@ -62,6 +92,22 @@ class ExecutionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "candidate changed"):
                 execute.run_packages(Path("."), Path("output"), {"commit": "fixture"},
                                      ["alpha"], xvfb_for=lambda _: False)
+            run.assert_not_called()
+
+    def test_hosted_ordinary_route_mismatch_refuses_before_execution(self):
+        value = plan()
+        value["preserved_router"]["gui"] = "true"
+        value["candidate"] = {"tested_commit": "a", "tested_tree": "b"}
+        identity = {"commit": "a", "committed_tree": "b", "dirty": False}
+        with patch.object(execute.sys, "platform", "win32"), \
+                patch.object(execute.native, "candidate", return_value=identity), \
+                patch.object(execute.planner, "build_plan", return_value=value), \
+                patch.object(execute.native, "allocate_output") as allocate, \
+                patch.object(execute.native, "run") as run:
+            expected = dict(value["preserved_router"], packages="alpha beta")
+            with self.assertRaisesRegex(ValueError, "disagrees"):
+                execute.execute(Path("."), {}, None, hosted_ordinary=True, expected_route=expected)
+            allocate.assert_not_called()
             run.assert_not_called()
 
 

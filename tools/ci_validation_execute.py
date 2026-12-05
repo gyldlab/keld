@@ -7,6 +7,7 @@ hosted lanes and every other required check remain independently required.
 
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -20,14 +21,69 @@ import ci_validation_run as native
 SCHEMA = "keld.ci-validation-package-execution/v1"
 NATIVE_PLATFORMS = {"linux": "ubuntu-latest", "darwin": "macos-latest",
                     "win32": "windows-latest"}
+ROUTE_KEYS = ("rust", "check_os", "packages", "ubuntu_packages", "gui")
 
 
-def package_inventory(inventory: bytes) -> dict:
+def ordinary_route(values: dict) -> dict:
+    """Normalize only spacing, retaining the existing ordered route."""
+    if values["rust"] not in ("true", "false") or values["gui"] not in ("true", "false"):
+        raise ValueError("ordinary route must contain explicit Rust and GUI applicability")
+    platforms = json.loads(values["check_os"])
+    if (not isinstance(platforms, list) or len(platforms) != len(set(platforms))
+            or any(value not in planner.PLATFORMS for value in platforms)):
+        raise ValueError("invalid ordinary route platforms")
+    result = {"rust": values["rust"], "gui": values["gui"], "check_os": platforms}
+    for key in ("packages", "ubuntu_packages"):
+        names = values[key].split()
+        if len(names) != len(set(names)) or any(not planner.IDENTIFIER.fullmatch(name) for name in names):
+            raise ValueError("invalid ordinary package route: " + key)
+        result[key] = names
+    if not set(result["ubuntu_packages"]).issubset(result["packages"]):
+        raise ValueError("Ubuntu package route is not a subset")
+    return result
+
+
+def ordinary_invocation(package: str, platform: str, *, hosted_ordinary: bool) -> dict:
+    """One command specification for the observer and fresh execution.
+
+    The hosted layout describes only the existing ordinary lane, not a new
+    applicability rule. The independently required GUI lane is not completed here.
+    """
+    if platform not in planner.PLATFORMS or not planner.IDENTIFIER.fullmatch(package):
+        raise ValueError("invalid ordinary invocation identity")
+    selection = ([] if hosted_ordinary else ["--locked"]) + ["-p", package]
+    omitted = None
+    if hosted_ordinary and platform == "macos-latest" and package == "keld-host":
+        omitted = (package, "no_flag_macos")
+        selection.extend(["-E", "!binary(=no_flag_macos)"])
+    return {"selection": selection, "xvfb": platform == "ubuntu-latest" and package == "keld-host",
+            "omitted_binary": omitted}
+
+
+def existing_hosted_command(package: str, platform: str) -> list[str]:
+    spec = ordinary_invocation(package, platform, hosted_ordinary=True)
+    selection = spec["selection"]
+    prefix = ["xvfb-run", "-a"] if spec["xvfb"] else []
+    return [*prefix, "cargo", "nextest", "run", *selection[:2],
+            "--profile", "ci", "--no-tests=pass", *selection[2:]]
+
+
+def package_inventory(inventory: bytes, *, omitted_binary=None) -> dict:
     """Compare binary and case identities, not just passing totals."""
     inspected = outcomes.inspect_inventory(inventory)
-    if inspected["filtered"] or inspected["undiscovered_suites"]:
-        raise ValueError("package observation requires unfiltered ordinary inventories")
     suites = json.loads(inventory)["rust-suites"]
+    omitted = inspected["undiscovered_suites"]
+    if inspected["filtered"]:
+        raise ValueError("package observation requires unfiltered ordinary inventories")
+    if omitted_binary is None:
+        if omitted:
+            raise ValueError("package observation requires unfiltered ordinary inventories")
+    else:
+        actual = [(suites[row["binary_id"]]["package-name"],
+                   suites[row["binary_id"]]["binary-name"],
+                   suites[row["binary_id"]]["kind"]) for row in omitted]
+        if actual != [(*omitted_binary, "test")]:
+            raise ValueError("ordinary split did not retain the exact existing separate test binary")
     result = {}
     for binary, suite in suites.items():
         entry = result.setdefault(suite["package-name"], {"suites": set(), "selected": set(),
@@ -40,7 +96,7 @@ def package_inventory(inventory: bytes) -> dict:
     return result
 
 
-def completed(directory: Path, identity: dict, *, allow_empty: bool):
+def completed(directory: Path, identity: dict, *, allow_empty: bool, omitted_binary=None):
     """Reconcile a freshly produced receipt against its actual native reports."""
     receipt = json.loads((directory / "receipt.json").read_text(encoding="utf-8"))
     if (receipt["schema"] != native.SCHEMA or receipt["invocation"]["candidate"] != identity
@@ -54,7 +110,7 @@ def completed(directory: Path, identity: dict, *, allow_empty: bool):
                                   0, allow_empty=allow_empty)
     if receipt["outcomes"] != verified:
         raise ValueError("receipt disagrees with its native reports")
-    return receipt, package_inventory(inventory)
+    return receipt, package_inventory(inventory, omitted_binary=omitted_binary)
 
 
 def routed_packages(plan: dict, platform: str) -> list[str]:
@@ -87,7 +143,8 @@ def existing_route_packages(plan: dict, platform: str) -> list[str]:
     return expected
 
 
-def run_packages(root, destination, identity, names, *, xvfb_for, baseline=None):
+def run_packages(root, destination, identity, names, *, xvfb_for, baseline=None,
+                 hosted_platform=None):
     """Run every supplied whole package fresh; propagate the first native failure."""
     entries = []
     empty = {"suites": set(), "selected": set(), "ignored": set()}
@@ -95,21 +152,29 @@ def run_packages(root, destination, identity, names, *, xvfb_for, baseline=None)
         if native.candidate(root) != identity:
             raise ValueError("candidate changed between fresh invocations")
         package_path = destination / "packages" / package
-        status = native.run(root, ["--locked", "-p", package], output=package_path,
-                            allow_empty=True, xvfb=xvfb_for(package))
+        spec = (ordinary_invocation(package, hosted_platform, hosted_ordinary=True)
+                if hosted_platform is not None else
+                {"selection": ["--locked", "-p", package], "xvfb": xvfb_for(package),
+                 "omitted_binary": None})
+        status = native.run(root, spec["selection"], output=package_path,
+                            allow_empty=True, xvfb=spec["xvfb"])
         if status:
             return status, entries
-        receipt, actual = completed(package_path, identity, allow_empty=True)
+        receipt, actual = completed(package_path, identity, allow_empty=True,
+                                    omitted_binary=spec["omitted_binary"])
         if set(actual) - {package}:
             raise ValueError("native inventory contains an unexpected package: " + package)
         if baseline is not None and actual.get(package, empty) != baseline.get(package, empty):
             raise ValueError("full/package inventory mismatch: " + package)
         entries.append({"package": package, "receipt_sha256": native.digest(package_path / "receipt.json"),
                         "counts": receipt["outcomes"]["counts"], "seconds": receipt["seconds"]})
+        if hosted_platform is not None:
+            entries[-1]["separate_undiscovered_suites"] = receipt["outcomes"]["undiscovered_suites"]
     return 0, entries
 
 
-def execute(root: Path, comparison: dict, output: Path | None) -> int:
+def execute(root: Path, comparison: dict, output: Path | None, *,
+            hosted_ordinary: bool = False, expected_route: dict | None = None) -> int:
     started = time.monotonic()
     root = root.resolve()
     platform = NATIVE_PLATFORMS.get(sys.platform)
@@ -124,20 +189,25 @@ def execute(root: Path, comparison: dict, output: Path | None) -> int:
             or native.candidate(root) != identity):
         raise ValueError("package plan does not match execution candidate")
     names = existing_route_packages(plan, platform)
+    if hosted_ordinary:
+        if expected_route is None or ordinary_route(expected_route) != ordinary_route(plan["preserved_router"]):
+            raise ValueError("existing hosted route is unavailable or disagrees with candidate plan")
     destination = native.allocate_output(root, native.output_path(root, output))
     plan_file = destination / "plan.json"
     native.write_json(plan_file, plan)
     plan_hash = native.digest(plan_file)
     status, entries = run_packages(
         root, destination, identity, names,
-        xvfb_for=lambda name: platform == "ubuntu-latest" and name == "keld-host")
+        xvfb_for=lambda name: platform == "ubuntu-latest" and name == "keld-host",
+        hosted_platform=platform if hosted_ordinary else None)
     if status:
         return status
     if (native.candidate(root) != identity or native.digest(plan_file) != plan_hash
             or [entry["package"] for entry in entries] != names):
         raise ValueError("candidate, plan or completed package set changed")
     report = {
-        "schema": SCHEMA, "role": "fresh-existing-whole-package-route",
+        "schema": SCHEMA, "role": ("fresh-existing-hosted-ordinary-route" if hosted_ordinary
+                                   else "fresh-existing-whole-package-route"),
         "required_check_authority": False, "candidate": identity,
         "platform": platform, "plan_sha256": plan_hash, "packages": entries,
         "counts": {"passed": sum(row["counts"]["passed"] for row in entries),
@@ -155,11 +225,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     native.add_comparison_arguments(parser)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--hosted-ordinary", action="store_true",
+                        help="execute the existing ordinary layout; requires matching KELD_TIA route environment")
     args = parser.parse_args()
     comparison = native.comparison_from_options(args)
     if comparison is None:
         raise ValueError("explicit candidate comparison is required")
-    return execute(Path.cwd(), comparison, args.output)
+    expected = ({key: os.environ["KELD_TIA_" + key.upper()] for key in ROUTE_KEYS}
+                if args.hosted_ordinary else None)
+    return execute(Path.cwd(), comparison, args.output,
+                   hosted_ordinary=args.hosted_ordinary, expected_route=expected)
 
 
 if __name__ == "__main__":
