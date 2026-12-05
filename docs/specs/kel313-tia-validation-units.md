@@ -182,7 +182,10 @@ just ci-validation-run --package keld-cli --test error_registry
 
 For a PR plan, use `--event pull_request --source-head "$SOURCE_HEAD_SHA"`.
 The tested commit must have exactly the ordered base and source parents.
-The native runner accepts explicit workspace, package, target, filter, and partition selections.
+The native runner accepts explicit workspace, package, target, filter, and hash/count/slice partition selections.
+Use `--locked` to require an up-to-date lockfile in discovery and execution.
+Use `--serial` to preserve the existing one-thread, zero-retry native execution and pass-status output.
+Neither option changes required CI selection.
 Linux GUI execution requires `--xvfb`. Direct `just test` retains its current full scope.
 An explicit output directory must be fresh and either Git-ignored or outside the checkout.
 Omitting it allocates a fresh directory under `target/ci-validation`.
@@ -236,6 +239,10 @@ Construct native jobs only for units requiring execution.
 
 AC-1 through AC-3 use actual temporary Git histories and independently specified expected units.
 AC-4 and AC-5 use exact native-format fixtures and a small real Nextest project.
+`just ci-validation-native-test` runs the dependency-free temporary project on the actual host.
+The oracle compares the exact six ordinary library test names against three disjoint slices,
+keeps the ignored case separate, checks the separate integration target, and preserves a native failure.
+The fixture is opt-in and does not replace product qualification or enable receipt reuse.
 AC-6 asserts executed arguments and failure propagation against the same plan.
 AC-7 needs compatible and invalidated historical-unit receipts before activation.
 AC-8 counts metadata process invocations and compares full router outputs.
