@@ -308,14 +308,14 @@ fn check_renderer(root: &Path) -> Check {
         }
     }
     let renderer = read_config_renderer(root).unwrap_or_else(|| DEFAULT_RENDERER.to_owned());
-    let rel = renderer.trim();
-    let reason = renderer_path_problem(&renderer).or_else(|| {
-        if root.join(rel).is_file() {
-            None
-        } else {
-            Some("file is missing")
-        }
-    });
+    let rel = renderer.as_str();
+    let reason = if crate::boot::validate_relative("renderer", rel).is_err() {
+        Some(renderer_path_problem(rel).unwrap_or("path is not portable and project-relative"))
+    } else if !root.join(rel).is_file() {
+        Some("file is missing")
+    } else {
+        None
+    };
     if let Some(reason) = reason {
         let path = Path::new(rel);
         Check {
@@ -661,6 +661,25 @@ mod tests {
         );
         assert_eq!(
             traversal.error.as_ref().map(|e| e.code.as_str()),
+            Some(RENDERER_LOAD_CODE)
+        );
+    }
+
+    #[test]
+    fn renderer_check_rejects_boot_invalid_dot_component() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("index.html"), "<!DOCTYPE html>\n").expect("renderer");
+        fs::write(
+            dir.path().join("keld.config.ts"),
+            "export default {\n  renderer: \"./index.html\",\n} as const;\n",
+        )
+        .expect("config");
+
+        let renderer = renderer_check(dir.path());
+        assert!(!renderer.ok, "{renderer:?}");
+        assert!(renderer.detail.contains("portable and project-relative"));
+        assert_eq!(
+            renderer.error.as_ref().map(|e| e.code.as_str()),
             Some(RENDERER_LOAD_CODE)
         );
     }
