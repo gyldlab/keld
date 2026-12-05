@@ -233,6 +233,9 @@ impl MacMessagePanel {
         if self.alert.window().isVisible() {
             return Ok(None);
         }
+        // The callback and invisibility prove physical drain even when the
+        // native response is not a valid result for this request.
+        self.state = PanelState::Drained;
         let value = response_index(response, self.buttons)?.map_or(
             MacMessageOutcome::Dismissed,
             |response| {
@@ -247,7 +250,6 @@ impl MacMessagePanel {
                 })
             },
         );
-        self.state = PanelState::Drained;
         Ok(Some(value))
     }
 
