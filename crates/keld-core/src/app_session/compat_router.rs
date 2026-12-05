@@ -1327,7 +1327,6 @@ impl PrimaryRouterHandle {
                     if charge.native_done {
                         return Ok(());
                     }
-                    charge.native_done = true; // actual WK evaluation completion only
                     if !completed {
                         // Actual evaluation failure is not a consumer receipt or
                         // proof of no effect. Retain the charge and let the existing
@@ -1337,6 +1336,7 @@ impl PrimaryRouterHandle {
                             "native event evaluation failed after a possible original effect; end this session without replaying the delivery",
                         ));
                     }
+                    charge.native_done = true; // actual successful WK evaluation only
                 }
                 _ => return Ok(()),
             }
@@ -1504,7 +1504,7 @@ impl PrimaryRouterHandle {
                 state.subscribed = None;
             }
             state.ledger.role_retired(&caller);
-            let mut terminals = [Ok(()), Ok(()), Ok(())];
+            let mut terminals = [Ok(()), Ok(()), Ok(()), Ok(())];
             for direction in [Direction::RendererToMain, Direction::MainToRenderer] {
                 let Some(charge) = &mut state.ledger.data[direction.index()] else {
                     continue;
@@ -1537,6 +1537,20 @@ impl PrimaryRouterHandle {
                             certainty: keld_wv::wv_link::WvDispatchCertainty::OutcomeUnknown,
                         },
                     });
+                } else if charge.consumer_done
+                    && charge.native_done
+                    && charge.pending_reply.is_none()
+                {
+                    // Retirement won the terminal-write fence after both receipts.
+                    // No later native callback is needed to release this custody.
+                    terminals[3] = state.send(RendererBridgeOutcome::EventReleased {
+                        webview: WebviewId(key.webview),
+                        navigation: u64::from(key.navigation),
+                        request: key.message,
+                    });
+                    if terminals[3].is_ok() {
+                        state.ledger.clear_if_complete(direction);
+                    }
                 }
             }
             super::collapse_app_results(terminals)
