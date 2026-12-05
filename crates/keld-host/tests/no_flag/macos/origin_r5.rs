@@ -26,17 +26,39 @@ use crate::origin_r5_lab::{
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
 const WEBCONTENT: &str = "com.apple.WebKit.WebContent";
 const NETWORKING: &str = "com.apple.WebKit.Networking";
 
-fn pgrep(pattern: &str) -> Vec<u32> {
-    command_output("/usr/bin/pgrep", &["-f", pattern])
-        .lines()
-        .filter_map(|line| line.trim().parse().ok())
-        .collect()
+fn pgrep(pattern: &str) -> Result<Vec<u32>, String> {
+    let output = Command::new("/usr/bin/pgrep")
+        .args(["-f", pattern])
+        .output()
+        .map_err(|error| format!("launch pgrep: {error}"))?;
+    match output.status.code() {
+        Some(0) => {
+            let text = std::str::from_utf8(&output.stdout)
+                .map_err(|error| format!("pgrep stdout: {error}"))?;
+            let pids = text
+                .lines()
+                .map(|line| line.trim().parse::<u32>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("pgrep PID: {error}"))?;
+            if pids.is_empty() {
+                return Err(String::from("pgrep succeeded without a PID"));
+            }
+            Ok(pids)
+        }
+        Some(1) => Ok(Vec::new()),
+        _ => Err(format!(
+            "pgrep exited {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim(),
+        )),
+    }
 }
 
 fn mac_driver(scratch: &Path) -> MacDriver {
@@ -74,7 +96,9 @@ impl Driver5 for MacDriver {
     }
 
     fn process_baseline(&mut self) -> Value {
-        json!({"webcontent": pgrep(WEBCONTENT), "networking": pgrep(NETWORKING)})
+        let webcontent = pgrep(WEBCONTENT).expect("observe WebContent baseline");
+        let networking = pgrep(NETWORKING).expect("observe networking baseline");
+        json!({"webcontent": webcontent, "networking": networking})
     }
 
     fn renderer_pids(&mut self, _lab: &mut Lab, baseline: &Value) -> Value {
@@ -82,7 +106,7 @@ impl Driver5 for MacDriver {
             .as_array()
             .map(|pids| pids.iter().filter_map(Value::as_u64).collect())
             .unwrap_or_default();
-        let after = pgrep(WEBCONTENT);
+        let after = pgrep(WEBCONTENT).expect("observe WebContent processes");
         let pids: Vec<u32> = after
             .iter()
             .copied()
@@ -107,9 +131,21 @@ impl Driver5 for MacDriver {
         baseline: &Value,
         deadline: Instant,
     ) -> Value {
-        let base = baseline["networking"].as_array().map_or(0, Vec::len);
+        let base = baseline["networking"]
+            .as_array()
+            .expect("networking baseline PID list")
+            .len();
         loop {
-            let now = pgrep(NETWORKING);
+            let now = match pgrep(NETWORKING) {
+                Ok(pids) => pids,
+                Err(error) => {
+                    return json!({
+                        "networking_baseline": base,
+                        "settled": false,
+                        "observation_error": error,
+                    });
+                }
+            };
             let settled = now.len() <= base;
             if settled || Instant::now() >= deadline {
                 return json!({"networking_baseline": base, "networking_now": now, "settled": settled});

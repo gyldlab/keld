@@ -29,14 +29,36 @@ use crate::origin_r5_lab::{
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-fn pgrep(args: &[&str]) -> Vec<u32> {
-    command_output("pgrep", args)
-        .lines()
-        .filter_map(|line| line.trim().parse().ok())
-        .collect()
+fn pgrep(args: &[&str]) -> Result<Vec<u32>, String> {
+    let output = Command::new("pgrep")
+        .args(args)
+        .output()
+        .map_err(|error| format!("launch pgrep: {error}"))?;
+    match output.status.code() {
+        Some(0) => {
+            let text = std::str::from_utf8(&output.stdout)
+                .map_err(|error| format!("pgrep stdout: {error}"))?;
+            let pids = text
+                .lines()
+                .map(|line| line.trim().parse::<u32>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("pgrep PID: {error}"))?;
+            if pids.is_empty() {
+                return Err(String::from("pgrep succeeded without a PID"));
+            }
+            Ok(pids)
+        }
+        Some(1) => Ok(Vec::new()),
+        _ => Err(format!(
+            "pgrep exited {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim(),
+        )),
+    }
 }
 
 /// Every descendant of `root` (breadth first through `pgrep -P`).
@@ -44,7 +66,7 @@ fn descendants(root: u32) -> Vec<u32> {
     let mut out = Vec::new();
     let mut stack = vec![root];
     while let Some(parent) = stack.pop() {
-        for child in pgrep(&["-P", &parent.to_string()]) {
+        for child in pgrep(&["-P", &parent.to_string()]).expect("observe lab descendants") {
             out.push(child);
             stack.push(child);
         }
@@ -85,7 +107,8 @@ impl Driver5 for LinuxDriver {
     }
 
     fn process_baseline(&mut self) -> Value {
-        json!({"network_processes": pgrep(&["-f", "WebKitNetworkProcess"])})
+        let networking = pgrep(&["-f", "WebKitNetworkProcess"]).expect("observe networking baseline");
+        json!({"network_processes": networking})
     }
 
     fn renderer_pids(&mut self, lab: &mut Lab, _baseline: &Value) -> Value {
@@ -112,9 +135,21 @@ impl Driver5 for LinuxDriver {
         baseline: &Value,
         deadline: Instant,
     ) -> Value {
-        let base = baseline["network_processes"].as_array().map_or(0, Vec::len);
+        let base = baseline["network_processes"]
+            .as_array()
+            .expect("networking baseline PID list")
+            .len();
         loop {
-            let now = pgrep(&["-f", "WebKitNetworkProcess"]);
+            let now = match pgrep(&["-f", "WebKitNetworkProcess"]) {
+                Ok(pids) => pids,
+                Err(error) => {
+                    return json!({
+                        "network_baseline": base,
+                        "settled": false,
+                        "observation_error": error,
+                    });
+                }
+            };
             let settled = now.len() <= base;
             if settled || Instant::now() >= deadline {
                 return json!({"network_baseline": base, "network_now": now, "settled": settled});
