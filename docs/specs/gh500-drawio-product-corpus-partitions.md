@@ -98,7 +98,18 @@ The app is a **cooperating Legacy** test subject; uncontained Bun and macOS same
 
 ## 5. Boundaries
 
-**This GH-500 spec-only PR may edit:** `docs/specs/gh500-drawio-product-corpus-partitions.md` plus mechanically generated `llms.txt`/`llms-full.txt` if applicable. No production, current corpus fixtures, `tests/support`, KEL-74 scorer/registry, GH-587 spec, source lockfiles, Host/Core/Guard, IPC, other worktrees or CI workflows are touched.
+**This GH-500 specification and shape-test PR may edit:** this specification,
+mechanically generated `llms.txt`/`llms-full.txt` if applicable, and these two
+test-only files:
+
+- `crates/keld-compat/tests/corpus_registry/rules.rs` registers the shape-test module.
+- `crates/keld-compat/tests/corpus_registry/rules/gh500_partitions.rs` checks
+  in-memory manifest shapes and rejects unqualified cases.
+
+These checks do not register executable draw.io product cases or provide native
+runtime evidence. No production code, current corpus fixtures, `tests/support`,
+KEL-74 scorer/registry, GH-587 spec, source lockfiles, Host/Core/Guard, IPC, other
+worktrees or CI workflows are touched.
 
 **After exact-content human approval, separate implementation PR:** bounded changes under `crates/keld-compat/fixtures/electron-apps-v0-{install,activation,primary-workflow}/`, existing `tests/support/corpus_manifest.rs` registry and relevant `tests/corpus_registry/` with executable mapped tests. This is a **proposed scope**, not authorization to overlap GH-587's `tests/support/corpus_runs.rs` receipt owner or GH-589 scoring/publish owner. T3 real macOS Host/product acceptance remains separately gated. Do not update `src/evidence/scoring.rs` product whitelist or `docs/engineering/compat-scoreboard.md` under GH-500; GH-589's named-reviewer X02-T6 admission owns those after qualified evidence.
 
