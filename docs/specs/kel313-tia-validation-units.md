@@ -4,7 +4,7 @@
 - Tracker: KEL-313
 - Owner: Monish Khandelwal
 - Updated: 2026-12-05
-- Pin: ec34f5bcc52edfd67d84580ab843c92818365914
+- Pin: 8ca03565652e62c38acbbd032665dc5d3c654666
 
 ## 1. Goal & non-goals
 
@@ -248,6 +248,13 @@ When its ordinary Rust test gate is selected, the native adapter runs the full w
 with the existing CI profile and Linux virtual display, retaining per-invocation evidence.
 The other gates, default `just ci`, `just ci-full`, and direct `just test` are unchanged.
 This opt-in local path does not implement hosted plan admission or new test exclusions.
+An explicit comparison observation also records the current plan in the native receipt.
+Use the full-workspace adapter with `--compare-base`, `--compare-tested`, and `--compare-event`.
+For a pull request, supply `--compare-source-head` as well.
+The adapter requires a clean checkout and binds the plan hash to the receipt.
+This mode runs the full workspace. It does not use the plan to omit work or admit past results.
+The native fixture compares a fresh full run with a fresh target run after one ordinary test edit.
+Both runs execute on the same candidate. The older receipt remains inadmissible for reuse.
 AC-6 asserts executed arguments and failure propagation against the same plan.
 AC-7 needs compatible and invalidated historical-unit receipts before activation.
 AC-8 counts metadata process invocations and compares full router outputs.
@@ -260,6 +267,9 @@ Independent review covers the complete implementation diff and required-check ch
 - **n:** The router, input registry, local executor, aggregate gate, and main workflow.
 - **Environment:** Read-only macOS repository and authenticated GitHub reads, 2026-12-05.
 - **Limits:** Those CI owners are unchanged. Source comparison does not qualify the new implementation or other operating systems.
+
+FACT: The original implementation pin was `ec34f5bcc52edfd67d84580ab843c92818365914`.
+The successor branch replays the same CI changes on the current reachable base.
 
 ## 8. Review gates triggered
 
