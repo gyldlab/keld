@@ -311,6 +311,19 @@ ci-router-test:
     {{python_command}} -B tools/test_ci_local.py ExecutorTests
     {{python_command}} -B tools/test_ci_macos_shard_inventory.py
 
+# Candidate-bound diagnostic plan; unresolved target contracts keep package scope.
+ci-validation-plan *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_plan.py --root . "$@"
+
+# Execute an explicit native selection and retain exact per-test completion evidence.
+# Scope is required: --workspace or --package NAME. Linux GUI selections need --xvfb.
+ci-validation-run *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_run.py "$@"
+
 # KEL-159: checkout hooks must never execute code from the incoming revision.
 hooks-test:
     tools/hooks_test.sh
