@@ -668,7 +668,7 @@ class RouterFailureBoundaryTests(unittest.TestCase):
                 (repo / "tools").mkdir(parents=True)
                 (repo / ".github").mkdir()
                 (root / "bin").mkdir()
-                for name in ("ci_changes.sh", "ci_inputs.py"):
+                for name in ("ci_changes.sh", "ci_inputs.py", "ci_validation_plan.py"):
                     shutil.copyfile(source / name, repo / "tools" / name)
                 (repo / "tools/ci-inputs.json").write_text("{}" if fault == "helper-exit" else fault, encoding="utf-8")
                 if fault == "helper-exit":

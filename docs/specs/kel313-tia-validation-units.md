@@ -1,0 +1,290 @@
+# Spec: CI validation units and execution evidence
+
+- Status: implementing
+- Tracker: KEL-313
+- Owner: Monish Khandelwal
+- Updated: 2026-12-05
+- Pin: ec34f5bcc52edfd67d84580ab843c92818365914
+
+## 1. Goal & non-goals
+
+Each candidate should execute only invalidated validation obligations.
+The current candidate must retain complete evidence for every applicable obligation.
+Monish authorized production implementation of the reviewed TIA design on 5 December 2026.
+Qualification precedes each new exclusion or reuse rule.
+
+Non-goals:
+
+- Change product behavior, permissions, wire formats, or native acceptance criteria.
+- Optimize provider queue time or claim an unmeasured 1000x improvement.
+- Replace Cargo, Nextest, Bun, or the existing input registry.
+- Infer general function dependencies from filenames or historical coverage alone.
+- Adopt another worktree's uncommitted changes.
+
+## 2. Spec refs
+
+- [KEL-81 routing](kel81-ci-change-routing.md) owns required workflows and conservative applicability.
+- [CI playbook](../../.agents/ci.md) owns aggregate checks and routing verification.
+- [Testing playbook](../../.agents/testing.md) owns independent oracles and native evidence.
+- FACT: `tools/ci_inputs.py:149` owns reviewed input edges and conservative fallback.
+- FACT: `tools/ci_local.py:78` currently admits whole Just recipes.
+- FACT: `tools/ci_required.sh:128` constrains the current operating-system matrix.
+- FACT: `tools/ci_changes.sh:865` promotes changed crate files into package roots.
+
+## 3. Acceptance criteria
+
+### AC-1: Bind the candidate
+
+- **Given:** An actual checkout, comparison identity, and current metadata.
+- **When:** The planner considers narrowing execution.
+- **Then:** The plan binds those inputs to the actual tested tree. Unproved identity retains conservative execution.
+- **Negative control:**
+  - **Single fault:** Associate another checkout with the comparison.
+  - **At-risk precondition:** A known test input otherwise qualifies for narrowing.
+  - **Expected RED:** The precise plan is refused or conservatively widened.
+
+### AC-2: Preserve typed obligations
+
+- **Given:** A reviewed whole-file test input with all compiled and resource-reader owners accounted for.
+- **When:** Its membership and ownership guards remain valid across the comparison.
+- **Then:** The plan retains its native test target, compilation checks, and relevant reader targets separately.
+- **Negative control:**
+  - **Single fault:** Remove one required reader or native target from the plan.
+  - **At-risk precondition:** The changed file belongs to the admitted family.
+  - **Expected RED:** Independent expected-unit reconciliation rejects the incomplete plan.
+
+### AC-3: Preserve conservative fallback
+
+- **Given:** Changed guards, reader drift, unknown ownership, missing history, or uncertain filesystem membership.
+- **When:** The router classifies the candidate.
+- **Then:** Every possibly affected existing lane remains selected. Malformed authority fails before outputs are published.
+- **Negative control:**
+  - **Single fault:** Retain a narrow plan after changing its module guard.
+  - **At-risk precondition:** Other inputs would qualify for the narrow family.
+  - **Expected RED:** The broad-route assertion fails.
+
+### AC-4: Reconcile exact native outcomes
+
+- **Given:** Native Nextest discovery, the invocation's process status, and its JUnit report.
+- **When:** The adapter produces execution evidence.
+- **Then:** Every selected executable ID has exactly one successful outcome. Missing, extra, duplicate, failed, or skipped selected IDs fail.
+- **Negative control:**
+  - **Single fault:** Remove one outcome while preserving reported totals.
+  - **At-risk precondition:** The original invocation contains that selected ID.
+  - **Expected RED:** Exact-ID reconciliation rejects the report.
+
+### AC-5: Keep completion and exclusions distinct
+
+- **Given:** Ignored or filtered cases, a legitimately empty package, or a failed native process.
+- **When:** The adapter classifies outcomes.
+- **Then:** Ignored and filtered cases remain separate. Empty execution requires explicit permission. Native failure cannot become success.
+- **Negative control:**
+  - **Single fault:** Supply a nonzero process status with otherwise passing outcomes.
+  - **At-risk precondition:** Every expected case appears in the report.
+  - **Expected RED:** The adapter refuses successful completion evidence.
+
+### AC-6: Share execution semantics
+
+- **Given:** A valid plan and the same native configuration.
+- **When:** Local or hosted execution consumes that plan.
+- **Then:** Both preserve its target selection and prerequisites. Direct full-assurance commands retain their complete scope.
+- **Negative control:**
+  - **Single fault:** Replace the selected package arguments with workspace execution.
+  - **At-risk precondition:** The plan contains fewer packages than the workspace.
+  - **Expected RED:** The executor's independent command-contract assertion fails.
+
+### AC-7: Require compatible completed evidence for reuse
+
+- **Given:** An original complete successful unit receipt and a current candidate.
+- **When:** A qualified compatibility verifier considers reuse.
+- **Then:** It verifies the unit's full relevant inputs, membership, configuration, platform, origin, and applicable freshness.
+- **Negative control:**
+  - **Single fault:** Change one relevant input while retaining the old receipt.
+  - **At-risk precondition:** All other identity fields remain compatible.
+  - **Expected RED:** The unit requires fresh execution.
+
+### AC-8: Load planner metadata once
+
+- **Given:** One router invocation with multiple paths and reverse consumers.
+- **When:** The router derives ownership and target information.
+- **Then:** It loads validated metadata once in the owning shell and preserves the previous routing output.
+- **Negative control:**
+  - **Single fault:** Remove parent-shell metadata initialization.
+  - **At-risk precondition:** Ownership queries execute through command substitutions.
+  - **Expected RED:** An independent process counter detects repeated metadata invocations.
+
+## 4. Design
+
+### D-1: Reuse existing owners
+
+The input registry owns reviewed relationships. The router owns applicability.
+Native tools own target and test discovery. A small adapter reconciles their actual outcomes.
+The aggregate owns the current candidate's verdict.
+The plan represents validation units before constructing jobs or shards.
+
+No product ownership, crash domain, principal, permission, or wire boundary changes.
+The implementation uses standard-library tooling and existing native executables.
+An unknown or unsupported unit keeps its current conservative execution.
+
+### D-2: Separate dependency kinds
+
+Production, compiler, test-helper, fixture, generated-input, and source-reader edges remain distinct.
+A whole-file test contract names every incoming owner and applicable native platform.
+Changed module ancestry, manifests, features, readers, or routing authority invalidate its narrowing proof.
+Mixed production/test files remain broad until a changed-item boundary is independently qualified.
+Historical coverage alone cannot prove the absence of an edge.
+
+### D-3: Native outcomes precede reuse
+
+Nextest JSON supplies the expected binary and case identities.
+The same invocation's JUnit report supplies actual outcomes.
+The adapter preserves process failure independently of report content.
+Each invocation retains separate artifacts before another package can overwrite them.
+Partition membership digests alone do not prove execution.
+
+FACT: Nextest documents machine-readable discovery and JUnit reporting.
+Sources: <https://nexte.st/docs/machine-readable/list/> and <https://nexte.st/docs/machine-readable/junit/>, retrieved 2026-12-05.
+The JUnit documentation states: "Every test binary forms a single `<testsuite>`. Every test forms a single `<testcase>`."
+The installed pin requires a harmless native fixture before adapter qualification.
+
+The initial adapter supports Nextest 0.9.149 ordinary, nonignored tests.
+Benchmark cases, setup scripts, executing ignored tests, and successful retries remain unsupported.
+Unsupported native report shapes fail before a success receipt is written.
+Each receipt marks cross-commit reuse inadmissible.
+Dirty local state is recorded and checked again after execution; this is not a hermetic input snapshot.
+
+### D-4: Reuse is an explicit later admission state
+
+Execution receipts preserve the original tested revision and run identity.
+A current verifier may accept qualified compatible evidence without relabelling historical execution as fresh.
+Prior failure, cancellation, missing outcomes, changed membership, or unproved compatibility requires execution.
+Runtime fingerprints do not replace complete input relationships.
+Checked-in reader-byte digests remain retired.
+
+Live checks retain their own inputs and freshness rules.
+FACT: `tools/ci-inputs.json:588` identifies live records, history, ancestry, and mutable advisory inputs.
+No initial outcome receipt alone authorizes cross-commit reuse.
+
+### D-5: Deliver the foundation before exclusions
+
+The initial production change loads router metadata once without changing its selection.
+The planner is callable through `just ci-validation-plan`; it reports Rust Nextest units only.
+All initial family and reader ownership records remain unresolved.
+Their targets are diagnostic candidates; current package execution remains authoritative.
+The existing router contract entry point runs the plan, receipt, and invocation tests on hosted CI.
+
+On a clean checkout, the operator supplies the actual base and tested commit:
+
+```sh
+just ci-validation-plan --base "$BASE_SHA" --tested "$TESTED_SHA" --event push
+just ci-validation-run --package keld-cli --test error_registry
+```
+
+For a PR plan, use `--event pull_request --source-head "$SOURCE_HEAD_SHA"`.
+The tested commit must have exactly the ordered base and source parents.
+The native runner accepts explicit workspace, package, target, filter, and hash/count/slice partition selections.
+Use `--locked` to require an up-to-date lockfile in discovery and execution.
+Use `--serial` to preserve the existing one-thread, zero-retry native execution and pass-status output.
+Neither option changes required CI selection.
+Linux GUI execution requires `--xvfb`. Direct `just test` retains its current full scope.
+An explicit output directory must be fresh and either Git-ignored or outside the checkout.
+Omitting it allocates a fresh directory under `target/ci-validation`.
+
+Candidate checks reject index hints that can conceal tracked changes.
+Unresolved or unavailable diagnostic owners cannot add requirements to a valid current fallback.
+Native failure status survives a failure to write the failure artifact.
+TOML path strings preserve Unicode scalar values and escape prohibited control characters.
+
+## 5. Boundaries
+
+- Implement in: existing CI input/router/executor owners, adjacent plan/outcome adapters, their tests, and native reporting configuration.
+- Integrate hosted steps and validators only after shared-writer sequencing is reconciled.
+- Must not touch: product crates, dependency versions, runtime permissions, accepted native assertions, or foreign worktrees.
+
+## 6. Tasks
+
+### T-1: Establish the plan and outcome contract
+
+- **Blocked by:** none
+
+Implement typed units, strict native outcome reconciliation, and their independent controls.
+Bind the actual candidate and retain conservative unsupported-unit behavior.
+Correct metadata ownership without changing selection.
+
+### T-2: Integrate local and hosted execution
+
+- **Blocked by:** T-1, B-1
+
+Use one qualified plan at execution and admission boundaries.
+Preserve exact failure propagation and current required checks.
+Retain complete invocation evidence and direct full-assurance commands.
+
+### T-3: Enable bounded target and platform precision
+
+- **Blocked by:** T-2
+
+Qualify whole-file families represented by PR1616 and the Runtime macOS test helper.
+Reconcile native target inventories and raw-source readers before enabling their exclusions.
+Keep PR1614's mixed source file conservative.
+
+### T-4: Enable qualified completed-result reuse
+
+- **Blocked by:** T-3
+
+Qualify one complete input/environment family and its accepted execution origin.
+Verify repeated-commit, prior-failure, changed-base, and changed-membership cases.
+Construct native jobs only for units requiring execution.
+
+## 7. Test plan & evidence
+
+AC-1 through AC-3 use actual temporary Git histories and independently specified expected units.
+AC-4 and AC-5 use exact native-format fixtures and a small real Nextest project.
+`just ci-validation-native-test` runs the dependency-free temporary project on the actual host.
+The oracle compares the exact six ordinary library test names against three disjoint slices,
+keeps the ignored case separate, checks the separate integration target, and preserves a native failure.
+The fixture is opt-in and does not replace product qualification or enable receipt reuse.
+AC-6 asserts executed arguments and failure propagation against the same plan.
+AC-7 needs compatible and invalidated historical-unit receipts before activation.
+AC-8 counts metadata process invocations and compares full router outputs.
+Run the existing routing, hygiene, formatting, Clippy, and workspace gates.
+Independent review covers the complete implementation diff and required-check changes.
+
+### E-1: Source reconciliation
+
+- **Run:** Compare audit baseline7eef7049 with implementation pin using Git and the current GitHub source.
+- **n:** The router, input registry, local executor, aggregate gate, and main workflow.
+- **Environment:** Read-only macOS repository and authenticated GitHub reads, 2026-12-05.
+- **Limits:** Those CI owners are unchanged. Source comparison does not qualify the new implementation or other operating systems.
+
+## 8. Review gates triggered
+
+Unsafe, product public API, permission model, dependency addition, and wire protocol: none initially.
+CI applicability, execution, evidence, and aggregate changes require independent review at the exact final tip.
+Any later dependency addition must be reviewed explicitly.
+
+## 9. Perf impact
+
+Product runtime budgets do not change.
+Measure execution counts, active runner work, native job launches, and planner/verifier overhead separately.
+Exclude provider waiting. Count each avoided execution once.
+A 1000x claim requires comparable complete traces with at most 0.1 percent residual work, including overhead.
+UNKNOWN: The production speedup before implementation and qualification.
+
+## 10. Open questions, blockers & unknowns
+
+### B-1: Shared workflow sequencing
+
+- **Status:** open
+- **Owner:** KEL-313 implementation owner and the active GH1061 consolidation owner.
+- **Impact:** The existing dirty consolidation patch must remain intact. Shared workflow/gate integration needs explicit sequencing.
+- **Check:** Reconcile writer ownership, compare the complete pending diff, and record the integration order before shared-file edits.
+
+### U-1: Native evidence coverage
+
+UNKNOWN: Complete execution and compatibility qualification on Windows and Linux for the proposed adapter and precise families.
+Actual native or hosted results must resolve this unknown before claiming those platforms passed.
+
+### U-2: Cross-commit compatibility
+
+UNKNOWN: A complete reusable input/environment contract for every validation family.
+Unsupported families remain fresh executions until their contract is qualified.
