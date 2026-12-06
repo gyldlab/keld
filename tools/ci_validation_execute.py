@@ -1,8 +1,9 @@
-"""Fresh ordinary whole-package execution from the existing candidate router.
+"""Fresh native execution from the existing candidate router.
 
 This is a native-platform execution component, not a required-check authority.
-It neither enables new target exclusions nor admits prior results. Special
-hosted lanes and every other required check remain independently required.
+Explicit local reviewed-target execution is separate from required execution.
+It neither enables hosted exclusions nor admits prior results. Special hosted
+lanes and every other required check remain independently required.
 """
 
 import argparse
@@ -20,6 +21,7 @@ import ci_validation_run as native
 
 
 SCHEMA = "keld.ci-validation-package-execution/v1"
+TARGET_SCHEMA = "keld.ci-validation-target-execution/v1"
 NATIVE_PLATFORMS = {"linux": "ubuntu-latest", "darwin": "macos-latest",
                     "win32": "windows-latest"}
 ROUTE_KEYS = ("rust", "check_os", "packages", "ubuntu_packages", "gui")
@@ -218,13 +220,103 @@ def run_packages(root, destination, identity, names, *, xvfb_for, baseline=None,
     return 0, entries
 
 
+def reviewed_units(plan: dict, platform: str) -> list[dict]:
+    """Local developer dispatch of the freshly recomputed reviewed target plan.
+
+    This is not a required-check authority. Whole-package execution remains
+    independently required, even if the local target selection succeeds.
+    """
+    if (plan["schema"] != planner.SCHEMA or plan["mode"] != "reviewed-targets"
+            or plan["router_source"] != "existing-router"
+            or plan["result_reuse"] != "unsupported"
+            or plan["precision"]["eligible"] is not True
+            or plan["precision"]["reasons"] != []
+            or plan["units"] != plan["precision"]["units"]):
+        raise ValueError("no complete reviewed target plan")
+    if platform not in planner.PLATFORMS:
+        raise ValueError("unsupported native platform")
+    fallback = planner.conservative_plan(plan)
+    eligible = set(routed_packages(fallback, platform))
+    available = {row["package"]: set(row["platforms"]) for row in fallback["units"]}
+    result, seen = [], set()
+    for row in plan["units"]:
+        unit = planner._target({key: row[key] for key in ("package", "target", "platforms")})
+        if row["kind"] != "rust-nextest":
+            raise ValueError("unsupported reviewed execution unit")
+        package, target = unit["package"], unit["target"]
+        key = (package, target["kind"], target["name"])
+        if row["id"] != "rust-nextest/" + "/".join(key) or key in seen:
+            raise ValueError("duplicate or mismatched reviewed target identity")
+        if not set(unit["platforms"]).issubset(available.get(package, set())):
+            raise ValueError("reviewed target is outside the existing native package route")
+        seen.add(key)
+        if platform in unit["platforms"]:
+            if package not in eligible:
+                raise ValueError("reviewed target is outside the existing native package route")
+            result.append(row)
+    if result:
+        existing_route_packages(fallback, platform)
+    return result
+
+
+def run_targets(root, destination, identity, units, platform, *,
+                record_build_inputs=False, build_once=False, baseline=None, xvfb_for=None):
+    entries = []
+    for unit in units:
+        if native.candidate(root) != identity:
+            raise ValueError("candidate changed between fresh target invocations")
+        package, target = unit["package"], unit["target"]
+        path = destination / "targets" / package / target["kind"] / target["name"]
+        selection = ["--locked", "-p", package]
+        selection += ["--lib"] if target["kind"] == "lib" else ["--test", target["name"]]
+        xvfb = (xvfb_for(package) if xvfb_for is not None
+                else platform == "ubuntu-latest" and package == "keld-host")
+        options = {"output": path, "allow_empty": False, "xvfb": xvfb}
+        if record_build_inputs or build_once:
+            options["record_build_inputs"] = True
+        if build_once and not xvfb:
+            options["build_once"] = True
+        status = native.run(root, selection, **options)
+        if status:
+            return status, entries
+        receipt, actual, details = completed_details(path, identity, allow_empty=False)
+        if (set(actual) != {package}
+                or len(actual[package]["suites"]) != 1
+                or any((kind, name) != (target["kind"], target["name"])
+                       for _, kind, name in actual[package]["suites"])
+                or not actual[package]["selected"]):
+            raise ValueError("native target inventory differs from reviewed target: " + unit["id"])
+        if baseline is not None:
+            full = baseline.get(package)
+            if full is None:
+                raise ValueError("reviewed target absent from fresh full inventory")
+            suites = {row for row in full["suites"] if row[1:] == (target["kind"], target["name"])}
+            binaries = {row[0] for row in suites}
+            expected = {"suites": suites, **{
+                group: {row for row in full[group] if row[0] in binaries}
+                for group in ("selected", "ignored")}}
+            if actual[package] != expected:
+                raise ValueError("full/target inventory mismatch: " + unit["id"])
+        entries.append({"unit": unit["id"], "package": package, "target": target,
+                        "selection": selection, "receipt_sha256": details["receipt_sha256"],
+                        "counts": receipt["outcomes"]["counts"], "seconds": receipt["seconds"]})
+        if record_build_inputs or build_once:
+            entries[-1]["build_inputs_sha256"] = receipt["artifacts"]["build-inputs.json"]
+            entries[-1]["preparation_mode"] = (
+                "fresh-build-once" if options.get("build_once") else "ordinary-native")
+    return 0, entries
+
+
 def execute(root: Path, comparison: dict, output: Path | None, *,
             hosted_ordinary: bool = False, expected_route: dict | None = None,
-            record_build_inputs: bool = False, build_once: bool = False) -> int:
+            record_build_inputs: bool = False, build_once: bool = False,
+            local_reviewed_targets: bool = False) -> int:
     started = time.monotonic()
     root = root.resolve()
     if build_once and hosted_ordinary:
         raise ValueError("build-once is not qualified for the existing hosted ordinary layout")
+    if local_reviewed_targets and hosted_ordinary:
+        raise ValueError("reviewed target execution is not a hosted required-check mode")
     platform = NATIVE_PLATFORMS.get(sys.platform)
     if platform is None:
         raise ValueError("unsupported native package execution platform")
@@ -236,7 +328,11 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
             or plan["candidate"]["tested_tree"] != identity["committed_tree"]
             or native.candidate(root) != identity):
         raise ValueError("package plan does not match execution candidate")
-    names = existing_route_packages(plan, platform)
+    units = (reviewed_units(plan, platform)
+             if local_reviewed_targets and plan["mode"] == "reviewed-targets" else [])
+    # An empty local target selection is not an execution success. Keep the
+    # whole-package lane when its current route still requires work.
+    names = [] if units else existing_route_packages(planner.conservative_plan(plan), platform)
     if hosted_ordinary:
         if expected_route is None or ordinary_route(expected_route) != ordinary_route(plan["preserved_router"]):
             raise ValueError("existing hosted route is unavailable or disagrees with candidate plan")
@@ -244,6 +340,25 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
     plan_file = destination / "plan.json"
     native.write_json(plan_file, plan)
     plan_hash = native.digest(plan_file)
+    if units:
+        status, entries = run_targets(root, destination, identity, units, platform,
+                                      record_build_inputs=record_build_inputs, build_once=build_once)
+        if status:
+            return status
+        if (native.candidate(root) != identity or native.digest(plan_file) != plan_hash
+                or [entry["unit"] for entry in entries] != [unit["id"] for unit in units]):
+            raise ValueError("candidate, plan or completed target set changed")
+        report = {"schema": TARGET_SCHEMA, "role": "fresh-local-reviewed-targets",
+                  "required_check_authority": False, "candidate": identity,
+                  "platform": platform, "plan_sha256": plan_hash, "units": entries,
+                  "counts": {"passed": sum(row["counts"]["passed"] for row in entries),
+                             "ignored": sum(row["counts"]["ignored"] for row in entries)},
+                  "elapsed_seconds": time.monotonic() - started,
+                  "reuse": {"admissible": False, "reason": "fresh native execution only"}}
+        native.write_json(destination / "execution.json", report)
+        print(json.dumps({"required_check_authority": False, "counts": report["counts"]},
+                         sort_keys=True))
+        return 0
     status, entries = run_packages(
         root, destination, identity, names,
         xvfb_for=lambda name: platform == "ubuntu-latest" and name == "keld-host",
@@ -259,6 +374,11 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
                                    else "fresh-existing-whole-package-route"),
         "required_check_authority": False, "candidate": identity,
         "platform": platform, "plan_sha256": plan_hash, "packages": entries,
+        "selection_mode": "conservative-packages",
+        "precision_requested": local_reviewed_targets,
+        "fallback_reasons": (plan["precision"]["reasons"]
+                             or ["no-reviewed-target-on-platform"]
+                             if local_reviewed_targets else ["ordinary-package-scope"]),
         "counts": {"passed": sum(row["counts"]["passed"] for row in entries),
                    "ignored": sum(row["counts"]["ignored"] for row in entries)},
         "elapsed_seconds": time.monotonic() - started,
@@ -279,6 +399,8 @@ def main() -> int:
     parser.add_argument("--record-build-inputs", action="store_true")
     parser.add_argument("--build-once", action="store_true",
                         help="opt-in fresh build preparation for supported local ordinary packages")
+    parser.add_argument("--local-reviewed-targets", action="store_true",
+                        help="execute reviewed local native targets; retain full package fallback")
     args = parser.parse_args()
     comparison = native.comparison_from_options(args)
     if comparison is None:
@@ -287,7 +409,8 @@ def main() -> int:
                 if args.hosted_ordinary else None)
     return execute(Path.cwd(), comparison, args.output,
                    hosted_ordinary=args.hosted_ordinary, expected_route=expected,
-                   record_build_inputs=args.record_build_inputs, build_once=args.build_once)
+                   record_build_inputs=args.record_build_inputs, build_once=args.build_once,
+                   local_reviewed_targets=args.local_reviewed_targets)
 
 
 if __name__ == "__main__":

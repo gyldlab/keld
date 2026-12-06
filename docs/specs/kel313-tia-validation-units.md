@@ -363,6 +363,19 @@ The ordinary discovery and completion phases share their own strict native
 inventory decode with the compiler-input observer. Completion independently
 decodes the retained bytes and re-observes current executable and input bytes;
 no fingerprint or parsed case set is carried across independent executions.
+The planner also retains the complete existing package fallback when a reviewed
+whole-file target plan qualifies. A comparison that modifies the ownership
+registry cannot activate its new review status for that same comparison.
+`just ci-validation-execute --local-reviewed-targets` with explicit comparison
+identities executes the recomputed qualified local library or integration
+targets, including registered reader targets, and verifies their native suite
+membership and nonempty outcomes. If precision is unavailable, the existing
+package route runs. `just ci-validation-observe --local-reviewed-targets` compares
+the exact fresh target projection with an independently executed complete
+workspace. These local commands grant no required-check authority. The hosted
+loop and default executor retain the existing package scope, including when
+the planner describes reviewed targets. No production family is marked reviewed
+by the executor.
 Local package aggregation and target qualification consume the same verified
 receipt digest and native documents, rather than re-reading them after
 reconciliation. The full-versus-routed experiment hashes the plan bytes it

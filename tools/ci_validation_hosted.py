@@ -25,8 +25,9 @@ ordinary_route = executor.ordinary_route
 
 def ordinary_commands(plan: dict, route: dict) -> dict:
     """Describe, but do not execute, the current hosted ordinary package loop."""
-    if plan["mode"] != "packages":
-        raise ValueError("whole-package observation does not qualify narrower plans")
+    # Even when a local target plan qualifies, the current hosted lane owns
+    # the complete package fallback.
+    plan = planner.conservative_plan(plan)
     if route["rust"] == "false":
         if plan["units"] or route["packages"] or route["ubuntu_packages"]:
             raise ValueError("non-Rust observation has unexpected package units")
