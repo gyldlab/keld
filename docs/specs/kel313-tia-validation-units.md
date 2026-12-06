@@ -368,6 +368,18 @@ receipt digest and native documents, rather than re-reading them after
 reconciliation. The full-versus-routed experiment hashes the plan bytes it
 parses and still verifies that the retained plan did not change.
 These changes reduce repeated verification work, not required test coverage.
+
+The local `just ci-validation-partitions -p PACKAGE --slices N` command prepares
+one ordinary locked package (or one library or integration target) with fresh
+Cargo and Nextest binary metadata. All slices must have complete nonempty
+disjoint native inventories whose union equals the full ordinary inventory
+before execution starts. Every slice executes fresh. Native failure stops the
+batch with its exit status and no completed aggregate. The batch checks the
+recorded candidate, preparation metadata, and observed binary/input bytes;
+this is not a hermetic input snapshot or historical test-result reuse.
+It does not replace the required hosted workflow or qualify the separately
+scheduled GUI lanes. Its preparation count describes explicit Cargo/Nextest
+preparation invocations, not actual compiler subprocesses or runner allocation.
 Use `just ci-validation-impact --scenarios PATH_LISTS.json` to join the
 current Cargo manifest graph and target entrypoints with positive Bun literal
 import candidates and declared source-reader relationships. Optional fresh

@@ -330,6 +330,12 @@ ci-validation-run *args:
     set -euo pipefail
     {{python_command}} -B tools/ci_validation_run.py "$@"
 
+# Run all ordinary native slices locally using one fresh preparation.
+ci-validation-partitions *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_partitions.py "$@"
+
 # Opt-in real native adapter qualification; not a replacement for product tests.
 ci-validation-native-test:
     {{python_command}} -B tools/test_ci_validation_native.py

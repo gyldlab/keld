@@ -682,6 +682,7 @@ for input in tools/ci_inputs.py tools/ci_local.py tools/test_ci_local.py tools/c
     tools/ci_validation_build_inputs.py tools/test_ci_validation_build_inputs.py \
     tools/ci_validation_hosted_receipt.py tools/test_ci_validation_hosted_receipt.py \
     tools/ci_validation_impact.py tools/test_ci_validation_impact.py tools/ci_validation_bun_inputs.ts \
+    tools/ci_validation_partitions.py tools/test_ci_validation_partitions.py \
     tools/test_ci_validation_native.py; do
     helper_classification="$(result_for_paths "$input")"
     expect_flags "router owner $input selects every job, with Ubuntu WebKitGTK apt" "$workflow_all" "$helper_classification"
@@ -1199,3 +1200,4 @@ esac
 "$python_command" -B "$repo_root/tools/test_ci_validation_build_inputs.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_hosted_receipt.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_impact.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_partitions.py"
