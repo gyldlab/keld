@@ -253,7 +253,7 @@ adds prose. Persistent data migration is out of scope and is not implicit consen
 
 ## 5. Boundaries
 
-This draft changes only `docs/specs/gh473-macos-resource-origin.md`. No product
+This draft changes only files under `docs/specs/gh473-macos-resource-origin/`. No product
 source, workspace dependency, generated manifest, existing spec, PR1171/1181,
 other worktree, or canonical IPC file is edited.
 
