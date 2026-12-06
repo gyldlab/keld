@@ -318,14 +318,14 @@ Require an earlier installed decoder to refuse the new tag. **FACT:** The earlie
 
 ## 5. Boundaries
 
-Use the existing Rust WINDOW receive owner, Core Registry and primary writer. Update the existing TypeScript generator, Bun Window mirror and sole KIPC state applier. Use the internal Electron facade owner for the stable sender identity. Preserve the public methods, grants, dependencies, native APIs and COMPAT layout.
+Use the existing Rust WINDOW receive owner, Core Registry and primary writer. Update the existing handwritten TypeScript adapter, Bun Window mirror and sole KIPC state applier. Use the internal Electron facade owner for the stable sender identity. Preserve the public methods, grants, dependencies, native APIs and COMPAT layout.
 
 ## 6. Tasks
 
 ### T-1: Freeze the exact codec
 
 - **Blocked by:** B-1, B-3
-- Add literal accepted and rejected vectors to the existing receive tests. Move the new suite's old ordinal-12 unknown test to a free tag. Preserve old rejection in the earlier-provider fixture. Reuse the existing generator.
+- Add literal accepted and rejected vectors to the existing receive tests. Move the new suite's old ordinal-12 unknown test to a free tag. Preserve old rejection in the earlier-provider fixture. Reuse the existing handwritten TypeScript adapter.
 
 ### T-2: Join native publication and mirror application
 
