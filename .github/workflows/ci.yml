@@ -715,10 +715,17 @@ jobs:
             echo "::error::TypeScript lane ran with no Bun suite; check the router's ts_packages output"
             exit 1
           fi
+          # API's package tests use KIPC's local compiler. Install all
+          # selected packages before running any of their tests.
           for package in $KELD_CI_TS_PACKAGES; do
             (
               cd "$package"
               bun install --frozen-lockfile
+            )
+          done
+          for package in $KELD_CI_TS_PACKAGES; do
+            (
+              cd "$package"
               bun run typecheck
               bun test
             )
