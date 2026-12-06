@@ -35,9 +35,10 @@ Reuse the existing document, permission, writer, ledger and ownership boundaries
 
 ### AC-2: Creation and recovery preserve their ordering
 
-- **Given:** A native Create succeeds. Two previously bound original views survive a separate role replacement. At least one has a permitted recovered document observation.
+- **Given:** A native Create succeeds. Two previously bound original views survive a separate role replacement. Exactly one has a permitted recovered document observation.
 - **When:** Publish Create success and the authenticated successor's Subscribe replay. Repeat Subscribe.
 - **Then:** Creation sends Created, binding, then its reply. Recovery sends all Created facts in creation order. Each permitted document fact follows its own view binding. All replay facts precede the reply. Repeated Subscribe adds no duplicate facts. Adopt preserves the pair.
+  Retain evidence of exactly one binding per eligible survivor before the reply, including the survivor without a recovered document observation.
 - **Negative control:**
   - **Single fault:** Send the first binding before the last surviving Created fact.
   - **At-risk precondition:** Two eligible survivors exist in distinct creation order.
@@ -204,6 +205,7 @@ Reuse the existing document, permission, writer, ledger and ownership boundaries
 - **Given:** The original writer has positive Created and binding receipts. It has admitted the Create reply for the same exact correlation.
 - **When:** The actual writer reports an unknown reply outcome. Recover only through an authenticated successor that the existing Runtime admits.
 - **Then:** Preserve the original outcome and its custody. Record any old-link bytes independently. If recovery is admitted and the view remains eligible, replay one fresh Created and binding for its same pair. Never complete or retry the old reply on the successor.
+  The positive case requires evidence of successful recovery of the same eligible view, separate from evidence of the original writer outcome. An unobserved or inapplicable recovery does not satisfy it.
 - **Negative control:**
   - **Single fault:** Reissue the original correlation as a successful reply when the successor subscribes.
   - **At-risk precondition:** The original writer retained the unknown outcome. The same view can replay. The successor uses a distinct correlation during the observation.
@@ -244,6 +246,7 @@ Reuse the existing document, permission, writer, ledger and ownership boundaries
 - **Given:** Start the unchanged pinned draw.io app through normal `keld dev` with the matched Windows tuple.
 - **When:** The selected page sends `app-load-finished` and the app handles the matching window load.
 - **Then:** The main listener receives the genuine `WebContents` and authenticated frame. The app's `args-obj` response reaches that exact original view and document. Observe the existing listener's `loadArgs` call in the original document independently of the Host send.
+  The AC-22 receipt identifies the immutable unchanged app candidate and matched Windows tuple. It correlates evidence of the applied selected association and the expected original-document arguments within the same run.
 - **Negative control:**
   - **Single fault:** Drop the app's `args-obj` delivery after its normal admission to the exact original view.
   - **At-risk precondition:** The app has sent the response. The same admitted view, document and listener stay live.
