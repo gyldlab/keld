@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 
 import ci_validation_qualify as qualify
@@ -118,6 +119,25 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(result["changed_tracked_paths"], ["README.md"])
         self.assertIn("candidate", result["observed_differences"])
         self.assertEqual(result["reuse"]["decision"], "fresh-required")
+
+    def test_observation_consumes_verified_native_documents(self):
+        directory = self.bundle("recorded", lib=True)
+        path = directory / "receipt.json"
+        value = qualify.read_json(path)
+        inventory = qualify.read_json(directory / "inventory.json")
+        compiler = {"schema": qualify.build_inputs.SCHEMA, "reuse": {"admissible": False},
+                    "suites": {key: {"package": suite["package-name"],
+                                      "kind": suite["kind"], "binary_name": suite["binary-name"]}
+                               for key, suite in inventory["rust-suites"].items()}}
+        native.write_json(directory / "build-inputs.json", compiler)
+        value["invocation"]["build_input_observation"] = True
+        value["artifacts"]["build-inputs.json"] = native.digest(directory / "build-inputs.json")
+        path.write_text(json.dumps(value), encoding="utf-8")
+        with mock.patch.object(qualify, "read_json", wraps=qualify.read_json) as read:
+            observed = qualify.observation(self.root, directory)
+        read.assert_called_once_with(path)
+        self.assertEqual(observed["suites"], inventory["rust-suites"])
+        self.assertEqual(observed["compiler_inputs"], compiler)
 
 
 if __name__ == "__main__":

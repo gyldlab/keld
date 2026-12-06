@@ -14,6 +14,7 @@ import sys
 import ci_validation_execute as execution
 import ci_validation_build_inputs as build_inputs
 import ci_validation_plan as planner
+import ci_validation_receipt as outcomes
 import ci_validation_run as native
 
 
@@ -97,16 +98,17 @@ def observation(root: Path, directory: Path):
     if identity["committed_tree"] != tree:
         raise ValueError("recorded candidate tree disagrees with Git")
     scope = selection(invocation)
-    verified, inventory = execution.completed(directory, identity, allow_empty=scope["allow_empty"])
+    verified, inventory, details = execution.completed_details(
+        directory, identity, allow_empty=scope["allow_empty"])
     if receipt != verified or set(inventory) != {scope["package"]}:
         raise ValueError("package evidence differs from the invocation")
-    raw = read_json(directory / "inventory.json")
+    raw = details["inventory_document"]
     context = {key: invocation[key] for key in CONTEXT_FIELDS}
     context["build_platforms"] = {key: raw["rust-build-meta"].get(key)
                                   for key in BUILD_PLATFORM_FIELDS}
     compiler_inputs = None
     if invocation.get("build_input_observation") is True:
-        compiler_inputs = read_json(directory / "build-inputs.json")
+        compiler_inputs = outcomes._inventory_json(details["build_inputs"])
         if (compiler_inputs.get("schema") != build_inputs.SCHEMA
                 or set(compiler_inputs["suites"]) != set(raw["rust-suites"])
                 or compiler_inputs.get("reuse", {}).get("admissible") is not False):

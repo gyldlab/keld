@@ -48,6 +48,7 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(actual, receipt)
             self.assertEqual(projection["fixture"]["selected"], {("fixture", "alpha"), ("fixture", "beta")})
             self.assertEqual(details["inventory"], execute.outcomes.inspect_inventory(files["inventory.json"]))
+            self.assertEqual(details["inventory_document"], fixture.native_inventory())
             self.assertIsNone(details["build_inputs"])
             self.assertEqual(details["receipt_sha256"],
                              hashlib.sha256((directory / "receipt.json").read_bytes()).hexdigest())
@@ -107,7 +108,7 @@ class ExecutionTests(unittest.TestCase):
             identity = {"commit": "fixture"}
             with patch.object(execute.native, "candidate", return_value=identity), \
                     patch.object(execute.native, "run", return_value=100) as run, \
-                    patch.object(execute, "completed") as completed:
+                    patch.object(execute, "completed_details") as completed:
                 status, entries = execute.run_packages(root, root / "output", identity,
                                                        ["beta", "alpha"], xvfb_for=lambda _: False)
                 self.assertEqual((status, entries), (100, []))
@@ -130,8 +131,9 @@ class ExecutionTests(unittest.TestCase):
                    "outcomes": {"counts": {}}, "seconds": {}}
         with patch.object(execute.native, "candidate", return_value=identity), \
                 patch.object(execute.native, "run", return_value=0) as run, \
-                patch.object(execute, "completed", return_value=(receipt, {})), \
-                patch.object(execute.native, "digest", return_value="receipt"):
+                patch.object(execute, "completed_details",
+                             return_value=(receipt, {}, {"receipt_sha256": "verified-receipt"})), \
+                patch.object(execute.native, "digest") as digest:
             code, rows = execute.run_packages(Path("."), Path("output"), identity,
                                                ["alpha", "keld-host"],
                                                xvfb_for=lambda name: name == "keld-host",
@@ -145,6 +147,9 @@ class ExecutionTests(unittest.TestCase):
                               "xvfb": True, "record_build_inputs": True})
             self.assertEqual([row["preparation_mode"] for row in rows],
                              ["fresh-build-once", "ordinary-native"])
+            self.assertEqual([row["receipt_sha256"] for row in rows],
+                             ["verified-receipt", "verified-receipt"])
+            digest.assert_not_called()
 
     def test_hosted_ordinary_route_mismatch_refuses_before_execution(self):
         value = plan()
