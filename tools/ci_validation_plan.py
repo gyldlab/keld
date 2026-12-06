@@ -220,11 +220,19 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
         return {"eligible": False, "reasons": ["no-matching-test-input"], "units": []}
     if selected.get("input_all") or selected.get("input_router") or selected.get("input_ts"):
         failures.append("existing-consumer-fallback")
+    # Only the Rust owner and explicit reader-unit contracts participate in
+    # this target plan. Keep the existing package route when another input
+    # category is active but its relationship to those units is unqualified.
+    for output, active in sorted(selected.items()):
+        if (active and output.startswith("input_")
+                and output not in ("input_rust", "input_registry", "input_all", "input_router", "input_ts")
+                and not output.startswith("input_package_")):
+            failures.append("unmapped-input-output:" + output)
     if ci_inputs.changed_reader_sets(contract, changed):
         failures.append("reader-source-drift")
     uncovered = [path for path in changed if path not in by_path]
     other = ci_inputs.classify(root, uncovered, base=candidate["base_commit"])
-    if any(other.get(key) for key in ("input_rust", "input_all", "input_router", "input_ts")):
+    if any(active for key, active in other.items() if key.startswith("input_")):
         failures.append("uncovered-rust-or-shared-input")
     before, after = _tree(root, candidate["base_commit"]), _tree(root, candidate["tested_commit"])
     # The candidate must not make its own ownership review effective by editing

@@ -146,6 +146,42 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(result["mode"], "reviewed-targets")
         self.assertEqual(result["preserved_router"]["docs"], "true")
 
+    def assert_unqualified_input_category_keeps_package_fallback(self, output):
+        # An additional input category is not part of the reviewed Rust
+        # target contract, even if the changed path has a reviewed owner.
+        self.contract["consumers"].append({
+            "owner": "Additional input consumer",
+            "reader_set": "rust-readers",
+            "inputs": [LEAF],
+            "outputs": [output],
+        })
+        self.contract_base()
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("unmapped-input-output:" + output, self.reasons(result))
+        self.assertEqual(result["preserved_router"], self.router)
+
+    def test_mermaid_input_on_owned_path_keeps_package_fallback(self):
+        self.assert_unqualified_input_category_keeps_package_fallback("input_mermaid")
+
+    def test_hygiene_input_on_owned_path_keeps_package_fallback(self):
+        self.assert_unqualified_input_category_keeps_package_fallback("input_hygiene")
+
+    def test_uncovered_reader_only_input_keeps_package_fallback(self):
+        self.contract["consumers"].append({
+            "owner": "Additional registry reader",
+            "reader_set": "rust-readers",
+            "inputs": ["README.md"],
+            "outputs": ["input_registry"],
+        })
+        self.contract_base()
+        self.edit_leaf()
+        self.write("README.md", "Changed reader input.\n")
+        result = self.build(self.commit("uncovered registry input"))
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("uncovered-rust-or-shared-input", self.reasons(result))
+        self.assertEqual(result["preserved_router"], self.router)
+
     def test_mixed_production_input_keeps_package_fallback(self):
         self.edit_leaf()
         self.write("crates/consumer/src/lib.rs", "pub fn changed_production() {}\n")
