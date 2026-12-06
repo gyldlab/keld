@@ -1,44 +1,33 @@
 # Spec: macOS application-resource origin, bounded delivery and early CSP (GH473)
 
-Status: draft
-Linear: GH-473 (GitHub tracker under #517; KEL-79 reference) · Owner: GYLDLAB / @0monish · Updated: 2026-10-25
+Status: draft Linear: GH-473 (GitHub tracker under #517; KEL-79 reference) · Owner: GYLDLAB / @0monish · Updated: 2026-10-25
 
 **Disposition: proposed, do not merge or implement.** This document makes the
-existing resource decision reviewable. It does not approve changing GH473's
-literal `file://` acceptance criterion or GH499's application main. The user's
+existing resource decision reviewable. It does not approve changing GH473's literal `file://` acceptance criterion or GH499's application main. The user's
 2026-10-25 direction confirms native platform bindings as the destination and
-parks the general Wry replacement/performance program; it is not silently
-interpreted as approval of an application-origin or permission-model change.
+parks the general Wry replacement/performance program; it is not silently interpreted as approval of an application-origin or permission-model change.
 
 Source baseline: `de768dee8c3a9ba512ee862fe1c409a41fac5a1f`.
 
 ## 1. Goal & non-goals
 
-Reach the first genuine draw.io renderer request through a bounded macOS resource
-path: original renderer/assets/preload bytes, actual language-resource XHR 2xx,
-original initialization, original `requestSync('isFullscreen')`, and ultimately
-the existing canonical Host/Guard/Bun route. The proposed resource-origin change
-must be honest, separately approved, and limited to an explicitly admitted local
-Legacy application. Strict behavior and the existing native security boundaries
+Reach the first genuine draw.io renderer request through a bounded macOS resource path: original renderer/assets/preload bytes, actual language-resource XHR 2xx,
+original initialization, original `requestSync('isFullscreen')`, and ultimately the existing canonical Host/Guard/Bun route. The proposed resource-origin change
+must be honest, separately approved, and limited to an explicitly admitted local Legacy application. Strict behavior and the existing native security boundaries
 do not weaken.
 
 **Native destination:** `keld-wv` owns its platform contract. On macOS the engine is
 Apple WKWebView, currently constructed through Wry and ultimately through direct
 `objc2` bindings. Wry is an interim adapter, not a browser engine or an authority
-owner. This slice may reuse its HTTP response conversion only behind a
-qualified bounded native request-entry gate (§4.5); the public Wry request
-callback alone is not that gate. It must not leak Wry request/responder types into the manifest, app facade, canonical
-IPC, source identity, or navigation-generation contract. General backend removal
+owner. This slice may reuse its HTTP response conversion only behind a qualified bounded native request-entry gate (§4.5); the public Wry request
+callback alone is not that gate. It must not leak Wry request/responder types into the manifest, app facade, canonical IPC, source identity, or navigation-generation contract. General backend removal
 and same-engine performance comparison are explicitly parked in
 [GH1193](https://github.com/gyldlab/keld/issues/1193) and
 [GH1194](https://github.com/gyldlab/keld/issues/1194), not predecessors of this MVP.
 
-Non-goals: a Wry fork, WebKit fork/private preferences, broad file access, a
-loopback server, XHR status shims, renderer/preload rewrites, fake sender URLs,
-new IPC transport, a second manifest parser or document-generation mint,
-unapproved edits to other owners' branches, persistent-origin migration,
-arbitrary remote/subframe resource authority, service workers, media Range
-support, or complete-app/edit/save/Electron-parity claims from a standalone probe.
+Non-goals: a Wry fork, WebKit fork/private preferences, broad file access, a loopback server, XHR status shims, renderer/preload rewrites, fake sender URLs,
+new IPC transport, a second manifest parser or document-generation mint, unapproved edits to other owners' branches, persistent-origin migration,
+arbitrary remote/subframe resource authority, service workers, media Range support, or complete-app/edit/save/Electron-parity claims from a standalone probe.
 
 ## 2. Spec refs
 
@@ -79,10 +68,8 @@ support, or complete-app/edit/save/Electron-parity claims from a standalone prob
 | Public handler registration for file/http/https throws; custom registration succeeds | No supported file-subresource response interception was established. This is a bounded tested limitation, not a universal impossibility theorem. |
 | Wry 0.56.1 constructs NSHTTPURLResponse from Rust status and headers, but buffers request bodies before its public callback | Response metadata is reusable; bounded ingress is not established by this callback. Qualify the native entry gate in §4.5 before selecting the adapter. |
 
-The existing failed `loadSimulatedRequest` main-response experiment is a real
-WKWebView API experiment, not a simulator. It does not intercept the unchanged
-relative subresource request. No further broad loader matrix is a prerequisite;
-reopen that direction only with a concrete supported mechanism and a falsifier.
+The existing failed `loadSimulatedRequest` main-response experiment is a real WKWebView API experiment, not a simulator. It does not intercept the unchanged
+relative subresource request. No further broad loader matrix is a prerequisite; reopen that direction only with a concrete supported mechanism and a falsifier.
 
 ## 3. Acceptance criteria (binary, each becomes a test)
 
@@ -100,14 +87,23 @@ reopen that direction only with a concrete supported mechanism and a falsifier.
 | R10 | Cancellation/destruction releases request/body reservations exactly once; no response to stopped/reused native task or replacement document | Retain/double-release a charged response or reuse a stopped task; bounded-state/canary oracle fails |
 | R11 | Bun restart alone preserves the surviving native document/resource identity while old role-bound IPC remains retired | Rotate native document on Bun restart, replay an old request, or retarget its reply; preservation/revocation test fails |
 | R12 | Genuine original `el:rendererReq` passes canonical decoding and final Guard, enters actual Bun once, and replies only to its live original document | Missing grant, foreign source or revocation before final handoff produces zero Bun entries/effects; remove one final check and require RED |
-| R13 | Actual native request entry admits only GET with no body/stream and bounds URL/header conversion and aggregate request retention before Host-owned copying, stream reads or application callback admission | Through that native entry send oversized POST/body-stream and URL/header cases; independent pre-callback copy/read/reservation counters must remain within approved budgets, no forbidden body is read, and a subsequent valid GET succeeds. Moving the gate only into the public Wry callback must make this test fail |
+| R13 | Actual native request entry admits only GET with no body/stream and bounds URL/header conversion and aggregate request retention before Host-owned copying, stream reads or application callback admission | [R13 negative control](#r13-negative-control) |
 | R14 | Scheme-handler registration on the configuration precedes WKWebView construction, and construction precedes the first load; a real custom-resource GET succeeds through that handler | Move only registration after construction while keeping it before navigation; the ordering assertion must fail and the existing view must not be credited with the later registration |
-| R15 | The resolved response header emits every explicit allow/deny directive in §4.6, before parsing; object, child-frame and form targets have zero forbidden delivery/effects while an admitted resource succeeds | Change only the corresponding directive to admit the controlled target; its independent native delivery/effect observer must change. For forms, separately omit form-action while keeping default-src none; the test must detect the loss of the form restriction |
+| R15 | The resolved response header emits every explicit allow/deny directive in §4.6, before parsing; object, child-frame and form targets have zero forbidden delivery/effects while an admitted resource succeeds | [R15 negative control](#r15-negative-control) |
 
-R02 is already demonstrated only in the standalone fixture. R04–R08 have partial
-synthetic native evidence, not a product pass. No row closes from a screenshot,
-API availability, unit test, or process exit code alone. R05's request-type
-qualification and R12's composed product effects are still open.
+R02 is already demonstrated only in the standalone fixture. R04–R08 have partial synthetic native evidence, not a product pass. No row closes from a screenshot,
+API availability, unit test, or process exit code alone. R05's request-type qualification and R12's composed product effects are still open.
+
+### R13 negative control
+
+Through that native entry send oversized POST/body-stream and URL/header cases; independent pre-callback copy/read/reservation counters must
+remain within approved budgets, no forbidden body is read, and a subsequent valid GET succeeds. Moving the gate only into the public Wry
+callback must make this test fail
+
+### R15 negative control
+
+Change only the corresponding directive to admit the controlled target; its independent native delivery/effect observer must change. For
+forms, separately omit form-action while keeping default-src none; the test must detect the loss of the form restriction
 
 ## 4. Design
 
@@ -122,40 +118,28 @@ qualification and R12's composed product effects are still open.
 | GH484/GH467 | Approved page/preload method exposure; app-world last hop alone does not authenticate earlier page intent |
 | GH540/GH552/Core | Canonical bounded request + current native/role stamp + exact grant → final Bun handoff; resource success grants nothing |
 
-The Host owns root handles and immutable policy. File reads remain Host work, not
-Bun code execution. The native UI executor serializes document state and response
-delivery. Resource work owns its file descriptors/buffers until completion or
-quiescence. WebKit owns rendering and its content-process crash domain. A Bun
-crash is not a WebView document replacement. These facts remain identical when
-the interim Wry call site is later replaced by direct native bindings.
+The Host owns root handles and immutable policy. File reads remain Host work, not Bun code execution. The native UI executor serializes document state and response
+delivery. Resource work owns its file descriptors/buffers until completion or quiescence. WebKit owns rendering and its content-process crash domain. A Bun
+crash is not a WebView document replacement. These facts remain identical when the interim Wry call site is later replaced by direct native bindings.
 
 ### 4.2 Proposed origin and application migration
 
 Register the Host-owned application resource scheme on the exact
 `WKWebViewConfiguration` **before constructing its WKWebView**, then navigate
-that view. Registration merely before first navigation is insufficient: the
-initializer copies the configuration, and later mutations do not configure the
-already-created view. Keep the handler retained through native task retirement.
-Use a separately minted unguessable authority for each admitted
-WebView document/load scope. The exact scheme spelling must reconcile with
-GH471's proposed host-owned scheme table before approval; no live table is claimed.
-Do not copy the probe's `keld-mvp` spelling into a second registry. GH471's general
-Bun `protocol.handle` producer and Zettlr matrix remain next-milestone work: this
+that view. Registration merely before first navigation is insufficient: the initializer copies the configuration, and later mutations do not configure the
+already-created view. Keep the handler retained through native task retirement. Use a separately minted unguessable authority for each admitted
+WebView document/load scope. The exact scheme spelling must reconcile with GH471's proposed host-owned scheme table before approval; no live table is claimed.
+Do not copy the probe's `keld-mvp` spelling into a second registry. GH471's general Bun `protocol.handle` producer and Zettlr matrix remain next-milestone work: this
 MVP needs only one owned fixed built-in resource-scheme reservation.
 
-The descriptor binds the source snapshot, Host/WebView lifetime, native load
-context, admitted main entry and original query. The authority is a locator, not
-a credential, and is never sufficient to authorize another receiving WebView.
-Never compare generic custom `URL.origin == "null"` strings as authority.
+The descriptor binds the source snapshot, Host/WebView lifetime, native load context, admitted main entry and original query. The authority is a locator, not
+a credential, and is never sufficient to authorize another receiving WebView. Never compare generic custom `URL.origin == "null"` strings as authority.
 
-GH499 makes one disclosed semantic adaptation with three narrow changes: keep
-physical `codeDir`/`codeUrl` for file behavior; load the Host-admitted resource
-entry with original query; validate the actual sender against that entry plus
-native document eligibility. Renderer HTML, mxUtils, ElectronApp and preload
+GH499 makes one disclosed semantic adaptation with three narrow changes: keep physical `codeDir`/`codeUrl` for file behavior; load the Host-admitted resource
+entry with original query; validate the actual sender against that entry plus native document eligibility. Renderer HTML, mxUtils, ElectronApp and preload
 bytes stay unchanged. Do not call the full adapted desktop app unmodified.
 
-Initial scope is an explicitly disposable local editor document. It makes no
-persistent-storage continuity promise across replacement or launch. Preserve
+Initial scope is an explicitly disposable local editor document. It makes no persistent-storage continuity promise across replacement or launch. Preserve
 the existing KEL-135 dev store choice; do not silently replace the production
 profile policy. Importer/exporter windows, restored documents and persistent
 origin migration require separate scoped approval; they are not faked as working.
@@ -485,7 +469,7 @@ native R14/R15 receipts must include the actual SDK/Xcode and OS/WebKit versions
 |---|---|
 | [WebKit WKWebView.h](https://github.com/WebKit/WebKit/blob/f98a24d3a0de080403308f736a0ff589645fd097/Source/WebKit/UIProcess/API/Cocoa/WKWebView.h), commit `f98a24d3a0de080403308f736a0ff589645fd097`, initializer documentation | Construction copies configuration; changing the original configuration later does not configure that existing view. Source contract, not a fresh OS ordering test. |
 | [WebKit WKWebViewConfiguration.h](https://github.com/WebKit/WebKit/blob/f98a24d3a0de080403308f736a0ff589645fd097/Source/WebKit/UIProcess/API/Cocoa/WKWebViewConfiguration.h), same commit, setURLSchemeHandler | Public handler registration is available from macOS 10.13/iOS 11.0 and refuses internally handled schemes. This is source API availability, not the missing exact installed SDK build. |
-| [Apple configuration](https://developer.apple.com/documentation/webkit/wkwebviewconfiguration) and [scheme registration](https://developer.apple.com/documentation/webkit/wkwebviewconfiguration/seturlschemehandler(_:forurlscheme:)) | Current official discovery URLs. This pass could retrieve only the JavaScript shell, not their documentation bodies; substantive registration/copy claims use the pinned public headers above and the separately scoped native receipt. |
+| [Apple configuration][apple-wkwebview-config] and [scheme registration][apple-wkwebview-scheme] | Current official discovery URLs. This pass could retrieve only the JavaScript shell, not their documentation bodies; substantive registration/copy claims use the pinned public headers above and the separately scoped native receipt. |
 | [Wry native scheme handler](https://github.com/tauri-apps/wry/blob/14be44842747a62c4110bd982f61f6c1acd705c3/src/wkwebview/class/url_scheme_handler.rs), tag `wry-v0.56.1` → commit `14be44842747a62c4110bd982f61f6c1acd705c3` | Builds native HTTP response status/headers, but copies/drains request input before the public callback; §4.5's earlier gate is necessary. |
 | [WebKit response conversion](https://github.com/WebKit/WebKit/blob/f98a24d3a0de080403308f736a0ff589645fd097/Source/WebCore/platform/network/cocoa/ResourceResponseCocoa.mm), commit `f98a24d3a0de080403308f736a0ff589645fd097` | Source-level native response/status distinction. It does not identify the installed Apple file-denial branch. |
 | [WebKit custom-scheme change](https://github.com/WebKit/WebKit/commit/f2a07be9fb7478e9b44a6ed50a7b9f07b8c793b1), commit `f2a07be9fb7478e9b44a6ed50a7b9f07b8c793b1` (2026-09-04) | Same-custom-scheme no-CORS handling motivates receiving-view/authority checks; inclusion in the installed Apple binary is unknown. No installed vulnerability is claimed. |
@@ -510,3 +494,6 @@ development documentation is not pinned 0.56.1 authority. Installed WebKit
 source/patch mapping, exact SDK build and precise internal file-denial branch
 remain unknown. No private API, global access grant or universal impossibility
 claim fills those gaps.
+
+[apple-wkwebview-config]: https://developer.apple.com/documentation/webkit/wkwebviewconfiguration
+[apple-wkwebview-scheme]: https://developer.apple.com/documentation/webkit/wkwebviewconfiguration/seturlschemehandler(_:forurlscheme:)
