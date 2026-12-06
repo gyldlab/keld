@@ -73,9 +73,11 @@ relative subresource request. No further broad loader matrix is a prerequisite; 
 - **When:** Native commit and sender identity are observed.
 - **Then:** Native committed URL and sender URL are truthful and match the admitted custom entry; original file expectation remains separately classified as changed
 - **Negative control:**
-  - **Single fault:** Apply one of the existing mutations described in Expected RED, in isolation.
-  - **At-risk precondition:** A native load and its source object.
-  - **Expected RED:** Forge a file sender, foreign authority, or same text URL with a foreign source object; no admission
+  - **Single fault:** Change only one identity condition: the file-sender claim, the authority, or the source object while the URL text stays the same.
+  - **At-risk precondition:** Observe native commit and sender identity for the load under test.
+  - **Expected RED:** The refusal assertion fails if any of the three identity mismatches is admitted.
+
+With the checks intact, each mismatch is refused. The valid baseline is the matching native and sender identity in Then.
 
 ### AC-4: Retained source (R04)
 
@@ -163,9 +165,11 @@ relative subresource request. No further broad loader matrix is a prerequisite; 
 - **When:** The request reaches the canonical request path.
 - **Then:** Genuine original `el:rendererReq` passes canonical decoding and final Guard, enters actual Bun once, and replies only to its live original document
 - **Negative control:**
-  - **Single fault:** Apply one of the existing mutations described in Expected RED, in isolation.
-  - **At-risk precondition:** The genuine original renderer request.
-  - **Expected RED:** Missing grant, foreign source or revocation before final handoff produces zero Bun entries/effects; remove one final check and require RED
+  - **Single fault:** Omit one final check at a time, as in the original R12 control.
+  - **At-risk precondition:** Exercise the existing missing-grant, foreign-source, or pre-handoff revocation case for the check under test.
+  - **Expected RED:** The zero-entry or zero-effect assertion fails for the affected case.
+
+With the checks intact, each of those three cases produces zero Bun entries and effects. The valid baseline enters Bun once and replies only to its live original document.
 
 ### AC-13: Native intake (R13)
 
@@ -196,6 +200,9 @@ relative subresource request. No further broad loader matrix is a prerequisite; 
   - **Single fault:** The existing one-site mutation in the [R15 negative control](#r15-negative-control).
   - **At-risk precondition:** A main document served through the selected origin.
   - **Expected RED:** The observable in the [R15 negative control](#r15-negative-control) fails.
+
+R02 is already demonstrated only in the standalone fixture. R04–R08 have partial synthetic native evidence, not a product pass. No row closes from a screenshot,
+API availability, unit test, or process exit code alone. R05's request-type qualification and R12's composed product effects are still open.
 
 ### R13 negative control
 
