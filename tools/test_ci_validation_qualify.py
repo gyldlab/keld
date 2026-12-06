@@ -1,6 +1,7 @@
 """Independent Git and native-report fixtures for qualification comparisons."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,11 +14,27 @@ import ci_validation_receipt as outcomes
 import ci_validation_run as native
 
 
+def repository_git_environment_names(root):
+    return subprocess.check_output(
+        ["git", "rev-parse", "--local-env-vars"], cwd=root, text=True
+    ).splitlines()
+
+
 class QualificationTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="keld-tia-qualification-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        # Git hooks can export repository-local variables. Keep every Git
+        # subprocess in this fixture, including calls by the tested code,
+        # independent of the caller's repository and restore on cleanup.
+        self.enterContext(mock.patch.dict(os.environ))
+        for name in repository_git_environment_names(self.root):
+            os.environ.pop(name, None)
+        os.environ.update({
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+        })
         self.git("init", "-q")
         self.git("config", "maintenance.auto", "false")
         self.git("config", "user.name", "ordinary fixture")
@@ -138,6 +155,53 @@ class QualificationTests(unittest.TestCase):
         read.assert_called_once_with(path)
         self.assertEqual(observed["suites"], inventory["rust-suites"])
         self.assertEqual(observed["compiler_inputs"], compiler)
+
+
+class QualificationFixtureIsolationTests(unittest.TestCase):
+    def test_temporary_repository_isolated_from_caller_and_environment_restored(self):
+        with tempfile.TemporaryDirectory(prefix="keld-tia-caller-") as temporary:
+            caller = Path(temporary).resolve()
+            worktree = caller / "worktree"
+            worktree.mkdir()
+            names = repository_git_environment_names(caller)
+            # Never point a negative-control fixture at the real repository.
+            environment = dict(os.environ)
+            for name in names:
+                environment.pop(name, None)
+            environment.update({
+                "GIT_DIR": str(caller / "caller.git"),
+                "GIT_WORK_TREE": str(worktree),
+                "GIT_INDEX_FILE": str(caller / "caller.index"),
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "user.name",
+                "GIT_CONFIG_VALUE_0": "disposable caller",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "KELD_QUALIFICATION_FIXTURE_CONTROL": "preserved",
+            })
+
+            class Probe(QualificationTests):
+                def runTest(self):
+                    self.assertFalse(set(names).intersection(os.environ))
+                    self.assertEqual(
+                        os.environ["KELD_QUALIFICATION_FIXTURE_CONTROL"], "preserved")
+                    self.assertTrue((self.root / ".git").is_dir())
+                    # Also exercise a subprocess which does not use self.git().
+                    top = subprocess.check_output(
+                        ["git", "rev-parse", "--show-toplevel"],
+                        cwd=self.root, text=True).strip()
+                    self.assertEqual(Path(top).resolve(), self.root.resolve())
+                    self.assertEqual(self.git("rev-parse", "HEAD"), self.identity["commit"])
+
+            with mock.patch.dict(os.environ, environment, clear=True):
+                original = dict(os.environ)
+                result = unittest.TestResult()
+                Probe("runTest").run(result)
+                self.assertEqual(dict(os.environ), original)
+                self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+            self.assertFalse((caller / "caller.git").exists())
+            self.assertFalse((caller / "caller.index").exists())
+            self.assertEqual(list(worktree.iterdir()), [])
 
 
 if __name__ == "__main__":
