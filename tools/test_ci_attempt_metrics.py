@@ -59,10 +59,32 @@ class AttemptMetricTests(unittest.TestCase):
         attempt = report["attempts"][0]
         self.assertEqual(attempt["observed_runner_seconds"], 780)
         self.assertEqual(attempt["observed_parallel_wall_seconds"], 540)
+        self.assertEqual(attempt["observed_runner_active_wall_seconds"], 480)
         self.assertEqual(attempt["observed_queued_seconds"], 120)
         self.assertEqual(report["latest_time_to_ci_required_seconds"], 540)
         self.assertTrue(report["first_attempt_ci_required_success_observed"])
         self.assertEqual(attempt["timing_anomalies"], 0)
+
+    def test_active_wall_unions_nested_touching_and_separate_intervals(self):
+        rows = page(
+            job(1, "build", 0, 10, 80),
+            job(2, "test", 0, 20, 30),
+            job(3, "docs", 0, 80, 100),
+            job(4, "final", 100, 130, 140),
+            job(5, "not run", 0, 100, 130, conclusion="skipped"),
+        )
+        attempt = analyse_run(run(), {1: [rows]})["attempts"][0]
+        self.assertEqual(attempt["observed_runner_seconds"], 110)
+        self.assertEqual(attempt["observed_parallel_wall_seconds"], 140)
+        self.assertEqual(attempt["observed_runner_active_wall_seconds"], 100)
+
+    def test_active_wall_distinguishes_no_observations_from_zero_duration(self):
+        skipped = page(job(1, "not run", 0, 1, 2, conclusion="skipped"))
+        attempt = analyse_run(run(), {1: [skipped]})["attempts"][0]
+        self.assertIsNone(attempt["observed_runner_active_wall_seconds"])
+        instantaneous = page(job(2, "instant", 0, 2, 2))
+        attempt = analyse_run(run(), {1: [instantaneous]})["attempts"][0]
+        self.assertEqual(attempt["observed_runner_active_wall_seconds"], 0)
 
     def test_rerun_carryover_job_does_not_become_negative_queue_or_new_work(self):
         initial = page(

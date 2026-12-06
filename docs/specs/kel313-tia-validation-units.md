@@ -473,6 +473,11 @@ Any later dependency addition must be reviewed explicitly.
 Product runtime budgets do not change.
 Measure execution counts, active runner work, native job launches, and planner/verifier overhead separately.
 Exclude provider waiting. Count each avoided execution once.
+The offline attempt report records `observed_runner_active_wall_seconds` as the
+union of the observed runner execution intervals for each attempt. This measure
+excludes gaps with no observed execution. It is distinct from summed runner
+execution seconds and does not establish a critical path, billed minutes, or
+processor time. Failed attempts remain part of the measurement record.
 A 1000x claim requires comparable complete traces with at most 0.1 percent residual work, including overhead.
 UNKNOWN: The production speedup before implementation and qualification.
 
