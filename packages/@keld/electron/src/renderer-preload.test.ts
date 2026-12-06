@@ -57,53 +57,64 @@ async function captureCreateRequest(
     process.platform === "win32"
       ? undefined
       : mkdtempSync(join(tmpdir(), "krp"));
-  if (root !== undefined) chmodSync(root, 0o700);
-  const endpoint =
-    root === undefined ? freshWin32AppLinkPipe() : join(root, "a.s");
-  const reader = new FrameReader();
-  const drain = new DrainSignal();
-  let resolveOpen: (socket: Bun.Socket<undefined>) => void = () => undefined;
-  const opened = new Promise<Bun.Socket<undefined>>((resolveOpenPromise) => {
-    resolveOpen = resolveOpenPromise;
-  });
-  let resolveClosed: () => void = () => undefined;
-  const closed = new Promise<void>((resolveClosedPromise) => {
-    resolveClosed = resolveClosedPromise;
-  });
-  const listener = Bun.listen<undefined>({
-    unix: endpoint,
-    socket: {
-      binaryType: "uint8array",
-      open(socket) {
-        resolveOpen(socket);
-      },
-      data(_socket, data) {
-        reader.push(data);
-      },
-      drain() {
-        drain.fire();
-      },
-      error(_socket, error) {
-        reader.end(error);
-      },
-      close() {
-        reader.end(new Error("KELD-IPC-001: GH567 role closed the app-link"));
-        resolveClosed();
-      },
-    },
-  });
-  const roleScript = join(import.meta.dir, "renderer-preload.test-role.ts");
-  const role = Bun.spawn(["bun", roleScript, JSON.stringify(options)], {
-    env: {
-      ...process.env,
-      KELD_APP_LINK: `${endpoint}#${TOKEN_HEX}`,
-      KELD_NATIVE_WINDOW_FACADE: "1",
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  let roleExited = false;
+  let stopListener: (() => void) | undefined;
+  let stopRole: (() => Promise<void>) | undefined;
   try {
+    if (root !== undefined) chmodSync(root, 0o700);
+    const endpoint =
+      root === undefined ? freshWin32AppLinkPipe() : join(root, "a.s");
+    const reader = new FrameReader();
+    const drain = new DrainSignal();
+    let resolveOpen: (socket: Bun.Socket<undefined>) => void = () => undefined;
+    const opened = new Promise<Bun.Socket<undefined>>((resolveOpenPromise) => {
+      resolveOpen = resolveOpenPromise;
+    });
+    let resolveClosed: () => void = () => undefined;
+    const closed = new Promise<void>((resolveClosedPromise) => {
+      resolveClosed = resolveClosedPromise;
+    });
+    const listener = Bun.listen<undefined>({
+      unix: endpoint,
+      socket: {
+        binaryType: "uint8array",
+        open(socket) {
+          resolveOpen(socket);
+        },
+        data(_socket, data) {
+          reader.push(data);
+        },
+        drain() {
+          drain.fire();
+        },
+        error(_socket, error) {
+          reader.end(error);
+        },
+        close() {
+          reader.end(new Error("KELD-IPC-001: GH567 role closed the app-link"));
+          resolveClosed();
+        },
+      },
+    });
+    stopListener = () => {
+      listener.stop(true);
+    };
+    const roleScript = join(import.meta.dir, "renderer-preload.test-role.ts");
+    const role = Bun.spawn([process.execPath, roleScript, JSON.stringify(options)], {
+      env: {
+        ...process.env,
+        KELD_APP_LINK: `${endpoint}#${TOKEN_HEX}`,
+        KELD_NATIVE_WINDOW_FACADE: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    let roleExited = false;
+    stopRole = async () => {
+      if (!roleExited) {
+        role.kill();
+        await role.exited;
+      }
+    };
     const socket = await withIoDeadline(opened, APP_LINK_IO_DEADLINE_MS);
     const writer = new WriteQueue(socket, drain);
     const next = () =>
@@ -192,12 +203,15 @@ async function captureCreateRequest(
     expect(reader.bufferedBytes()).toBe(0);
     return requestBytes;
   } finally {
-    if (!roleExited) {
-      role.kill();
-      await role.exited;
+    try {
+      await stopRole?.();
+    } finally {
+      try {
+        stopListener?.();
+      } finally {
+        if (root !== undefined) rmSync(root, { recursive: true, force: true });
+      }
     }
-    listener.stop(true);
-    if (root !== undefined) rmSync(root, { recursive: true, force: true });
   }
 }
 
