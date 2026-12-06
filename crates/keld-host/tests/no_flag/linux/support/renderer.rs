@@ -312,7 +312,7 @@ impl HeldRendererRequest {
                         // The release channel wakes an idle accept immediately; the poll
                         // only bounds observation of a newly queued connection.
                         match release_rx.recv_timeout(RENDERER_IO_POLL) {
-                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
                             Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
                         }
                     }
