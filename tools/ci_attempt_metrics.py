@@ -50,6 +50,27 @@ def _elapsed(start, end):
     return round((end - start).total_seconds(), 3)
 
 
+def _active_wall_seconds(jobs):
+    """Union of observed execution intervals, not the workflow critical path."""
+    intervals = sorted(
+        (_timestamp(job["started_at"], "job.started_at"),
+         _timestamp(job["completed_at"], "job.completed_at"))
+        for job in jobs
+    )
+    if not intervals:
+        return None
+    start, end = intervals[0]
+    total = dt.timedelta()
+    for next_start, next_end in intervals[1:]:
+        if next_start <= end:
+            end = max(end, next_end)
+        else:
+            total += end - start
+            start, end = next_start, next_end
+    total += end - start
+    return round(total.total_seconds(), 3)
+
+
 def _ordered_timestamps(record, prefix):
     created = _timestamp(record.get("created_at"), f"{prefix}.created_at")
     started = _timestamp(record.get("started_at"), f"{prefix}.started_at")
@@ -232,6 +253,7 @@ def _attempt_summary(number, pages, run_id, head_sha, seen_before,
             for job in jobs
         ),
         "observed_parallel_wall_seconds": wall,
+        "observed_runner_active_wall_seconds": _active_wall_seconds(valid),
         "observed_queued_seconds": round(
             sum(item["queued_seconds"] for item in valid), 3
         ),
@@ -324,6 +346,9 @@ def analyse_run(run, jobs_pages_by_attempt):
             "jobs API lacks the complete workflow dependency graph; observed "
             "parallel wall time is NOT a proven critical-path DAG",
             "sum of observed runner execution seconds is NOT billed runner-minutes",
+            "runner active wall time is the union of observed execution intervals; "
+            "it excludes gaps without observed execution, not the queue of every job, "
+            "and is not a proven critical path",
             "timestamp-inconsistent rerun records are retained but excluded "
             "from that attempt's work/queue totals; attribution unknown",
             "jobs created before the latest rerun or with unavailable rerun "
