@@ -366,6 +366,10 @@ no fingerprint or parsed case set is carried across independent executions.
 The planner also retains the complete existing package fallback when a reviewed
 whole-file target plan qualifies. A comparison that modifies the ownership
 registry cannot activate its new review status for that same comparison.
+An active input category outside the reviewed Rust owner and reader-unit
+contracts prevents local target precision. An uncovered changed path with
+any active input obligation also retains the package route. The original
+router outputs remain unchanged.
 `just ci-validation-execute --local-reviewed-targets` with explicit comparison
 identities executes the recomputed qualified local library or integration
 targets, including registered reader targets, and verifies their native suite
