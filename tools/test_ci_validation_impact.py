@@ -1,0 +1,91 @@
+"""Positive-only dependency graph contracts."""
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+import ci_validation_impact as impact
+
+
+class ImpactTests(unittest.TestCase):
+    def test_reverse_closure_preserves_transitive_and_cyclic_consumers(self):
+        edges = [("a", "b"), ("b", "c"), ("c", "a"), ("d", "a"), ("unrelated", "e")]
+        self.assertEqual(impact.reverse_closure(["c"], edges), ["a", "b", "c", "d"])
+
+    def test_relative_import_candidates_are_not_resolution_claims(self):
+        tracked = {"packages/x/a.ts", "packages/x/a.js", "packages/x/a/index.ts",
+                   "packages/y/b.ts", "packages/x/types.ts"}
+        source = "packages/x/main.ts"
+        self.assertEqual(impact.literal_candidates(source, "./a.ts", tracked), ["packages/x/a.ts"])
+        self.assertEqual(impact.literal_candidates(source, "./a", tracked),
+                         ["packages/x/a.js", "packages/x/a.ts", "packages/x/a/index.ts"])
+        self.assertEqual(impact.literal_candidates(source, "../y/b.ts", tracked), ["packages/y/b.ts"])
+        self.assertEqual(impact.literal_candidates(source, "@keld/api", tracked), [])
+        self.assertEqual(impact.literal_candidates(source, "../../../outside.ts", tracked), [])
+
+    def test_process_helper_filename_is_positive_text_evidence(self):
+        tracked = {"packages/x/main.test.ts", "packages/x/role.ts", "packages/y/role.ts"}
+        self.assertEqual(impact.filename_mentions("packages/x/main.test.ts",
+                         'await runRole("role.ts");', tracked), ["packages/x/role.ts"])
+
+    def test_bun_scanner_must_match_the_manifest_pin(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = "packages/@keld/a/package.json"
+            path = root / manifest
+            path.parent.mkdir(parents=True)
+            path.write_text('{"packageManager":"bun@1.4.4"}', encoding="utf-8")
+            with mock.patch.object(impact.subprocess, "check_output",
+                                   return_value=json.dumps({"version": "1.4.4", "rows": {}}).encode()):
+                self.assertEqual(impact.bun_graph(root, {manifest})["version"], "1.4.4")
+            with mock.patch.object(impact.subprocess, "check_output",
+                                   return_value=json.dumps({"version": "1.4.3", "rows": {}}).encode()):
+                with self.assertRaisesRegex(ValueError, "differs from the package-manager pins"):
+                    impact.bun_graph(root, {manifest})
+
+    def test_native_observations_require_same_candidate_and_distinct_platform(self):
+        identity = {"commit": "fixture"}
+        evidence = {"job": {"candidate": identity, "platform": "macos-latest"},
+                    "packages": {"a": {"receipt": {"outcomes": {"passed": [
+                        {"binary_id": "a", "test_name": "ordinary"}]}},
+                        "build_inputs": {"suites": {
+                            "a": {"status": "observed", "direct_inputs": {
+                                "status": "observed", "tracked_inputs": {"src/lib.rs": "hash"}}},
+                            "b": {"status": "observed", "direct_inputs": {"status": "unavailable"}}
+                        }}}}}
+        log = mock.Mock()
+        with mock.patch.object(impact.hosted, "logged_execution", return_value=evidence):
+            observed, unavailable = impact.receipt_edges(identity, [log], {"src/lib.rs"})
+            self.assertEqual(observed[0]["passed_cases"], ["ordinary"])
+            self.assertEqual(unavailable[0]["binary_id"], "b")
+            with self.assertRaisesRegex(ValueError, "duplicate native platform"):
+                impact.receipt_edges(identity, [log, log], {"src/lib.rs"})
+            with self.assertRaisesRegex(ValueError, "another candidate"):
+                impact.receipt_edges({"commit": "other"}, [log], {"src/lib.rs"})
+            with self.assertRaisesRegex(ValueError, "candidate tree"):
+                impact.receipt_edges(identity, [log], set())
+
+    def test_join_positive_readers_imports_and_native_identities(self):
+        paths = ["crates/a/src/lib.rs", "packages/@keld/api/helper.ts"]
+        dirs = {"a": "crates/a", "b": "crates/b", "c": "crates/c"}
+        edges = [{"consumer": "b", "input": "a"}, {"consumer": "c", "input": "b"}]
+        targets = [{"package": "a", "source": paths[0]}]
+        bun = {"edges": [{"consumer": "packages/@keld/api/a.ts", "input": paths[1]},
+                         {"consumer": "packages/@keld/api/a.test.ts", "input": "packages/@keld/api/a.ts"}]}
+        native = [{"platform": "macos-latest", "package": "a", "binary_id": "a",
+                   "inputs": [paths[0]], "passed_cases": ["ordinary"]}]
+        contract = {"consumers": [{"owner": "registered source reader", "inputs": ["crates/*"],
+                                    "outputs": ["input_rust"], "reader_set": "a"}],
+                    "reader_sets": {"a": {"patterns": ["tools/*"]}}}
+        report = impact.explain(paths, dirs, edges, targets, bun, native, contract)
+        self.assertEqual(report["possible_cargo_consumers"], ["a", "b", "c"])
+        self.assertEqual(report["possible_bun_test_files"], ["packages/@keld/api/a.test.ts"])
+        self.assertEqual(report["observed_native_input_matches"][0]["passed_cases"], ["ordinary"])
+        self.assertEqual(report["declared_reader_matches"][0]["paths"], [paths[0]])
+        self.assertTrue(report["absence_is_not_independence"])
+
+
+if __name__ == "__main__":
+    unittest.main()
