@@ -20,13 +20,17 @@ For the complete verification gate, also install:
 
 | Tool | Purpose |
 |---|---|
-| Python 3.9+ | Standard-library session verification; Windows workspace mutation requires final CPython 3.9.20+, 3.10.15+, 3.11.10+, 3.12.4+ or 3.13+ within Python 3; `python` on Windows, `python3` elsewhere |
+| CPython (exact version in [`.python-version`](../../.python-version)) | Standard-library development and CI verification; put this interpreter on PATH as `python` on Windows and `python3` elsewhere |
 | `just` | Runs the checked-in gate recipes; 1.55.0 or later (`cargo install just --locked`) |
 | `cargo-nextest` | Workspace test runner (`cargo install cargo-nextest --locked`) |
 | `cargo-deny` | Supply-chain checks (`cargo install cargo-deny --locked`) |
 | Docker-compatible engine | Runs the digest-pinned Mermaid renderer when changed Mermaid inputs select it in `just ci`, or for `just ci-full` |
 
-Use the pinned Rust toolchain and **Bun 1.4.2 for the full workspace gate**, matching
+Install the exact CPython version in `.python-version` before running the full
+verification gate; hosted Python jobs use the same exact version, checked by CI policy. Check `python --version`
+on Windows or `python3 --version` elsewhere.
+
+Use the pinned Rust toolchain and **Bun 1.4.4 for the full workspace gate**, matching
 CI and the exact Linux strict-fixture assertion. Record the selected version/revision;
 a demo observed with Bun 1.4.2 is separate evidence. The
 [quick-start prerequisites](README.md#prerequisites) also explain Linux trusted-checkout
@@ -147,8 +151,8 @@ Recipes are grouped by developer task and lifecycle stage:
     follow [Run the current demo](README.md#run-the-current-demo) using
     `keld create → doctor → dev`.
 - **Fast edit loop (rapid local feedback):**
-  - `just fmt-check`: verifies Rust code formatting without touching files (fast check).
-  - `just fmt`: formats Rust files in place (**modifies tracked source files**).
+  - `just fmt-check`: verifies Rust and JS/TS formatting and generated freshness without touching files (fast check).
+  - `just fmt`: normalizes Rust, then generates, formats JS/TS and restamps transport (**modifies source files**).
   - `just clippy`: runs workspace lints with warnings treated as errors (`-D warnings`).
   - Scoped tests: `cargo nextest run -p <crate> -- <filter>` runs focused tests without
     the full suite overhead.
@@ -166,6 +170,9 @@ Recipes are grouped by developer task and lifecycle stage:
     `just product-status-test`: renders the Markdown view from the canonical TSV ledger.
   - `just doc-placeholders-check` · `just doc-placeholders-test`: enforces that no template
     placeholders reach checked-in prose.
+  - `just spec-structure` · `just spec-structure-test`: enforces the spec standard in
+    [`.agents/specs.md`](../../.agents/specs.md): size caps, layout, stable IDs, links and
+    the landed-file ratchet.
   - `just mermaid-check` · `just mermaid-test` · `just mermaid-render-check`: validates
     Mermaid diagrams and renders SVG assets via container.
 - **Managed worktrees & session helpers:**
@@ -194,8 +201,8 @@ Recipes are grouped by developer task and lifecycle stage:
 | Recipe | Primary fallback | Filesystem impact | Cost | Notes |
 |---|---|---|---|---|
 | `just hello` | `cargo run -p keld-host --bin keld-host -- --hello` | Writes `target/` artifacts | Moderate | Diagnostic window only; not the app-session demo |
-| `just fmt-check` | `cargo fmt --all --check` then `tools/fmt_included.sh test` and `--check` | None (read-only) | Fast | Fails on unformatted code |
-| `just fmt` | `cargo fmt --all` then `tools/fmt_included.sh` | **Modifies tracked files** | Fast | Overwrites unformatted Rust files in place |
+| `just fmt-check` | `just js-fmt-check`, then `cargo fmt --all --check`, `tools/fmt_included.sh test` and `--check` | None (read-only) | Fast | Fails on unformatted code |
+| `just fmt` | `cargo fmt --all`, `tools/fmt_included.sh`, then `just js-fmt` | **Modifies source files** | Fast | Normalizes Rust before generation, native JS/TS formatting and final restamping |
 | `just clippy` | `cargo clippy --workspace --all-targets -- -D warnings` | Writes `target/` artifacts | Moderate | Warnings treated as errors |
 | `just test` | `cargo nextest run --workspace --profile ci` (Linux: `xvfb-run -a`; partial fallback: `cargo test --workspace`, on headless Linux `xvfb-run -a cargo test --workspace`) | Writes `target/` artifacts | Heavy | Nextest enforces zero retries; Linux host suite requires virtual display (`xvfb-run -a`); raw `cargo test` is partial fallback |
 | `just doc` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | Writes `target/doc/` | Moderate | Builds rustdoc without dependencies |
@@ -224,8 +231,8 @@ policy statement, **not** an executable raw substitute:
 | `just` target | Raw alternative or availability |
 |---|---|
 | `just hello` | `cargo run -p keld-host --bin keld-host -- --hello` |
-| `just fmt` | `cargo fmt --all` then `tools/fmt_included.sh` |
-| `just fmt-check` | `cargo fmt --all --check` then `tools/fmt_included.sh test` and `tools/fmt_included.sh --check` |
+| `just fmt` | `cargo fmt --all`, `tools/fmt_included.sh`, then `just js-fmt` |
+| `just fmt-check` | `just js-fmt-check`, then `cargo fmt --all --check`, `tools/fmt_included.sh test` and `tools/fmt_included.sh --check` |
 | `just clippy` | `cargo clippy --workspace --all-targets -- -D warnings` |
 | `just test` | `cargo nextest run --workspace --profile ci` (Linux requires virtual display: `xvfb-run -a cargo nextest run --workspace --profile ci`) |
 | `just doc` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` |
@@ -441,7 +448,7 @@ is the process of record. Condensed:
    Then grep the codebase; a surprising amount already exists.
 2. **Spec gate** — bigger than a bug fix and no approved spec? Write one from
    [`docs/agents/spec-template.md`](../agents/spec-template.md) into
-   `docs/specs/<kebab-name>.md` and stop for human approval. Implementation starts only
+   `docs/specs/<id>-<slug>.md` under [`.agents/specs.md`](../../.agents/specs.md) and stop for human approval. Implementation starts only
    at `Status: approved`. Existing specs in `docs/specs/` are examples of the required
    shape, not implicit approval for a new implementation. Bug fixes skip the spec but
    not the regression test.
@@ -610,9 +617,11 @@ absolute directory/file paths fit the conservative 247/259 UTF-16-unit support c
 including atomic replacement names. A refusal identifies the path: use a shorter real
 primary checkout, preserving the session identity and evidence. This applies even on
 hosts configured for longer paths; arbitrary child paths have their own limits.
-Workspace mutation also requires the patched final CPython versions listed above so
-`mkdtemp` creates private scratch even below a shared parent. Unsupported runtimes
-refuse before writes; use a supported final CPython and retain existing session data.
+Workspace mutation on Windows separately admits only patched final CPython runtimes
+(3.9.20+, 3.10.15+, 3.11.10+, 3.12.4+ or 3.13+ within Python 3) so `mkdtemp` creates
+private scratch even below a shared parent. This existing safety floor is not the
+development-toolchain pin. Unsupported runtimes refuse before writes; use the
+pinned final CPython and retain existing session data.
 Very long primary checkout paths can still exceed native socket limits; use a shorter
 real primary path for those suites. Each run streams output and retains at most 4 MiB per stdout/stderr
 tail by default; `--log-limit-mib` accepts 1–64 per stream before the `--` separator.
