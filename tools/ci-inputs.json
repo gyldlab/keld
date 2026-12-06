@@ -1,6 +1,6 @@
 {
   "schema": "keld.ci-inputs/v2",
-  "owner": "tools/ci_inputs.py (invoked only by tools/ci_changes.sh); stateless schema v2, GH-1275",
+  "owner": "tools/ci_inputs.py (shared by the router and typed validation planner); stateless schema v2, GH-1275",
   "known_inputs": [
     "AGENTS.md",
     "CLAUDE.md",
@@ -627,5 +627,140 @@
       "docs/specs/kel53-full-package-activation.md"
     ]
   },
-  "rust_package_documentation_contract": "Each listed document is read only as text by its package's own #[cfg(test)] code (keld-update: include_str! in src/records/tests.rs), so no reverse dependent compiles or reads it. A diff whose only matching paths are these documents selects that package without Cargo reverse dependents (#624); any other input of the same package keeps the expansion."
+  "rust_package_documentation_contract": "Each listed document is read only as text by its package's own #[cfg(test)] code (keld-update: include_str! in src/records/tests.rs), so no reverse dependent compiles or reads it. A diff whose only matching paths are these documents selects that package without Cargo reverse dependents (#624); any other input of the same package keeps the expansion.",
+  "rust_test_inputs": {
+    "schema": "keld.rust-test-inputs/v1",
+    "families": [
+      {
+        "id": "core-handover-quit-deadline",
+        "paths": [
+          "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"
+        ],
+        "guards": [
+          "crates/keld-core/Cargo.toml",
+          "crates/keld-core/build.rs",
+          "crates/keld-core/src/lib.rs",
+          "crates/keld-core/src/app_session.rs",
+          "crates/keld-core/src/app_session/tests.rs",
+          "crates/keld-core/src/app_session/tests/session_handover.rs"
+        ],
+        "owners": [
+          {
+            "package": "keld-core",
+            "target": {
+              "kind": "lib",
+              "name": "keld_core"
+            },
+            "platforms": [
+              "ubuntu-latest",
+              "windows-latest"
+            ]
+          }
+        ],
+        "ownership": {
+          "status": "unresolved",
+          "evidence": "KEL-313: candidate compiled owner is established by app_session.rs cfg(test)/not(keld_core_native_renderer_main), tests.rs include and session_handover.rs Linux/Windows module gate. Complete incoming-owner review and native target reconciliation must be attached before activation."
+        }
+      },
+      {
+        "id": "update-lpac-test-helper",
+        "paths": [
+          "crates/keld-update/src/windows_extraction/lpac_probe.rs"
+        ],
+        "guards": [
+          "crates/keld-update/Cargo.toml",
+          "crates/keld-update/src/lib.rs",
+          "crates/keld-update/src/windows_extraction.rs"
+        ],
+        "owners": [
+          {
+            "package": "keld-update",
+            "target": {
+              "kind": "lib",
+              "name": "keld_update"
+            },
+            "platforms": [
+              "windows-latest"
+            ]
+          }
+        ],
+        "ownership": {
+          "status": "unresolved",
+          "evidence": "KEL-313: candidate compiled owner is established by lib.rs cfg(windows) and windows_extraction.rs cfg(test). Whole library target includes all ordinary callers; an ignored prepared-environment caller remains ignored under its existing policy. Complete incoming-owner review and native target reconciliation must be attached before activation."
+        }
+      },
+      {
+        "id": "runtime-macos-witness",
+        "paths": [
+          "crates/keld-runtime/tests/macos_host_death_guardian/witness.rs"
+        ],
+        "guards": [
+          "crates/keld-runtime/Cargo.toml",
+          "crates/keld-runtime/tests/macos_host_death_guardian.rs"
+        ],
+        "owners": [
+          {
+            "package": "keld-runtime",
+            "target": {
+              "kind": "test",
+              "name": "macos_host_death_guardian"
+            },
+            "platforms": [
+              "macos-latest"
+            ]
+          }
+        ],
+        "ownership": {
+          "status": "unresolved",
+          "evidence": "KEL-313: the integration target has crate-level cfg(target_os = macos) and the exact witness path declaration. Complete incoming-owner review and native target reconciliation must be attached before activation."
+        }
+      }
+    ],
+    "reader_units": {
+      "input_registry": {
+        "units": [
+          {
+            "package": "keld-cli",
+            "target": {
+              "kind": "test",
+              "name": "error_registry"
+            },
+            "platforms": [
+              "ubuntu-latest",
+              "macos-latest",
+              "windows-latest"
+            ]
+          },
+          {
+            "package": "keld-cli",
+            "target": {
+              "kind": "test",
+              "name": "channel_table_scan"
+            },
+            "platforms": [
+              "ubuntu-latest",
+              "macos-latest",
+              "windows-latest"
+            ]
+          },
+          {
+            "package": "keld-cli",
+            "target": {
+              "kind": "test",
+              "name": "channel_id_feature"
+            },
+            "platforms": [
+              "ubuntu-latest",
+              "macos-latest",
+              "windows-latest"
+            ]
+          }
+        ],
+        "ownership": {
+          "status": "unresolved",
+          "evidence": "KEL-313: candidate raw-reader targets for only the admitted whole test files. Reconcile every selected Rust external-read owner before activation. All three platforms are retained; this entry claims no cross-platform reader equivalence."
+        }
+      }
+    }
+  }
 }

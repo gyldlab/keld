@@ -234,7 +234,7 @@ load_workspace_metadata() {
     # every downstream ownership rule compares one slash-form representation.
     workspace_metadata_cache="$(
         cargo metadata --no-deps --format-version 1 |
-            jq '
+            jq -e '
                 def normalize_windows_path:
                     if test("^[A-Za-z]:\\\\|^\\\\\\\\") then gsub("\\\\"; "/")
                     else .
@@ -249,7 +249,10 @@ load_workspace_metadata() {
                     )
                 )
             '
-    )"
+    )" || {
+        echo "ci router: cannot load workspace metadata; refusing to emit a selection" >&2
+        exit 1
+    }
 }
 
 host_dependency_dirs() {
@@ -826,7 +829,8 @@ classify_path() {
         # exercise every conditional lane, otherwise a workflow can introduce a
         # false-green check while skipping the contracts that would expose it.
         .github/workflows/* | tools/ci_changes.sh | tools/ci_changes_test.sh | tools/ci_required.sh | \
-        tools/ci_inputs.py | tools/ci_local.py | tools/test_ci_local.py | tools/ci-inputs.json)
+        tools/ci_inputs.py | tools/ci_local.py | tools/test_ci_local.py | tools/ci-inputs.json | \
+        tools/ci_validation*.py | tools/test_ci_validation*.py)
             mark_all
             ;;
 
@@ -1094,6 +1098,16 @@ classify_local_worktree() {
     result="$( { git diff --no-renames --name-only -z "$base" -- && git ls-files --others --exclude-standard -z; } | classify_stream worktree "$base" "$head")"
     publish "$result"
 }
+
+case "${1:-}" in
+    classify | github | local | host-dirs) ;;
+    *) usage ;;
+esac
+
+# Fill the cache in the owning shell before Git pipelines or command/process
+# substitutions fork readers. Child-shell assignments cannot populate this cache.
+# The same snapshot serves normal classification and unavailable-history fallback.
+load_workspace_metadata
 
 case "${1:-}" in
     classify)
