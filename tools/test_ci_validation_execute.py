@@ -102,6 +102,68 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "existing package route"):
             execute.existing_route_packages(value, "windows-latest")
 
+    def test_reviewed_target_dispatch_checks_native_obligation_and_identity(self):
+        value = plan()
+        fallback = value["units"]
+        unit = {"id": "rust-nextest/alpha/lib/alpha", "kind": "rust-nextest",
+                "package": "alpha", "target": {"kind": "lib", "name": "alpha"},
+                "platforms": ["ubuntu-latest", "windows-latest"]}
+        value.update(mode="reviewed-targets", units=[unit], fallback_units=fallback,
+                     precision={"eligible": True, "reasons": [], "units": [unit]})
+        self.assertEqual(execute.reviewed_units(value, "windows-latest"), [unit])
+        self.assertEqual(execute.reviewed_units(value, "macos-latest"), [])
+        for changed in (
+                dict(unit, id="wrong"),
+                dict(unit, platforms=["macos-latest"]),
+                dict(unit, target={"kind": "lib", "name": ""})):
+            bad = dict(value, units=[changed],
+                       precision={"eligible": True, "reasons": [], "units": [changed]})
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                execute.reviewed_units(bad, "windows-latest")
+        with self.assertRaisesRegex(ValueError, "not a hosted"):
+            execute.execute(Path("."), {}, None, hosted_ordinary=True, local_reviewed_targets=True)
+
+    def test_reviewed_target_native_failure_propagates(self):
+        unit = {"id": "rust-nextest/alpha/test/basic", "package": "alpha",
+                "target": {"kind": "test", "name": "basic"}}
+        identity = {"commit": "fixture"}
+        with patch.object(execute.native, "candidate", return_value=identity), \
+                patch.object(execute.native, "run", return_value=100) as run, \
+                patch.object(execute, "completed_details") as completed:
+            status, entries = execute.run_targets(Path("."), Path("output"), identity, [unit],
+                                                  "windows-latest")
+            self.assertEqual((status, entries), (100, []))
+            run.assert_called_once_with(Path("."), ["--locked", "-p", "alpha", "--test", "basic"],
+                                        output=Path("output/targets/alpha/test/basic"),
+                                        allow_empty=False, xvfb=False)
+            completed.assert_not_called()
+
+    def test_reviewed_target_requires_exact_native_inventory_and_full_projection(self):
+        identity = {"commit": "fixture"}
+        unit = {"id": "rust-nextest/alpha/lib/alpha", "package": "alpha",
+                "target": {"kind": "lib", "name": "alpha"}}
+        expected = {"suites": {("alpha", "lib", "alpha")},
+                    "selected": {("alpha", "ordinary")}, "ignored": set()}
+        receipt = {"outcomes": {"counts": {"passed": 1, "ignored": 0}}, "seconds": {}}
+        with patch.object(execute.native, "candidate", return_value=identity), \
+                patch.object(execute.native, "run", return_value=0) as run, \
+                patch.object(execute, "completed_details",
+                             return_value=(receipt, {"alpha": expected},
+                                           {"receipt_sha256": "verified"})) as completed:
+            status, rows = execute.run_targets(Path("."), Path("output"), identity, [unit],
+                                               "windows-latest", baseline={"alpha": expected})
+            self.assertEqual(status, 0)
+            self.assertEqual(rows[0]["receipt_sha256"], "verified")
+            self.assertEqual(rows[0]["selection"], ["--locked", "-p", "alpha", "--lib"])
+            self.assertFalse(run.call_args.kwargs["allow_empty"])
+            for other in (dict(expected, suites={("alpha::other", "test", "other")}),
+                          dict(expected, selected=set()),
+                          dict(expected, selected={("alpha", "different")})):
+                completed.return_value = (receipt, {"alpha": other}, {"receipt_sha256": "verified"})
+                with self.subTest(inventory=other), self.assertRaises(ValueError):
+                    execute.run_targets(Path("."), Path("output"), identity, [unit],
+                                        "windows-latest", baseline={"alpha": expected})
+
     def test_native_failure_stops_without_completion(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

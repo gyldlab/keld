@@ -14,14 +14,16 @@ import sys
 import time
 
 from ci_validation_execute import (NATIVE_PLATFORMS, completed_details, package_inventory,
-                                   routed_packages, run_packages)
+                                   routed_packages, run_packages, reviewed_units, run_targets)
+import ci_validation_plan as planner
 import ci_validation_run as native
 
 
 SCHEMA = "keld.ci-validation-observation/v1"
 
 
-def observe(root: Path, comparison: dict, output: Path | None, *, xvfb: bool = False) -> int:
+def observe(root: Path, comparison: dict, output: Path | None, *, xvfb: bool = False,
+            local_reviewed_targets: bool = False) -> int:
     started = time.monotonic()
     root = root.resolve()
     platform = NATIVE_PLATFORMS.get(sys.platform)
@@ -44,18 +46,26 @@ def observe(root: Path, comparison: dict, output: Path | None, *, xvfb: bool = F
             or baseline["invocation"]["comparison_plan"]["sha256"] != plan_hash):
         raise ValueError("full observation plan changed")
     plan = json.loads(plan_bytes)
-    names = routed_packages(plan, platform)
-    status, entries = run_packages(root, destination, identity, names,
-                                   xvfb_for=lambda package: xvfb, baseline=inventory)
+    units = (reviewed_units(plan, platform)
+             if local_reviewed_targets and plan["mode"] == "reviewed-targets" else [])
+    if units:
+        status, entries = run_targets(root, destination, identity, units, platform,
+                                      xvfb_for=lambda package: xvfb, baseline=inventory)
+    else:
+        names = routed_packages(planner.conservative_plan(plan), platform)
+        status, entries = run_packages(root, destination, identity, names,
+                                       xvfb_for=lambda package: xvfb, baseline=inventory)
     if status:
         return status
     if native.candidate(root) != identity or native.digest(plan_file) != plan_hash:
         raise ValueError("candidate or plan changed during experiment")
     report = {
-        "schema": SCHEMA, "role": "fresh-full-vs-routed-packages", "advisory_only": True,
+        "schema": SCHEMA, "role": ("fresh-full-vs-local-reviewed-targets" if units
+                                   else "fresh-full-vs-routed-packages"), "advisory_only": True,
         "candidate": identity, "platform": baseline["invocation"]["platform"],
         "plan_sha256": plan_hash, "full_receipt_sha256": details["receipt_sha256"],
-        "full_seconds": baseline["seconds"], "packages": entries,
+        "full_seconds": baseline["seconds"],
+        ("units" if units else "packages"): entries,
         "counts": {"full_passed": baseline["outcomes"]["counts"]["passed"],
                    "routed_passed": sum(row["counts"]["passed"] for row in entries),
                    "full_ignored": baseline["outcomes"]["counts"]["ignored"],
@@ -73,11 +83,14 @@ def main() -> int:
     native.add_comparison_arguments(parser)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--xvfb", action="store_true")
+    parser.add_argument("--local-reviewed-targets", action="store_true",
+                        help="compare fresh reviewed local targets with the complete fresh inventory")
     args = parser.parse_args()
     comparison = native.comparison_from_options(args)
     if comparison is None:
         raise ValueError("explicit candidate comparison is required")
-    return observe(Path.cwd(), comparison, args.output, xvfb=args.xvfb)
+    return observe(Path.cwd(), comparison, args.output, xvfb=args.xvfb,
+                   local_reviewed_targets=args.local_reviewed_targets)
 
 
 if __name__ == "__main__":

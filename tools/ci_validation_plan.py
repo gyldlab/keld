@@ -227,6 +227,12 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
     if any(other.get(key) for key in ("input_rust", "input_all", "input_router", "input_ts")):
         failures.append("uncovered-rust-or-shared-input")
     before, after = _tree(root, candidate["base_commit"]), _tree(root, candidate["tested_commit"])
+    # The candidate must not make its own ownership review effective by editing
+    # the registry in the comparison being qualified.
+    authority = "tools/ci-inputs.json"
+    if (not _regular(before, authority) or not _regular(after, authority)
+            or before[authority] != after[authority]):
+        failures.append("test-input-contract-changed-or-unavailable")
     for family_id in sorted({by_path[path]["id"] for path in covered}):
         family = next(item for item in extension["families"] if item["id"] == family_id)
         matched.append(family_id)
@@ -362,10 +368,20 @@ def build_plan(root: Path, *, base: str, tested: str, event: str,
     return {"schema": SCHEMA, "candidate": candidate, "changed_paths": changed,
             "scope": "rust-nextest-targets", "mode": "reviewed-targets" if precision["eligible"] else "packages",
             "units": precision["units"] if precision["eligible"] else fallback,
+            **({"fallback_units": fallback} if precision["eligible"] else {}),
             "precision": precision,
             "router_source": "existing-router" if _router is None else "internal-fixture",
             "preserved_router": dict(sorted(router.items())),
             "result_reuse": "unsupported"}
+
+
+def conservative_plan(plan: dict) -> dict:
+    """Retain the existing whole-package obligations for non-precision consumers."""
+    if plan["mode"] == "packages":
+        return plan
+    if plan["mode"] != "reviewed-targets" or not isinstance(plan.get("fallback_units"), list):
+        raise ValueError("missing conservative package obligations")
+    return {**plan, "mode": "packages", "units": plan["fallback_units"]}
 
 
 def parse_router(text: str) -> dict:

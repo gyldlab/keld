@@ -125,6 +125,18 @@ class PlanTests(unittest.TestCase):
         })
         self.assertEqual(result["preserved_router"], self.router)
         self.assertEqual(result["result_reuse"], "unsupported")
+        fallback = plan.conservative_plan(result)
+        self.assertEqual(fallback["mode"], "packages")
+        self.assertEqual({u["package"] for u in fallback["units"]},
+                         {"keld-consumer", "keld-owner", "keld-reader"})
+
+    def test_changed_ownership_contract_cannot_supply_new_precision(self):
+        self.edit_leaf()
+        self.contract["rust_test_inputs"]["families"][0]["ownership"]["evidence"] = "Edited review text"
+        self.write_contract()
+        result = self.build(self.commit("changed ownership contract"))
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("test-input-contract-changed-or-unavailable", self.reasons(result))
 
     def test_unrelated_document_preserves_non_rust_router_obligations(self):
         self.edit_leaf()

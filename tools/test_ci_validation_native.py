@@ -338,6 +338,137 @@ class NativeValidationFixture(unittest.TestCase):
               f"full seconds={json.dumps(full['seconds'], sort_keys=True)}; "
               f"target seconds={json.dumps(target['seconds'], sort_keys=True)}")
 
+    def test_reviewed_local_target_plan_runs_exact_native_target_and_preserves_fallback(self):
+        self.write("tools/ci-inputs.json", json.dumps({
+            "schema": "keld.ci-inputs/v2",
+            "known_inputs": ["Cargo.*", "src/*", "tests/*", "tools/*", ".config/*", ".gitignore"],
+            "reader_sets": {"fixture": {"patterns": ["tools/ci_changes.sh"]}},
+            "consumers": [{"owner": "ordinary fixture", "inputs": ["src/*", "tests/*"],
+                           "reader_set": "fixture", "outputs": ["input_rust", "local_test"]}],
+            "rust_test_inputs": {"schema": "keld.rust-test-inputs/v1", "families": [{
+                "id": "independent-integration-test", "paths": ["tests/basic.rs"],
+                "guards": ["Cargo.toml", "src/lib.rs", ".config/nextest.toml"],
+                "owners": [{"package": "tia-native-fixture", "target": {"kind": "test", "name": "basic"},
+                            "platforms": ["ubuntu-latest", "macos-latest", "windows-latest"]}],
+                "ownership": {"status": "reviewed", "evidence": "Independent ordinary fixture target"}
+            }], "reader_units": {}},
+        }))
+        self.write("tools/ci_changes.sh",
+                   "printf '%s\\n' 'rust=true' 'gui=false' "
+                   "'check_os=[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]' "
+                   "'packages=tia-native-fixture' 'ubuntu_packages=tia-native-fixture'\n")
+        self.command("git", "add", "tools")
+        self.command("git", "commit", "-qm", "reviewed independent ordinary fixture contract")
+        base = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(9 + 9, 18); }\n")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "changed independent integration fixture")
+        tested = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        args = ["--compare-base", base, "--compare-tested", tested, "--compare-event", "push"]
+        selected = self.root / "target" / "reviewed-targets"
+        self.command(sys.executable, "-B", str(EXECUTOR), *args, "--local-reviewed-targets",
+                     "--output", str(selected))
+        report = json.loads((selected / "execution.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["role"], "fresh-local-reviewed-targets")
+        self.assertFalse(report["required_check_authority"])
+        self.assertEqual(report["counts"], {"passed": 1, "ignored": 0})
+        self.assertEqual(report["units"][0]["selection"],
+                         ["--locked", "-p", "tia-native-fixture", "--test", "basic"])
+        self.assertEqual(self.passed(self.receipt(selected / "targets/tia-native-fixture/test/basic")),
+                         {"integration"})
+        comparison = self.root / "target" / "reviewed-full-comparison"
+        self.command(sys.executable, "-B", str(OBSERVER), *args, "--local-reviewed-targets",
+                     "--output", str(comparison))
+        result = json.loads((comparison / "observation.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["role"], "fresh-full-vs-local-reviewed-targets")
+        self.assertEqual(result["counts"], {"full_passed": 7, "routed_passed": 1,
+                                            "full_ignored": 1, "routed_ignored": 0})
+        broad = self.root / "target" / "reviewed-default"
+        self.command(sys.executable, "-B", str(EXECUTOR), *args, "--output", str(broad))
+        fallback = json.loads((broad / "execution.json").read_text(encoding="utf-8"))
+        self.assertEqual(fallback["selection_mode"], "conservative-packages")
+        self.assertEqual(fallback["counts"], {"passed": 7, "ignored": 1})
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(1 + 1, 3); }\n")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "failing independent integration fixture")
+        failed_head = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        failed = self.root / "target" / "reviewed-target-failure"
+        result = self.command(sys.executable, "-B", str(EXECUTOR), "--compare-base", base,
+                              "--compare-tested", failed_head, "--compare-event", "push",
+                              "--local-reviewed-targets", "--output", str(failed), check=False)
+        self.assertEqual(result.returncode, 100, result.stdout + result.stderr)
+        self.assertFalse((failed / "execution.json").exists())
+        print(f"Native {sys.platform}: recomputed reviewed target 1/7 with exact fresh full projection; default full route retained")
+
+    def test_reviewed_local_target_plan_retains_cross_package_reader(self):
+        self.write("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
+                   'version = "0.1.0"\nedition = "2021"\n'
+                   '[workspace]\nmembers = ["reader"]\nresolver = "2"\n')
+        self.write("reader/Cargo.toml", '[package]\nname = "ordinary-reader"\n'
+                   'version = "0.1.0"\nedition = "2021"\n')
+        self.write("reader/src/lib.rs", "#[test]\nfn other() { assert_eq!(2 + 2, 4); }\n")
+        self.write("reader/tests/source_scan.rs",
+                   '#[test]\nfn reads_source() { let source = include_str!("../../tests/basic.rs"); '
+                   'assert!(source.contains("fn integration()")); }\n')
+        self.command("cargo", "generate-lockfile", "--offline")
+        platforms = ["ubuntu-latest", "macos-latest", "windows-latest"]
+        self.write("tools/ci-inputs.json", json.dumps({
+            "schema": "keld.ci-inputs/v2",
+            "known_inputs": ["Cargo.*", "src/*", "tests/*", "reader/*", "tools/*", ".config/*", ".gitignore"],
+            "reader_sets": {"fixture": {"patterns": ["tools/ci_changes.sh", "reader/tests/source_scan.rs"]}},
+            "consumers": [{"owner": "ordinary fixture reader", "inputs": ["src/*", "tests/*", "reader/*"],
+                           "reader_set": "fixture", "outputs": ["input_rust", "input_registry", "local_test"]}],
+            "rust_test_inputs": {"schema": "keld.rust-test-inputs/v1", "families": [{
+                "id": "independent-integration-test", "paths": ["tests/basic.rs"],
+                "guards": ["Cargo.toml", "src/lib.rs", ".config/nextest.toml"],
+                "owners": [{"package": "tia-native-fixture", "target": {"kind": "test", "name": "basic"},
+                            "platforms": platforms}],
+                "ownership": {"status": "reviewed", "evidence": "Independent ordinary fixture target"}
+            }], "reader_units": {"input_registry": {
+                "units": [{"package": "ordinary-reader", "target": {"kind": "test", "name": "source_scan"},
+                           "platforms": platforms}],
+                "ownership": {"status": "reviewed", "evidence": "Fixture include_str reader"}
+            }}},
+        }))
+        self.write("tools/ci_changes.sh",
+                   "printf '%s\\n' 'rust=true' 'gui=false' "
+                   "'check_os=[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]' "
+                   "'packages=tia-native-fixture ordinary-reader' "
+                   "'ubuntu_packages=tia-native-fixture ordinary-reader'\n")
+        self.command("git", "add", ".")
+        self.command("git", "commit", "-qm", "ordinary fixture with cross-package source reader")
+        base = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(9 + 9, 18); }\n")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "ordinary integration edit")
+        tested = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        args = ["--compare-base", base, "--compare-tested", tested, "--compare-event", "push"]
+        dest = self.root / "target" / "reader-comparison"
+        self.command(sys.executable, "-B", str(OBSERVER), *args, "--local-reviewed-targets",
+                     "--output", str(dest))
+        report = json.loads((dest / "observation.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["counts"], {"full_passed": 9, "routed_passed": 2,
+                                            "full_ignored": 1, "routed_ignored": 0})
+        self.assertEqual({row["unit"] for row in report["units"]},
+                         {"rust-nextest/tia-native-fixture/test/basic",
+                          "rust-nextest/ordinary-reader/test/source_scan"})
+        self.assertEqual(self.passed(self.receipt(dest / "targets/ordinary-reader/test/source_scan")),
+                         {"reads_source"})
+        self.write("reader/tests/source_scan.rs",
+                   '#[test]\nfn reads_source() { assert!(include_str!("../../tests/basic.rs").contains("integration")); }\n')
+        self.command("git", "add", "reader/tests/source_scan.rs")
+        self.command("git", "commit", "-qm", "reader changed")
+        changed = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        fallback = self.root / "target" / "reader-fallback"
+        self.command(sys.executable, "-B", str(EXECUTOR), "--compare-base", base,
+                     "--compare-tested", changed, "--compare-event", "push",
+                     "--local-reviewed-targets", "--output", str(fallback))
+        result = json.loads((fallback / "execution.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["selection_mode"], "conservative-packages")
+        self.assertEqual(result["counts"], {"passed": 9, "ignored": 1})
+        self.assertIn("reader-source-drift", result["fallback_reasons"])
+        print(f"Native {sys.platform}: fresh 9 versus 2 owner and reader cases; reader drift retains 9")
+
     def test_full_workspace_receipt_records_the_actual_comparison_plan(self):
         # Real Cargo metadata and Git history. The fixture router describes
         # its one ordinary package, not any Keld production route.

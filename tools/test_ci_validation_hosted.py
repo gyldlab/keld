@@ -67,6 +67,12 @@ class HostedObservationTests(unittest.TestCase):
             with self.subTest(edit=edit), self.assertRaises(ValueError):
                 hosted.compare(value, value["preserved_router"])
 
+    def test_reviewed_local_plan_does_not_change_hosted_package_obligations(self):
+        base = fixture_plan()
+        local = dict(base, mode="reviewed-targets", fallback_units=base["units"], units=[])
+        self.assertEqual(hosted.compare(local, local["preserved_router"])["ordinary_commands"],
+                         hosted.compare(base, base["preserved_router"])["ordinary_commands"])
+
     def test_actual_event_and_candidate_forwarding(self):
         plan = fixture_plan()
         env = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": "b" * 40,
