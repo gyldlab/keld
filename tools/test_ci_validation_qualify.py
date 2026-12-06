@@ -1,0 +1,144 @@
+"""Independent Git and native-report fixtures for qualification comparisons."""
+
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+import xml.etree.ElementTree as ET
+
+import ci_validation_qualify as qualify
+import ci_validation_receipt as outcomes
+import ci_validation_run as native
+
+
+class QualificationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="keld-tia-qualification-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.git("init", "-q")
+        self.git("config", "maintenance.auto", "false")
+        self.git("config", "user.name", "ordinary fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.identity = self.commit("initial")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
+
+    def commit(self, content):
+        (self.root / "README.md").write_text(content, encoding="utf-8")
+        self.git("add", "README.md")
+        self.git("commit", "-qm", content)
+        return {"commit": self.git("rev-parse", "HEAD"),
+                "committed_tree": self.git("rev-parse", "HEAD^{tree}"), "dirty": False}
+
+    def bundle(self, label, *, lib=False, case="alpha", identity=None, platform="linux"):
+        directory = self.root / label
+        directory.mkdir()
+        specs = [("fixture", "fixture", "lib", case)]
+        if not lib:
+            specs.append(("fixture::extra", "extra", "test", "beta"))
+        inventory = {"rust-build-meta": {}, "test-count": len(specs), "rust-suites": {}}
+        junit = ET.Element("testsuites", tests=str(len(specs)), errors="0", failures="0")
+        for binary, name, kind, test in specs:
+            inventory["rust-suites"][binary] = {
+                "binary-id": binary, "binary-name": name, "package-name": "fixture",
+                "package-id": "fixture-id", "kind": kind, "build-platform": "target",
+                "status": "listed", "testcases": {test: {
+                    "kind": "test", "ignored": False, "filter-match": {"status": "matches"}}}}
+            suite = ET.SubElement(junit, "testsuite", name=binary, tests="1", errors="0", failures="0")
+            ET.SubElement(suite, "testcase", name=test, classname=binary)
+        (directory / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
+        (directory / "junit.xml").write_bytes(ET.tostring(junit))
+        (directory / "reporting.toml").write_text("fixture", encoding="utf-8")
+        args = ["--profile", "ci", "--tool-config-file", "keld-ci:" + str(directory / "reporting.toml"),
+                "--locked", "-p", "fixture"] + (["--lib"] if lib else [])
+        invocation = {
+            "candidate": identity or self.identity, "platform": {"os": platform},
+            "nextest": "fixture-version", "rustc": "fixture-version", "python": "fixture-version",
+            "profile": "ci", "adapter_sha256": {}, "allow_empty": False,
+            "list_command": ["cargo", "nextest", "list", *args, "--message-format", "json"],
+            "run_command": ["cargo", "nextest", "run", *args, "--no-tests=fail"],
+        }
+        receipt = {"schema": native.SCHEMA, "invocation": invocation, "native_exit_code": 0,
+                   "outcomes": outcomes.reconcile(inventory, ET.tostring(junit), 0),
+                   "artifacts": {name: native.digest(directory / name)
+                                 for name in ("inventory.json", "junit.xml", "reporting.toml")},
+                   "seconds": {}, "reuse": {"admissible": False}}
+        native.write_json(directory / "receipt.json", receipt)
+        return directory
+
+    def test_exact_fresh_target_projection(self):
+        full = self.bundle("full")
+        target = self.bundle("target", lib=True)
+        result = qualify.target_parity(self.root, full, target)
+        self.assertEqual(result["counts"], {"full_passed": 2, "target_passed": 1,
+                                            "outside_target": 1, "target_ignored": 0})
+        self.assertFalse(result["required_check_authority"])
+        self.assertFalse(result["reuse"]["admissible"])
+        with self.assertRaisesRegex(ValueError, "case identity"):
+            qualify.target_parity(self.root, full, self.bundle("different", lib=True, case="another"))
+
+    def test_native_context_or_candidate_mismatch(self):
+        full = self.bundle("full")
+        with self.assertRaisesRegex(ValueError, "different candidate or native context"):
+            qualify.target_parity(self.root, full, self.bundle("os", lib=True, platform="win32"))
+        identity = self.commit("changed")
+        with self.assertRaisesRegex(ValueError, "different candidate or native context"):
+            qualify.target_parity(self.root, full, self.bundle("candidate", lib=True, identity=identity))
+        invalid = dict(identity, committed_tree="0" * 40)
+        with self.assertRaisesRegex(ValueError, "tree disagrees"):
+            qualify.observation(self.root, self.bundle("wrong-tree", identity=invalid))
+
+    def test_actual_report_bytes_and_commands_are_reconciled(self):
+        full = self.bundle("full")
+        target = self.bundle("target", lib=True)
+        (target / "junit.xml").write_text("changed", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "report changed"):
+            qualify.target_parity(self.root, full, target)
+        target = self.bundle("wrong-command", lib=True)
+        path = target / "receipt.json"
+        value = qualify.read_json(path)
+        value["invocation"]["list_command"].remove("--lib")
+        path.write_text(json.dumps(value), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "discovery and execution"):
+            qualify.target_parity(self.root, full, target)
+
+    def test_input_observations_never_admit_reuse_even_when_equal(self):
+        first = self.bundle("first", lib=True)
+        same = self.bundle("same", lib=True)
+        equal = qualify.input_comparison(self.root, first, same)
+        self.assertEqual(equal["observed_differences"], [])
+        self.assertEqual(equal["changed_tracked_paths"], [])
+        self.assertFalse(equal["reuse"]["admissible"])
+        changed = self.bundle("changed", lib=True, identity=self.commit("changed"))
+        result = qualify.input_comparison(self.root, first, changed)
+        self.assertEqual(result["changed_tracked_paths"], ["README.md"])
+        self.assertIn("candidate", result["observed_differences"])
+        self.assertEqual(result["reuse"]["decision"], "fresh-required")
+
+    def test_observation_consumes_verified_native_documents(self):
+        directory = self.bundle("recorded", lib=True)
+        path = directory / "receipt.json"
+        value = qualify.read_json(path)
+        inventory = qualify.read_json(directory / "inventory.json")
+        compiler = {"schema": qualify.build_inputs.SCHEMA, "reuse": {"admissible": False},
+                    "suites": {key: {"package": suite["package-name"],
+                                      "kind": suite["kind"], "binary_name": suite["binary-name"]}
+                               for key, suite in inventory["rust-suites"].items()}}
+        native.write_json(directory / "build-inputs.json", compiler)
+        value["invocation"]["build_input_observation"] = True
+        value["artifacts"]["build-inputs.json"] = native.digest(directory / "build-inputs.json")
+        path.write_text(json.dumps(value), encoding="utf-8")
+        with mock.patch.object(qualify, "read_json", wraps=qualify.read_json) as read:
+            observed = qualify.observation(self.root, directory)
+        read.assert_called_once_with(path)
+        self.assertEqual(observed["suites"], inventory["rust-suites"])
+        self.assertEqual(observed["compiler_inputs"], compiler)
+
+
+if __name__ == "__main__":
+    unittest.main()

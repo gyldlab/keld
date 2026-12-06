@@ -1,0 +1,107 @@
+"""Ordinary compiler input observation and fresh preparation contracts."""
+
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import ci_validation_build_inputs as inputs
+import ci_validation_run as native
+
+
+class BuildInputTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="keld build inputs ")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        for args in (("init", "-q"), ("config", "maintenance.auto", "false"),
+                     ("config", "user.name", "fixture"), ("config", "user.email", "fixture@example.invalid"),
+                     ("config", "commit.gpgsign", "false")):
+            self.git(*args)
+        (self.root / "src").mkdir()
+        self.source = self.root / "src" / "source file.rs"
+        self.source.write_text("ordinary fixture", encoding="utf-8")
+        (self.root / ".gitignore").write_text("target/\n", encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "fixture")
+        self.target = self.root / "target"
+        self.target.mkdir()
+        self.binary = self.target / "fixture"
+        self.binary.write_bytes(b"ordinary binary fixture")
+        self.dependency = self.target / "fixture.d"
+        self.dependency.write_text(
+            "target/fixture.d: src/source\\ file.rs target/generated.rs\n"
+            "# env-dep:FIXTURE_VARIABLE=value-not-to-be-recorded\n", encoding="utf-8")
+
+    def git(self, *args):
+        subprocess.check_call(["git", *args], cwd=self.root)
+
+    def inventory(self):
+        return {"rust-build-meta": {"target-directory": str(self.target)}, "test-count": 1,
+                "rust-suites": {"fixture": {
+                    "binary-id": "fixture", "binary-name": "fixture", "package-name": "fixture",
+                    "binary-path": str(self.binary), "kind": "lib", "status": "listed",
+                    "testcases": {"ordinary": {"kind": "test", "ignored": False,
+                                                "filter-match": {"status": "matches"}}}}}}
+
+    def observe(self):
+        return inputs.observe(self.root, json.dumps(self.inventory()).encode())
+
+    def test_real_tracked_source_bytes_and_unqualified_inputs(self):
+        observed = self.observe()
+        suite = observed["suites"]["fixture"]
+        self.assertEqual(suite["status"], "observed")
+        self.assertEqual(suite["binary_sha256"], inputs.file_digest(self.binary))
+        self.assertEqual(suite["direct_inputs"]["tracked_inputs"],
+                         {"src/source file.rs": inputs.file_digest(self.source)})
+        self.assertEqual(suite["direct_inputs"]["untracked_input_count"], 1)
+        self.assertEqual(suite["direct_inputs"]["environment_record_count"], 1)
+        self.assertNotIn("value-not-to-be-recorded", json.dumps(observed))
+        self.assertFalse(observed["reuse"]["admissible"])
+        self.source.write_text("different input", encoding="utf-8")
+        self.binary.write_bytes(b"different fixture")
+        changed = inputs.compare_direct_inputs(observed, self.observe(), ["src/source file.rs", "README.md"])
+        self.assertEqual(changed["changed_binary_bytes"], ["fixture"])
+        self.assertEqual(changed["changed_direct_input_observations"], ["fixture"])
+        self.assertEqual(changed["observed_changed_path_matches"], {"fixture": ["src/source file.rs"]})
+        self.assertEqual(changed["unmatched_changed_paths"], ["README.md"])
+        self.assertTrue(changed["absence_is_not_independence"])
+        self.assertFalse(changed["reuse"]["admissible"])
+
+    def test_missing_or_wrong_depinfo_does_not_prove_empty_inputs(self):
+        self.dependency.write_text("another.d: src/source\\ file.rs\n", encoding="utf-8")
+        row = self.observe()["suites"]["fixture"]
+        self.assertEqual(row["direct_inputs"]["status"], "unavailable")
+        self.dependency.unlink()
+        row = self.observe()["suites"]["fixture"]
+        self.assertEqual(row["direct_inputs"]["status"], "unavailable")
+        before = self.observe()
+        self.binary.write_bytes(b"changed executable with no dependency file")
+        comparison = inputs.compare_direct_inputs(before, self.observe(), [])
+        self.assertEqual(comparison["changed_binary_bytes"], ["fixture"])
+        self.assertEqual(comparison["unavailable_suites"], ["fixture"])
+
+    def test_rustc_make_word_subset(self):
+        target, paths, count = inputs.dep_info_rule(
+            "target/file\\ name.d: src/a.rs src/file\\ name.rs \\\n src/dollar$$.rs\n"
+            "# env-dep:VAR=ignored\n")
+        self.assertEqual(target, "target/file name.d")
+        self.assertEqual(paths, ["src/a.rs", "src/file name.rs", "src/dollar$.rs"])
+        self.assertEqual(count, 1)
+        for value in ("", "no-rule", "file.d: ", "file.d: $(VAR)", "a b: src/a.rs",
+                      "file.d: src/a.rs: src/b.rs"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                inputs.dep_info_rule(value)
+
+    def test_unsupported_build_once_selection_is_not_accepted(self):
+        for selection in (["--workspace"], ["--locked", "-p", "fixture", "-E", "all()"],
+                          ["--locked", "-p", "fixture", "--partition", "slice:1/2"],
+                          ["--locked", "-p", "a", "-p", "b"]):
+            self.assertFalse(native.build_once_selection(selection))
+        self.assertTrue(native.build_once_selection(["--locked", "--workspace"]))
+        self.assertTrue(native.build_once_selection(["--locked", "-p", "fixture", "--lib"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

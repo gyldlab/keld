@@ -1,0 +1,803 @@
+"""Opt-in native qualification on an isolated, dependency-free Rust fixture.
+
+Run on the real OS with the pinned Nextest installed. This is not product
+acceptance, an execution omission rule, or a reusable result receipt.
+"""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+WRAPPER = Path(__file__).with_name("ci_validation_run.py").resolve()
+OBSERVER = Path(__file__).with_name("ci_validation_observe.py").resolve()
+EXECUTOR = Path(__file__).with_name("ci_validation_execute.py").resolve()
+EXPECTED = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta"}
+RUST_SOURCE = """
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn alpha() {
+        assert!(std::env::var_os("KELD_TIA_FIXTURE_FAIL").is_none());
+    }
+    #[test]
+    fn beta() { assert_eq!(2 + 2, 4); }
+    #[test]
+    fn gamma() { assert_eq!(3 + 3, 6); }
+    #[test]
+    fn delta() { assert_eq!(4 + 4, 8); }
+    #[test]
+    fn epsilon() { assert_eq!(5 + 5, 10); }
+    #[test]
+    fn zeta() { assert_eq!(6 + 6, 12); }
+    #[test]
+    #[ignore]
+    fn ignored() { assert_eq!(7 + 7, 14); }
+}
+"""
+
+
+class NativeValidationFixture(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="keld-tia-native-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.env = dict(os.environ)
+        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "KELD_TIA_FIXTURE_FAIL"):
+            self.env.pop(key, None)
+        self.env.update({
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "CARGO_TARGET_DIR": str(self.root / "target"),
+            "CARGO_NET_OFFLINE": "true",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        })
+        self.write("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
+                   'version = "0.1.0"\nedition = "2021"\n')
+        self.write("src/lib.rs", RUST_SOURCE)
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(8 + 8, 16); }\n")
+        self.write(".config/nextest.toml", "[profile.ci]\nretries = 0\n")
+        self.write(".gitignore", "target/\n")
+        self.command("cargo", "generate-lockfile", "--offline")
+        self.command("git", "init", "-q")
+        self.command("git", "config", "maintenance.auto", "false")
+        for key, value in (("user.name", "native-fixture"), ("user.email", "native-fixture@example.invalid"),
+                           ("commit.gpgsign", "false")):
+            self.command("git", "config", key, value)
+        self.command("git", "add", ".")
+        self.command("git", "commit", "-qm", "fixture")
+
+    def write(self, name, content):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8", newline="\n")
+
+    def command(self, *args, extra=None, check=True):
+        result = subprocess.run(args, cwd=self.root, env=self.env | (extra or {}),
+                                text=True, encoding="utf-8", errors="replace",
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        if check:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
+    def invoke(self, name, *selection, extra=None, check=True):
+        destination = self.root / "target" / name
+        result = self.command(sys.executable, "-B", str(WRAPPER), "--locked",
+                              *selection, "--output", str(destination), extra=extra, check=check)
+        return destination, result
+
+    def receipt(self, destination):
+        value = json.loads((destination / "receipt.json").read_text(encoding="utf-8"))
+        self.assertTrue(value["outcomes"]["complete"])
+        self.assertFalse(value["reuse"]["admissible"])
+        self.assertEqual(value["native_exit_code"], 0)
+        self.assertEqual(value["invocation"]["platform"]["os"], sys.platform)
+        return value
+
+    @staticmethod
+    def passed(value):
+        return {entry["test_name"] for entry in value["outcomes"]["passed"]}
+
+    def test_real_full_and_slice_union(self):
+        destination, result = self.invoke("full-\U0001f600", "-p", "tia-native-fixture", "--lib", "--serial",
+                                          extra={"PYTHONIOENCODING": "ascii:strict"})
+        self.assertIn(r"full-\U0001f600", result.stdout)
+        full = self.receipt(destination)
+        self.assertEqual(self.passed(full), {"tests::" + name for name in EXPECTED})
+        self.assertEqual(full["outcomes"]["counts"]["ignored"], 1)
+        self.assertEqual(full["outcomes"]["counts"]["selected"], 6)
+        union = set()
+        sizes = []
+        for index in range(1, 4):
+            destination, _ = self.invoke(f"slice-{index}", "-p", "tia-native-fixture", "--lib",
+                                         "--serial", "--partition", f"slice:{index}/3")
+            receipt = self.receipt(destination)
+            cases = self.passed(receipt)
+            self.assertEqual(len(cases), receipt["outcomes"]["counts"]["passed"])
+            self.assertFalse(union & cases)
+            union |= cases
+            sizes.append(len(cases))
+        self.assertEqual(union, self.passed(full))
+        self.assertEqual(sizes, [2, 2, 2])
+        print(f"Native {sys.platform}: full 6; slices {sizes}; exact disjoint union; one ignored")
+
+    def test_fresh_partition_batch_compiles_once_and_executes_all_cases(self):
+        tool = WRAPPER.with_name("ci_validation_partitions.py")
+        full_path, _ = self.invoke("batch-full", "-p", "tia-native-fixture")
+        full = self.receipt(full_path)
+        dest = self.root / "target" / "batch"
+        self.command(sys.executable, "-B", str(tool), "-p", "tia-native-fixture",
+                     "--slices", "3", "--output", str(dest))
+        report = json.loads((dest / "execution.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["counts"], {"passed": 7, "ignored": 1})
+        self.assertEqual(report["preparation"],
+                         {"cargo_metadata_invocations": 1, "native_build_preparations": 1})
+        self.assertEqual(report["candidate"], full["invocation"]["candidate"])
+        union = set()
+        for row in report["slices"]:
+            path = dest / row["slice"] / "receipt.json"
+            receipt = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), row["receipt_sha256"])
+            self.assertEqual(receipt["native_exit_code"], 0)
+            self.assertIn("--binaries-metadata", receipt["run_command"])
+            cases = {(item["binary_id"], item["test_name"]) for item in receipt["outcomes"]["passed"]}
+            self.assertFalse(union & cases)
+            union |= cases
+        self.assertEqual(union, {(row["binary_id"], row["test_name"]) for row in full["outcomes"]["passed"]})
+        self.assertFalse(report["reuse"]["admissible"])
+        failed = self.root / "target" / "batch-failure"
+        result = self.command(sys.executable, "-B", str(tool), "-p", "tia-native-fixture",
+                              "--slices", "3", "--output", str(failed),
+                              extra={"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)
+        self.assertEqual(result.returncode, 100, result.stdout + result.stderr)
+        self.assertFalse((failed / "execution.json").exists())
+        empty = self.root / "target" / "batch-empty-slice"
+        result = self.command(sys.executable, "-B", str(tool), "-p", "tia-native-fixture",
+                              "--lib", "--slices", "8", "--output", str(empty), check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((empty / "execution.json").exists())
+        self.assertFalse(list(empty.glob("slice-*/receipt.json")))
+        invalid = self.root / "target" / "batch-invalid-target"
+        result = self.command(sys.executable, "-B", str(tool), "-p", "tia-native-fixture",
+                              "--test", "", "--slices", "3", "--output", str(invalid), check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(invalid.exists())
+
+    def test_real_integration_selection_and_failure(self):
+        destination, _ = self.invoke("integration", "-p", "tia-native-fixture", "--test", "basic")
+        self.assertEqual(self.passed(self.receipt(destination)), {"integration"})
+        destination, result = self.invoke("failure", "-p", "tia-native-fixture", "--lib", "--serial",
+                                          "-E", "test(=tests::alpha)",
+                                          extra={"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)
+        self.assertEqual(result.returncode, 100, result.stdout + result.stderr)
+        self.assertFalse((destination / "receipt.json").exists())
+        failure = json.loads((destination / "failure.json").read_text(encoding="utf-8"))
+        self.assertEqual(failure["native_exit_code"], result.returncode)
+        print(f"Native {sys.platform}: integration 1; failure {result.returncode}; no success receipt")
+
+    def test_real_empty_package_preserves_native_no_tests_policy(self):
+        # An explicitly empty invocation is not a passing test case.
+        self.write("src/lib.rs", "pub fn arithmetic() -> u32 { 2 + 2 }\n")
+        self.write("tests/basic.rs", "// Empty integration target.\n")
+        self.command("git", "add", "src/lib.rs", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "ordinary empty package")
+        destination, _ = self.invoke("empty-package", "-p", "tia-native-fixture",
+                                     "--allow-empty")
+        receipt = self.receipt(destination)
+        self.assertEqual(receipt["outcomes"]["counts"]["selected"], 0)
+        self.assertEqual(receipt["outcomes"]["counts"]["passed"], 0)
+        self.assertEqual(receipt["outcomes"]["counts"]["ignored"], 0)
+        self.assertEqual(receipt["outcomes"]["passed"], [])
+        self.assertEqual(receipt["outcomes"]["undiscovered_suites"], [])
+        self.assertTrue(receipt["invocation"]["allow_empty"])
+        refused, result = self.invoke("empty-package-refused", "-p", "tia-native-fixture",
+                                      check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((refused / "receipt.json").exists())
+        print(f"Native {sys.platform}: empty package 0 selected, 0 passed; explicit policy preserved")
+
+    def test_fresh_build_once_preserves_full_native_case_identity_and_input_bytes(self):
+        normal_path, _ = self.invoke("build-normal", "-p", "tia-native-fixture", "--record-build-inputs")
+        normal = self.receipt(normal_path)
+        prepared_path, _ = self.invoke("build-once", "-p", "tia-native-fixture", "--build-once")
+        prepared = self.receipt(prepared_path)
+        self.assertEqual(normal["outcomes"], prepared["outcomes"])
+        self.assertEqual(prepared["outcomes"]["counts"]["passed"], 7)
+        self.assertEqual(prepared["outcomes"]["counts"]["ignored"], 1)
+        self.assertEqual(prepared["invocation"]["preparation"]["mode"], "fresh-build-once")
+        self.assertIn("--list-type", prepared["invocation"]["preparation"]["build_command"])
+        self.assertIn("--binaries-metadata", prepared["invocation"]["run_command"])
+        for name in ("cargo-metadata.json", "binaries.json", "build-inputs.json"):
+            self.assertEqual(prepared["artifacts"][name],
+                             hashlib.sha256((prepared_path / name).read_bytes()).hexdigest())
+        normal_inputs = json.loads((normal_path / "build-inputs.json").read_text(encoding="utf-8"))
+        prepared_inputs = json.loads((prepared_path / "build-inputs.json").read_text(encoding="utf-8"))
+        self.assertEqual(normal_inputs, prepared_inputs)
+        observed = prepared_inputs["suites"]
+        self.assertEqual(len(observed), 2)
+        self.assertTrue(all(row["status"] == "observed" for row in observed.values()))
+        self.assertTrue(all(row["direct_inputs"]["status"] == "observed" for row in observed.values()))
+        all_paths = {path for row in observed.values() for path in row["direct_inputs"]["tracked_inputs"]}
+        self.assertEqual(all_paths, {"src/lib.rs", "tests/basic.rs"})
+        qualification = self.command(sys.executable, "-B", str(WRAPPER.with_name("ci_validation_qualify.py")),
+                                     "inputs", str(normal_path), str(prepared_path))
+        compared = json.loads(qualification.stdout)
+        self.assertEqual(compared["observed_differences"], [])
+        self.assertEqual(compared["compiler_input_comparison"]["changed_binary_bytes"], [])
+        self.assertFalse(compared["reuse"]["admissible"])
+        failed, result = self.invoke("prepared-failure", "-p", "tia-native-fixture", "--build-once",
+                                     extra={"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)
+        self.assertEqual(result.returncode, 100, result.stderr)
+        self.assertFalse((failed / "receipt.json").exists())
+        print(f"Native {sys.platform}: fresh prepared build, 7 ordinary cases, one ignored; native failure 100")
+
+    def test_fresh_compiler_input_change_maps_actual_test_binaries(self):
+        before_path, _ = self.invoke("inputs-before", "-p", "tia-native-fixture", "--record-build-inputs")
+        before = self.receipt(before_path)
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(9 + 9, 18); }\n")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "ordinary fixture input change")
+        after_path, _ = self.invoke("inputs-after", "-p", "tia-native-fixture", "--record-build-inputs")
+        after = self.receipt(after_path)
+        self.assertEqual(before["outcomes"], after["outcomes"])
+        self.assertNotEqual(before["invocation"]["candidate"], after["invocation"]["candidate"])
+        tool = WRAPPER.with_name("ci_validation_qualify.py")
+        result = self.command(sys.executable, "-B", str(tool), "inputs", str(before_path), str(after_path))
+        comparison = json.loads(result.stdout)
+        observed = comparison["compiler_input_comparison"]
+        self.assertEqual(comparison["changed_tracked_paths"], ["tests/basic.rs"])
+        self.assertEqual(observed["observed_changed_path_matches"],
+                         {"tia-native-fixture::basic": ["tests/basic.rs"]})
+        self.assertIn("tia-native-fixture::basic", observed["changed_direct_input_observations"])
+        self.assertEqual(observed["unavailable_suites"], [])
+        self.assertFalse(comparison["reuse"]["admissible"])
+        self.assertEqual(comparison["reuse"]["decision"], "fresh-required")
+
+    def test_real_split_binary_and_slices_reconcile_full_fresh_inventory(self):
+        # Independent arithmetic fixture representing two separately scheduled
+        # ordinary test binaries. Every baseline case must execute again across
+        # the split invocations. This does not qualify a product GUI suite.
+        self.write("tests/partition_fixture.rs", "\n".join(
+            f"#[test]\nfn item_{i}() {{ assert_eq!({i} + 1, {i+1}); }}" for i in range(6))
+            + "\n#[test]\n#[ignore]\nfn later() { assert_eq!(1 + 1, 2); }\n")
+        self.command("git", "add", "tests/partition_fixture.rs")
+        self.command("git", "commit", "-qm", "ordinary split fixture")
+        full_path, _ = self.invoke("split-full", "-p", "tia-native-fixture")
+        full = self.receipt(full_path)
+        identities = lambda rows: {(row["binary_id"], row["test_name"]) for row in rows}
+        expected = identities(full["outcomes"]["passed"])
+        expected_ignored = identities(full["outcomes"]["ignored"])
+        self.assertEqual(len(expected), 13)
+        self.assertEqual(len(expected_ignored), 2)
+
+        ordinary_path, _ = self.invoke("split-ordinary", "-p", "tia-native-fixture",
+                                       "-E", "!binary(=partition_fixture)", "--allow-empty")
+        ordinary = self.receipt(ordinary_path)
+        union = identities(ordinary["outcomes"]["passed"])
+        ignored = identities(ordinary["outcomes"]["ignored"])
+        self.assertEqual(len(union), 7)
+        self.assertEqual(len(ordinary["outcomes"]["undiscovered_suites"]), 1)
+        self.assertEqual(len(ignored), 1)
+        sizes = []
+        for shard in range(1, 4):
+            path, _ = self.invoke(f"split-slice-{shard}", "-p", "tia-native-fixture",
+                                  "--test", "partition_fixture", "--serial",
+                                  "--partition", f"slice:{shard}/3")
+            receipt = self.receipt(path)
+            cases = identities(receipt["outcomes"]["passed"])
+            self.assertFalse(union & cases)
+            union |= cases
+            ignored |= identities(receipt["outcomes"]["ignored"])
+            sizes.append(len(cases))
+            self.assertEqual(receipt["invocation"]["candidate"], full["invocation"]["candidate"])
+        self.assertEqual(sizes, [2, 2, 2])
+        self.assertEqual(union, expected)
+        self.assertEqual(ignored, expected_ignored)
+        self.assertEqual(ordinary["invocation"]["candidate"], full["invocation"]["candidate"])
+        print(f"Native {sys.platform}: full 13 vs ordinary 7 + slices {sizes}; "
+              "exact fresh union; 2 distinct ignored cases; no reuse")
+
+    def test_changed_ordinary_target_matches_fresh_full_execution(self):
+        # This is a measurement of an independently specified ordinary fixture.
+        # Neither the old receipt nor the narrow run replaces a full run.
+        old_path, _ = self.invoke("comparison-old", "--workspace")
+        old = self.receipt(old_path)
+        self.assertEqual(self.passed(old), {"tests::" + name for name in EXPECTED} | {"integration"})
+
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(9 + 9, 18); }\n")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "change one ordinary integration test")
+        changed = self.command("git", "diff", "--name-only", "HEAD^", "HEAD").stdout.splitlines()
+        self.assertEqual(changed, ["tests/basic.rs"])
+
+        full_path, _ = self.invoke("comparison-current-full", "--workspace")
+        full = self.receipt(full_path)
+        target_path, _ = self.invoke("comparison-current-target", "-p", "tia-native-fixture", "--test", "basic")
+        target = self.receipt(target_path)
+        self.assertNotEqual(old["invocation"]["candidate"], full["invocation"]["candidate"])
+        self.assertEqual(full["invocation"]["candidate"], target["invocation"]["candidate"])
+        self.assertFalse(full["invocation"]["candidate"]["dirty"])
+        self.assertEqual(self.passed(full), {"tests::" + name for name in EXPECTED} | {"integration"})
+        self.assertEqual(self.passed(target), {"integration"})
+        full_ids = {(row["binary_id"], row["test_name"]) for row in full["outcomes"]["passed"]}
+        target_ids = {(row["binary_id"], row["test_name"]) for row in target["outcomes"]["passed"]}
+        self.assertEqual(target_ids, {identity for identity in full_ids if identity[1] == "integration"})
+        self.assertEqual(len(full_ids), 7)
+        self.assertEqual(len(target_ids), 1)
+        self.assertEqual(full["outcomes"]["counts"]["ignored"], 1)
+        # Report both actually executed scopes and phase timings, never inferred
+        # runner savings or compatibility of previous results.
+        print(f"Native {sys.platform}: changed ordinary target 1/7; "
+              f"full and target both freshly passed; no reuse; "
+              f"full seconds={json.dumps(full['seconds'], sort_keys=True)}; "
+              f"target seconds={json.dumps(target['seconds'], sort_keys=True)}")
+
+    def test_reviewed_local_target_plan_runs_exact_native_target_and_preserves_fallback(self):
+        self.write("tools/ci-inputs.json", json.dumps({
+            "schema": "keld.ci-inputs/v2",
+            "known_inputs": ["Cargo.*", "src/*", "tests/*", "tools/*", ".config/*", ".gitignore"],
+            "reader_sets": {"fixture": {"patterns": ["tools/ci_changes.sh"]}},
+            "consumers": [{"owner": "ordinary fixture", "inputs": ["src/*", "tests/*"],
+                           "reader_set": "fixture", "outputs": ["input_rust", "local_test"]}],
+            "rust_test_inputs": {"schema": "keld.rust-test-inputs/v1", "families": [{
+                "id": "independent-integration-test", "paths": ["tests/basic.rs"],
+                "guards": ["Cargo.toml", "src/lib.rs", ".config/nextest.toml"],
+                "owners": [{"package": "tia-native-fixture", "target": {"kind": "test", "name": "basic"},
+                            "platforms": ["ubuntu-latest", "macos-latest", "windows-latest"]}],
+                "ownership": {"status": "reviewed", "evidence": "Independent ordinary fixture target"}
+            }], "reader_units": {}},
+        }))
+        self.write("tools/ci_changes.sh",
+                   "printf '%s\\n' 'rust=true' 'gui=false' "
+                   "'check_os=[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]' "
+                   "'packages=tia-native-fixture' 'ubuntu_packages=tia-native-fixture'\n")
+        self.command("git", "add", "tools")
+        self.command("git", "commit", "-qm", "reviewed independent ordinary fixture contract")
+        base = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(9 + 9, 18); }\n")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "changed independent integration fixture")
+        tested = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        args = ["--compare-base", base, "--compare-tested", tested, "--compare-event", "push"]
+        selected = self.root / "target" / "reviewed-targets"
+        self.command(sys.executable, "-B", str(EXECUTOR), *args, "--local-reviewed-targets",
+                     "--output", str(selected))
+        report = json.loads((selected / "execution.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["role"], "fresh-local-reviewed-targets")
+        self.assertFalse(report["required_check_authority"])
+        self.assertEqual(report["counts"], {"passed": 1, "ignored": 0})
+        self.assertEqual(report["units"][0]["selection"],
+                         ["--locked", "-p", "tia-native-fixture", "--test", "basic"])
+        self.assertEqual(self.passed(self.receipt(selected / "targets/tia-native-fixture/test/basic")),
+                         {"integration"})
+        comparison = self.root / "target" / "reviewed-full-comparison"
+        self.command(sys.executable, "-B", str(OBSERVER), *args, "--local-reviewed-targets",
+                     "--output", str(comparison))
+        result = json.loads((comparison / "observation.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["role"], "fresh-full-vs-local-reviewed-targets")
+        self.assertEqual(result["counts"], {"full_passed": 7, "routed_passed": 1,
+                                            "full_ignored": 1, "routed_ignored": 0})
+        broad = self.root / "target" / "reviewed-default"
+        self.command(sys.executable, "-B", str(EXECUTOR), *args, "--output", str(broad))
+        fallback = json.loads((broad / "execution.json").read_text(encoding="utf-8"))
+        self.assertEqual(fallback["selection_mode"], "conservative-packages")
+        self.assertEqual(fallback["counts"], {"passed": 7, "ignored": 1})
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(1 + 1, 3); }\n")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "failing independent integration fixture")
+        failed_head = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        failed = self.root / "target" / "reviewed-target-failure"
+        result = self.command(sys.executable, "-B", str(EXECUTOR), "--compare-base", base,
+                              "--compare-tested", failed_head, "--compare-event", "push",
+                              "--local-reviewed-targets", "--output", str(failed), check=False)
+        self.assertEqual(result.returncode, 100, result.stdout + result.stderr)
+        self.assertFalse((failed / "execution.json").exists())
+        print(f"Native {sys.platform}: recomputed reviewed target 1/7 with exact fresh full projection; default full route retained")
+
+    def test_reviewed_local_target_plan_retains_cross_package_reader(self):
+        self.write("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
+                   'version = "0.1.0"\nedition = "2021"\n'
+                   '[workspace]\nmembers = ["reader"]\nresolver = "2"\n')
+        self.write("reader/Cargo.toml", '[package]\nname = "ordinary-reader"\n'
+                   'version = "0.1.0"\nedition = "2021"\n')
+        self.write("reader/src/lib.rs", "#[test]\nfn other() { assert_eq!(2 + 2, 4); }\n")
+        self.write("reader/tests/source_scan.rs",
+                   '#[test]\nfn reads_source() { let source = include_str!("../../tests/basic.rs"); '
+                   'assert!(source.contains("fn integration()")); }\n')
+        self.command("cargo", "generate-lockfile", "--offline")
+        platforms = ["ubuntu-latest", "macos-latest", "windows-latest"]
+        self.write("tools/ci-inputs.json", json.dumps({
+            "schema": "keld.ci-inputs/v2",
+            "known_inputs": ["Cargo.*", "src/*", "tests/*", "reader/*", "tools/*", ".config/*", ".gitignore"],
+            "reader_sets": {"fixture": {"patterns": ["tools/ci_changes.sh", "reader/tests/source_scan.rs"]}},
+            "consumers": [{"owner": "ordinary fixture reader", "inputs": ["src/*", "tests/*", "reader/*"],
+                           "reader_set": "fixture", "outputs": ["input_rust", "input_registry", "local_test"]}],
+            "rust_test_inputs": {"schema": "keld.rust-test-inputs/v1", "families": [{
+                "id": "independent-integration-test", "paths": ["tests/basic.rs"],
+                "guards": ["Cargo.toml", "src/lib.rs", ".config/nextest.toml"],
+                "owners": [{"package": "tia-native-fixture", "target": {"kind": "test", "name": "basic"},
+                            "platforms": platforms}],
+                "ownership": {"status": "reviewed", "evidence": "Independent ordinary fixture target"}
+            }], "reader_units": {"input_registry": {
+                "units": [{"package": "ordinary-reader", "target": {"kind": "test", "name": "source_scan"},
+                           "platforms": platforms}],
+                "ownership": {"status": "reviewed", "evidence": "Fixture include_str reader"}
+            }}},
+        }))
+        self.write("tools/ci_changes.sh",
+                   "printf '%s\\n' 'rust=true' 'gui=false' "
+                   "'check_os=[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]' "
+                   "'packages=tia-native-fixture ordinary-reader' "
+                   "'ubuntu_packages=tia-native-fixture ordinary-reader'\n")
+        self.command("git", "add", ".")
+        self.command("git", "commit", "-qm", "ordinary fixture with cross-package source reader")
+        base = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(9 + 9, 18); }\n")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "ordinary integration edit")
+        tested = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        args = ["--compare-base", base, "--compare-tested", tested, "--compare-event", "push"]
+        dest = self.root / "target" / "reader-comparison"
+        self.command(sys.executable, "-B", str(OBSERVER), *args, "--local-reviewed-targets",
+                     "--output", str(dest))
+        report = json.loads((dest / "observation.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["counts"], {"full_passed": 9, "routed_passed": 2,
+                                            "full_ignored": 1, "routed_ignored": 0})
+        self.assertEqual({row["unit"] for row in report["units"]},
+                         {"rust-nextest/tia-native-fixture/test/basic",
+                          "rust-nextest/ordinary-reader/test/source_scan"})
+        self.assertEqual(self.passed(self.receipt(dest / "targets/ordinary-reader/test/source_scan")),
+                         {"reads_source"})
+        owner_observation = report["ownership_observation"]
+        self.assertEqual(owner_observation["status"], "no-positive-contradiction")
+        self.assertFalse(owner_observation["complete_transitive_ownership"])
+        self.assertEqual({row["package"] for row in owner_observation["observed_matches"]},
+                         {"ordinary-reader", "tia-native-fixture"})
+
+        # A changed ordinary fixture is compiled by another integration
+        # target. A full native observation must identify the extra owner.
+        # The new helper has no security-sensitive behavior.
+        self.command("git", "checkout", "--detach", base)
+        self.write("reader/tests/second_reader.rs",
+                   '#[test]\nfn source_length() { assert!(!include_str!("../../tests/basic.rs").is_empty()); }\n')
+        self.command("git", "add", "reader/tests/second_reader.rs")
+        self.command("git", "commit", "-qm", "ordinary second source reader")
+        comparison_base = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(9 + 9, 18); }\n")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "ordinary integration edit with additional reader")
+        additional = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        contradiction = self.root / "target" / "reader-contradiction"
+        result = self.command(sys.executable, "-B", str(OBSERVER),
+                              "--compare-base", comparison_base, "--compare-tested", additional,
+                              "--compare-event", "push", "--local-reviewed-targets",
+                              "--output", str(contradiction), check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((contradiction / "observation.json").exists())
+        self.assertFalse((contradiction / "targets").exists())
+        found = json.loads((contradiction / "ownership-observation.json").read_text(encoding="utf-8"))
+        self.assertEqual(found["status"], "incomplete")
+        self.assertEqual([row["binary_id"] for row in found["missing_observed_owners"]],
+                         ["ordinary-reader::second_reader"])
+        self.command("git", "checkout", "--detach", tested)
+        self.write("reader/tests/source_scan.rs",
+                   '#[test]\nfn reads_source() { assert!(include_str!("../../tests/basic.rs").contains("integration")); }\n')
+        self.command("git", "add", "reader/tests/source_scan.rs")
+        self.command("git", "commit", "-qm", "reader changed")
+        changed = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        fallback = self.root / "target" / "reader-fallback"
+        self.command(sys.executable, "-B", str(EXECUTOR), "--compare-base", base,
+                     "--compare-tested", changed, "--compare-event", "push",
+                     "--local-reviewed-targets", "--output", str(fallback))
+        result = json.loads((fallback / "execution.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["selection_mode"], "conservative-packages")
+        self.assertEqual(result["counts"], {"passed": 9, "ignored": 1})
+        self.assertIn("reader-source-drift", result["fallback_reasons"])
+        print(f"Native {sys.platform}: fresh 9 versus 2 owner and reader cases; "
+              "additional observed owner rejects comparison; reader drift retains 9")
+
+    def test_full_workspace_receipt_records_the_actual_comparison_plan(self):
+        # Real Cargo metadata and Git history. The fixture router describes
+        # its one ordinary package, not any Keld production route.
+        self.write("tools/ci-inputs.json", json.dumps({
+            "schema": "keld.ci-inputs/v2",
+            "known_inputs": ["Cargo.*", "src/*", "tests/*", "tools/*", ".config/*", ".gitignore"],
+            "reader_sets": {"fixture": {"patterns": ["tools/ci_changes.sh"]}},
+            "consumers": [{"owner": "ordinary fixture", "inputs": ["src/*", "tests/*"],
+                           "reader_set": "fixture", "outputs": ["input_rust", "local_test"]}],
+        }))
+        self.write("tools/ci_changes.sh",
+                   "printf '%s\\n' 'rust=true' "
+                   "'check_os=[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]' "
+                   "'packages=tia-native-fixture' 'ubuntu_packages=tia-native-fixture'\n")
+        self.command("git", "add", "tools")
+        self.command("git", "commit", "-qm", "ordinary comparison contract")
+        base = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(9 + 9, 18); }\n")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "ordinary comparison input")
+        tested = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        options = ["--compare-base", base, "--compare-tested", tested, "--compare-event", "push"]
+        destination, _ = self.invoke("plan-full", "--workspace", *options)
+        receipt = self.receipt(destination)
+        recorded = (destination / "plan.json").read_bytes()
+        plan = json.loads(recorded)
+        self.assertEqual(plan["candidate"]["base_commit"], base)
+        self.assertEqual(plan["candidate"]["tested_commit"], tested)
+        self.assertEqual(plan["candidate"]["tested_tree"], receipt["invocation"]["candidate"]["committed_tree"])
+        self.assertEqual(plan["changed_paths"], ["tests/basic.rs"])
+        self.assertEqual(plan["result_reuse"], "unsupported")
+        self.assertEqual(receipt["artifacts"]["plan.json"], hashlib.sha256(recorded).hexdigest())
+        self.assertEqual(receipt["invocation"]["comparison_plan"]["role"], "full-workspace-observation")
+        self.assertEqual(receipt["invocation"]["comparison_plan"]["sha256"],
+                         receipt["artifacts"]["plan.json"])
+        self.assertEqual(self.passed(receipt), {"tests::" + name for name in EXPECTED} | {"integration"})
+        for name, args, reason in (
+                ("narrow", ["-p", "tia-native-fixture", "--test", "basic", *options],
+                 "require full nonempty workspace execution"),
+                ("wrong-head", ["--workspace", "--compare-base", base,
+                                "--compare-tested", base, "--compare-event", "push"],
+                 "does not match checkout HEAD"),
+                ("partial-comparison", ["--workspace", "--compare-base", base],
+                 "comparison requires base, tested and event")):
+            rejected, result = self.invoke(name, *args, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(reason, result.stderr)
+            self.assertFalse((rejected / "receipt.json").exists())
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(10 + 10, 20); }\n")
+        rejected, result = self.invoke("dirty", "--workspace", *options, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("require a clean checkout", result.stderr)
+        self.assertFalse((rejected / "receipt.json").exists())
+        print(f"Native {sys.platform}: plan bound to fresh full-workspace receipt; 7 cases; no reuse")
+
+    def routed_fixture(self, *, feature_difference=False, package="ordinary-other"):
+        # The fixture router selects the changed ordinary package.
+        dependencies = ('[dependencies]\nordinary-other = { path = "other", features = ["extra"] }\n'
+                        if feature_difference else "")
+        self.write("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
+                   'version = "0.1.0"\nedition = "2021"\n'
+                   '[workspace]\nmembers = ["other"]\nresolver = "2"\n' + dependencies)
+        self.write("other/Cargo.toml", f'[package]\nname = "{package}"\n'
+                   'version = "0.1.0"\nedition = "2021"\n[features]\nextra = []\n')
+        extra = ('#[cfg(feature = "extra")]\n#[test]\nfn extra_case() { assert_eq!(4 + 4, 8); }\n'
+                 if feature_difference else "")
+        self.write("other/src/lib.rs", "#[test]\nfn arithmetic() { assert_eq!(2 + 2, 4); }\n" + extra)
+        if package == "keld-host":
+            self.write("other/tests/no_flag_macos.rs", "\n".join(
+                f"#[test]\nfn item_{i}() {{ assert_eq!({i} + 1, {i+1}); }}" for i in range(6)))
+        self.command("cargo", "generate-lockfile", "--offline")
+        self.write("tools/ci-inputs.json", json.dumps({
+            "schema": "keld.ci-inputs/v2",
+            "known_inputs": ["Cargo.*", "src/*", "tests/*", "other/*", "tools/*",
+                             ".config/*", ".gitignore"],
+            "reader_sets": {"fixture": {"patterns": ["tools/ci_changes.sh"]}},
+            "consumers": [{"owner": "ordinary fixture", "inputs": ["other/*"],
+                           "reader_set": "fixture", "outputs": ["input_rust", "local_test"]}],
+        }))
+        self.write("tools/ci_changes.sh",
+                   "printf '%s\\n' 'rust=true' "
+                   "'check_os=[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]' "
+                   f"'packages={package}' 'ubuntu_packages={package}' "
+                   "'gui=false'\n")
+        self.command("git", "add", ".")
+        self.command("git", "commit", "-qm", "two independent ordinary packages")
+        base = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        self.write("other/src/lib.rs", "#[test]\nfn arithmetic() { assert_eq!(3 + 3, 6); }\n" + extra)
+        self.command("git", "add", "other/src/lib.rs")
+        self.command("git", "commit", "-qm", "ordinary test edit")
+        tested = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        return tested, ["--compare-base", base, "--compare-tested", tested, "--compare-event", "push"]
+
+    def existing_route_environment(self, package, *, gui=False):
+        return {"KELD_TIA_RUST": "true", "KELD_TIA_GUI": "true" if gui else "false",
+                "KELD_TIA_CHECK_OS": '["ubuntu-latest","macos-latest","windows-latest"]',
+                "KELD_TIA_PACKAGES": package, "KELD_TIA_UBUNTU_PACKAGES": package}
+
+    def test_literal_hosted_receipt_loop_fresh_coverage_and_failure(self):
+        import ci_validation_hosted_receipt as hosted
+        import ci_validation_hosted as observer
+        import ci_validation_execute as executor
+
+        # Exercise the actual checked-in shell block, not a Python recreation
+        # of the command loop. The fixture has no product/security side effects.
+        source = WRAPPER.parent.parent / ".github/workflows/ci.yml"
+        start = source.read_text(encoding="utf-8").split("      - name: test\n", 1)[1]
+        block = start.split("        run: |\n", 1)[1]
+        lines = []
+        for line in block.splitlines():
+            if not line.startswith("          "):
+                break
+            lines.append(line[10:])
+        platform_name = {"linux": "ubuntu-latest", "darwin": "macos-latest",
+                         "win32": "windows-latest"}[sys.platform]
+        script = "\n".join(lines).replace("${{ matrix.os }}", platform_name) + "\n"
+        self.assertIn("cargo nextest run", script)
+        for name in ("ci_validation_hosted_receipt.py", "ci_validation_execute.py",
+                     "ci_validation_run.py", "ci_validation_receipt.py",
+                     "ci_validation_build_inputs.py", "ci_validation_plan.py", "ci_inputs.py"):
+            self.write("tools/" + name, (WRAPPER.parent / name).read_text(encoding="utf-8"))
+        self.write("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
+                   'version = "0.1.0"\nedition = "2021"\n[workspace]\nmembers = ["empty"]\n')
+        self.write("empty/Cargo.toml", '[package]\nname = "empty-fixture"\n'
+                   'version = "0.1.0"\nedition = "2021"\n[lib]\ntest = false\n')
+        self.write("empty/src/lib.rs", "pub fn arithmetic() -> u32 { 2 + 2 }\n")
+        self.command("cargo", "generate-lockfile", "--offline")
+        self.command("git", "add", ".")
+        self.command("git", "commit", "-qm", "hosted ordinary receipt fixture")
+        head = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        env = {"GITHUB_SHA": head, "KELD_CI_PACKAGES": "tia-native-fixture empty-fixture",
+               "KELD_CI_UBUNTU_PACKAGES": "tia-native-fixture empty-fixture",
+               "GITHUB_REPOSITORY": "fixture/ordinary", "GITHUB_RUN_ID": "1",
+               "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "check",
+               "RUNNER_TEMP": str(self.root / "target")}
+        # Use the same fail-fast Bash invocation GitHub Actions specifies.
+        bash = shutil.which("bash", path=self.env["PATH"])
+        self.assertIsNotNone(bash)
+        script_path = self.root / "target" / "hosted-receipt-loop.sh"
+        script_path.parent.mkdir(parents=True, exist_ok=True)
+        script_path.write_text(script, encoding="utf-8", newline="\n")
+        result = self.command(bash, "--noprofile", "--norc", "-eo", "pipefail",
+                              str(script_path), extra=env)
+        decoded = hosted.logged_execution(result.stdout)
+        self.assertEqual(decoded["job"]["candidate"]["commit"], head)
+        self.assertEqual(decoded["job"]["packages"], ["tia-native-fixture", "empty-fixture"])
+        self.assertFalse(decoded["origin_authenticated"])
+        self.assertFalse(decoded["reuse"]["admissible"])
+        self.assertEqual(decoded["packages"]["tia-native-fixture"]["receipt"]["outcomes"]["counts"]["passed"], 7)
+        self.assertEqual(decoded["packages"]["empty-fixture"]["receipt"]["outcomes"]["counts"]["passed"], 0)
+        package_names = ["tia-native-fixture", "empty-fixture"]
+        plan = {"candidate": {"tested_commit": head,
+                              "tested_tree": self.command("git", "rev-parse", "HEAD^{tree}").stdout.strip()},
+                "changed_paths": ["tests/basic.rs"]}
+        route = {"packages": package_names, "ubuntu_packages": package_names}
+        commands = [executor.existing_hosted_command(p, platform_name) for p in package_names]
+        observed = observer.receipt_observation(result.stdout.splitlines(), {"id": 1, "run_attempt": 1},
+                                                plan, route, platform_name, commands)
+        self.assertEqual(observed["passed"], 7)
+        self.assertEqual(observed["ignored"], 1)
+        self.assertTrue(any("integration" in edge["passed_cases"] and "tests/basic.rs" in edge["changed_paths"]
+                            for edge in observed["observed_changed_input_edges"]))
+        self.assertFalse(observed["reuse"]["admissible"])
+        with self.assertRaisesRegex(ValueError, "observed run identity differs"):
+            observer.receipt_observation(result.stdout.splitlines(), {"id": 1, "run_attempt": 2},
+                                         plan, route, platform_name, commands)
+        destination = hosted.hosted_directory(self.root, env)
+        destination.rename(self.root / "target" / "completed-hosted")
+        failed = self.command(bash, "--noprofile", "--norc", "-eo", "pipefail",
+                              str(script_path), extra=env | {"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)
+        self.assertEqual(failed.returncode, 100, failed.stdout + failed.stderr)
+        self.assertFalse((destination / "execution.json").exists())
+        self.assertFalse((destination / "tia-native-fixture" / "receipt.json").exists())
+        self.assertFalse((destination / "empty-fixture").exists())
+        self.assertNotIn(hosted.LOG_PREFIX, failed.stdout)
+
+    def test_hosted_ordinary_executor_runs_fresh_existing_selection(self):
+        tested, args = self.routed_fixture()
+        destination = self.root / "target" / "hosted-execute"
+        self.command(sys.executable, "-B", str(EXECUTOR), *args, "--hosted-ordinary",
+                     "--output", str(destination), extra=self.existing_route_environment("ordinary-other"))
+        report = json.loads((destination / "execution.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["role"], "fresh-existing-hosted-ordinary-route")
+        self.assertEqual(report["candidate"]["commit"], tested)
+        self.assertFalse(report["required_check_authority"])
+        self.assertFalse(report["reuse"]["admissible"])
+        receipt = self.receipt(destination / "packages" / "ordinary-other")
+        self.assertEqual(self.passed(receipt), {"arithmetic"})
+        self.assertNotIn("--locked", receipt["invocation"]["run_command"])
+        self.assertEqual(report["packages"][0]["separate_undiscovered_suites"], [])
+
+    @unittest.skipUnless(sys.platform == "darwin", "native macOS ordinary split contract")
+    def test_hosted_macos_ordinary_executor_keeps_separate_binary_uncompleted(self):
+        _, args = self.routed_fixture(package="keld-host")
+        destination = self.root / "target" / "hosted-macos"
+        self.command(sys.executable, "-B", str(EXECUTOR), *args, "--hosted-ordinary",
+                     "--output", str(destination), extra=self.existing_route_environment("keld-host"))
+        report = json.loads((destination / "execution.json").read_text(encoding="utf-8"))
+        ordinary = self.receipt(destination / "packages" / "keld-host")
+        self.assertEqual(self.passed(ordinary), {"arithmetic"})
+        self.assertEqual(report["counts"]["passed"], 1)
+        self.assertEqual(report["packages"][0]["separate_undiscovered_suites"],
+                         ordinary["outcomes"]["undiscovered_suites"])
+        self.assertEqual(len(ordinary["outcomes"]["undiscovered_suites"]), 1)
+        self.assertFalse(report["required_check_authority"])
+        full_path, _ = self.invoke("hosted-full", "-p", "keld-host")
+        full = self.receipt(full_path)
+        ids = lambda receipt: {(row["binary_id"], row["test_name"]) for row in receipt["outcomes"]["passed"]}
+        union = ids(ordinary)
+        for shard in range(1, 4):
+            path, _ = self.invoke(f"hosted-separate-{shard}", "-p", "keld-host",
+                                  "--test", "no_flag_macos", "--serial",
+                                  "--partition", f"slice:{shard}/3")
+            part = self.receipt(path)
+            self.assertFalse(union & ids(part))
+            union |= ids(part)
+        self.assertEqual(len(union), 7)
+        self.assertEqual(union, ids(full))
+
+    def test_routed_package_observation_reconciles_fresh_full_and_package_runs(self):
+        tested, args = self.routed_fixture()
+        destination = self.root / "target" / "observe"
+        self.command(sys.executable, "-B", str(OBSERVER), *args, "--output", str(destination))
+        report = json.loads((destination / "observation.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["role"], "fresh-full-vs-routed-packages")
+        self.assertTrue(report["advisory_only"])
+        self.assertFalse(report["reuse"]["admissible"])
+        self.assertEqual(report["candidate"]["commit"], tested)
+        self.assertEqual(report["counts"], {"full_passed": 8, "routed_passed": 1,
+                                            "full_ignored": 1, "routed_ignored": 0})
+        self.assertEqual([row["package"] for row in report["packages"]], ["ordinary-other"])
+        self.assertEqual(self.passed(self.receipt(destination / "full")),
+                         {"tests::" + name for name in EXPECTED} | {"integration", "arithmetic"})
+        self.assertEqual(self.passed(self.receipt(destination / "packages" / "ordinary-other")),
+                         {"arithmetic"})
+        failed = self.root / "target" / "observe-failure"
+        result = self.command(sys.executable, "-B", str(OBSERVER), *args, "--output", str(failed),
+                              extra={"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)
+        self.assertEqual(result.returncode, 100, result.stdout + result.stderr)
+        self.assertFalse((failed / "observation.json").exists())
+        self.assertFalse((failed / "packages").exists())
+        print(f"Native {sys.platform}: full 8 vs routed package 1; both freshly executed; no reuse")
+
+    def test_routed_package_observation_rejects_feature_inventory_difference(self):
+        # A normal dependency's feature changes the actual full-workspace
+        # inventory. Passing package-only tests do not establish parity.
+        _, args = self.routed_fixture(feature_difference=True)
+        destination = self.root / "target" / "observe-feature-difference"
+        result = self.command(sys.executable, "-B", str(OBSERVER), *args,
+                              "--output", str(destination), check=False)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("full/package inventory mismatch", result.stderr)
+        self.assertFalse((destination / "observation.json").exists())
+        self.assertIn("extra_case", self.passed(self.receipt(destination / "full")))
+        self.assertEqual(self.passed(self.receipt(destination / "packages" / "ordinary-other")),
+                         {"arithmetic"})
+
+    def test_fresh_package_execution_uses_existing_native_route(self):
+        tested, args = self.routed_fixture()
+        destination = self.root / "target" / "execute"
+        self.command(sys.executable, "-B", str(EXECUTOR), *args, "--output", str(destination))
+        report = json.loads((destination / "execution.json").read_text(encoding="utf-8"))
+        self.assertFalse(report["required_check_authority"])
+        self.assertFalse(report["reuse"]["admissible"])
+        self.assertEqual(report["candidate"]["commit"], tested)
+        self.assertEqual(report["counts"], {"passed": 1, "ignored": 0})
+        self.assertEqual([row["package"] for row in report["packages"]], ["ordinary-other"])
+        self.assertEqual(self.passed(self.receipt(destination / "packages" / "ordinary-other")),
+                         {"arithmetic"})
+        self.assertFalse((destination / "full").exists())
+        self.assertEqual(report["plan_sha256"],
+                         hashlib.sha256((destination / "plan.json").read_bytes()).hexdigest())
+        self.assertEqual(report["packages"][0]["receipt_sha256"],
+                         hashlib.sha256((destination / "packages" / "ordinary-other"
+                                         / "receipt.json").read_bytes()).hexdigest())
+        prepared = self.root / "target" / "execute-prepared"
+        self.command(sys.executable, "-B", str(EXECUTOR), *args, "--build-once",
+                     "--output", str(prepared))
+        prepared_report = json.loads((prepared / "execution.json").read_text(encoding="utf-8"))
+        self.assertEqual(prepared_report["counts"], report["counts"])
+        self.assertEqual(prepared_report["packages"][0]["preparation_mode"], "fresh-build-once")
+        self.assertEqual(prepared_report["packages"][0]["build_inputs_sha256"],
+                         hashlib.sha256((prepared / "packages" / "ordinary-other"
+                                         / "build-inputs.json").read_bytes()).hexdigest())
+        self.write("other/src/lib.rs", "#[test]\nfn arithmetic() { assert_eq!(1 + 1, 3); }\n")
+        self.command("git", "add", "other/src/lib.rs")
+        self.command("git", "commit", "-qm", "failing ordinary fixture")
+        failed_head = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        failed = self.root / "target" / "execute-failure"
+        result = self.command(sys.executable, "-B", str(EXECUTOR),
+                              "--compare-base", tested, "--compare-tested", failed_head,
+                              "--compare-event", "push", "--output", str(failed), check=False)
+        self.assertEqual(result.returncode, 100, result.stdout + result.stderr)
+        self.assertFalse((failed / "execution.json").exists())
+        self.assertFalse((failed / "packages" / "ordinary-other" / "receipt.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

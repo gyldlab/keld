@@ -23,6 +23,12 @@ hello:
 ci:
     {{python_command}} -B tools/ci_local.py ci-inventory
 
+# Opt-in local native execution evidence; the ordinary test gate retains full workspace scope.
+ci-evidence *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_local.py ci-inventory --record-native "$@"
+
 # Executable inventory; direct invocation runs every declared gate.
 [private]
 ci-inventory: ci-policy js-fmt-check typescript fmt-check clippy test doc deny
@@ -310,6 +316,60 @@ ci-router-test:
     tools/ci_changes_test.sh
     {{python_command}} -B tools/test_ci_local.py ExecutorTests
     {{python_command}} -B tools/test_ci_macos_shard_inventory.py
+
+# Candidate-bound diagnostic plan; unresolved target contracts keep package scope.
+ci-validation-plan *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_plan.py --root . "$@"
+
+# Execute an explicit native selection and retain exact per-test completion evidence.
+# Scope is required: --workspace or --package NAME. Linux GUI selections need --xvfb.
+ci-validation-run *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_run.py "$@"
+
+# Run all ordinary native slices locally using one fresh preparation.
+ci-validation-partitions *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_partitions.py "$@"
+
+# Opt-in real native adapter qualification; not a replacement for product tests.
+ci-validation-native-test:
+    {{python_command}} -B tools/test_ci_validation_native.py
+
+# Advisory fresh full-workspace and routed-package comparison, not a CI gate.
+ci-validation-observe *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_observe.py "$@"
+
+# Fresh execution of the existing ordinary package plan on this native platform.
+# Not a substitute for the required CI workflow or its separate acceptance lanes.
+ci-validation-execute *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_execute.py "$@"
+
+# Read-only comparison of a saved hosted attempt on its exact merge checkout.
+ci-validation-hosted *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_hosted.py "$@"
+
+# Independently compare full-package and target receipts, or observed inputs.
+ci-validation-qualify *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_qualify.py "$@"
+
+# Positive current-source impact relationships, not an exclusion or reuse rule.
+ci-validation-impact *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/ci_validation_impact.py "$@"
 
 # KEL-159: checkout hooks must never execute code from the incoming revision.
 hooks-test:

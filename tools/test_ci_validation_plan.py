@@ -1,0 +1,535 @@
+"""Real-Git controls for candidate binding and reviewed target selection.
+
+The fixture's explicit module and reader owners supply the expected target set.
+Cargo JSON is a controlled external dependency, as in ci_changes_test.sh; these
+tests do not claim native execution or establish Keld's ownership review.
+"""
+
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import ci_validation_plan as plan
+
+
+LEAF = "crates/owner/src/tests/leaf.rs"
+GUARD = "crates/owner/src/lib.rs"
+READER = "crates/reader/tests/source_scan.rs"
+
+
+class PlanTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="keld-plan-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.git("init", "-q")
+        self.git("config", "maintenance.auto", "false")
+        self.git("config", "user.name", "CI plan fixture")
+        self.git("config", "user.email", "ci-plan@example.invalid")
+        sources = {
+            "README.md": "Fixture prose.\n",
+            "Cargo.toml": "[workspace]\nmembers = []\n",
+            GUARD: "#[cfg(all(test, windows))]\nmod tests { mod leaf; }\n",
+            LEAF: "#[test]\nfn owned_case() { assert_eq!(2 + 2, 4); }\n",
+            READER: "#[test]\nfn source_scan() { /* reads owner source bytes */ }\n",
+            "crates/consumer/src/lib.rs": "pub fn unrelated_consumer() {}\n",
+        }
+        for path, text in sources.items():
+            self.write(path, text)
+        self.contract = {
+            "schema": "keld.ci-inputs/v2",
+            "known_inputs": ["README.md", "Cargo.toml", "crates/*", "tools/*"],
+            "reader_sets": {"rust-readers": {"patterns": [READER]}},
+            "rust_source_census": {"patterns": ["crates/*"]},
+            "consumers": [{"owner": "Fixture raw-source reader", "reader_set": "rust-readers",
+                           "inputs": ["crates/*", "Cargo.toml"],
+                           "outputs": ["input_rust", "input_registry", "local_test"]}],
+            "rust_test_inputs": {
+                "schema": plan.TEST_INPUT_SCHEMA,
+                "families": [{"id": "owned-test-module", "paths": [LEAF], "guards": [GUARD],
+                              "owners": [self.unit("keld-owner", "lib", "keld_owner", ["windows-latest"])],
+                              "ownership": {"status": "reviewed", "evidence": "Fixture's explicit module owner"}}],
+                "reader_units": {"input_registry": {
+                    "units": [self.unit("keld-reader", "test", "source_scan", list(plan.PLATFORMS))],
+                    "ownership": {"status": "reviewed", "evidence": "Fixture's only raw reader"}}},
+            },
+        }
+        self.write_contract()
+        self.base = self.commit("base")
+        self.metadata = {"workspace_root": str(self.root), "workspace_members": [], "packages": []}
+        for name, kind, target, source in [
+            ("keld-owner", "lib", "keld_owner", GUARD),
+            ("keld-reader", "test", "source_scan", READER),
+            ("keld-consumer", "lib", "keld_consumer", "crates/consumer/src/lib.rs"),
+        ]:
+            self.metadata["workspace_members"].append(name)
+            self.metadata["packages"].append({"name": name, "id": name,
+                "targets": [{"name": target, "kind": [kind], "src_path": str(self.root / source), "test": True}]})
+        self.router = {"rust": "true", "check_os": json.dumps(list(plan.PLATFORMS)),
+                       "packages": "keld-consumer keld-owner keld-reader",
+                       "ubuntu_packages": "keld-consumer keld-owner keld-reader",
+                       "gui": "true", "msrv": "true", "codeql_rust": "true",
+                       "local_contract": "v1", "local_default": "true"}
+
+    @staticmethod
+    def unit(package, kind, name, platforms):
+        return {"package": package, "target": {"kind": kind, "name": name}, "platforms": platforms}
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, stderr=subprocess.PIPE).decode().strip()
+
+    def write(self, path, text):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+    def write_contract(self):
+        self.write("tools/ci-inputs.json", json.dumps(self.contract, sort_keys=True) + "\n")
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-qm", message)
+        return self.git("rev-parse", "HEAD")
+
+    def contract_base(self):
+        self.write_contract()
+        self.base = self.commit("reviewed fixture contract")
+
+    def edit_leaf(self):
+        self.write(LEAF, "#[test]\nfn owned_case() { assert_eq!(3 + 3, 6); }\n")
+        return self.commit("changed test input")
+
+    def build(self, tested=None, **kwargs):
+        return plan.build_plan(self.root, _router=self.router, base=self.base,
+                               tested=tested or self.git("rev-parse", "HEAD"), event="push",
+                               _metadata=self.metadata, **kwargs)
+
+    def reasons(self, result):
+        return " ".join(result["precision"]["reasons"])
+
+    def test_whole_file_selects_owner_and_raw_reader_without_reverse_consumer(self):
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "reviewed-targets")
+        actual = {(u["package"], u["target"]["kind"], u["target"]["name"]): set(u["platforms"])
+                  for u in result["units"]}
+        self.assertEqual(actual, {
+            ("keld-owner", "lib", "keld_owner"): {"windows-latest"},
+            ("keld-reader", "test", "source_scan"): set(plan.PLATFORMS),
+        })
+        self.assertEqual(result["preserved_router"], self.router)
+        self.assertEqual(result["result_reuse"], "unsupported")
+        fallback = plan.conservative_plan(result)
+        self.assertEqual(fallback["mode"], "packages")
+        self.assertEqual({u["package"] for u in fallback["units"]},
+                         {"keld-consumer", "keld-owner", "keld-reader"})
+
+    def test_changed_ownership_contract_cannot_supply_new_precision(self):
+        self.edit_leaf()
+        self.contract["rust_test_inputs"]["families"][0]["ownership"]["evidence"] = "Edited review text"
+        self.write_contract()
+        result = self.build(self.commit("changed ownership contract"))
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("test-input-contract-changed-or-unavailable", self.reasons(result))
+
+    def test_unrelated_document_preserves_non_rust_router_obligations(self):
+        self.edit_leaf()
+        self.write("README.md", "Additional unrelated prose.\n")
+        self.router["docs"] = "true"
+        result = self.build(self.commit("docs"))
+        self.assertEqual(result["mode"], "reviewed-targets")
+        self.assertEqual(result["preserved_router"]["docs"], "true")
+
+    def assert_unqualified_input_category_keeps_package_fallback(self, output):
+        # An additional input category is not part of the reviewed Rust
+        # target contract, even if the changed path has a reviewed owner.
+        self.contract["consumers"].append({
+            "owner": "Additional input consumer",
+            "reader_set": "rust-readers",
+            "inputs": [LEAF],
+            "outputs": [output],
+        })
+        self.contract_base()
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("unmapped-input-output:" + output, self.reasons(result))
+        self.assertEqual(result["preserved_router"], self.router)
+
+    def test_mermaid_input_on_owned_path_keeps_package_fallback(self):
+        self.assert_unqualified_input_category_keeps_package_fallback("input_mermaid")
+
+    def test_hygiene_input_on_owned_path_keeps_package_fallback(self):
+        self.assert_unqualified_input_category_keeps_package_fallback("input_hygiene")
+
+    def test_uncovered_reader_only_input_keeps_package_fallback(self):
+        self.contract["consumers"].append({
+            "owner": "Additional registry reader",
+            "reader_set": "rust-readers",
+            "inputs": ["README.md"],
+            "outputs": ["input_registry"],
+        })
+        self.contract_base()
+        self.edit_leaf()
+        self.write("README.md", "Changed reader input.\n")
+        result = self.build(self.commit("uncovered registry input"))
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("uncovered-rust-or-shared-input", self.reasons(result))
+        self.assertEqual(result["preserved_router"], self.router)
+
+    def test_mixed_production_input_keeps_package_fallback(self):
+        self.edit_leaf()
+        self.write("crates/consumer/src/lib.rs", "pub fn changed_production() {}\n")
+        result = self.build(self.commit("production change"))
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("uncovered-rust-or-shared-input", self.reasons(result))
+        self.assertEqual({u["package"] for u in result["units"]},
+                         {"keld-consumer", "keld-owner", "keld-reader"})
+
+    def test_mixed_file_has_no_filename_based_exemption(self):
+        self.write(GUARD, "pub fn production() {}\n#[cfg(test)] mod tests { mod leaf; }\n")
+        result = self.build(self.commit("mixed file"))
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("no-matching-test-input", self.reasons(result))
+
+    def test_removed_test_guard_prevents_narrowing(self):
+        self.edit_leaf()
+        self.write(GUARD, "mod tests { mod leaf; }\n")
+        result = self.build(self.commit("remove cfg"))
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("guard-changed-or-unavailable", self.reasons(result))
+
+    def test_unknown_additional_consumer_keeps_fallback(self):
+        self.contract["rust_package_inputs"] = {"keld-consumer": [LEAF]}
+        self.contract_base()
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("unresolved-reader-output:input_package_keld-consumer", self.reasons(result))
+
+    def test_reader_source_drift_prevents_narrowing(self):
+        self.edit_leaf()
+        self.write(READER, "#[test]\nfn new_reader_semantics() {}\n")
+        result = self.build(self.commit("reader changed"))
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("reader-source-drift", self.reasons(result))
+
+    def test_raw_reader_cannot_disappear_from_the_plan(self):
+        self.contract["rust_test_inputs"]["reader_units"] = {}
+        self.contract_base()
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("unresolved-reader-output:input_registry", self.reasons(result))
+
+    def test_ignored_reader_input_prevents_narrowing(self):
+        self.write(".gitignore", "crates/owner/src/generated.rs\n")
+        self.base = self.commit("ignored reader-input fixture")
+        head = self.edit_leaf()
+        self.write("crates/owner/src/generated.rs", "untracked generated reader input\n")
+        result = self.build(head)
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("existing-consumer-fallback", self.reasons(result))
+
+    def test_new_file_never_inherits_review_from_its_path(self):
+        (self.root / LEAF).unlink()
+        self.base = self.commit("base without leaf")
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("test-input-membership-or-kind", self.reasons(result))
+
+    def test_deleted_file_keeps_fallback(self):
+        (self.root / LEAF).unlink()
+        result = self.build(self.commit("delete leaf"))
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("test-input-membership-or-kind", self.reasons(result))
+
+    def test_symlink_file_keeps_fallback(self):
+        (self.root / LEAF).unlink()
+        try:
+            (self.root / LEAF).symlink_to("../lib.rs")
+        except OSError as error:
+            self.skipTest("native symlink creation unavailable: " + str(error))
+        result = self.build(self.commit("symlink leaf"))
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("test-input-membership-or-kind", self.reasons(result))
+
+    def test_unresolved_family_ownership_is_diagnostic_only(self):
+        self.contract["rust_test_inputs"]["families"][0]["ownership"]["status"] = "unresolved"
+        self.contract_base()
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertTrue(result["precision"]["units"])
+        self.assertIn("unresolved-owners:owned-test-module", self.reasons(result))
+
+    def test_unresolved_reader_ownership_is_diagnostic_only(self):
+        self.contract["rust_test_inputs"]["reader_units"]["input_registry"]["ownership"]["status"] = "unresolved"
+        self.contract_base()
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("unresolved-reader-owners:input_registry", self.reasons(result))
+
+    def test_target_must_exist_in_current_metadata(self):
+        self.metadata["packages"][0]["targets"] = []
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("target-unavailable:keld-owner/keld_owner", self.reasons(result))
+
+    def test_unqualified_required_feature_does_not_narrow(self):
+        self.metadata["packages"][0]["targets"][0]["required-features"] = ["special-acceptance"]
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("target-unavailable", self.reasons(result))
+
+    def test_wrong_workspace_metadata_is_rejected(self):
+        self.metadata["workspace_root"] = str(self.root.parent)
+        with self.assertRaisesRegex(ValueError, "different workspace"):
+            self.build(self.edit_leaf())
+
+    def test_partial_workspace_metadata_is_rejected(self):
+        self.metadata["packages"].pop()
+        with self.assertRaisesRegex(ValueError, "complete unique workspace"):
+            self.build(self.edit_leaf())
+
+    def test_candidate_mismatch_is_rejected_before_discovery(self):
+        self.edit_leaf()
+        with self.assertRaisesRegex(ValueError, "does not match checkout"):
+            self.build(self.base)
+
+    def test_candidate_root_must_be_git_toplevel(self):
+        head = self.edit_leaf()
+        with self.assertRaisesRegex(ValueError, "Git checkout toplevel"):
+            plan.candidate_identity(self.root / "crates/owner", self.base, head, "push")
+
+    def test_late_checkout_change_during_router_execution_is_rejected(self):
+        head = self.edit_leaf()
+
+        def mutate_checkout(root, candidate):
+            self.assertEqual(candidate["tested_commit"], head)
+            self.write("README.md", "Changed while discovery was executing.\n")
+            self.commit("late checkout change")
+            return dict(self.router)
+
+        with mock.patch("ci_validation_plan.derive_router", side_effect=mutate_checkout):
+            with self.assertRaisesRegex(ValueError, "does not match checkout"):
+                plan.build_plan(self.root, base=self.base, tested=head, event="push",
+                                _metadata=self.metadata)
+
+    def test_dirty_candidate_is_rejected(self):
+        head = self.edit_leaf()
+        self.write(LEAF, "uncommitted bytes\n")
+        with self.assertRaisesRegex(ValueError, "clean tracked checkout"):
+            self.build(head)
+
+    def test_untracked_candidate_is_rejected(self):
+        head = self.edit_leaf()
+        self.write("local-input.txt", "untracked\n")
+        with self.assertRaisesRegex(ValueError, "clean tracked checkout"):
+            self.build(head)
+
+    def test_pr_requires_exact_ordered_merge_identity(self):
+        source = self.edit_leaf()
+        tree = self.git("rev-parse", source + "^{tree}")
+        merge = subprocess.check_output(["git", "commit-tree", tree, "-p", self.base, "-p", source],
+                                        input=b"fixture merge\n", cwd=self.root).decode().strip()
+        self.git("checkout", "-q", "--detach", merge)
+        result = plan.build_plan(self.root, _router=self.router, base=self.base, tested=merge,
+                                 event="pull_request", source_head=source, _metadata=self.metadata)
+        self.assertEqual(result["mode"], "reviewed-targets")
+        self.assertEqual(result["candidate"]["tested_tree"], tree)
+        with self.assertRaisesRegex(ValueError, "ordered base and source parents"):
+            plan.build_plan(self.root, _router=self.router, base=source, tested=merge,
+                            event="pull_request", source_head=self.base, _metadata=self.metadata)
+
+    def test_precision_cannot_override_router_no_rust(self):
+        self.router["rust"] = "false"
+        with self.assertRaisesRegex(ValueError, "disagrees"):
+            self.build(self.edit_leaf())
+
+    def test_index_hints_cannot_hide_changed_guard(self):
+        head = self.edit_leaf()
+        for flag in ("assume-unchanged", "skip-worktree"):
+            with self.subTest(flag=flag):
+                self.git("update-index", "--" + flag, GUARD)
+                self.write(GUARD, "pub fn changed_guard() {}\n")
+                with self.assertRaisesRegex(ValueError, "candidate index"):
+                    self.build(head)
+                self.git("update-index", "--no-" + flag, GUARD)
+                self.git("checkout", "--", GUARD)
+
+    def test_unavailable_diagnostic_owner_keeps_current_fallback(self):
+        family = self.contract["rust_test_inputs"]["families"][0]
+        family["owners"][0]["package"] = "keld-retired"
+        family["ownership"]["status"] = "unresolved"
+        self.contract_base()
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("target-unavailable:keld-retired", self.reasons(result))
+        self.assertEqual({unit["package"] for unit in result["units"]},
+                         {"keld-owner", "keld-reader", "keld-consumer"})
+
+    def test_unresolved_existing_diagnostic_owner_cannot_expand_fallback(self):
+        path = "crates/unused/src/lib.rs"
+        self.write(path, "pub fn unrelated() {}\n")
+        self.metadata["workspace_members"].append("keld-unused")
+        self.metadata["packages"].append({"name": "keld-unused", "id": "keld-unused",
+            "targets": [{"name": "keld_unused", "kind": ["lib"],
+                         "src_path": str(self.root / path), "test": True}]})
+        family = self.contract["rust_test_inputs"]["families"][0]
+        family["owners"][0].update(package="keld-unused", target={"kind": "lib", "name": "keld_unused"})
+        family["ownership"]["status"] = "unresolved"
+        self.contract_base()
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertNotIn("keld-unused", {unit["package"] for unit in result["units"]})
+        self.assertIn("unresolved-owners", self.reasons(result))
+
+    def test_unresolved_precision_still_rejects_stale_empty_router(self):
+        self.contract["rust_test_inputs"]["families"][0]["ownership"]["status"] = "unresolved"
+        self.contract_base()
+        self.router.update(rust="false", packages="", ubuntu_packages="")
+        with self.assertRaisesRegex(ValueError, "current Rust input obligations"):
+            self.build(self.edit_leaf())
+
+    def test_unregistered_rust_change_rejects_stale_empty_router(self):
+        self.write("crates/consumer/src/lib.rs", "pub fn changed_production() {}\n")
+        head = self.commit("unregistered production input")
+        self.router.update(rust="false", packages="", ubuntu_packages="")
+        with self.assertRaisesRegex(ValueError, "current Rust input obligations"):
+            self.build(head)
+
+    def test_unresolved_precision_rejects_irrelevant_nonempty_router(self):
+        self.contract["rust_test_inputs"]["families"][0]["ownership"]["status"] = "unresolved"
+        self.contract_base()
+        self.router.update(packages="keld-consumer", ubuntu_packages="keld-consumer")
+        with self.assertRaisesRegex(ValueError, "omits known current package obligations"):
+            self.build(self.edit_leaf())
+
+    def test_router_child_receives_exact_candidate_and_cannot_publish_outputs(self):
+        candidate = {"event": "pull_request", "base_commit": "a" * 40,
+                     "source_head": "b" * 40, "tested_commit": "c" * 40}
+        hostile = {"KELD_CI_EVENT_NAME": "push", "KELD_CI_BASE_SHA": "stale-base",
+                   "KELD_CI_HEAD_SHA": "stale-head", "KELD_CI_BEFORE_SHA": "stale-before",
+                   "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": "stale-checkout",
+                   "GITHUB_OUTPUT": "unexpected-output", "GITHUB_ENV": "unexpected-env",
+                   "GITHUB_STEP_SUMMARY": "unexpected-summary"}
+        bash = str(self.root / "toolchain" / "bash")
+        with mock.patch("shutil.which", return_value=bash), mock.patch.dict(os.environ, hostile), mock.patch(
+                "ci_validation_plan.subprocess.check_output", return_value="rust=false\n") as child:
+            self.assertEqual(plan.derive_router(self.root, candidate), {"rust": "false"})
+        self.assertEqual(child.call_args.args[0], [bash, "tools/ci_changes.sh", "github"])
+        environment = child.call_args.kwargs["env"]
+        self.assertEqual(environment["KELD_CI_EVENT_NAME"], "pull_request")
+        self.assertEqual(environment["KELD_CI_BASE_SHA"], "a" * 40)
+        self.assertEqual(environment["KELD_CI_HEAD_SHA"], "c" * 40)
+        self.assertEqual(environment["KELD_CI_BEFORE_SHA"], "a" * 40)
+        self.assertEqual(environment["GITHUB_SHA"], "c" * 40)
+        self.assertEqual(environment["GITHUB_EVENT_NAME"], "pull_request")
+        self.assertEqual(environment["GIT_NO_REPLACE_OBJECTS"], "1")
+        self.assertFalse({"GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STEP_SUMMARY"}.intersection(environment))
+
+    def test_router_requires_discoverable_bash(self):
+        candidate = {"event": "push", "base_commit": "a" * 40,
+                     "source_head": "b" * 40, "tested_commit": "b" * 40}
+        with mock.patch("shutil.which", return_value=None), mock.patch(
+                "ci_validation_plan.subprocess.check_output") as child:
+            with self.assertRaisesRegex(ValueError, "Bash is required"):
+                plan.derive_router(self.root, candidate)
+            child.assert_not_called()
+
+    def test_cli_has_no_router_file_authority(self):
+        tool = Path(plan.__file__).resolve()
+        result = subprocess.run([sys.executable, "-B", str(tool), "--root", str(self.root),
+                                 "--base", self.base, "--tested", self.base, "--event", "push",
+                                 "--router-file", "stale-router-output"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("unrecognized arguments: --router-file", result.stderr)
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("bash") and shutil.which("jq"),
+                         "controlled Cargo executable fixture requires POSIX Bash and jq")
+    def test_real_child_cli_derives_existing_router_for_current_changed_tree(self):
+        import ci_inputs
+
+        source = Path(plan.__file__).resolve().parent
+        router_source = source / "ci_changes.sh"
+        if not router_source.is_file():
+            router_source = source / "_reference/ci_changes.sh"
+        self.assertTrue(router_source.is_file(), "fixture must use the actual existing router")
+        for original, name in ((router_source, "ci_changes.sh"),
+                               (Path(ci_inputs.__file__), "ci_inputs.py"),
+                               (Path(plan.__file__), "ci_validation_plan.py")):
+            shutil.copyfile(original, self.root / "tools" / name)
+        # This minimal workspace has no production CLI registry package, so the
+        # real router conservatively selects every lane. Supply its required
+        # Bun inventory too; the fixture only discovers it and executes no suite.
+        self.write("packages/fixture/package.json", '{"name":"ci-plan-fixture"}\n')
+        self.write("packages/fixture/fixture.test.ts", 'test("fixture", () => {});\n')
+        self.contract["rust_test_inputs"]["families"][0]["ownership"]["status"] = "unresolved"
+        self.contract_base()
+        head = self.edit_leaf()
+        with tempfile.TemporaryDirectory(prefix="keld-plan-child-") as raw:
+            helper = Path(raw)
+            metadata = copy.deepcopy(self.metadata)
+            for package in metadata["packages"]:
+                source_path = Path(package["targets"][0]["src_path"])
+                package["manifest_path"] = str(source_path.parent.parent / "Cargo.toml")
+                package["dependencies"] = []
+            metadata_file = helper / "metadata.json"
+            metadata_file.write_text(json.dumps(metadata), encoding="utf-8")
+            cargo = helper / "cargo"
+            cargo.write_text("#!" + sys.executable + "\n"
+                             "import os,sys\nfrom pathlib import Path\n"
+                             "assert sys.argv[1] == 'metadata'\n"
+                             "print(Path(os.environ['KELD_TEST_CARGO_METADATA']).read_text())\n",
+                             encoding="utf-8")
+            cargo.chmod(0o755)
+            unexpected_output = helper / "github-output"
+            environment = os.environ.copy()
+            environment.update({"PATH": str(helper) + os.pathsep + environment["PATH"],
+                                "KELD_TEST_CARGO_METADATA": str(metadata_file),
+                                "GITHUB_OUTPUT": str(unexpected_output),
+                                "KELD_CI_EVENT_NAME": "push", "KELD_CI_BEFORE_SHA": head,
+                                "KELD_CI_BASE_SHA": head, "KELD_CI_HEAD_SHA": head,
+                                "GITHUB_SHA": head})
+            result = subprocess.run([sys.executable, "-B", str(self.root / "tools/ci_validation_plan.py"),
+                                     "--root", str(self.root), "--base", self.base,
+                                     "--tested", head, "--event", "push"], env=environment,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            actual = json.loads(result.stdout)
+            self.assertEqual(actual["router_source"], "existing-router")
+            self.assertEqual(actual["candidate"]["base_commit"], self.base)
+            self.assertEqual(actual["changed_paths"], [LEAF])
+            self.assertEqual(actual["preserved_router"]["rust"], "true")
+            self.assertEqual(actual["mode"], "packages")
+            self.assertTrue(actual["units"])
+            self.assertFalse(unexpected_output.exists(), "child router must not publish workflow outputs")
+
+    def test_duplicate_family_and_wildcard_contracts_are_rejected(self):
+        bad = copy.deepcopy(self.contract)
+        bad["rust_test_inputs"]["families"].append(copy.deepcopy(bad["rust_test_inputs"]["families"][0]))
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            plan.validate_contract(bad)
+        bad = copy.deepcopy(self.contract)
+        bad["rust_test_inputs"]["families"][0]["paths"] = ["crates/*/tests/*"]
+        with self.assertRaisesRegex(ValueError, "exact canonical"):
+            plan.validate_contract(bad)
+
+    def test_plan_is_deterministic_and_does_not_mutate_router(self):
+        head = self.edit_leaf()
+        before = copy.deepcopy(self.router)
+        first, second = self.build(head), self.build(head)
+        self.assertEqual(json.dumps(first, sort_keys=True), json.dumps(second, sort_keys=True))
+        self.assertEqual(self.router, before)
+
+    def test_duplicate_router_output_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            plan.parse_router("rust=true\nrust=false\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

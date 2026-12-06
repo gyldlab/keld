@@ -218,6 +218,9 @@ jobs:
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -358,16 +361,24 @@ jobs:
           if [ "${{ matrix.os }}" = ubuntu-latest ]; then
             packages="$KELD_CI_UBUNTU_PACKAGES"
           fi
+          python_command=python3
+          if [ "${{ matrix.os }}" = windows-latest ]; then
+            python_command=python
+          fi
+          "$python_command" -B tools/ci_validation_hosted_receipt.py begin
           for package in $packages; do
+            reporting="$("$python_command" -B tools/ci_validation_hosted_receipt.py prepare "$package")"
             if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then
-              xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass
+              xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass --tool-config-file "$reporting"
             elif [ "${{ matrix.os }}" = macos-latest ] && [ "$package" = keld-host ]; then
               # The required macos-gui matrix owns this exact binary.
-              cargo nextest run -p "$package" --profile ci --no-tests=pass -E '!binary(=no_flag_macos)'
+              cargo nextest run -p "$package" --profile ci --no-tests=pass -E '!binary(=no_flag_macos)' --tool-config-file "$reporting"
             else
-              cargo nextest run -p "$package" --profile ci --no-tests=pass
+              cargo nextest run -p "$package" --profile ci --no-tests=pass --tool-config-file "$reporting"
             fi
+            "$python_command" -B tools/ci_validation_hosted_receipt.py complete "$package"
           done
+          "$python_command" -B tools/ci_validation_hosted_receipt.py finish
       - name: Real Linux foreign-owner refusal (KEL-167)
         if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
         shell: bash
@@ -443,6 +454,35 @@ jobs:
         run: |
           for package in $KELD_CI_UBUNTU_PACKAGES; do
             cargo doc -p "$package" --no-deps
+          done
+      # Reuse the native check runner and its dependency setup instead of
+      # allocating separate MSRV and doctest runners. Keep macOS MSRV and
+      # Windows/macOS doctest execution; Ubuntu now proves both as well.
+      - name: cargo check on MSRV toolchain
+        if: needs.changes.outputs.msrv == 'true' && matrix.os != 'windows-latest'
+        shell: bash
+        env:
+          KELD_CI_PACKAGES: ${{ needs.changes.outputs.packages }}
+        run: |
+          set -euo pipefail
+          msrv="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].rust_version')"
+          test -n "$KELD_CI_PACKAGES"
+          rustup toolchain install "$msrv" --profile minimal
+          for package in $KELD_CI_PACKAGES; do
+            cargo +"$msrv" check --locked -p "$package" --all-targets
+          done
+      - name: cargo test --doc
+        if: needs.changes.outputs.doctest == 'true'
+        shell: bash
+        env:
+          KELD_CI_DOCTEST_PACKAGES: ${{ needs.changes.outputs.doctest_packages }}
+        run: |
+          if [ -z "$KELD_CI_DOCTEST_PACKAGES" ]; then
+            echo "::error::doctest lane ran with no package; check the router's doctest_packages output"
+            exit 1
+          fi
+          for package in $KELD_CI_DOCTEST_PACKAGES; do
+            cargo test -p "$package" --doc
           done
 
   # The Windows WebView2 media oracle has a long bounded native lifecycle.
@@ -601,7 +641,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -617,54 +657,6 @@ jobs:
           else
             python3 -B tools/test_workspace.py
           fi
-
-  # nextest does not run doctests (#632). The router selects the clippy/test
-  # packages that have a library target. rustdoc compiles doctests for the
-  # host target only, so a doctest inside an item or module gated by
-  # cfg(windows) runs only on a Windows host: macOS proves the ungated
-  # doctests (keld-ipc guard_dispatch.rs and channel_table.rs, compile_fail)
-  # and windows-latest the cfg(windows) ones (keld-update's activation entry
-  # points, compile_fail; KEL-53 §7 row "10, 17 (coordinator image)", KEL-270
-  # T4d S6b2). Neither OS links WebKitGTK, so the lane has no network apt step.
-  # Known limit: a doctest gated by cfg(unix) for a non-macOS target, or by
-  # cfg(target_os = ...) excluding both OSes, still never runs here.
-  # Falsifier: list doc-comment fences with
-  #   rg -n '^\s*//[/!]\s*```(rust|compile_fail|no_run|should_panic)?\s*$' crates/*/src
-  # and check each hit's enclosing cfg; if any excludes both OSes, add that OS
-  # to this matrix. A static check is not sound without evaluating cfg across
-  # the module tree, cfg_attr, #[path], include! and macro-generated docs.
-  doctest:
-    name: doctests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    needs: changes
-    if: needs.changes.outputs.doctest == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
-        with:
-          toolchain: 1.99.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: cargo test --doc
-        shell: bash
-        env:
-          KELD_CI_DOCTEST_PACKAGES: ${{ needs.changes.outputs.doctest_packages }}
-        run: |
-          if [ -z "$KELD_CI_DOCTEST_PACKAGES" ]; then
-            echo "::error::doctest lane ran with no package; check the router's doctest_packages output"
-            exit 1
-          fi
-          for package in $KELD_CI_DOCTEST_PACKAGES; do
-            cargo test -p "$package" --doc
-          done
 
   bun-test:
     name: bun test (TypeScript, ${{ matrix.os }})
@@ -796,35 +788,6 @@ jobs:
       # this job proves window creation, not the NVIDIA+Wayland re-exec branch.
       - name: Xvfb GUI smoke test — title, controls, and clean close
         run: xvfb-run --auto-servernum --server-args='-screen 0 1024x768x24' crates/keld-wv/tests/linux_gui_smoke.sh "$RUNNER_TEMP/linux_media_interpose.so" target/debug/examples/linux_media_guard ./target/release/keld-host
-
-  msrv:
-    name: MSRV
-    runs-on: macos-latest
-    timeout-minutes: 30
-    needs: changes
-    if: needs.changes.outputs.msrv == 'true'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
-        with:
-          toolchain: 1.99.1
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Read MSRV from workspace metadata
-        id: msrv
-        run: |
-          msrv="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].rust_version')"
-          echo "msrv=${msrv}" >> "$GITHUB_OUTPUT"
-      - name: cargo check on MSRV toolchain
-        run: |
-          rustup toolchain install "${{ steps.msrv.outputs.msrv }}" --profile minimal
-          for package in ${{ needs.changes.outputs.packages }}; do
-            cargo +${{ steps.msrv.outputs.msrv }} check -p "$package" --all-targets
-          done
 
   deny:
     name: cargo-deny
@@ -1248,10 +1211,10 @@ jobs:
             --partition "slice:$SHARD/3" --test-threads 1 --retries 0 --no-tests=fail --status-level pass
   macos-router:
     needs: changes
-    if: ${{ needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest') }}
-    name: macOS router and formatter contracts
+    if: ${{ needs.changes.outputs.workspace == 'true' || needs.changes.outputs.doctest == 'true' || (needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')) }}
+    name: macOS native tooling contracts
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1272,6 +1235,8 @@ jobs:
           tool: just@1.58.0
           fallback: none
       - name: Router and formatter-order contracts with system Bash
+        if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
@@ -1279,6 +1244,27 @@ jobs:
           /bin/bash tools/fmt_included.sh test
           /bin/bash tools/fmt_included.sh --check
           just --shell /bin/bash ci-router-test
+      - name: Native macOS workspace path and process contracts
+        if: needs.changes.outputs.workspace == 'true'
+        timeout-minutes: 10
+        shell: bash
+        run: python3 -B tools/test_workspace.py
+      # Documentation-reader-only Rust routes intentionally have a Windows
+      # check matrix. Preserve the old native macOS doctest coverage here.
+      - name: macOS documentation-only doctests
+        if: needs.changes.outputs.doctest == 'true' && !contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
+        timeout-minutes: 30
+        shell: bash
+        env:
+          KELD_CI_DOCTEST_PACKAGES: ${{ needs.changes.outputs.doctest_packages }}
+        run: |
+          if [ -z "$KELD_CI_DOCTEST_PACKAGES" ]; then
+            echo "::error::doctest lane ran with no package; check the router's doctest_packages output"
+            exit 1
+          fi
+          for package in $KELD_CI_DOCTEST_PACKAGES; do
+            cargo test -p "$package" --doc
+          done
 
   required:
     name: CI required
@@ -1290,7 +1276,6 @@ jobs:
       - check
       - bun-test
       - linux-gui-smoke
-      - msrv
       - deny
       - secrets
       - hygiene
@@ -1300,7 +1285,6 @@ jobs:
       - codeql-actions
       - dependency-review
       - workspace-contracts
-      - doctest
       - windows-media
       - macos-gui
       - macos-router
@@ -1317,7 +1301,7 @@ jobs:
           KELD_RESULT_CHECK: ${{ needs.check.result }}
           KELD_RESULT_BUN: ${{ needs['bun-test'].result }}
           KELD_RESULT_GUI: ${{ needs['linux-gui-smoke'].result }}
-          KELD_RESULT_MSRV: ${{ needs.msrv.result }}
+          KELD_RESULT_MSRV: ${{ needs.check.result }}
           KELD_RESULT_DENY: ${{ needs.deny.result }}
           KELD_RESULT_SECRETS: ${{ needs.secrets.result }}
           KELD_RESULT_HYGIENE: ${{ needs.hygiene.result }}
@@ -1342,7 +1326,7 @@ jobs:
           KELD_EVENT_NAME: ${{ github.event_name }}
           KELD_ROUTE_RUST_DOCUMENTATION_ONLY: ${{ needs.changes.outputs.rust_documentation_only }}
           KELD_ROUTE_CHECK_OS: ${{ needs.changes.outputs.check_os }}
-          KELD_RESULT_DOCTEST: ${{ needs.doctest.result }}
+          KELD_RESULT_DOCTEST: ${{ needs.check.result }}
           KELD_ROUTE_DOCTEST: ${{ needs.changes.outputs.doctest }}
           KELD_RESULT_MEDIA: ${{ needs['windows-media'].result }}
           KELD_ROUTE_MEDIA: ${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}
@@ -1391,4 +1375,4 @@ jobs:
             "$KELD_RESULT_MEDIA" \
             "$KELD_ROUTE_MEDIA" \
             "$KELD_RESULT_ROUTER_CONTRACTS"
-          tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER" "$KELD_MACOS_INVENTORY_1" "$KELD_MACOS_INVENTORY_2" "$KELD_MACOS_INVENTORY_3"
+          tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER" "$KELD_MACOS_INVENTORY_1" "$KELD_MACOS_INVENTORY_2" "$KELD_MACOS_INVENTORY_3" "$KELD_ROUTE_WORKSPACE" "$KELD_ROUTE_DOCTEST"
