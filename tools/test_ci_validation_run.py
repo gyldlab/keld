@@ -94,6 +94,10 @@ if args[1] == "list":
 if args[1] == "run":
     if scenario.get("change_source"):
         Path(scenario["change_source"]).write_text("changed during execution\n", encoding="utf-8")
+    if scenario.get("rewrite_report"):
+        path = report.parent / scenario["rewrite_report"]
+        with path.open("ab") as stream:
+            stream.write(b"\n")
     if scenario["junit"] is not None:
         report.write_text(scenario["junit"], encoding="utf-8")
     sys.stdout.write(scenario.get("run_stdout", ""))
@@ -326,6 +330,16 @@ class ValidationRunProcessTests(unittest.TestCase):
         self.assertIn(PASSING_JUNIT, result.stdout)
         failure = json.loads((output / "failure.json").read_text(encoding="utf-8"))
         self.assertEqual((failure["phase"], failure["native_exit_code"], failure["execution_started"]), ("outcomes", 0, True))
+
+    def test_changed_native_observation_is_not_completed(self):
+        for name in ("inventory.json", "reporting.toml"):
+            with self.subTest(report=name):
+                result, output, calls = self.invoke(scenario={"rewrite_report": name})
+                self.assert_no_success(result, output)
+                self.assertEqual(self.phases(calls), ["--version", "list", "run"])
+                failure = json.loads((output / "failure.json").read_text(encoding="utf-8"))
+                self.assertIn("inventory or reporting configuration changed", failure["reason"])
+                self.assertEqual(failure["native_exit_code"], 0)
 
     def test_unexpected_report_never_becomes_a_success_receipt(self):
         reports = ["<not-junit/>", PASSING_JUNIT + "unexpected trailing text",

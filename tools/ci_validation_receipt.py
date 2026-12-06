@@ -77,7 +77,20 @@ def inspect_inventory(data):
     Only ordinary non-ignored test execution can produce passed outcomes.
     Use raw text/bytes at ingestion so duplicate JSON keys remain detectable.
     """
+    return inventory_details(data)[1]
+
+
+def inventory_details(data):
+    """Return the strictly decoded native document and its validated groups.
+
+    A caller that needs suite metadata as well as case identities must not
+    decode the same document a second time with a less strict JSON parser.
+    """
     data = _inventory_json(data)
+    return data, _inspect_inventory(data)
+
+
+def _inspect_inventory(data):
     if not isinstance(data.get("rust-build-meta"), dict):
         raise ValueError("missing or invalid rust-build-meta")
     suites = data.get("rust-suites")
@@ -184,6 +197,8 @@ def _junit(junit_text, inventory):
     _structural_text(root)
     expected = _ids(inventory["selected"])
     omitted = _ids(inventory["ignored"]) | _ids(inventory["filtered"])
+    known = expected | omitted
+    known_suites = set(inventory["suite_ids"])
     seen, suites, passed, skipped = set(), set(), set(), set()
     for suite in root:
         if suite.tag != "testsuite":
@@ -191,7 +206,7 @@ def _junit(junit_text, inventory):
         _attributes(suite, counters | {"name", "timestamp", "time"})
         _structural_text(suite)
         binary = _identifier(suite.get("name"), "JUnit suite name")
-        if binary in suites or binary not in inventory["suite_ids"]:
+        if binary in suites or binary not in known_suites:
             raise ValueError(f"duplicate or uninventoried JUnit suite {binary!r}")
         suites.add(binary)
         suite_count = suite_skipped = 0
@@ -204,7 +219,7 @@ def _junit(junit_text, inventory):
             if case.get("classname") != binary:
                 raise ValueError("JUnit classname disagrees with suite identity")
             identity = (binary, name)
-            if identity in seen or identity not in expected | omitted:
+            if identity in seen or identity not in known:
                 raise ValueError(f"duplicate or extra JUnit case {identity!r}")
             seen.add(identity)
             tags = [child.tag for child in case]
@@ -239,15 +254,25 @@ def reconcile(inventory, junit_text, exit_code, allow_empty=False):
     rejected, even when its report looks successful. No historical evidence is
     accepted and no compatibility/reuse claim is made.
     """
+    return reconcile_details(inventory, junit_text, exit_code, allow_empty)[2]
+
+
+def reconcile_details(inventory, junit_text, exit_code, allow_empty=False):
+    """Validate raw reports once; return decoded inventory, groups and outcomes.
+
+    Every call independently validates the original native reports. This is
+    not a cache of a prior verification, or an acceptance path for normalized
+    groups supplied by an external caller.
+    """
     if type(exit_code) is not int or exit_code != 0:
         raise ValueError(f"native Nextest execution did not succeed: exit_code={exit_code!r}")
     if type(allow_empty) is not bool:
         raise ValueError("allow_empty must be a boolean")
-    inventory = inspect_inventory(inventory)
+    data, inventory = inventory_details(inventory)
     if not inventory["selected"] and not allow_empty:
         raise ValueError("no selected tests; a valid empty invocation requires explicit allow_empty")
     passed, skipped = _junit(junit_text, inventory)
-    return {
+    result = {
         "schema": SCHEMA, "complete": True, "scope": "one-nextest-invocation",
         "native_exit_code": exit_code,
         "counts": {
@@ -260,6 +285,7 @@ def reconcile(inventory, junit_text, exit_code, allow_empty=False):
         "undiscovered_suites": inventory["undiscovered_suites"],
         "reported_skipped": [_record(*identity) for identity in sorted(skipped)],
     }
+    return data, inventory, result
 
 
 def main(argv=None):

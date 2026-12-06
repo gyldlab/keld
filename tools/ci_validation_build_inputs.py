@@ -8,7 +8,6 @@ this observation as authority to omit validation or reuse test results.
 
 from collections import Counter
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -143,9 +142,13 @@ def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
 
 def observe(root: Path, inventory: bytes) -> dict:
     """Capture exact test-binary bytes and direct tracked dep-info input bytes."""
+    data, inspected = ci_validation_receipt.inventory_details(inventory)
+    return _observe_validated(root, data, inspected)
+
+
+def _observe_validated(root: Path, data: dict, inspected: dict) -> dict:
+    """Use the strict decode from this phase; always observe current file bytes."""
     root = root.resolve()
-    inspected = ci_validation_receipt.inspect_inventory(inventory)
-    data = json.loads(inventory)
     meta = data["rust-build-meta"]
     roots = []
     for key in ("target-directory", "build-directory"):

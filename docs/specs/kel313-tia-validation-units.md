@@ -353,6 +353,17 @@ compiler-input edges. Historical logs remain summary-only observations.
 Neither an exported log nor its recorded environment proves authenticated
 origin or complete input closure. No report changes current applicability,
 admits historical results, or substitutes for the independent native gates.
+Each reconciliation uses one strict inventory decode and precomputes the
+known case/suite identity sets. Local and hosted receipt producers and final
+independent verification hash the same in-memory native report bytes they parse;
+normalized groups can be shared within that verification, not across
+invocations. Candidate observation combines the final commit and tree
+queries in one Git process without removing the existing source checks.
+The ordinary discovery and completion phases share their own strict native
+inventory decode with the compiler-input observer. Completion independently
+decodes the retained bytes and re-observes current executable and input bytes;
+no fingerprint or parsed case set is carried across independent executions.
+These changes reduce repeated verification work, not required test coverage.
 Use `just ci-validation-impact --scenarios PATH_LISTS.json` to join the
 current Cargo manifest graph and target entrypoints with positive Bun literal
 import candidates and declared source-reader relationships. Optional fresh

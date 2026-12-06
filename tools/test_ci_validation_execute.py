@@ -1,6 +1,7 @@
 """Existing-package execution contracts; no required-check or reuse admission."""
 
 import json
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 import ci_validation_execute as execute
 import ci_validation_plan as planner
+import test_ci_validation_receipt as fixture
 
 
 def plan():
@@ -26,6 +28,34 @@ def plan():
 
 
 class ExecutionTests(unittest.TestCase):
+    def test_completed_details_reconciles_the_verified_report_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            identity = {"commit": "ordinary-fixture"}
+            files = {"inventory.json": json.dumps(fixture.native_inventory()).encode(),
+                     "junit.xml": fixture.JUNIT.encode(), "reporting.toml": b"fixture"}
+            for name, raw in files.items():
+                (directory / name).write_bytes(raw)
+            receipt = {"schema": execute.native.SCHEMA, "native_exit_code": 0,
+                       "invocation": {"candidate": identity}, "reuse": {"admissible": False},
+                       "artifacts": {name: hashlib.sha256(raw).hexdigest()
+                                     for name, raw in files.items()},
+                       "outcomes": execute.outcomes.reconcile(files["inventory.json"],
+                                                              files["junit.xml"], 0)}
+            execute.native.write_json(directory / "receipt.json", receipt)
+            actual, projection, details = execute.completed_details(
+                directory, identity, allow_empty=False)
+            self.assertEqual(actual, receipt)
+            self.assertEqual(projection["fixture"]["selected"], {("fixture", "alpha"), ("fixture", "beta")})
+            self.assertEqual(details["inventory"], execute.outcomes.inspect_inventory(files["inventory.json"]))
+            self.assertIsNone(details["build_inputs"])
+            self.assertEqual(details["receipt_sha256"],
+                             hashlib.sha256((directory / "receipt.json").read_bytes()).hexdigest())
+            self.assertEqual(execute.completed(directory, identity, allow_empty=False), (actual, projection))
+            (directory / "junit.xml").write_bytes(files["junit.xml"] + b"\n")
+            with self.assertRaisesRegex(ValueError, "fresh native report changed"):
+                execute.completed_details(directory, identity, allow_empty=False)
+
     def test_shared_existing_hosted_command_specification(self):
         self.assertEqual(execute.existing_hosted_command("ordinary", "windows-latest"),
                          ["cargo", "nextest", "run", "-p", "ordinary", "--profile", "ci", "--no-tests=pass"])
