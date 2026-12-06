@@ -353,6 +353,19 @@ compiler-input edges. Historical logs remain summary-only observations.
 Neither an exported log nor its recorded environment proves authenticated
 origin or complete input closure. No report changes current applicability,
 admits historical results, or substitutes for the independent native gates.
+Use `just ci-validation-impact --scenarios PATH_LISTS.json` to join the
+current Cargo manifest graph and target entrypoints with positive Bun literal
+import candidates and declared source-reader relationships. Optional fresh
+receipt logs add observed Rust compiler inputs and actual passing case
+identities, only for the same recorded candidate. This distinguishes a
+manifest's possible feature/target edges from observed native input edges.
+Same-directory literal filename mentions are retained separately from imports:
+for example, a test can launch a helper as a child process rather than import
+it. A text mention alone does not prove module resolution or a runtime call.
+The scanner uses the pinned Bun transpiler and does not import application
+modules. Type-only imports, ambiguous module resolution, generated inputs,
+dynamic resource reads and function-level flow are not established. A
+missing edge never authorizes omission or reuse.
 AC-6 asserts executed arguments and failure propagation against the same plan.
 AC-7 needs compatible and invalidated historical-unit receipts before activation.
 AC-8 counts metadata process invocations and compares full router outputs.
