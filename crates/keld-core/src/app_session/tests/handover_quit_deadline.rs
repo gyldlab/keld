@@ -394,12 +394,18 @@ fn a_quit_that_fails_in_its_fs_drain_past_d_lets_the_deadline_claim() {
         read_lifecycle_event(&mut client),
         LifecycleEvent::LastWindowClosed
     );
+    let (drain_tx, drain_rx) = std::sync::mpsc::sync_channel(1);
+    fs.observe_next_drain_wait(drain_tx);
     let (quit, quit_peer) = send_quit(&handle);
     let application = application_reader(client, quit_peer);
     poll_until("the Quit handler's entry", || {
         pending_quit(&handle) == Some(QUIT_CORRELATION)
     });
-    // The drain releases the state lock while it waits; poison it there.
+    drain_rx
+        .recv_timeout(KILL_SWITCH)
+        .expect("Quit reached the filesystem drain wait");
+    // The observer signals while the drain holds this same state mutex. The
+    // poisoner can take it only after the condvar wait releases it.
     let poisoner = Arc::clone(&fs);
     let poison_outcome = thread::spawn(move || {
         let _state = poisoner.state.lock().expect("FS state");
