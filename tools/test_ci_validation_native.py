@@ -127,6 +127,48 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertEqual(sizes, [2, 2, 2])
         print(f"Native {sys.platform}: full 6; slices {sizes}; exact disjoint union; one ignored")
 
+    def test_fresh_partition_batch_compiles_once_and_executes_all_cases(self):
+        tool = WRAPPER.with_name("ci_validation_partitions.py")
+        full_path, _ = self.invoke("batch-full", "-p", "tia-native-fixture")
+        full = self.receipt(full_path)
+        dest = self.root / "target" / "batch"
+        self.command(sys.executable, "-B", str(tool), "-p", "tia-native-fixture",
+                     "--slices", "3", "--output", str(dest))
+        report = json.loads((dest / "execution.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["counts"], {"passed": 7, "ignored": 1})
+        self.assertEqual(report["preparation"],
+                         {"cargo_metadata_invocations": 1, "native_build_preparations": 1})
+        self.assertEqual(report["candidate"], full["invocation"]["candidate"])
+        union = set()
+        for row in report["slices"]:
+            path = dest / row["slice"] / "receipt.json"
+            receipt = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), row["receipt_sha256"])
+            self.assertEqual(receipt["native_exit_code"], 0)
+            self.assertIn("--binaries-metadata", receipt["run_command"])
+            cases = {(item["binary_id"], item["test_name"]) for item in receipt["outcomes"]["passed"]}
+            self.assertFalse(union & cases)
+            union |= cases
+        self.assertEqual(union, {(row["binary_id"], row["test_name"]) for row in full["outcomes"]["passed"]})
+        self.assertFalse(report["reuse"]["admissible"])
+        failed = self.root / "target" / "batch-failure"
+        result = self.command(sys.executable, "-B", str(tool), "-p", "tia-native-fixture",
+                              "--slices", "3", "--output", str(failed),
+                              extra={"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)
+        self.assertEqual(result.returncode, 100, result.stdout + result.stderr)
+        self.assertFalse((failed / "execution.json").exists())
+        empty = self.root / "target" / "batch-empty-slice"
+        result = self.command(sys.executable, "-B", str(tool), "-p", "tia-native-fixture",
+                              "--lib", "--slices", "8", "--output", str(empty), check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((empty / "execution.json").exists())
+        self.assertFalse(list(empty.glob("slice-*/receipt.json")))
+        invalid = self.root / "target" / "batch-invalid-target"
+        result = self.command(sys.executable, "-B", str(tool), "-p", "tia-native-fixture",
+                              "--test", "", "--slices", "3", "--output", str(invalid), check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(invalid.exists())
+
     def test_real_integration_selection_and_failure(self):
         destination, _ = self.invoke("integration", "-p", "tia-native-fixture", "--test", "basic")
         self.assertEqual(self.passed(self.receipt(destination)), {"integration"})

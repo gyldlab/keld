@@ -121,6 +121,17 @@ def output_path(root: Path, requested: Path | None) -> Path | None:
     return destination if requested is not None else None
 
 
+def write_reporting_config(config: Path, junit: Path) -> None:
+    # Tool configuration has lower precedence than the repository configuration.
+    # A conflicting repository report setting fails native reconciliation.
+    with config.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(
+            '[profile.ci.junit]\npath = '
+            + json.dumps(str(junit), ensure_ascii=False).replace("\x7f", "\\u007f") + '\n'
+            'report-skipped = "none"\nstore-success-output = false\n'
+            'store-failure-output = false\n')
+
+
 def run(root: Path, selection: list[str], *, output: Path | None = None,
         allow_empty: bool = False, xvfb: bool = False, serial: bool = False,
         comparison: dict | None = None, record_build_inputs: bool = False,
@@ -164,14 +175,7 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
     inventory_path = destination / "inventory.json"
     junit_path = destination / "junit.xml"
     config = destination / "reporting.toml"
-    # Tool configuration has lower precedence than the repository configuration.
-    # A conflicting repository report setting therefore fails reconciliation;
-    # it cannot silently replace the native test profile or timeout policy.
-    config.write_text(
-        '[profile.ci.junit]\npath = '
-        + json.dumps(str(junit_path), ensure_ascii=False).replace("\x7f", "\\u007f") + '\n'
-        'report-skipped = "none"\nstore-success-output = false\n'
-        'store-failure-output = false\n', encoding="utf-8", newline="\n")
+    write_reporting_config(config, junit_path)
     config_hash = digest(config)
     reporting = ["--profile", "ci", "--tool-config-file", "keld-ci:" + str(config)]
     common = [*reporting, *selection]

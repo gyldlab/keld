@@ -109,10 +109,7 @@ def prepare(root, directory, environment, package):
         raise ValueError("previous selected package has no fresh receipt")
     dest = native.allocate_output(root, directory / package)
     config = dest / "reporting.toml"
-    config.write_text('[profile.ci.junit]\npath = '
-                      + json.dumps(str(dest / "junit.xml"), ensure_ascii=False).replace("\x7f", "\\u007f")
-                      + '\nreport-skipped = "none"\nstore-success-output = false\nstore-failure-output = false\n',
-                      encoding="utf-8", newline="\n")
+    native.write_reporting_config(config, dest / "junit.xml")
     listed, run = package_commands(package, record["platform"], config)
     invocation = {"schema": "keld.ci-validation-invocation/v1", "candidate": record["candidate"],
                   "platform": {"os": sys.platform, "architecture": record["architecture"]},
