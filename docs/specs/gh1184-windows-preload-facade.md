@@ -1673,7 +1673,7 @@ The review rejects r16's selector: "Do **not** approve `w = "t:" + title` as an 
 because the Host computes it." A title Bun main derives from page input lets that page indirectly select
 another entry's grants or navigation policy, against #541's binding "from trusted configuration" (#541
 `d7d6c62f` `docs/specs/gh541-channel-grants-navigation.md:122`) and W3 rule 2's "no URL, title or page
-input selects it" (#1311 `17bc89fb` `docs/specs/gh1185-windows-file-origin.md:1551`), and an
+input selects it" (#1311 `17bc89fb` `docs/specs/gh1185-windows-file-origin.md:1551@17bc89fb1b43c32ec401f78e23c7a7c269f5b3ad`), and an
 authenticated `Create` sender does not prove that its particular selector is trusted. The review's
 requirement: "resolve one immutable, reviewed, creation-site/configured window identity at Host
 creation; bind it to the WebView lifetime; never select grants from renderer/page-derived title, URL or
@@ -2876,7 +2876,7 @@ message/effect/credit counters, the failing mutants and the native control's act
    a WebView at creation from trusted configuration" and "A renderer cannot supply, rename, or select it", #1123
    `57280204` `docs/specs/gh541-channel-grants-navigation.md:124`; `d7d6c62f` `:122`); and whether an entry name
    may hold any text, since AC1 sets no key grammar. Of GH-531 (F02-T4): the `site` field (§8). Of W3: rule 2's
-   "no URL, title or page input selects it" (#1311 `17bc89fb` `docs/specs/gh1185-windows-file-origin.md:1551`) needs
+   "no URL, title or page input selects it" (#1311 `17bc89fb` `docs/specs/gh1185-windows-file-origin.md:1551@17bc89fb1b43c32ec401f78e23c7a7c269f5b3ad`) needs
    no rewording, because a creation site is none of those, and T4's "`WindowRequest::Create` window key" (`:2230`)
    becomes the bound row. Of GH-497: the re-map rule (§10 B10). Of KEL-19: the per-file digest's census (§10 Q15).
    Parked here: §4.8's option (a), a Keld-only `keldWindow` literal with a (key, preload) pair check, as the explicit
