@@ -133,10 +133,11 @@ def prepare(root, directory, environment, package):
         return native.preserve_native_failure(dest, "discovery", result.returncode)
     inventory = (dest / "inventory.json").read_bytes()
     spec = executor.ordinary_invocation(package, record["platform"], hosted_ordinary=True)
-    actual = executor.package_inventory(inventory, omitted_binary=spec["omitted_binary"])
+    raw, inspected = outcomes.inventory_details(inventory)
+    actual = executor._package_inventory(raw, inspected, spec["omitted_binary"])
     if set(actual) - {package}:
         raise ValueError("native discovery returned an unexpected package")
-    native.write_json(dest / "build-inputs.json", build_inputs.observe(root, inventory))
+    native.write_json(dest / "build-inputs.json", build_inputs._observe_validated(root, raw, inspected))
     checked_route(root, directory, environment)
     native.write_json(dest / "prepared.json", {
         "artifacts": {name: native.digest(dest / name) for name in (
@@ -163,9 +164,9 @@ def emit(kind, package, value):
         print(f"{LOG_PREFIX} {kind} {package} {index}/{len(chunks)} {digest} {chunk}", flush=True)
 
 
-def envelope(directory, receipt):
-    return {"receipt": receipt, "build_inputs": read(directory / "build-inputs.json"),
-            "inventory": outcomes.inspect_inventory((directory / "inventory.json").read_bytes())}
+def envelope(receipt, inventory, build_inputs):
+    return {"receipt": receipt, "build_inputs": build_inputs,
+            "inventory": inventory}
 
 
 def complete(root, directory, environment, package):
@@ -175,31 +176,37 @@ def complete(root, directory, environment, package):
         raise ValueError("package is not in the existing route")
     dest = directory / package
     prepared = read(dest / "prepared.json")
+    snapshots = {}
     for name in ("invocation.json", "inventory.json", "reporting.toml", "build-inputs.json"):
-        if native.digest(dest / name) != prepared["artifacts"][name]:
+        snapshots[name] = (dest / name).read_bytes()
+        if hashlib.sha256(snapshots[name]).hexdigest() != prepared["artifacts"][name]:
             raise ValueError("prepared evidence changed during native execution")
-    invocation = read(dest / "invocation.json")
+    invocation = outcomes._inventory_json(snapshots["invocation.json"])
     if invocation["route_sha256"] != native.digest(directory / "route.json"):
         raise ValueError("package receipt route differs")
     listed, run = package_commands(package, record["platform"], dest / "reporting.toml")
     if (invocation["candidate"] != record["candidate"] or invocation["list_command"] != listed
             or invocation["run_command"] != run):
         raise ValueError("package receipt command or candidate differs")
-    inventory = (dest / "inventory.json").read_bytes()
-    before = read(dest / "build-inputs.json")
-    after = build_inputs.observe(root, inventory)
+    inventory = snapshots["inventory.json"]
+    before = outcomes._inventory_json(snapshots["build-inputs.json"])
+    junit = (dest / "junit.xml").read_bytes()
+    raw, normalized, verified = outcomes.reconcile_details(inventory, junit, 0, allow_empty=True)
+    after = build_inputs._observe_validated(root, raw, normalized)
     if before != after:
         raise ValueError("observed binary/input bytes changed during native execution")
-    verified = outcomes.reconcile(inventory, (dest / "junit.xml").read_bytes(), 0, allow_empty=True)
     checked_route(root, directory, environment)
     receipt = {"schema": native.SCHEMA, "invocation": invocation, "outcomes": verified,
-               "native_exit_code": 0, "artifacts": {name: native.digest(dest / name) for name in (
-                   "inventory.json", "junit.xml", "reporting.toml", "build-inputs.json")},
+               "native_exit_code": 0, "artifacts": {
+                   name: hashlib.sha256(raw).hexdigest() for name, raw in (
+                       ("inventory.json", inventory), ("junit.xml", junit),
+                       ("reporting.toml", snapshots["reporting.toml"]),
+                       ("build-inputs.json", snapshots["build-inputs.json"]))},
                "seconds": {"discovery": prepared["discovery_seconds"],
                            "post_discovery_wall": time.monotonic() - prepared["prepared_at"]},
                "reuse": {"admissible": False, "reason": "observed hosted origin is not authenticated"}}
     native.write_json(dest / "receipt.json", receipt)
-    emit("package", package, envelope(dest, receipt))
+    emit("package", package, envelope(receipt, normalized, before))
 
 
 def finish(root, directory, environment):
@@ -208,12 +215,14 @@ def finish(root, directory, environment):
     for package in record["packages"]:
         dest = directory / package
         spec = executor.ordinary_invocation(package, record["platform"], hosted_ordinary=True)
-        receipt, inventory = executor.completed(dest, record["candidate"], allow_empty=True,
-                                                omitted_binary=spec["omitted_binary"])
+        receipt, inventory, details = executor.completed_details(
+            dest, record["candidate"], allow_empty=True, omitted_binary=spec["omitted_binary"])
         if set(inventory) - {package} or receipt["invocation"]["route_sha256"] != native.digest(directory / "route.json"):
             raise ValueError("receipt differs from the existing package handoff")
-        rows.append({"package": package, "receipt_sha256": native.digest(dest / "receipt.json"),
-                     "logged_record_sha256": hashlib.sha256(canonical_bytes(envelope(dest, receipt))).hexdigest(),
+        rows.append({"package": package, "receipt_sha256": details["receipt_sha256"],
+                     "logged_record_sha256": hashlib.sha256(canonical_bytes(envelope(
+                         receipt, details["inventory"],
+                         outcomes._inventory_json(details["build_inputs"])))).hexdigest(),
                      "counts": receipt["outcomes"]["counts"]})
     checked_route(root, directory, environment)
     report = {**record, "package_receipts": rows, "route_sha256": native.digest(directory / "route.json")}

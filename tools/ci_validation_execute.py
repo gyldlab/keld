@@ -6,6 +6,7 @@ hosted lanes and every other required check remain independently required.
 """
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -70,8 +71,13 @@ def existing_hosted_command(package: str, platform: str) -> list[str]:
 
 def package_inventory(inventory: bytes, *, omitted_binary=None) -> dict:
     """Compare binary and case identities, not just passing totals."""
-    inspected = outcomes.inspect_inventory(inventory)
-    suites = json.loads(inventory)["rust-suites"]
+    raw, inspected = outcomes.inventory_details(inventory)
+    return _package_inventory(raw, inspected, omitted_binary)
+
+
+def _package_inventory(raw, inspected, omitted_binary):
+    """Project the validated document inside this observation."""
+    suites = raw["rust-suites"]
     omitted = inspected["undiscovered_suites"]
     if inspected["filtered"]:
         raise ValueError("package observation requires unfiltered ordinary inventories")
@@ -98,7 +104,15 @@ def package_inventory(inventory: bytes, *, omitted_binary=None) -> dict:
 
 def completed(directory: Path, identity: dict, *, allow_empty: bool, omitted_binary=None):
     """Reconcile a freshly produced receipt against its actual native reports."""
-    receipt = json.loads((directory / "receipt.json").read_text(encoding="utf-8"))
+    receipt, inventory, _ = completed_details(
+        directory, identity, allow_empty=allow_empty, omitted_binary=omitted_binary)
+    return receipt, inventory
+
+
+def completed_details(directory: Path, identity: dict, *, allow_empty: bool, omitted_binary=None):
+    """Independently verify retained raw reports and return normalized groups."""
+    receipt_bytes = (directory / "receipt.json").read_bytes()
+    receipt = outcomes._inventory_json(receipt_bytes)
     if (receipt["schema"] != native.SCHEMA or receipt["invocation"]["candidate"] != identity
             or receipt["native_exit_code"] != 0 or receipt["reuse"]["admissible"] is not False):
         raise ValueError("unexpected candidate or incomplete fresh invocation")
@@ -111,17 +125,28 @@ def completed(directory: Path, identity: dict, *, allow_empty: bool, omitted_bin
                 or invocation.get("build_input_observation") is not True):
             raise ValueError("unsupported fresh preparation receipt")
         artifacts.extend(["cargo-metadata.json", "binaries.json"])
+    # Reconcile the exact bytes whose digests are checked. Previously the
+    # inventory and JUnit were each read once for hashing and again for parsing.
+    snapshots = {}
     for name in artifacts:
-        if receipt["artifacts"][name] != native.digest(directory / name):
+        if name in ("inventory.json", "junit.xml", "binaries.json", "build-inputs.json"):
+            snapshots[name] = (directory / name).read_bytes()
+            digest = hashlib.sha256(snapshots[name]).hexdigest()
+        else:
+            digest = native.digest(directory / name)
+        if receipt["artifacts"][name] != digest:
             raise ValueError("fresh native report changed: " + name)
-    inventory = (directory / "inventory.json").read_bytes()
+    inventory = snapshots["inventory.json"]
     if invocation.get("preparation") is not None:
-        native.check_prepared_inventory((directory / "binaries.json").read_bytes(), inventory)
-    verified = outcomes.reconcile(inventory, (directory / "junit.xml").read_bytes(),
-                                  0, allow_empty=allow_empty)
+        native.check_prepared_inventory(snapshots["binaries.json"], inventory)
+    raw, inspected, verified = outcomes.reconcile_details(
+        inventory, snapshots["junit.xml"], 0, allow_empty=allow_empty)
     if receipt["outcomes"] != verified:
         raise ValueError("receipt disagrees with its native reports")
-    return receipt, package_inventory(inventory, omitted_binary=omitted_binary)
+    return receipt, _package_inventory(raw, inspected, omitted_binary), {
+        "inventory": inspected, "build_inputs": snapshots.get("build-inputs.json"),
+        "receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
+    }
 
 
 def routed_packages(plan: dict, platform: str) -> list[str]:

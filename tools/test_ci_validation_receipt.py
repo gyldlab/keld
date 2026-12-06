@@ -141,6 +141,46 @@ class InventoryTests(unittest.TestCase):
 
 
 class ReconciliationTests(unittest.TestCase):
+    def test_details_share_strictly_validated_inventory_without_changing_outcomes(self):
+        raw = json.dumps(native_inventory()).encode()
+        document, groups, result = receipt.reconcile_details(raw, JUNIT, 0)
+        self.assertEqual(document, native_inventory())
+        self.assertEqual(groups, receipt.inspect_inventory(raw))
+        self.assertEqual(result, receipt.reconcile(raw, JUNIT, 0))
+        for code in (1, 100, True):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                receipt.reconcile_details(raw, JUNIT, code)
+        ambiguous = raw.replace(b'"test-count": 3', b'"test-count": 3, "test-count": 3')
+        with self.assertRaises(ValueError):
+            receipt.reconcile_details(ambiguous, JUNIT, 0)
+
+    def test_large_case_sets_keep_binary_and_case_identity_separate(self):
+        data = native_inventory()
+        data["rust-suites"] = {}
+        count = 2048
+        doc = ET.Element("testsuites", tests=str(count), failures="0", errors="0")
+        for binary in ("one", "two"):
+            cases = {f"ordinary_{index}": {"kind": "test", "ignored": False,
+                                           "filter-match": {"status": "matches"}}
+                     for index in range(count // 2)}
+            data["rust-suites"][binary] = {
+                "binary-id": binary, "binary-name": binary, "package-name": "fixture",
+                "kind": "test", "status": "listed", "testcases": cases}
+            suite = ET.SubElement(doc, "testsuite", name=binary, tests=str(len(cases)),
+                                  failures="0", errors="0")
+            for name in cases:
+                ET.SubElement(suite, "testcase", name=name, classname=binary)
+        data["test-count"] = count
+        verified = receipt.reconcile(data, ET.tostring(doc), 0)
+        expected = {(binary, f"ordinary_{index}") for binary in ("one", "two")
+                    for index in range(count // 2)}
+        self.assertEqual(set(ids(verified["passed"])), expected)
+        self.assertEqual(verified["counts"]["passed"], count)
+        # A different case of the same length/count must not become a pass.
+        doc[-1][-1].set("name", "ordinary_extra")
+        with self.assertRaises(ValueError):
+            receipt.reconcile(data, ET.tostring(doc), 0)
+
     def test_complete_success_is_sorted_and_not_a_reuse_assertion(self):
         result = receipt.reconcile(native_inventory(), JUNIT, 0)
         self.assertEqual(result["schema"], "keld.ci-validation-outcomes/v1")

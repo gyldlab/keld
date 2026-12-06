@@ -55,9 +55,10 @@ def candidate(root: Path) -> dict:
             changes.update(b"file\0" + hashlib.sha256(path.read_bytes()).digest())
         else:
             raise ValueError("untracked source is not a regular file or symlink")
+    commit, tree = capture(root, ["git", "rev-parse", "HEAD", "HEAD^{tree}"]).splitlines()
     return {
-        "commit": capture(root, ["git", "rev-parse", "HEAD"]),
-        "committed_tree": capture(root, ["git", "rev-parse", "HEAD^{tree}"]),
+        "commit": commit,
+        "committed_tree": tree,
         "dirty": bool(status),
         "working_changes_sha256": changes.hexdigest(),
     }
@@ -171,6 +172,7 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         + json.dumps(str(junit_path), ensure_ascii=False).replace("\x7f", "\\u007f") + '\n'
         'report-skipped = "none"\nstore-success-output = false\n'
         'store-failure-output = false\n', encoding="utf-8", newline="\n")
+    config_hash = digest(config)
     reporting = ["--profile", "ci", "--tool-config-file", "keld-ci:" + str(config)]
     common = [*reporting, *selection]
     prefix = ["xvfb-run", "-a"] if xvfb else []
@@ -215,7 +217,7 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
             "role": "full-workspace-observation", "sha256": plan_hash,
         }
     if record_build_inputs:
-        from ci_validation_build_inputs import observe as observe_build_inputs
+        from ci_validation_build_inputs import _observe_validated as observe_build_inputs
         invocation["build_input_observation"] = True
         invocation["adapter_sha256"]["ci_validation_build_inputs.py"] = digest(
             Path(__file__).with_name("ci_validation_build_inputs.py"))
@@ -245,13 +247,13 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
     if listed.returncode:
         return preserve_native_failure(destination, "discovery", listed.returncode)
     inventory = inventory_path.read_bytes()
-    ci_validation_receipt.inspect_inventory(inventory)
+    raw_inventory, normalized = ci_validation_receipt.inventory_details(inventory)
     if preparation is not None:
         check_prepared_inventory(binaries_path.read_bytes(), inventory)
     build_inputs = None
     build_inputs_hash = None
     if record_build_inputs:
-        build_inputs = observe_build_inputs(root, inventory)
+        build_inputs = observe_build_inputs(root, raw_inventory, normalized)
         write_json(destination / "build-inputs.json", build_inputs)
         build_inputs_hash = digest(destination / "build-inputs.json")
         if build_once and any(row["status"] != "observed" for row in build_inputs["suites"].values()):
@@ -267,9 +269,12 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         return preserve_native_failure(destination, "execution", executed.returncode)
     checked_at = time.monotonic()
     try:
-        outcomes = ci_validation_receipt.reconcile(
-            inventory, junit_path.read_text(encoding="utf-8"), executed.returncode,
-            allow_empty=allow_empty)
+        junit = junit_path.read_bytes()
+        raw_inventory, normalized, outcomes = ci_validation_receipt.reconcile_details(
+            inventory, junit, executed.returncode, allow_empty=allow_empty)
+        inventory_hash = hashlib.sha256(inventory).hexdigest()
+        if digest(inventory_path) != inventory_hash or digest(config) != config_hash:
+            raise ValueError("native inventory or reporting configuration changed during execution")
         after = candidate(root)
         if after != identity:
             raise ValueError("checkout identity changed during native execution")
@@ -277,7 +282,7 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
             raise ValueError("comparison plan changed during native execution")
         if build_inputs is not None:
             if (digest(destination / "build-inputs.json") != build_inputs_hash
-                    or observe_build_inputs(root, inventory) != build_inputs):
+                    or observe_build_inputs(root, raw_inventory, normalized) != build_inputs):
                 raise ValueError("observed native binary or direct compiler inputs changed during execution")
         if any(digest(path) != preparation_hashes[path.name] for path in preparation_paths):
             raise ValueError("fresh preparation metadata changed during execution")
@@ -294,7 +299,9 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         "invocation": invocation,
         "outcomes": outcomes,
         "native_exit_code": executed.returncode,
-        "artifacts": {p.name: digest(p) for p in (inventory_path, junit_path, config)},
+        "artifacts": {"inventory.json": inventory_hash,
+                      "junit.xml": hashlib.sha256(junit).hexdigest(),
+                      "reporting.toml": config_hash},
         "seconds": {"planning": planning_seconds, "discovery": discovery_seconds,
                     "execution": execution_seconds, "verification": verification_seconds},
         "reuse": {"admissible": False,
