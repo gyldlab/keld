@@ -144,7 +144,8 @@ def completed_details(directory: Path, identity: dict, *, allow_empty: bool, omi
     if receipt["outcomes"] != verified:
         raise ValueError("receipt disagrees with its native reports")
     return receipt, _package_inventory(raw, inspected, omitted_binary), {
-        "inventory": inspected, "build_inputs": snapshots.get("build-inputs.json"),
+        "inventory": inspected, "inventory_document": raw,
+        "build_inputs": snapshots.get("build-inputs.json"),
         "receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
     }
 
@@ -200,13 +201,13 @@ def run_packages(root, destination, identity, names, *, xvfb_for, baseline=None,
         status = native.run(root, spec["selection"], **options)
         if status:
             return status, entries
-        receipt, actual = completed(package_path, identity, allow_empty=True,
-                                    omitted_binary=spec["omitted_binary"])
+        receipt, actual, details = completed_details(
+            package_path, identity, allow_empty=True, omitted_binary=spec["omitted_binary"])
         if set(actual) - {package}:
             raise ValueError("native inventory contains an unexpected package: " + package)
         if baseline is not None and actual.get(package, empty) != baseline.get(package, empty):
             raise ValueError("full/package inventory mismatch: " + package)
-        entries.append({"package": package, "receipt_sha256": native.digest(package_path / "receipt.json"),
+        entries.append({"package": package, "receipt_sha256": details["receipt_sha256"],
                         "counts": receipt["outcomes"]["counts"], "seconds": receipt["seconds"]})
         if hosted_platform is not None:
             entries[-1]["separate_undiscovered_suites"] = receipt["outcomes"]["undiscovered_suites"]

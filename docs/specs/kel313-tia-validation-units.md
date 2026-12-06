@@ -363,6 +363,10 @@ The ordinary discovery and completion phases share their own strict native
 inventory decode with the compiler-input observer. Completion independently
 decodes the retained bytes and re-observes current executable and input bytes;
 no fingerprint or parsed case set is carried across independent executions.
+Local package aggregation and target qualification consume the same verified
+receipt digest and native documents, rather than re-reading them after
+reconciliation. The full-versus-routed experiment hashes the plan bytes it
+parses and still verifies that the retained plan did not change.
 These changes reduce repeated verification work, not required test coverage.
 Use `just ci-validation-impact --scenarios PATH_LISTS.json` to join the
 current Cargo manifest graph and target entrypoints with positive Bun literal

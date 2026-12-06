@@ -6,13 +6,14 @@ results across candidates. Unsupported inventory differences fail the experiment
 """
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
 import time
 
-from ci_validation_execute import (NATIVE_PLATFORMS, completed, package_inventory,
+from ci_validation_execute import (NATIVE_PLATFORMS, completed_details, package_inventory,
                                    routed_packages, run_packages)
 import ci_validation_run as native
 
@@ -35,13 +36,14 @@ def observe(root: Path, comparison: dict, output: Path | None, *, xvfb: bool = F
                         comparison=comparison, xvfb=xvfb)
     if status:
         return status
-    baseline, inventory = completed(full, identity, allow_empty=False)
+    baseline, inventory, details = completed_details(full, identity, allow_empty=False)
     plan_file = full / "plan.json"
-    plan_hash = native.digest(plan_file)
+    plan_bytes = plan_file.read_bytes()
+    plan_hash = hashlib.sha256(plan_bytes).hexdigest()
     if (baseline["artifacts"]["plan.json"] != plan_hash
             or baseline["invocation"]["comparison_plan"]["sha256"] != plan_hash):
         raise ValueError("full observation plan changed")
-    plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    plan = json.loads(plan_bytes)
     names = routed_packages(plan, platform)
     status, entries = run_packages(root, destination, identity, names,
                                    xvfb_for=lambda package: xvfb, baseline=inventory)
@@ -52,7 +54,7 @@ def observe(root: Path, comparison: dict, output: Path | None, *, xvfb: bool = F
     report = {
         "schema": SCHEMA, "role": "fresh-full-vs-routed-packages", "advisory_only": True,
         "candidate": identity, "platform": baseline["invocation"]["platform"],
-        "plan_sha256": plan_hash, "full_receipt_sha256": native.digest(full / "receipt.json"),
+        "plan_sha256": plan_hash, "full_receipt_sha256": details["receipt_sha256"],
         "full_seconds": baseline["seconds"], "packages": entries,
         "counts": {"full_passed": baseline["outcomes"]["counts"]["passed"],
                    "routed_passed": sum(row["counts"]["passed"] for row in entries),
