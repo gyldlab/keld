@@ -454,6 +454,38 @@ class NativeValidationFixture(unittest.TestCase):
                           "rust-nextest/ordinary-reader/test/source_scan"})
         self.assertEqual(self.passed(self.receipt(dest / "targets/ordinary-reader/test/source_scan")),
                          {"reads_source"})
+        owner_observation = report["ownership_observation"]
+        self.assertEqual(owner_observation["status"], "no-positive-contradiction")
+        self.assertFalse(owner_observation["complete_transitive_ownership"])
+        self.assertEqual({row["package"] for row in owner_observation["observed_matches"]},
+                         {"ordinary-reader", "tia-native-fixture"})
+
+        # A changed ordinary fixture is compiled by another integration
+        # target. A full native observation must identify the extra owner.
+        # The new helper has no security-sensitive behavior.
+        self.command("git", "checkout", "--detach", base)
+        self.write("reader/tests/second_reader.rs",
+                   '#[test]\nfn source_length() { assert!(!include_str!("../../tests/basic.rs").is_empty()); }\n')
+        self.command("git", "add", "reader/tests/second_reader.rs")
+        self.command("git", "commit", "-qm", "ordinary second source reader")
+        comparison_base = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(9 + 9, 18); }\n")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "ordinary integration edit with additional reader")
+        additional = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        contradiction = self.root / "target" / "reader-contradiction"
+        result = self.command(sys.executable, "-B", str(OBSERVER),
+                              "--compare-base", comparison_base, "--compare-tested", additional,
+                              "--compare-event", "push", "--local-reviewed-targets",
+                              "--output", str(contradiction), check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((contradiction / "observation.json").exists())
+        self.assertFalse((contradiction / "targets").exists())
+        found = json.loads((contradiction / "ownership-observation.json").read_text(encoding="utf-8"))
+        self.assertEqual(found["status"], "incomplete")
+        self.assertEqual([row["binary_id"] for row in found["missing_observed_owners"]],
+                         ["ordinary-reader::second_reader"])
+        self.command("git", "checkout", "--detach", tested)
         self.write("reader/tests/source_scan.rs",
                    '#[test]\nfn reads_source() { assert!(include_str!("../../tests/basic.rs").contains("integration")); }\n')
         self.command("git", "add", "reader/tests/source_scan.rs")
@@ -467,7 +499,8 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertEqual(result["selection_mode"], "conservative-packages")
         self.assertEqual(result["counts"], {"passed": 9, "ignored": 1})
         self.assertIn("reader-source-drift", result["fallback_reasons"])
-        print(f"Native {sys.platform}: fresh 9 versus 2 owner and reader cases; reader drift retains 9")
+        print(f"Native {sys.platform}: fresh 9 versus 2 owner and reader cases; "
+              "additional observed owner rejects comparison; reader drift retains 9")
 
     def test_full_workspace_receipt_records_the_actual_comparison_plan(self):
         # Real Cargo metadata and Git history. The fixture router describes
