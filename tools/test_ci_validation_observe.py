@@ -1,6 +1,7 @@
 """Ordinary advisory observation contracts; no native or gate admission claim."""
 
 import json
+import copy
 import unittest
 
 import ci_validation_observe as observe
@@ -52,6 +53,50 @@ class ObservationTests(unittest.TestCase):
     def test_filtered_inventory_has_no_package_comparison(self):
         with self.assertRaisesRegex(ValueError, "unfiltered ordinary inventories"):
             observe.package_inventory(self.inventory(filtered=True))
+
+    def test_fresh_full_positive_owner_check_retains_external_reader(self):
+        path = "tests/arithmetic.rs"
+        inventory = {"rust-suites": {
+            "ordinary::arithmetic": {"package-name": "ordinary", "kind": "test",
+                                      "binary-name": "arithmetic"},
+            "reader::source": {"package-name": "reader", "kind": "test",
+                               "binary-name": "source"}}}
+        compiler = {"schema": observe.build_inputs.SCHEMA,
+                    "reuse": {"admissible": False}, "suites": {
+                        key: {"status": "observed", "package": row["package-name"],
+                              "kind": row["kind"], "binary_name": row["binary-name"],
+                              "direct_inputs": {"status": "observed",
+                                                "tracked_inputs": {path: "digest"},
+                                                "unavailable_tracked_count": 0}}
+                        for key, row in inventory["rust-suites"].items()}}
+        units = [{"package": row["package-name"],
+                  "target": {"kind": row["kind"], "name": row["binary-name"]}}
+                 for row in inventory["rust-suites"].values()]
+        complete = observe.observed_owner_check([path], units, inventory, compiler)
+        self.assertEqual(complete["status"], "no-positive-contradiction")
+        self.assertFalse(complete["complete_transitive_ownership"])
+        self.assertFalse(complete["required_check_authority"])
+        self.assertEqual(len(complete["observed_matches"]), 2)
+        missing = observe.observed_owner_check([path], units[:1], inventory, compiler)
+        self.assertEqual(missing["status"], "incomplete")
+        self.assertEqual([row["binary_id"] for row in missing["missing_observed_owners"]],
+                         ["reader::source"])
+        unavailable = copy.deepcopy(compiler)
+        unavailable["suites"]["reader::source"]["direct_inputs"]["status"] = "unavailable"
+        report = observe.observed_owner_check([path], units, inventory, unavailable)
+        self.assertEqual(report["status"], "incomplete")
+        self.assertEqual(report["unavailable_suites"], ["reader::source"])
+        del unavailable["suites"]["reader::source"]
+        with self.assertRaisesRegex(ValueError, "suite membership"):
+            observe.observed_owner_check([path], units, inventory, unavailable)
+        partial = copy.deepcopy(compiler)
+        partial["suites"]["reader::source"]["direct_inputs"]["unavailable_tracked_count"] = 1
+        self.assertEqual(observe.observed_owner_check([path], units, inventory, partial)
+                         ["unavailable_suites"], ["reader::source"])
+        wrong_identity = copy.deepcopy(compiler)
+        wrong_identity["suites"]["reader::source"]["binary_name"] = "different"
+        with self.assertRaisesRegex(ValueError, "different suite identity"):
+            observe.observed_owner_check([path], units, inventory, wrong_identity)
 
 
 if __name__ == "__main__":

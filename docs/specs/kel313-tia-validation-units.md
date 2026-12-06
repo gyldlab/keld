@@ -372,8 +372,14 @@ targets, including registered reader targets, and verifies their native suite
 membership and nonempty outcomes. If precision is unavailable, the existing
 package route runs. `just ci-validation-observe --local-reviewed-targets` compares
 the exact fresh target projection with an independently executed complete
-workspace. These local commands grant no required-check authority. The hosted
-loop and default executor retain the existing package scope, including when
+workspace. These local commands grant no required-check authority.
+The explicit full-versus-target experiment also records compiler inputs from
+the fresh complete execution and challenges the proposed ownership set against
+every observed direct reader of the changed files. A missing observed owner,
+unavailable compiler observation or inconsistent suite identity prevents a
+completed target comparison. This is a positive falsification check, not proof
+that transitive, external, generated or runtime readers are absent.
+The hosted loop and default executor retain the existing package scope, including when
 the planner describes reviewed targets. No production family is marked reviewed
 by the executor.
 Local package aggregation and target qualification consume the same verified
