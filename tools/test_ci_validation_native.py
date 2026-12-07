@@ -542,8 +542,7 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertFalse(report["required_check_authority"])
         self.assertEqual(report["counts"], {"passed": 1, "ignored": 0})
         self.assertEqual(report["units"][0]["selection"],
-                         ["--locked", "-p", "tia-native-fixture", "--test", "basic",
-                          "-E", "(test(=integration))"])
+                         ["--locked", "-p", "tia-native-fixture", "--test", "basic"])
         self.assertEqual(self.passed(self.receipt(selected / "targets/tia-native-fixture/test/basic")),
                          {"integration"})
         comparison = self.root / "target" / "reviewed-full-comparison"

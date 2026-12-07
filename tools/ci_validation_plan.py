@@ -475,6 +475,12 @@ def _combine(units: list[dict]) -> list[dict]:
         narrowed = {platform: sorted(cases)
                     for platform, cases in value["test_cases_by_platform"].items()
                     if cases is not None}
+        # A dedicated integration target that owns its complete inventory
+        # needs no per-case filter. Native preflight still verifies identities.
+        if value["target"]["kind"] == "test":
+            narrowed = {platform: cases for platform, cases in narrowed.items()
+                        if (len(cases) != value["target_inventory"][platform]["case_count"]
+                            or not set(value["target_ignored_test_cases"][platform]).issubset(cases))}
         row = {field: item for field, item in value.items()
                if field not in ("test_cases_by_platform", "required_test_cases_by_platform",
                                 "inventory_cases_by_platform", "target_ignored_test_cases",

@@ -203,6 +203,27 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "case identity"):
             qualify.target_parity(self.root, full, self.bundle("different", lib=True, case="another"))
 
+    def test_whole_owned_target_requires_exact_native_case_identity(self):
+        full = self.bundle("full")
+        target = self.bundle("target", lib=True)
+        path = target / "receipt.json"
+        receipt = qualify.read_json(path)
+        inventory = qualify.read_json(target / "inventory.json")
+        baseline = outcomes.target_inventory(
+            inventory, package="fixture", target={"kind": "lib", "name": "fixture"},
+            platform="ubuntu-latest", nextest_version=native.NEXTEST_VERSION)
+        contract = {"package": "fixture", "target": {"kind": "lib", "name": "fixture"},
+                    "platform": "ubuntu-latest", "baseline": baseline,
+                    "family_test_cases": ["alpha"], "family_ignored_test_cases": [],
+                    "target_ignored_test_cases": []}
+        receipt["invocation"]["reviewed_target_inventory"] = contract
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        self.assertEqual(qualify.target_parity(self.root, full, target)["counts"]["target_passed"], 1)
+        contract["family_test_cases"] = ["other"]
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "case disposition"):
+            qualify.target_parity(self.root, full, target)
+
     def test_exact_fresh_test_case_projection(self):
         full = self.bundle_with_case_filter("full")
         target = self.bundle_with_case_filter("target", filtered=True)

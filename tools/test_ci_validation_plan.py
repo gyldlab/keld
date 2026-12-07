@@ -719,6 +719,25 @@ class PlanTests(unittest.TestCase):
                          set(plan.PLATFORMS))
         self.assertEqual(combined["inventory_test_cases"], {"macos-latest": ["tests::reader"]})
 
+    def test_complete_integration_target_uses_native_target_selection(self):
+        base = {"package": "keld-owner", "target": {"kind": "test", "name": "integration"},
+                "platforms": ["macos-latest", "windows-latest"],
+                "reasons": ["family"], "inputs": ["integration.rs"],
+                "test_cases": {"macos-latest": ["first", "ignored"],
+                               "windows-latest": ["first"]},
+                "target_ignored_test_cases": {"macos-latest": ["ignored"],
+                                              "windows-latest": []},
+                "target_inventory": {"schema": plan.TARGET_INVENTORY_SCHEMA,
+                                     "nextest_version": plan.TARGET_INVENTORY_NEXTTEST_VERSION,
+                                     "profile": plan.TARGET_INVENTORY_PROFILE,
+                                     "platforms": {platform: {"case_count": 2, "sha256": "c" * 64}
+                                                   for platform in ("macos-latest", "windows-latest")}}}
+        combined = plan._combine([base])[0]
+        self.assertEqual(combined["inventory_test_cases"], {"macos-latest": ["first", "ignored"]})
+        self.assertEqual(combined["test_cases"], {"windows-latest": ["first"]})
+        self.assertEqual(combined["target_ignored_test_cases"], base["target_ignored_test_cases"])
+        self.assertEqual(combined["target_inventory"], base["target_inventory"])
+
     def test_required_reader_obligation_keeps_shared_target_whole(self):
         base = {"package": "keld-owner", "target": {"kind": "lib", "name": "keld_owner"},
                 "platforms": ["ubuntu-latest", "windows-latest"],
