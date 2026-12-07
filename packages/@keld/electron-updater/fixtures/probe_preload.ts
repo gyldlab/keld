@@ -69,7 +69,9 @@ patchAll(Bun, "Bun", [
 ]);
 
 // Patch only the BunFile methods exercised by the probe's self-check.
-const bunFilePrototype: object = Object.getPrototypeOf(Bun.file(import.meta.path));
+const bunFilePrototype: object = Object.getPrototypeOf(
+  Bun.file(import.meta.path),
+);
 for (const key of ["write", "writer"]) {
   const label = `BunFile.${key}`;
   try {

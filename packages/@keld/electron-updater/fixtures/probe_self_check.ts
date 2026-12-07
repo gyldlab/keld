@@ -73,7 +73,8 @@ try {
   await bunFile.write("x");
   caught["BunFile.write"] = "no-throw";
 } catch (error) {
-  caught["BunFile.write"] = error instanceof Error ? error.message : String(error);
+  caught["BunFile.write"] =
+    error instanceof Error ? error.message : String(error);
 }
 attempt("BunFile.writer", () => bunFile.writer().end());
 
@@ -83,7 +84,9 @@ closeSync(readFd);
 const readHandle = await fsPromises.open(import.meta.path, "r");
 const asyncRead = (await readHandle.readFile("utf8")).includes("GH491_RESULT");
 await readHandle.close();
-const bunRead = (await Bun.file(import.meta.path).text()).includes("GH491_RESULT");
+const bunRead = (await Bun.file(import.meta.path).text()).includes(
+  "GH491_RESULT",
+);
 process.stdout.write(
   `GH491_RESULT ${JSON.stringify({ caught, syncRead, asyncRead, bunRead })}\n`,
 );
