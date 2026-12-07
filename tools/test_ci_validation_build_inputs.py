@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import ci_validation_build_inputs as inputs
 import ci_validation_run as native
@@ -81,6 +82,16 @@ class BuildInputTests(unittest.TestCase):
         comparison = inputs.compare_direct_inputs(before, self.observe(), [])
         self.assertEqual(comparison["changed_binary_bytes"], ["fixture"])
         self.assertEqual(comparison["unavailable_suites"], ["fixture"])
+
+    def test_preloaded_tracked_census_avoids_reenumerating_git_index(self):
+        tracked = inputs.tracked_names(self.root)
+        inventory = json.dumps(self.inventory()).encode()
+        with mock.patch.object(inputs, "tracked_names", side_effect=AssertionError(
+                "preloaded hosted census must avoid another git ls-files")):
+            observed = inputs.observe(self.root, inventory, tracked=tracked)
+        self.assertEqual(observed["suites"]["fixture"]["status"], "observed")
+        self.assertEqual(observed["suites"]["fixture"]["direct_inputs"]["tracked_inputs"],
+                         {"src/source file.rs": inputs.file_digest(self.source)})
 
     def test_rustc_make_word_subset(self):
         target, paths, count = inputs.dep_info_rule(

@@ -23,6 +23,20 @@ import ci_inputs
 
 SCHEMA = "keld.ci-validation-receipt/v1"
 NEXTEST_VERSION = "0.9.149"
+TRUSTED_GIT_OBSERVATION = [
+    "git", "--no-replace-objects", "-c", "core.trustctime=true", "-c", "core.checkStat=default",
+    "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+    "-c", "core.ignoreStat=false", "-c", "core.filemode=" + ("false" if os.name == "nt" else "true"),
+    "-c", "diff.ignoreSubmodules=none",
+]
+
+
+class TargetInventoryMismatch(ValueError):
+    """A complete target inventory changed; the caller must retain package scope."""
+
+
+class TargetInventoryRefused(ValueError):
+    """A reviewed case disappeared, became ignored, or was newly ignored."""
 
 
 def capture(root: Path, command: list[str]) -> str:
@@ -31,20 +45,26 @@ def capture(root: Path, command: list[str]) -> str:
 
 def candidate(root: Path) -> dict:
     """Record actual checkout identity without claiming dirty inputs are reusable."""
-    actual = Path(capture(root, ["git", "rev-parse", "--show-toplevel"])).resolve()
+    actual = Path(capture(root, [*TRUSTED_GIT_OBSERVATION, "rev-parse", "--show-toplevel"])).resolve()
     if actual != root.resolve():
         raise ValueError("execution root must be the Git checkout root")
     ci_inputs.require_observable_index(root)
+    # Repository-local Git config is mutable by build scripts. Force full stat
+    # validation and disable optional caches that could hide in-place writes.
     status = subprocess.check_output(
-        ["git", "status", "--porcelain", "-z", "--untracked-files=all"], cwd=root)
+        [*TRUSTED_GIT_OBSERVATION, "status", "--porcelain", "-z", "--untracked-files=all"],
+        cwd=root)
     changes = hashlib.sha256(status)
-    changes.update(subprocess.check_output(
-        ["git", "diff", "--no-ext-diff", "--binary", "HEAD", "--"], cwd=root))
+    tracked_diff = subprocess.check_output(
+        [*TRUSTED_GIT_OBSERVATION, "diff", "--no-ext-diff", "--no-textconv",
+         "--ignore-submodules=none", "--binary", "HEAD", "--"], cwd=root)
+    changes.update(tracked_diff)
     # Dirty local execution is useful, but a boolean dirty flag cannot detect
     # further edits during a run. Include nonignored untracked contents as well
     # as tracked changes. This observation is not a hermetic source snapshot.
     untracked = subprocess.check_output(
-        ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=root)
+        [*TRUSTED_GIT_OBSERVATION, "ls-files", "--others", "--exclude-per-directory=.gitignore", "-z"],
+        cwd=root)
     for raw in sorted(name for name in untracked.split(b"\0") if name):
         path = root / os.fsdecode(raw)
         changes.update(len(raw).to_bytes(8, "big") + raw)
@@ -55,11 +75,11 @@ def candidate(root: Path) -> dict:
             changes.update(b"file\0" + hashlib.sha256(path.read_bytes()).digest())
         else:
             raise ValueError("untracked source is not a regular file or symlink")
-    commit, tree = capture(root, ["git", "rev-parse", "HEAD", "HEAD^{tree}"]).splitlines()
+    commit, tree = capture(root, [*TRUSTED_GIT_OBSERVATION, "rev-parse", "HEAD", "HEAD^{tree}"]).splitlines()
     return {
         "commit": commit,
         "committed_tree": tree,
-        "dirty": bool(status),
+        "dirty": bool(status or tracked_diff or untracked),
         "working_changes_sha256": changes.hexdigest(),
     }
 
@@ -135,10 +155,61 @@ def write_reporting_config(config: Path, junit: Path) -> None:
 def run(root: Path, selection: list[str], *, output: Path | None = None,
         allow_empty: bool = False, xvfb: bool = False, serial: bool = False,
         comparison: dict | None = None, record_build_inputs: bool = False,
-        build_once: bool = False) -> int:
+        build_once: bool = False, tracked_paths: set[str] | None = None,
+        expected_identity: dict | None = None,
+        expected_target_inventory: dict | None = None,
+        required_test_cases: list[str] | None = None) -> int:
     started = time.monotonic()
     root = root.resolve()
     identity = candidate(root)
+    if expected_identity is not None and identity != expected_identity:
+        raise ValueError("checkout identity changed before native invocation")
+    if expected_target_inventory is not None:
+        required_inventory_fields = {
+            "package", "target", "platform", "baseline", "family_test_cases",
+            "family_ignored_test_cases", "target_ignored_test_cases",
+        }
+        if (not isinstance(expected_target_inventory, dict)
+                or set(expected_target_inventory) != required_inventory_fields
+                or not isinstance(expected_target_inventory["baseline"], dict)
+                or set(expected_target_inventory["baseline"]) != {"case_count", "sha256"}
+                or not isinstance(expected_target_inventory["family_test_cases"], list)
+                or not isinstance(expected_target_inventory["family_ignored_test_cases"], list)
+                or not isinstance(expected_target_inventory["target_ignored_test_cases"], list)):
+            raise ValueError("invalid pre-execution target inventory contract")
+        family_cases = expected_target_inventory["family_test_cases"]
+        family_ignored = expected_target_inventory["family_ignored_test_cases"]
+        target_ignored = expected_target_inventory["target_ignored_test_cases"]
+        baseline = expected_target_inventory["baseline"]
+        if (not isinstance(expected_target_inventory["package"], str)
+                or not expected_target_inventory["package"]
+                or not isinstance(expected_target_inventory["target"], dict)
+                or set(expected_target_inventory["target"]) != {"kind", "name"}
+                or expected_target_inventory["target"]["kind"] not in ("lib", "test")
+                or not isinstance(expected_target_inventory["target"]["name"], str)
+                or not expected_target_inventory["target"]["name"]
+                or expected_target_inventory["platform"] not in
+                   ("ubuntu-latest", "macos-latest", "windows-latest")
+                or type(baseline["case_count"]) is not int or baseline["case_count"] <= 0
+                or not isinstance(baseline["sha256"], str)
+                or re.fullmatch(r"[0-9a-f]{64}", baseline["sha256"]) is None):
+            raise ValueError("invalid reviewed target inventory identity or digest")
+        for values in (family_cases, family_ignored, target_ignored):
+            if (values != sorted(set(values))
+                    or any(not isinstance(value, str) or not value for value in values)):
+                raise ValueError("reviewed target inventory identities are not canonical")
+        if (not family_cases or not set(family_ignored).issubset(family_cases)
+                or set(family_ignored) != set(family_cases) & set(target_ignored)):
+            raise ValueError("reviewed family disposition differs from full target ignored inventory")
+    if required_test_cases is not None and (
+            not isinstance(required_test_cases, list)
+            or any(not isinstance(name, str) or not name for name in required_test_cases)
+            or required_test_cases != sorted(set(required_test_cases))):
+        raise ValueError("invalid required reader test identities")
+    if tracked_paths is not None:
+        if (not record_build_inputs or not isinstance(tracked_paths, set)
+                or any(not isinstance(path, str) or not path for path in tracked_paths)):
+            raise ValueError("preloaded tracked paths require recorded build-input observation")
     if build_once:
         # This is same-invocation build preparation, never result reuse.
         # Keep the initial supported scope narrow; special lanes still use
@@ -148,6 +219,9 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         if not build_once_selection(selection):
             raise ValueError("build-once requires locked unfiltered ordinary selection")
         record_build_inputs = True
+    target_archive_mode = expected_target_inventory is not None or bool(required_test_cases)
+    if target_archive_mode and (build_once or allow_empty):
+        raise ValueError("reviewed target archive execution requires nonempty fresh execution without a second build-once preparation")
     output = output_path(root, output)
     observed_plan = None
     if comparison is not None:
@@ -193,10 +267,35 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         preparation = {"mode": "fresh-build-once", "selection": selection,
                        "metadata_command": metadata_command, "build_command": build_command}
         common = [*reporting, *metadata_args, "--binaries-metadata", str(binaries_path)]
-    list_command = [*prefix, "cargo", "nextest", "list", *common, "--message-format", "json"]
     scheduling = ["--test-threads", "1", "--retries", "0", "--status-level", "pass"] if serial else []
-    run_command = [*prefix, "cargo", "nextest", "run", *common, *scheduling,
-                   "--no-tests=" + ("pass" if allow_empty else "fail")]
+    archive_path = None
+    archive_command = None
+    archive_selection = None
+    run_filter = []
+    if target_archive_mode:
+        if "-E" in selection:
+            filter_index = selection.index("-E")
+            if filter_index + 2 != len(selection):
+                raise ValueError("reviewed target archive supports one exact filter expression")
+            archive_selection = selection[:filter_index]
+            run_filter = selection[filter_index:]
+        else:
+            archive_selection = list(selection)
+        if not archive_selection:
+            raise ValueError("reviewed target archive requires one concrete Cargo target")
+        archive_path = destination / "target-archive.tar.zst"
+        archive_command = [*prefix, "cargo", "nextest", "archive", *reporting,
+                           *archive_selection, "--archive-file", str(archive_path)]
+        list_command = [*prefix, "cargo", "nextest", "list", *reporting,
+                        "--archive-file", str(archive_path), *run_filter,
+                        "--message-format", "json"]
+        run_command = [*prefix, "cargo", "nextest", "run", *reporting,
+                       "--archive-file", str(archive_path), *run_filter, *scheduling,
+                       "--no-tests=fail"]
+    else:
+        list_command = [*prefix, "cargo", "nextest", "list", *common, "--message-format", "json"]
+        run_command = [*prefix, "cargo", "nextest", "run", *common, *scheduling,
+                       "--no-tests=" + ("pass" if allow_empty else "fail")]
     invocation = {
         "schema": "keld.ci-validation-invocation/v1",
         "candidate": identity,
@@ -220,17 +319,51 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         invocation["comparison_plan"] = {
             "role": "full-workspace-observation", "sha256": plan_hash,
         }
+    if expected_target_inventory is not None:
+        invocation["reviewed_target_inventory"] = expected_target_inventory
+    if required_test_cases:
+        invocation["required_test_cases"] = required_test_cases
+    if target_archive_mode:
+        invocation["target_archive"] = {
+            "path": archive_path.name, "selection": selection,
+            "command": archive_command,
+        }
     if record_build_inputs:
         from ci_validation_build_inputs import _observe_validated as observe_build_inputs
         invocation["build_input_observation"] = True
         invocation["adapter_sha256"]["ci_validation_build_inputs.py"] = digest(
             Path(__file__).with_name("ci_validation_build_inputs.py"))
+        if tracked_paths is not None:
+            tracked_record = json.dumps(
+                sorted(tracked_paths), separators=(",", ":"), ensure_ascii=True).encode("ascii")
+            invocation["tracked_paths_sha256"] = hashlib.sha256(tracked_record).hexdigest()
     if preparation is not None:
         invocation["preparation"] = preparation
-    write_json(destination / "invocation.json", invocation)
+    if not target_archive_mode:
+        write_json(destination / "invocation.json", invocation)
     planning_seconds = time.monotonic() - started
     preparation_seconds = None
     preparation_hashes = {}
+    archive_seconds = None
+    archive_hash = None
+    if target_archive_mode:
+        archive_started = time.monotonic()
+        archived = subprocess.run(archive_command, cwd=root,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if archived.returncode:
+            return preserve_native_failure(destination, "target-archive", archived.returncode)
+        if candidate(root) != identity:
+            write_json(destination / "failure.json", {
+                "phase": "target-archive-candidate-check", "execution_started": False,
+                "reason": "checkout identity changed during target archive creation",
+            })
+            raise ValueError("candidate changed during target archive creation")
+        if not archive_path.is_file() or archive_path.is_symlink():
+            raise ValueError("native target archive was not created as a regular file")
+        archive_hash = digest(archive_path)
+        invocation["target_archive"]["sha256"] = archive_hash
+        write_json(destination / "invocation.json", invocation)
+        archive_seconds = time.monotonic() - archive_started
     if preparation is not None:
         prepared_at = time.monotonic()
         for name, command, path in (
@@ -252,20 +385,83 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         return preserve_native_failure(destination, "discovery", listed.returncode)
     inventory = inventory_path.read_bytes()
     raw_inventory, normalized = ci_validation_receipt.inventory_details(inventory)
+    if required_test_cases:
+        selected_names = {row["test_name"] for row in normalized["selected"]}
+        ignored_names = {row["test_name"] for row in normalized["ignored"]}
+        filtered_names = {row["test_name"] for row in normalized["filtered"]}
+        missing = set(required_test_cases) - selected_names
+        if missing:
+            ignored = missing & ignored_names
+            filtered = missing & filtered_names
+            reason = ("required reader test became ignored" if ignored else
+                      "required reader test was filtered" if filtered else
+                      "required reader test is missing or inactive")
+            write_json(destination / "failure.json", {
+                "phase": "target-inventory-preflight", "execution_started": False,
+                "reason": reason, "test_cases": sorted(missing),
+            })
+            raise TargetInventoryRefused(reason + ": " + ", ".join(sorted(missing)))
+    if expected_target_inventory is not None:
+        contract = expected_target_inventory
+        selected_names = {row["test_name"] for row in normalized["selected"]}
+        ignored_names = {row["test_name"] for row in normalized["ignored"]}
+        filtered_names = {row["test_name"] for row in normalized["filtered"]}
+        family_cases = set(contract["family_test_cases"])
+        family_ignored = set(contract["family_ignored_test_cases"])
+        target_ignored = set(contract["target_ignored_test_cases"])
+        active_family = family_cases - family_ignored
+        newly_ignored_family = active_family & ignored_names
+        newly_ignored_target = ignored_names - target_ignored
+        missing_family = family_cases - selected_names - ignored_names
+        filtered_family = family_cases & filtered_names
+        if newly_ignored_family or newly_ignored_target or missing_family or filtered_family:
+            reason = ("reviewed active test became ignored" if newly_ignored_family else
+                      "newly ignored target test" if newly_ignored_target else
+                      "reviewed target test was filtered" if filtered_family else
+                      "reviewed target test is missing")
+            affected = (newly_ignored_family or newly_ignored_target or
+                        filtered_family or missing_family)
+            write_json(destination / "failure.json", {
+                "phase": "target-inventory-preflight", "execution_started": False,
+                "reason": reason, "test_cases": sorted(affected),
+            })
+            raise TargetInventoryRefused(reason + ": " + ", ".join(sorted(affected)))
+        actual = ci_validation_receipt.target_inventory(
+            raw_inventory, package=contract["package"], target=contract["target"],
+            platform=contract["platform"], nextest_version=NEXTEST_VERSION)
+        if actual != contract["baseline"]:
+            write_json(destination / "failure.json", {
+                "phase": "target-inventory-preflight", "execution_started": False,
+                "reason": "complete target inventory changed after plan preflight",
+                "expected": contract["baseline"], "actual": actual,
+            })
+            raise TargetInventoryMismatch("complete target inventory changed after preflight")
+        if run_filter and selected_names != active_family:
+            raise TargetInventoryRefused("archive discovery does not select exactly the reviewed active cases")
+        if not run_filter and filtered_names:
+            raise TargetInventoryRefused("whole-target archive discovery unexpectedly filtered cases")
     if preparation is not None:
         check_prepared_inventory(binaries_path.read_bytes(), inventory)
     build_inputs = None
     build_inputs_hash = None
     if record_build_inputs:
-        build_inputs = observe_build_inputs(root, raw_inventory, normalized)
+        build_inputs = observe_build_inputs(root, raw_inventory, normalized, tracked=tracked_paths)
         write_json(destination / "build-inputs.json", build_inputs)
         build_inputs_hash = digest(destination / "build-inputs.json")
         if build_once and any(row["status"] != "observed" for row in build_inputs["suites"].values()):
             raise ValueError("fresh prepared binary bytes are unavailable")
-        if candidate(root) != identity:
-            raise ValueError("candidate changed before recorded native execution")
         if any(digest(path) != preparation_hashes[path.name] for path in preparation_paths):
             raise ValueError("fresh preparation metadata changed before execution")
+    # This check is unconditional. A changed checkout must not reach the native
+    # test process merely because direct build-input observation was not enabled.
+    if candidate(root) != identity:
+        write_json(destination / "failure.json", {
+            "phase": "pre-execution-candidate-check", "execution_started": False,
+            "reason": "checkout identity changed after native discovery",
+        })
+        raise ValueError("checkout identity changed after native discovery and before execution")
+    if archive_path is not None and digest(archive_path) != archive_hash:
+        raise ValueError("native target archive changed before execution")
     ran_at = time.monotonic()
     executed = subprocess.run(run_command, cwd=root)
     execution_seconds = time.monotonic() - ran_at
@@ -279,6 +475,8 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         inventory_hash = hashlib.sha256(inventory).hexdigest()
         if digest(inventory_path) != inventory_hash or digest(config) != config_hash:
             raise ValueError("native inventory or reporting configuration changed during execution")
+        if archive_path is not None and digest(archive_path) != archive_hash:
+            raise ValueError("native target archive changed during execution")
         after = candidate(root)
         if after != identity:
             raise ValueError("checkout identity changed during native execution")
@@ -286,7 +484,7 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
             raise ValueError("comparison plan changed during native execution")
         if build_inputs is not None:
             if (digest(destination / "build-inputs.json") != build_inputs_hash
-                    or observe_build_inputs(root, raw_inventory, normalized) != build_inputs):
+                    or observe_build_inputs(root, raw_inventory, normalized, tracked=tracked_paths) != build_inputs):
                 raise ValueError("observed native binary or direct compiler inputs changed during execution")
         if any(digest(path) != preparation_hashes[path.name] for path in preparation_paths):
             raise ValueError("fresh preparation metadata changed during execution")
@@ -313,6 +511,9 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
     }
     if plan_hash is not None:
         receipt["artifacts"]["plan.json"] = plan_hash
+    if archive_hash is not None:
+        receipt["artifacts"][archive_path.name] = archive_hash
+        receipt["seconds"]["target_archive"] = archive_seconds
     if build_inputs is not None:
         receipt["artifacts"]["build-inputs.json"] = build_inputs_hash
     if preparation_seconds is not None:

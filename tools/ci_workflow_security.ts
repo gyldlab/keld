@@ -1678,6 +1678,7 @@ export function checkWorkflowSecurity(source: string): void {
     [
       "test",
       [
+        "set -euo pipefail",
         'packages="$KELD_CI_PACKAGES"',
         'if [ "${{ matrix.os }}" = ubuntu-latest ]; then',
         '  packages="$KELD_CI_UBUNTU_PACKAGES"',
@@ -2107,7 +2108,7 @@ export function checkWorkflowSecurity(source: string): void {
       "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
     // The exact native test loop now adds fresh discovery and reconciliation.
     // No package, platform, native status or separate lane is removed.
-    check: "b720edf3c4ea0a29f5832dda5e656312faf546d1348cd8341ec0e2bf7d96c69d",
+    check: "f185181890846306f55c8e36373ae01f7f2e19561226f6d04ce8e3a441991c22",
     "codeql-rust":
       "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
     "codeql-javascript-typescript":

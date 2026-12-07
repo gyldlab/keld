@@ -22,6 +22,11 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
+
+import ci_validation_run as native_runner
+import ci_validation_receipt as receipt_tools
+import ci_validation_execute as execution
 
 
 WRAPPER = Path(__file__).with_name("ci_validation_run.py").resolve()
@@ -87,6 +92,10 @@ config = Path(config_arg[len("keld-ci:"):])
 report = Path(tomllib.loads(config.read_text(encoding="utf-8"))["profile"]["ci"]["junit"]["path"])
 if scenario.get("block_failure_record") == args[1]:
     (report.parent / "failure.json").mkdir()
+if args[1] == "archive":
+    archive = Path(args[args.index("--archive-file") + 1])
+    archive.write_bytes(b"fake archive fixture; not a native binary")
+    sys.exit(0)
 if args[1] == "list":
     sys.stdout.write(scenario["inventory"])
     sys.stdout.flush()
@@ -154,6 +163,51 @@ class ValidationRunProcessTests(unittest.TestCase):
         return subprocess.check_output(
             ["git", *arguments], cwd=self.root, env=self.env, text=True, encoding="utf-8").strip()
 
+    @unittest.skipIf(os.name == "nt", "Windows ctime semantics differ from POSIX change time")
+    def test_candidate_forces_trusted_stat_checks_against_repo_local_git_config(self):
+        tracked = self.root / "README.md"
+        before = tracked.stat()
+        self.git("config", "core.trustctime", "false")
+        tracked.write_text("evil Git fixture\n", encoding="utf-8")
+        os.utime(tracked, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = tracked.stat()
+        self.assertEqual(after.st_size, before.st_size)
+        self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
+        self.assertNotEqual(after.st_ctime_ns, before.st_ctime_ns)
+
+        # Candidate identity overrides mutable repository settings and must see the bytes.
+        identity = native_runner.candidate(self.root)
+        self.assertTrue(identity["dirty"])
+        self.assertIn("core.trustctime=true", native_runner.TRUSTED_GIT_OBSERVATION)
+        self.assertIn("core.fsmonitor=false", native_runner.TRUSTED_GIT_OBSERVATION)
+        self.assertIn("core.filemode=" + ("false" if native_runner.os.name == "nt" else "true"),
+                      native_runner.TRUSTED_GIT_OBSERVATION)
+
+    def test_candidate_does_not_allow_git_info_exclude_to_hide_untracked_source(self):
+        injected = self.root / "crates" / "injected.rs"
+        injected.parent.mkdir(parents=True, exist_ok=True)
+        injected.write_text("pub fn injected() {}\n", encoding="utf-8")
+        info_exclude = self.root / ".git" / "info" / "exclude"
+        info_exclude.write_text("crates/injected.rs\n", encoding="utf-8")
+        identity = native_runner.candidate(self.root)
+        self.assertTrue(identity["dirty"])
+
+    def test_candidate_identity_ignores_mutable_git_replace_refs(self):
+        original_head = self.git("rev-parse", "HEAD")
+        original_tree = self.git("--no-replace-objects", "rev-parse", "HEAD^{tree}")
+        tracked = self.root / "README.md"
+        tracked.write_text("replacement Git fixture\n", encoding="utf-8")
+        self.git("add", "README.md")
+        self.git("commit", "-qm", "replacement commit")
+        replacement = self.git("rev-parse", "HEAD")
+        self.git("checkout", "--detach", original_head)
+        self.git("replace", original_head, replacement)
+
+        identity = native_runner.candidate(self.root)
+        self.assertEqual(identity["commit"], original_head)
+        self.assertEqual(identity["committed_tree"], original_tree)
+        self.assertFalse(identity["dirty"])
+
     def invoke(self, arguments=None, *, scenario=None, output=None):
         self.sequence += 1
         output = output or self.root / "target" / f"receipt-{self.sequence}"
@@ -191,6 +245,50 @@ class ValidationRunProcessTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((output / "receipt.json").exists())
         self.assertNotIn("CI validation receipt:", result.stdout)
+
+    def test_archive_list_and_run_share_exact_case_filter_and_complete_inventory(self):
+        inventory = fixture_inventory()
+        platform = {"linux": "ubuntu-latest", "darwin": "macos-latest"}[sys.platform]
+        target = {"kind": "lib", "name": "wrapper-fixture"}
+        baseline = receipt_tools.target_inventory(
+            inventory, package="wrapper-fixture", target=target, platform=platform,
+            nextest_version=native_runner.NEXTEST_VERSION)
+        contract = {"package": "wrapper-fixture", "target": target, "platform": platform,
+                    "baseline": baseline, "family_test_cases": ["alpha", "beta"],
+                    "family_ignored_test_cases": [], "target_ignored_test_cases": []}
+        self.scenario.write_text(json.dumps({
+            "version": MOCK_VERSION, "inventory": json.dumps(inventory),
+            "junit": PASSING_JUNIT, "list_exit": 0, "run_exit": 0,
+        }), encoding="utf-8")
+        self.log.write_text("", encoding="utf-8")
+        output = self.root / "target" / "reviewed-archive"
+        exact_filter = ["-E", "(test(=alpha) | test(=beta))"]
+        with patch.dict(os.environ, self.env, clear=True):
+            identity = native_runner.candidate(self.root)
+            status = native_runner.run(
+                self.root, ["--locked", "-p", "wrapper-fixture", "--lib", *exact_filter],
+                output=output, expected_identity=identity, expected_target_inventory=contract)
+        self.assertEqual(status, 0)
+        calls = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(self.phases(calls), ["--version", "archive", "list", "run"])
+        archive, listed, ran = [row["args"] for row in calls
+                                if row["tool"] == "cargo" and row["args"][1] != "--version"]
+        self.assertNotIn("-E", archive)
+        self.assertEqual(listed[-4:-2], exact_filter)
+        self.assertEqual(ran[-3:-1], exact_filter)
+        for command in (archive, listed, ran):
+            self.assertEqual(Path(command[command.index("--archive-file") + 1]),
+                             output / "target-archive.tar.zst")
+        receipt, _, _ = execution.completed_details(
+            output, identity, allow_empty=False, expected_test_cases=["alpha", "beta"],
+            expected_ignored_test_cases=[], expected_target_ignored_test_cases=[])
+        self.assertEqual(receipt["outcomes"]["counts"]["discovered"], 3)
+        self.assertEqual(receipt["outcomes"]["counts"]["passed"], 2)
+        self.assertEqual(receipt["outcomes"]["counts"]["filtered"], 1)
+        receipt["invocation"]["target_archive"]["sha256"] = "0" * 64
+        (output / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "archive receipt identity"):
+            execution.completed_details(output, identity, allow_empty=False)
 
     def test_workspace_package_target_filter_and_partition_are_identical_at_both_processes(self):
         selections = [

@@ -21,6 +21,7 @@ import ci_validation_plan as plan
 
 LEAF = "crates/owner/src/tests/leaf.rs"
 GUARD = "crates/owner/src/lib.rs"
+GUARD_DIR = "crates/owner"
 READER = "crates/reader/tests/source_scan.rs"
 
 
@@ -36,6 +37,9 @@ class PlanTests(unittest.TestCase):
         sources = {
             "README.md": "Fixture prose.\n",
             "Cargo.toml": "[workspace]\nmembers = []\n",
+            "crates/owner/Cargo.toml": '[package]\nname = "keld-owner"\nversion = "0.1.0"\n',
+            "crates/reader/Cargo.toml": '[package]\nname = "keld-reader"\nversion = "0.1.0"\n',
+            "crates/consumer/Cargo.toml": '[package]\nname = "keld-consumer"\nversion = "0.1.0"\n',
             GUARD: "#[cfg(all(test, windows))]\nmod tests { mod leaf; }\n",
             LEAF: "#[test]\nfn owned_case() { assert_eq!(2 + 2, 4); }\n",
             READER: "#[test]\nfn source_scan() { /* reads owner source bytes */ }\n",
@@ -43,6 +47,15 @@ class PlanTests(unittest.TestCase):
         }
         for path, text in sources.items():
             self.write(path, text)
+        guard_tree = {
+            GUARD_DIR: ("040000", "tree", ""),
+            "crates/owner/Cargo.toml": (
+                "100644", "blob", self.git("hash-object", "crates/owner/Cargo.toml")),
+            GUARD: ("100644", "blob", self.git("hash-object", GUARD)),
+            LEAF: ("100644", "blob", self.git("hash-object", LEAF)),
+        }
+        guard_inventory_sha256 = plan.guard_inventory_digest(
+            guard_tree, [GUARD_DIR, ".cargo"], [LEAF, "tools/ci-inputs.json"])
         self.contract = {
             "schema": "keld.ci-inputs/v2",
             "known_inputs": ["README.md", "Cargo.toml", "crates/*", "tools/*"],
@@ -53,17 +66,38 @@ class PlanTests(unittest.TestCase):
                            "outputs": ["input_rust", "input_registry", "local_test"]}],
             "rust_test_inputs": {
                 "schema": plan.TEST_INPUT_SCHEMA,
-                "families": [{"id": "owned-test-module", "paths": [LEAF], "guards": [GUARD],
-                              "owners": [self.unit("keld-owner", "lib", "keld_owner", ["windows-latest"])],
+                "families": [{"id": "owned-test-module", "paths": [LEAF],
+                              "guards": [GUARD_DIR, ".cargo"],
+                              "guard_inventory_sha256": guard_inventory_sha256,
+                              "dependency_packages": ["keld-owner"],
+                              "owners": [{**self.unit("keld-owner", "lib", "keld_owner",
+                                                     ["windows-latest"]),
+                                          "test_cases": {"windows-latest": ["tests::leaf::owned_case"]},
+                                          "target_ignored_test_cases": {"windows-latest": []},
+                                          "target_inventory": {
+                                              "schema": plan.TARGET_INVENTORY_SCHEMA,
+                                              "nextest_version": plan.TARGET_INVENTORY_NEXTTEST_VERSION,
+                                              "profile": plan.TARGET_INVENTORY_PROFILE,
+                                              "platforms": {"windows-latest": {
+                                                  "case_count": 1, "sha256": "a" * 64}}}}],
                               "ownership": {"status": "reviewed", "evidence": "Fixture's explicit module owner"}}],
                 "reader_units": {"input_registry": {
-                    "units": [self.unit("keld-reader", "test", "source_scan", list(plan.PLATFORMS))],
+                    "units": [{**self.unit("keld-reader", "test", "source_scan", list(plan.PLATFORMS)),
+                               "required_test_cases": {
+                                   platform: ["source_scan"] for platform in plan.PLATFORMS},
+                               "target_ignored_test_cases": {platform: [] for platform in plan.PLATFORMS},
+                               "target_inventory": {"schema": plan.TARGET_INVENTORY_SCHEMA,
+                                   "nextest_version": plan.TARGET_INVENTORY_NEXTTEST_VERSION,
+                                   "profile": plan.TARGET_INVENTORY_PROFILE,
+                                   "platforms": {platform: {"case_count": 1, "sha256": "b" * 64}
+                                                 for platform in plan.PLATFORMS}}}],
                     "ownership": {"status": "reviewed", "evidence": "Fixture's only raw reader"}}},
             },
         }
         self.write_contract()
         self.base = self.commit("base")
-        self.metadata = {"workspace_root": str(self.root), "workspace_members": [], "packages": []}
+        self.metadata = {"workspace_root": str(self.root), "workspace_members": [],
+                         "packages": [], "resolve": {"nodes": []}}
         for name, kind, target, source in [
             ("keld-owner", "lib", "keld_owner", GUARD),
             ("keld-reader", "test", "source_scan", READER),
@@ -71,7 +105,9 @@ class PlanTests(unittest.TestCase):
         ]:
             self.metadata["workspace_members"].append(name)
             self.metadata["packages"].append({"name": name, "id": name,
+                "manifest_path": str(self.root / "crates" / name.removeprefix("keld-") / "Cargo.toml"),
                 "targets": [{"name": target, "kind": [kind], "src_path": str(self.root / source), "test": True}]})
+            self.metadata["resolve"]["nodes"].append({"id": name, "deps": []})
         self.router = {"rust": "true", "check_os": json.dumps(list(plan.PLATFORMS)),
                        "packages": "keld-consumer keld-owner keld-reader",
                        "ubuntu_packages": "keld-consumer keld-owner keld-reader",
@@ -123,6 +159,13 @@ class PlanTests(unittest.TestCase):
             ("keld-owner", "lib", "keld_owner"): {"windows-latest"},
             ("keld-reader", "test", "source_scan"): set(plan.PLATFORMS),
         })
+        owner = next(unit for unit in result["units"] if unit["package"] == "keld-owner")
+        self.assertEqual(owner["test_cases"], {"windows-latest": ["tests::leaf::owned_case"]})
+        reader = next(unit for unit in result["units"] if unit["package"] == "keld-reader")
+        self.assertEqual(reader["required_test_cases"], {
+            platform: ["source_scan"] for platform in plan.PLATFORMS})
+        self.assertEqual(owner["ignored_test_cases"], {"windows-latest": []})
+        self.assertEqual(owner["target_inventory"]["platforms"]["windows-latest"]["case_count"], 1)
         self.assertEqual(result["preserved_router"], self.router)
         self.assertEqual(result["result_reuse"], "unsupported")
         fallback = plan.conservative_plan(result)
@@ -195,14 +238,78 @@ class PlanTests(unittest.TestCase):
         self.write(GUARD, "pub fn production() {}\n#[cfg(test)] mod tests { mod leaf; }\n")
         result = self.build(self.commit("mixed file"))
         self.assertEqual(result["mode"], "packages")
-        self.assertIn("no-matching-test-input", self.reasons(result))
+        self.assertIn("guard-inventory-changed-or-unavailable:owned-test-module",
+                      self.reasons(result))
 
     def test_removed_test_guard_prevents_narrowing(self):
         self.edit_leaf()
         self.write(GUARD, "mod tests { mod leaf; }\n")
         result = self.build(self.commit("remove cfg"))
         self.assertEqual(result["mode"], "packages")
-        self.assertIn("guard-changed-or-unavailable", self.reasons(result))
+        self.assertIn("guard-input-changed:owned-test-module", self.reasons(result))
+
+    def test_guard_only_change_invalidates_the_family_without_a_family_path_change(self):
+        self.write(GUARD, "#[cfg(all(test, windows))]\nmod tests { mod leaf; }\npub fn new_caller() {}\n")
+        result = self.build(self.commit("guard-only change"))
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("guard-input-changed:owned-test-module", self.reasons(result))
+        self.assertIn("guard-inventory-changed-or-unavailable:owned-test-module", self.reasons(result))
+
+    def test_new_workspace_dependency_changes_the_pinned_closure_and_requires_its_root_guard(self):
+        self.write("crates/extra/Cargo.toml",
+                   '[package]\nname = "keld-extra"\nversion = "0.1.0"\n')
+        self.metadata["workspace_members"].append("keld-extra")
+        self.metadata["packages"].append({
+            "name": "keld-extra", "id": "keld-extra",
+            "manifest_path": str(self.root / "crates/extra/Cargo.toml"),
+            "targets": [],
+        })
+        self.metadata["resolve"]["nodes"].append({"id": "keld-extra", "deps": []})
+        owner_node = next(row for row in self.metadata["resolve"]["nodes"]
+                          if row["id"] == "keld-owner")
+        owner_node["deps"].append({"pkg": "keld-extra"})
+        for key in ("packages", "ubuntu_packages"):
+            self.router[key] += " keld-extra"
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("workspace-dependency-closure-changed:owned-test-module", self.reasons(result))
+        self.assertIn("dependency-root-guard-missing:owned-test-module:keld-extra", self.reasons(result))
+
+    def test_checkout_external_path_dependency_fails_closed(self):
+        external_id = "path+file:///tmp/keld-external#keld-external@0.1.0"
+        self.metadata["packages"].append({
+            "name": "keld-external", "id": external_id,
+            "manifest_path": "/tmp/keld-external/Cargo.toml", "source": None,
+            "targets": [],
+        })
+        self.metadata["resolve"]["nodes"].append({"id": external_id, "deps": []})
+        owner_node = next(row for row in self.metadata["resolve"]["nodes"]
+                          if row["id"] == "keld-owner")
+        owner_node["deps"].append({"pkg": external_id})
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("workspace-dependency-closure-unavailable:owned-test-module", self.reasons(result))
+
+    def test_guard_change_merged_before_family_change_still_requires_re_review(self):
+        self.write(GUARD, "#[cfg(all(test, windows))]\nmod tests { mod leaf; }\npub fn merged_caller() {}\n")
+        self.base = self.commit("previously merged guard change")
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("guard-inventory-changed-or-unavailable:owned-test-module", self.reasons(result))
+
+    def test_new_guard_descendant_merged_before_family_change_still_requires_re_review(self):
+        self.write("crates/owner/src/new_reader.rs", "pub fn new_reader() {}\n")
+        self.base = self.commit("previously merged new caller-capable source")
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("guard-inventory-changed-or-unavailable:owned-test-module", self.reasons(result))
+
+    def test_previously_missing_guard_root_creation_invalidates_later_family_change(self):
+        self.write(".cargo/config.toml", "[build]\njobs = 1\n")
+        self.base = self.commit("previously merged Cargo config root")
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("guard-inventory-changed-or-unavailable:owned-test-module", self.reasons(result))
 
     def test_unknown_additional_consumer_keeps_fallback(self):
         self.contract["rust_package_inputs"] = {"keld-consumer": [LEAF]}
@@ -241,21 +348,19 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(result["mode"], "packages")
         self.assertIn("test-input-membership-or-kind", self.reasons(result))
 
-    def test_deleted_file_keeps_fallback(self):
+    def test_deleted_reviewed_family_file_is_a_hard_refusal(self):
         (self.root / LEAF).unlink()
-        result = self.build(self.commit("delete leaf"))
-        self.assertEqual(result["mode"], "packages")
-        self.assertIn("test-input-membership-or-kind", self.reasons(result))
+        with self.assertRaisesRegex(ValueError, "reviewed family source was deleted"):
+            self.build(self.commit("delete leaf"))
 
-    def test_symlink_file_keeps_fallback(self):
+    def test_symlinked_reviewed_family_file_is_a_hard_refusal(self):
         (self.root / LEAF).unlink()
         try:
             (self.root / LEAF).symlink_to("../lib.rs")
         except OSError as error:
             self.skipTest("native symlink creation unavailable: " + str(error))
-        result = self.build(self.commit("symlink leaf"))
-        self.assertEqual(result["mode"], "packages")
-        self.assertIn("test-input-membership-or-kind", self.reasons(result))
+        with self.assertRaisesRegex(ValueError, "reviewed family source was deleted"):
+            self.build(self.commit("symlink leaf"))
 
     def test_unresolved_family_ownership_is_diagnostic_only(self):
         self.contract["rust_test_inputs"]["families"][0]["ownership"]["status"] = "unresolved"
@@ -274,9 +379,13 @@ class PlanTests(unittest.TestCase):
 
     def test_target_must_exist_in_current_metadata(self):
         self.metadata["packages"][0]["targets"] = []
-        result = self.build(self.edit_leaf())
-        self.assertEqual(result["mode"], "packages")
-        self.assertIn("target-unavailable:keld-owner/keld_owner", self.reasons(result))
+        with self.assertRaisesRegex(ValueError, "reviewed target disappeared from current Cargo metadata"):
+            self.build(self.edit_leaf())
+
+    def test_reviewed_reader_target_must_exist_in_current_metadata(self):
+        self.metadata["packages"][1]["targets"] = []
+        with self.assertRaisesRegex(ValueError, "reviewed target disappeared.*keld-reader/source_scan"):
+            self.build(self.edit_leaf())
 
     def test_unqualified_required_feature_does_not_narrow(self):
         self.metadata["packages"][0]["targets"][0]["required-features"] = ["special-acceptance"]
@@ -363,6 +472,7 @@ class PlanTests(unittest.TestCase):
     def test_unavailable_diagnostic_owner_keeps_current_fallback(self):
         family = self.contract["rust_test_inputs"]["families"][0]
         family["owners"][0]["package"] = "keld-retired"
+        family["dependency_packages"] = ["keld-retired"]
         family["ownership"]["status"] = "unresolved"
         self.contract_base()
         result = self.build(self.edit_leaf())
@@ -380,6 +490,7 @@ class PlanTests(unittest.TestCase):
                          "src_path": str(self.root / path), "test": True}]})
         family = self.contract["rust_test_inputs"]["families"][0]
         family["owners"][0].update(package="keld-unused", target={"kind": "lib", "name": "keld_unused"})
+        family["dependency_packages"] = ["keld-unused"]
         family["ownership"]["status"] = "unresolved"
         self.contract_base()
         result = self.build(self.edit_leaf())
@@ -424,7 +535,7 @@ class PlanTests(unittest.TestCase):
         environment = child.call_args.kwargs["env"]
         self.assertEqual(environment["KELD_CI_EVENT_NAME"], "pull_request")
         self.assertEqual(environment["KELD_CI_BASE_SHA"], "a" * 40)
-        self.assertEqual(environment["KELD_CI_HEAD_SHA"], "c" * 40)
+        self.assertEqual(environment["KELD_CI_HEAD_SHA"], "b" * 40)
         self.assertEqual(environment["KELD_CI_BEFORE_SHA"], "a" * 40)
         self.assertEqual(environment["GITHUB_SHA"], "c" * 40)
         self.assertEqual(environment["GITHUB_EVENT_NAME"], "pull_request")
@@ -461,7 +572,9 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(router_source.is_file(), "fixture must use the actual existing router")
         for original, name in ((router_source, "ci_changes.sh"),
                                (Path(ci_inputs.__file__), "ci_inputs.py"),
-                               (Path(plan.__file__), "ci_validation_plan.py")):
+                               (Path(plan.__file__), "ci_validation_plan.py"),
+                               (source / "ci_validation_run.py", "ci_validation_run.py"),
+                               (source / "ci_validation_receipt.py", "ci_validation_receipt.py")):
             shutil.copyfile(original, self.root / "tools" / name)
         # This minimal workspace has no production CLI registry package, so the
         # real router conservatively selects every lane. Supply its required
@@ -518,6 +631,134 @@ class PlanTests(unittest.TestCase):
         bad["rust_test_inputs"]["families"][0]["paths"] = ["crates/*/tests/*"]
         with self.assertRaisesRegex(ValueError, "exact canonical"):
             plan.validate_contract(bad)
+
+    def test_test_case_contract_rejects_ambiguous_or_duplicate_identities(self):
+        for cases in ([], ["tests::leaf::owned_case", "tests::leaf::owned_case"],
+                      ["tests::leaf::owned_case | test(=other)"], ["../outside"]):
+            bad = copy.deepcopy(self.contract)
+            bad["rust_test_inputs"]["families"][0]["owners"][0]["test_cases"] = {
+                "windows-latest": cases}
+            with self.subTest(cases=cases), self.assertRaisesRegex(ValueError, "test-case|test case"):
+                plan.validate_contract(bad)
+
+    def test_test_case_contract_pins_platform_ignored_disposition_and_full_target_inventory(self):
+        bad = copy.deepcopy(self.contract)
+        bad["rust_test_inputs"]["families"][0]["owners"][0]["target_inventory"]["platforms"][
+            "windows-latest"]["sha256"] = "not-a-digest"
+        with self.assertRaisesRegex(ValueError, "inventory count or digest"):
+            plan.validate_contract(bad)
+        bad = copy.deepcopy(self.contract)
+        bad["rust_test_inputs"]["families"][0]["owners"][0]["target_ignored_test_cases"] = {
+            "windows-latest": ["not a Rust test identity"]}
+        with self.assertRaisesRegex(ValueError, "canonical Rust test identities"):
+            plan.validate_contract(bad)
+        bad = copy.deepcopy(self.contract)
+        bad["rust_test_inputs"]["families"][0]["guard_inventory_sha256"] = "not-a-digest"
+        with self.assertRaisesRegex(ValueError, "guard inventory"):
+            plan.validate_contract(bad)
+
+    def test_macos_gui_acceptance_binary_cannot_become_a_narrowed_target(self):
+        root = Path(".").resolve()
+        source = "crates/keld-host/tests/no_flag_macos.rs"
+        unit = {"package": "keld-host", "target": {"kind": "test", "name": "no_flag_macos"},
+                "platforms": ["macos-latest"]}
+        packages = {"keld-host": {"targets": [{"name": "no_flag_macos", "kind": ["test"],
+                                                 "test": True, "required-features": [],
+                                                 "src_path": str(root / source)}]}}
+        tree = {source: ("100644", "blob", "a" * 40)}
+        self.assertFalse(plan._target_available(root, unit, packages, tree))
+
+    def test_shared_target_unions_reviewed_cases_but_unmapped_owner_keeps_whole_target(self):
+        base = {"package": "keld-owner", "target": {"kind": "lib", "name": "keld_owner"},
+                "platforms": ["windows-latest"], "reasons": ["family"], "inputs": ["one.rs"],
+                "target_ignored_test_cases": {"windows-latest": []},
+                "target_inventory": {"schema": plan.TARGET_INVENTORY_SCHEMA,
+                                     "nextest_version": plan.TARGET_INVENTORY_NEXTTEST_VERSION,
+                                     "profile": plan.TARGET_INVENTORY_PROFILE,
+                                     "platforms": {"windows-latest": {
+                                         "case_count": 2, "sha256": "b" * 64}}}}
+        combined = plan._combine([
+            {**base, "test_cases": {"windows-latest": ["tests::leaf::first"]}},
+            {**base, "test_cases": {"windows-latest": ["tests::leaf::second"]}},
+        ])
+        self.assertEqual(combined[0]["test_cases"],
+                         {"windows-latest": ["tests::leaf::first", "tests::leaf::second"]})
+        self.assertEqual(combined[0]["ignored_test_cases"], {"windows-latest": []})
+        self.assertEqual(combined[0]["target_ignored_test_cases"], {"windows-latest": []})
+        self.assertEqual(combined[0]["target_inventory"]["platforms"]["windows-latest"]["case_count"], 2)
+        whole = plan._combine([
+            {**base, "test_cases": {"windows-latest": ["tests::leaf::first"]}},
+            {**base, "reasons": ["reader"], "inputs": ["reader.rs"]},
+        ])
+        self.assertNotIn("test_cases", whole[0])
+
+    def test_shared_target_keeps_platform_specific_cases_and_whole_target_fallback(self):
+        base = {"package": "keld-owner", "target": {"kind": "lib", "name": "keld_owner"},
+                "platforms": ["ubuntu-latest", "macos-latest", "windows-latest"],
+                "reasons": ["family"], "inputs": ["one.rs"],
+                "target_ignored_test_cases": {platform: [] for platform in plan.PLATFORMS},
+                "target_inventory": {"schema": plan.TARGET_INVENTORY_SCHEMA,
+                                     "nextest_version": plan.TARGET_INVENTORY_NEXTTEST_VERSION,
+                                     "profile": plan.TARGET_INVENTORY_PROFILE,
+                                     "platforms": {platform: {"case_count": 2, "sha256": "c" * 64}
+                                                   for platform in plan.PLATFORMS}}}
+        narrowed = {**base, "test_cases": {
+            "ubuntu-latest": ["tests::handover"],
+            "macos-latest": ["tests::reader"],
+            "windows-latest": ["tests::handover"],
+        }}
+        whole_macos = {**base, "platforms": ["macos-latest"],
+                       "reasons": ["whole-reader"], "inputs": ["reader.rs"]}
+        combined = plan._combine([narrowed, whole_macos])[0]
+        self.assertEqual(combined["platforms"], list(plan.PLATFORMS))
+        self.assertEqual(combined["test_cases"], {
+            "ubuntu-latest": ["tests::handover"],
+            "windows-latest": ["tests::handover"],
+        })
+        self.assertEqual(set(combined["target_inventory"]["platforms"]),
+                         set(plan.PLATFORMS))
+        self.assertEqual(combined["inventory_test_cases"], {"macos-latest": ["tests::reader"]})
+
+    def test_required_reader_obligation_keeps_shared_target_whole(self):
+        base = {"package": "keld-owner", "target": {"kind": "lib", "name": "keld_owner"},
+                "platforms": ["ubuntu-latest", "windows-latest"],
+                "reasons": ["family"], "inputs": ["one.rs"],
+                "target_ignored_test_cases": {"ubuntu-latest": [], "windows-latest": []},
+                "target_inventory": {"schema": plan.TARGET_INVENTORY_SCHEMA,
+                                     "nextest_version": plan.TARGET_INVENTORY_NEXTTEST_VERSION,
+                                     "profile": plan.TARGET_INVENTORY_PROFILE,
+                                     "platforms": {platform: {"case_count": 3, "sha256": "d" * 64}
+                                                   for platform in ("ubuntu-latest", "windows-latest")}}}
+        family = {**base, "test_cases": {
+            "ubuntu-latest": ["tests::owned"],
+            "windows-latest": ["tests::owned"],
+        }}
+        reader = {**base, "required_test_cases": {
+            "ubuntu-latest": ["tests::reader"],
+            "windows-latest": ["tests::reader"],
+        }}
+        combined = plan._combine([family, reader])[0]
+        self.assertNotIn("test_cases", combined)
+        self.assertEqual(combined["required_test_cases"], {
+            "ubuntu-latest": ["tests::reader"],
+            "windows-latest": ["tests::reader"],
+        })
+        self.assertEqual(combined["inventory_test_cases"], {
+            "ubuntu-latest": ["tests::owned", "tests::reader"],
+            "windows-latest": ["tests::owned", "tests::reader"],
+        })
+
+    def test_reviewed_reader_requires_full_inventory_and_active_required_cases(self):
+        unit = copy.deepcopy(self.contract["rust_test_inputs"]["reader_units"]["input_registry"]["units"][0])
+        self.assertEqual(plan._reader_target(unit)["required_test_cases"], unit["required_test_cases"])
+        missing = copy.deepcopy(unit)
+        del missing["target_inventory"]
+        with self.assertRaisesRegex(ValueError, "complete inventory"):
+            plan._reader_target(missing)
+        ignored = copy.deepcopy(unit)
+        ignored["target_ignored_test_cases"]["windows-latest"] = ["source_scan"]
+        with self.assertRaisesRegex(ValueError, "must be active"):
+            plan._reader_target(ignored)
 
     def test_plan_is_deterministic_and_does_not_mutate_router(self):
         head = self.edit_leaf()

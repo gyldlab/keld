@@ -55,6 +55,31 @@ def ids(records):
 
 
 class InventoryTests(unittest.TestCase):
+    def test_target_inventory_digest_binds_every_case_and_ignored_disposition(self):
+        data = native_inventory()
+        identity = {"package": "fixture", "target": {"kind": "lib", "name": "fixture"},
+                    "platform": "windows-latest", "nextest_version": "0.9.149"}
+        baseline = receipt.target_inventory(data, **identity)
+        reordered = copy.deepcopy(data)
+        reordered["rust-suites"]["fixture"]["testcases"] = dict(
+            reversed(list(reordered["rust-suites"]["fixture"]["testcases"].items())))
+        self.assertEqual(receipt.target_inventory(reordered, **identity), baseline)
+
+        added = copy.deepcopy(data)
+        added["rust-suites"]["fixture"]["testcases"]["new_case"] = {
+            "kind": "test", "ignored": False, "filter-match": {"status": "matches"}}
+        added["test-count"] = 4
+        self.assertNotEqual(receipt.target_inventory(added, **identity), baseline)
+
+        ignored = copy.deepcopy(data)
+        ignored["rust-suites"]["fixture"]["testcases"]["alpha"]["ignored"] = True
+        self.assertNotEqual(receipt.target_inventory(ignored, **identity), baseline)
+
+        filtered = copy.deepcopy(data)
+        filtered["rust-suites"]["fixture"]["testcases"]["alpha"]["filter-match"] = {
+            "status": "mismatch", "reason": "test filter"}
+        self.assertEqual(receipt.target_inventory(filtered, **identity), baseline)
+
     def test_exact_selected_and_ignored_inventory(self):
         parsed = receipt.inspect_inventory(json.dumps(native_inventory()))
         self.assertEqual(ids(parsed["selected"]), [("fixture", "alpha"), ("fixture", "beta")])

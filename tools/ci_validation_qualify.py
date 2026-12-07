@@ -8,6 +8,7 @@ target parity is necessary but insufficient for excluding other targets.
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -44,15 +45,51 @@ def selection(invocation):
             or not isinstance(run[offset + len(header)], str)
             or not run[offset + len(header)].startswith("keld-ci:")):
         raise ValueError("unsupported native command")
-    args = run[offset + len(header) + 1:]
     allow_empty = invocation["allow_empty"]
-    if type(allow_empty) is not bool or args[-1:] != ["--no-tests=" + ("pass" if allow_empty else "fail")]:
-        raise ValueError("native no-tests policy disagrees")
-    args = args[:-1]
-    expected_list = [*prefix, "cargo", "nextest", "list", "--profile", "ci", "--tool-config-file",
-                     run[offset + len(header)], *args, "--message-format", "json"]
-    if invocation["list_command"] != expected_list:
-        raise ValueError("native discovery and execution selections disagree")
+    archive = invocation.get("target_archive")
+    if archive is not None:
+        if (not isinstance(archive, dict)
+                or set(archive) != {"path", "selection", "command", "sha256"}
+                or archive["path"] != "target-archive.tar.zst"
+                or not isinstance(archive["sha256"], str)
+                or re.fullmatch(r"[0-9a-f]{64}", archive["sha256"]) is None
+                or not isinstance(archive["selection"], list)):
+            raise ValueError("native target archive identity is malformed")
+        if allow_empty is not False:
+            raise ValueError("reviewed target archive must refuse empty execution")
+        args = archive["selection"]
+        filter_index = args.index("-E") if "-E" in args else len(args)
+        if filter_index < len(args) and filter_index + 2 != len(args):
+            raise ValueError("native target archive has an unsupported filter")
+        build_selection = args[:filter_index]
+        run_filter = args[filter_index:]
+        reporting = ["--profile", "ci", "--tool-config-file", run[offset + len(header)]]
+        archive_path = archive["path"]
+        archive_file = archive["command"][-1] if isinstance(archive["command"], list) else None
+        if (not isinstance(archive_file, str) or Path(archive_file).name != archive_path
+                or not Path(archive_file).is_absolute()):
+            raise ValueError("native target archive path is not canonical")
+        expected_archive = [*prefix, "cargo", "nextest", "archive", *reporting,
+                            *build_selection, "--archive-file", archive_file]
+        expected_list = [*prefix, "cargo", "nextest", "list", *reporting,
+                         "--archive-file", archive_file, *run_filter,
+                         "--message-format", "json"]
+        expected_run = [*prefix, "cargo", "nextest", "run", *reporting,
+                        "--archive-file", archive_file,
+                        *run_filter, "--no-tests=fail"]
+        if (archive["command"] != expected_archive
+                or invocation["list_command"] != expected_list
+                or run != expected_run):
+            raise ValueError("native target archive, discovery and execution commands disagree")
+    else:
+        args = run[offset + len(header) + 1:]
+        if type(allow_empty) is not bool or args[-1:] != ["--no-tests=" + ("pass" if allow_empty else "fail")]:
+            raise ValueError("native no-tests policy disagrees")
+        args = args[:-1]
+        expected_list = [*prefix, "cargo", "nextest", "list", "--profile", "ci", "--tool-config-file",
+                         run[offset + len(header)], *args, "--message-format", "json"]
+        if invocation["list_command"] != expected_list:
+            raise ValueError("native discovery and execution selections disagree")
     preparation = invocation.get("preparation")
     if preparation is not None:
         if (preparation.get("mode") != "fresh-build-once" or prefix
@@ -77,14 +114,91 @@ def selection(invocation):
     package, tail = args[1], args[2:]
     if not tail:
         target = {"kind": "all", "name": "*"}
-    elif tail == ["--lib"]:
+        selection_tail = []
+    elif tail[:1] == ["-E"]:
+        target = {"kind": "all", "name": "*"}
+        selection_tail = tail
+    elif tail[:1] == ["--lib"]:
         target = {"kind": "lib", "name": "*"}
-    elif len(tail) == 2 and tail[0] == "--test" and planner.IDENTIFIER.fullmatch(tail[1]):
+        selection_tail = tail[1:]
+    elif len(tail) >= 2 and tail[0] == "--test" and planner.IDENTIFIER.fullmatch(tail[1]):
         target = {"kind": "test", "name": tail[1]}
+        selection_tail = tail[2:]
     else:
         raise ValueError("unsupported target qualification selection")
+    test_cases = None
+    omitted_binary = False
+    if selection_tail:
+        if len(selection_tail) != 2 or selection_tail[0] != "-E":
+            raise ValueError("unsupported target test filter")
+        expression = selection_tail[1]
+        suffix = " & !binary(=no_flag_macos)"
+        if expression.endswith(suffix):
+            omitted_binary = True
+            expression = expression[:-len(suffix)]
+        elif expression == "!binary(=no_flag_macos)":
+            omitted_binary = True
+            expression = ""
+        if omitted_binary and not (
+                package == "keld-host" and invocation["platform"].get("os") == "darwin"):
+            raise ValueError("macOS GUI binary exclusion is not owned by this target")
+        if expression:
+            if not expression.startswith("(") or not expression.endswith(")"):
+                raise ValueError("test filter is not the reviewed exact-case form")
+            inner = expression[1:-1]
+            names = re.findall(r"test\(=([A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*)\)", inner)
+            expected = "(" + " | ".join(f"test(={name})" for name in names) + ")"
+            if not names or expected != expression:
+                raise ValueError("test filter is not the reviewed exact-case form")
+            test_cases = planner._test_cases(names)
+    required_test_cases = invocation.get("required_test_cases", [])
+    if (not isinstance(required_test_cases, list)
+            or required_test_cases != sorted(set(required_test_cases))
+            or any(not isinstance(name, str) or not name for name in required_test_cases)):
+        raise ValueError("required reader test identities are not canonical")
+    reviewed = invocation.get("reviewed_target_inventory")
+    if test_cases is not None and reviewed is None:
+        raise ValueError("narrowed target receipt has no complete reviewed inventory contract")
+    if reviewed is not None:
+        fields = {"package", "target", "platform", "baseline", "family_test_cases",
+                  "family_ignored_test_cases", "target_ignored_test_cases"}
+        if not isinstance(reviewed, dict) or set(reviewed) != fields:
+            raise ValueError("reviewed target inventory contract is malformed")
+        platform_label = {"linux": "ubuntu-latest", "darwin": "macos-latest",
+                          "win32": "windows-latest"}.get(invocation["platform"].get("os"))
+        baseline = reviewed["baseline"]
+        if (reviewed["package"] != package
+                or reviewed["platform"] != platform_label
+                or not isinstance(reviewed["target"], dict)
+                or set(reviewed["target"]) != {"kind", "name"}
+                or reviewed["target"]["kind"] != target["kind"]
+                or (target["kind"] != "lib" and reviewed["target"]["name"] != target["name"])
+                or not isinstance(baseline, dict) or set(baseline) != {"case_count", "sha256"}
+                or type(baseline["case_count"]) is not int or baseline["case_count"] <= 0
+                or not isinstance(baseline["sha256"], str)
+                or re.fullmatch(r"[0-9a-f]{64}", baseline["sha256"]) is None):
+            raise ValueError("reviewed target inventory identity or digest disagrees with invocation")
+        for key in ("family_test_cases", "family_ignored_test_cases", "target_ignored_test_cases"):
+            values = reviewed[key]
+            if (not isinstance(values, list) or values != sorted(set(values))
+                    or any(not isinstance(name, str) or not name for name in values)):
+                raise ValueError("reviewed target case identities are not canonical")
+        family_cases = set(reviewed["family_test_cases"])
+        family_ignored = set(reviewed["family_ignored_test_cases"])
+        target_ignored = set(reviewed["target_ignored_test_cases"])
+        if (not family_cases
+                or (test_cases is not None and family_cases != set(test_cases))
+                or not set(required_test_cases).issubset(family_cases - family_ignored)
+                or not family_ignored.issubset(family_cases)
+                or family_ignored != family_cases & target_ignored):
+            raise ValueError("reviewed target family or reader disposition disagrees with invocation")
+        if test_cases is None and not required_test_cases:
+            raise ValueError("whole-target inventory qualification requires reviewed reader cases")
+        target = reviewed["target"]
     return {"package": package, "target": target, "locked": locked,
-            "xvfb": bool(prefix), "allow_empty": allow_empty}
+            "xvfb": bool(prefix), "allow_empty": allow_empty,
+            "test_cases": test_cases, "required_test_cases": required_test_cases,
+            "reviewed_target_inventory": reviewed, "omitted_binary": omitted_binary}
 
 
 def observation(root: Path, directory: Path):
@@ -98,11 +212,36 @@ def observation(root: Path, directory: Path):
     if identity["committed_tree"] != tree:
         raise ValueError("recorded candidate tree disagrees with Git")
     scope = selection(invocation)
+    reviewed = scope["reviewed_target_inventory"]
     verified, inventory, details = execution.completed_details(
-        directory, identity, allow_empty=scope["allow_empty"])
+        directory, identity, allow_empty=scope["allow_empty"],
+        expected_test_cases=scope["test_cases"],
+        expected_ignored_test_cases=(reviewed["family_ignored_test_cases"]
+                                     if reviewed is not None and scope["test_cases"] is not None else None),
+        expected_target_ignored_test_cases=(reviewed["target_ignored_test_cases"]
+                                            if reviewed is not None and scope["test_cases"] is not None else None))
     if receipt != verified or set(inventory) != {scope["package"]}:
         raise ValueError("package evidence differs from the invocation")
     raw = details["inventory_document"]
+    _, inspected = outcomes.inventory_details(raw)
+    selected_names = {row["test_name"] for row in inspected["selected"]}
+    ignored_names = {row["test_name"] for row in inspected["ignored"]}
+    filtered_names = {row["test_name"] for row in inspected["filtered"]}
+    missing_required = set(scope["required_test_cases"]) - selected_names
+    if missing_required:
+        raise ValueError("required reader tests are not active in native inventory: "
+                         + ", ".join(sorted(missing_required)))
+    if reviewed is not None:
+        observed = outcomes.target_inventory(
+            raw, package=reviewed["package"], target=reviewed["target"],
+            platform=reviewed["platform"], nextest_version=native.NEXTEST_VERSION)
+        if observed != reviewed["baseline"]:
+            raise ValueError("complete target inventory differs from reviewed baseline")
+        if (not set(scope["required_test_cases"]).issubset(selected_names)
+                or ignored_names != set(reviewed["target_ignored_test_cases"])
+                or (scope["test_cases"] is not None
+                    and (set(reviewed["family_test_cases"]) & filtered_names))):
+            raise ValueError("reviewed family or reader case disposition differs from native inventory")
     context = {key: invocation[key] for key in CONTEXT_FIELDS}
     context["build_platforms"] = {key: raw["rust-build-meta"].get(key)
                                   for key in BUILD_PLATFORM_FIELDS}
@@ -120,6 +259,7 @@ def observation(root: Path, directory: Path):
                 raise ValueError("compiler input suite identity disagrees")
     return {"receipt": receipt, "candidate": identity, "scope": scope, "context": context,
             "inventory": inventory[scope["package"]], "suites": raw["rust-suites"],
+            "inventory_document": raw,
             "compiler_inputs": compiler_inputs}
 
 
@@ -144,8 +284,27 @@ def target_parity(root: Path, full_dir: Path, target_dir: Path):
     for binary in expected:
         if suite_identity(full["suites"][binary]) != suite_identity(target["suites"][binary]):
             raise ValueError("target binary identity differs")
+    reviewed = tscope["reviewed_target_inventory"]
+    if reviewed is not None:
+        full_suite = full["inventory_document"]["rust-suites"][next(iter(expected))]
+        full_target_document = dict(full["inventory_document"])
+        full_target_document["rust-suites"] = {next(iter(expected)): full_suite}
+        full_target_document["test-count"] = len(full_suite["testcases"])
+        full_target_inventory = outcomes.target_inventory(
+            full_target_document, package=reviewed["package"], target=reviewed["target"],
+            platform=reviewed["platform"], nextest_version=native.NEXTEST_VERSION)
+        target_inventory = outcomes.target_inventory(
+            target["inventory_document"], package=reviewed["package"], target=reviewed["target"],
+            platform=reviewed["platform"], nextest_version=native.NEXTEST_VERSION)
+        if (full_target_inventory != reviewed["baseline"]
+                or target_inventory != reviewed["baseline"]
+                or full_target_inventory != target_inventory):
+            raise ValueError("complete target inventory differs between full and narrowed receipts")
     for group in ("selected", "ignored"):
-        projected = {case for case in full["inventory"][group] if case[0] in expected}
+        projected = {case for case in full["inventory"][group]
+                     if case[0] in expected
+                     and (group == "ignored" or tscope["test_cases"] is None
+                          or case[1] in tscope["test_cases"])}
         if projected != target["inventory"][group]:
             raise ValueError("target case identity differs: " + group)
     selected = len(target["inventory"]["selected"])

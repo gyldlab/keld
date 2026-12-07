@@ -11,7 +11,7 @@ import base64
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import platform
 import subprocess
 import sys
@@ -25,6 +25,7 @@ import ci_validation_run as native
 
 
 SCHEMA = "keld.ci-hosted-fresh-evidence/v1"
+TRACKED_SCHEMA = "keld.ci-hosted-tracked-files/v1"
 ORIGIN_KEYS = ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")
 LOG_PREFIX = "KELD_TIA_FRESH_EVIDENCE_V1"
 
@@ -70,9 +71,40 @@ def route(root, environment):
 
 def checked_route(root, directory, environment):
     record = read(directory / "route.json")
-    if record != route(root, environment):
+    expected = route(root, environment)
+    if ({key: value for key, value in record.items() if key != "tracked_files_sha256"}
+            != expected):
         raise ValueError("hosted checkout or existing package handoff changed")
-    return record
+    return record, tracked_snapshot(directory, record)
+
+
+def tracked_snapshot(directory, record):
+    """Reuse one begin-time Git index census for every package in this job."""
+    path = directory / "tracked-files.json"
+    snapshot_bytes = path.read_bytes()
+    snapshot = outcomes._inventory_json(snapshot_bytes)
+    tools = read(directory / "tools.json")
+    # Hash the exact bytes parsed above. A second path read would leave a
+    # read/hash race in this evidence boundary.
+    digest = hashlib.sha256(snapshot_bytes).hexdigest()
+    paths = snapshot.get("paths")
+    if (set(snapshot) != {"schema", "candidate", "paths"}
+            or snapshot.get("schema") != TRACKED_SCHEMA
+            or snapshot.get("candidate") != record["candidate"]
+            or not isinstance(paths, list)
+            or any(not isinstance(item, str) or not item for item in paths)
+            or paths != sorted(set(paths))
+            or any(
+                item.startswith(("/", "\\")) or "\x00" in item
+                or PureWindowsPath(item).is_absolute() or PureWindowsPath(item).drive
+                or any(part in ("", ".", "..") for part in Path(item).parts)
+                or any(part in ("", ".", "..") for part in PureWindowsPath(item).parts)
+                for item in paths
+            )
+            or record.get("tracked_files_sha256") != digest
+            or tools.get("tracked_files_sha256") != digest):
+        raise ValueError("begin-time tracked-file snapshot is missing, stale or inconsistent")
+    return set(paths)
 
 
 def begin(root, directory, environment):
@@ -80,11 +112,18 @@ def begin(root, directory, environment):
     version = native.capture(root, ["cargo", "nextest", "--version"])
     if not version.startswith(f"cargo-nextest {native.NEXTEST_VERSION} ("):
         raise ValueError("unexpected Nextest version")
-    native.allocate_output(root, directory)
-    native.write_json(directory / "route.json", record)
-    native.write_json(directory / "tools.json", {
+    destination = native.allocate_output(root, directory)
+    tracked = sorted(build_inputs.tracked_names(root))
+    if native.candidate(root) != record["candidate"]:
+        raise ValueError("hosted checkout changed while capturing tracked-file census")
+    native.write_json(destination / "tracked-files.json", {
+        "schema": TRACKED_SCHEMA, "candidate": record["candidate"], "paths": tracked})
+    tracked_digest = native.digest(destination / "tracked-files.json")
+    record["tracked_files_sha256"] = tracked_digest
+    native.write_json(destination / "route.json", record)
+    native.write_json(destination / "tools.json", {
         "nextest": version, "rustc": native.capture(root, ["rustc", "-Vv"]),
-        "python": sys.version,
+        "python": sys.version, "tracked_files_sha256": tracked_digest,
     })
 
 
@@ -101,7 +140,7 @@ def package_commands(package, native_os, config):
 
 
 def prepare(root, directory, environment, package):
-    record = checked_route(root, directory, environment)
+    record, tracked = checked_route(root, directory, environment)
     if package not in record["packages"]:
         raise ValueError("package is not in the existing route")
     index = record["packages"].index(package)
@@ -134,7 +173,8 @@ def prepare(root, directory, environment, package):
     actual = executor._package_inventory(raw, inspected, spec["omitted_binary"])
     if set(actual) - {package}:
         raise ValueError("native discovery returned an unexpected package")
-    native.write_json(dest / "build-inputs.json", build_inputs._observe_validated(root, raw, inspected))
+    native.write_json(dest / "build-inputs.json",
+                      build_inputs._observe_validated(root, raw, inspected, tracked=tracked))
     checked_route(root, directory, environment)
     native.write_json(dest / "prepared.json", {
         "artifacts": {name: native.digest(dest / name) for name in (
@@ -168,7 +208,7 @@ def envelope(receipt, inventory, build_inputs):
 
 def complete(root, directory, environment, package):
     # This is called only after the literal native command exits zero.
-    record = checked_route(root, directory, environment)
+    record, tracked = checked_route(root, directory, environment)
     if package not in record["packages"]:
         raise ValueError("package is not in the existing route")
     dest = directory / package
@@ -189,7 +229,7 @@ def complete(root, directory, environment, package):
     before = outcomes._inventory_json(snapshots["build-inputs.json"])
     junit = (dest / "junit.xml").read_bytes()
     raw, normalized, verified = outcomes.reconcile_details(inventory, junit, 0, allow_empty=True)
-    after = build_inputs._observe_validated(root, raw, normalized)
+    after = build_inputs._observe_validated(root, raw, normalized, tracked=tracked)
     if before != after:
         raise ValueError("observed binary/input bytes changed during native execution")
     checked_route(root, directory, environment)
@@ -207,7 +247,14 @@ def complete(root, directory, environment, package):
 
 
 def finish(root, directory, environment):
-    record = checked_route(root, directory, environment)
+    record, tracked = checked_route(root, directory, environment)
+    # Test code ran after the census was captured and can access RUNNER_TEMP.
+    # Revalidate once per job (not once per package) before publishing the
+    # aggregate receipt, so a replaced but self-consistent census cannot pass.
+    if set(build_inputs.tracked_names(root)) != tracked:
+        raise ValueError("begin-time tracked-file census differs from the final Git index")
+    if native.candidate(root) != record["candidate"]:
+        raise ValueError("hosted checkout changed while revalidating tracked-file census")
     rows = []
     for package in record["packages"]:
         dest = directory / package
@@ -309,6 +356,7 @@ def logged_execution(text):
                 or result["complete"] is not True or result["counts"] != row["counts"]
                 or invocation["candidate"] != job["candidate"]
                 or invocation["origin"] != job["origin"]
+                or invocation.get("tracked_files_sha256") != job.get("tracked_files_sha256")
                 or compiler["schema"] != build_inputs.SCHEMA
                 or compiler["reuse"] != {"admissible": False}
                 or set(compiler["suites"]) != set(inventory["suite_ids"])
