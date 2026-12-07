@@ -212,7 +212,7 @@ function detachedArray<T>(): T[] {
 /**
  * Native brands are verified by applying a built-in that requires the internal
  * slot, not by walking the prototype chain, so a `Map`, `Set`, `ArrayBuffer`,
- * `SharedArrayBuffer`, `WeakMap`, `WeakSet` or `Date` whose prototype was
+ * `SharedArrayBuffer`, `WeakMap` or `WeakSet` whose prototype was
  * replaced still refuses instead of flattening to an empty record.
  *
  * Every probe below is spec-guaranteed to reject a receiver without the slot.
@@ -223,7 +223,6 @@ function detachedArray<T>(): T[] {
  */
 const sharedBufferByteLength = sharedArrayBufferByteLength;
 const brandProbes: [string, (value: object) => unknown][] = [
-  ["Date", (value) => apply(dateTime, value, [])],
   ["Map", (value) => apply(mapHas, value, [undefined])],
   ["Set", (value) => apply(setHas, value, [undefined])],
   ["WeakMap", (value) => apply(weakMapHas, value, [{}])],
@@ -529,14 +528,23 @@ class ValueWriter {
       return;
     }
 
-    if (isInstance(value, NativeDate)) {
-      const timestamp = apply(dateTime, value, []);
+    // The captured intrinsic reads the Date slot without invoking a caller
+    // method and works across realms and prototype changes.
+    let timestamp: number | undefined;
+    try {
+      timestamp = apply(dateTime, value, []);
+    } catch {
+      // The receiver has no Date slot.
+    }
+    if (timestamp !== undefined) {
       if (!isFiniteNumber(timestamp) || !isInteger(timestamp))
         reject("MalformedValue", "invalid Date");
       this.append(8);
       this.i64(timestamp);
       return;
     }
+    if (isInstance(value, NativeDate))
+      reject("MalformedValue", "Date prototype without a Date value");
     // Class instances with own enumerable string data fields flatten to
     // ordinary records. Never invoke Symbol.toStringTag or toJSON as a probe.
     // The internal-slot probes catch a native whose prototype was replaced and

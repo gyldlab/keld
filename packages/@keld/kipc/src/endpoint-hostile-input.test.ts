@@ -131,7 +131,6 @@ test("native values with a replaced prototype still refuse", () => {
     ["WeakMap", new WeakMap()],
     ["WeakSet", new WeakSet()],
     ["ArrayBuffer", new ArrayBuffer(4)],
-    ["Date", new Date(0)],
   ];
   for (const [label, value] of natives) {
     Object.setPrototypeOf(value, null);

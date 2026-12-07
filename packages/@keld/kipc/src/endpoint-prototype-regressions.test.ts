@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { runInNewContext } from "node:vm";
 import {
   CompatCodecError,
   decodeEndpointArguments,
@@ -245,7 +246,6 @@ test("native brands refuse before a grafted Error prototype can admit them", () 
     new String("native"),
     Object(1n),
     Object(Symbol("native")),
-    new Date(0),
   ];
   if (typeof SharedArrayBuffer !== "undefined")
     natives.push(new SharedArrayBuffer(1));
@@ -282,4 +282,39 @@ test("native brands refuse before a grafted Error prototype can admit them", () 
   expect(decodeEndpointValue(encodeEndpointValue(new Date(0)))).toEqual(
     new Date(0),
   );
+});
+
+test("genuine Dates keep their timestamp across realms and prototype changes", () => {
+  const local = new Date(123);
+  const foreign: unknown = runInNewContext("new Date(123)");
+  const changed = Object.setPrototypeOf(new Date(123), null);
+  const wire = Uint8Array.of(8, 123, 0, 0, 0, 0, 0, 0, 0);
+  expect(foreign).not.toBeInstanceOf(Date);
+  expect(encodeEndpointValue(local)).toEqual(wire);
+  expect(encodeEndpointValue(foreign)).toEqual(wire);
+  expect(encodeEndpointValue(changed)).toEqual(wire);
+  const decoded = decodeEndpointValue(wire);
+  expect(decoded).toBeInstanceOf(Date);
+  expect((decoded as Date).getTime()).toBe(123);
+});
+
+test("invalid Dates and Date lookalikes refuse with a typed error", () => {
+  const invalidForeign: unknown = runInNewContext("new Date(NaN)");
+  for (const input of [
+    new Date(NaN),
+    invalidForeign,
+    Object.create(Date.prototype),
+  ]) {
+    let caught: unknown;
+    try {
+      encodeEndpointValue(input);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CompatCodecError);
+    expect(caught).toMatchObject({
+      code: "KELD-COMPAT-101",
+      kind: "MalformedValue",
+    });
+  }
 });
