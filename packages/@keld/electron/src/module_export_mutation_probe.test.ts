@@ -103,7 +103,12 @@ function valueExportBlock(source: string) {
   return matches[0];
 }
 
-for (const format of ["single-line", "multiline", "BrowserWindow-first"]) {
+for (const format of [
+  "single-line",
+  "multiline",
+  "BrowserWindow-first",
+  "commented",
+]) {
   test(`mutation removes only BrowserWindow from ${format} exports`, () => {
     withPackages((root) => {
       const entry = join(root, "electron/src/index.ts");
@@ -123,7 +128,15 @@ for (const format of ["single-line", "multiline", "BrowserWindow-first"]) {
         format === "multiline"
           ? `export {\n  ${names.join(",\n  ")},\n}`
           : `export { ${names.join(", ")} }`;
-      const prepared = source.replace(block.text, formatted);
+      const prepared = source.replace(
+        block.text,
+        format === "commented"
+          ? formatted.replace(
+              "BrowserWindow",
+              "/* { BrowserWindow } */ BrowserWindow /* BrowserWindow alias */",
+            )
+          : formatted,
+      );
       writeFileSync(entry, prepared);
       const before = observe(root, "module_process_probe.ts");
       expect(before).toEqual(original);

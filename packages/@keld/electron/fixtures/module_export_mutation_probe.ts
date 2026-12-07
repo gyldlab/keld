@@ -42,14 +42,34 @@ try {
       `unmutated facade probe failed: ${baseline.stderr.toString()}`,
     );
   const source = readFileSync(entry, "utf8");
-  const exportBlocks = [...source.matchAll(/\bexport\s*\{[^{}]*\}/g)]
-    .map((match) => match[0])
-    .filter((block) => /\bBrowserWindow\b/.test(block));
+  // Scan a same-length view so comments cannot select the mutation or change
+  // its offsets. Keep the original comments and whitespace in the emitted copy.
+  const uncommented = source.replace(
+    /\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g,
+    (comment) => comment.replace(/[^\r\n]/g, " "),
+  );
+  const exportBlocks = [...uncommented.matchAll(/\bexport\s*\{[^{}]*\}/g)]
+    .map((match) => ({
+      block: match[0],
+      offset: match.index,
+      binding: /(?:\{|,)\s*(BrowserWindow)(?=\s*[,}])/.exec(match[0]),
+    }))
+    .filter((candidate) => candidate.binding !== null);
   if (exportBlocks.length !== 1)
     throw new Error("expected one explicit BrowserWindow value-export block");
-  const block = exportBlocks[0];
-  const mutatedBlock = block.replace(/\bBrowserWindow\b\s*,?/, "");
-  const mutated = source.replace(block, mutatedBlock);
+  const [{ block, offset, binding }] = exportBlocks;
+  if (offset === undefined || binding === null)
+    throw new Error("expected BrowserWindow binding with an offset");
+  const tokenStart =
+    offset + binding.index + binding[0].length - binding[1].length;
+  const tokenEnd = tokenStart + binding[1].length;
+  const suffix = /^\s*,/.exec(block.slice(tokenEnd - offset));
+  const comma = suffix ? tokenEnd + suffix[0].length - 1 : -1;
+  const mutated =
+    source.slice(0, tokenStart) +
+    (comma < 0
+      ? source.slice(tokenEnd)
+      : source.slice(tokenEnd, comma) + source.slice(comma + 1));
   if (mutated === source)
     throw new Error("named export mutation was not applied");
   writeFileSync(entry, mutated);
