@@ -322,3 +322,20 @@ fn nested_container_remedies_reject_unavailable_build_command() {
         assert!(text.contains("before signing"), "{text}");
     }
 }
+
+#[test]
+fn container_read_refusal_keeps_retry_first_guidance() {
+    let pack = keld_pack::PackError::IdentityContainerRead {
+        source: std::io::Error::other("injected read failure"),
+    };
+    let text = crate::provenance::container_refusal(&pack).to_string();
+    assert!(text.starts_with("KELD-UPDATE-019:"), "{text}");
+    assert!(text.contains("KELD-PACK-012:"), "{text}");
+    assert!(text.contains("volume is readable and relaunch"), "{text}");
+    assert!(
+        text.contains("reinstall the signed package if the failure persists"),
+        "{text}"
+    );
+    assert!(!text.contains("Reinstall the signed package."), "{text}");
+    assert!(!text.contains("packaging integration"), "{text}");
+}

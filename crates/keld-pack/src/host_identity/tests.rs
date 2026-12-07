@@ -38,6 +38,16 @@ fn refusal<T: std::fmt::Debug>(result: Result<T, PackError>) -> (&'static str, &
 }
 
 #[test]
+fn writer_read_back_error_points_to_the_writer() {
+    let error = container_invalid(WRITER_READ_BACK_DETAIL);
+    assert_eq!(error.code(), "KELD-PACK-011");
+    let text = error.to_string();
+    assert!(text.contains("Discard the output"), "{text}");
+    assert!(text.contains("defect in the `keld-pack` writer"), "{text}");
+    assert!(!text.contains("packaging integration"), "{text}");
+}
+
+#[test]
 fn new_errors_have_stable_codes_and_fix_guidance() {
     let cases = [
         (
