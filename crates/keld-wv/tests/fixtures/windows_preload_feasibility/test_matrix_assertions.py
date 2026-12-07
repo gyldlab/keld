@@ -56,3 +56,7 @@ class WorkloadSummaryTest(unittest.TestCase):
         summary = assert_natural_forcing(self.result, self.config)
         self.assertEqual(summary["oldMessagesObserved"], 0)
         self.assertEqual(summary["ruleExercise"], "RULE_NOT_EXERCISED")
+
+
+if __name__ == "__main__":
+    unittest.main()
