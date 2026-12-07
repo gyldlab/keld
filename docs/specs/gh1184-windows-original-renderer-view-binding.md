@@ -3,7 +3,7 @@
 - Status: draft
 - Tracker: GH-1184
 - Owner: @0monish, GH531 Window Registry contract authority
-- Updated: 2026-11-20
+- Updated: 2026-12-08
 - Pin: 16a9545ccc417b72b2f0508520c360f9fd5e2ced
 
 ## 1. Goal & non-goals
@@ -254,7 +254,9 @@ Reuse the existing document, permission, writer, ledger and ownership boundaries
   - **At-risk precondition:** The app has sent the response. The same admitted view, document and listener stay live.
   - **Expected RED:** The original document shows no receipt of that response.
 
-**FACT:** The pinned original draw.io desktop registers process-global `ipcMain.once('app-load-finished')` handlers in three window creation paths ([source at 6791a7b9](https://github.com/gyldlab/drawio-desktop/blob/6791a7b9b403b09055eeaa3d62659002f3579cb0/src/main/electron.js#L1753-L1755)). The source warns about cross-window event capture.
+**FACT:** The pinned original draw.io desktop registers process-global `ipcMain.once('app-load-finished')` handlers in three window creation paths ([lines 1761-1762](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js#L1761-L1762),
+[lines 1814-1815](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js#L1814-L1815), and
+[lines 2172-2173](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js#L2172-L2173)). The source warns about cross-window event capture.
 
 **UNKNOWN:** AC-22's one-window sequence does not establish the two-window ordering case. The GH1185/W0 and GH540 T7 owners must approve its observation procedure and qualify it on the exact matched tuple (B-6).
 
