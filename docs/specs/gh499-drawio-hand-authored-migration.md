@@ -138,7 +138,9 @@ authority, or library channels by default. Native tests must prove forbidden cha
 
 ### 4.4 Enumerated, separately gated source adaptations and acceptance limits
 
-The pinned original `src/main/electron.js:851` handler is already `async`. On macOS it presents `Save`, `Cancel`, `Discard Changes` in indices **0, 1, 2**, sets `modifiedModalOpen`, correlates `uniqueIsModifiedId`, registers `saveAndClose-result` on the save path and destroys only after a successful result. The
+The [pinned draw.io Desktop handler at line 851](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js#L851) is already `async`
+(retrieved 2026-12-07: “ipcMain.on('isModified-result', async (e, data) =>”).
+On macOS it presents `Save`, `Cancel`, `Discard Changes` in indices **0, 1, 2**, sets `modifiedModalOpen`, correlates `uniqueIsModifiedId`, registers `saveAndClose-result` on the save path and destroys only after a successful result. The
 **separately gated dirty-close proposal** replaces the call start and terminal assignment:
 
 ```diff
