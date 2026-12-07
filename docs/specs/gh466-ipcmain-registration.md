@@ -17,8 +17,9 @@ module registers 26 `ipcMain.on`/`ipcMain.once` listeners on 24 distinct string-
 channels and removes 5 of them with `ipcMain.removeListener`. Two registrations run at
 module top level (`:3426` `export`, `:4431` `rendererReq`); the rest run inside
 `whenReady` (`:987–2187`), `createWindow` (`:702–982`) and `exportDiagram`
-(`:3058–3424`). electron-store 11.0.2 registers `electron-store-get-data` at import
-(`index.js:25`), and electron-log 5.4.4 registers `__ELECTRON_LOG__` through
+(`:3058–3424`). electron-store 11.0.2 registers `electron-store-get-data` during
+store initialization, after `app.getPath('userData')` and `app.getVersion()` succeed.
+Electron-log 5.4.4 registers `__ELECTRON_LOG__` through
 `ipcMain.on` and `ipcMain.handle` (`src/main/index.js:16` and `:28`, via
 `ElectronExternalApi.onIpc`/`onIpcInvoke`) because its `src/index.js` takes the main
 branch when `process.type` is `browser`, which `@keld/electron` sets at import.
@@ -26,9 +27,11 @@ branch when `process.type` is `browser`, which `@keld/electron` sets at import.
 TypeError (census row 56) before `whenReady` ever runs.
 
 Outcome: `import { ipcMain } from "electron"` binds on both the named and the default
-export; every registration above succeeds and is observable through the EventEmitter
+export; the synthetic registration replay below succeeds and is observable through the EventEmitter
 listener array (`listenerCount`, `listeners`) or through the invoke-handler table's
-one-per-channel rule; nothing else happens. **No message is delivered by this slice.**
+one-per-channel rule. The replay calls the registry directly; it does not initialize draw.io
+or its libraries. Actual draw.io startup registration remains gated on the GH-452
+app-facts composition (#1362). **No message is delivered by this slice.**
 No `IpcMainEvent` or `IpcMainInvokeEvent` is minted; there is no sender, no `reply`, no
 `webContents.send`, no grant evaluation and no invoke dispatch. A registered listener or
 handler is therefore never invoked by Keld: not because it is dropped, but because no
@@ -84,8 +87,9 @@ No deviation from the architecture documents; no architecture file changes.
    then `ipcMain` is an instance of `node:events` `EventEmitter`,
    `electron.ipcMain === ipcMain`, and `ipcMain.listenerCount("error")` is 1 (Electron's
    no-op listener).
-2. Given a fixture that replays draw.io's 26 `on`/`once` sites, 5 `removeListener` sites
-   and the two library registrations with `KELD_APP_LINK` unset, when it runs, then it
+2. Given a synthetic fixture that replays draw.io's 26 `on`/`once` sites, 5 `removeListener` sites
+   and models both library registrations directly without importing the libraries, with
+   `KELD_APP_LINK` unset, when it runs, then it
    exits 0 with empty stderr and prints exact counts: 24 channels, `app-load-finished` 3
    and every other channel 1 (26 in total); after the removals the five named channels
    are 0 and 21 listeners remain; `electron-store-get-data` and `__ELECTRON_LOG__` are 1;
