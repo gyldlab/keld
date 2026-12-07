@@ -121,6 +121,8 @@ def assert_natural_forcing(result, config):
     at_risk = [record for record, _ in old
                if record["nativeSeq"] > loading["nativeSeq"]]
     assert len(old) == scenario["oldMessagesObserved"], scenario
+    if config["variant"] != "no-force":
+        assert old, ("no matching workload observations", scenario)
     assert len(at_risk) == scenario["atRiskCount"], scenario
     if config["variant"] == "no-force":
         assert not at_risk, ("unforced control unexpectedly has late arrivals", at_risk)
