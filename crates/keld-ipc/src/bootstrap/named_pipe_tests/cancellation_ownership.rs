@@ -153,29 +153,9 @@ fn run_cancelled_accept_cycle() {
 
 #[test]
 fn repeated_cancellation_returns_process_handle_count_to_baseline() {
-    const CHILD_ENV: &str = "KELD_TEST_PIPE_HANDLE_CENSUS_CHILD";
-    if std::env::var_os(CHILD_ENV).is_none() {
-        let output = Command::new(std::env::current_exe().expect("current test binary"))
-            .args([
-                "--exact",
-                "bootstrap::named_pipe_tests::cancellation_ownership::repeated_cancellation_returns_process_handle_count_to_baseline",
-                "--nocapture",
-            ])
-            .env(CHILD_ENV, "1")
-            .output()
-            .expect("run isolated handle census");
-        assert!(
-            output.status.success(),
-            "isolated handle census failed: status={:?}, stdout={}, stderr={}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            stdout.contains("test result: ok. 1 passed; 0 failed;"),
-            "isolated census must execute exactly one test: {stdout}"
-        );
+    if !crate::windows_named_pipe::isolated_handle_census(
+        "bootstrap::named_pipe_tests::cancellation_ownership::repeated_cancellation_returns_process_handle_count_to_baseline",
+    ) {
         return;
     }
 
