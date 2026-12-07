@@ -270,7 +270,9 @@ test("native brands refuse before a grafted Error prototype can admit them", () 
     9, 5, 0, 69, 114, 114, 111, 114, 4, 0, 115, 97, 102, 101, 0,
   ]);
   expect(encodeEndpointValue(error)).toEqual(wire);
-  expect((decodeEndpointValue(wire) as Error).message).toBe("safe");
+  const decoded = decodeEndpointValue(wire);
+  expect(decoded).toBeInstanceOf(Error);
+  expect((decoded as Error).message).toBe("safe");
   class RecordValue {
     ok = true;
   }
