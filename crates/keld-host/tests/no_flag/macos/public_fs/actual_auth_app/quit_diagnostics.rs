@@ -35,7 +35,11 @@ fn cli_tail_contains_marker(path: &Path, marker: &[u8]) -> bool {
         return false;
     };
     let start = length.saturating_sub(64 * 1024);
-    if file.seek(SeekFrom::Start(start)).is_err() {
+    if file.seek(SeekFrom::Start(start.saturating_sub(1))).is_err() {
+        return false;
+    }
+    let mut previous = [0];
+    if start != 0 && file.read_exact(&mut previous).is_err() {
         return false;
     }
     let mut tail = Vec::new();
@@ -44,7 +48,7 @@ fn cli_tail_contains_marker(path: &Path, marker: &[u8]) -> bool {
     }
     // The first record may be truncated when the file exceeds its tail limit.
     // Refuse it rather than treating a partial line as an independent emission.
-    let tail = if start == 0 {
+    let tail = if start == 0 || previous[0] == b'\n' {
         tail.as_slice()
     } else if let Some(end) = tail.iter().position(|&byte| byte == b'\n') {
         &tail[end + 1..]
@@ -254,6 +258,23 @@ mod tests {
             !process_exists_native(pid.expect("test-owned native Child existed")),
             "the exact Child must be reaped before the unwind returns"
         );
+    }
+
+    #[test]
+    fn bounded_cli_diagnostic_keeps_complete_first_record_at_cutoff() {
+        let temp = tempfile::tempdir().expect("bounded log fixture");
+        let log = temp.path().join("cli.stderr");
+        let marker = b"checkpoint";
+        let mut tail = marker.to_vec();
+        tail.push(b'\n');
+        tail.resize(64 * 1024, b'x');
+
+        for (preceding, expected) in [(b'\n', true), (b'x', false)] {
+            let mut bytes = vec![preceding];
+            bytes.extend_from_slice(&tail);
+            fs::write(&log, bytes).expect("write cutoff fixture");
+            assert_eq!(cli_tail_contains_marker(&log, marker), expected);
+        }
     }
 
     #[test]
