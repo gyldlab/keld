@@ -1,6 +1,14 @@
 # Spec: ipcMain registration table without delivery (GH-466 registration slice)
+
 Status: draft
-Linear: GH-466 (#517) · Owner: @0monish · Updated: 2026-10-31
+Tracker: GH-466
+Owner: @0monish
+Updated: 2026-10-31
+Pin: df99602ef10abd2cd6f3b5c633ba6d1cffee97bc
+
+## 1. Goal & non-goals
+
+Linear: GH-466 (#517)
 
 Tracker and claim: [GH-466](https://github.com/gyldlab/keld/issues/466), claim comment
 `6547652253` (2026-10-31). This document owns the registration half of the GH-466
@@ -8,8 +16,6 @@ Tracker and claim: [GH-466](https://github.com/gyldlab/keld/issues/466), claim c
 (#1122) for the delivery contract it does not implement and GH-547 for invoke dispatch.
 The implementation sits behind this spec on the same branch; `Status: draft` means it
 awaits the owner's exact-text approval and the branch is not merged.
-
-## 1. Goal & non-goals
 
 Problem (FACT, pinned drawio-desktop `src/main/electron.js` at
 `2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e`; census §A.4 rows 56–59 and 63): the main
@@ -20,7 +26,7 @@ module top level (`:3426` `export`, `:4431` `rendererReq`); the rest run inside
 (`:3058–3424`). electron-store 11.0.2 registers `electron-store-get-data` during
 store initialization, after `app.getPath('userData')` and `app.getVersion()` succeed.
 Electron-log 5.4.4 registers `__ELECTRON_LOG__` through
-`ipcMain.on` and `ipcMain.handle` (`src/main/index.js:16` and `:28`, via
+`ipcMain.on` and `ipcMain.handle` (`src/main/index.js`, lines 16 and 28, via
 `ElectronExternalApi.onIpc`/`onIpcInvoke`) because its `src/index.js` takes the main
 branch when `process.type` is `browser`, which `@keld/electron` sets at import.
 `@keld/electron` exports no `ipcMain`, so module evaluation stops at `:3426` with a
@@ -81,61 +87,155 @@ Non-goals:
 
 No deviation from the architecture documents; no architecture file changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-1. Given `@keld/electron`, when a module runs `import electron, { ipcMain } from "electron"`,
-   then `ipcMain` is an instance of `node:events` `EventEmitter`,
-   `electron.ipcMain === ipcMain`, and `ipcMain.listenerCount("error")` is 1 (Electron's
-   no-op listener).
-2. Given a synthetic fixture that replays draw.io's 26 `on`/`once` sites, 5 `removeListener` sites
-   and models both library registrations directly without importing the libraries, with
-   `KELD_APP_LINK` unset, when it runs, then it
-   exits 0 with empty stderr and prints exact counts: 24 channels, `app-load-finished` 3
-   and every other channel 1 (26 in total); after the removals the five named channels
-   are 0 and 21 listeners remain; `electron-store-get-data` and `__ELECTRON_LOG__` are 1;
-   every registered function was called 0 times.
-3. Given listeners a, b, c registered with `on`, when `off(channel, b)` runs, then
-   `listeners(channel)` equals `[a, c]`, and `off` for an unregistered function changes
-   nothing. Given `[a, a, once]`, `removeListener(channel, a)` leaves `[a, once]` and
-   `removeListener(channel, once)` removes the once registration by its original
-   function. `addListener` interleaved with `on` yields the registration order with
-   duplicates kept.
-4. Given listeners on two channels, when `removeAllListeners(one)` runs, then only that
-   channel is empty; when `removeAllListeners()` runs with no channel (observer child),
-   then every channel including `error` is empty and `eventNames()` is empty.
-5. Error case: given `handle(channel, fn)`, when `handle(channel, fn2)` runs, then it
-   throws an `Error` whose message starts
-   `KELD-COMPAT-098: Attempted to register a second handler for '<channel>'` and names
-   `removeHandler` as the fix. Given an occupied channel and a non-function handler, the
-   error is still `KELD-COMPAT-098` (duplicate check first, as in the pinned source).
-   Given a free channel and a non-function handler, `handle` throws a `TypeError` whose
-   message starts `KELD-COMPAT-099: Expected handler to be a function, but found type`
-   followed by the `typeof` result, and records nothing.
-6. Given `handleOnce(channel, fn)`, when `handle(channel, fn2)` runs, then it throws
-   `KELD-COMPAT-098` (a self-removing wrapper is recorded); `handleOnce` with a
-   non-function argument does not throw at registration (pinned source parity).
-   `removeHandler(channel)` lets `handle` register again; `removeHandler` on an absent
-   channel is a no-op.
-7. Given a listener and a handler on one channel, `removeHandler` leaves the listener and
-   `removeAllListeners(channel)` leaves the handler (registry separation).
-8. Given registration of any kind, nothing is invoked: every callback counter stays 0;
-   `electron.IpcMainEvent` and `electron.IpcMainInvokeEvent` are `undefined` at runtime
-   (types only); the fixture of criterion 2 opens no link (a link attempt without
-   `KELD_APP_LINK` is `KELD-IPC-007` on stderr).
-9. Given the package typecheck, then `IpcMain`, `IpcMainEvent`, `IpcMainInvokeEvent`,
-   `IpcMainListener`, `IpcMainInvokeHandler` and `WebFrameMain` are exported types;
-   listener arguments are `unknown[]`; channel parameters are `string`; `returnValue`
-   and `ports` are absent from `IpcMainEvent`; `new IpcMainEvent()` does not compile.
-10. Given the committed corpus `electron-ipc-v1`, when
-    `cargo test -p keld-compat --test corpus_registry` runs on macOS, then its 7
-    registration cells pass with byte-exact citations and its 4 delivery cells
-    (`ipc-main.on`, `ipc-main.once` → GH-466; `ipc-main.handle.invoked`,
-    `ipc-main.handle-once` → GH-547) stay `expected_verdict: fail` with mapped tests
-    that assert today's behaviour.
-11. Given `docs/engineering/keld-error-codes.md`, when
-    `cargo test -p keld-cli --test error_registry` runs, then `KELD-COMPAT-098` and
-    `KELD-COMPAT-099` are registered and emitted by
-    `packages/@keld/electron/src/ipc-main.ts`.
+Each criterion becomes a test.
+
+### AC-1: Named and default bindings
+
+- **Given:** `@keld/electron`
+- **When:** a module runs `import electron, { ipcMain } from "electron"`
+- **Then:**
+  `ipcMain` is an instance of `node:events` `EventEmitter`, `electron.ipcMain === ipcMain`, and
+  `ipcMain.listenerCount("error")` is 1 (Electron's no-op listener).
+- **Negative control:**
+  - **Single fault:** Export a plain object with hand-written `on`.
+  - **At-risk precondition:** Import both bindings from `electron`.
+  - **Expected RED:** The `instanceof` check fails.
+
+### AC-2: Synthetic registration replay
+
+- **Given:** a synthetic fixture that replays draw.io's 26 `on`/`once` sites, 5 `removeListener` sites and models both library registrations directly without importing the libraries, with `KELD_APP_LINK` unset
+- **When:** it runs
+- **Then:**
+  it exits 0 with empty stderr and prints exact counts: 24 channels, `app-load-finished` 3 and
+  every other channel 1 (26 in total); after the removals the five named channels are 0 and 21
+  listeners remain; `electron-store-get-data` and `__ELECTRON_LOG__` are 1; every registered
+  function was called 0 times.
+- **Negative control:**
+  - **Single fault:** Remove the `ipcMain` export.
+  - **At-risk precondition:** Run the synthetic registration fixture.
+  - **Expected RED:** Bun reports an export-not-found SyntaxError.
+
+### AC-3: Listener order and removal
+
+- **Given:** listeners a, b, c registered with `on`
+- **When:** `off(channel, b)` runs
+- **Then:**
+  `listeners(channel)` equals `[a, c]`, and `off` for an unregistered function changes nothing.
+  Given `[a, a, once]`, `removeListener(channel, a)` leaves `[a, once]` and
+  `removeListener(channel, once)` removes the once registration by its original function.
+  `addListener` interleaved with `on` yields the registration order with duplicates kept.
+- **Negative control:**
+  - **Single fault:** Clear the channel in `off`.
+  - **At-risk precondition:** Register listeners a, b, c and call `off(channel, b)`.
+  - **Expected RED:** The exact `[a, c]` array comparison fails.
+
+### AC-4: Remove all listeners
+
+- **Given:** listeners on two channels
+- **When:** `removeAllListeners(one)` runs
+- **Then:**
+  only that channel is empty; when `removeAllListeners()` runs with no channel (observer child),
+  then every channel including `error` is empty and `eventNames()` is empty.
+- **Negative control:**
+  - **Single fault:** Keep the `error` listener after `removeAllListeners()` without a channel.
+  - **At-risk precondition:** Run the no-channel operation in the observer child.
+  - **Expected RED:** The `names=0` check fails.
+
+### AC-5: Handler registration errors
+
+- **Given:** `handle(channel, fn)`
+- **When:** `handle(channel, fn2)` runs
+- **Then:**
+  it throws an `Error` whose message starts `KELD-COMPAT-098: Attempted to register a second
+  handler for '<channel>'` and names `removeHandler` as the fix. Given an occupied channel and a
+  non-function handler, the error is still `KELD-COMPAT-098` (duplicate check first, as in the
+  pinned source). Given a free channel and a non-function handler, `handle` throws a `TypeError`
+  whose message starts `KELD-COMPAT-099: Expected handler to be a function, but found type`
+  followed by the `typeof` result, and records nothing.
+- **Negative control:**
+  - **Single fault:** Check the handler type before checking for a duplicate.
+  - **At-risk precondition:** Pass `42` as the handler for an occupied channel.
+  - **Expected RED:** The error is `KELD-COMPAT-099`, so the duplicate-error assertion fails.
+
+### AC-6: One-shot handler registration
+
+- **Given:** `handleOnce(channel, fn)`
+- **When:** `handle(channel, fn2)` runs
+- **Then:**
+  it throws `KELD-COMPAT-098` (a self-removing wrapper is recorded); `handleOnce` with a
+  non-function argument does not throw at registration (pinned source parity).
+  `removeHandler(channel)` lets `handle` register again; `removeHandler` on an absent channel is a
+  no-op.
+- **Negative control:**
+  - **Single fault:** Record nothing in `handleOnce`.
+  - **At-risk precondition:** Call `handleOnce` and then `handle` for the same channel.
+  - **Expected RED:** The second registration succeeds and the duplicate-error assertion fails.
+
+### AC-7: Separate registries
+
+- **Given:** a listener and a handler on one channel
+- **When:** Call `removeHandler` and `removeAllListeners(channel)` in the registry-separation checks.
+- **Then:**
+  `removeHandler` leaves the listener and `removeAllListeners(channel)` leaves the handler
+  (registry separation).
+- **Negative control:**
+  - **Single fault:** Share one table for listeners and handlers.
+  - **At-risk precondition:** Register both for a channel and call `removeAllListeners(channel)`.
+  - **Expected RED:** The operation deletes the handler and the registry-separation test fails.
+
+### AC-8: No delivery or runtime event values
+
+- **Given:** registration of any kind
+- **When:** Observe the registration-only fixture and runtime exports.
+- **Then:**
+  Nothing is invoked: every callback counter stays 0; `electron.IpcMainEvent` and
+  `electron.IpcMainInvokeEvent` are `undefined` at runtime (types only); the fixture of criterion
+  2 opens no link (a link attempt without `KELD_APP_LINK` is `KELD-IPC-007` on stderr).
+- **Negative control:**
+  - **Single fault:** Export an `IpcMainEvent` runtime value.
+  - **At-risk precondition:** Read `electron.IpcMainEvent` in the registration-only test.
+  - **Expected RED:** The value is not `undefined` and the absence test fails.
+
+### AC-9: Exported types
+
+- **Given:** the package typecheck
+- **When:** Run the package typecheck.
+- **Then:**
+  `IpcMain`, `IpcMainEvent`, `IpcMainInvokeEvent`, `IpcMainListener`, `IpcMainInvokeHandler` and
+  `WebFrameMain` are exported types; listener arguments are `unknown[]`; channel parameters are
+  `string`; `returnValue` and `ports` are absent from `IpcMainEvent`; `new IpcMainEvent()` does
+  not compile.
+- **Negative control:**
+  - **Single fault:** Widen the `on` channel parameter from `string` to `any`.
+  - **At-risk precondition:** Typecheck the `main.on(1, listener)` probe.
+  - **Expected RED:** The `@ts-expect-error` directive is unused and the typecheck fails.
+
+### AC-10: Corpus registration and delivery verdicts
+
+- **Given:** the committed corpus `electron-ipc-v1`
+- **When:** `cargo test -p keld-compat --test corpus_registry` runs on macOS
+- **Then:**
+  its 7 registration cells pass with byte-exact citations and its 4 delivery cells (`ipc-main.on`,
+  `ipc-main.once` → GH-466; `ipc-main.handle.invoked`, `ipc-main.handle-once` → GH-547) stay
+  `expected_verdict: fail` with mapped tests that assert today's behaviour.
+- **Negative control:**
+  - **Single fault:** Edit one quote byte in the committed corpus.
+  - **At-risk precondition:** Run the macOS corpus registry test.
+  - **Expected RED:** The corpus registry reports `QuoteAbsent`.
+
+### AC-11: Error code registry
+
+- **Given:** `docs/engineering/keld-error-codes.md`
+- **When:** `cargo test -p keld-cli --test error_registry` runs
+- **Then:**
+  `KELD-COMPAT-098` and `KELD-COMPAT-099` are registered and emitted by
+  `packages/@keld/electron/src/ipc-main.ts`.
+- **Negative control:**
+  - **Single fault:** Emit `KELD-COMPAT-100` without a registry heading.
+  - **At-risk precondition:** Run the error registry test.
+  - **Expected RED:** The error registry reports a mismatch.
 
 ## 4. Design
 
@@ -284,34 +384,55 @@ never calls it, and it is not delivery.
   rebases. PRs #1306/#1308 and #565 also touch `index.ts`; that overlap is one export
   line each.
 
-## 6. Tasks (each ≈ one PR; ordered; no placeholders — vertical slices only)
+## 6. Tasks
 
-- [ ] T1 — this spec at `Status: draft`; exact-text approval by the owner.
-- [ ] T2 — conformance entry first: corpus `electron-ipc-v1`, shared snapshot, `REGISTRY`
-      line, fixtures, mapped tests and the compile-only type probe (red at that commit;
-      proven failing before T3).
-- [ ] T3 — `ipc-main.ts`, `index.ts` exports, error-code registry entries, regenerated
-      `llms-full.txt` (green).
-- [ ] T4 — scoreboard rows and the product-status ledger row with the T3 commit as
-      `last_verified_sha`.
+Each task is a vertical slice (about one PR). Follow the order below.
 
-T1–T4 land on one branch as one draft PR; no merge before approval.
+### T-1: Review the draft spec
 
-## 7. Test plan
+this spec at `Status: draft`; exact-text approval by the owner.
+
+- **Blocked by:** none
+
+### T-2: Record conformance first
+
+conformance entry first: corpus `electron-ipc-v1`, shared snapshot, `REGISTRY`
+line, fixtures, mapped tests and the compile-only type probe (red at that commit;
+proven failing before T-3).
+
+- **Blocked by:** none
+
+### T-3: Implement registration
+
+`ipc-main.ts`, `index.ts` exports, error-code registry entries, regenerated
+`llms-full.txt` (green).
+
+- **Blocked by:** T-2
+
+### T-4: Record scoreboard and ledger evidence
+
+scoreboard rows and the product-status ledger row with the T-3 commit as
+`last_verified_sha`.
+
+- **Blocked by:** T-3
+
+T-1 through T-4 land on one branch as one draft PR; no merge before approval.
+
+## 7. Test plan & evidence
 
 | AC | Test | Negative control (the one mutation that fails it) |
 |---|---|---|
-| 1 | `ipc-main.test.ts` `ipc-main.event-emitter`; fixture line `GH466_BINDINGS` | export a plain object with hand-written `on`: `instanceof` fails |
-| 2 | `fixtures/ipc_main_registration.ts` through `observe()` with `KELD_APP_LINK` unset; literal expected lines | remove the `ipcMain` export: Bun export-not-found SyntaxError; add `app.whenReady()` to the fixture: `KELD-IPC-007` on stderr |
-| 3 | `ipc-main.off.removes-listener`, `ipc-main.remove-listener`, `ipc-main.add-listener.alias` | clear the channel in `off`, or deduplicate in `addListener`: the exact array comparison fails |
-| 4 | `ipc-main.remove-all-listeners` plus observer `fixtures/ipc_main_remove_all.ts` | leave the `error` listener in the no-channel form: `names=0` fails |
-| 5 | `ipc-main.handle.registers`; parity test for `KELD-COMPAT-099` | check the type before the duplicate: an occupied channel plus `42` yields `-099`, and the assertion fails |
-| 6 | `ipc-main.remove-handler`; parity test for `handleOnce` | record nothing in `handleOnce`: the following `handle` succeeds |
-| 7 | registry-separation parity test | share one table: `removeAllListeners` deletes the handler |
-| 8 | `ipc.test.ts` red cells (zero calls, no event value); fixture line `GH466_DELIVERED calls=0` | export an `IpcMainEvent` value or invoke a listener: the red test fails, which is the gh532 rule 3 flip trigger |
-| 9 | `ipc-main.typecheck.ts` `@ts-expect-error` probes under `bun run typecheck` | widen a parameter to `any` or `string`: an unused directive fails the typecheck |
-| 10 | `cargo test -p keld-compat --test corpus_registry` | edit one quote byte: `QuoteAbsent`; drop `implementing_ticket` from a red cell: rule 3 rejection |
-| 11 | `cargo test -p keld-cli --test error_registry` | emit a `KELD-COMPAT-100` without a heading: registry mismatch |
+| AC-1 | `ipc-main.test.ts` `ipc-main.event-emitter`; fixture line `GH466_BINDINGS` | export a plain object with hand-written `on`: `instanceof` fails |
+| AC-2 | `fixtures/ipc_main_registration.ts` through `observe()` with `KELD_APP_LINK` unset; literal expected lines | remove the `ipcMain` export: Bun export-not-found SyntaxError; add `app.whenReady()` to the fixture: `KELD-IPC-007` on stderr |
+| AC-3 | `ipc-main.off.removes-listener`, `ipc-main.remove-listener`, `ipc-main.add-listener.alias` | clear the channel in `off`, or deduplicate in `addListener`: the exact array comparison fails |
+| AC-4 | `ipc-main.remove-all-listeners` plus observer `fixtures/ipc_main_remove_all.ts` | leave the `error` listener in the no-channel form: `names=0` fails |
+| AC-5 | `ipc-main.handle.registers`; parity test for `KELD-COMPAT-099` | check the type before the duplicate: an occupied channel plus `42` yields `-099`, and the assertion fails |
+| AC-6 | `ipc-main.remove-handler`; parity test for `handleOnce` | record nothing in `handleOnce`: the following `handle` succeeds |
+| AC-7 | registry-separation parity test | share one table: `removeAllListeners` deletes the handler |
+| AC-8 | `ipc.test.ts` red cells (zero calls, no event value); fixture line `GH466_DELIVERED calls=0` | export an `IpcMainEvent` value or invoke a listener: the red test fails, which is the gh532 rule 3 flip trigger |
+| AC-9 | `ipc-main.typecheck.ts` `@ts-expect-error` probes under `bun run typecheck` | widen a parameter to `any` or `string`: an unused directive fails the typecheck |
+| AC-10 | `cargo test -p keld-compat --test corpus_registry` | edit one quote byte: `QuoteAbsent`; drop `implementing_ticket` from a red cell: rule 3 rejection |
+| AC-11 | `cargo test -p keld-cli --test error_registry` | emit a `KELD-COMPAT-100` without a heading: registry mismatch |
 
 Anti-flake: no timing dependence; observer children exit on their own and the 4 s
 timeout is a kill switch only; channel names are unique per test and cleaned up in
@@ -332,11 +453,22 @@ and no guard path is touched). Dependency addition: none. Wire protocol: none.
 None. No budget of architecture 01 §5 moves; registration is cold application code with
 no steady-state allocation.
 
-## 10. Open questions
+## 10. Open questions, blockers & unknowns
 
-1. Exact-text approval of this spec by the owner (`Status: draft` until then; no merge).
-2. Confirm the `KELD-COMPAT-098`/`KELD-COMPAT-099` allocation against #565's parallel
-   allocation from `KELD-COMPAT-013`.
-3. Reconciliation order with PR #1130: whichever lands second rebases onto the other's
-   `ipc-corpus` and `ipc.test.ts`; this branch's re-recorded red cells are the intended
-   end state.
+### B-1: Exact-text approval
+
+- **Status:** open
+- **Owner:** @0monish
+- **Impact:** Keep the spec at `Status: draft`; do not merge.
+- **Check:** The owner gives exact-text approval of this spec.
+
+### Q-1: Error-code allocation
+
+Confirm the `KELD-COMPAT-098`/`KELD-COMPAT-099` allocation against #565's parallel
+allocation from `KELD-COMPAT-013`.
+
+### Q-2: PR #1130 reconciliation order
+
+Reconciliation order with PR #1130: whichever lands second rebases onto the other's
+`ipc-corpus` and `ipc.test.ts`; this branch's re-recorded red cells are the intended
+end state.
