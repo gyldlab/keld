@@ -5626,10 +5626,12 @@ impl DirectPrimaryOwner {
                                     Err(app_runtime("primary shutdown", &error))
                                 }
                             };
-                            let result = collapse_app_results([
+                            let result = finish_direct_primary_output(
                                 result,
-                                forward_direct_primary_output(&supervisor),
-                            ]);
+                                &supervisor.output(),
+                                &mut io::stdout(),
+                                &mut io::stderr(),
+                            );
                             let _ = reply.send(result.as_ref().copied().map_err(ToString::to_string));
                             return result;
                         }
@@ -5649,10 +5651,12 @@ impl DirectPrimaryOwner {
                                     Err(app_runtime("direct primary owner", &error))
                                 }
                             };
-                            return collapse_app_results([
+                            return finish_direct_primary_output(
                                 result,
-                                forward_direct_primary_output(&supervisor),
-                            ]);
+                                &supervisor.output(),
+                                &mut io::stdout(),
+                                &mut io::stderr(),
+                            );
                         }
                     }
                 }
@@ -5866,11 +5870,6 @@ fn recover_retired_fs_generation(
     }
     restart(attempt);
     Ok(())
-}
-
-#[cfg(any(target_os = "linux", windows))]
-fn forward_direct_primary_output(supervisor: &PrimaryRoleSupervisor) -> Result<(), HostAppError> {
-    forward_direct_primary_output_to(&supervisor.output(), &mut io::stdout(), &mut io::stderr())
 }
 
 #[cfg(any(target_os = "linux", windows))]

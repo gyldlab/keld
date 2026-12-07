@@ -371,3 +371,69 @@ fn terminal_failure_survives_failed_sink_with_output_forwarded_once() {
     assert_eq!(stdout, output.stdout.as_bytes());
     assert_eq!(stderr, output.stderr.as_bytes());
 }
+
+#[test]
+fn explicit_owner_failures_keep_their_phase_when_a_sink_fails() {
+    // Exercises the production finishing helper, shared by both explicit owner exits.
+    let output = keld_runtime::CapturedOutput {
+        stdout: "terminal stdout\n".to_owned(),
+        stderr: "terminal stderr\n".to_owned(),
+        ..Default::default()
+    };
+    for owner_phase in ["primary shutdown", "direct primary owner"] {
+        for fail_stdout in [true, false] {
+            let sink = tempfile::NamedTempFile::new().expect("read-only sink path");
+            let mut failed = std::fs::File::open(sink.path()).expect("read-only sink");
+            let mut healthy = Vec::new();
+            let owner_error = super::super::app_runtime(
+                owner_phase,
+                &RuntimeError::Lifecycle {
+                    phase: "explicit owner fixture",
+                    source: std::io::Error::other("GH1460_OWNER_FAILURE"),
+                },
+            );
+            let error = if fail_stdout {
+                super::super::finish_direct_primary_output(
+                    Err(owner_error),
+                    &output,
+                    &mut failed,
+                    &mut healthy,
+                )
+            } else {
+                super::super::finish_direct_primary_output(
+                    Err(owner_error),
+                    &output,
+                    &mut healthy,
+                    &mut failed,
+                )
+            }
+            .expect_err("owner and read-only sink failures must survive");
+            assert_eq!(error.code, "KELD-CORE-037");
+            assert_eq!(error.phase, owner_phase);
+            let detail = error.to_string();
+            let owner = detail
+                .find("GH1460_OWNER_FAILURE")
+                .expect("owner failure retained");
+            let phase = if fail_stdout {
+                "primary stdout forwarding"
+            } else {
+                "primary stderr forwarding"
+            };
+            let forwarding = detail.find(phase).expect("sink failure retained");
+            assert!(
+                owner < forwarding,
+                "owner error must precede cleanup: {detail}"
+            );
+            assert!(detail.contains("KELD-RUNTIME-003"));
+            assert_eq!(
+                healthy,
+                if fail_stdout {
+                    output.stderr.as_bytes()
+                } else {
+                    output.stdout.as_bytes()
+                },
+                "healthy stream must be forwarded exactly once"
+            );
+        }
+    }
+}
