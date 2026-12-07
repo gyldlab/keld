@@ -512,7 +512,7 @@ fn signed_artifact_urls_remain_plain_feed_relative_paths_in_every_release() {
         "//other.host/full.zst",
         "https://other.host/full.zst",
         "C:/root",
-        r"2.0.0ull.zst",
+        r"2.0.0\full.zst",
         "2.0.0//full.zst",
         "2.0.0/full.zst/",
         "2.0.0/%2e%2e/full.zst",
