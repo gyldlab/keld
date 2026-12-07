@@ -370,6 +370,31 @@ fn recovery_registry_marks_reserved_build_and_bulk_transports_unavailable() {
         );
     }
 
+    let update = entries
+        .iter()
+        .find(|entry| entry.code == "KELD-UPDATE-019")
+        .expect("updater container refusal");
+    assert!(
+        update.fix.contains("KELD-PACK-012")
+            && update.fix.contains("volume is readable and relaunch")
+            && update.fix.contains("only if the failure persists")
+            && !update.fix.contains("writer reports a read-back"),
+        "UPDATE-019 must preserve the nested read remedy: {}",
+        update.fix
+    );
+
+    let pack = entries
+        .iter()
+        .find(|entry| entry.code == "KELD-PACK-011")
+        .expect("invalid container or writer read-back failure");
+    assert!(
+        pack.fix.contains("writer reports a read-back")
+            && pack.fix.contains("discard its output and report a Keld build defect")
+            && !pack.fix.contains("KELD-PACK-012"),
+        "PACK-011 must include the writer self-check remedy: {}",
+        pack.fix
+    );
+
     let ipc = entries
         .iter()
         .find(|entry| entry.code == "KELD-IPC-004")

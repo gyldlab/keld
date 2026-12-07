@@ -1100,7 +1100,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-update
 - message: The verified executable image does not carry exactly one readable, canonical expected-identity container
-- fix: Reinstall the signed package if its executable image is damaged. For a new image, the packaging integration must embed one valid expected-identity container before signing; `keld build` is reserved (`KELD-CLI-045`) and cannot perform this repair today. The installed image refuses to run until it carries a valid container. If the `keld-pack` writer reports a read-back self-check failure, discard its output and report a Keld build defect instead.
+- fix: For nested `KELD-PACK-012`, make sure the volume is readable and relaunch; reinstall only if the failure persists. Reinstall the signed package if its executable image is damaged. For a new image, the packaging integration must embed one valid expected-identity container before signing; `keld build` is reserved (`KELD-CLI-045`) and cannot perform this repair today. The installed image refuses to run until it carries a valid container.
 
 ## KELD-UPDATE-020
 
@@ -1178,7 +1178,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-pack
 - message: The expected-identity container is not canonical
-- fix: For nested `KELD-PACK-012`, make sure the volume is readable and relaunch; reinstall only if the failure persists. The image's identity container is damaged or was produced by another tool. Reinstall a trusted signed package or correct the packaging integration's `keld-pack` embedding step before signing a new image; `keld build` is reserved (`KELD-CLI-045`) and is not implemented.
+- fix: The image's identity container is damaged or was produced by another tool. Reinstall a trusted signed package or correct the packaging integration's `keld-pack` embedding step before signing a new image; `keld build` is reserved (`KELD-CLI-045`) and is not implemented. If the `keld-pack` writer reports a read-back self-check failure, discard its output and report a Keld build defect instead.
 
 ## KELD-PACK-012
 
