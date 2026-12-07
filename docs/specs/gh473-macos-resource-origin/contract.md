@@ -65,7 +65,7 @@ relative subresource request. No further broad loader matrix is a prerequisite; 
 - **Negative control:**
   - **Single fault:** Apply one of the existing mutations described in Expected RED, in isolation.
   - **At-risk precondition:** The pinned original renderer, assets, and preload.
-  - **Expected RED:** Plain response status 0 or deny `dia.txt`; original request must disappear while the observer remains alive
+  - **Expected RED:** With either mutation, the observer remains alive and records no successful original `dia.txt` XHR (HTTP 200–299 with the exact byte count and hash). Status 0 still counts as an issued XHR, not a successful response. The later `rendererReq/isFullscreen` bridge request is not the success criterion for this control.
 
 ### AC-3: Committed native identity (R03)
 
