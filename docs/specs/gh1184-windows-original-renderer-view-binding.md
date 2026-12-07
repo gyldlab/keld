@@ -241,6 +241,8 @@ Reuse the existing document, permission, writer, ledger and ownership boundaries
   - **At-risk precondition:** Both pairs are live. Both records pass codec checks and reach the same mirror.
   - **Expected RED:** The mirror applies the second association without terminating the link.
 
+**UNKNOWN:** AC-21 checks two distinct WindowRefs, not a document A-to-B rebind on one WindowRef and physical view. D-1's binding carries no document identity, so an identical repeat and a later-document offer are indistinguishable by that fact alone. The GH531/GH1184 owners must settle the additional observable before a same-pair negative control can be claimed (B-5).
+
 ### AC-22: The normal XML app launch uses the selected binding
 
 - **Given:** Start the unchanged pinned draw.io app through normal `keld dev` with the matched Windows tuple.
@@ -251,6 +253,10 @@ Reuse the existing document, permission, writer, ledger and ownership boundaries
   - **Single fault:** Drop the app's `args-obj` delivery after its normal admission to the exact original view.
   - **At-risk precondition:** The app has sent the response. The same admitted view, document and listener stay live.
   - **Expected RED:** The original document shows no receipt of that response.
+
+**FACT:** The pinned original draw.io desktop registers process-global `ipcMain.once('app-load-finished')` handlers in three window creation paths ([source at 6791a7b9](https://github.com/gyldlab/drawio-desktop/blob/6791a7b9b403b09055eeaa3d62659002f3579cb0/src/main/electron.js#L1753-L1755)). The source warns about cross-window event capture.
+
+**UNKNOWN:** AC-22's one-window sequence does not establish the two-window ordering case. The GH1185/W0 and GH540 T7 owners must approve its observation procedure and qualify it on the exact matched tuple (B-6).
 
 ## 4. Design
 
@@ -329,18 +335,21 @@ Use the existing Rust WINDOW receive owner, Core Registry and primary writer. Up
 
 ### T-2: Join native publication and mirror application
 
-- **Blocked by:** T-1
+- **Blocked by:** T-1, B-4
 - Connect the real Built association, complete Created census, existing replay turn and checked admission. Apply the fact in the canonical WorkerLink before deferred dispatch. Keep selected traffic gated on provider qualification.
+- Consume the existing GH1188 W2 managed-window implementation. Its approved T1 startup-only slice does not admit product windows.
 
 ### T-3: Qualify both provider edges
 
 - **Blocked by:** T-1
 - Build and verify the matched distribution. Prove the effective main decoder and Worker transport at startup and recovery. Close B-2 with independent source and consumption witnesses.
+- Keep GH540 T6's listener/send facade and GH1185 selected navigation qualification separate from E-2's earlier-decoder refusal.
 
 ### T-4: Qualify selected delivery and retirement
 
-- **Blocked by:** T-2, T-3, B-2
+- **Blocked by:** T-2, T-3, B-2, B-5, B-6
 - Join approved GH540 DATA and CONTROL using the existing Guard, writer and ledger. Run AC-1 through AC-22 on one exact Windows Host, CLI and SDK tuple.
+- GH540 T6 owns the listener/send facade. T7 owns the subsequent original draw.io two-request witness. Qualify both on the selected route. Do not treat T7 as a prerequisite to implementing T-2 or T-3.
 
 ## 7. Test plan & evidence
 
@@ -371,6 +380,7 @@ Use the existing Rust WINDOW receive owner, Core Registry and primary writer. Up
 Keep byte, writer-frame, state-applier, listener and native-effect witnesses independent. Test the correct order and the specified single-fault schedule separately. Identify a source-owner probe separately from a live link test.
 
 Keep the two-view identity fixture in AC-1. Record the unchanged-app launch in AC-22 separately. Link its receipt from the GH1185 workflow report for the same tuple.
+The original application's two-window race has no accepted same-run receipt. Do not substitute the single-window case, source inspection or an older tuple's result (B-6).
 
 ## 8. Review gates triggered
 
@@ -402,3 +412,24 @@ Public API and wire protocol. The implementation requires independent architectu
 - **Owner:** WINDOW contract and GH1185 navigation owners.
 - **Impact:** Final codec, publication and replay depend on the reconciled selected contract.
 - **Check:** Census defined ordinals on the final shared base. Preserve qualified behavior and bytes for tags 0 through 11. Verify ordinal 12 remains free before approval.
+
+### B-4: Complete the GH1188 W2 native predecessor
+
+- **Status:** open
+- **Owner:** GH1188 W2 managed-window implementation owner.
+- **Impact:** T-2 cannot prove selected native publication using only the debug-gated, startup-only W2 T1 result.
+- **Check:** Verify the approved GH1188 W2 product-admission and native-window implementation on the exact selected head. [Merged T1 #1368](https://github.com/gyldlab/keld/pull/1368) is limited to Ready with no product window. [Continuation #1403](https://github.com/gyldlab/keld/pull/1403) retains its own review and native acceptance gates.
+
+### B-5: Settle the same-WindowRef rebind observable
+
+- **Status:** open
+- **Owner:** GH531 Window Registry and GH1184 WINDOW contract owners.
+- **Impact:** AC-21's different-pair negative does not qualify a document A-to-B rebind on the same logical and physical pair.
+- **Check:** Approve a discriminating observable before adding a separate negative control. Do not infer document identity from D-1's binding fact or change D-3's idempotent-repeat allowance.
+
+### B-6: Approve the original-app two-window observation
+
+- **Status:** open
+- **Owner:** GH1185/W0 original-app acceptance and GH540 T7 owners.
+- **Impact:** AC-22's single-window receipt cannot qualify the original two-window load-event race. GH540 T6/T7 and GH1185 W3 remain independent route prerequisites.
+- **Check:** Approve the two-window procedure for the unchanged pinned draw.io app. Require real Windows evidence for the originating WebContents and document on one matched Host, CLI and SDK tuple. Keep any observed cross-window capture as a failure, not acceptance.
