@@ -79,7 +79,11 @@ fn public_metadata_decoder_refuses_wrong_targets_keys_and_trailing_bytes() {
         assert_eq!(error.code(), "KELD-PACK-013");
         assert!(error.to_string().starts_with("KELD-PACK-013:"));
     }
-    let oversize = vec![b'x'; MAX_MACOS_METADATA_BYTES + 1];
+    let mut oversize = good.into_bytes();
+    assert!(oversize.len() < MAX_MACOS_METADATA_BYTES);
+    oversize.resize(MAX_MACOS_METADATA_BYTES, b' ');
+    assert_eq!(MacosBundleMetadata::from_plist(&oversize), Ok(fixture()));
+    oversize.push(b' ');
     assert_eq!(
         MacosBundleMetadata::from_plist(&oversize)
             .expect_err("oversized resource must refuse")
