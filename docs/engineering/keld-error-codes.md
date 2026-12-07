@@ -889,7 +889,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-COMPAT-102
 
 - crate: @keld/kipc
-- message: Endpoint value exceeded the codec's bounded byte, depth, or node budget
+- message: Endpoint value exceeded a byte, depth, node, property, snapshot-probe, or argument-count limit
 - fix: Shrink or simplify the endpoint value to the approved codec limits before sending it.
 
 ## KELD-CORE-030
