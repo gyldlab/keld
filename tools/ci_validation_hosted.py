@@ -207,7 +207,16 @@ def observe_completed_pr(root: Path, evidence: Path) -> dict:
             or type(run["run_attempt"]) is not int or run["run_attempt"] <= 0):
         raise ValueError("observation requires one completed successful PR attempt")
     pr = run["pull_requests"][0]
-    if pr["head"] != run["head_sha"]:
+    head = pr.get("head")
+    base = pr.get("base")
+    source_head = head.get("sha") if isinstance(head, dict) else None
+    base_sha = base.get("sha") if isinstance(base, dict) else None
+    if (not isinstance(source_head, str) or not planner.COMMIT.fullmatch(source_head)
+            or not isinstance(base_sha, str) or not planner.COMMIT.fullmatch(base_sha)
+            or not isinstance(run.get("head_sha"), str)
+            or not planner.COMMIT.fullmatch(run["head_sha"])):
+        raise ValueError("workflow run is missing exact PR source, base or tested merge identity")
+    if source_head != run["head_sha"]:
         raise ValueError("run source head disagrees with PR")
     jobs = [json.loads(line) for line in (evidence / "jobs.jsonl").read_text(encoding="utf-8").splitlines()]
     ids = [job["id"] for job in jobs]
@@ -227,11 +236,11 @@ def observe_completed_pr(root: Path, evidence: Path) -> dict:
         raise ValueError("missing or ambiguous change router job")
     lines = payloads(routers[0])
     tested = logged_checkout(lines)
-    for key, value in (("KELD_CI_BASE_SHA", pr["base"]), ("KELD_CI_HEAD_SHA", pr["head"])):
+    for key, value in (("KELD_CI_BASE_SHA", base_sha), ("KELD_CI_HEAD_SHA", source_head)):
         if [line.strip() for line in lines if line.strip().startswith(key + ":")] != [key + ": " + value]:
             raise ValueError("logged router comparison differs from saved PR identity")
-    plan = planner.build_plan(root, base=pr["base"], tested=tested, event="pull_request",
-                              source_head=pr["head"])
+    plan = planner.build_plan(root, base=base_sha, tested=tested, event="pull_request",
+                              source_head=source_head)
     route = ordinary_route(plan["preserved_router"])
     expected = ordinary_commands(plan, route)
     observed = {}

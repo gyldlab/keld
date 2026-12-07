@@ -2,10 +2,13 @@
 
 import json
 import hashlib
+import copy
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 
 import ci_validation_execute as execute
 import ci_validation_plan as planner
@@ -57,6 +60,51 @@ class ExecutionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fresh native report changed"):
                 execute.completed_details(directory, identity, allow_empty=False)
 
+    def test_completed_details_accepts_only_the_exact_reviewed_fresh_case_subset(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            identity = {"commit": "ordinary-fixture"}
+            inventory_document = fixture.native_inventory()
+            inventory_document["rust-suites"]["fixture"]["testcases"]["beta"]["filter-match"] = {
+                "status": "mismatch", "reason": "test filter"}
+            inventory = json.dumps(inventory_document, sort_keys=True).encode()
+            junit_root = ET.fromstring(fixture.JUNIT)
+            suite = junit_root.find("testsuite")
+            for case in list(suite):
+                if case.tag == "testcase" and case.get("name") == "beta":
+                    suite.remove(case)
+            junit_root.set("tests", "2")
+            suite.set("tests", "2")
+            junit = ET.tostring(junit_root, encoding="unicode").encode()
+            reporting = b"fixture reporting configuration"
+            for name, raw in (("inventory.json", inventory), ("junit.xml", junit),
+                              ("reporting.toml", reporting)):
+                (directory / name).write_bytes(raw)
+            outcomes = execute.outcomes.reconcile(inventory, junit, 0)
+            receipt = {"schema": execute.native.SCHEMA, "native_exit_code": 0,
+                       "invocation": {"candidate": identity}, "reuse": {"admissible": False},
+                       "artifacts": {name: hashlib.sha256(raw).hexdigest()
+                                     for name, raw in (("inventory.json", inventory),
+                                                       ("junit.xml", junit),
+                                                       ("reporting.toml", reporting))},
+                       "outcomes": outcomes}
+            execute.native.write_json(directory / "receipt.json", receipt)
+            receipt_actual, projection, details = execute.completed_details(
+                directory, identity, allow_empty=False, expected_test_cases=["alpha", "gamma"],
+                expected_ignored_test_cases=["gamma"],
+                expected_target_ignored_test_cases=["gamma"])
+            self.assertEqual(receipt_actual["outcomes"], outcomes)
+            self.assertEqual(projection["fixture"]["selected"], {("fixture", "alpha")})
+            self.assertEqual(projection["fixture"]["ignored"], {("fixture", "gamma")})
+            self.assertEqual(details["inventory"]["filtered"], [
+                {"binary_id": "fixture", "test_name": "beta", "reason": "test filter"}])
+            with self.assertRaisesRegex(ValueError, "inventory or ignored dispositions"):
+                execute.completed_details(
+                    directory, identity, allow_empty=False,
+                    expected_test_cases=["alpha", "beta", "gamma"],
+                    expected_ignored_test_cases=["gamma"],
+                    expected_target_ignored_test_cases=["gamma"])
+
     def test_shared_existing_hosted_command_specification(self):
         self.assertEqual(execute.existing_hosted_command("ordinary", "windows-latest"),
                          ["cargo", "nextest", "run", "-p", "ordinary", "--profile", "ci", "--no-tests=pass"])
@@ -107,7 +155,16 @@ class ExecutionTests(unittest.TestCase):
         fallback = value["units"]
         unit = {"id": "rust-nextest/alpha/lib/alpha", "kind": "rust-nextest",
                 "package": "alpha", "target": {"kind": "lib", "name": "alpha"},
-                "platforms": ["ubuntu-latest", "windows-latest"]}
+                "platforms": ["ubuntu-latest", "windows-latest"],
+                "test_cases": {"ubuntu-latest": ["module::case"],
+                               "windows-latest": ["module::case"]},
+                "ignored_test_cases": {"ubuntu-latest": [], "windows-latest": []},
+                "target_ignored_test_cases": {"ubuntu-latest": [], "windows-latest": []},
+                "target_inventory": {"schema": planner.TARGET_INVENTORY_SCHEMA,
+                                     "nextest_version": planner.TARGET_INVENTORY_NEXTTEST_VERSION,
+                                     "profile": planner.TARGET_INVENTORY_PROFILE,
+                                     "platforms": {"ubuntu-latest": {"case_count": 1, "sha256": "a" * 64},
+                                                   "windows-latest": {"case_count": 1, "sha256": "b" * 64}}}}
         value.update(mode="reviewed-targets", units=[unit], fallback_units=fallback,
                      precision={"eligible": True, "reasons": [], "units": [unit]})
         self.assertEqual(execute.reviewed_units(value, "windows-latest"), [unit])
@@ -120,8 +177,16 @@ class ExecutionTests(unittest.TestCase):
                        precision={"eligible": True, "reasons": [], "units": [changed]})
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 execute.reviewed_units(bad, "windows-latest")
-        with self.assertRaisesRegex(ValueError, "not a hosted"):
-            execute.execute(Path("."), {}, None, hosted_ordinary=True, local_reviewed_targets=True)
+        for cases in ([], ["module::case", "module::case"], ["module::case | test(=other)"]):
+            changed = dict(unit, test_cases={platform: cases for platform in unit["platforms"]})
+            bad = dict(value, units=[changed],
+                       precision={"eligible": True, "reasons": [], "units": [changed]})
+            with self.subTest(cases=cases), self.assertRaises(ValueError):
+                execute.reviewed_units(bad, "windows-latest")
+    def test_hosted_ordinary_execution_refuses_reviewed_target_dispatch(self):
+        with self.assertRaisesRegex(ValueError, "complete existing package scope"):
+            execute.execute(Path("."), {}, None, hosted_ordinary=True,
+                            expected_route={}, local_reviewed_targets=True)
 
     def test_reviewed_target_native_failure_propagates(self):
         unit = {"id": "rust-nextest/alpha/test/basic", "package": "alpha",
@@ -135,8 +200,179 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual((status, entries), (100, []))
             run.assert_called_once_with(Path("."), ["--locked", "-p", "alpha", "--test", "basic"],
                                         output=Path("output/targets/alpha/test/basic"),
-                                        allow_empty=False, xvfb=False)
+                                        allow_empty=False, xvfb=False, expected_identity=identity)
             completed.assert_not_called()
+
+    def test_all_target_inventories_preflight_before_any_narrowed_test_runs(self):
+        value = plan()
+        fallback = value["units"]
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
+
+        def target_unit(package, name, case):
+            target = {"kind": "lib", "name": name}
+            inventory = {"rust-build-meta": {}, "test-count": 1, "rust-suites": {
+                package: {"binary-id": package, "binary-name": name, "package-name": package,
+                          "kind": "lib", "status": "listed", "testcases": {
+                              case: {"kind": "test", "ignored": False,
+                                     "filter-match": {"status": "matches"}}}}}}
+            digest = execute.outcomes.target_inventory(
+                inventory, package=package, target=target, platform="windows-latest",
+                nextest_version=execute.native.NEXTEST_VERSION)
+            return {"id": f"rust-nextest/{package}/lib/{name}", "kind": "rust-nextest",
+                    "package": package, "target": target,
+                    "platforms": ["windows-latest"],
+                    "test_cases": {"windows-latest": [case]},
+                    "ignored_test_cases": {"windows-latest": []},
+                    "target_ignored_test_cases": {"windows-latest": []},
+                    "target_inventory": {"schema": planner.TARGET_INVENTORY_SCHEMA,
+                                         "nextest_version": planner.TARGET_INVENTORY_NEXTTEST_VERSION,
+                                         "profile": planner.TARGET_INVENTORY_PROFILE,
+                                         "platforms": {"windows-latest": digest}},
+                    "inventory": inventory}
+
+        first = target_unit("alpha", "alpha", "module::alpha")
+        second = target_unit("beta", "beta", "module::beta")
+        changed_second = target_unit("beta", "beta", "module::beta")
+        changed_second["inventory"]["rust-suites"]["beta"]["testcases"]["new_case"] = {
+            "kind": "test", "ignored": False, "filter-match": {"status": "matches"}}
+        changed_second["inventory"]["test-count"] = 2
+        units = [{key: value for key, value in first.items() if key != "inventory"},
+                 {key: value for key, value in second.items() if key != "inventory"}]
+        value.update(mode="reviewed-targets", units=units, fallback_units=fallback,
+                     precision={"eligible": True, "reasons": [], "units": units},
+                     candidate={"tested_commit": identity["commit"],
+                                "tested_tree": identity["committed_tree"]})
+        observations = [first["inventory"], changed_second["inventory"]]
+
+        def discover(command, *, cwd, stdout, stderr):
+            raw = observations.pop(0)
+            return subprocess.CompletedProcess(command, 0, json.dumps(raw).encode(), b"")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "evidence"
+            destination.mkdir()
+            package_rows = [
+                {"package": package, "counts": {"passed": 1, "ignored": 0}, "seconds": {}}
+                for package in ("beta", "alpha")]
+            with patch.object(execute.sys, "platform", "win32"), \
+                    patch.object(execute.native, "candidate", return_value=identity), \
+                    patch.object(execute.planner, "build_plan", return_value=value), \
+                    patch.object(execute.native, "output_path", return_value=None), \
+                    patch.object(execute.native, "allocate_output", return_value=destination), \
+                    patch.object(execute.subprocess, "run", side_effect=discover), \
+                    patch.object(execute, "run_targets") as run_targets, \
+                    patch.object(execute, "run_packages", return_value=(0, package_rows)) as run_packages:
+                status = execute.execute(root, {"base": "c" * 40, "tested": identity["commit"],
+                                                "event": "push", "source_head": None}, None,
+                                         local_reviewed_targets=True)
+            self.assertEqual(status, 0)
+            run_targets.assert_not_called()
+            self.assertEqual(run_packages.call_args.args[3], ["beta", "alpha"])
+            report = json.loads((destination / "execution.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["fallback_reasons"], [
+                "target-inventory-changed:" + units[1]["id"]])
+            self.assertEqual(len(report["preflight"]), 2)
+
+        changed_first = copy.deepcopy(first["inventory"])
+        changed_first["rust-suites"]["alpha"]["testcases"]["new_case"] = {
+            "kind": "test", "ignored": False, "filter-match": {"status": "matches"}}
+        changed_first["test-count"] += 1
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "evidence"
+            destination.mkdir()
+            observations = [
+                subprocess.CompletedProcess([], 0, json.dumps(changed_first).encode(), b""),
+                subprocess.CompletedProcess([], 101, b"", b"reviewed target is unavailable"),
+            ]
+            with (patch.object(execute.native, "candidate", return_value=identity),
+                  patch.object(execute.native, "write_reporting_config"),
+                  patch.object(execute.subprocess, "run", side_effect=observations) as discover):
+                evidence, reason, hard = execute.preflight_reviewed_targets(
+                    root, destination, identity, units, "windows-latest")
+            self.assertEqual(discover.call_count, 2)
+            self.assertEqual(len(evidence), 2)
+            self.assertTrue(hard)
+            self.assertEqual(reason, "target-inventory-discovery-unavailable:" + units[1]["id"])
+
+    def test_active_inventory_drift_after_preflight_restarts_full_package_route(self):
+        value = plan()
+        fallback = value["units"]
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
+        unit = {"id": "rust-nextest/alpha/lib/alpha", "kind": "rust-nextest",
+                "package": "alpha", "target": {"kind": "lib", "name": "alpha"},
+                "platforms": ["windows-latest"],
+                "test_cases": {"windows-latest": ["module::case"]},
+                "ignored_test_cases": {"windows-latest": []},
+                "target_ignored_test_cases": {"windows-latest": []},
+                "target_inventory": {"schema": planner.TARGET_INVENTORY_SCHEMA,
+                                     "nextest_version": planner.TARGET_INVENTORY_NEXTTEST_VERSION,
+                                     "profile": planner.TARGET_INVENTORY_PROFILE,
+                                     "platforms": {"windows-latest": {
+                                         "case_count": 1, "sha256": "a" * 64}}}}
+        value.update(mode="reviewed-targets", units=[unit], fallback_units=fallback,
+                     precision={"eligible": True, "reasons": [], "units": [unit]},
+                     candidate={"tested_commit": identity["commit"],
+                                "tested_tree": identity["committed_tree"]})
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "evidence"
+            destination.mkdir()
+            package_rows = [
+                {"package": package, "counts": {"passed": 1, "ignored": 0}, "seconds": {}}
+                for package in ("beta", "alpha")]
+            with patch.object(execute.sys, "platform", "win32"), \
+                    patch.object(execute.native, "candidate", return_value=identity), \
+                    patch.object(execute.planner, "build_plan", return_value=value), \
+                    patch.object(execute.native, "output_path", return_value=None), \
+                    patch.object(execute.native, "allocate_output", return_value=destination), \
+                    patch.object(execute, "preflight_reviewed_targets", return_value=([], None, False)), \
+                    patch.object(execute, "run_targets",
+                                 side_effect=execute.TargetInventoryChanged(
+                                     "target-inventory-changed-after-preflight:" + unit["id"])) as run_targets, \
+                    patch.object(execute, "run_packages", return_value=(0, package_rows)) as run_packages:
+                status = execute.execute(root, {"base": "c" * 40, "tested": identity["commit"],
+                                                "event": "push", "source_head": None}, None,
+                                         local_reviewed_targets=True)
+            self.assertEqual(status, 0)
+            run_targets.assert_called_once()
+            self.assertEqual(run_packages.call_args.args[3], ["beta", "alpha"])
+            report = json.loads((destination / "execution.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["fallback_reasons"], [
+                "target-inventory-changed-after-preflight:" + unit["id"]])
+
+    def test_target_build_input_census_is_shared_across_selected_units(self):
+        identity = {"commit": "fixture"}
+        units = [
+            {"id": "rust-nextest/alpha/lib/alpha", "package": "alpha",
+             "target": {"kind": "lib", "name": "alpha"}},
+            {"id": "rust-nextest/beta/test/basic", "package": "beta",
+             "target": {"kind": "test", "name": "basic"}},
+        ]
+        def details(path, identity, *, allow_empty, expected_test_cases=None,
+                    expected_ignored_test_cases=None, expected_target_ignored_test_cases=None):
+            package = path.parts[-3]
+            target = units[0] if package == "alpha" else units[1]
+            actual = {package: {
+                "suites": {(package, target["target"]["kind"], target["target"]["name"])},
+                "selected": {(package, "case")}, "ignored": set()}}
+            receipt = {"outcomes": {"counts": {"passed": 1, "ignored": 0}},
+                       "seconds": {}, "artifacts": {"build-inputs.json": "inputs"}}
+            return receipt, actual, {"receipt_sha256": "receipt"}
+        tracked = {"src/lib.rs", "Cargo.toml"}
+        with patch.object(execute.native, "candidate", return_value=identity), \
+                patch.object(execute.build_inputs, "tracked_names", return_value=tracked) as census, \
+                patch.object(execute.native, "run", return_value=0) as run, \
+                patch.object(execute, "completed_details", side_effect=details):
+            status, entries = execute.run_targets(
+                Path("."), Path("output"), identity, units, "windows-latest",
+                record_build_inputs=True)
+        self.assertEqual(status, 0)
+        census.assert_called_once_with(Path("."))
+        self.assertEqual(len(entries), 2)
+        self.assertEqual([call.kwargs["tracked_paths"] for call in run.call_args_list],
+                         [tracked, tracked])
 
     def test_reviewed_target_requires_exact_native_inventory_and_full_projection(self):
         identity = {"commit": "fixture"}
@@ -164,6 +400,92 @@ class ExecutionTests(unittest.TestCase):
                     execute.run_targets(Path("."), Path("output"), identity, [unit],
                                         "windows-latest", baseline={"alpha": expected})
 
+    def test_reviewed_target_filters_exact_cases_and_reconciles_filtered_inventory(self):
+        inventory = fixture.native_inventory()
+        inventory["rust-suites"]["fixture"]["testcases"]["beta"]["filter-match"] = {
+            "status": "mismatch", "reason": "test filter"}
+        actual = execute.package_inventory(
+            json.dumps(inventory).encode(), expected_test_cases=["alpha", "gamma"],
+            expected_ignored_test_cases=["gamma"])
+        self.assertEqual(actual["fixture"]["selected"], {("fixture", "alpha")})
+        self.assertEqual(actual["fixture"]["ignored"], {("fixture", "gamma")})
+        with self.assertRaisesRegex(ValueError, "inventory or ignored dispositions"):
+            execute.package_inventory(
+                json.dumps(inventory).encode(), expected_test_cases=["alpha", "beta", "gamma"],
+                expected_ignored_test_cases=["gamma"])
+
+        identity = {"commit": "fixture"}
+        unit = {"id": "rust-nextest/alpha/lib/alpha", "package": "alpha",
+                "target": {"kind": "lib", "name": "alpha"},
+                "test_cases": {"windows-latest": ["module::alpha", "module::gamma"]},
+                "ignored_test_cases": {"windows-latest": ["module::gamma"]}}
+        unit["target_ignored_test_cases"] = {"windows-latest": ["module::gamma"]}
+        inventory_document = {
+            "rust-build-meta": {}, "test-count": 3,
+            "rust-suites": {"alpha": {
+                "binary-id": "alpha", "binary-name": "alpha", "package-name": "alpha",
+                "kind": "lib", "status": "listed", "testcases": {
+                    "module::alpha": {"kind": "test", "ignored": False,
+                                       "filter-match": {"status": "matches"}},
+                    "module::gamma": {"kind": "test", "ignored": True,
+                                       "filter-match": {"status": "mismatch", "reason": "ignored"}},
+                    "unowned": {"kind": "test", "ignored": False,
+                                "filter-match": {"status": "mismatch", "reason": "test filter"}},
+                }}}}
+        unit["target_inventory"] = {"schema": execute.outcomes.TARGET_INVENTORY_SCHEMA,
+                                    "nextest_version": execute.outcomes.TARGET_INVENTORY_NEXTTEST_VERSION,
+                                    "profile": execute.outcomes.TARGET_INVENTORY_PROFILE,
+                                    "platforms": {"windows-latest": execute.outcomes.target_inventory(
+                                        inventory_document, package="alpha", target=unit["target"],
+                                        platform="windows-latest", nextest_version=execute.native.NEXTEST_VERSION)}}
+        observed = {"alpha": {
+            "suites": {("alpha", "lib", "alpha")},
+            "selected": {("alpha", "module::alpha")},
+            "ignored": {("alpha", "module::gamma")},
+        }}
+        receipt = {"outcomes": {"counts": {"passed": 1, "ignored": 1}}, "seconds": {}}
+        with patch.object(execute.native, "candidate", return_value=identity), \
+                patch.object(execute.native, "run", return_value=0) as run, \
+                patch.object(execute, "completed_details",
+                             return_value=(receipt, observed, {"receipt_sha256": "verified",
+                                                               "inventory_document": inventory_document})) as completed:
+            status, rows = execute.run_targets(Path("."), Path("output"), identity, [unit],
+                                               "windows-latest")
+        self.assertEqual(status, 0)
+        expected_selection = ["--locked", "-p", "alpha", "--lib", "-E",
+                              "(test(=module::alpha) | test(=module::gamma))"]
+        self.assertEqual(rows[0]["selection"], expected_selection)
+        run.assert_called_once_with(Path("."), expected_selection,
+                                    output=Path("output/targets/alpha/lib/alpha"),
+                                    allow_empty=False, xvfb=False,
+                                    expected_identity=identity,
+                                    expected_target_inventory={
+                                        "package": "alpha", "target": unit["target"],
+                                        "platform": "windows-latest",
+                                        "baseline": unit["target_inventory"]["platforms"]["windows-latest"],
+                                        "family_test_cases": unit["test_cases"]["windows-latest"],
+                                        "family_ignored_test_cases": unit["ignored_test_cases"]["windows-latest"],
+                                        "target_ignored_test_cases": unit["target_ignored_test_cases"]["windows-latest"],
+                                    })
+        self.assertEqual(completed.call_args.kwargs["expected_test_cases"],
+                         unit["test_cases"]["windows-latest"])
+        self.assertEqual(completed.call_args.kwargs["expected_ignored_test_cases"],
+                         unit["ignored_test_cases"]["windows-latest"])
+        self.assertEqual(completed.call_args.kwargs["expected_target_ignored_test_cases"],
+                         unit["target_ignored_test_cases"]["windows-latest"])
+
+        late_inventory = copy.deepcopy(inventory_document)
+        late_inventory["rust-suites"]["alpha"]["testcases"]["late_new_case"] = {
+            "kind": "test", "ignored": False, "filter-match": {"status": "mismatch", "reason": "test filter"}}
+        late_inventory["test-count"] = 4
+        with patch.object(execute.native, "candidate", return_value=identity), \
+                patch.object(execute.native, "run", return_value=0), \
+                patch.object(execute, "completed_details",
+                             return_value=(receipt, observed,
+                                           {"receipt_sha256": "verified", "inventory_document": late_inventory})):
+            with self.assertRaises(execute.TargetInventoryChanged):
+                execute.run_targets(Path("."), Path("output"), identity, [unit], "windows-latest")
+
     def test_native_failure_stops_without_completion(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -176,7 +498,7 @@ class ExecutionTests(unittest.TestCase):
                 self.assertEqual((status, entries), (100, []))
                 run.assert_called_once_with(root, ["--locked", "-p", "beta"],
                                             output=root / "output" / "packages" / "beta",
-                                            allow_empty=True, xvfb=False)
+                                            allow_empty=True, xvfb=False, expected_identity=identity)
                 completed.assert_not_called()
 
     def test_candidate_change_refuses_execution(self):
@@ -203,10 +525,12 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(run.call_args_list[0].kwargs,
                              {"output": Path("output/packages/alpha"), "allow_empty": True,
-                              "xvfb": False, "record_build_inputs": True, "build_once": True})
+                              "xvfb": False, "record_build_inputs": True, "build_once": True,
+                              "expected_identity": identity})
             self.assertEqual(run.call_args_list[1].kwargs,
                              {"output": Path("output/packages/keld-host"), "allow_empty": True,
-                              "xvfb": True, "record_build_inputs": True})
+                              "xvfb": True, "record_build_inputs": True,
+                              "expected_identity": identity})
             self.assertEqual([row["preparation_mode"] for row in rows],
                              ["fresh-build-once", "ordinary-native"])
             self.assertEqual([row["receipt_sha256"] for row in rows],
@@ -228,6 +552,301 @@ class ExecutionTests(unittest.TestCase):
                 execute.execute(Path("."), {}, None, hosted_ordinary=True, expected_route=expected)
             allocate.assert_not_called()
             run.assert_not_called()
+
+
+class TargetInventoryPreflightTests(unittest.TestCase):
+    @staticmethod
+    def fixture_inventory():
+        raw = {"rust-build-meta": {}, "test-count": 4, "rust-suites": {"fixture-bin": {
+            "binary-id": "fixture-bin", "package-name": "fixture", "kind": "test",
+            "binary-name": "basic", "status": "listed", "testcases": {
+                "alpha": {"kind": "test", "ignored": False,
+                          "filter-match": {"status": "matches"}},
+                "beta": {"kind": "test", "ignored": False,
+                         "filter-match": {"status": "matches"}},
+                "gamma": {"kind": "test", "ignored": True,
+                          "filter-match": {"status": "mismatch", "reason": "ignored"}},
+                "other_ignored": {"kind": "test", "ignored": True,
+                                  "filter-match": {"status": "mismatch", "reason": "ignored"}},
+            }}}}
+        return raw
+
+    @staticmethod
+    def inventory_digest(raw):
+        return execute.outcomes.target_inventory(
+            raw, package="fixture", target={"kind": "test", "name": "basic"},
+            platform="ubuntu-latest", nextest_version=execute.native.NEXTEST_VERSION)
+
+    def run_preflight(self, mutate=None):
+        baseline_raw = self.fixture_inventory()
+        actual_raw = copy.deepcopy(baseline_raw)
+        if mutate is not None:
+            mutate(actual_raw)
+        baseline = self.inventory_digest(baseline_raw)
+        unit = {
+            "id": "rust-nextest/fixture/test/basic",
+            "package": "fixture",
+            "target": {"kind": "test", "name": "basic"},
+            "test_cases": {"ubuntu-latest": ["alpha", "gamma"]},
+            "ignored_test_cases": {"ubuntu-latest": ["gamma"]},
+            "target_ignored_test_cases": {"ubuntu-latest": ["gamma", "other_ignored"]},
+            "target_inventory": {"schema": execute.outcomes.TARGET_INVENTORY_SCHEMA,
+                                 "nextest_version": execute.outcomes.TARGET_INVENTORY_NEXTTEST_VERSION,
+                                 "profile": execute.outcomes.TARGET_INVENTORY_PROFILE,
+                                 "platforms": {"ubuntu-latest": baseline}},
+        }
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40,
+                    "dirty": False, "working_changes_sha256": "c" * 64}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "evidence"
+            destination.mkdir()
+            with (patch.object(execute.native, "candidate", return_value=identity),
+                  patch.object(execute.native, "write_reporting_config"),
+                  patch.object(execute.subprocess, "run", return_value=subprocess.CompletedProcess(
+                      ["cargo", "nextest", "list"], 0, json.dumps(actual_raw).encode(), b""))):
+                return execute.preflight_reviewed_targets(
+                    root, destination, identity, [unit], "ubuntu-latest")
+
+    def run_required_reader_preflight(self, target, required_case, siblings, ignored_case=None):
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40,
+                    "dirty": False, "working_changes_sha256": "c" * 64}
+        testcases = {name: {"kind": "test", "ignored": False,
+                            "filter-match": {"status": "matches"}}
+                     for name in [required_case, *siblings]}
+        inventory = {"rust-build-meta": {}, "test-count": len(testcases),
+                     "rust-suites": {target: {
+                         "binary-id": target, "package-name": "keld-cli", "kind": "test",
+                         "binary-name": target, "status": "listed", "testcases": testcases,
+                     }}}
+        unit = {
+            "id": "rust-nextest/keld-cli/test/" + target,
+            "package": "keld-cli",
+            "target": {"kind": "test", "name": target},
+            "platforms": ["ubuntu-latest"],
+            "required_test_cases": {"ubuntu-latest": [required_case]},
+            "inventory_test_cases": {"ubuntu-latest": [required_case]},
+            "target_ignored_test_cases": {"ubuntu-latest": []},
+            "target_inventory": {"schema": planner.TARGET_INVENTORY_SCHEMA,
+                "nextest_version": planner.TARGET_INVENTORY_NEXTTEST_VERSION,
+                "profile": planner.TARGET_INVENTORY_PROFILE,
+                "platforms": {"ubuntu-latest": execute.outcomes.target_inventory(
+                    inventory, package="keld-cli", target={"kind": "test", "name": target},
+                    platform="ubuntu-latest", nextest_version=execute.native.NEXTEST_VERSION)}},
+        }
+        testcases[ignored_case or required_case] = {
+            "kind": "test", "ignored": True,
+            "filter-match": {"status": "mismatch", "reason": "ignored"}}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "evidence"
+            destination.mkdir()
+            with (patch.object(execute.native, "candidate", return_value=identity),
+                  patch.object(execute.native, "write_reporting_config"),
+                  patch.object(execute.subprocess, "run", return_value=subprocess.CompletedProcess(
+                      ["cargo", "nextest", "list"], 0, json.dumps(inventory).encode(), b""))):
+                return execute.preflight_reviewed_targets(
+                    root, destination, identity, [unit], "ubuntu-latest")
+
+    def test_unfiltered_inventory_digest_binds_added_and_ignored_cases(self):
+        raw = self.fixture_inventory()
+        original = self.inventory_digest(raw)
+        added = copy.deepcopy(raw)
+        added["rust-suites"]["fixture-bin"]["testcases"]["new_case"] = {
+            "kind": "test", "ignored": False, "filter-match": {"status": "matches"}}
+        self.assertNotEqual(original, self.inventory_digest(added))
+        ignored = copy.deepcopy(raw)
+        ignored["rust-suites"]["fixture-bin"]["testcases"]["alpha"]["ignored"] = True
+        self.assertNotEqual(original, self.inventory_digest(ignored))
+
+    def test_matching_inventory_allows_exact_case_execution(self):
+        _, reason, hard_failure = self.run_preflight()
+        self.assertIsNone(reason)
+        self.assertFalse(hard_failure)
+
+    def test_preflight_evidence_retains_full_inventory_and_family_ignored_split(self):
+        raw = self.fixture_inventory()
+        baseline = self.inventory_digest(raw)
+        unit = {
+            "id": "rust-nextest/fixture/test/basic", "package": "fixture",
+            "target": {"kind": "test", "name": "basic"},
+            "test_cases": {"ubuntu-latest": ["alpha", "gamma"]},
+            "ignored_test_cases": {"ubuntu-latest": ["gamma"]},
+            "target_ignored_test_cases": {"ubuntu-latest": ["gamma", "other_ignored"]},
+            "target_inventory": {"schema": execute.outcomes.TARGET_INVENTORY_SCHEMA,
+                                 "nextest_version": execute.outcomes.TARGET_INVENTORY_NEXTTEST_VERSION,
+                                 "profile": execute.outcomes.TARGET_INVENTORY_PROFILE,
+                                 "platforms": {"ubuntu-latest": baseline}},
+        }
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40,
+                    "dirty": False, "working_changes_sha256": "c" * 64}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "evidence"
+            destination.mkdir()
+            with (patch.object(execute.native, "candidate", return_value=identity),
+                  patch.object(execute.native, "write_reporting_config"),
+                  patch.object(execute.subprocess, "run", return_value=subprocess.CompletedProcess(
+                      ["cargo", "nextest", "list"], 0, json.dumps(raw).encode(), b""))):
+                evidence, reason, hard_failure = execute.preflight_reviewed_targets(
+                    root, destination, identity, [unit], "ubuntu-latest")
+            self.assertIsNone(reason)
+            self.assertFalse(hard_failure)
+            record = json.loads((destination / "preflight/fixture/test/basic/preflight.json").read_text())
+            self.assertEqual(record["inventory"]["case_count"], 4)
+            self.assertEqual(record["inventory"]["sha256"], baseline["sha256"])
+            ignored = {row["test_name"] for row in record["inventory"]["cases"]
+                       if row["disposition"] == "ignored"}
+            self.assertEqual(ignored, {"gamma", "other_ignored"})
+            self.assertEqual(record["family_test_cases"], ["alpha", "gamma"])
+            self.assertEqual(record["family_ignored_test_cases"], ["gamma"])
+            self.assertEqual(record["target_ignored_test_cases"], ["gamma", "other_ignored"])
+
+    def test_required_error_registry_reader_case_cannot_be_ignored_with_active_siblings(self):
+        required = "scanned_source_codes_match_registry"
+        evidence, reason, hard_failure = self.run_required_reader_preflight(
+            "error_registry", required,
+            ["api_emitter_is_scanned_without_a_rust_shadow",
+             "electron_emitter_is_scanned_without_a_rust_shadow"])
+        self.assertEqual(evidence[0]["selected"], 2)
+        self.assertEqual(reason, "required-reader-test-ignored:" + required)
+        self.assertTrue(hard_failure)
+
+    def test_whole_reader_inventory_rejects_newly_ignored_sibling(self):
+        required = "scanned_source_codes_match_registry"
+        sibling = "api_emitter_is_scanned_without_a_rust_shadow"
+        evidence, reason, hard_failure = self.run_required_reader_preflight(
+            "error_registry", required, [sibling], ignored_case=sibling)
+        self.assertEqual(evidence[0]["selected"], 1)
+        self.assertEqual(reason, "newly-ignored-target-test:" + sibling)
+        self.assertTrue(hard_failure)
+
+    def test_required_channel_table_reader_case_cannot_be_ignored_with_active_siblings(self):
+        required = "production_rust_has_no_hand_written_channel_id_outside_the_table"
+        siblings = [
+            "scan_input_is_crate_sources_and_fuzz_targets_never_tests_directories",
+            "named_criterion_six_controls_fail_on_real_sources",
+            "live_test_only_literals_are_real_matches_and_stay_excluded",
+            "scanned_capability_names_are_read_from_keld_guard_exports",
+            "production_rust_has_no_capability_literal_outside_keld_guard",
+            "criterion_fifteen_controls_fail_on_real_sources",
+            "only_the_table_constructs_channel_entries",
+            "bridge_admitted_id_is_never_a_positional_literal",
+        ]
+        evidence, reason, hard_failure = self.run_required_reader_preflight(
+            "channel_table_scan", required, siblings)
+        self.assertEqual(evidence[0]["selected"], len(siblings))
+        self.assertEqual(reason, "required-reader-test-ignored:" + required)
+        self.assertTrue(hard_failure)
+
+    def test_new_active_case_changes_inventory_and_falls_back(self):
+        def add(raw):
+            raw["rust-suites"]["fixture-bin"]["testcases"]["new_case"] = {
+                "kind": "test", "ignored": False, "filter-match": {"status": "matches"}}
+            raw["test-count"] += 1
+        _, reason, hard_failure = self.run_preflight(add)
+        self.assertEqual(reason, "target-inventory-changed:rust-nextest/fixture/test/basic")
+        self.assertFalse(hard_failure)
+
+    def test_new_ignored_case_is_a_hard_refusal(self):
+        def add(raw):
+            raw["rust-suites"]["fixture-bin"]["testcases"]["new_ignored"] = {
+                "kind": "test", "ignored": True,
+                "filter-match": {"status": "mismatch", "reason": "ignored"}}
+            raw["test-count"] += 1
+        _, reason, hard_failure = self.run_preflight(add)
+        self.assertEqual(reason, "newly-ignored-target-test:new_ignored")
+        self.assertTrue(hard_failure)
+
+    def test_reviewed_active_case_cannot_become_ignored(self):
+        def ignore(raw):
+            raw["rust-suites"]["fixture-bin"]["testcases"]["alpha"]["ignored"] = True
+            raw["rust-suites"]["fixture-bin"]["testcases"]["alpha"]["filter-match"] = {
+                "status": "mismatch", "reason": "ignored"}
+        _, reason, hard_failure = self.run_preflight(ignore)
+        self.assertEqual(reason, "reviewed-active-test-became-ignored:alpha")
+        self.assertTrue(hard_failure)
+
+    def test_missing_reviewed_case_is_a_hard_refusal(self):
+        def remove(raw):
+            del raw["rust-suites"]["fixture-bin"]["testcases"]["gamma"]
+            raw["test-count"] -= 1
+        _, reason, hard_failure = self.run_preflight(remove)
+        self.assertEqual(reason, "reviewed-target-test-case-missing:gamma")
+        self.assertTrue(hard_failure)
+
+    def test_missing_empty_and_skipped_reviewed_targets_are_hard_refusals(self):
+        def missing(raw):
+            raw["rust-suites"].clear()
+            raw["test-count"] = 0
+
+        def empty(raw):
+            raw["rust-suites"]["fixture-bin"]["testcases"].clear()
+            raw["test-count"] = 0
+
+        def skipped(raw):
+            raw["rust-suites"]["fixture-bin"]["status"] = "skipped"
+            raw["rust-suites"]["fixture-bin"]["testcases"].clear()
+            raw["test-count"] = 0
+
+        for mutate in (missing, empty, skipped):
+            with self.subTest(mutate=mutate.__name__):
+                _, reason, hard_failure = self.run_preflight(mutate)
+                self.assertTrue(hard_failure)
+                self.assertIn("reviewed-target-suite", reason)
+
+
+class RequiredReaderPreflightTests(unittest.TestCase):
+    def test_required_reader_case_must_be_active_even_when_siblings_remain_selected(self):
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
+        unit = {
+            "id": "rust-nextest/fixture/test/basic",
+            "package": "fixture",
+            "target": {"kind": "test", "name": "basic"},
+            "platforms": ["ubuntu-latest"],
+            "required_test_cases": {"ubuntu-latest": ["reader_case"]},
+        }
+
+        def inventory(reader_disposition):
+            cases = {
+                "sibling_case": {"kind": "test", "ignored": False,
+                                 "filter-match": {"status": "matches"}},
+            }
+            if reader_disposition is not None:
+                cases["reader_case"] = reader_disposition
+            return {"rust-build-meta": {}, "test-count": len(cases),
+                    "rust-suites": {"fixture": {
+                        "binary-id": "fixture", "binary-name": "basic",
+                        "package-name": "fixture", "kind": "test", "status": "listed",
+                        "testcases": cases,
+                    }}}
+
+        scenarios = [
+            ({"kind": "test", "ignored": True,
+              "filter-match": {"status": "mismatch", "reason": "ignored"}},
+             "required-reader-test-ignored:"),
+            ({"kind": "test", "ignored": False,
+              "filter-match": {"status": "mismatch", "reason": "test filter"}},
+             "required-reader-test-filtered:"),
+            (None, "required-reader-test-not-active:"),
+        ]
+        for disposition, expected_reason in scenarios:
+            with self.subTest(expected_reason=expected_reason), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                destination = root / "evidence"
+                destination.mkdir()
+                raw = json.dumps(inventory(disposition)).encode("utf-8")
+                completed = type("Completed", (), {
+                    "returncode": 0, "stdout": raw, "stderr": b""})()
+                with patch.object(execute.native, "candidate", return_value=identity), \
+                        patch.object(execute.native, "write_reporting_config"), \
+                        patch.object(execute.subprocess, "run", return_value=completed):
+                    evidence, reason, hard_refusal = execute.preflight_reviewed_targets(
+                        root, destination, identity, [unit], "ubuntu-latest")
+                self.assertTrue(evidence)
+                self.assertEqual(evidence[0]["required_test_cases"], ["reader_case"])
+                self.assertTrue(hard_refusal)
+                self.assertTrue(reason.startswith(expected_reason), reason)
 
 
 if __name__ == "__main__":

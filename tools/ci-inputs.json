@@ -516,9 +516,6 @@
         "crates/keld-host/tests/no_flag/macos/support/product.rs",
         "crates/keld-host/tests/no_flag/macos/renderer_bridge.rs",
         "crates/keld-host/tests/no_flag_macos.rs",
-        "crates/keld-host/tests/no_flag/macos/module_process.rs",
-        "crates/keld-compat/tests/module_process_corpus.rs",
-        "crates/keld-compat/tests/module_process_reference.rs",
         "crates/keld-host/tests/no_flag/macos/facade_ready.rs",
         "crates/keld-host/tests/no_flag/macos/facade_window.rs",
         "crates/keld-update/src/windows_extraction/tests.rs",
@@ -537,7 +534,7 @@
         "crates/keld-host/tests/no_flag/macos/public_fs.rs",
         "crates/keld-core/src/app_session/window_router/authenticated_tests.rs",
         "crates/keld-core/src/app_session/window_router/fixtures/authenticated_window_role.ts",
-        "crates/keld-host/tests/no_flag/macos/multifile_staging/fixture.rs"
+        "crates/keld-core/src/app_session/tests/windows_signature_and_lease.rs"
       ]
     },
     "bun-readers": {
@@ -629,7 +626,7 @@
   },
   "rust_package_documentation_contract": "Each listed document is read only as text by its package's own #[cfg(test)] code (keld-update: include_str! in src/records/tests.rs), so no reverse dependent compiles or reads it. A diff whose only matching paths are these documents selects that package without Cargo reverse dependents (#624); any other input of the same package keeps the expansion.",
   "rust_test_inputs": {
-    "schema": "keld.rust-test-inputs/v1",
+    "schema": "keld.rust-test-inputs/v5",
     "families": [
       {
         "id": "core-handover-quit-deadline",
@@ -637,12 +634,31 @@
           "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"
         ],
         "guards": [
-          "crates/keld-core/Cargo.toml",
-          "crates/keld-core/build.rs",
-          "crates/keld-core/src/lib.rs",
-          "crates/keld-core/src/app_session.rs",
-          "crates/keld-core/src/app_session/tests.rs",
-          "crates/keld-core/src/app_session/tests/session_handover.rs"
+          ".agents/testing.md",
+          ".cargo",
+          ".config",
+          ".gitattributes",
+          ".github",
+          ".gitignore",
+          "Cargo.lock",
+          "Cargo.toml",
+          "bunfig.toml",
+          "crates/keld-cli",
+          "crates/keld-compat",
+          "crates/keld-core",
+          "crates/keld-guard",
+          "crates/keld-host",
+          "crates/keld-ipc",
+          "crates/keld-native",
+          "crates/keld-pack",
+          "crates/keld-runtime",
+          "crates/keld-update",
+          "crates/keld-updater-helper",
+          "crates/keld-wv",
+          "docs/specs/kel313-tia-validation-units.md",
+          "justfile",
+          "rust-toolchain.toml",
+          "tools"
         ],
         "owners": [
           {
@@ -653,14 +669,80 @@
             },
             "platforms": [
               "ubuntu-latest",
+              "macos-latest",
               "windows-latest"
-            ]
+            ],
+            "test_cases": {
+              "ubuntu-latest": [
+                "app_session::tests::handover_quit_deadline::a_natural_last_window_close_does_not_start_the_handover_deadline",
+                "app_session::tests::handover_quit_deadline::a_quit_admitted_inside_d_keeps_its_claim_through_its_fs_drain",
+                "app_session::tests::handover_quit_deadline::a_quit_inside_d_claims_the_session_and_is_answered",
+                "app_session::tests::handover_quit_deadline::a_quit_retired_during_its_fs_drain_no_longer_holds_the_deadline",
+                "app_session::tests::handover_quit_deadline::a_quit_that_fails_in_its_fs_drain_past_d_lets_the_deadline_claim",
+                "app_session::tests::handover_quit_deadline::an_admitted_quit_holds_an_expired_deadline_until_it_is_released",
+                "app_session::tests::keld_core_source_holds_no_authenticode_ffi"
+              ],
+              "macos-latest": [
+                "app_session::tests::keld_core_source_holds_no_authenticode_ffi"
+              ],
+              "windows-latest": [
+                "app_session::tests::handover_quit_deadline::a_natural_last_window_close_does_not_start_the_handover_deadline",
+                "app_session::tests::handover_quit_deadline::a_quit_admitted_inside_d_keeps_its_claim_through_its_fs_drain",
+                "app_session::tests::handover_quit_deadline::a_quit_inside_d_claims_the_session_and_is_answered",
+                "app_session::tests::handover_quit_deadline::a_quit_retired_during_its_fs_drain_no_longer_holds_the_deadline",
+                "app_session::tests::handover_quit_deadline::a_quit_that_fails_in_its_fs_drain_past_d_lets_the_deadline_claim",
+                "app_session::tests::handover_quit_deadline::an_admitted_quit_holds_an_expired_deadline_until_it_is_released",
+                "app_session::tests::keld_core_source_holds_no_authenticode_ffi"
+              ]
+            },
+            "target_ignored_test_cases": {
+              "ubuntu-latest": [],
+              "windows-latest": [
+                "app_session::tests::kel135_signed_package_acceptance_fixture",
+                "app_session::tests::kel135_signed_package_purge_acceptance_fixture"
+              ],
+              "macos-latest": [
+                "echo_link::ac9_macos_tests::authenticated_frame_child",
+                "echo_link::ac9_macos_tests::truncated_frame_child"
+              ]
+            },
+            "target_inventory": {
+              "schema": "keld.nextest-target-inventory/v1",
+              "nextest_version": "0.9.149",
+              "profile": "ci",
+              "platforms": {
+                "ubuntu-latest": {
+                  "case_count": 221,
+                  "sha256": "a543d1ec9758d8649bef440409bbaeabaac619a795157b7503db47d563696591"
+                },
+                "windows-latest": {
+                  "case_count": 230,
+                  "sha256": "7de27190921dbc58a50714577d8353651ed372542dccb231de59be406d2eec8e"
+                },
+                "macos-latest": {
+                  "case_count": 267,
+                  "sha256": "13aaba5f49171cb694f69da56b7157fa8bbf5e9f60643188b2fa05190a180b3a"
+                }
+              }
+            }
           }
         ],
         "ownership": {
           "status": "unresolved",
-          "evidence": "KEL-313: candidate compiled owner is established by app_session.rs cfg(test)/not(keld_core_native_renderer_main), tests.rs include and session_handover.rs Linux/Windows module gate. Complete incoming-owner review and native target reconciliation must be attached before activation."
-        }
+          "evidence": "KEL-313: The six handover cases are active on Ubuntu and Windows. The package-local raw reader app_session::tests::keld_core_source_holds_no_authenticode_ffi is active on all three platforms. Retained hosted run 47691069179, tested merge ffd0c9e65ccc5251e82f96fb3fe431e239b339a7, reconciles complete core lib inventories: Ubuntu 221, macOS 267, Windows 230 cases, including every pinned ignored identity and all three target digests. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
+        },
+        "guard_inventory_sha256": "c610bdbe42122bbef44a46715d2546037b8ed36d7541d96684e70f2e409148e5",
+        "dependency_packages": [
+          "keld-compat",
+          "keld-core",
+          "keld-guard",
+          "keld-ipc",
+          "keld-native",
+          "keld-pack",
+          "keld-runtime",
+          "keld-update",
+          "keld-wv"
+        ]
       },
       {
         "id": "update-lpac-test-helper",
@@ -668,9 +750,31 @@
           "crates/keld-update/src/windows_extraction/lpac_probe.rs"
         ],
         "guards": [
-          "crates/keld-update/Cargo.toml",
-          "crates/keld-update/src/lib.rs",
-          "crates/keld-update/src/windows_extraction.rs"
+          ".agents/testing.md",
+          ".cargo",
+          ".config",
+          ".gitattributes",
+          ".github",
+          ".gitignore",
+          "Cargo.lock",
+          "Cargo.toml",
+          "bunfig.toml",
+          "crates/keld-cli",
+          "crates/keld-compat",
+          "crates/keld-core",
+          "crates/keld-guard",
+          "crates/keld-host",
+          "crates/keld-ipc",
+          "crates/keld-native",
+          "crates/keld-pack",
+          "crates/keld-runtime",
+          "crates/keld-update",
+          "crates/keld-updater-helper",
+          "crates/keld-wv",
+          "docs/specs/kel313-tia-validation-units.md",
+          "justfile",
+          "rust-toolchain.toml",
+          "tools"
         ],
         "owners": [
           {
@@ -681,13 +785,79 @@
             },
             "platforms": [
               "windows-latest"
-            ]
+            ],
+            "test_cases": {
+              "windows-latest": [
+                "windows_baseline::tests::per_user::real_lpac_role_cannot_mutate_per_user_baseline_or_updater_state",
+                "windows_baseline::tests::role::real_lpac_cannot_mutate_committed_baseline",
+                "windows_extraction::tests::lpac_stage_mutation_child",
+                "windows_extraction::tests::real_lpac_role_cannot_mutate_released_protected_stage"
+              ]
+            },
+            "target_ignored_test_cases": {
+              "windows-latest": [
+                "windows_baseline::tests::capture::capture_child",
+                "windows_baseline::tests::coordinator_image_operator::a_verified_signed_build_passes_each_public_entry_point",
+                "windows_baseline::tests::installed_host_operator::kel254_operator_embeds_the_fixture_expectation",
+                "windows_baseline::tests::installed_host_operator::kel254_per_user_install_fixture",
+                "windows_baseline::tests::locate_operator::an_executable_on_a_non_ntfs_volume_refuses_before_any_installation_read",
+                "windows_baseline::tests::locate_operator::machine_system_installer_seeds_located_host_baselines",
+                "windows_baseline::tests::locate_operator::machine_system_ordinary_user_refuses_a_weakened_ancestor",
+                "windows_baseline::tests::locate_operator::machine_system_ordinary_user_selects_the_located_baseline",
+                "windows_baseline::tests::locate_operator::machine_uac_elevated_installer_seeds_located_host_baselines",
+                "windows_baseline::tests::locate_operator::machine_uac_ordinary_user_refuses_a_weakened_ancestor",
+                "windows_baseline::tests::locate_operator::machine_uac_ordinary_user_selects_the_located_baseline",
+                "windows_baseline::tests::machine_staging::ordinary_loaded_conversion_refuses_before_staging",
+                "windows_baseline::tests::machine_uac::machine_uac_elevated_installer_seeds_the_common_baseline",
+                "windows_baseline::tests::machine_uac::machine_uac_filtered_installer_refuses_before_any_filesystem_admission",
+                "windows_baseline::tests::per_user::per_user_baseline_crash_helper",
+                "windows_baseline::tests::per_user::per_user_baseline_initialization_runs_without_elevation",
+                "windows_baseline::tests::qualification::system_baseline_qualification",
+                "windows_baseline::tests::qualification::system_competing_child",
+                "windows_baseline::tests::qualification::system_crash_child",
+                "windows_baseline::tests::reader::ordinary_user_reads_but_cannot_mutate_committed_baseline",
+                "windows_baseline::tests::recovery_required_operator::machine_uac_elevated_installer_seeds_recovery_required_states",
+                "windows_baseline::tests::recovery_required_operator::machine_uac_ordinary_startup_returns_recovery_required_and_writes_nothing",
+                "windows_baseline::tests::role::real_lpac_cannot_mutate_committed_baseline",
+                "windows_baseline::tests::transaction::windows_activation_crash_helper",
+                "windows_baseline::tests::transaction::windows_versions_tamper_helper",
+                "windows_baseline::tests::writer::windows_lifecycle_process_helper",
+                "windows_baseline::tests::writer::windows_recovery_composition_process_helper",
+                "windows_baseline::tests::writer::windows_version_publication_crash_helper",
+                "windows_extraction::tests::elevated_uac_creator_applies_profile_before_payload_write",
+                "windows_extraction::tests::lpac_stage_mutation_child",
+                "windows_extraction::tests::system_copy_seals_before_final_writer_flush"
+              ]
+            },
+            "target_inventory": {
+              "schema": "keld.nextest-target-inventory/v1",
+              "nextest_version": "0.9.149",
+              "profile": "ci",
+              "platforms": {
+                "windows-latest": {
+                  "case_count": 309,
+                  "sha256": "ccfceb4baf4b5846db858e218719968150af5907f10bc9b6159ce66c270571e3"
+                }
+              }
+            }
           }
         ],
         "ownership": {
           "status": "unresolved",
-          "evidence": "KEL-313: candidate compiled owner is established by lib.rs cfg(windows) and windows_extraction.rs cfg(test). Whole library target includes all ordinary callers; an ignored prepared-environment caller remains ignored under its existing policy. Complete incoming-owner review and native target reconciliation must be attached before activation."
-        }
+          "evidence": "KEL-313: The Windows-only test module has four owned identities: two active parent tests, one intentionally ignored prepared-environment parent, and one intentionally ignored subprocess helper. Retained hosted job 146213723838 in run 47691069179 reconciles the complete Windows lib inventory of 309 cases, including 31 ignored identities and the pinned target digest. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
+        },
+        "guard_inventory_sha256": "8ba740a898a81552c69f2256e0a16e5beed91555fc37083462661d73e72058db",
+        "dependency_packages": [
+          "keld-compat",
+          "keld-core",
+          "keld-guard",
+          "keld-ipc",
+          "keld-native",
+          "keld-pack",
+          "keld-runtime",
+          "keld-update",
+          "keld-wv"
+        ]
       },
       {
         "id": "runtime-macos-witness",
@@ -695,8 +865,31 @@
           "crates/keld-runtime/tests/macos_host_death_guardian/witness.rs"
         ],
         "guards": [
-          "crates/keld-runtime/Cargo.toml",
-          "crates/keld-runtime/tests/macos_host_death_guardian.rs"
+          ".agents/testing.md",
+          ".cargo",
+          ".config",
+          ".gitattributes",
+          ".github",
+          ".gitignore",
+          "Cargo.lock",
+          "Cargo.toml",
+          "bunfig.toml",
+          "crates/keld-cli",
+          "crates/keld-compat",
+          "crates/keld-core",
+          "crates/keld-guard",
+          "crates/keld-host",
+          "crates/keld-ipc",
+          "crates/keld-native",
+          "crates/keld-pack",
+          "crates/keld-runtime",
+          "crates/keld-update",
+          "crates/keld-updater-helper",
+          "crates/keld-wv",
+          "docs/specs/kel313-tia-validation-units.md",
+          "justfile",
+          "rust-toolchain.toml",
+          "tools"
         ],
         "owners": [
           {
@@ -707,13 +900,53 @@
             },
             "platforms": [
               "macos-latest"
-            ]
+            ],
+            "test_cases": {
+              "macos-latest": [
+                "app_link_eof_witness_detects_a_leaked_server_descriptor",
+                "guardian_death_is_fatal_to_the_live_host_and_leaves_no_group",
+                "guardian_reaps_the_enrolled_group_after_host_sigkill_and_allows_relaunch",
+                "macos_host_death_guardian_role",
+                "witness::tests::already_queued_eof_peer_cannot_bypass_expired_accept_deadline",
+                "witness::tests::fragmented_eof_witness_cannot_renew_original_deadline",
+                "witness::tests::native_eof_witness_requires_exact_utf8_newline_and_bounded_length",
+                "witness::tests::nonblocking_eof_witness_waits_for_observed_eof_and_preserves_release",
+                "witness::tests::oversized_unterminated_eof_witness_is_rejected_before_peer_closes",
+                "witness::tests::timely_native_accept_cannot_cross_original_deadline_before_storage"
+              ]
+            },
+            "target_ignored_test_cases": {
+              "macos-latest": []
+            },
+            "target_inventory": {
+              "schema": "keld.nextest-target-inventory/v1",
+              "nextest_version": "0.9.149",
+              "profile": "ci",
+              "platforms": {
+                "macos-latest": {
+                  "case_count": 10,
+                  "sha256": "42fcb9b222aa88a45fa4c86b69f889f8dea2b135ea3bfa917d4459bec32c1d27"
+                }
+              }
+            }
           }
         ],
         "ownership": {
           "status": "unresolved",
-          "evidence": "KEL-313: the integration target has crate-level cfg(target_os = macos) and the exact witness path declaration. Complete incoming-owner review and native target reconciliation must be attached before activation."
-        }
+          "evidence": "KEL-313: The macOS-only integration target has ten exact cases. Retained hosted job 146213723864 in run 47691069179 reconciles all ten active cases and the pinned target digest. Independent review still requires bounded harness behavior and mutation evidence. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
+        },
+        "guard_inventory_sha256": "86fbe319b757dbf6d62f025bb5a12f04dac23940aa1c9a55ae5e13ec1736dbdc",
+        "dependency_packages": [
+          "keld-compat",
+          "keld-core",
+          "keld-guard",
+          "keld-ipc",
+          "keld-native",
+          "keld-pack",
+          "keld-runtime",
+          "keld-update",
+          "keld-wv"
+        ]
       }
     ],
     "reader_units": {
@@ -729,7 +962,42 @@
               "ubuntu-latest",
               "macos-latest",
               "windows-latest"
-            ]
+            ],
+            "required_test_cases": {
+              "ubuntu-latest": [
+                "scanned_source_codes_match_registry"
+              ],
+              "macos-latest": [
+                "scanned_source_codes_match_registry"
+              ],
+              "windows-latest": [
+                "scanned_source_codes_match_registry"
+              ]
+            },
+            "target_ignored_test_cases": {
+              "ubuntu-latest": [],
+              "macos-latest": [],
+              "windows-latest": []
+            },
+            "target_inventory": {
+              "schema": "keld.nextest-target-inventory/v1",
+              "nextest_version": "0.9.149",
+              "profile": "ci",
+              "platforms": {
+                "ubuntu-latest": {
+                  "case_count": 9,
+                  "sha256": "60f09c883c585d33510d288ce5f706dbb5c84ce6e88da004e7dc15731bfa47a2"
+                },
+                "macos-latest": {
+                  "case_count": 9,
+                  "sha256": "3e5aaeed55d2294397613b357b8121feb1fe9628c6d4873a90867930bbe53733"
+                },
+                "windows-latest": {
+                  "case_count": 9,
+                  "sha256": "6da980ff2df4e468f0fe1997ba0a89aeb92f4161d350d98964dad610c1784634"
+                }
+              }
+            }
           },
           {
             "package": "keld-cli",
@@ -741,24 +1009,68 @@
               "ubuntu-latest",
               "macos-latest",
               "windows-latest"
-            ]
-          },
-          {
-            "package": "keld-cli",
-            "target": {
-              "kind": "test",
-              "name": "channel_id_feature"
+            ],
+            "required_test_cases": {
+              "ubuntu-latest": [
+                "production_rust_has_no_hand_written_channel_id_outside_the_table",
+                "scan_input_is_crate_sources_and_fuzz_targets_never_tests_directories",
+                "named_criterion_six_controls_fail_on_real_sources",
+                "live_test_only_literals_are_real_matches_and_stay_excluded",
+                "production_rust_has_no_capability_literal_outside_keld_guard",
+                "criterion_fifteen_controls_fail_on_real_sources",
+                "only_the_table_constructs_channel_entries",
+                "bridge_admitted_id_is_never_a_positional_literal"
+              ],
+              "macos-latest": [
+                "production_rust_has_no_hand_written_channel_id_outside_the_table",
+                "scan_input_is_crate_sources_and_fuzz_targets_never_tests_directories",
+                "named_criterion_six_controls_fail_on_real_sources",
+                "live_test_only_literals_are_real_matches_and_stay_excluded",
+                "production_rust_has_no_capability_literal_outside_keld_guard",
+                "criterion_fifteen_controls_fail_on_real_sources",
+                "only_the_table_constructs_channel_entries",
+                "bridge_admitted_id_is_never_a_positional_literal"
+              ],
+              "windows-latest": [
+                "production_rust_has_no_hand_written_channel_id_outside_the_table",
+                "scan_input_is_crate_sources_and_fuzz_targets_never_tests_directories",
+                "named_criterion_six_controls_fail_on_real_sources",
+                "live_test_only_literals_are_real_matches_and_stay_excluded",
+                "production_rust_has_no_capability_literal_outside_keld_guard",
+                "criterion_fifteen_controls_fail_on_real_sources",
+                "only_the_table_constructs_channel_entries",
+                "bridge_admitted_id_is_never_a_positional_literal"
+              ]
             },
-            "platforms": [
-              "ubuntu-latest",
-              "macos-latest",
-              "windows-latest"
-            ]
+            "target_ignored_test_cases": {
+              "ubuntu-latest": [],
+              "macos-latest": [],
+              "windows-latest": []
+            },
+            "target_inventory": {
+              "schema": "keld.nextest-target-inventory/v1",
+              "nextest_version": "0.9.149",
+              "profile": "ci",
+              "platforms": {
+                "ubuntu-latest": {
+                  "case_count": 16,
+                  "sha256": "fc3d5829fcc35987dc72243300fa65f64b8c8d03bf4709ef8e063f012740639b"
+                },
+                "macos-latest": {
+                  "case_count": 16,
+                  "sha256": "aaade64979f15dc02743e529c6e956bf666a2e5893572ca0aa3c3c9a8c3c97e8"
+                },
+                "windows-latest": {
+                  "case_count": 16,
+                  "sha256": "4679f43dfefe08f4937200623d6ab37e8d960776d2d89ff3f3347e0d10c44e5e"
+                }
+              }
+            }
           }
         ],
         "ownership": {
           "status": "unresolved",
-          "evidence": "KEL-313: candidate raw-reader targets for only the admitted whole test files. Reconcile every selected Rust external-read owner before activation. All three platforms are retained; this entry claims no cross-platform reader equivalence."
+          "evidence": "KEL-313: error_registry::scanned_source_codes_match_registry directly reads crates/keld-core/src and crates/keld-update/src on all platforms. channel_table_scan::load_scan_inputs walks every .rs under crates/*/src, including cfg(test) family files; production_view lexes every file and uses its discovered file graph to compute test-only exclusions, so a test-only module declaration in lpac_probe.rs can change the scanner's exclusion graph. Eight real-source/control tests are required on all platforms. channel_id_feature reads Cargo metadata only; manifest changes are family guards and force package fallback. Both direct source-reader targets are retained in rust-readers so changes to reader implementation semantics invalidate precision. Independent incoming-reader review remains pending. Retained run 47691069179 reconciles all 27 required reader case-platform obligations from the complete normalized hosted package receipts. Final-candidate independent review remains pending; these observations do not admit reuse."
         }
       }
     }

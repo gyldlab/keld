@@ -1,11 +1,12 @@
 """Versioned Rust validation units from the existing router and input contract.
 
 The router remains the fallback owner. This module neither infers Rust semantics
-nor admits cached results. Reviewed whole-file contracts can select complete
-native targets; unresolved ownership remains diagnostic and keeps the old route.
+nor admits cached results. Reviewed whole-file contracts bind native targets to
+exact test identities; unresolved ownership keeps the old route.
 """
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -14,10 +15,15 @@ import shutil
 import subprocess
 import sys
 
-SCHEMA = "keld.ci-validation-plan/v1"
-TEST_INPUT_SCHEMA = "keld.rust-test-inputs/v1"
+SCHEMA = "keld.ci-validation-plan/v4"
+TEST_INPUT_SCHEMA = "keld.rust-test-inputs/v5"
+TARGET_INVENTORY_SCHEMA = "keld.nextest-target-inventory/v1"
+TARGET_INVENTORY_NEXTTEST_VERSION = "0.9.149"
+TARGET_INVENTORY_PROFILE = "ci"
 PLATFORMS = ("ubuntu-latest", "macos-latest", "windows-latest")
+SHA256 = re.compile("[0-9a-f]{64}$")
 IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*\Z")
+TEST_CASE = re.compile(r"[A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*\Z")
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 
 
@@ -37,18 +43,16 @@ def _revision(root: Path, value: str) -> str:
 def candidate_identity(root: Path, base: str, tested: str, event: str,
                        source_head: str | None = None) -> dict:
     """Bind discovery to a clean checkout and, for a PR, its ordered merge parents."""
-    import ci_inputs
+    from ci_validation_run import candidate as observe_candidate
 
-    ci_inputs.require_observable_index(root)
     toplevel = Path(_git(root, "rev-parse", "--show-toplevel").decode().strip()).resolve()
     if root.resolve() != toplevel:
         raise ValueError("candidate root must be the Git checkout toplevel")
     base, tested = _revision(root, base), _revision(root, tested)
-    if _git(root, "rev-parse", "HEAD").decode().strip() != tested:
+    identity = observe_candidate(root)
+    if identity["commit"] != tested:
         raise ValueError("tested candidate does not match checkout HEAD")
-    changed = _git(root, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", tested, "--")
-    untracked = _git(root, "ls-files", "--others", "--exclude-standard", "-z")
-    if changed or untracked:
+    if identity["dirty"]:
         raise ValueError("candidate plan requires a clean tracked checkout")
     if event == "pull_request":
         source_head = _revision(root, source_head)
@@ -61,9 +65,12 @@ def candidate_identity(root: Path, base: str, tested: str, event: str,
         source_head = tested
     else:
         raise ValueError("unsupported candidate event; use the conservative local route")
+    tested_tree = _git(root, "rev-parse", tested + "^{tree}").decode().strip()
+    if identity["committed_tree"] != tested_tree:
+        raise ValueError("tested candidate tree does not match checkout HEAD")
     return {"event": event, "base_commit": base, "source_head": source_head,
             "tested_commit": tested,
-            "tested_tree": _git(root, "rev-parse", tested + "^{tree}").decode().strip()}
+            "tested_tree": tested_tree}
 
 
 def _path(value: str) -> str:
@@ -85,7 +92,9 @@ def _paths(values, label: str) -> list[str]:
 
 
 def _target(value: dict) -> dict:
-    if not isinstance(value, dict) or set(value) != {"package", "target", "platforms"}:
+    base_fields = {"package", "target", "platforms"}
+    if (not isinstance(value, dict)
+            or set(value) not in (base_fields, base_fields | {"required_test_cases"})):
         raise ValueError("invalid Rust target obligation")
     target = value["target"]
     if (not isinstance(target, dict) or set(target) != {"kind", "name"}
@@ -97,8 +106,74 @@ def _target(value: dict) -> dict:
     if (not isinstance(platforms, list) or not platforms or len(set(platforms)) != len(platforms)
             or any(platform not in PLATFORMS for platform in platforms)):
         raise ValueError("invalid Rust target platform set")
-    return {"package": value["package"], "target": dict(target),
-            "platforms": [platform for platform in PLATFORMS if platform in platforms]}
+    result = {"package": value["package"], "target": dict(target),
+              "platforms": [platform for platform in PLATFORMS if platform in platforms]}
+    if "required_test_cases" in value:
+        required = value["required_test_cases"]
+        if (not isinstance(required, dict) or not required
+                or set(required) != set(result["platforms"])):
+            raise ValueError("required reader test cases are outside the reader platform set")
+        result["required_test_cases"] = {
+            platform: _test_cases(required[platform]) for platform in result["platforms"]
+        }
+    return result
+
+
+def _test_cases(value) -> list[str]:
+    if not isinstance(value, list) or not value:
+        raise ValueError("reviewed test-case ownership must be nonempty")
+    if (any(not isinstance(name, str) or TEST_CASE.fullmatch(name) is None for name in value)
+            or len(value) != len(set(value))):
+        raise ValueError("reviewed test cases must be unique canonical Rust test identities")
+    return sorted(value)
+
+
+def _owner(value: dict) -> dict:
+    if not isinstance(value, dict) or set(value) != {
+            "package", "target", "platforms", "test_cases",
+            "target_ignored_test_cases", "target_inventory"}:
+        raise ValueError("invalid Rust test owner")
+    target = _target({key: value[key] for key in ("package", "target", "platforms")})
+    raw_test_cases = value["test_cases"]
+    if (not isinstance(raw_test_cases, dict)
+            or set(raw_test_cases) != set(target["platforms"])):
+        raise ValueError("reviewed test-case identities must cover every owner platform")
+    test_cases = {platform: _test_cases(raw_test_cases[platform])
+                  for platform in target["platforms"]}
+    target_ignored = value["target_ignored_test_cases"]
+    if (not isinstance(target_ignored, dict)
+            or set(target_ignored) != set(target["platforms"])):
+        raise ValueError("complete target ignored-case inventory must cover every owner platform")
+    ignored_by_platform = {}
+    for platform in target["platforms"]:
+        rows = target_ignored[platform]
+        ignored_rows = [] if rows == [] else _test_cases(rows)
+        ignored_by_platform[platform] = ignored_rows
+    inventory = value["target_inventory"]
+    if (not isinstance(inventory, dict)
+            or set(inventory) != {"schema", "nextest_version", "profile", "platforms"}
+            or inventory["schema"] != TARGET_INVENTORY_SCHEMA
+            or inventory["nextest_version"] != TARGET_INVENTORY_NEXTTEST_VERSION
+            or inventory["profile"] != TARGET_INVENTORY_PROFILE
+            or not isinstance(inventory["platforms"], dict)
+            or set(inventory["platforms"]) != set(target["platforms"])):
+        raise ValueError("invalid complete native target inventory baseline")
+    inventories = {}
+    for platform in target["platforms"]:
+        row = inventory["platforms"][platform]
+        if (not isinstance(row, dict) or set(row) != {"case_count", "sha256"}
+                or type(row["case_count"]) is not int or row["case_count"] <= 0
+                or not isinstance(row["sha256"], str) or SHA256.fullmatch(row["sha256"]) is None):
+            raise ValueError("invalid native target inventory count or digest")
+        inventories[platform] = {"case_count": row["case_count"], "sha256": row["sha256"]}
+    return {**target, "test_cases": test_cases,
+            "ignored_test_cases": {platform: sorted(set(test_cases[platform])
+                                                    & set(ignored_by_platform[platform]))
+                                   for platform in target["platforms"]},
+            "target_ignored_test_cases": ignored_by_platform,
+            "target_inventory": {"schema": TARGET_INVENTORY_SCHEMA,
+                                 "nextest_version": TARGET_INVENTORY_NEXTTEST_VERSION,
+                                 "profile": TARGET_INVENTORY_PROFILE, "platforms": inventories}}
 
 
 def _review(value) -> None:
@@ -106,6 +181,24 @@ def _review(value) -> None:
             or value["status"] not in ("reviewed", "unresolved")
             or not isinstance(value["evidence"], str) or not value["evidence"].strip()):
         raise ValueError("ownership review must name its status and evidence")
+
+
+def _reader_target(value: dict) -> dict:
+    """Bind a whole-target reader to its complete reviewed native inventory."""
+    if not isinstance(value, dict) or set(value) != {
+            "package", "target", "platforms", "required_test_cases",
+            "target_ignored_test_cases", "target_inventory"}:
+        raise ValueError("reader target must pin its required cases and complete inventory")
+    normalized = _owner({
+        **{key: value[key] for key in ("package", "target", "platforms",
+                                      "target_ignored_test_cases", "target_inventory")},
+        "test_cases": value["required_test_cases"],
+    })
+    if any(normalized["ignored_test_cases"].values()):
+        raise ValueError("required reader test cases must be active")
+    normalized["required_test_cases"] = normalized.pop("test_cases")
+    del normalized["ignored_test_cases"]
+    return normalized
 
 
 def validate_contract(contract: dict) -> dict | None:
@@ -120,7 +213,8 @@ def validate_contract(contract: dict) -> dict | None:
     ids, paths = set(), set()
     for family in value["families"]:
         if (not isinstance(family, dict)
-                or set(family) != {"id", "paths", "guards", "owners", "ownership"}
+                or set(family) != {"id", "paths", "guards", "guard_inventory_sha256",
+                                  "dependency_packages", "owners", "ownership"}
                 or not isinstance(family["id"], str) or not IDENTIFIER.fullmatch(family["id"])
                 or family["id"] in ids):
             raise ValueError("invalid or duplicate Rust test-input family")
@@ -129,11 +223,21 @@ def validate_contract(contract: dict) -> dict | None:
         if paths.intersection(owned):
             raise ValueError("a path has duplicate Rust test-input families")
         paths.update(owned)
-        _paths(family["guards"], "guard paths")
+        guards = _paths(family["guards"], "guard paths")
+        if (not isinstance(family["guard_inventory_sha256"], str)
+                or SHA256.fullmatch(family["guard_inventory_sha256"]) is None):
+            raise ValueError("family guard inventory must be pinned by SHA-256")
+        dependency_packages = family["dependency_packages"]
+        if (not isinstance(dependency_packages, list) or not dependency_packages
+                or any(not isinstance(name, str) or not IDENTIFIER.fullmatch(name)
+                       for name in dependency_packages)
+                or dependency_packages != sorted(set(dependency_packages))):
+            raise ValueError("family dependency packages must be unique canonical package names")
         if not isinstance(family["owners"], list) or not family["owners"]:
             raise ValueError("whole-file input must name every compiled target owner")
-        for owner in family["owners"]:
-            _target(owner)
+        owners = [_owner(owner) for owner in family["owners"]]
+        if not {owner["package"] for owner in owners}.issubset(dependency_packages):
+            raise ValueError("family dependency closure must include every owner package")
         _review(family["ownership"])
     for output, reader in value["reader_units"].items():
         if (not isinstance(output, str)
@@ -144,14 +248,14 @@ def validate_contract(contract: dict) -> dict | None:
         if not isinstance(reader["units"], list) or not reader["units"]:
             raise ValueError("reader output must have nonempty target obligations")
         for unit in reader["units"]:
-            _target(unit)
+            _reader_target(unit)
         _review(reader["ownership"])
     return value
 
 
 def _tree(root: Path, revision: str) -> dict:
     entries = {}
-    for row in _git(root, "ls-tree", "-r", "-z", revision).split(b"\0"):
+    for row in _git(root, "ls-tree", "-r", "-t", "-z", revision).split(b"\0"):
         if row:
             fields, name = row.split(b"\t", 1)
             mode, kind, object_id = fields.decode().split()
@@ -162,6 +266,121 @@ def _tree(root: Path, revision: str) -> dict:
 def _regular(tree: dict, path: str) -> bool:
     entry = tree.get(path)
     return bool(entry and entry[0] in ("100644", "100755") and entry[1] == "blob")
+
+
+def guard_inventory_digest(tree: dict, guards: list[str],
+                           excluded_paths: list[str] | None = None) -> str | None:
+    """Pin file and directory guards, including future additions and prior-PR changes."""
+    excluded = sorted(set(excluded_paths or []))
+
+    def excluded_path(path: str) -> bool:
+        return any(path == item or path.startswith(item + "/") for item in excluded)
+
+    rows_by_path = {}
+    for path in sorted(guards):
+        entry = tree.get(path)
+        if entry is None:
+            rows_by_path[path] = [path, "missing"]
+            continue
+        mode, kind, object_id = entry
+        if mode == "040000" and kind == "tree":
+            rows_by_path[path] = [path, "directory"]
+            for child_path, child in tree.items():
+                if not child_path.startswith(path + "/") or excluded_path(child_path):
+                    continue
+                child_mode, child_kind, child_id = child
+                if child_kind == "tree":
+                    continue
+                if child_mode not in ("100644", "100755") or child_kind != "blob":
+                    return None
+                rows_by_path[child_path] = [child_path, child_mode, child_kind, child_id]
+        elif mode in ("100644", "100755") and kind == "blob":
+            if not excluded_path(path):
+                rows_by_path[path] = [path, mode, kind, object_id]
+        else:
+            return None
+    rows = [rows_by_path[path] for path in sorted(rows_by_path)]
+    payload = {"guards": rows, "excluded_paths": excluded}
+    encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def workspace_dependency_closure(root: Path, metadata: dict, package_name: str) -> list[str]:
+    """Return checkout-local dependencies, including dev/build/target-specific edges."""
+    if not isinstance(metadata, dict):
+        raise ValueError("Cargo metadata is unavailable")
+    members = metadata.get("workspace_members")
+    packages = metadata.get("packages")
+    resolve = metadata.get("resolve")
+    if (not isinstance(members, list) or not members
+            or not isinstance(packages, list) or not isinstance(resolve, dict)
+            or not isinstance(resolve.get("nodes"), list)):
+        raise ValueError("Cargo metadata has no complete workspace resolve graph")
+    packages_by_id = {row.get("id"): row for row in packages if isinstance(row, dict)}
+    if not set(members).issubset(packages_by_id):
+        raise ValueError("Cargo metadata workspace members are missing package records")
+
+    local_ids = set()
+    for package_id, package in packages_by_id.items():
+        manifest_path = package.get("manifest_path")
+        if not isinstance(manifest_path, str):
+            continue
+        try:
+            Path(manifest_path).resolve().relative_to(root.resolve())
+        except ValueError:
+            continue
+        local_ids.add(package_id)
+    roots = [package_id for package_id in local_ids
+             if packages_by_id[package_id].get("name") == package_name]
+    if len(roots) != 1:
+        raise ValueError("Cargo metadata owner package is missing or ambiguous: " + package_name)
+    nodes = {row.get("id"): row for row in resolve["nodes"] if isinstance(row, dict)}
+    pending, seen = list(roots), set()
+    while pending:
+        package_id = pending.pop()
+        if package_id in seen:
+            continue
+        node = nodes.get(package_id)
+        if node is None or not isinstance(node.get("deps"), list):
+            raise ValueError("Cargo metadata dependency node is missing: " + package_name)
+        seen.add(package_id)
+        for dependency in node["deps"]:
+            if not isinstance(dependency, dict) or not isinstance(dependency.get("pkg"), str):
+                raise ValueError("Cargo metadata contains an invalid dependency edge")
+            dependency_id = dependency["pkg"]
+            if dependency_id not in packages_by_id:
+                raise ValueError("Cargo metadata dependency package record is missing")
+            if dependency_id in local_ids and dependency_id not in seen:
+                pending.append(dependency_id)
+            elif dependency_id not in local_ids:
+                dependency_package = packages_by_id[dependency_id]
+                if dependency_package.get("source") is None:
+                    raise ValueError("checkout-local path dependency escapes the repository")
+    return sorted({packages_by_id[package_id]["name"] for package_id in seen})
+
+
+def _is_within_checkout(root: Path, path: str) -> bool:
+    try:
+        Path(path).resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def workspace_package_root(root: Path, metadata: dict, package_name: str) -> str:
+    """Resolve one workspace package's manifest to a canonical checkout-relative root."""
+    rows = [row for row in metadata["packages"]
+            if row.get("name") == package_name
+            and isinstance(row.get("manifest_path"), str)]
+    rows = [row for row in rows if _is_within_checkout(root, row["manifest_path"])]
+    if len(rows) != 1 or not isinstance(rows[0].get("manifest_path"), str):
+        raise ValueError("Cargo metadata package manifest is missing or ambiguous: " + package_name)
+    manifest = Path(rows[0]["manifest_path"]).resolve()
+    try:
+        relative = manifest.parent.relative_to(root.resolve()).as_posix()
+    except ValueError as error:
+        raise ValueError("workspace package manifest escapes the checkout: " + package_name) from error
+    return relative
 
 
 def metadata_index(root: Path, metadata: dict) -> dict:
@@ -175,20 +394,31 @@ def metadata_index(root: Path, metadata: dict) -> dict:
     return packages
 
 
-def _target_available(root: Path, unit: dict, packages: dict, tree: dict) -> bool:
+def _target_unavailability(root: Path, unit: dict, packages: dict, tree: dict) -> str | None:
     package = packages.get(unit["package"])
     if package is None:
-        return False
+        return "package-missing"
     target = unit["target"]
+    if (unit["package"] == "keld-host" and target["kind"] == "test"
+            and target["name"] == "no_flag_macos" and "macos-latest" in unit["platforms"]):
+        return "separate-macos-gui-target"
     matches = [item for item in package["targets"] if item["name"] == target["name"]
                and item["kind"] == [target["kind"]] and item.get("test") is True]
-    if len(matches) != 1 or matches[0].get("required-features"):
-        return False
+    if len(matches) != 1:
+        return "cargo-target-missing-or-ambiguous"
+    if matches[0].get("required-features"):
+        return "required-features"
     try:
         source = Path(matches[0]["src_path"]).resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
-        return False
-    return _regular(tree, source)
+        return "target-source-outside-workspace"
+    if not _regular(tree, source):
+        return "target-source-missing-or-nonregular"
+    return None
+
+
+def _target_available(root: Path, unit: dict, packages: dict, tree: dict) -> bool:
+    return _target_unavailability(root, unit, packages, tree) is None
 
 
 def _combine(units: list[dict]) -> list[dict]:
@@ -198,15 +428,96 @@ def _combine(units: list[dict]) -> list[dict]:
         if key not in combined:
             combined[key] = {"id": "rust-nextest/" + "/".join(key), "kind": "rust-nextest",
                              "package": key[0], "target": dict(unit["target"]),
-                             "platforms": [], "reasons": [], "inputs": []}
+                             "platforms": [], "reasons": [], "inputs": [],
+                             "test_cases_by_platform": {},
+                             "required_test_cases_by_platform": {},
+                             "inventory_cases_by_platform": {},
+                             "target_ignored_test_cases": {},
+                             "target_inventory": {}}
         result = combined[key]
-        for field in ("platforms", "reasons", "inputs"):
+        for field in ("reasons", "inputs"):
             result[field] = sorted(set(result[field]) | set(unit[field]))
-    return [combined[key] for key in sorted(combined)]
+        selected_platforms = set(result["platforms"]) | set(unit["platforms"])
+        result["platforms"] = [platform for platform in PLATFORMS if platform in selected_platforms]
+        unit_cases = unit.get("test_cases")
+        for platform in unit["platforms"]:
+            required_cases = unit.get("required_test_cases", {}).get(platform)
+            if required_cases is not None:
+                result["required_test_cases_by_platform"].setdefault(platform, set()).update(
+                    required_cases)
+            owned_cases = (unit_cases or {}).get(platform)
+            if owned_cases is None:
+                result["test_cases_by_platform"][platform] = None
+            elif platform not in result["test_cases_by_platform"]:
+                result["test_cases_by_platform"][platform] = set(owned_cases)
+            elif result["test_cases_by_platform"][platform] is not None:
+                result["test_cases_by_platform"][platform].update(owned_cases)
+            # A whole-target reader dominates selection, not the reviewed
+            # inventory or the case obligations of another owner.
+            inventory_cases = set(owned_cases or []) | set(required_cases or [])
+            if not inventory_cases:
+                continue
+            result["inventory_cases_by_platform"].setdefault(platform, set()).update(inventory_cases)
+            rows = unit["target_ignored_test_cases"][platform]
+            previous_ignored = result["target_ignored_test_cases"].get(platform)
+            if previous_ignored is not None and previous_ignored != rows:
+                raise ValueError("shared target owners disagree on ignored target inventory")
+            result["target_ignored_test_cases"][platform] = rows
+            row = unit["target_inventory"]["platforms"][platform]
+            previous = result["target_inventory"].get(platform)
+            if previous is not None and previous != row:
+                raise ValueError("shared target owners disagree on the full inventory baseline")
+            result["target_inventory"][platform] = row
+
+    rows = []
+    for key in sorted(combined):
+        value = combined[key]
+        narrowed = {platform: sorted(cases)
+                    for platform, cases in value["test_cases_by_platform"].items()
+                    if cases is not None}
+        row = {field: item for field, item in value.items()
+               if field not in ("test_cases_by_platform", "required_test_cases_by_platform",
+                                "inventory_cases_by_platform", "target_ignored_test_cases",
+                                "target_inventory")}
+        required_cases = {platform: sorted(cases)
+                          for platform, cases in value["required_test_cases_by_platform"].items()}
+        if required_cases:
+            row["required_test_cases"] = required_cases
+        whole = {platform: sorted(cases) for platform, cases in value["inventory_cases_by_platform"].items()
+                 if platform not in narrowed}
+        if whole:
+            row["inventory_test_cases"] = whole
+        if narrowed:
+            row.update({
+                "test_cases": narrowed,
+                "ignored_test_cases": {
+                    platform: sorted(set(narrowed[platform])
+                                      & set(value["target_ignored_test_cases"][platform]))
+                    for platform in PLATFORMS if platform in narrowed
+                },
+            })
+        if value["target_inventory"]:
+            row.update({
+                "target_ignored_test_cases": {
+                    platform: value["target_ignored_test_cases"][platform]
+                    for platform in PLATFORMS if platform in value["target_inventory"]
+                },
+                "target_inventory": {
+                    "schema": TARGET_INVENTORY_SCHEMA,
+                    "nextest_version": TARGET_INVENTORY_NEXTTEST_VERSION,
+                    "profile": TARGET_INVENTORY_PROFILE,
+                    "platforms": {
+                        platform: value["target_inventory"][platform]
+                        for platform in PLATFORMS if platform in value["target_inventory"]
+                    },
+                },
+            })
+        rows.append(row)
+    return rows
 
 
 def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected: dict,
-                       candidate: dict, packages: dict) -> dict:
+                        candidate: dict, packages: dict, metadata: dict) -> dict:
     """Return reasons and target candidates; this does not change legacy router flags."""
     import ci_inputs
 
@@ -216,7 +527,18 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
     failures, units, matched = [], [], []
     by_path = {path: family for family in extension["families"] for path in family["paths"]}
     covered = [path for path in changed if path in by_path]
-    if not covered:
+    authority = "tools/ci-inputs.json"
+    family_ids = set()
+    for family in extension["families"]:
+        if any(path in family["paths"] for path in changed) or any(
+            path != authority
+            and path not in family["paths"]
+            and any(path == guard or path.startswith(guard + "/")
+                    for guard in family["guards"])
+            for path in changed
+        ):
+            family_ids.add(family["id"])
+    if not family_ids:
         return {"eligible": False, "reasons": ["no-matching-test-input"], "units": []}
     if selected.get("input_all") or selected.get("input_router") or selected.get("input_ts"):
         failures.append("existing-consumer-fallback")
@@ -237,24 +559,60 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
     before, after = _tree(root, candidate["base_commit"]), _tree(root, candidate["tested_commit"])
     # The candidate must not make its own ownership review effective by editing
     # the registry in the comparison being qualified.
-    authority = "tools/ci-inputs.json"
     if (not _regular(before, authority) or not _regular(after, authority)
             or before[authority] != after[authority]):
         failures.append("test-input-contract-changed-or-unavailable")
-    for family_id in sorted({by_path[path]["id"] for path in covered}):
+    for family_id in sorted(family_ids):
         family = next(item for item in extension["families"] if item["id"] == family_id)
         matched.append(family_id)
         affected = sorted(set(covered).intersection(family["paths"]))
-        if family["ownership"]["status"] != "reviewed":
+        family_guard_changes = sorted(
+            path for path in changed
+            if path != authority and path not in family["paths"]
+            and any(path == guard or path.startswith(guard + "/") for guard in family["guards"])
+        )
+        if affected and family["ownership"]["status"] != "reviewed":
             failures.append("unresolved-owners:" + family_id)
-        if any(not _regular(before, path) or not _regular(after, path) for path in affected):
+        if (affected and family["ownership"]["status"] == "reviewed"
+                and any(_regular(before, path) and not _regular(after, path) for path in affected)):
+            raise ValueError("reviewed family source was deleted or changed to a non-regular file: "
+                             + family_id)
+        if affected and any(not _regular(before, path) or not _regular(after, path) for path in affected):
             failures.append("test-input-membership-or-kind:" + family_id)
-        if any(not _regular(before, path) or not _regular(after, path)
-               or before[path] != after[path] for path in family["guards"]):
-            failures.append("guard-changed-or-unavailable:" + family_id)
-        for owner in family["owners"]:
-            unit = _target(owner)
-            units.append({**unit, "reasons": ["test-input:" + family_id], "inputs": affected})
+        exclusions = [*family["paths"], authority]
+        before_guard_digest = guard_inventory_digest(before, family["guards"], exclusions)
+        after_guard_digest = guard_inventory_digest(after, family["guards"], exclusions)
+        if (before_guard_digest != family["guard_inventory_sha256"]
+                or after_guard_digest != family["guard_inventory_sha256"]):
+            failures.append("guard-inventory-changed-or-unavailable:" + family_id)
+        if family_guard_changes:
+            failures.append("guard-input-changed:" + family_id)
+        try:
+            dependency_closure = set()
+            for owner in family["owners"]:
+                dependency_closure.update(
+                    workspace_dependency_closure(root, metadata, owner["package"]))
+            if sorted(dependency_closure) != family["dependency_packages"]:
+                failures.append("workspace-dependency-closure-changed:" + family_id)
+            for package_name in sorted(dependency_closure):
+                package_root = workspace_package_root(root, metadata, package_name)
+                manifest_path = ("Cargo.toml" if package_root == "."
+                                 else package_root + "/Cargo.toml")
+                if not _regular(before, manifest_path) or not _regular(after, manifest_path):
+                    failures.append("dependency-manifest-unavailable:" + family_id + ":" + package_name)
+                if package_root == ".":
+                    # Root-package fixtures must explicitly guard their manifest,
+                    # source tree and sibling integration tests.
+                    if not {"Cargo.toml", "src", "tests"}.issubset(family["guards"]):
+                        failures.append("dependency-root-guard-missing:" + family_id + ":" + package_name)
+                elif package_root not in family["guards"]:
+                    failures.append("dependency-root-guard-missing:" + family_id + ":" + package_name)
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+            failures.append("workspace-dependency-closure-unavailable:" + family_id)
+        if affected:
+            for owner in family["owners"]:
+                unit = _owner(owner)
+                units.append({**unit, "reasons": ["test-input:" + family_id], "inputs": affected})
     for output, active in sorted(selected.items()):
         if not active or (output != "input_registry" and not output.startswith("input_package_")):
             continue
@@ -265,11 +623,26 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
         if reader["ownership"]["status"] != "reviewed":
             failures.append("unresolved-reader-owners:" + output)
         for obligation in reader["units"]:
-            units.append({**_target(obligation), "reasons": ["source-reader:" + output],
+            units.append({**_reader_target(obligation), "reasons": ["source-reader:" + output],
                           "inputs": sorted(changed)})
+    reviewed_families = {family["id"]: family["ownership"]["status"] == "reviewed"
+                         for family in extension["families"]}
+    reviewed_readers = {output: reader["ownership"]["status"] == "reviewed"
+                        for output, reader in extension["reader_units"].items()}
     for unit in units:
-        if not _target_available(root, unit, packages, after):
-            failures.append("target-unavailable:" + unit["package"] + "/" + unit["target"]["name"])
+        unavailable = _target_unavailability(root, unit, packages, after)
+        if unavailable is None:
+            continue
+        reviewed = any(
+            (reason.startswith("test-input:")
+             and reviewed_families.get(reason.removeprefix("test-input:"), False))
+            or (reason.startswith("source-reader:")
+                and reviewed_readers.get(reason.removeprefix("source-reader:"), False))
+            for reason in unit["reasons"])
+        if reviewed and unavailable not in ("required-features", "separate-macos-gui-target"):
+            raise ValueError("reviewed target disappeared from current Cargo metadata or source tree: "
+                             + unit["package"] + "/" + unit["target"]["name"] + " (" + unavailable + ")")
+        failures.append("target-unavailable:" + unit["package"] + "/" + unit["target"]["name"])
     return {"eligible": not failures, "reasons": sorted(set(failures)),
             "matched_contracts": matched, "units": _combine(units)}
 
@@ -311,7 +684,9 @@ def derive_router(root: Path, candidate: dict) -> dict:
         "GITHUB_SHA": candidate["tested_commit"],
         "KELD_CI_EVENT_NAME": candidate["event"],
         "KELD_CI_BASE_SHA": candidate["base_commit"],
-        "KELD_CI_HEAD_SHA": candidate["tested_commit"],
+        # The router's PR comparison is base -> source branch. GITHUB_SHA
+        # remains the tested merge commit used by candidate_identity().
+        "KELD_CI_HEAD_SHA": candidate["source_head"],
         "KELD_CI_BEFORE_SHA": candidate["base_commit"],
     })
     bash = shutil.which("bash")
@@ -358,16 +733,23 @@ def build_plan(root: Path, *, base: str, tested: str, event: str,
     candidate = candidate_identity(root, base, tested, event, source_head)
     metadata = _metadata
     if metadata is None:
-        metadata = json.loads(subprocess.check_output(
-            ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"],
-            cwd=root))
+        try:
+            metadata = json.loads(subprocess.check_output(
+                ["cargo", "metadata", "--locked", "--offline", "--all-features", "--format-version", "1"],
+                cwd=root))
+        except subprocess.CalledProcessError:
+            # The complete resolve graph is required only for precision. Retain
+            # the existing package route if the local graph is unavailable.
+            metadata = json.loads(subprocess.check_output(
+                ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"],
+                cwd=root))
     packages = metadata_index(root, metadata)
     changed = sorted(set(path.decode("utf-8", "strict") for path in _git(
         root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z",
         base, tested, "--").split(b"\0") if path))
     contract = ci_inputs.load(root)
     selected = ci_inputs.classify(root, changed, base=base)
-    precision = qualify_test_inputs(root, changed, contract, selected, candidate, packages)
+    precision = qualify_test_inputs(root, changed, contract, selected, candidate, packages, metadata)
     router = derive_router(root, candidate) if _router is None else dict(_router)
     _require_consistent_fallback(router, selected, precision, packages, contract)
     fallback = legacy_units(router, packages)

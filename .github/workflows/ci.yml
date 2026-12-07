@@ -214,6 +214,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
         with:
           toolchain: 1.99.1
@@ -357,6 +358,7 @@ jobs:
           KELD_CI_PACKAGES: ${{ needs.changes.outputs.packages }}
           KELD_CI_UBUNTU_PACKAGES: ${{ needs.changes.outputs.ubuntu_packages }}
         run: |
+          set -euo pipefail
           packages="$KELD_CI_PACKAGES"
           if [ "${{ matrix.os }}" = ubuntu-latest ]; then
             packages="$KELD_CI_UBUNTU_PACKAGES"
@@ -379,6 +381,15 @@ jobs:
             "$python_command" -B tools/ci_validation_hosted_receipt.py complete "$package"
           done
           "$python_command" -B tools/ci_validation_hosted_receipt.py finish
+      - name: KELD TIA native adapter fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          python_command=python3
+          if [ "${{ matrix.os }}" = windows-latest ]; then
+            python_command=python
+          fi
+          "$python_command" -B tools/test_ci_validation_native.py
       - name: Real Linux foreign-owner refusal (KEL-167)
         if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
         shell: bash

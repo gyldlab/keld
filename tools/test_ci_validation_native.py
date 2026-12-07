@@ -13,6 +13,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import ci_validation_receipt as receipt_tools
+import ci_validation_run as native_runner
+import ci_validation_plan as planner
 
 
 WRAPPER = Path(__file__).with_name("ci_validation_run.py").resolve()
@@ -86,6 +91,30 @@ class NativeValidationFixture(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
+    def guard_inventory_sha256(self, guards, excluded_paths):
+        entries = {}
+        tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=self.root).split(b"\0")
+        for raw in tracked:
+            if not raw:
+                continue
+            path = raw.decode("utf-8", "strict")
+            target = self.root / path
+            if target.is_symlink():
+                entries[path] = ("120000", "blob", "0" * 40)
+            elif target.is_file():
+                mode = "100755" if target.stat().st_mode & 0o111 else "100644"
+                blob = self.command("git", "hash-object", "--path=" + path, path).stdout.strip()
+                entries[path] = (mode, "blob", blob)
+            else:
+                continue
+            for parent in Path(path).parents:
+                parent_path = parent.as_posix()
+                if parent_path != ".":
+                    entries.setdefault(parent_path, ("040000", "tree", ""))
+        digest = planner.guard_inventory_digest(entries, guards, excluded_paths)
+        self.assertIsNotNone(digest)
+        return digest
+
     def invoke(self, name, *selection, extra=None, check=True):
         destination = self.root / "target" / name
         result = self.command(sys.executable, "-B", str(WRAPPER), "--locked",
@@ -103,6 +132,133 @@ class NativeValidationFixture(unittest.TestCase):
     @staticmethod
     def passed(value):
         return {entry["test_name"] for entry in value["outcomes"]["passed"]}
+
+    def target_inventory(self, package, target_name):
+        listing = self.command("cargo", "nextest", "list", "--locked", "-p", package,
+                               "--test", target_name, "--profile", "ci", "--message-format", "json")
+        platform = {"linux": "ubuntu-latest", "darwin": "macos-latest",
+                    "win32": "windows-latest"}[sys.platform]
+        return receipt_tools.target_inventory(
+            listing.stdout, package=package, target={"kind": "test", "name": target_name},
+            platform=platform, nextest_version="0.9.149")
+
+    def runner_inventory_fixture(self, *, ignored=False):
+        return {"rust-build-meta": {}, "test-count": 1, "rust-suites": {"fixture-lib": {
+            "binary-id": "fixture-lib", "binary-name": "fixture", "package-name": "fixture",
+            "kind": "lib", "status": "listed", "testcases": {
+                "module::case": {"kind": "test", "ignored": ignored,
+                                 "filter-match": ({"status": "mismatch", "reason": "ignored"}
+                                                  if ignored else {"status": "matches"})},
+            }}}}
+
+    def runner_target_contract(self, inventory, *, baseline_override=None):
+        target = {"kind": "lib", "name": "fixture"}
+        platform_name = {"linux": "ubuntu-latest", "darwin": "macos-latest",
+                         "win32": "windows-latest"}[sys.platform]
+        baseline = receipt_tools.target_inventory(
+            inventory, package="fixture", target=target,
+            platform=platform_name, nextest_version="0.9.149")
+        if baseline_override is not None:
+            baseline = baseline_override
+        return {"package": "fixture", "target": target, "platform": platform_name,
+                "baseline": baseline, "family_test_cases": ["module::case"],
+                "family_ignored_test_cases": [], "target_ignored_test_cases": []}
+
+    def test_runner_refuses_candidate_change_after_discovery_before_dispatch(self):
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40,
+                    "dirty": False, "working_changes_sha256": "c" * 64}
+        changed = dict(identity, working_changes_sha256="d" * 64)
+        inventory = self.runner_inventory_fixture()
+        contract = self.runner_target_contract(inventory)
+        destination = self.root.parent / (self.root.name + "-candidate-drift")
+
+        def archive_and_list(command, *, cwd, stdout=None, stderr=None):
+            if "archive" in command:
+                Path(command[command.index("--archive-file") + 1]).write_bytes(b"fixture archive")
+            elif "list" in command:
+                stdout.write(json.dumps(inventory).encode())
+            else:
+                self.fail("test process was dispatched despite candidate drift")
+            return subprocess.CompletedProcess(command, 0)
+
+        try:
+            with patch.object(native_runner, "candidate", side_effect=[identity, identity, changed]), \
+                    patch.object(native_runner, "capture", side_effect=[
+                        "cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
+                    patch.object(native_runner.subprocess, "run", side_effect=archive_and_list) as run:
+                with self.assertRaisesRegex(ValueError, "changed after native discovery and before execution"):
+                    native_runner.run(
+                        self.root, ["--locked", "-p", "fixture", "--lib", "-E", "(test(=module::case))"],
+                        output=destination, expected_identity=identity,
+                        expected_target_inventory=contract)
+            self.assertEqual(run.call_count, 2)
+            self.assertTrue((destination / "failure.json").is_file())
+        finally:
+            shutil.rmtree(destination, ignore_errors=True)
+
+    def test_runner_refuses_target_inventory_drift_before_dispatch(self):
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40,
+                    "dirty": False, "working_changes_sha256": "c" * 64}
+        inventory = self.runner_inventory_fixture()
+        wrong = {"case_count": 2, "sha256": "f" * 64}
+        contract = self.runner_target_contract(inventory, baseline_override=wrong)
+        destination = self.root.parent / (self.root.name + "-inventory-drift")
+
+        def archive_and_list(command, *, cwd, stdout=None, stderr=None):
+            if "archive" in command:
+                Path(command[command.index("--archive-file") + 1]).write_bytes(b"fixture archive")
+            elif "list" in command:
+                stdout.write(json.dumps(inventory).encode())
+            else:
+                self.fail("test process was dispatched despite inventory drift")
+            return subprocess.CompletedProcess(command, 0)
+
+        try:
+            with patch.object(native_runner, "candidate", side_effect=[identity, identity, identity]), \
+                    patch.object(native_runner, "capture", side_effect=[
+                        "cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
+                    patch.object(native_runner.subprocess, "run", side_effect=archive_and_list) as run:
+                with self.assertRaises(native_runner.TargetInventoryMismatch):
+                    native_runner.run(
+                        self.root, ["--locked", "-p", "fixture", "--lib", "-E", "(test(=module::case))"],
+                        output=destination, expected_identity=identity,
+                        expected_target_inventory=contract)
+            self.assertEqual(run.call_count, 2)
+            failure = json.loads((destination / "failure.json").read_text(encoding="utf-8"))
+            self.assertFalse(failure["execution_started"])
+            self.assertEqual(failure["phase"], "target-inventory-preflight")
+        finally:
+            shutil.rmtree(destination, ignore_errors=True)
+
+    def test_runner_hard_refuses_newly_ignored_family_case_before_dispatch(self):
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40,
+                    "dirty": False, "working_changes_sha256": "c" * 64}
+        inventory = self.runner_inventory_fixture(ignored=True)
+        contract = self.runner_target_contract(self.runner_inventory_fixture())
+        destination = self.root.parent / (self.root.name + "-newly-ignored")
+
+        def archive_and_list(command, *, cwd, stdout=None, stderr=None):
+            if "archive" in command:
+                Path(command[command.index("--archive-file") + 1]).write_bytes(b"fixture archive")
+            elif "list" in command:
+                stdout.write(json.dumps(inventory).encode())
+            else:
+                self.fail("test process was dispatched despite newly ignored case")
+            return subprocess.CompletedProcess(command, 0)
+
+        try:
+            with patch.object(native_runner, "candidate", return_value=identity), \
+                    patch.object(native_runner, "capture", side_effect=[
+                        "cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
+                    patch.object(native_runner.subprocess, "run", side_effect=archive_and_list) as run:
+                with self.assertRaises(native_runner.TargetInventoryRefused):
+                    native_runner.run(
+                        self.root, ["--locked", "-p", "fixture", "--lib", "-E", "(test(=module::case))"],
+                        output=destination, expected_identity=identity,
+                        expected_target_inventory=contract)
+            self.assertEqual(run.call_count, 2)
+        finally:
+            shutil.rmtree(destination, ignore_errors=True)
 
     def test_real_full_and_slice_union(self):
         destination, result = self.invoke("full-\U0001f600", "-p", "tia-native-fixture", "--lib", "--serial",
@@ -339,17 +495,30 @@ class NativeValidationFixture(unittest.TestCase):
               f"target seconds={json.dumps(target['seconds'], sort_keys=True)}")
 
     def test_reviewed_local_target_plan_runs_exact_native_target_and_preserves_fallback(self):
+        target_inventory = self.target_inventory("tia-native-fixture", "basic")
+        guards = ["Cargo.toml", "src", "tests", ".config/nextest.toml"]
+        guard_inventory_sha256 = self.guard_inventory_sha256(
+            guards, ["tests/basic.rs", "tools/ci-inputs.json"])
+        platform_name = {"linux": "ubuntu-latest", "darwin": "macos-latest",
+                         "win32": "windows-latest"}[sys.platform]
         self.write("tools/ci-inputs.json", json.dumps({
             "schema": "keld.ci-inputs/v2",
             "known_inputs": ["Cargo.*", "src/*", "tests/*", "tools/*", ".config/*", ".gitignore"],
             "reader_sets": {"fixture": {"patterns": ["tools/ci_changes.sh"]}},
             "consumers": [{"owner": "ordinary fixture", "inputs": ["src/*", "tests/*"],
                            "reader_set": "fixture", "outputs": ["input_rust", "local_test"]}],
-            "rust_test_inputs": {"schema": "keld.rust-test-inputs/v1", "families": [{
+            "rust_test_inputs": {"schema": "keld.rust-test-inputs/v5", "families": [{
                 "id": "independent-integration-test", "paths": ["tests/basic.rs"],
-                "guards": ["Cargo.toml", "src/lib.rs", ".config/nextest.toml"],
+                "guards": guards,
+                "dependency_packages": ["tia-native-fixture"],
+                "guard_inventory_sha256": guard_inventory_sha256,
                 "owners": [{"package": "tia-native-fixture", "target": {"kind": "test", "name": "basic"},
-                            "platforms": ["ubuntu-latest", "macos-latest", "windows-latest"]}],
+                            "platforms": [platform_name],
+                            "test_cases": {platform_name: ["integration"]},
+                            "target_ignored_test_cases": {platform_name: []},
+                            "target_inventory": {"schema": "keld.nextest-target-inventory/v1",
+                                "nextest_version": "0.9.149", "profile": "ci",
+                                "platforms": {platform_name: target_inventory}}}],
                 "ownership": {"status": "reviewed", "evidence": "Independent ordinary fixture target"}
             }], "reader_units": {}},
         }))
@@ -373,7 +542,8 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertFalse(report["required_check_authority"])
         self.assertEqual(report["counts"], {"passed": 1, "ignored": 0})
         self.assertEqual(report["units"][0]["selection"],
-                         ["--locked", "-p", "tia-native-fixture", "--test", "basic"])
+                         ["--locked", "-p", "tia-native-fixture", "--test", "basic",
+                          "-E", "(test(=integration))"])
         self.assertEqual(self.passed(self.receipt(selected / "targets/tia-native-fixture/test/basic")),
                          {"integration"})
         comparison = self.root / "target" / "reviewed-full-comparison"
@@ -411,22 +581,40 @@ class NativeValidationFixture(unittest.TestCase):
                    '#[test]\nfn reads_source() { let source = include_str!("../../tests/basic.rs"); '
                    'assert!(source.contains("fn integration()")); }\n')
         self.command("cargo", "generate-lockfile", "--offline")
-        platforms = ["ubuntu-latest", "macos-latest", "windows-latest"]
+        target_inventory = self.target_inventory("tia-native-fixture", "basic")
+        reader_inventory = self.target_inventory("ordinary-reader", "source_scan")
+        guards = ["Cargo.toml", "src", "tests", ".config/nextest.toml"]
+        guard_inventory_sha256 = self.guard_inventory_sha256(
+            guards, ["tests/basic.rs", "tools/ci-inputs.json"])
+        platform_name = {"linux": "ubuntu-latest", "darwin": "macos-latest",
+                         "win32": "windows-latest"}[sys.platform]
         self.write("tools/ci-inputs.json", json.dumps({
             "schema": "keld.ci-inputs/v2",
             "known_inputs": ["Cargo.*", "src/*", "tests/*", "reader/*", "tools/*", ".config/*", ".gitignore"],
             "reader_sets": {"fixture": {"patterns": ["tools/ci_changes.sh", "reader/tests/source_scan.rs"]}},
             "consumers": [{"owner": "ordinary fixture reader", "inputs": ["src/*", "tests/*", "reader/*"],
                            "reader_set": "fixture", "outputs": ["input_rust", "input_registry", "local_test"]}],
-            "rust_test_inputs": {"schema": "keld.rust-test-inputs/v1", "families": [{
+            "rust_test_inputs": {"schema": "keld.rust-test-inputs/v5", "families": [{
                 "id": "independent-integration-test", "paths": ["tests/basic.rs"],
-                "guards": ["Cargo.toml", "src/lib.rs", ".config/nextest.toml"],
+                "guards": guards,
+                "dependency_packages": ["tia-native-fixture"],
+                "guard_inventory_sha256": guard_inventory_sha256,
                 "owners": [{"package": "tia-native-fixture", "target": {"kind": "test", "name": "basic"},
-                            "platforms": platforms}],
+                            "platforms": [platform_name],
+                            "test_cases": {platform_name: ["integration"]},
+                            "target_ignored_test_cases": {platform_name: []},
+                            "target_inventory": {"schema": "keld.nextest-target-inventory/v1",
+                                "nextest_version": "0.9.149", "profile": "ci",
+                                "platforms": {platform_name: target_inventory}}}],
                 "ownership": {"status": "reviewed", "evidence": "Independent ordinary fixture target"}
             }], "reader_units": {"input_registry": {
                 "units": [{"package": "ordinary-reader", "target": {"kind": "test", "name": "source_scan"},
-                           "platforms": platforms}],
+                           "platforms": [platform_name],
+                           "required_test_cases": {platform_name: ["reads_source"]},
+                           "target_ignored_test_cases": {platform_name: []},
+                           "target_inventory": {"schema": "keld.nextest-target-inventory/v1",
+                               "nextest_version": "0.9.149", "profile": "ci",
+                               "platforms": {platform_name: reader_inventory}}}],
                 "ownership": {"status": "reviewed", "evidence": "Fixture include_str reader"}
             }}},
         }))
@@ -448,7 +636,8 @@ class NativeValidationFixture(unittest.TestCase):
                      "--output", str(dest))
         report = json.loads((dest / "observation.json").read_text(encoding="utf-8"))
         self.assertEqual(report["counts"], {"full_passed": 9, "routed_passed": 2,
-                                            "full_ignored": 1, "routed_ignored": 0})
+                                            "full_ignored": 1, "routed_ignored": 0},
+                         report["units"])
         self.assertEqual({row["unit"] for row in report["units"]},
                          {"rust-nextest/tia-native-fixture/test/basic",
                           "rust-nextest/ordinary-reader/test/source_scan"})

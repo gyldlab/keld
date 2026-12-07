@@ -140,13 +140,14 @@ def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
                 "tracked_inputs": {}}
 
 
-def observe(root: Path, inventory: bytes) -> dict:
+def observe(root: Path, inventory: bytes, *, tracked: set[str] | None = None) -> dict:
     """Capture exact test-binary bytes and direct tracked dep-info input bytes."""
     data, inspected = ci_validation_receipt.inventory_details(inventory)
-    return _observe_validated(root, data, inspected)
+    return _observe_validated(root, data, inspected, tracked=tracked)
 
 
-def _observe_validated(root: Path, data: dict, inspected: dict) -> dict:
+def _observe_validated(root: Path, data: dict, inspected: dict, *,
+                       tracked: set[str] | None = None) -> dict:
     """Use the strict decode from this phase; always observe current file bytes."""
     root = root.resolve()
     meta = data["rust-build-meta"]
@@ -155,7 +156,10 @@ def _observe_validated(root: Path, data: dict, inspected: dict) -> dict:
         value = meta.get(key)
         if isinstance(value, str) and Path(value).is_absolute():
             roots.append(Path(value).resolve())
-    tracked = tracked_names(root)
+    if tracked is None:
+        tracked = tracked_names(root)
+    elif not isinstance(tracked, set) or any(not isinstance(path, str) for path in tracked):
+        raise ValueError("preloaded tracked paths must be a set of Git path strings")
     selected_counts = Counter(case["binary_id"] for case in inspected["selected"])
     ignored_counts = Counter(case["binary_id"] for case in inspected["ignored"])
     suites = {}

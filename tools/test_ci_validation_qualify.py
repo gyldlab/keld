@@ -21,6 +21,19 @@ def repository_git_environment_names(root):
 
 
 class QualificationTests(unittest.TestCase):
+    def test_macos_gui_binary_exclusion_uses_native_darwin_platform_identity(self):
+        config = "keld-ci:/tmp/reporting.toml"
+        run = ["cargo", "nextest", "run", "--profile", "ci", "--tool-config-file", config,
+               "-p", "keld-host", "-E", "!binary(=no_flag_macos)", "--no-tests=fail"]
+        invocation = {"run_command": run, "list_command": [
+            "cargo", "nextest", "list", "--profile", "ci", "--tool-config-file", config,
+            "-p", "keld-host", "-E", "!binary(=no_flag_macos)", "--message-format", "json"],
+            "allow_empty": False, "platform": {"os": "darwin"}}
+        self.assertTrue(qualify.selection(invocation)["omitted_binary"])
+        invocation["platform"] = {"os": "linux"}
+        with self.assertRaisesRegex(ValueError, "macOS GUI binary exclusion"):
+            qualify.selection(invocation)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="keld-tia-qualification-")
         self.addCleanup(temporary.cleanup)
@@ -88,6 +101,97 @@ class QualificationTests(unittest.TestCase):
         native.write_json(directory / "receipt.json", receipt)
         return directory
 
+    def bundle_with_case_filter(self, label, *, identity=None, filtered=False, extra_active=False):
+        directory = self.root / label
+        directory.mkdir()
+        specs = [("fixture", "fixture", "lib", "alpha", False),
+                 ("fixture", "fixture", "lib", "beta", False),
+                 ("fixture", "fixture", "lib", "gamma", True),
+                 ("fixture::extra", "extra", "test", "delta", False)]
+        if extra_active:
+            specs.insert(2, ("fixture", "fixture", "lib", "late_new", False))
+        suites = {}
+        junit_tests = []
+        for binary, name, kind, test, ignored in specs:
+            if filtered and kind == "test":
+                continue
+            match = {"status": "matches"}
+            if filtered and test in ("beta", "late_new"):
+                match = {"status": "mismatch", "reason": "test filter"}
+            if ignored:
+                match = {"status": "mismatch", "reason": "ignored"}
+            suites.setdefault(binary, {
+                "binary-id": binary, "binary-name": name, "package-name": "fixture",
+                "package-id": "fixture-id", "kind": kind, "build-platform": "target",
+                "status": "listed", "testcases": {}})
+            suites[binary]["testcases"][test] = {
+                "kind": "test", "ignored": ignored, "filter-match": match}
+            if not filtered or test not in ("beta", "late_new"):
+                junit_tests.append((binary, test, ignored))
+        inventory = {"rust-build-meta": {}, "test-count": sum(len(s["testcases"]) for s in suites.values()),
+                     "rust-suites": suites}
+        root = ET.Element("testsuites", tests=str(len(junit_tests)), errors="0", failures="0",
+                          skipped=str(sum(ignored for _, _, ignored in junit_tests)))
+        for binary, test, ignored in junit_tests:
+            suite = next((node for node in root.findall("testsuite") if node.get("name") == binary), None)
+            if suite is None:
+                suite = ET.SubElement(root, "testsuite", name=binary, tests="0", skipped="0",
+                                      errors="0", failures="0")
+            suite.set("tests", str(int(suite.get("tests", "0")) + 1))
+            if ignored:
+                suite.set("skipped", str(int(suite.get("skipped", "0")) + 1))
+            case = ET.SubElement(suite, "testcase", name=test, classname=binary)
+            if ignored:
+                ET.SubElement(case, "skipped")
+        inventory_raw = json.dumps(inventory, sort_keys=True).encode()
+        junit_raw = ET.tostring(root)
+        reporting = b"fixture"
+        for name, raw in (("inventory.json", inventory_raw), ("junit.xml", junit_raw),
+                          ("reporting.toml", reporting)):
+            (directory / name).write_bytes(raw)
+        expression = "(test(=alpha) | test(=gamma))"
+        args = ["--profile", "ci", "--tool-config-file",
+                "keld-ci:" + str(directory / "reporting.toml"), "--locked", "-p", "fixture"]
+        if filtered:
+            args += ["--lib", "-E", expression]
+        invocation = {
+            "candidate": identity or self.identity, "platform": {"os": "linux"},
+            "nextest": "fixture-version", "rustc": "fixture-version", "python": "fixture-version",
+            "profile": "ci", "adapter_sha256": {}, "allow_empty": False,
+            "list_command": ["cargo", "nextest", "list", *args, "--message-format", "json"],
+            "run_command": ["cargo", "nextest", "run", *args, "--no-tests=fail"],
+        }
+        if filtered:
+            baseline_suite = {
+                "binary-id": "fixture", "binary-name": "fixture", "package-name": "fixture",
+                "package-id": "fixture-id", "kind": "lib", "build-platform": "target",
+                "status": "listed", "testcases": {
+                    "alpha": {"kind": "test", "ignored": False,
+                              "filter-match": {"status": "matches"}},
+                    "beta": {"kind": "test", "ignored": False,
+                             "filter-match": {"status": "matches"}},
+                    "gamma": {"kind": "test", "ignored": True,
+                              "filter-match": {"status": "mismatch", "reason": "ignored"}},
+                }}
+            baseline = outcomes.target_inventory(
+                {"rust-build-meta": {}, "test-count": 3, "rust-suites": {"fixture": baseline_suite}},
+                package="fixture", target={"kind": "lib", "name": "fixture"},
+                platform="ubuntu-latest", nextest_version="0.9.149")
+            invocation["reviewed_target_inventory"] = {
+                "package": "fixture", "target": {"kind": "lib", "name": "fixture"},
+                "platform": "ubuntu-latest", "baseline": baseline,
+                "family_test_cases": ["alpha", "gamma"],
+                "family_ignored_test_cases": ["gamma"],
+                "target_ignored_test_cases": ["gamma"],
+            }
+        receipt = {"schema": native.SCHEMA, "invocation": invocation, "native_exit_code": 0,
+                   "outcomes": outcomes.reconcile(inventory_raw, junit_raw, 0),
+                   "artifacts": {name: native.digest(directory / name)
+                                 for name in ("inventory.json", "junit.xml", "reporting.toml")},
+                   "seconds": {}, "reuse": {"admissible": False}}
+        native.write_json(directory / "receipt.json", receipt)
+        return directory
+
     def test_exact_fresh_target_projection(self):
         full = self.bundle("full")
         target = self.bundle("target", lib=True)
@@ -98,6 +202,22 @@ class QualificationTests(unittest.TestCase):
         self.assertFalse(result["reuse"]["admissible"])
         with self.assertRaisesRegex(ValueError, "case identity"):
             qualify.target_parity(self.root, full, self.bundle("different", lib=True, case="another"))
+
+    def test_exact_fresh_test_case_projection(self):
+        full = self.bundle_with_case_filter("full")
+        target = self.bundle_with_case_filter("target", filtered=True)
+        result = qualify.target_parity(self.root, full, target)
+        self.assertEqual(result["scope"]["test_cases"], ["alpha", "gamma"])
+        self.assertEqual(result["counts"], {"full_passed": 3, "target_passed": 1,
+                                            "outside_target": 2, "target_ignored": 1})
+        self.assertFalse(result["reuse"]["admissible"])
+
+    def test_target_parity_rejects_new_filtered_active_case(self):
+        full = self.bundle_with_case_filter("full-with-new-case", extra_active=True)
+        target = self.bundle_with_case_filter("target-with-new-filtered-case", filtered=True,
+                                              extra_active=True)
+        with self.assertRaisesRegex(ValueError, "complete target inventory differs from reviewed baseline"):
+            qualify.target_parity(self.root, full, target)
 
     def test_native_context_or_candidate_mismatch(self):
         full = self.bundle("full")

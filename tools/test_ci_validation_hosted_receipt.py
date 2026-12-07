@@ -2,6 +2,8 @@
 
 import contextlib
 import io
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -10,6 +12,12 @@ import ci_validation_hosted_receipt as hosted
 
 
 class HostedReceiptTests(unittest.TestCase):
+    def test_hosted_helper_exposes_only_full_package_receipt_phases(self):
+        with mock.patch.object(hosted.sys, "argv", ["ci_validation_hosted_receipt.py", "plan-mode"]), \
+             mock.patch.object(hosted.argparse.ArgumentParser, "error", side_effect=ValueError("invalid phase")):
+            with self.assertRaisesRegex(ValueError, "invalid phase"):
+                hosted.main()
+
     def test_exact_existing_command_shapes(self):
         for platform, prefix, extra in (
             ("ubuntu-latest", ["xvfb-run", "-a"], []),
@@ -42,6 +50,73 @@ class HostedReceiptTests(unittest.TestCase):
                 ):
                     with self.subTest(changed=changed), self.assertRaises(ValueError):
                         hosted.route(Path("."), env | changed)
+
+    def test_begin_captures_one_integrity_bound_tracked_file_census(self):
+        with tempfile.TemporaryDirectory(prefix="keld hosted tracked census ") as temporary:
+            root = Path(temporary).resolve()
+            directory = root / "target" / "hosted"
+            candidate = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
+            record = {"schema": hosted.SCHEMA, "candidate": candidate, "packages": ["one"],
+                      "platform": "ubuntu-latest", "architecture": "arm64",
+                      "existing_route": {"KELD_CI_PACKAGES": ["one"],
+                                         "KELD_CI_UBUNTU_PACKAGES": ["one"]},
+                      "origin": {}, "required_check_authority": False,
+                      "reuse": {"admissible": False}}
+            environment = {}
+            with mock.patch.object(hosted, "route", side_effect=lambda *_: dict(record)), \
+                 mock.patch.object(hosted.build_inputs, "tracked_names",
+                                   return_value={"z.rs", "a.rs"}) as enumerate_tracked, \
+                 mock.patch.object(hosted.native, "candidate", return_value=candidate) as observe_candidate, \
+                 mock.patch.object(hosted.native, "capture",
+                                   side_effect=["cargo-nextest 0.9.149 (fixture)",
+                                                "rustc 1.99.1 (fixture)"]):
+                hosted.begin(root, directory, environment)
+                enumerate_tracked.assert_called_once_with(root)
+                observe_candidate.assert_called_once_with(root)
+
+            with mock.patch.object(hosted, "route", side_effect=lambda *_: dict(record)), \
+                 mock.patch.object(hosted.native, "digest",
+                                   side_effect=AssertionError("tracked snapshot was re-read")):
+                checked, tracked = hosted.checked_route(root, directory, environment)
+
+            snapshot = hosted.read(directory / "tracked-files.json")
+            self.assertEqual(snapshot, {"schema": hosted.TRACKED_SCHEMA,
+                                        "candidate": candidate, "paths": ["a.rs", "z.rs"]})
+            digest = hosted.native.digest(directory / "tracked-files.json")
+            self.assertEqual(checked["tracked_files_sha256"], digest)
+            self.assertEqual(tracked, {"a.rs", "z.rs"})
+            self.assertEqual(hosted.read(directory / "tools.json")["tracked_files_sha256"], digest)
+
+            snapshot["paths"].append("late-reader.rs")
+            (directory / "tracked-files.json").write_text(
+                json.dumps(snapshot), encoding="utf-8")
+            with mock.patch.object(hosted, "route", side_effect=lambda *_: dict(record)), \
+                 self.assertRaisesRegex(ValueError, "tracked-file snapshot"):
+                hosted.checked_route(root, directory, environment)
+
+            snapshot["paths"] = ["../escape"]
+            (directory / "tracked-files.json").write_text(json.dumps(snapshot), encoding="utf-8")
+            rebound = hosted.native.digest(directory / "tracked-files.json")
+            route_record = hosted.read(directory / "route.json")
+            route_record["tracked_files_sha256"] = rebound
+            (directory / "route.json").write_text(json.dumps(route_record), encoding="utf-8")
+            tools = hosted.read(directory / "tools.json")
+            tools["tracked_files_sha256"] = rebound
+            (directory / "tools.json").write_text(json.dumps(tools), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "tracked-file snapshot"):
+                hosted.tracked_snapshot(directory, route_record)
+
+    def test_finish_revalidates_the_begin_time_census_against_git_index_once(self):
+        record = {"packages": ["one"], "platform": "ubuntu-latest",
+                  "candidate": {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}}
+        with mock.patch.object(hosted, "checked_route", return_value=(record, {"one.rs"})), \
+             mock.patch.object(hosted.build_inputs, "tracked_names",
+                               return_value={"one.rs", "late-reader.rs"}) as enumerate_tracked, \
+             mock.patch.object(hosted.native, "candidate") as observe_candidate:
+            with self.assertRaisesRegex(ValueError, "final Git index"):
+                hosted.finish(Path("."), Path("hosted"), {})
+        enumerate_tracked.assert_called_once_with(Path("."))
+        observe_candidate.assert_not_called()
 
     def test_chunked_log_records_are_integrity_checked_not_reuse_evidence(self):
         value = {"sample": "x" * 9000, "reuse": {"admissible": False}}

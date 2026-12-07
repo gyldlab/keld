@@ -133,7 +133,8 @@ class HostedObservationTests(unittest.TestCase):
             root = Path(temporary)
             run = {"id": 10, "run_attempt": 1, "event": "pull_request",
                    "status": "completed", "conclusion": "success", "head_sha": "d" * 40,
-                   "pull_requests": [{"base": "a" * 40, "head": "d" * 40}]}
+                   "pull_requests": [{"base": {"sha": "a" * 40},
+                                      "head": {"sha": "d" * 40}}]}
             jobs = [
                 {"id": 1, "name": "change router", "status": "completed", "conclusion": "success"},
                 {"id": 2, "name": "clippy + test (windows-latest)", "status": "completed",
@@ -157,6 +158,12 @@ class HostedObservationTests(unittest.TestCase):
                 self.assertEqual(report["status"], "matched")
                 self.assertFalse(report["execution_receipt"])
                 self.assertEqual(report["observed_native_jobs"]["windows-latest"]["reported_passed"], 3)
+                run["head_sha"] = "f" * 40
+                (root / "run.json").write_text(json.dumps(run), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "source head disagrees"):
+                    hosted.observe_completed_pr(root, root)
+                run["head_sha"] = "d" * 40
+                (root / "run.json").write_text(json.dumps(run), encoding="utf-8")
                 path.write_text(self.ordinary_log().replace("ordinary keld-host", "keld-host ordinary"),
                                 encoding="utf-8")
                 self.assertEqual(hosted.observe_completed_pr(root, root)["status"], "different")
@@ -166,6 +173,10 @@ class HostedObservationTests(unittest.TestCase):
                 jobs[1]["run_attempt"] = 2
                 (root / "jobs.jsonl").write_text("\n".join(json.dumps(job) for job in jobs), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "different run, attempt or source head"):
+                    hosted.observe_completed_pr(root, root)
+                run["pull_requests"][0]["head"] = "d" * 40
+                (root / "run.json").write_text(json.dumps(run), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "exact PR source"):
                     hosted.observe_completed_pr(root, root)
 
 

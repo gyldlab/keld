@@ -9,6 +9,7 @@ ignored tests, and successful retries are deliberately outside this contract.
 """
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -16,6 +17,10 @@ import sys
 import xml.etree.ElementTree as ET
 
 SCHEMA = "keld.ci-validation-outcomes/v1"
+TARGET_INVENTORY_SCHEMA = "keld.nextest-target-inventory/v1"
+TARGET_INVENTORY_NEXTTEST_VERSION = "0.9.149"
+TARGET_INVENTORY_PROFILE = "ci"
+TARGET_INVENTORY_PLATFORMS = ("ubuntu-latest", "macos-latest", "windows-latest")
 
 
 def _object(pairs):
@@ -88,6 +93,72 @@ def inventory_details(data):
     """
     data = _inventory_json(data)
     return data, _inspect_inventory(data)
+
+
+def target_inventory_record(data, *, package, target, platform, nextest_version):
+    """Return the canonical full-target identities and ignored dispositions.
+
+    `filter-match` is deliberately excluded: a filtered execution still carries
+    the complete native case inventory, while its selected subset is a separate
+    execution contract. Keep this record in preflight evidence so its digest is
+    independently inspectable rather than retaining only aggregate counts.
+    """
+    raw = _inventory_json(data)
+    if (not isinstance(package, str) or not package
+            or not isinstance(target, dict) or set(target) != {"kind", "name"}
+            or target["kind"] not in ("lib", "test")
+            or not isinstance(target["name"], str) or not target["name"]
+            or platform not in TARGET_INVENTORY_PLATFORMS
+            or nextest_version != TARGET_INVENTORY_NEXTTEST_VERSION):
+        raise ValueError("invalid reviewed target inventory identity")
+    suites = raw.get("rust-suites")
+    if not isinstance(suites, dict):
+        raise ValueError("missing target inventory suites")
+    matched = []
+    cases = []
+    for binary_id, suite in suites.items():
+        if (not isinstance(suite, dict) or suite.get("binary-id") != binary_id
+                or not isinstance(suite.get("testcases"), dict)):
+            raise ValueError("malformed target inventory suite")
+        if (suite.get("package-name"), suite.get("kind"), suite.get("binary-name")) != (
+                package, target["kind"], target["name"]):
+            continue
+        if suite.get("status") != "listed":
+            raise ValueError("reviewed target suite is not fully listed")
+        matched.append({"binary_id": binary_id, "binary_name": suite["binary-name"],
+                        "kind": suite["kind"], "package_name": suite["package-name"]})
+        for test_name, case in suite["testcases"].items():
+            _identifier(test_name, "target test name")
+            if (not isinstance(case, dict) or case.get("kind") != "test"
+                    or type(case.get("ignored")) is not bool):
+                raise ValueError("malformed reviewed target test case")
+            cases.append({"binary_id": binary_id, "test_name": test_name,
+                          "disposition": "ignored" if case["ignored"] else "selected"})
+    if len(matched) != 1 or len(suites) != 1 or not cases:
+        raise ValueError("reviewed target inventory must contain exactly one nonempty suite")
+    matched.sort(key=lambda row: row["binary_id"])
+    cases.sort(key=lambda row: (row["binary_id"], row["test_name"]))
+    record = {"schema": TARGET_INVENTORY_SCHEMA, "nextest_version": nextest_version,
+              "profile": TARGET_INVENTORY_PROFILE, "platform": platform,
+              "package": package, "target": dict(target), "suites": matched, "cases": cases}
+    return record
+
+
+def target_inventory(data, *, package, target, platform, nextest_version):
+    """Return the canonical full-target case count and SHA-256 digest."""
+    summary, _ = target_inventory_details(data, package=package, target=target,
+                                          platform=platform, nextest_version=nextest_version)
+    return summary
+
+
+def target_inventory_details(data, *, package, target, platform, nextest_version):
+    """Return the digest summary and full canonical evidence record."""
+    record = target_inventory_record(data, package=package, target=target,
+                                     platform=platform, nextest_version=nextest_version)
+    encoded = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                         allow_nan=False).encode("ascii")
+    return ({"case_count": len(record["cases"]),
+             "sha256": hashlib.sha256(encoded).hexdigest()}, record)
 
 
 def _inspect_inventory(data):
