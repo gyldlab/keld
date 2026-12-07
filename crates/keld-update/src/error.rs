@@ -514,10 +514,7 @@ impl fmt::Display for UpdateError {
                 "KELD-UPDATE-009: {} BLAKE3 mismatch: expected `{expected}`, computed `{actual}`. Discard the candidate and fetch the signed full artifact again.",
                 domain.as_str()
             ),
-            Self::ArtifactProcessing { stage, detail } => write!(
-                f,
-                "KELD-UPDATE-010: full-artifact {stage} failed ({detail}). Preserve the current installation, repair the stream or staging sink, and retry."
-            ),
+            Self::ArtifactProcessing { stage, detail } => fmt_artifact_error(f, stage, detail),
             Self::ArchiveInvalid { detail } => write!(
                 f,
                 "KELD-UPDATE-011: verified full-package bytes are not a canonical Windows v0 archive ({detail}). Discard the candidate and publish a canonical package signed by the release key."
@@ -552,6 +549,13 @@ fn fmt_binding_error(
         f,
         "KELD-UPDATE-018: installed executable {step} refused ({detail}). {}",
         image.binding_fix()
+    )
+}
+
+fn fmt_artifact_error(f: &mut fmt::Formatter<'_>, stage: &str, detail: &str) -> fmt::Result {
+    write!(
+        f,
+        "KELD-UPDATE-010: full-artifact {stage} failed ({detail}). Preserve the current installation, repair the stream or staging sink, and retry."
     )
 }
 
