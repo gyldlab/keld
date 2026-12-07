@@ -259,6 +259,60 @@ fn report_rejects_changed_verdicts_even_with_recomputed_scores() {
     }
 }
 
+/// Each source-identity field must match the frozen evidence even when the
+/// replacement records are schema-valid and preserve the entire scoreboard.
+#[test]
+fn report_rejects_changed_source_identities_even_with_recomputed_scores() {
+    let corpus = corpus();
+    let canonical = published_boards(&corpus);
+    assert_eq!(
+        render_report_from(&corpus, &canonical)
+            .expect("canonical report")
+            .as_bytes(),
+        REPORT_MD
+    );
+    let alternatives = [
+        ("/artifact/sha256", format!("sha256:{}", "1".repeat(64))),
+        ("/revisions/keld", "1".repeat(40)),
+        ("/revisions/bun", "1.4.3+111111111".to_owned()),
+        (
+            "/revisions/engine",
+            format!("headless-lifecycle-conformance@{}", "1".repeat(40)),
+        ),
+        ("/evidence_uri", format!("sha256:{}", "2".repeat(64))),
+    ];
+    let mut accepted = Vec::new();
+    for (field, replacement) in alternatives {
+        let mut boards = canonical.clone();
+        for (record, bytes) in boards[0].records.iter_mut().zip(PUBLISHED[0].evidence) {
+            let mut data: serde_json::Value =
+                serde_json::from_slice(bytes).expect("canonical evidence JSON");
+            let value = data.pointer_mut(field).expect("source identity field");
+            assert_ne!(value.as_str(), Some(replacement.as_str()), "{field}");
+            *value = serde_json::Value::String(replacement.clone());
+            *record = parse_evidence(&serde_json::to_vec(&data).expect("changed evidence JSON"))
+                .expect("changed evidence remains schema-valid");
+        }
+        boards[0].board = score(
+            corpus.denominator(),
+            &boards[0].records,
+            V0_FROZEN.records_as_of,
+        )
+        .expect("score changed records");
+        assert_eq!(
+            boards[0].board, canonical[0].board,
+            "control must preserve scoreboard: {field}"
+        );
+        if render_report_from(&corpus, &boards).is_some() {
+            accepted.push(field);
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "frozen report accepted altered source identity fields: {accepted:?}"
+    );
+}
+
 /// gh566 C7: the one profile every board shares, rendered through `as_str`. `None`
 /// when any board has no single profile or two boards disagree.
 fn authority_line(boards: &[Scoreboard]) -> Option<&'static str> {
@@ -295,8 +349,9 @@ fn render_report() -> String {
 /// Renders the report over exactly the published platforms, in canonical
 /// platform/architecture order. Refuse missing, extra or misordered rows and
 /// boards without one shared authority profile (gh566 C7). The fixed cell rows
-/// and explanatory prose require the published operation/verdict pairs; the
-/// authority profile remains independently derived from the supplied boards.
+/// and explanatory prose require the published operation/verdict pairs and
+/// source identities; the authority profile remains independently derived
+/// from the supplied boards.
 fn render_report_from(corpus: &Corpus, boards: &[PlatformBoard]) -> Option<String> {
     if boards.len() != PUBLISHED.len()
         || !boards
@@ -316,6 +371,8 @@ fn render_report_from(corpus: &Corpus, boards: &[PlatformBoard]) -> Option<Strin
                     && board.records.iter().zip(&frozen).all(|(record, expected)| {
                         record.operation() == expected.operation()
                             && record.result() == expected.result()
+                            && record.artifact() == expected.artifact()
+                            && record.revisions() == expected.revisions()
                     })
                     && board.records.iter().all(|record| {
                         record.artifact().platform == published.platform
