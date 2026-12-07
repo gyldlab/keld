@@ -389,7 +389,9 @@ fn recovery_registry_marks_reserved_build_and_bulk_transports_unavailable() {
         .expect("invalid container or writer read-back failure");
     assert!(
         pack.fix.contains("writer reports a read-back")
-            && pack.fix.contains("discard its output and report a Keld build defect")
+            && pack
+                .fix
+                .contains("discard its output and report a Keld build defect")
             && !pack.fix.contains("KELD-PACK-012"),
         "PACK-011 must include the writer self-check remedy: {}",
         pack.fix
