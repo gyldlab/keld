@@ -431,7 +431,8 @@ ignored case, or an active reviewed case becoming ignored is a hard refusal. A r
 refusal, even when sibling cases remain active. A previously ignored case becoming active requires the full package route.
 
 For local reviewed-target execution, create a fresh target archive without a case filter. Discover and execute that same archive with the same
-exact-case filter, or without a filter for a whole-target reader. Verify the complete native inventory before dispatch, reconcile the selected
+exact-case filter, or without a filter for a whole-target reader or fully owned integration target. Full inventory and disposition verification
+remain required in both cases. Verify the complete native inventory before dispatch, reconcile the selected
 cases against the fresh outcome report, and bind the archive digest to the receipt. Recheck the archive and checkout identity after execution.
 These checks do not establish a hermetic source or runtime snapshot. No partial target run may be reported as a successful complete plan.
 

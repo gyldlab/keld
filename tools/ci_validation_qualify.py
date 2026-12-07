@@ -192,8 +192,10 @@ def selection(invocation):
                 or not family_ignored.issubset(family_cases)
                 or family_ignored != family_cases & target_ignored):
             raise ValueError("reviewed target family or reader disposition disagrees with invocation")
-        if test_cases is None and not required_test_cases:
-            raise ValueError("whole-target inventory qualification requires reviewed reader cases")
+        if (test_cases is None and not required_test_cases
+                and (len(family_cases) != baseline["case_count"]
+                     or not target_ignored.issubset(family_cases))):
+            raise ValueError("whole-target qualification requires complete family or reviewed reader cases")
         target = reviewed["target"]
     return {"package": package, "target": target, "locked": locked,
             "xvfb": bool(prefix), "allow_empty": allow_empty,
@@ -237,10 +239,10 @@ def observation(root: Path, directory: Path):
             platform=reviewed["platform"], nextest_version=native.NEXTEST_VERSION)
         if observed != reviewed["baseline"]:
             raise ValueError("complete target inventory differs from reviewed baseline")
-        if (not set(scope["required_test_cases"]).issubset(selected_names)
+        if (not (set(reviewed["family_test_cases"]) - set(reviewed["family_ignored_test_cases"])).issubset(selected_names)
+                or not set(reviewed["family_ignored_test_cases"]).issubset(ignored_names)
                 or ignored_names != set(reviewed["target_ignored_test_cases"])
-                or (scope["test_cases"] is not None
-                    and (set(reviewed["family_test_cases"]) & filtered_names))):
+                or set(reviewed["family_test_cases"]) & filtered_names):
             raise ValueError("reviewed family or reader case disposition differs from native inventory")
     context = {key: invocation[key] for key in CONTEXT_FIELDS}
     context["build_platforms"] = {key: raw["rust-build-meta"].get(key)
