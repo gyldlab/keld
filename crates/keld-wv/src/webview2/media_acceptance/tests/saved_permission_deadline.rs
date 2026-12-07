@@ -33,6 +33,7 @@ fn with_engine(
     std::fs::create_dir_all(root.parent().expect("fixture has a parent")).map_err(failure)?;
     std::fs::create_dir(&root).map_err(failure)?;
     println!("KELD_PERMISSION_DEADLINE_ROOT {}", root.display());
+    let mut release_proved = false;
     let result = (|| {
         let profile = EphemeralProfile::from_host_random([88; 32])?;
         let mut engine =
@@ -43,6 +44,7 @@ fn with_engine(
             .send(crate::AppWindowCommand::Quit)
             .map_err(failure)?;
         let release = run_renderer_until_quit(engine, receiver, mpsc::channel().0);
+        release_proved = release.is_ok();
         if let Err(error) = &release {
             eprintln!("KELD_PERMISSION_RELEASE_ERROR {error}");
         }
@@ -50,6 +52,10 @@ fn with_engine(
         // original product verdict with a secondary fixture failure.
         observed.and(release)
     })();
+    // Retain the logged fixture root if the browser may still own it.
+    if !release_proved {
+        return result;
+    }
     let cleanup = std::fs::remove_dir_all(&root).map_err(failure);
     match &cleanup {
         Ok(()) => println!("KELD_PERMISSION_DEADLINE_CLEANED {}", root.display()),
