@@ -135,7 +135,10 @@ forged non-execution code, and require Unknown with no replay. An admission/writ
 not a transaction outcome. A later explicit retry requires either a terminal/fenced old
 effect owner plus authoritative negative outcome, or concurrency-safe durable deduplication
 for the same operation key. A status read of “absent” alone is insufficient.
-GH1095 remains a draft dependency direction, not evidence that this mapping is implemented.
+Merged GH-1095 specifies `KELD-WV-011` as “Not sent, not retryable as is” for
+renderer requests refused before a Host write. That is distinct from native-service
+Unknown in this criterion. Neither permits automatic resend. Merging the
+specification does not prove that this criterion is implemented.
 
 ### AC-7
 
