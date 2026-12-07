@@ -63,7 +63,7 @@ relative subresource request. No further broad loader matrix is a prerequisite; 
 - **When:** The original renderer requests its resource.
 - **Then:** Original pinned renderer/assets/preload yield actual `dia.txt` XHR 200–299, exact 95,821 bytes/hash, and a natural original caller; no injected initiating request
 - **Negative control:**
-  - **Single fault:** Apply one of the existing mutations described in Expected RED, in isolation.
+  - **Single fault:** Apply one of the two R02 controls in the [delivery test plan](delivery.md#7-test-plan--evidence), in isolation.
   - **At-risk precondition:** The pinned original renderer, assets, and preload.
   - **Expected RED:** With either mutation, the observer remains alive and records no successful original `dia.txt` XHR (HTTP 200–299 with the exact byte count and hash). Status 0 still counts as an issued XHR, not a successful response. The later `rendererReq/isFullscreen` bridge request is not the success criterion for this control.
 
