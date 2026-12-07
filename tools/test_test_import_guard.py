@@ -57,6 +57,13 @@ class TestDiffGuard(unittest.TestCase):
         head = self.commit()
         self.assertEqual([(EXISTING, 2)], guard.violations(self.repo, base, head))
 
+    def test_non_lf_whitespace_keeps_git_line_numbers(self):
+        self.put(EXISTING, "\x0b\n")
+        base = self.commit()
+        self.put(EXISTING, "\x0b\nuse super::*;\n")
+        head = self.commit()
+        self.assertEqual([(EXISTING, 2)], guard.violations(self.repo, base, head))
+
     def test_visibility_qualified_globs_are_rejected_on_added_lines(self):
         self.put(PRODUCTION, "pub fn example() {}\n")
         base = self.commit()

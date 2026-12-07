@@ -376,7 +376,8 @@ def violations(repo, base, head):
         prior = git(repo, "show", merge_base + ":" + path).decode("utf-8") if status == "M" else ""
         masked = masked_code(content)
         changed = added_lines(diff) - trivia_only_changed_lines(diff, prior, content)
-        code_lines = masked.splitlines()
+        # Git hunks and the import scanner count only LF line breaks.
+        code_lines = masked.split("\n")
         for lines, _identity in glob_imports(masked):
             for line in sorted(lines & changed):
                 if code_lines[line - 1].strip():
