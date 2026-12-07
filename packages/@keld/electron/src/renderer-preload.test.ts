@@ -99,15 +99,18 @@ async function captureCreateRequest(
       listener.stop(true);
     };
     const roleScript = join(import.meta.dir, "renderer-preload.test-role.ts");
-    const role = Bun.spawn([process.execPath, roleScript, JSON.stringify(options)], {
-      env: {
-        ...process.env,
-        KELD_APP_LINK: `${endpoint}#${TOKEN_HEX}`,
-        KELD_NATIVE_WINDOW_FACADE: "1",
+    const role = Bun.spawn(
+      [process.execPath, roleScript, JSON.stringify(options)],
+      {
+        env: {
+          ...process.env,
+          KELD_APP_LINK: `${endpoint}#${TOKEN_HEX}`,
+          KELD_NATIVE_WINDOW_FACADE: "1",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
       },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    );
     let roleExited = false;
     stopRole = async () => {
       if (!roleExited) {
