@@ -44,7 +44,10 @@ function probe(name: string, register: () => unknown): void {
 const named = (electron as unknown as { session?: SessionLike }).session;
 const defaultExport = (electron as unknown as { default?: object }).default;
 // A linked binding with value undefined is not an absent export.
-marker("SESSION_NAMED", Object.hasOwn(electron, "session") ? "present" : "absent");
+marker(
+  "SESSION_NAMED",
+  Object.hasOwn(electron, "session") ? "present" : "absent",
+);
 marker(
   "SESSION_DEFAULT",
   defaultExport !== undefined && Reflect.has(defaultExport, "session")
