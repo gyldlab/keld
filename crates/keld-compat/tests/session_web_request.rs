@@ -13,7 +13,8 @@
 //!
 //! Negative control: a stub `session.defaultSession.webRequest` in the fixture whose two
 //! methods return `undefined` makes both tests fail at their `threw:TypeError` assertion
-//! (the marker then reads `returned:undefined`). A fixture that exits non-zero, prints a
+//! (the marker then reads `returned:undefined`). A present binding whose value is
+//! `undefined` also fails the export assertion. A fixture that exits non-zero, prints a
 //! marker twice or omits one fails closed.
 
 #![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are assertion oracles
@@ -97,12 +98,12 @@ fn web_request_on_before_request_file_url_filter_today_no_session_export_registr
     let markers = Markers::observe();
     assert_eq!(
         markers.one("SESSION_NAMED"),
-        "undefined",
+        "absent",
         "the facade exports no `session` binding yet (GH-553)"
     );
     assert_eq!(
         markers.one("SESSION_DEFAULT"),
-        "undefined",
+        "absent",
         "the default export carries no `session` yet (GH-553)"
     );
     assert_eq!(
@@ -119,7 +120,7 @@ fn web_request_on_headers_received_today_no_session_export_registration_throws_t
     let markers = Markers::observe();
     assert_eq!(
         markers.one("SESSION_NAMED"),
-        "undefined",
+        "absent",
         "the facade exports no `session` binding yet (GH-553)"
     );
     assert_eq!(
