@@ -2,6 +2,8 @@
 use super::observer::Observation;
 use crate::support::EVENT_DEADLINE;
 use crate::support::control::wait_child_output_observing;
+use std::any::Any;
+use std::io::{self, Write as _};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::process::{Child, Output};
 use std::sync::atomic::Ordering;
@@ -44,17 +46,28 @@ fn wait_with_deadline(
             // 0 = no completed HTTP /quit routed; 1 = routed but not replied;
             // 2 = observer write returned, not proof the Bun client read it.
             // Never emit HTTP bodies, paths, tokens, or raw host stderr.
-            eprintln!(
-                "KELD_KEL140_PUBLIC_QUIT_PHASE launch={launch} independent_release_sent={independent_release_sent} observer_stage_while_host_live={stage_while_host_live}"
-            );
-            resume_unwind(original);
+            resume_after_report(original, || {
+                writeln!(
+                    io::stderr().lock(),
+                    "KELD_KEL140_PUBLIC_QUIT_PHASE launch={launch} independent_release_sent={independent_release_sent} observer_stage_while_host_live={stage_while_host_live}"
+                )
+            });
         }
     }
 }
 
+fn resume_after_report(
+    original: Box<dyn Any + Send>,
+    report: impl FnOnce() -> io::Result<()>,
+) -> ! {
+    // A diagnostic I/O failure must not replace the original test failure.
+    let _ = report();
+    resume_unwind(original);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Observation, wait_with_deadline};
+    use super::{Observation, resume_after_report, wait_with_deadline};
     use crate::support::EVENT_DEADLINE;
     use crate::support::control::wait_child_output;
     use crate::support::process::process_exists;
@@ -69,6 +82,23 @@ mod tests {
     const CHILD_STAGE: &str = "KELD_KEL140_DIAGNOSTIC_STAGE";
     const CHILD_SELECTOR: &str =
         "public_fs::quit_diagnostics::tests::native_parked_public_quit_child";
+
+    #[test]
+    fn diagnostic_write_failure_preserves_original_panic() {
+        let mut attempted = false;
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            resume_after_report(Box::new("original Quit failure"), || {
+                attempted = true;
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            });
+        }))
+        .expect_err("the original Quit failure must still unwind");
+        assert!(attempted, "the diagnostic write must still be attempted");
+        assert_eq!(
+            caught.downcast_ref::<&str>(),
+            Some(&"original Quit failure")
+        );
+    }
 
     /// An actual child test process owns the parked native child and TCP peer;
     /// its stdout/stderr bytes are independent of this test's expectations.
