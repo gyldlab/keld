@@ -2,7 +2,7 @@
 
 mod markdown_paths;
 
-use markdown_paths::is_markdown_path;
+use markdown_paths::{MARKDOWN_EXTENSIONS, is_markdown_path};
 
 use std::env;
 use std::fs;
@@ -125,6 +125,27 @@ fn git_output(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
+// Git's NUL-delimited paths can contain arbitrary bytes on Unix. Only
+// malformed paths that would be Markdown should fail document discovery.
+fn markdown_git_path(path: &[u8]) -> Result<Option<&str>, std::str::Utf8Error> {
+    match std::str::from_utf8(path) {
+        Ok(path) => Ok(is_markdown_path(Path::new(path)).then_some(path)),
+        Err(error) => {
+            let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or_default();
+            let markdown = name
+                .iter()
+                .rposition(|&byte| byte == b'.')
+                .filter(|&dot| dot != 0)
+                .is_some_and(|dot| {
+                    MARKDOWN_EXTENSIONS
+                        .iter()
+                        .any(|extension| name[dot + 1..].eq_ignore_ascii_case(extension.as_bytes()))
+                });
+            if markdown { Err(error) } else { Ok(None) }
+        }
+    }
+}
+
 fn blob_at_revision(root: &Path, revision: &str, path: &str) -> Result<String, String> {
     let spec = format!("{revision}:{path}");
     let bytes = git_output(root, &["show", &spec])?;
@@ -162,20 +183,19 @@ fn changed_mermaid_inputs(root: &Path, base: &str, head: &str) -> Result<bool, S
         let path = fields.get(index).ok_or_else(|| {
             "KELD-DOCS005: changed Mermaid path is missing from the Git diff".to_owned()
         })?;
-        let path = std::str::from_utf8(path).map_err(|error| {
-            format!("KELD-DOCS005: changed Markdown path is not UTF-8: {error}")
-        })?;
         index += 1;
 
         // A changed optional nested checkout can contribute Markdown that is
         // outside this repository's tree; its full render input set is not
         // represented by ordinary root-level blob comparisons.
-        if path == "docs/research" {
+        if *path == b"docs/research" {
             return Ok(true);
         }
-        if !is_markdown_path(Path::new(path)) {
+        let Some(path) = markdown_git_path(path).map_err(|error| {
+            format!("KELD-DOCS005: changed Markdown path is not UTF-8: {error}")
+        })? else {
             continue;
-        }
+        };
 
         if status == "T" {
             return Ok(true);
@@ -367,16 +387,11 @@ fn tracked_markdown(root: &Path) -> Result<Vec<PathBuf>, String> {
             output.status
         ));
     }
-    let stdout = String::from_utf8(output.stdout).map_err(|error| {
+    let mut files = discover_markdown(root, &output.stdout).map_err(|error| {
         format!(
             "KELD-DOCS005: tracked Markdown path output is not UTF-8: {error}. Rename the path to UTF-8, then rerun `just mermaid-check`."
         )
     })?;
-    let mut files: Vec<PathBuf> = stdout
-        .split('\0')
-        .filter(|relative| !relative.is_empty() && is_markdown_path(Path::new(relative)))
-        .map(|relative| root.join(relative))
-        .collect();
     files.sort();
     Ok(files)
 }
@@ -406,14 +421,17 @@ fn untracked_markdown(root: &Path) -> Result<Vec<PathBuf>, String> {
             output.status
         ));
     }
-    let stdout = String::from_utf8(output.stdout).map_err(|error| {
+    discover_markdown(root, &output.stdout).map_err(|error| {
         format!("KELD-DOCS005: untracked Markdown path output is not UTF-8: {error}")
-    })?;
-    Ok(stdout
-        .split('\0')
-        .filter(|relative| !relative.is_empty() && is_markdown_path(Path::new(relative)))
-        .map(|relative| root.join(relative))
-        .collect())
+    })
+}
+
+fn discover_markdown(root: &Path, output: &[u8]) -> Result<Vec<PathBuf>, std::str::Utf8Error> {
+    output
+        .split(|&byte| byte == 0)
+        .filter_map(|path| markdown_git_path(path).transpose())
+        .map(|path| path.map(|relative| root.join(relative)))
+        .collect()
 }
 
 fn check_files(files: Vec<PathBuf>) -> Result<usize, String> {
@@ -476,16 +494,15 @@ fn working_tree_mermaid_inputs(root: &Path, base: &str) -> Result<bool, String> 
         let path = fields.get(index).ok_or_else(|| {
             "KELD-DOCS005: changed Mermaid path is missing from the Git diff".to_owned()
         })?;
-        let path = std::str::from_utf8(path).map_err(|error| {
-            format!("KELD-DOCS005: changed Markdown path is not UTF-8: {error}")
-        })?;
         index += 1;
-        if path == "docs/research" {
+        if *path == b"docs/research" {
             return Ok(true);
         }
-        if !is_markdown_path(Path::new(path)) {
+        let Some(path) = markdown_git_path(path).map_err(|error| {
+            format!("KELD-DOCS005: changed Markdown path is not UTF-8: {error}")
+        })? else {
             continue;
-        }
+        };
         if status == "T" {
             return Ok(true);
         }
@@ -537,12 +554,11 @@ fn working_tree_mermaid_inputs(root: &Path, base: &str) -> Result<bool, String> 
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
     {
-        let path = std::str::from_utf8(path).map_err(|error| {
+        let Some(path) = markdown_git_path(path).map_err(|error| {
             format!("KELD-DOCS005: untracked Markdown path is not UTF-8: {error}")
-        })?;
-        if !is_markdown_path(Path::new(path)) {
+        })? else {
             continue;
-        }
+        };
         let file = root.join(path);
         let metadata = match fs::symlink_metadata(&file) {
             Ok(metadata) => metadata,
@@ -1165,6 +1181,26 @@ flowchart LR
         fs::remove_dir_all(&root).expect("remove isolated fixture");
 
         assert_eq!(result.expect("root and docs fixtures must pass"), 2);
+    }
+
+    #[test]
+    fn git_path_discovery_requires_utf8_only_for_markdown() {
+        for path in [
+            b"".as_slice(),
+            b"guide-\xff.bin",
+            b"docs/research/\xff.bin",
+            b"\xff/.md",
+        ] {
+            assert_eq!(super::markdown_git_path(path).unwrap(), None);
+        }
+        for path in [b"guide.MdX".as_slice(), b".hidden.Md", b"..md"] {
+            assert_eq!(
+                super::markdown_git_path(path).unwrap().unwrap().as_bytes(),
+                path
+            );
+        }
+        assert!(super::markdown_git_path(b"guide-\xff.MdX").is_err());
+        assert!(super::markdown_git_path(b"docs/research/\xff.md").is_err());
     }
 
     #[test]
