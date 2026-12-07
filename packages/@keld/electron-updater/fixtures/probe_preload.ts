@@ -9,6 +9,9 @@
  * probe cannot pass the suite; a Bun release that drops one of these entry
  * points shrinks `covers`, which the suite also asserts.
  */
+// Initialize the fixture's report stream before replacing the observed entry points.
+await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
+
 const counts = new Map<string, number>();
 const covers: string[] = [];
 /** Entry points that exist but cannot be replaced on this Bun; reported, not hidden. */
@@ -64,6 +67,20 @@ patchAll(Bun, "Bun", [
   "spawnSync",
   "write",
 ]);
+
+// Patch only the BunFile methods exercised by the probe's self-check.
+const bunFilePrototype: object = Object.getPrototypeOf(Bun.file(import.meta.path));
+for (const key of ["write", "writer"]) {
+  const label = `BunFile.${key}`;
+  try {
+    patch(bunFilePrototype, key, label);
+  } catch {
+    // The uncovered list records a method that cannot be replaced.
+  }
+  if (!covers.includes(label) && !uncovered.includes(label)) {
+    uncovered.push(label);
+  }
+}
 
 const net = builtin("node:net");
 patchAll(net, "net", ["connect", "createConnection"]);

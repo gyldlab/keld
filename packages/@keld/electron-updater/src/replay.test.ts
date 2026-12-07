@@ -1,8 +1,8 @@
 /**
  * GH-491 spec §3 criteria 2 and 10: the import-time and replayed-sequence I/O
  * contract, and the draw.io boot sequence in its three environments. Each case
- * runs a fixture child under `fixtures/probe_preload.ts`, which replaces every
- * network, Worker, child-process and file-write entry point with a recorder that
+ * runs a fixture child under `fixtures/probe_preload.ts`, which replaces the listed
+ * network, Worker, child-process and file-write entry points with recorders that
  * throws; `probe_self_check.ts` proves the probe sees real calls through the
  * import forms production code uses. The child's environment is built
  * explicitly: `DRAWIO_DISABLE_UPDATE` and `GH491_PACKAGED` are deleted, then set
@@ -32,6 +32,8 @@ const PROBE_COVERS = [
   "Bun.spawn",
   "Bun.spawnSync",
   "Bun.write",
+  "BunFile.write",
+  "BunFile.writer",
   "net.connect",
   "net.createConnection",
   "net.Socket.connect",
@@ -170,12 +172,15 @@ test("electron-updater.probe.self-check: the refusing probe observes fetch, an E
     "fs.writeFileSync": 1,
     "child_process.spawnSync": 1,
     "Bun.connect": 1,
+    "BunFile.write": 1,
+    "BunFile.writer": 1,
     Worker: 1,
   });
   expect(run.probe.uncovered).toEqual([]);
   expect(run.probe.covers).toEqual(PROBE_COVERS);
   expect(run.result.syncRead).toBe(true);
   expect(run.result.asyncRead).toBe(true);
+  expect(run.result.bunRead).toBe(true);
   expect(run.result.caught).toEqual({
     fetch: "GH491 probe: fetch refused",
     "net.connect": "GH491 probe: net.connect refused",
@@ -190,6 +195,8 @@ test("electron-updater.probe.self-check: the refusing probe observes fetch, an E
     "fs.writeFileSync": "GH491 probe: fs.writeFileSync refused",
     "child_process.spawnSync": "GH491 probe: child_process.spawnSync refused",
     "Bun.connect": "GH491 probe: Bun.connect refused",
+    "BunFile.write": "GH491 probe: BunFile.write refused",
+    "BunFile.writer": "GH491 probe: BunFile.writer refused",
     Worker: "GH491 probe: Worker refused",
   });
 });

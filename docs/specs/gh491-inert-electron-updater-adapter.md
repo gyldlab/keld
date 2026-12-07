@@ -86,13 +86,14 @@ Negative control: Apply this isolated fault, then rerun the named oracle.
 ### AC-2
 Given: The refusing I/O probe passes its self-check.
 When: Import the package and replay the criterion 10 draw.io sequence.
-Then: The probe records zero socket, Worker, process and file-write calls.
-Given a probe that refuses every socket, Worker, child process and file write (`fetch`,
-   `Bun.connect`/`listen`/`udpSocket`/`spawn`/`spawnSync`/`write`, `Worker`, `WebSocket`,
+Then: The probe records zero calls to the listed entry points.
+Given a probe that refuses calls to the listed entry points (`fetch`,
+   `Bun.connect`/`listen`/`udpSocket`/`spawn`/`spawnSync`/`write`, `BunFile.write`,
+   `BunFile.writer`, `Worker`, `WebSocket`,
    `node:net`/`tls`/`http`/`https`/`dgram`/`child_process`/`worker_threads`, `node:fs` writes),
    when the package is imported and the draw.io sequence of criterion 10 is replayed, then the
    probe records zero calls. The probe's own self-check records a real `fetch`, `net.connect`
-   and `fs.writeFileSync`, so an inert probe cannot pass this criterion.
+   `fs.writeFileSync`, and both listed `BunFile` methods, so an inert probe cannot pass this criterion.
 Negative control: Apply this isolated fault, then rerun the named oracle.
 - Single fault: add fetch to setFeedURL.
 - At-risk precondition: the refusing probe passes its self-check.
