@@ -14,37 +14,42 @@ pub(super) fn state_until(
     deadline: Instant,
     satisfies: impl Fn(&Value) -> bool,
 ) -> Value {
+    state_until_with(
+        id,
+        deadline,
+        |id, deadline| {
+            run.send(&format!("STATE {id}"));
+            run.try_next_by(deadline)
+                .map_err(|error| (error, run.trace()))
+        },
+        satisfies,
+    )
+}
+
+fn state_until_with(
+    id: u64,
+    deadline: Instant,
+    mut exchange: impl FnMut(u64, Instant) -> Result<(String, Value), (String, String)>,
+    satisfies: impl Fn(&Value) -> bool,
+) -> Value {
     let mut last = None;
     loop {
-        run.send(&format!("STATE {id}"));
-        let (kind, value) = run.try_next_by(deadline).unwrap_or_else(|error| {
+        let (kind, value) = exchange(id, deadline).unwrap_or_else(|(error, trace)| {
             panic!(
-                "bounded public state observation: {error}; last={last:?}\nnative trace:\n{}",
-                run.trace()
+                "bounded public state observation: {error}; last={last:?}\nnative trace:\n{trace}"
             )
         });
         assert_eq!(kind, "STATE", "unexpected facade record: {kind} {value}");
-        if state_matches_before_deadline(&value, Instant::now(), deadline, &satisfies) {
-            return value;
+        let observed_at = Instant::now();
+        match host_observation::evaluate_before_deadline(&value, observed_at, deadline, &satisfies)
+        {
+            Some(true) => return value,
+            Some(false) => {}
+            None => panic!("public state observation reached its deadline: {value}"),
         }
         last = Some(value);
         thread::park_timeout(Duration::from_millis(10));
     }
-}
-
-// Keep the observation timestamp separate so the exact deadline boundary can be
-// tested without sleeps, a fabricated native window, or a renewed deadline.
-fn state_matches_before_deadline(
-    value: &Value,
-    observed_at: Instant,
-    deadline: Instant,
-    satisfies: impl FnOnce(&Value) -> bool,
-) -> bool {
-    assert!(
-        observed_at < deadline,
-        "public state observation reached its deadline: {value}"
-    );
-    satisfies(value)
 }
 
 fn geometry_matches(state: &Value, native: &NativeState) -> bool {
@@ -258,53 +263,51 @@ fn windows_host_window_obligations_reach_the_controller() {
 
 #[cfg(test)]
 mod state_observation_tests {
-    use super::state_matches_before_deadline;
+    use super::state_until_with;
     use serde_json::json;
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::time::{Duration, Instant};
 
-    #[test]
-    fn completion_before_deadline_keeps_the_real_predicate() {
-        let observed_at = Instant::now();
-        let deadline = observed_at + Duration::from_secs(1);
-        let value = json!({"focusedId": null});
-        assert!(state_matches_before_deadline(
-            &value,
-            observed_at,
-            deadline,
-            |observed| observed["focusedId"].is_null(),
-        ));
-        assert!(!state_matches_before_deadline(
-            &value,
-            observed_at,
-            deadline,
-            |observed| observed["focusedId"].is_number(),
-        ));
+    fn exchange(id: u64) -> (String, serde_json::Value) {
+        (String::from("STATE"), json!({"focusedId": id}))
     }
 
-    fn assert_late_completion_rejected(observed_at: Instant, deadline: Instant) {
-        let invoked = Cell::new(false);
-        let value = json!({"focusedId": null});
+    fn assert_late_state_rejected(deadline: Instant) {
+        let predicate_called = Cell::new(false);
         let result = catch_unwind(AssertUnwindSafe(|| {
-            state_matches_before_deadline(&value, observed_at, deadline, |_| {
-                invoked.set(true);
-                true
-            })
+            state_until_with(
+                7,
+                deadline,
+                |id, _| Ok(exchange(id)),
+                |_| {
+                    predicate_called.set(true);
+                    true
+                },
+            )
         }));
-        assert!(result.is_err(), "late satisfying STATE must be rejected");
-        assert!(!invoked.get(), "late STATE must not reach the predicate");
+        assert!(result.is_err(), "late STATE observation must be rejected");
+        assert!(
+            !predicate_called.get(),
+            "late STATE observation must not reach its predicate"
+        );
     }
 
     #[test]
-    fn completion_at_deadline_cannot_receive_acceptance_credit() {
-        let deadline = Instant::now();
-        assert_late_completion_rejected(deadline, deadline);
+    fn state_until_with_rejects_late_state_before_its_predicate() {
+        let deadline = Instant::now() - Duration::from_nanos(1);
+        assert_late_state_rejected(deadline);
     }
 
     #[test]
-    fn completion_after_deadline_cannot_receive_acceptance_credit() {
-        let deadline = Instant::now();
-        assert_late_completion_rejected(deadline + Duration::from_nanos(1), deadline);
+    fn state_until_with_accepts_state_observed_before_the_deadline() {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let value = state_until_with(
+            7,
+            deadline,
+            |id, _| Ok(exchange(id)),
+            |value| value["focusedId"] == 7,
+        );
+        assert_eq!(value["focusedId"], 7);
     }
 }

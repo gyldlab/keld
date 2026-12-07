@@ -10,6 +10,18 @@ use std::time::{Duration, Instant};
 
 pub(super) const OBSERVATION_BOUND: Duration = Duration::from_secs(5);
 
+/// Evaluate a predicate only when its observation was consumed before the
+/// caller's original deadline. `None` means late and guarantees the predicate
+/// was not invoked; callers retain their own timeout diagnostics and cleanup.
+pub(super) fn evaluate_before_deadline<T>(
+    value: &T,
+    observed_at: Instant,
+    deadline: Instant,
+    satisfies: impl FnOnce(&T) -> bool,
+) -> Option<bool> {
+    (observed_at < deadline).then(|| satisfies(value))
+}
+
 #[derive(Default)]
 pub(super) struct Pages {
     pub(super) cursor: usize,
@@ -26,6 +38,7 @@ impl Pages {
         let mut last = None;
         loop {
             while let Some((line, cursor)) = pipe_line_after(pipe, "PAGE_READBACK ", self.cursor) {
+                let observed_at = Instant::now();
                 self.cursor = cursor;
                 let rest = line
                     .strip_prefix("PAGE_READBACK ")
@@ -45,7 +58,8 @@ impl Pages {
                         && value["hasFocus"].is_boolean(),
                     "invalid fixed page readback: {line}"
                 );
-                if satisfies(&value) {
+                if evaluate_before_deadline(&value, observed_at, deadline, &satisfies) == Some(true)
+                {
                     return value;
                 }
                 last = Some(value);
@@ -77,9 +91,24 @@ fn native_until_observed(
     satisfies: impl Fn(&NativeState) -> bool,
     on_timeout: impl Fn(&NativeState),
 ) -> NativeState {
+    native_until_observed_with(
+        deadline,
+        || native_control::read(hwnd, pid),
+        satisfies,
+        on_timeout,
+    )
+}
+
+fn native_until_observed_with<T: std::fmt::Debug>(
+    deadline: Instant,
+    mut read: impl FnMut() -> T,
+    satisfies: impl Fn(&T) -> bool,
+    on_timeout: impl Fn(&T),
+) -> T {
     loop {
-        let state = native_control::read(hwnd, pid);
-        if satisfies(&state) {
+        let state = read();
+        let observed_at = Instant::now();
+        if evaluate_before_deadline(&state, observed_at, deadline, &satisfies) == Some(true) {
             return state;
         }
         let within_deadline = Instant::now() < deadline;
@@ -521,5 +550,159 @@ pub(super) fn resized(
     MoveObservation {
         native: after,
         deadline,
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::{Pages, PipeText, evaluate_before_deadline, native_until_observed_with};
+    use crate::support::process::{PIPE_DRAIN_KILL_SWITCH, pipe_text_by, read_pipe_on_thread};
+    use serde_json::json;
+    use std::cell::Cell;
+    use std::io::Cursor;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::time::{Duration, Instant};
+
+    fn captured_page_pipe() -> PipeText {
+        let line = "PAGE_READBACK 7 {\"screenX\":0,\"screenY\":0,\"innerWidth\":800,\"visibilityState\":\"visible\",\"hasFocus\":true}\n";
+        let pipe = read_pipe_on_thread(Cursor::new(line.as_bytes().to_vec()));
+        let captured = pipe_text_by(&pipe, Instant::now() + PIPE_DRAIN_KILL_SWITCH);
+        assert!(captured.contains("PAGE_READBACK 7"), "{captured}");
+        assert!(
+            !captured.contains("<pipe still open at its kill switch>"),
+            "reader thread did not finish: {captured}"
+        );
+        pipe
+    }
+
+    #[test]
+    fn pages_wait_accepts_a_page_record_consumed_before_the_deadline() {
+        let pipe = captured_page_pipe();
+        let mut pages = Pages::default();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let page = pages.wait(&pipe, 7, deadline, |value| value["hasFocus"] == true);
+        assert_eq!(page["visibilityState"], "visible");
+    }
+
+    #[test]
+    fn pages_wait_rejects_a_matching_record_consumed_after_the_deadline() {
+        let pipe = captured_page_pipe();
+        let mut pages = Pages::default();
+        let deadline = Instant::now();
+        let predicate_called = Cell::new(false);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            pages.wait(&pipe, 7, deadline, |_| {
+                predicate_called.set(true);
+                true
+            })
+        }));
+        assert!(result.is_err(), "late page record must not pass");
+        assert!(
+            !predicate_called.get(),
+            "late page record must not reach its predicate"
+        );
+    }
+
+    #[derive(Debug)]
+    struct NativeObservation {
+        foreground: bool,
+    }
+
+    fn assert_late_observation_rejected<T>(value: &T, observed_at: Instant, deadline: Instant) {
+        let invoked = Cell::new(false);
+        assert_eq!(
+            evaluate_before_deadline(value, observed_at, deadline, |_| {
+                invoked.set(true);
+                true
+            }),
+            None,
+        );
+        assert!(
+            !invoked.get(),
+            "late observation must not reach its predicate"
+        );
+    }
+
+    #[test]
+    fn page_readback_at_the_deadline_cannot_receive_acceptance_credit() {
+        let deadline = Instant::now();
+        let page = json!({"visible": true});
+        assert_late_observation_rejected(&page, deadline, deadline);
+    }
+
+    #[test]
+    fn page_readback_after_the_deadline_cannot_receive_acceptance_credit() {
+        let deadline = Instant::now();
+        let page = json!({"visible": true});
+        assert_late_observation_rejected(&page, deadline + Duration::from_nanos(1), deadline);
+    }
+
+    fn assert_native_loop_rejects_late_state(deadline: Instant) {
+        let predicate_called = Cell::new(false);
+        let timeout_called = Cell::new(false);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            native_until_observed_with(
+                deadline,
+                || NativeObservation { foreground: true },
+                |state| {
+                    predicate_called.set(true);
+                    state.foreground
+                },
+                |_| timeout_called.set(true),
+            )
+        }));
+        assert!(result.is_err(), "late native state must be rejected");
+        assert!(
+            !predicate_called.get(),
+            "late native state reached its predicate"
+        );
+        assert!(
+            timeout_called.get(),
+            "native timeout callback must remain reachable"
+        );
+    }
+
+    #[test]
+    fn native_until_observed_rejects_late_state_before_its_predicate() {
+        let deadline = Instant::now() - Duration::from_nanos(1);
+        assert_native_loop_rejects_late_state(deadline);
+    }
+
+    #[test]
+    fn native_until_observed_accepts_state_observed_before_the_deadline() {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let timeout_called = Cell::new(false);
+        let state = native_until_observed_with(
+            deadline,
+            || NativeObservation { foreground: true },
+            |state| state.foreground,
+            |_| timeout_called.set(true),
+        );
+        assert!(state.foreground);
+        assert!(!timeout_called.get());
+    }
+
+    #[test]
+    fn observations_before_the_deadline_use_the_real_predicate() {
+        let observed_at = Instant::now();
+        let deadline = observed_at + Duration::from_secs(1);
+        let page = json!({"visible": true});
+        let state = NativeObservation { foreground: true };
+        assert_eq!(
+            evaluate_before_deadline(&page, observed_at, deadline, |observed| {
+                observed["visible"] == true
+            }),
+            Some(true),
+        );
+        assert_eq!(
+            evaluate_before_deadline(&state, observed_at, deadline, |observed| {
+                observed.foreground
+            }),
+            Some(true),
+        );
+        assert_eq!(
+            evaluate_before_deadline(&page, observed_at, deadline, |_| false),
+            Some(false),
+        );
     }
 }
