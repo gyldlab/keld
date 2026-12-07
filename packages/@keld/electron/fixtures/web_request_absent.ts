@@ -42,11 +42,15 @@ function probe(name: string, register: () => unknown): void {
 }
 
 const named = (electron as unknown as { session?: SessionLike }).session;
-const viaDefault = (
-  electron as unknown as { default?: { session?: SessionLike } }
-).default?.session;
-marker("SESSION_NAMED", typeof named);
-marker("SESSION_DEFAULT", typeof viaDefault);
+const defaultExport = (electron as unknown as { default?: object }).default;
+// A linked binding with value undefined is not an absent export.
+marker("SESSION_NAMED", Object.hasOwn(electron, "session") ? "present" : "absent");
+marker(
+  "SESSION_DEFAULT",
+  defaultExport !== undefined && Reflect.has(defaultExport, "session")
+    ? "present"
+    : "absent",
+);
 
 // Today `named` is undefined; the cast keeps draw.io's call shape intact so the
 // observation is the registration's own outcome, not a guard of this fixture.
