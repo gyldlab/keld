@@ -223,6 +223,16 @@ Missing own `name` defaults to literal `"Error"`, missing own
 and other Error custom properties are dropped; Error subclass
 identity is not preserved.
 
+**Proposed Date scope (B-1):** Tag `08` requires an actual
+ECMAScript Date internal time value. Realm and prototype identity do
+not determine admission. Read the time with the captured intrinsic
+[`Date.prototype.getTime`](https://tc39.es/ecma262/multipage/numbers-and-dates.html#sec-date.prototype.gettime).
+Do not call a method obtained from the input or coerce the input.
+An invalid Date refuses as `MalformedValue`. An object without the
+Date slot cannot emit tag `08`; a Date-prototype lookalike in the
+endpoint realm refuses as `MalformedValue`. Decode to a Date in the
+receiving realm. No prototype or custom property crosses the wire.
+
 Reject unsupported/exotic values and forbidden input in V3/V4,
 without `toJSON` or application getter execution on ordinary
 data objects. `seen` identity is session-wide during encode,
@@ -320,6 +330,8 @@ has no other own enumerable properties.
 | `new Date(0)` | `08 00 00 00 00 00 00 00 00` | epoch 0 |
 | `new Date(1)` | `08 01 00 00 00 00 00 00 00` | epoch 1; signed i64 **little-endian** sentinel |
 | `new Date(-1)` | `08 ff ff ff ff ff ff ff ff` | epoch -1 |
+| Genuine Date from a different JS realm, at 1 ms | `08 01 00 00 00 00 00 00 00` | Date in receiving realm, epoch 1 |
+| Genuine Date at 1 ms with no prototype | `08 01 00 00 00 00 00 00 00` | Date in receiving realm, epoch 1 |
 | `Error("x")`, no stack | `09 05 00 45 72 72 6f 72 01 00 78 00` | Error, name/message, no stack |
 | Error with stack `"z"` | `09 05 00 45 72 72 6f 72 01 00 78 01 01 00 7a` | stack `"z"` |
 
@@ -341,6 +353,12 @@ to accept `__proto__` must fail both encoder and decoder negatives.
 These fixtures are independent wire contracts, **not** executed endpoint
 or memory-bound evidence. Existing source identity, resource and native
 acceptance gates are unchanged.
+
+For each Date origin case, encode against the literal and decode the literal
+separately. A local-prototype-only Date check must fail alternate-origin
+cases. Check an invalid Date in each realm for a typed refusal. Run the
+vectors in each of the two built endpoints; a second VM realm inside a
+source test proves realm behavior but not endpoint build identity.
 
 The independent `-0` and `Date(1)` literal sentinels kill
 replacement of negative zero by positive zero and accidental
