@@ -5,7 +5,7 @@
  */
 import { EventEmitter } from "node:events";
 
-import electronUpdater, { autoUpdater } from "../src/index.ts";
+import electronUpdater, { autoUpdater } from "@keld/electron-updater";
 
 const { autoUpdater: destructured } = electronUpdater;
 

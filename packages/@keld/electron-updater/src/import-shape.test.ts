@@ -12,7 +12,7 @@ import electronUpdater, {
   AppUpdater,
   NoOpLogger,
   autoUpdater,
-} from "./index.ts";
+} from "@keld/electron-updater";
 
 // Negative control: remove `export default`; the destructured value is undefined.
 test("electron-updater.import.default-destructure: the default import's autoUpdater is an EventEmitter, an AppUpdater, and the same object as the named export", () => {
