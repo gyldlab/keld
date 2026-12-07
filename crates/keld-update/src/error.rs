@@ -474,7 +474,9 @@ impl fmt::Display for UpdateError {
                 detail,
             } => fmt_binding_error(f, *image, step, detail),
             Self::ExpectedIdentityInvalid { detail } => fmt_expectation_error(f, detail),
-            Self::ExpectedIdentityContainer { detail, .. } => fmt_container_error(f, detail),
+            Self::ExpectedIdentityContainer { pack_code, detail } => {
+                fmt_container_error(f, pack_code, detail)
+            }
             Self::RecordedSignerMismatch { detail } => fmt_signer_error(f, detail),
             Self::UpdaterHelper { step, detail } => fmt_helper_error(f, step, detail),
             Self::ManifestInvalid { detail } => write!(
@@ -560,7 +562,13 @@ fn fmt_expectation_error(f: &mut fmt::Formatter<'_>, detail: &str) -> fmt::Resul
     )
 }
 
-fn fmt_container_error(f: &mut fmt::Formatter<'_>, detail: &str) -> fmt::Result {
+fn fmt_container_error(f: &mut fmt::Formatter<'_>, pack_code: &str, detail: &str) -> fmt::Result {
+    if pack_code == "KELD-PACK-012" {
+        return write!(
+            f,
+            "KELD-UPDATE-019: the signed image's expected-identity container could not be read ({detail})."
+        );
+    }
     write!(
         f,
         "KELD-UPDATE-019: the signed image's expected-identity container was refused ({detail}). Reinstall the signed package. The packaging integration must use keld-pack to embed the expected identity in the unsigned prebuilt `keld-host.exe` or `keld-updater-helper.exe` before signing; the installed image refuses to run until it carries exactly one valid container."

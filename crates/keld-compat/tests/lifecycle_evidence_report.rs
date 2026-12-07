@@ -716,7 +716,7 @@ fn report_authority_line_comes_from_the_board() {
     assert!(rendered.contains("- Authority profile: `unverified` ("));
     assert_ne!(rendered.as_bytes(), REPORT_MD);
     let mut mixed_boards = boards.clone();
-    mixed_boards[1].board = scored(&all_unverified);
+    mixed_boards[1] = unverified_boards[1].clone();
     assert!(render_report_from(&corpus, &mixed_boards).is_none());
 }
 
