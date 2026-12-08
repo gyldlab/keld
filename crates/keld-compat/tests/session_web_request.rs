@@ -124,6 +124,11 @@ fn web_request_on_headers_received_today_no_session_export_registration_throws_t
         "the facade exports no `session` binding yet (GH-553)"
     );
     assert_eq!(
+        markers.one("SESSION_DEFAULT"),
+        "absent",
+        "the default export carries no `session` yet (GH-553)"
+    );
+    assert_eq!(
         markers.one("ON_HEADERS_RECEIVED"),
         "threw:TypeError",
         "draw.io's onHeadersReceived(listener) registration must throw today"
