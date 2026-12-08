@@ -649,9 +649,12 @@ This slice provides start/status/run/check/test, explicit missing-checkout recov
 release and scratch-only cleanup. Full worktree retirement, import commands and new-session native hook paths
 are still implementation work in KEL-245;
 existing closeout hooks and legacy evidence locations remain valid. Status lists
-unmanaged legacy worktrees; it neither adopts nor deletes them. A failed/interrupted
-allocation may leave a tree or operation lock for explicit inspection, never automatic
-takeover. Keep evidence and source while completing the remaining cleanup integration.
+unmanaged legacy worktrees; it neither adopts nor deletes them. New allocation checks
+the Git registration and pinned checkout before publishing the active record, then
+reads the persisted record through the ordinary validator before reporting success.
+A failed/interrupted allocation may leave a tree, record or operation lock for explicit
+inspection, never automatic takeover or deletion. Keep evidence and source while
+completing the remaining cleanup integration.
 
 For an absent original active checkout, reconcile the tracker claim, owning session,
 existing branch tip, retained evidence, free space and any live consumers before invoking

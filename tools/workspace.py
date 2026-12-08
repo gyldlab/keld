@@ -347,8 +347,8 @@ def require_task_owner(record, session, *, active=True):
             "Task belongs to another session or is released. Use the owning session; reconcile the tracker claim before transfer.")
 
 
-def load_task(ctx, name, session=None, *, active=True):
-    record, path = task_record(ctx, name)
+def validate_task_checkout(ctx, name, record, path):
+    """Validate the existing Git checkout before or after record publication."""
     matches = [item for item in worktrees(ctx.primary) if same(item.get("worktree", ""), path)]
     require(len(matches) == 1 and matches[0].get("branch") == "refs/heads/" + record["branch"] and
             "locked" not in matches[0] and "prunable" not in matches[0],
@@ -358,6 +358,11 @@ def load_task(ctx, name, session=None, *, active=True):
             same(git_text(path, "rev-parse", "--path-format=absolute", "--git-common-dir"), ctx.common),
             "Task checkout resolves to a foreign repository. Preserve it and inspect registration.")
     check_index(Context(path, ctx.primary, ctx.common))
+
+
+def load_task(ctx, name, session=None, *, active=True):
+    record, path = task_record(ctx, name)
+    validate_task_checkout(ctx, name, record, path)
     if session is not None:
         require_task_owner(record, session, active=active)
     return record, path
@@ -471,9 +476,19 @@ def start(ctx, issue, slug, session, base):
         git(ctx.primary, "-c", "branch.autoSetupMerge=false", "worktree", "add", "-b", branch, str(target), sha)
         record = dict(schema=SCHEMA, task=name, issue=issue.upper(), branch=branch, base=sha,
                       path="worktrees/" + name, common_dir=str(ctx.common), owner=owner(), sessions=[session], state="active")
-        # On write failure retain the new Git tree/branch, never guess that it is safe to delete.
+        # A successful Git exit alone is not a completed allocation. Check the
+        # actual checkout before publishing a new active record, then read the
+        # persisted record through the ordinary validator before returning it.
+        # Preserve all Git state and any already-published record on failure.
+        path = safe_path(target)
+        validate_task_checkout(ctx, name, record, path)
+        require(git_text(path, "rev-parse", "HEAD") == sha,
+                f"New checkout tip changed during allocation for {name}. Preserve it and reconcile its owner.")
         write_record(metadata, record, exclusive=True)
-    return dict(record, path=str(target))
+        saved, actual = load_task(ctx, name, session)
+        require(saved == record and same(actual, path) and git_text(actual, "rev-parse", "HEAD") == sha,
+                f"Published allocation changed for {name}. Preserve the checkout and original record for reconciliation.")
+    return dict(saved, path=str(actual))
 
 
 def logical_bytes(root):
