@@ -72,7 +72,7 @@ Resolve the independent review findings only after exact-head evidence.
 | AC-11 | `cargo test -p keld-compat` (registry: census, digest, citations, Bun admission); re-recorded cases in `native-surface.test.ts` and `dialog.test.ts` |
 | AC-12 | manual mutation run, recorded in the PR with the failing case names |
 
-Anti-flake: Bun-test children have a kill-switch below Bun's per-test limit. The Rust
+Bun-spawned probes pass a ten-second timeout to the synchronous child call. The Rust
 session refusal probe owns an eight-second child deadline and kills/reaps on timeout,
 including under local Cargo. Its stdout/stderr use isolated temporary files to avoid
 pipe backpressure. No sleeps for synchronization, ports or OS UI.
