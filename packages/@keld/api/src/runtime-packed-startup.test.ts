@@ -281,22 +281,26 @@ async function provePackedHandshake(
         if (connections === 1) {
           primarySocket = socket;
           accept(socket);
-        } else {
+        } else if (connections === 2) {
           secondarySocket = socket;
-          if (connections === 2)
-            secondaryClassification = classifySecondary(socket);
+          secondaryClassification = classifySecondary(socket);
+        } else {
+          socket.end();
         }
       },
       data(socket, bytes) {
         if (socket === primarySocket) reader.push(bytes);
-        else secondaryReader.push(bytes);
+        else if (socket === secondarySocket) secondaryReader.push(bytes);
       },
-      drain() {
-        drain.fire();
-        secondaryDrain.fire();
+      drain(socket) {
+        if (socket === primarySocket) drain.fire();
+        else if (socket === secondarySocket) secondaryDrain.fire();
       },
-      close() {
-        reader.end(new Error("packed test peer closed"));
+      close(socket) {
+        if (socket === primarySocket)
+          reader.end(new Error("packed test peer closed"));
+        else if (socket === secondarySocket)
+          secondaryReader.end(new Error("packed secondary test peer closed"));
       },
       error() {},
     },
