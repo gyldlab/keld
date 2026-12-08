@@ -13,6 +13,7 @@ test("unsupported member diagnostics retain their declared kind", () => {
   ] as const) {
     const refusal = new UnsupportedMemberError(kind, "example", "GH-553");
     expect(isUnsupportedMemberError(refusal)).toBe(true);
+    expect(refusal.kind).toBe(kind);
   }
   const incomplete = new UnsupportedMemberError("method", "example", "GH-553");
   expect(Reflect.deleteProperty(incomplete, "kind")).toBe(true);
