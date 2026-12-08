@@ -27,7 +27,11 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import * as electron from "./index";
-import { isUnsupportedMemberError, type UnsupportedKind } from "./index";
+import {
+  isUnsupportedMemberError,
+  type TrackingIssue,
+  type UnsupportedKind,
+} from "./index";
 
 /** The facade entry Electron code imports, as a specifier any directory can resolve. */
 const INDEX_URL = pathToFileURL(join(import.meta.dir, "index.ts")).href;
@@ -465,6 +469,60 @@ describe("module evaluation and refusals open no app link", () => {
       `GH565_NO_LINK connect=0 touched=${touched} threw=${threw} rejected=${rejected}\n`,
     );
   });
+
+  test("negative control: a Host connection before facade import is observed", () => {
+    const child = Bun.spawnSync({
+      cmd: [process.execPath, "./bindings_no_link.ts"],
+      cwd: fixtures,
+      env: {
+        ...process.env,
+        KELD_APP_LINK: `1#${"ab".repeat(32)}`,
+        KELD_GH565_IMPORT_CONNECT_CONTROL: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: PROBE_KILL_MS,
+    });
+    expect(child.stderr.toString()).toBe("");
+    expect(child.exitCode).toBe(1);
+    expect(child.stdout.toString()).toContain("GH565_NO_LINK connect=1 ");
+  });
+
+  test("negative control: app.whenReady from a refusal path is observed", () => {
+    const child = Bun.spawnSync({
+      cmd: [process.execPath, "./bindings_no_link.ts"],
+      cwd: fixtures,
+      env: {
+        ...process.env,
+        KELD_APP_LINK: `1#${"ab".repeat(32)}`,
+        KELD_GH565_REFUSAL_CONNECT_CONTROL: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: PROBE_KILL_MS,
+    });
+    expect(child.stderr.toString()).toBe("");
+    expect(child.exitCode).toBe(1);
+    expect(child.stdout.toString()).toContain("GH565_NO_LINK connect=1 ");
+  });
+
+  test("negative control: a deferred Host connection is observed after member Promises settle", () => {
+    const child = Bun.spawnSync({
+      cmd: [process.execPath, "./bindings_no_link.ts"],
+      cwd: fixtures,
+      env: {
+        ...process.env,
+        KELD_APP_LINK: `1#${"ab".repeat(32)}`,
+        KELD_GH565_DEFERRED_CONNECT_CONTROL: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: PROBE_KILL_MS,
+    });
+    expect(child.stderr.toString()).toBe("");
+    expect(child.exitCode).toBe(1);
+    expect(child.stdout.toString()).toContain("GH565_NO_LINK connect=1 ");
+  });
 });
 
 describe("every linked member refuses with KELD-COMPAT-013 (spec §4.3)", () => {
@@ -679,6 +737,33 @@ describe("constructors", () => {
 });
 
 describe("UnsupportedMemberError classification", () => {
+  test("UnsupportedMemberError rejects noncanonical issue IDs accepted by the broad template type", () => {
+    const invalidTickets: readonly TrackingIssue[] = [
+      "GH-0",
+      "GH-5.2",
+      "GH--1",
+    ];
+    for (const ticket of invalidTickets) {
+      expect(
+        () =>
+          new electron.UnsupportedMemberError(
+            "method",
+            "shell.openExternal",
+            ticket,
+          ),
+      ).toThrow(TypeError);
+    }
+    expect(
+      isUnsupportedMemberError(
+        new electron.UnsupportedMemberError(
+          "property",
+          "session.defaultSession",
+          "GH-553",
+        ),
+      ),
+    ).toBe(true);
+  });
+
   test("isUnsupportedMemberError rejects missing or invalid refusal kinds", () => {
     const fields = {
       code: electron.UNSUPPORTED_MEMBER_CODE,
@@ -692,6 +777,11 @@ describe("UnsupportedMemberError classification", () => {
     expect(
       isUnsupportedMemberError(
         Object.assign(new Error("diagnostic"), fields, { kind: "invalid" }),
+      ),
+    ).toBe(false);
+    expect(
+      isUnsupportedMemberError(
+        Object.assign(new Error("diagnostic"), fields, { member: 7 }),
       ),
     ).toBe(false);
 
