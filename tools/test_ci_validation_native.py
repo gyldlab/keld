@@ -859,6 +859,21 @@ class NativeValidationFixture(unittest.TestCase):
                 "KELD_TIA_CHECK_OS": '["ubuntu-latest","macos-latest","windows-latest"]',
                 "KELD_TIA_PACKAGES": package, "KELD_TIA_UBUNTU_PACKAGES": package}
 
+    def test_channel_table_reader_contract_requires_non_vacuity_case_on_all_platforms(self):
+        import ci_inputs
+
+        root = WRAPPER.parent.parent
+        contract = ci_inputs.load(root)
+        reader = contract["rust_test_inputs"]["reader_units"]["input_registry"]
+        unit = next(item for item in reader["units"]
+                    if item["target"] == {"kind": "test", "name": "channel_table_scan"})
+        required = "scanned_capability_names_are_read_from_keld_guard_exports"
+        self.assertEqual(reader["ownership"]["status"], "unresolved")
+        for platform in ("ubuntu-latest", "macos-latest", "windows-latest"):
+            with self.subTest(platform=platform):
+                self.assertIn(required, unit["required_test_cases"][platform])
+                self.assertEqual(len(unit["required_test_cases"][platform]), 9)
+
     def test_receipt_io_failure_keeps_native_packages_running_and_fails_finish(self):
         import ci_validation_hosted_receipt as hosted
 
