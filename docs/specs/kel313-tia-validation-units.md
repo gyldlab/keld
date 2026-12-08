@@ -262,8 +262,9 @@ Full-first execution also warms the Cargo cache; phase timings are not isolated 
 tools/typescript_full.py --jobs 2` (use `python` on Windows) runs all three frozen installs serially, then complete per-package typechecks and
 tests with bounded concurrency. The default is one worker. The new log directory records each attempted command, exit code, and elapsed time; a
 failed phase prevents dependent phases in that package and does not convert other packages' results into success. When workers observe an
-interruption, they stop new phases, terminate and reap active direct children, and report nonzero. The cooperative stop can race with a child
-launch. It does not guarantee cleanup of descendants. This convenience command has no required-check authority. Existing `just typescript`, local
+interruption, they stop new phases and report nonzero. On POSIX, interruption observed before phase completion signals the owned process group
+and reaps its leader. On Windows, the runner terminates and reaps active direct children. The cooperative stop can race with a child launch.
+Cleanup of all descendants is not guaranteed. This convenience command has no required-check authority. Existing `just typescript`, local
 CI, and hosted commands remain unchanged. Local warm comparisons showed lower elapsed time with three workers, but higher observed child CPU on
 Linux ARM64. A later two-worker macOS run also failed a KIPC test; the serial fallback passed. There is no qualified production-default
 scheduling or aggregate compute savings claim. `just ci-validation-execute` runs the current existing-router ordinary whole-package plan directly
@@ -291,8 +292,9 @@ back to the existing full-package route before any target executes. A reviewed a
 missing reviewed case is a hard refusal. This prevents a newly added test from being hidden in the filtered inventory and prevents ignored-test
 drift from being reported as target success.
 
-The local executor retains `--no-tests=fail`, the Ubuntu host Xvfb prerequisite and the existing macOS GUI-binary exclusion. Evidence stays under
-runner temporary storage, not restored Cargo cache. The native adapter fixture suite also runs in each Ubuntu, macOS and Windows `check` matrix
+Reviewed-target execution retains `--no-tests=fail`. Whole-package execution permits an explicitly recorded empty package (`--no-tests=pass`).
+The Ubuntu host Xvfb prerequisite remains. Local macOS whole-package execution includes the separate GUI binary. Only hosted-ordinary package execution excludes that
+binary. Evidence stays under runner temporary storage, not restored Cargo cache. The native adapter fixture suite also runs in each Ubuntu, macOS and Windows `check` matrix
 leg; it qualifies the receipt and command adapter without replacing product package tests. The required job still owns process exit; no receipt
 grants required-check authority or admits reuse. The current PR changes the ownership registry itself, so its candidate cannot qualify new
 precision and remains on the full-package fallback. Use `just ci-validation-qualify target FULL_RECEIPT_DIR TARGET_RECEIPT_DIR` to independently

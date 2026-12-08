@@ -1,6 +1,8 @@
 """Ordinary compiler input observation and fresh preparation contracts."""
 
+import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,6 +18,12 @@ class BuildInputTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="keld build inputs ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        # Isolate only this disposable fixture from caller Git settings.
+        self.enterContext(mock.patch.dict(os.environ))
+        for name in subprocess.check_output(
+                ["git", "rev-parse", "--local-env-vars"], cwd=self.root, text=True).splitlines():
+            os.environ.pop(name, None)
+        os.environ.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
         for args in (("init", "-q"), ("config", "maintenance.auto", "false"),
                      ("config", "user.name", "fixture"), ("config", "user.email", "fixture@example.invalid"),
                      ("config", "commit.gpgsign", "false")):
@@ -53,9 +61,9 @@ class BuildInputTests(unittest.TestCase):
         observed = self.observe()
         suite = observed["suites"]["fixture"]
         self.assertEqual(suite["status"], "observed")
-        self.assertEqual(suite["binary_sha256"], inputs.file_digest(self.binary))
+        self.assertEqual(suite["binary_sha256"], hashlib.sha256(self.binary.read_bytes()).hexdigest())
         self.assertEqual(suite["direct_inputs"]["tracked_inputs"],
-                         {"src/source file.rs": inputs.file_digest(self.source)})
+                         {"src/source file.rs": hashlib.sha256(self.source.read_bytes()).hexdigest()})
         self.assertEqual(suite["direct_inputs"]["untracked_input_count"], 1)
         self.assertEqual(suite["direct_inputs"]["environment_record_count"], 1)
         self.assertNotIn("value-not-to-be-recorded", json.dumps(observed))

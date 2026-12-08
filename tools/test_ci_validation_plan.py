@@ -9,6 +9,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -594,10 +595,13 @@ class PlanTests(unittest.TestCase):
             metadata_file = helper / "metadata.json"
             metadata_file.write_text(json.dumps(metadata), encoding="utf-8")
             cargo = helper / "cargo"
-            cargo.write_text("#!" + sys.executable + "\n"
-                             "import os,sys\nfrom pathlib import Path\n"
-                             "assert sys.argv[1] == 'metadata'\n"
-                             "print(Path(os.environ['KELD_TEST_CARGO_METADATA']).read_text())\n",
+            python_with_spaces = helper / "python with spaces"
+            python_with_spaces.symlink_to(Path(sys.executable).resolve())
+            cargo_source = ("import os,sys\nfrom pathlib import Path\n"
+                            "assert sys.argv[1] == 'metadata'\n"
+                            "print(Path(os.environ['KELD_TEST_CARGO_METADATA']).read_text())\n")
+            cargo.write_text("#!/bin/sh\nexec " + shlex.quote(str(python_with_spaces)) +
+                             " -c " + shlex.quote(cargo_source) + ' "$@"\n',
                              encoding="utf-8")
             cargo.chmod(0o755)
             unexpected_output = helper / "github-output"

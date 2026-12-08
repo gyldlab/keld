@@ -71,6 +71,12 @@ class InventoryTests(unittest.TestCase):
         added["test-count"] = 4
         self.assertNotEqual(receipt.target_inventory(added, **identity), baseline)
 
+        renamed = copy.deepcopy(data)
+        cases = renamed["rust-suites"]["fixture"]["testcases"]
+        cases["renamed_alpha"] = cases.pop("alpha")
+        self.assertEqual(renamed["test-count"], data["test-count"])
+        self.assertNotEqual(receipt.target_inventory(renamed, **identity), baseline)
+
         ignored = copy.deepcopy(data)
         ignored["rust-suites"]["fixture"]["testcases"]["alpha"]["ignored"] = True
         self.assertNotEqual(receipt.target_inventory(ignored, **identity), baseline)

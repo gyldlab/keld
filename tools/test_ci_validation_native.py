@@ -93,7 +93,8 @@ class NativeValidationFixture(unittest.TestCase):
 
     def guard_inventory_sha256(self, guards, excluded_paths):
         entries = {}
-        tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=self.root).split(b"\0")
+        tracked = subprocess.check_output(
+            ["git", "ls-files", "-z"], cwd=self.root, env=self.env).split(b"\0")
         for raw in tracked:
             if not raw:
                 continue

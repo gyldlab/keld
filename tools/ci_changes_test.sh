@@ -1201,3 +1201,4 @@ esac
 "$python_command" -B "$repo_root/tools/test_ci_validation_hosted_receipt.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_impact.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_partitions.py"
+"$python_command" -B "$repo_root/tools/test_typescript_full.py"

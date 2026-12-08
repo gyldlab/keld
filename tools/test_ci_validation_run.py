@@ -176,7 +176,8 @@ class ValidationRunProcessTests(unittest.TestCase):
         self.assertNotEqual(after.st_ctime_ns, before.st_ctime_ns)
 
         # Candidate identity overrides mutable repository settings and must see the bytes.
-        identity = native_runner.candidate(self.root)
+        with patch.dict(os.environ, self.env, clear=True):
+            identity = native_runner.candidate(self.root)
         self.assertTrue(identity["dirty"])
         self.assertIn("core.trustctime=true", native_runner.TRUSTED_GIT_OBSERVATION)
         self.assertIn("core.fsmonitor=false", native_runner.TRUSTED_GIT_OBSERVATION)
@@ -189,7 +190,8 @@ class ValidationRunProcessTests(unittest.TestCase):
         injected.write_text("pub fn injected() {}\n", encoding="utf-8")
         info_exclude = self.root / ".git" / "info" / "exclude"
         info_exclude.write_text("crates/injected.rs\n", encoding="utf-8")
-        identity = native_runner.candidate(self.root)
+        with patch.dict(os.environ, self.env, clear=True):
+            identity = native_runner.candidate(self.root)
         self.assertTrue(identity["dirty"])
 
     def test_candidate_identity_ignores_mutable_git_replace_refs(self):
@@ -203,7 +205,8 @@ class ValidationRunProcessTests(unittest.TestCase):
         self.git("checkout", "--detach", original_head)
         self.git("replace", original_head, replacement)
 
-        identity = native_runner.candidate(self.root)
+        with patch.dict(os.environ, self.env, clear=True):
+            identity = native_runner.candidate(self.root)
         self.assertEqual(identity["commit"], original_head)
         self.assertEqual(identity["committed_tree"], original_tree)
         self.assertFalse(identity["dirty"])

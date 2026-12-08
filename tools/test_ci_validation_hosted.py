@@ -127,6 +127,28 @@ class HostedObservationTests(unittest.TestCase):
             hosted.logged_ordinary_step(hosted.log_payloads(
                 self.ordinary_log().replace("2 passed, 1 skipped", "1 passed, 1 failed")))
 
+    def test_malformed_pr_row_has_unavailable_advisory_report(self):
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run = {"id": 10, "run_attempt": 1, "event": "pull_request",
+                   "status": "completed", "conclusion": "success", "head_sha": "d" * 40}
+            for rows in ([None], {"0": {}}, [], ["invalid"], [{}, {}]):
+                with self.subTest(rows=rows):
+                    (root / "run.json").write_text(
+                        json.dumps(dict(run, pull_requests=rows)), encoding="utf-8")
+                    child = subprocess.run(
+                        [sys.executable, "-B", str(Path(hosted.__file__).resolve()),
+                         "--evidence-dir", str(root)], capture_output=True, text=True)
+                    self.assertEqual(child.returncode, 0, child.stderr)
+                    report = json.loads(child.stdout)
+                    self.assertEqual(report["status"], "unavailable")
+                    self.assertTrue(report["advisory_only"])
+                    self.assertFalse(report["execution_receipt"])
+                    self.assertEqual(report["result_reuse"], "unsupported")
+
     def test_completed_pr_archive_comparison_and_checkout_mismatch(self):
         plan = fixture_plan(["windows-latest"])
         with tempfile.TemporaryDirectory() as temporary:

@@ -201,12 +201,16 @@ def observe_completed_pr(root: Path, evidence: Path) -> dict:
     This report does not authenticate the archive or prove exact test identities.
     """
     run = json.loads((evidence / "run.json").read_text(encoding="utf-8"))
+    pull_requests = run.get("pull_requests") if isinstance(run, dict) else None
+    if (not isinstance(pull_requests, list) or len(pull_requests) != 1
+            or not isinstance(pull_requests[0], dict)):
+        raise ValueError("observation requires one PR metadata object")
     if (run["event"] != "pull_request" or run["status"] != "completed"
-            or run["conclusion"] != "success" or len(run["pull_requests"]) != 1
+            or run["conclusion"] != "success"
             or type(run["id"]) is not int or run["id"] <= 0
             or type(run["run_attempt"]) is not int or run["run_attempt"] <= 0):
         raise ValueError("observation requires one completed successful PR attempt")
-    pr = run["pull_requests"][0]
+    pr = pull_requests[0]
     head = pr.get("head")
     base = pr.get("base")
     source_head = head.get("sha") if isinstance(head, dict) else None
