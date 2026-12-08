@@ -67,7 +67,7 @@ def make_words(text: str) -> list[str]:
     return words
 
 
-def dep_info_rule(text: str) -> tuple[str, list[str], int]:
+def dep_info_rule(text: str, *, literal_target: str | None = None) -> tuple[str, list[str], int]:
     """Read the first rustc rule; never retain environment-dependency values."""
     lines = text.splitlines()
     first = next((index for index, line in enumerate(lines) if line.strip()), None)
@@ -86,7 +86,11 @@ def dep_info_rule(text: str) -> tuple[str, list[str], int]:
     if len(matches) != 1:
         raise ValueError("ambiguous compiler dependency rule")
     split = matches[0].start()
-    targets = make_words(rule[:split])
+    raw_target = rule[:split]
+    # Rustc can write a literal output path containing spaces. Recognize only
+    # the already-known dependency filename, not an arbitrary multiword target.
+    targets = ([raw_target] if " " in raw_target and raw_target == literal_target
+               else make_words(raw_target))
     if len(targets) != 1:
         raise ValueError("dependency rule must have exactly one target")
     inputs = make_words(rule[split + 1:])
@@ -111,7 +115,8 @@ def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
     try:
         if dependency.is_symlink() or not dependency.is_file():
             raise ValueError("compiler dependency file missing or not regular")
-        target, inputs, environment_records = dep_info_rule(dependency.read_text(encoding="utf-8"))
+        target, inputs, environment_records = dep_info_rule(
+            dependency.read_text(encoding="utf-8"), literal_target=str(dependency))
         if absolute_from(root, target).resolve() != dependency.resolve():
             raise ValueError("compiler dependency target differs from native artifact")
         files = {}

@@ -78,6 +78,26 @@ class BuildInputTests(unittest.TestCase):
         self.assertTrue(changed["absence_is_not_independence"])
         self.assertFalse(changed["reuse"]["admissible"])
 
+    def test_literal_rustc_output_path_with_spaces_is_observed(self):
+        self.source.write_text("pub fn ordinary() -> u32 { 42 }\n", encoding="utf-8")
+        result = subprocess.run(
+            ["rustc", "--crate-name", "ordinary", "--crate-type", "lib",
+             "--emit", "dep-info=" + str(self.dependency), str(self.source)],
+            cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        observed = self.observe()
+        direct = observed["suites"]["fixture"]["direct_inputs"]
+        self.assertEqual(direct["status"], "observed", direct)
+        self.assertEqual(direct["tracked_inputs"], {
+            "src/source file.rs": hashlib.sha256(self.source.read_bytes()).hexdigest()})
+        self.assertFalse(observed["required_check_authority"])
+        self.assertFalse(observed["reuse"]["admissible"])
+        self.dependency.write_text(
+            str(self.dependency.with_name("other file.d")) + ": src/source\\ file.rs\n",
+            encoding="utf-8")
+        self.assertEqual(self.observe()["suites"]["fixture"]["direct_inputs"]["status"],
+                         "unavailable")
+
     def test_missing_or_wrong_depinfo_does_not_prove_empty_inputs(self):
         self.dependency.write_text("another.d: src/source\\ file.rs\n", encoding="utf-8")
         row = self.observe()["suites"]["fixture"]

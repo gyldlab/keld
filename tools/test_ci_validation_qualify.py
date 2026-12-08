@@ -65,7 +65,7 @@ class QualificationTests(unittest.TestCase):
         return {"commit": self.git("rev-parse", "HEAD"),
                 "committed_tree": self.git("rev-parse", "HEAD^{tree}"), "dirty": False}
 
-    def bundle(self, label, *, lib=False, case="alpha", identity=None, platform="linux"):
+    def bundle(self, label, *, lib=False, case="alpha", identity=None, platform="linux", serial=False):
         directory = self.root / label
         directory.mkdir()
         specs = [("fixture", "fixture", "lib", case)]
@@ -91,7 +91,9 @@ class QualificationTests(unittest.TestCase):
             "nextest": "fixture-version", "rustc": "fixture-version", "python": "fixture-version",
             "profile": "ci", "adapter_sha256": {}, "allow_empty": False,
             "list_command": ["cargo", "nextest", "list", *args, "--message-format", "json"],
-            "run_command": ["cargo", "nextest", "run", *args, "--no-tests=fail"],
+            "run_command": ["cargo", "nextest", "run", *args,
+                            *(["--test-threads", "1", "--retries", "0", "--status-level", "pass"]
+                              if serial else []), "--no-tests=fail"],
         }
         receipt = {"schema": native.SCHEMA, "invocation": invocation, "native_exit_code": 0,
                    "outcomes": outcomes.reconcile(inventory, ET.tostring(junit), 0),
@@ -202,6 +204,45 @@ class QualificationTests(unittest.TestCase):
         self.assertFalse(result["reuse"]["admissible"])
         with self.assertRaisesRegex(ValueError, "case identity"):
             qualify.target_parity(self.root, full, self.bundle("different", lib=True, case="another"))
+
+    def test_serial_fresh_target_projection_and_context(self):
+        full = self.bundle("serial-full", serial=True)
+        target = self.bundle("serial-target", lib=True, serial=True)
+        result = qualify.target_parity(self.root, full, target)
+        self.assertEqual(result["counts"], {"full_passed": 2, "target_passed": 1,
+                                            "outside_target": 1, "target_ignored": 0})
+        self.assertTrue(result["scope"]["serial"])
+        self.assertFalse(result["required_check_authority"])
+        self.assertFalse(result["reuse"]["admissible"])
+        ordinary = self.bundle("ordinary-target", lib=True)
+        with self.assertRaisesRegex(ValueError, "different candidate or native context"):
+            qualify.target_parity(self.root, full, ordinary)
+        observed = qualify.input_comparison(self.root, target, ordinary)
+        self.assertIn("scope", observed["observed_differences"])
+        self.assertFalse(observed["reuse"]["admissible"])
+
+    def test_serial_archive_command_shape(self):
+        # Command-shape fixture only: no claim of a completed native archive.
+        directory = self.bundle("archive-shape", lib=True)
+        invocation = qualify.read_json(directory / "receipt.json")["invocation"]
+        reporting = invocation["run_command"][3:7]
+        selection = ["--locked", "-p", "fixture", "--lib"]
+        archive = str(directory / "target-archive.tar.zst")
+        invocation["target_archive"] = {
+            "path": "target-archive.tar.zst", "selection": selection,
+            "command": ["cargo", "nextest", "archive", *reporting,
+                        *selection, "--archive-file", archive],
+            "sha256": "0" * 64,
+        }
+        invocation["list_command"] = ["cargo", "nextest", "list", *reporting,
+                                      "--archive-file", archive, "--message-format", "json"]
+        invocation["run_command"] = ["cargo", "nextest", "run", *reporting,
+                                     "--archive-file", archive, "--test-threads", "1",
+                                     "--retries", "0", "--status-level", "pass", "--no-tests=fail"]
+        result = qualify.selection(invocation)
+        self.assertTrue(result["serial"])
+        self.assertEqual(result["package"], "fixture")
+        self.assertEqual(result["target"], {"kind": "lib", "name": "*"})
 
     def test_whole_owned_target_requires_exact_native_case_identity(self):
         full = self.bundle("full")
