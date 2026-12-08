@@ -892,7 +892,11 @@ class NativeValidationFixture(unittest.TestCase):
                      "ci_validation_run.py", "ci_validation_receipt.py",
                      "ci_validation_build_inputs.py", "ci_validation_plan.py", "ci_inputs.py"):
             self.write("tools/" + name, (WRAPPER.parent / name).read_text(encoding="utf-8"))
-        self.write(".config/nextest.toml", "[profile.ci]\nretries = 0\n")
+        self.write(".config/nextest.toml",
+                   '[test-groups.macos-native-dmg]\nmax-threads = 1\n'
+                   '[profile.ci]\nretries = 0\n'
+                   '[[profile.ci.overrides]]\nfilter = "test(first_package_marker)"\n'
+                   'test-group = "macos-native-dmg"\n')
         self.write("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
                    'version = "0.1.0"\nedition = "2021"\n[workspace]\nmembers = ["later"]\n')
         self.write("src/lib.rs",

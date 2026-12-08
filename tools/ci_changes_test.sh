@@ -841,8 +841,8 @@ METADATA_FIXTURE
             ;;
         multiple-json)
             printf '%s\n' '#!/usr/bin/env bash' \
-                ""$temp_dir/fake-bin/cargo" "\$@"" \
-                ""$temp_dir/fake-bin/cargo" "\$@"" >"$failed_metadata_dir/cargo"
+                "\"$temp_dir/fake-bin/cargo\" \"\$@\"" \
+                "\"$temp_dir/fake-bin/cargo\" \"\$@\"" >"$failed_metadata_dir/cargo"
             ;;
     esac
     chmod +x "$failed_metadata_dir/cargo"

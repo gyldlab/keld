@@ -46,10 +46,10 @@ def make_words(text: str) -> list[str]:
             if index == len(text):
                 raise ValueError("dangling dependency escape")
             following = text[index]
-            if following in (" ", "\t", "\\", "#", ":", "$"):
+            if following == " ":
                 word.append(following)
                 index += 1
-            elif os.name == "nt":
+            elif os.name == "nt" and following not in ("#", "$", ":", "\\", "\t"):
                 word.append(char)
             else:
                 raise ValueError("unsupported dependency escape")

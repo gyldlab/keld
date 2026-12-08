@@ -144,6 +144,8 @@ def output_path(root: Path, requested: Path | None) -> Path | None:
     destination = (destination if destination.is_absolute() else root / destination).resolve()
     if destination.is_relative_to(root):
         relative = destination.relative_to(root).as_posix()
+        if relative.split("/", 1)[0] in ci_inputs.IGNORED_READER_ROOTS:
+            raise ValueError("output must be outside reader roots; use target/ci-validation or an external path")
         ignored = subprocess.run([*TRUSTED_GIT_OBSERVATION, "check-ignore", "--no-index",
                                   "-v", "-z", "--stdin"], cwd=root,
                                  input=os.fsencode(relative) + b"\0", stdout=subprocess.PIPE)
