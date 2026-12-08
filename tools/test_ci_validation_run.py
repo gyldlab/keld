@@ -519,6 +519,17 @@ class ValidationRunProcessTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertFalse(output.exists())
 
+    def test_gitignored_reader_output_is_rejected_before_native_work(self):
+        output = self.root / "docs/local-evidence"
+        ignore = self.root / ".gitignore"
+        with ignore.open("a", encoding="utf-8") as stream:
+            stream.write("\n/docs/local-evidence/\n")
+        result, output, calls = self.invoke(output=output)
+        self.assert_no_success(result, output)
+        self.assertIn("outside reader roots", result.stderr)
+        self.assertEqual(calls, [])
+        self.assertFalse(output.exists())
+
     def test_local_ignore_is_not_checkout_owned_output_configuration(self):
         (self.root / ".git/info/exclude").write_text("local-output/\n", encoding="utf-8")
         output = self.root / "local-output" / "evidence"

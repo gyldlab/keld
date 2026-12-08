@@ -177,10 +177,7 @@ class HostedReceiptTests(unittest.TestCase):
                      contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                     self.assertEqual(hosted.main(), 0)
                 self.assertIn("continuing native coverage", stderr.getvalue())
-                if phase == "prepare":
-                    self.assertEqual(stdout.getvalue(), "keld-ci:" + config.resolve().as_posix() + "\n")
-                else:
-                    self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(stdout.getvalue(), "")
 
             stdout, stderr = io.StringIO(), io.StringIO()
             with mock.patch.object(hosted.Path, "cwd", return_value=root), \

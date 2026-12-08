@@ -451,6 +451,31 @@ class PlanTests(unittest.TestCase):
                 plan.build_plan(self.root, base=self.base, tested=head, event="push",
                                 _metadata=self.metadata)
 
+    @unittest.skipIf(os.name == "nt", "Windows cannot preserve a trailing path space")
+    def test_candidate_root_preserves_a_trailing_space(self):
+        head = self.edit_leaf()
+        self.root.rename(self.root.with_name(self.root.name + " "))
+        renamed = self.root.with_name(self.root.name + " ")
+        try:
+            self.assertEqual(plan.candidate_identity(renamed, self.base, head, "push")["tested_commit"],
+                             head)
+        finally:
+            renamed.rename(self.root)
+
+    def test_ignored_reader_change_during_planning_invalidates_plan(self):
+        self.write(".gitignore", "/docs/generated-local/\n")
+        self.commit("ignore an ordinary generated documentation path")
+        head = self.edit_leaf()
+
+        def generate_ignored_document(root, candidate):
+            self.write("docs/generated-local/generated.txt", "new documentation\n")
+            return dict(self.router)
+
+        with mock.patch("ci_validation_plan.derive_router", side_effect=generate_ignored_document):
+            with self.assertRaisesRegex(ValueError, "candidate changed during validation-plan"):
+                plan.build_plan(self.root, base=self.base, tested=head, event="push",
+                                _metadata=self.metadata)
+
     def test_dirty_candidate_is_rejected(self):
         head = self.edit_leaf()
         self.write(LEAF, "uncommitted bytes\n")

@@ -370,13 +370,17 @@ jobs:
           "$python_command" -B tools/ci_validation_hosted_receipt.py begin
           for package in $packages; do
             reporting="$("$python_command" -B tools/ci_validation_hosted_receipt.py prepare "$package")"
+            set --
+            if [ -n "$reporting" ]; then
+              set -- --tool-config-file "$reporting"
+            fi
             if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then
-              xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass --tool-config-file "$reporting"
+              xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass "$@"
             elif [ "${{ matrix.os }}" = macos-latest ] && [ "$package" = keld-host ]; then
               # The required macos-gui matrix owns this exact binary.
-              cargo nextest run -p "$package" --profile ci --no-tests=pass -E '!binary(=no_flag_macos)' --tool-config-file "$reporting"
+              cargo nextest run -p "$package" --profile ci --no-tests=pass -E '!binary(=no_flag_macos)' "$@"
             else
-              cargo nextest run -p "$package" --profile ci --no-tests=pass --tool-config-file "$reporting"
+              cargo nextest run -p "$package" --profile ci --no-tests=pass "$@"
             fi
             "$python_command" -B tools/ci_validation_hosted_receipt.py complete "$package"
           done

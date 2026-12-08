@@ -462,12 +462,7 @@ def main():
         except errors as error:
             print(f"hosted native evidence incomplete ({args.phase}); continuing native coverage: {error}",
                   file=sys.stderr)
-            if args.phase == "prepare":
-                fallback = root / ".config" / "nextest.toml"
-                if not fallback.is_file():
-                    print("hosted native evidence fallback Nextest config is unavailable", file=sys.stderr)
-                    return 1
-                print("keld-ci:" + fallback.as_posix())
+            # No stdout on prepare failure: the caller runs without a tool config.
             return 0
 
     try:

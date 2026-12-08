@@ -45,7 +45,7 @@ def candidate_identity(root: Path, base: str, tested: str, event: str,
     """Bind discovery to a clean checkout and, for a PR, its ordered merge parents."""
     from ci_validation_run import candidate as observe_candidate
 
-    toplevel = Path(_git(root, "rev-parse", "--show-toplevel").decode().strip()).resolve()
+    toplevel = Path(_git(root, "rev-parse", "--show-toplevel").decode().removesuffix("\n")).resolve()
     if root.resolve() != toplevel:
         raise ValueError("candidate root must be the Git checkout toplevel")
     base, tested = _revision(root, base), _revision(root, tested)
@@ -737,6 +737,8 @@ def build_plan(root: Path, *, base: str, tested: str, event: str,
     """Build a candidate-bound plan; underscored arguments are internal fixture seams."""
     import ci_inputs
 
+    from ci_validation_run import candidate as observe_candidate
+    observed_before = observe_candidate(root)
     candidate = candidate_identity(root, base, tested, event, source_head)
     metadata = _metadata
     if metadata is None:
@@ -761,7 +763,8 @@ def build_plan(root: Path, *, base: str, tested: str, event: str,
     router = derive_router(root, candidate) if _router is None else dict(_router)
     _require_consistent_fallback(router, selected, precision, packages, contract)
     fallback = legacy_units(router, packages)
-    if candidate_identity(root, base, tested, event, source_head) != candidate:
+    if (candidate_identity(root, base, tested, event, source_head) != candidate
+            or observe_candidate(root) != observed_before):
         raise ValueError("candidate changed during validation-plan discovery")
     return {"schema": SCHEMA, "candidate": candidate, "changed_paths": changed,
             "scope": "rust-nextest-targets", "mode": "reviewed-targets" if precision["eligible"] else "packages",

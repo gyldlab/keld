@@ -22,6 +22,7 @@ import ci_validation_plan
 SCHEMA = "keld.ci-inputs/v2"
 RETIRED_DIGEST_KEYS = ("sha256", "membership_sha256")
 MANDATORY = {"agent-context", "audit-docs", "product-status-check", "deny"}
+IGNORED_READER_ROOTS = ("crates", "packages", "tools", "docs", ".agents", ".github", ".config", ".cargo")
 
 
 def matches(path: str, patterns: list[str]) -> bool:
@@ -41,7 +42,7 @@ def ignored_reader_inputs(root: Path) -> list[str]:
     # The source trees below are the reviewed consumer roots. node_modules is
     # excluded by Bun's source walkers; private research has its separate Mermaid
     # content router. Root target/workspace resources are handled by live gates.
-    roots = ("crates", "packages", "tools", "docs", ".agents", ".github", ".config", ".cargo")
+    roots = IGNORED_READER_ROOTS
     data = subprocess.check_output(
         ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *roots,
          ":(exclude)**/node_modules/**", ":(exclude)docs/research/**"], cwd=root)

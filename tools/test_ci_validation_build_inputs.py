@@ -172,6 +172,10 @@ class BuildInputTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 inputs.dep_info_rule(value)
 
+    def test_ambiguous_rustc_backslash_does_not_alias_another_file(self):
+        with self.assertRaisesRegex(ValueError, "unsupported dependency escape"):
+            inputs.dep_info_rule(r"file.d: src/a\#b$$.txt")
+
     def test_unsupported_build_once_selection_is_not_accepted(self):
         for selection in (["--workspace"], ["--locked", "-p", "fixture", "-E", "all()"],
                           ["--locked", "-p", "fixture", "--partition", "slice:1/2"],
