@@ -81,7 +81,7 @@ def _require_digest(name: str, content: bytes, expected: str) -> None:
         raise AdmissionError(f"{name} SHA-256 mismatch: expected {expected}; got {observed}")
 
 
-def _git_apply(root: Path, patch: Path, *args: str) -> str:
+def _run_scratch_git(root: Path, failure: str, *args: str) -> str:
     git = shutil.which("git")
     if git is None:
         raise AdmissionError("git executable unavailable for independent patch replay")
@@ -93,13 +93,13 @@ def _git_apply(root: Path, patch: Path, *args: str) -> str:
     environment.update({
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
-        # An enclosing checkout must not affect apply's path prefix,
-        # including when TMPDIR resides inside that checkout.
-        "GIT_CEILING_DIRECTORIES": str(root.parent.resolve()),
     })
     try:
         result = subprocess.run(
-            [git, "-c", "core.quotepath=false", "apply", "-p1", *args, str(patch)],
+            # Bind both paths directly to cwd, without ancestor discovery or
+            # placing TMPDIR into a separator-delimited environment variable.
+            [git, "--git-dir=.git", "--work-tree=.",
+             "-c", "core.quotepath=false", *args],
             cwd=root,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -112,8 +112,15 @@ def _git_apply(root: Path, patch: Path, *args: str) -> str:
     except (OSError, subprocess.TimeoutExpired) as error:
         raise AdmissionError(f"patch replay unavailable: {type(error).__name__}") from error
     if result.returncode != 0:
-        raise AdmissionError(f"git apply {args[0]} refused the approved patch")
+        raise AdmissionError(failure)
     return result.stdout
+
+
+def _git_apply(root: Path, patch: Path, *args: str) -> str:
+    return _run_scratch_git(
+        root, f"git apply {args[0]} refused the approved patch",
+        "apply", "-p1", *args, str(patch),
+    )
 
 
 def _apply_exactly_one_source(root: Path, patch: Path) -> None:
@@ -150,6 +157,10 @@ def verify_patch_chain(
     # Every untrusted input is digest-admitted before a patch is given to Git.
     with tempfile.TemporaryDirectory(prefix="keld-gh499-patch-") as directory:
         root = Path(directory)
+        _run_scratch_git(
+            root, "cannot initialize isolated patch replay repository",
+            "init", "--quiet", "--template=",
+        )
         source = root / SOURCE_PATH
         source.parent.mkdir(parents=True)
         forward_path = root / "approved-forward.patch"

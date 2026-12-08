@@ -141,11 +141,13 @@ class PatchAdmissionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
-            parent = root / "tmp"
-            parent.mkdir()
-            with mock_patch.object(tempfile, "tempdir", str(parent)):
-                self.check()
-            self.assertEqual(list(parent.iterdir()), [])
+            for name in ("tmp", f"tmp{os.pathsep}replay"):
+                with self.subTest(scratch_parent=name):
+                    parent = root / name
+                    parent.mkdir()
+                    with mock_patch.object(tempfile, "tempdir", str(parent)):
+                        self.check()
+                    self.assertEqual(list(parent.iterdir()), [])
 
     def test_public_cli_refuses_self_consistent_unapproved_source(self):
         with tempfile.TemporaryDirectory() as directory:
