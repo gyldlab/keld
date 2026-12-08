@@ -211,6 +211,78 @@ while time.monotonic() < end:
         self.assertFalse(controller.is_alive())
         self.assertFalse(late.exists(), "package descendant ran after interrupted execution returned")
 
+    @unittest.skipUnless(os.name == "posix", "POSIX owned process-group cancellation")
+    def test_interruption_observed_at_leader_exit_stops_remaining_group(self):
+        package = self.packages / "kipc"
+        ready = package / "exit-descendant.ready"
+        release = package / "exit-descendant.release"
+        late = package / "exit-descendant.late"
+        # Keep one ordinary group member alive through the graceful interval.
+        # Signal errors are tested separately rather than assumed harmless.
+        descendant = """from pathlib import Path
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path('exit-descendant.ready').touch()
+end = time.monotonic() + 20
+while time.monotonic() < end:
+    if Path('exit-descendant.release').exists():
+        Path('exit-descendant.late').touch()
+        break
+    time.sleep(0.02)
+"""
+        leader = ("from pathlib import Path\nimport subprocess, sys, time\n"
+                  f"subprocess.Popen([sys.executable, '-c', {descendant!r}])\n"
+                  "end = time.monotonic() + 8\n"
+                  "while not Path('exit-descendant.ready').exists() and time.monotonic() < end:\n"
+                  "    time.sleep(0.02)\n")
+        stop = runner.StopRequest()
+        try:
+            with subprocess.Popen([sys.executable, "-c", leader], cwd=package,
+                                  start_new_session=True) as child:
+                native_wait = child.wait
+                native_waitid = os.waitid
+
+                def timed_wait(*args, **kwargs):
+                    result = native_wait(*args, **kwargs)
+                    if kwargs.get("timeout") == 0.1:
+                        stop.request(signal.SIGTERM)
+                    return result
+
+                def observe_exit(*args, **kwargs):
+                    result = native_waitid(*args, **kwargs)
+                    if result is not None and result.si_pid == child.pid:
+                        stop.request(signal.SIGTERM)
+                    return result
+
+                # Request the stop at the real leader-exit observation. The old
+                # timed wait has already reaped it; the new observation has not.
+                with mock.patch.object(child, "wait", side_effect=timed_wait), \
+                        mock.patch.object(os, "waitid", side_effect=observe_exit):
+                    runner.wait_for_child(child, stop, owned_group=True)
+                self.assertTrue(ready.exists())
+                self.assertEqual(stop.signum, int(signal.SIGTERM))
+                self.assertIsNotNone(child.returncode)
+        finally:
+            release.touch()
+            end = time.monotonic() + 2
+            while not late.exists() and time.monotonic() < end:
+                time.sleep(0.02)
+        self.assertFalse(late.exists(), "owned descendant survived cancellation at leader exit")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX owned process-group cancellation")
+    def test_owned_group_signal_refusal_remains_an_explicit_error(self):
+        # A failed group signal is not proof that the group is empty. The
+        # ordinary phase error path must retain it, not suppress EPERM.
+        child = mock.Mock(pid=12345)
+        failure = PermissionError("group signal refused")
+        with mock.patch.object(os, "killpg", side_effect=[None, failure]) as send, \
+                mock.patch.object(runner.time, "sleep"):
+            with self.assertRaisesRegex(PermissionError, "group signal refused"):
+                runner.stop_owned_group(child)
+        self.assertEqual(send.call_args_list, [mock.call(child.pid, signal.SIGTERM),
+                                               mock.call(child.pid, signal.SIGKILL)])
+        child.wait.assert_not_called()
+
     def test_invalid_jobs_and_existing_output_refuse_execution(self):
         for jobs in (0, 4):
             with self.assertRaises(ValueError):

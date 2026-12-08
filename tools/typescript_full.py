@@ -2,9 +2,10 @@
 
 This is not a required check, qualification receipt, or result cache. The
 existing Just and hosted CI commands remain the assurance path.
-On POSIX, interruption stops each active phase's owned process group before
-returning. Windows retains the direct-child stop pending native tree cleanup
-qualification; detached children are outside the POSIX group guarantee.
+On POSIX, a stop observed before the phase completion decision signals its
+owned process group and reaps the phase leader. This is not a join of every
+descendant, and detached children are outside the guarantee. Windows retains
+the direct-child stop pending native tree cleanup qualification.
 """
 
 import argparse
@@ -56,21 +57,34 @@ def stop_owned_group(child):
     return child.wait()
 
 
-def wait_for_child(child, stop, *, owned_group=False):
-    while True:
+def wait_for_owned_group(child, stop):
+    """Observe POSIX leader exit without releasing its process identity."""
+    while child.returncode is None:
         if stop.signum is not None:
-            # Do not poll/reap a group leader before stopping its group.
-            # run_phase owns the new session; direct callers and Windows
-            # retain the existing direct-child behavior.
-            if owned_group and child.returncode is None:
+            return stop_owned_group(child)
+        observed = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        if observed is not None and observed.si_pid == child.pid:
+            # A stop can arrive during the exit observation. Decide whether
+            # the phase is complete before reaping its leader; an observed
+            # stop still owns the group and must not leave its work running.
+            if stop.signum is not None:
                 return stop_owned_group(child)
-            if child.poll() is None:
-                child.terminate()
-                try:
-                    return child.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    return child.wait()
+            return child.wait()
+        time.sleep(0.1)
+    return child.returncode
+
+
+def wait_for_child(child, stop, *, owned_group=False):
+    if owned_group:
+        return wait_for_owned_group(child, stop)
+    while True:
+        if stop.signum is not None and child.poll() is None:
+            child.terminate()
+            try:
+                return child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                return child.wait()
         try:
             return child.wait(timeout=0.1)
         except subprocess.TimeoutExpired:
