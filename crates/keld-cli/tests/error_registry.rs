@@ -363,11 +363,28 @@ fn recovery_registry_marks_reserved_build_and_bulk_transports_unavailable() {
             "{code}: {}",
             entry.fix
         );
-        assert!(
-            entry.fix.contains("signed package") || entry.fix.contains("packaging integration"),
-            "{code}: {}",
-            entry.fix
-        );
+        if code == "KELD-PACK-007" {
+            assert!(
+                entry.fix.contains(
+                    "Reinstall the trusted signed package if this is an installed image."
+                ),
+                "{code} must give the installed-image remedy: {}",
+                entry.fix
+            );
+            assert!(
+                entry.fix.contains(
+                    "For a new image, the packaging integration must use `keld-pack` to embed the expected identity into the unsigned prebuilt",
+                ),
+                "{code} must give the new-image remedy: {}",
+                entry.fix
+            );
+        } else {
+            assert!(
+                entry.fix.contains("signed package") || entry.fix.contains("packaging integration"),
+                "{code}: {}",
+                entry.fix
+            );
+        }
     }
 
     let update = entries
