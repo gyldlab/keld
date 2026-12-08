@@ -17,9 +17,11 @@ Owns: boundaries, tasks, test evidence, performance and open blockers
     `{shell,clipboard,clipboard-item,native-image,session}.md`;
   - `crates/keld-compat/tests/support/corpus_manifest.rs` (one `REGISTRY` entry);
   - `docs/engineering/keld-error-codes.md`, regenerated `llms-full.txt`.
-- Must not touch: `app.ts`, `browser-window.ts`, `@keld/api`, `@keld/kipc`, any Rust
-  crate source, `Cargo.toml`, the kipc channel table, `keld-guard`, the architecture docs,
-  the GH-563 transition-gate cases, `tsconfig.json` or `package.json` of the package.
+- Must not touch: `app.ts`, `browser-window.ts`, `@keld/api`, `@keld/kipc`, production
+  Rust implementation source under `crates/*/src/**`, `Cargo.toml`, the kipc channel table,
+  `keld-guard`, the architecture docs, the GH-563 transition-gate cases, `tsconfig.json`
+  or `package.json` of the package. The allowlisted `crates/keld-compat/tests/**` paths
+  above are test fixtures/oracles only; no production Rust source is changed.
 
 ## 6. Tasks
 
@@ -44,8 +46,9 @@ Keep the existing negative member corpus RED until its implementing tickets land
 - **Blocked by:** T-2
 
 Implement the error type, refusing member tables, default parity and zero Host traffic.
-Register KELD-COMPAT-013 and re-record native absence oracles as typed refusals.
-Retain the independent mutation results and the exact linked-import proof.
+Register KELD-COMPAT-013, validate canonical ticket construction and guard consistency,
+and re-record native absence oracles as typed refusals. Retain mutation results and the
+exact linked-import proof.
 
 ### T-4: Reconcile ipcMain ownership with PR #1365
 
@@ -72,12 +75,6 @@ The observer remains alive after member Promises settle. Every recorded `Lifecyc
 
 Test-only pre-import, refusal-path `app.whenReady` and deferred `setImmediate` connections are negative controls. The normal path must remain `connect=0`. No current touched binding schedules an unref'ed timer.
 
-### T-7: Keep public error construction and classification consistent
-
-- **Blocked by:** T-3
-
-The exported `UnsupportedMemberError` constructor validates the canonical positive-decimal issue ID because the template-literal type is broader than that runtime contract. The exported type guard reuses the same ticket predicate and rejects malformed external error shapes. The constructor's `kind` and `member` remain governed by their declared TypeScript types.
-
 ## 7. Test plan & evidence
 
 | AC               | Test                                                                                                                                                                                                                                                                                                                                                         |
@@ -89,7 +86,7 @@ The exported `UnsupportedMemberError` constructor validates the canonical positi
 | AC-5, AC-6, AC-7 | same file, one case per table row from the test's own copy of §4.3 (independent of the implementation's table), plus a census case per binding                                                                                                                                                                                                               |
 | AC-8             | same file, `ClipboardItem` invalid-shape, valid-record and getter-side-effect/error cases; run before and after the constructor fix                                                                                                                                                                                                                          |
 | AC-9             | existing `native-surface.test.ts` `MenuItem` cases, unchanged                                                                                                                                                                                                                                                                                                |
-| AC-10            | `cargo test -p keld-cli --test error_registry`                                                                                                                                                                                                                                                                                                               |
+| AC-10            | `cargo test -p keld-cli --test error_registry`; package `module-bindings.test.ts` canonical-ticket constructor and guard-classification cases                                                                                                                                                                                                               |
 | AC-11            | `cargo test -p keld-compat` (registry: census, digest, citations, Bun admission); re-recorded cases in `native-surface.test.ts` and `dialog.test.ts`                                                                                                                                                                                                         |
 | AC-12            | manual mutation run, recorded in the PR with the failing case names                                                                                                                                                                                                                                                                                          |
 
@@ -153,5 +150,5 @@ No human design question remains open.
 
 - **Status:** open
 - **Owner:** @0monish
-- **Impact:** The previous formal `CHANGES_REQUESTED` decision remains active even though all eight inline review threads are resolved. Cross-PR conformance can still block merge.
-- **Check:** Obtain a fresh independent review on the published follow-up head; preserve prior review history; reconcile #1365 and dialog-related corpus changes. Do not dismiss or replace another reviewer's decision without that reviewer's disposition.
+- **Impact:** As of 2026-12-09, GitHub reports `reviewDecision=CHANGES_REQUESTED` and 8/8 inline threads resolved. The latest formal decision is [Anirudh's review on f743dc78](https://github.com/gyldlab/keld/pull/1366#pullrequestreview-5912812051). Cross-PR conformance can still block merge.
+- **Check:** Obtain a fresh independent review on the published follow-up head; preserve prior review history; reconcile #1365 and dialog-related corpus changes. Do not dismiss or replace another reviewer's decision without that reviewer's disposition. [Current PR review state](https://github.com/gyldlab/keld/pull/1366).

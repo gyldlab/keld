@@ -26,7 +26,7 @@ function isTrackingIssue(value: unknown): value is TrackingIssue {
 /** How the refused member is reached, which decides the sentence in the message. */
 export type UnsupportedKind = "method" | "promise" | "property" | "constructor";
 
-/** Runtime validation for values passed to the exported error constructor. */
+/** Runtime predicate for the closed `kind` field accepted by the public error guard. */
 function isUnsupportedKind(value: unknown): value is UnsupportedKind {
   return (
     value === "method" ||
