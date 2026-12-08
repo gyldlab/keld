@@ -823,49 +823,49 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-NATIVE-009
 
 - crate: keld-core
-- message: The bounded native Message request or generation nonce is invalid or was already accepted
-- fix: Use positive increasing nonces from the current authenticated app-link generation and source-exact bounded Message options.
+- message: The bounded native dialog request or generation nonce is invalid or was already accepted
+- fix: Use positive increasing nonces from the current authenticated app-link generation and source-exact bounded options for the requested dialog.
 
 ## KELD-NATIVE-010
 
 - crate: keld-core
 - message: This form of native dialog presentation is not yet supported by the current macOS adapter
-- fix: Supply a live parented BrowserWindow for the admitted Message operation; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
+- fix: Supply a live parented BrowserWindow for the admitted dialog operation; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
 
 ## KELD-NATIVE-011
 
 - crate: keld-core
-- message: The requested Message dialog parent is not an authenticated current-role BrowserWindow
+- message: The requested native dialog parent is not an authenticated current-role BrowserWindow
 - fix: Use the Host-minted current-window reference, not a forged object or numeric native pointer.
 
 ## KELD-NATIVE-012
 
 - crate: keld-core
-- message: The Message dialog parent was destroyed, closed, or belongs to a retired generation
+- message: The native dialog parent was destroyed, closed, or belongs to a retired generation
 - fix: Wait for the successor's current window admission before requesting a new native dialog.
 
 ## KELD-NATIVE-013
 
 - crate: keld-core
-- message: Another native Message dialog still owns this role's bounded panel capacity
+- message: Another native dialog still owns this role's bounded panel capacity
 - fix: Wait until the prior panel and its native callback have physically drained, then make a fresh request.
 
 ## KELD-NATIVE-014
 
 - crate: keld-core
-- message: The authenticated Message dialog exceeded its own finite native interaction deadline
+- message: The authenticated native dialog exceeded its own finite native interaction deadline
 - fix: Inspect the real OS session and perform a new user-directed action; never automatically replay an unknown effect.
 
 ## KELD-NATIVE-015
 
 - crate: keld-core
-- message: The original native Message operation was canceled before its terminal result committed
+- message: The original native dialog operation was canceled before its terminal result committed
 - fix: Treat the original correlation as canceled, not as a clicked Cancel button or an acknowledgement of the new Cancel correlation.
 
 ## KELD-NATIVE-016
 
 - crate: keld-core
-- message: The macOS native Message presentation or callback failed without a confirmed user selection
+- message: The macOS native dialog presentation or callback failed without a confirmed native result
 - fix: Inspect Host and AppKit's reported cause and retry only as a fresh user-directed action after physical cleanup.
 
 ## KELD-NATIVE-017
@@ -1304,7 +1304,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-update
 - message: The verified executable image does not carry exactly one readable, canonical expected-identity container
-- fix: Reinstall the signed package if its executable image is damaged. For a new image, the packaging integration must embed one valid expected-identity container before signing; `keld build` is reserved (`KELD-CLI-045`) and cannot perform this repair today. The installed image refuses to run until it carries a valid container.
+- fix: Reinstall the signed package if its executable image is damaged. For a new image, the packaging integration must embed one valid expected-identity container before signing. The local macOS `keld build` command does not support Windows packaging or repair. The installed image refuses to run until it carries a valid container.
 
 ## KELD-UPDATE-020
 
@@ -1358,7 +1358,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-pack
 - message: The executable image carries no `.keldeai` expected-identity container
-- fix: The packaging integration must use `keld-pack` to embed the expected identity into the unsigned prebuilt `keld-host.exe` or `keld-updater-helper.exe` before signing. `keld build` is reserved (`KELD-CLI-045`) and is not an available packaging command.
+- fix: The packaging integration must use `keld-pack` to embed the expected identity into the unsigned prebuilt `keld-host.exe` or `keld-updater-helper.exe` before signing. The local macOS `keld build` command does not support Windows packaging or repair.
 
 ## KELD-PACK-008
 

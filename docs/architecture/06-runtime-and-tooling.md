@@ -385,8 +385,8 @@ line — the `webview` check only reports backend availability, not safe-mode
 state. Unknown flags on live verbs with a closed flag set (`create`, `dev`,
 `doctor`, `hello`) are `KELD-CLI-044` (exit 2). `keld create` takes one project
 name; `--template` is not live (vanilla-ts hello only). `keld dev` takes no
-flags; `--watch` and `--inspect-ipc` are not live. Spec-named `build` /
-`migrate` / `gen` / `ext` are `KELD-CLI-045` (exit 2) with a tracking issue and
+flags; `--watch` and `--inspect-ipc` are not live. Spec-named `migrate` /
+`gen` / `ext` are `KELD-CLI-045` (exit 2) with a tracking issue and
 the Phase 2 workaround (`keld create` then `keld dev`) — not a bare "unknown
 command". Garbage verbs are `KELD-CLI-046` (exit 2).
 
