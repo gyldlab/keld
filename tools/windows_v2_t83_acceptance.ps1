@@ -71,7 +71,16 @@ function Get-LocalSha256([string]$Path) {
     }
 }
 
-function Require-Amd64Image([string]$Path, [string]$Name) {
+function Require-RoleImageArchitecture([string]$Path, [string]$Name) {
+    # The pinned NSIS 3.13 toolchain supplies an x86 Unicode wrapper, not
+    # an AMD64 Host. Only the installer wrapper uses PE32; the two native
+    # Host roles still require AMD64 PE32+. Architecture is not authority.
+    switch -CaseSensitive ($Name) {
+        'InstallerExe' { $machine = 0x014c; $magic = 0x010b; $minimum = 96; $kind = 'x86 PE32' }
+        'ApplicationHost' { $machine = 0x8664; $magic = 0x020b; $minimum = 112; $kind = 'AMD64 PE32+' }
+        'RecoveryHost' { $machine = 0x8664; $magic = 0x020b; $minimum = 112; $kind = 'AMD64 PE32+' }
+        default { Refuse 'unrecognized signed image role' }
+    }
     $stream = [IO.File]::OpenRead($Path)
     try {
         $reader = New-Object IO.BinaryReader($stream)
@@ -80,13 +89,26 @@ function Require-Amd64Image([string]$Path, [string]$Name) {
         }
         $stream.Position = 0x3C
         $offset = $reader.ReadInt32()
-        if ($offset -lt 0x40 -or [long]$offset -gt ($stream.Length - 6)) {
+        if ($offset -lt 0x40 -or [long]$offset -gt ($stream.Length - 26)) {
             Refuse "$Name has a malformed PE header"
         }
         $stream.Position = $offset
         if ($reader.ReadUInt32() -ne 0x00004550 -or
-            $reader.ReadUInt16() -ne 0x8664) {
-            Refuse "$Name is not an AMD64 PE image"
+            $reader.ReadUInt16() -ne $machine) {
+            Refuse "$Name is not an $kind image"
+        }
+        # COFF SizeOfOptionalHeader is at PE+20. Bound the complete optional
+        # header before reading the magic (PE+24); do not accept object files
+        # or a machine field paired with the wrong optional-header format.
+        $stream.Position = [long]$offset + 20
+        $optionalSize = $reader.ReadUInt16()
+        if ($optionalSize -lt $minimum -or
+            ([long]$offset + 24 + $optionalSize) -gt $stream.Length) {
+            Refuse "$Name has a malformed PE optional header"
+        }
+        $stream.Position = [long]$offset + 24
+        if ($reader.ReadUInt16() -ne $magic) {
+            Refuse "$Name is not an $kind image"
         }
     } finally {
         $stream.Dispose()
@@ -120,7 +142,7 @@ function Require-ObservedSignedImage([string]$Name, [string]$Path,
     if ([IO.Path]::GetExtension($file) -cne '.exe') {
         Refuse "$Name must be a native .exe image"
     }
-    Require-Amd64Image $file $Name
+    Require-RoleImageArchitecture $file $Name
     $digestPin = Require-Pin "$Name SHA256" $Digest 64
     $signerPin = Require-Pin "$Name signer" $Signer 40
     if ((Get-LocalSha256 $file) -cne $digestPin) {
