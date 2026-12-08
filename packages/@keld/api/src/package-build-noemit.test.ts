@@ -179,6 +179,8 @@ function refusal(root: string, command: string[], diagnostic: string): void {
     cwd: root,
     stdout: "pipe",
     stderr: "pipe",
+    timeout: 10_000,
+    killSignal: "SIGKILL",
   });
   const output =
     new TextDecoder().decode(result.stdout) +
@@ -189,11 +191,21 @@ function refusal(root: string, command: string[], diagnostic: string): void {
   writeFileSync(
     join(root, "noemit-receipt.json"),
     JSON.stringify(
-      { command, exit: result.exitCode, output, before, after },
+      {
+        command,
+        exit: result.exitCode,
+        signal: result.signalCode,
+        timedOut: result.exitedDueToTimeout,
+        output,
+        before,
+        after,
+      },
       null,
       2,
     ),
   );
+  expect(result.exitedDueToTimeout).toBe(false);
+  expect(result.exitCode).not.toBeNull();
   expect(result.exitCode).not.toBe(0);
   expect(output).toContain(diagnostic);
   expect(after).toEqual(before);
