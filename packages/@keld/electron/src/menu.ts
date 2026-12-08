@@ -105,7 +105,6 @@ function existing(item: MenuItem, build: BuildState, depth: number): MenuItem {
   return item;
 }
 function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
-  if (depth > 8) return invalid("menu exceeds depth bound");
   const output = Object.create(Menu.prototype) as Menu;
   if (
     input !== null &&
@@ -143,6 +142,7 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
     length > 256
   )
     return invalid("menu exceeds node bound");
+  if (depth > 8 && length !== 0) return invalid("menu exceeds depth bound");
   for (const key of Reflect.ownKeys(descriptors)) {
     if (
       key !== "length" &&

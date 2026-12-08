@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { Menu, MenuItem, MenuTemplateError } from "./menu.ts";
+import {
+  Menu,
+  MenuItem,
+  type MenuItemConstructorOptions,
+  MenuTemplateError,
+} from "./menu.ts";
 import { isUnsupportedMemberError } from "./unsupported.ts";
 
 test("GH480 real Menu graph constructs synchronously and retains branded item identity", () => {
@@ -198,6 +203,29 @@ test("GH480 malformed options, prototype forgery, sharing, depth and count fail 
     Menu.buildFromTemplate(Array.from({ length: 256 }, () => ({ label: "n" })))
       .items,
   ).toHaveLength(256);
+});
+
+test("GH480 empty terminal submenu does not add a menu node", () => {
+  const nest = (leaf: MenuItemConstructorOptions | MenuItem) => {
+    let item = leaf;
+    for (let depth = 0; depth < 8; depth++) item = { submenu: [item] };
+    return [item];
+  };
+  const terminal = (leaf: MenuItemConstructorOptions | MenuItem) => {
+    let menu = Menu.buildFromTemplate(nest(leaf));
+    for (let depth = 0; depth < 8; depth++) menu = menu.items[0]!.submenu!;
+    return menu.items[0]!;
+  };
+
+  const branded = new MenuItem({ label: "Empty", submenu: [] });
+  expect(terminal(branded)).toBe(branded);
+  expect(branded.submenu!.items).toEqual([]);
+  const inline = terminal({ label: "Empty", submenu: [] });
+  expect(inline.type).toBe("submenu");
+  expect(inline.submenu!.items).toEqual([]);
+  expect(() =>
+    Menu.buildFromTemplate(nest({ submenu: [{ label: "Actual child" }] })),
+  ).toThrow(MenuTemplateError);
 });
 
 test("GH480 setter is void and consumes a real missing-link failure instead of claiming installation", () => {
