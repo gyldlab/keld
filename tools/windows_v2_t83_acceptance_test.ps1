@@ -26,6 +26,80 @@ function Assert-Refuses([string]$Case, [string[]]$Arguments, [string]$Expected) 
     Write-Output "KEL270_T83_NEGATIVE_PASS case=$Case"
 }
 
+function Assert-PeHeader([string]$Name, [int]$Offset, [uint16]$Machine,
+    [uint16]$Magic, [uint16]$OptionalSize, [string]$Expected) {
+    $buffer = [IO.MemoryStream]::new()
+    $writer = [IO.BinaryWriter]::new($buffer)
+    try {
+        $writer.Write([uint16]0x5A4D)
+        $buffer.Position = 0x3C
+        $writer.Write($Offset)
+        $buffer.Position = $Offset
+        $writer.Write([uint32]0x00004550)
+        $writer.Write($Machine)
+        $buffer.Position = $Offset + 20
+        $writer.Write($OptionalSize)
+        $buffer.Position = $Offset + 24
+        $writer.Write($Magic)
+        $buffer.SetLength(512)
+        $peBytes = $buffer.ToArray()
+    } finally { $writer.Dispose() }
+
+    $actual = ''
+    try { Require-RoleImageArchitecture '<in-memory>' $Name }
+    catch { $actual = $_.Exception.Message }
+    if ($Expected) {
+        $Expected = "KEL270-T83: $Expected; signed Windows v2 installed acceptance NOT_RUN"
+    }
+    if ($actual -cne $Expected) {
+        throw "KEL270-T83-TEST PE header role=$Name offset=$Offset magic=$Magic size=$OptionalSize expected='$Expected' actual='$actual'"
+    }
+}
+
+function Test-PeHeaderBoundaries([string]$GateSource) {
+    $tokens = $null; $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+        $GateSource, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count -ne 0) { throw 'KEL270-T83-TEST gate source must parse' }
+    foreach ($name in @('Refuse', 'Require-RoleImageArchitecture')) {
+        $functions = @($ast.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                $node.Name -ceq $name
+        }, $true))
+        if ($functions.Count -ne 1) { throw "KEL270-T83-TEST expected exactly one $name definition" }
+        $text = $functions[0].Extent.Text
+        if ($name -ceq 'Require-RoleImageArchitecture') {
+            # Run the gate's classifier with only its stream acquisition replaced.
+            # These synthetic headers never become files or enter Authenticode.
+            $open = '[IO.File]::OpenRead($Path)'
+            $at = $text.IndexOf($open, [StringComparison]::Ordinal)
+            if ($at -lt 0 -or $at -ne $text.LastIndexOf($open, [StringComparison]::Ordinal)) {
+                throw 'KEL270-T83-TEST expected one classifier file-open expression'
+            }
+            $text = $text.Replace($open, '[IO.MemoryStream]::new($peBytes, $false)')
+        }
+        . ([scriptblock]::Create($text))
+    }
+
+    Assert-PeHeader InstallerExe 64 0x014c 0x010b 95 'InstallerExe has a malformed PE optional header'
+    Assert-PeHeader InstallerExe 64 0x014c 0x010b 96 ''
+    Assert-PeHeader InstallerExe 64 0x014c 0x020b 96 'InstallerExe is not an x86 PE32 image'
+    foreach ($role in @('ApplicationHost', 'RecoveryHost')) {
+        Assert-PeHeader $role 64 0x8664 0x020b 111 "$role has a malformed PE optional header"
+        Assert-PeHeader $role 64 0x8664 0x020b 112 ''
+        Assert-PeHeader $role 64 0x8664 0x010b 112 "$role is not an AMD64 PE32+ image"
+    }
+    # 392 + 24 + 96 = 512. The larger declaration extends one byte past EOF.
+    Assert-PeHeader InstallerExe 392 0x014c 0x010b 96 ''
+    Assert-PeHeader InstallerExe 392 0x014c 0x010b 97 'InstallerExe has a malformed PE optional header'
+    # The PE offset leaves only one byte for the two-byte optional magic.
+    Assert-PeHeader InstallerExe 487 0x014c 0x010b 96 'InstallerExe has a malformed PE header'
+    Write-Output 'KEL270_T83_PE_HEADER_BOUNDARIES_PASS in_memory=true'
+}
+
+Test-PeHeaderBoundaries ([IO.File]::ReadAllText($gate))
+
 # A terminating KEL270-T83 refusal exits 1. Only named ordinary-runner
 # policy refusals can skip this distinct-role test; API/read failures and
 # unrelated child errors are test failures, not evidence of a token refusal.
