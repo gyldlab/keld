@@ -954,10 +954,11 @@ naming the failing value, `cause`, **`fix`** as an imperative next step, and a `
 | `KELD-CLI-032` | Environment checks failed | `dev.rs:71` |
 | `KELD-CLI-040` | Missing `--link` argument | `keld-cli/src/main.rs:111` |
 | `KELD-CLI-044` | Unknown `create` / `dev` / `doctor` / `hello` flag (exit 2) | `keld-cli/src/flags.rs` |
-| `KELD-CLI-045` | Reserved verb `build` / `migrate` / `gen` / `ext` (exit 2) | `keld-cli/src/verb.rs` |
+| `KELD-CLI-045` | Reserved verb `migrate` / `gen` / `ext` (exit 2) | `keld-cli/src/verb.rs` |
 | `KELD-CLI-046` | Unknown command (exit 2) | `keld-cli/src/verb.rs` |
 | `KELD-CLI-047` | Owner-private no-flag boot staging failed | `keld-cli/src/boot.rs` |
 | `KELD-CLI-048` | Delegated staged host exited unsuccessfully | `keld-cli/src/dev.rs` |
+| `KELD-CLI-052` | Local macOS build refused or failed | `keld-cli/src/build.rs` |
 
 ### The "errors state the fix" rule, demonstrated
 
@@ -3146,8 +3147,8 @@ line — the `webview` check only reports backend availability, not safe-mode
 state. Unknown flags on live verbs with a closed flag set (`create`, `dev`,
 `doctor`, `hello`) are `KELD-CLI-044` (exit 2). `keld create` takes one project
 name; `--template` is not live (vanilla-ts hello only). `keld dev` takes no
-flags; `--watch` and `--inspect-ipc` are not live. Spec-named `build` /
-`migrate` / `gen` / `ext` are `KELD-CLI-045` (exit 2) with a tracking issue and
+flags; `--watch` and `--inspect-ipc` are not live. Spec-named `migrate` /
+`gen` / `ext` are `KELD-CLI-045` (exit 2) with a tracking issue and
 the Phase 2 workaround (`keld create` then `keld dev`) — not a bare "unknown
 command". Garbage verbs are `KELD-CLI-046` (exit 2).
 
@@ -4422,7 +4423,7 @@ prompt would exist), `--json` on anything with output worth parsing, stable exit
 tricks in `--json` mode. `keld dev` centralizes host/app/renderer logs into one
 principal-tagged stream (the thing agents actually read). The CLI is the de-facto MCP
 for agents that don't speak MCP; both surfaces wrap the same internals.
-Spec-named verbs that are not in this binary (`build`, `migrate`, `gen`, `ext`)
+Spec-named verbs that are not in this binary (`migrate`, `gen`, `ext`)
 are `KELD-CLI-045` (exit 2): tracking issue plus the Phase 2 workaround — never a
 bare "unknown command" or "not implemented". Garbage verbs are `KELD-CLI-046`
 (exit 2). Extra tokens on `keld create` / `keld dev` are `KELD-CLI-044` (exit 2);
@@ -4472,7 +4473,7 @@ This ledger owns repository **Current/Target/Evidence** facts. Architecture owns
 | `crate.keld-pack` | All | **Partial** — Windows hosts can stream canonical Windows v0 tar/zstd update packages with the fixed no-migration policy and byte-domain size/BLAKE3 receipts; other hosts refuse production before I/O. It also owns the canonical build-time ExpectedAppIdentity payload codec (KEL-254 T2b): a domain-tagged app id, channel, target and Ed25519 update key with fixed bounds, no control characters and exact EOF, pinned by a golden vector; KEL-19 T1 adds the host container (#386): a pure writer embeds the payload as a dedicated `.keldeai` PE section of the unsigned host before its final signature, and a positioned-read reader over a byte slice (every target) or an open Windows file handle shares one stack-bounded structure parser; the reader authenticates nothing, so a result is authentic only when read from the handle KEL-135 has just verified. The KEL-254 T3 Part B host consumer reads the container at boot through keld-update's from_signed_image; KEL-19 T2 adds the Windows acceptance rows (#515): an embedded but unsigned release host is refused with KELD-WV-009 and WinVerifyTrust 0x800b0100 before any listener, child or window, and a once-signed image fails the KEL-135 verifier with 0x80096010 when a payload, padding or section-size byte covered by the Authenticode hash is flipped while an excluded CheckSum byte still verifies; these are ignored operator rows with a hash-chained receipt, run on one Windows 11 machine, and the KEL-135 verifier still accepts an image with a second, unauthenticated WIN_CERTIFICATE entry, which only the T2 single-entry test assert catches; the owner assigned the single-entry check to the KEL-19 T3 AC11 post-sign check. KEL-270 T4d S9a (#608) makes the helper a required package member: canonical Windows v0 content requires exactly one root regular-file `keld-updater-helper.exe` (the producer refuses before any I/O, the verifier decides after the content digest, and the golden fixture was regenerated), and the container error texts (KELD-PACK-005 to KELD-PACK-012) name either image. KEL-19 T3 (`keld build` integration) remains absent. Installers, signing, notarization, CLI build integration and cross-host assembly remain absent. | [code](../../crates/keld-pack/src/lib.rs), [code](../../crates/keld-pack/src/producer.rs), [code](../../crates/keld-pack/src/expected_identity.rs), [code](../../crates/keld-pack/src/host_identity.rs), [test](../../crates/keld-pack/src/tests.rs), [test](../../crates/keld-pack/src/expected_identity/tests.rs) | [Specified](../../docs/architecture/06-runtime-and-tooling.md) | KEL-19, KEL-53, KEL-263 | `2848a65df86e3362ad05fc1cac3ff82aab55cf7c` |
 | `crate.keld-compat` | All | **Partial** — Compatibility evidence types, scoring, and lifecycle conformance exist; broad Electron host emulation is absent. | [code](../../crates/keld-compat/src/lib.rs), [test](../../crates/keld-compat/tests/electron_lifecycle.rs) | [Specified](../../docs/architecture/04-electron-compat.md) | KEL-72, KEL-74 | `43cab25dd13b3d7379e03c4662482d3f40ea1a40` |
 | `crate.keld-host` | All | **Partial** — The shipping host owns hello and macOS/Windows/Linux no-flag sessions; the destination registry and release packaging remain absent. | [code](../../crates/keld-host/src/main.rs), [test](../../crates/keld-host/tests/no_flag_windows.rs), [test](../../crates/keld-host/tests/no_flag_linux.rs) | [Specified](../../docs/architecture/01-overview.md) | KEL-96 | `c41ec5e117db284d191ee508f42a4d8812869a00` |
-| `crate.keld-cli` | All | **Partial** — create emits the checked-in Rust-derived echo payload declarations; dev, doctor, MCP, hello, and IPC diagnostics exist, while build, migrate, gen, and ext remain reserved. | [code](../../crates/keld-cli/src/template.rs), [test](../../crates/keld-cli/src/create.rs) | [Specified](../../docs/architecture/06-runtime-and-tooling.md) | KEL-29, KEL-42, KEL-96, KEL-98 | `e328446f54424cd7848ad8b580cc24af19cd0004` |
+| `crate.keld-cli` | All | **Partial** — create emits the checked-in Rust-derived echo payload declarations; dev, doctor, MCP, hello, and IPC diagnostics exist. The source implements local app and DMG builds on native Apple Silicon macOS only; release distribution and Windows packaging are not qualified here. Migrate, gen, and ext remain reserved. | [code](../../crates/keld-cli/src/template.rs), [test](../../crates/keld-cli/src/create.rs), [code](../../crates/keld-cli/src/build.rs), [test](../../crates/keld-cli/tests/cli_kel29.rs) | [Specified](../../docs/architecture/06-runtime-and-tooling.md) | KEL-29, KEL-42, KEL-96, KEL-98 | `69ce0730c2b23a631dc8324bafb4264f90a4e394` |
 | `crate.keld-updater-helper` | Windows | **Partial** — The elevated updater helper keld-updater-helper.exe is specified by KEL-53 §4 "Helper launch and self-anchor". KEL-270 T4d S9c adds its binary crate (#619): a per-binary static C runtime with System32-only import resolution, main's first statement the System32-only DLL search, the one-argument check (exactly one exact keld-attempt rendezvous or the exact `--recovery-role` selector, decided before any open and never echoed), and one KEL-135 verification of its own image that feeds keld-update's self-anchor (KELD-HELPER-001 to KELD-HELPER-004). Both roles still refuse after a passing self-anchor: the activation role until S11 and the recovery role until S10, so the helper performs no activation, recovery or write. A release-build CI step checks the PE import allowlist and KEL-19 AC1 and AC2 on the release helper. No Machine-UAC operator acceptance of the helper anchor exists yet, and the running-image binding is KEL-53 T4d slice S9d (KEL-270 owner decision 740998f4, item 1), open, which lands before S10 and S11 add a write path. | [code](../../crates/keld-updater-helper/src/main.rs), [code](../../crates/keld-updater-helper/src/helper.rs), [code](../../crates/keld-updater-helper/src/error.rs), [test](../../crates/keld-updater-helper/src/helper/tests.rs), [test](../../crates/keld-updater-helper/tests/invocation.rs), [test](../../crates/keld-updater-helper/tests/first_statement.rs), [test](../../crates/keld-updater-helper/tests/edge_set.rs) | [Specified](../../docs/specs/kel53-full-package-activation.md) | KEL-53, KEL-270 | `2848a65df86e3362ad05fc1cac3ff82aab55cf7c` |
 
 ## Packages
@@ -6302,49 +6303,49 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-NATIVE-009
 
 - crate: keld-core
-- message: The bounded native Message request or generation nonce is invalid or was already accepted
-- fix: Use positive increasing nonces from the current authenticated app-link generation and source-exact bounded Message options.
+- message: The bounded native dialog request or generation nonce is invalid or was already accepted
+- fix: Use positive increasing nonces from the current authenticated app-link generation and source-exact bounded options for the requested dialog.
 
 ## KELD-NATIVE-010
 
 - crate: keld-core
 - message: This form of native dialog presentation is not yet supported by the current macOS adapter
-- fix: Supply a live parented BrowserWindow for the admitted Message operation; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
+- fix: Supply a live parented BrowserWindow for the admitted dialog operation; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
 
 ## KELD-NATIVE-011
 
 - crate: keld-core
-- message: The requested Message dialog parent is not an authenticated current-role BrowserWindow
+- message: The requested native dialog parent is not an authenticated current-role BrowserWindow
 - fix: Use the Host-minted current-window reference, not a forged object or numeric native pointer.
 
 ## KELD-NATIVE-012
 
 - crate: keld-core
-- message: The Message dialog parent was destroyed, closed, or belongs to a retired generation
+- message: The native dialog parent was destroyed, closed, or belongs to a retired generation
 - fix: Wait for the successor's current window admission before requesting a new native dialog.
 
 ## KELD-NATIVE-013
 
 - crate: keld-core
-- message: Another native Message dialog still owns this role's bounded panel capacity
+- message: Another native dialog still owns this role's bounded panel capacity
 - fix: Wait until the prior panel and its native callback have physically drained, then make a fresh request.
 
 ## KELD-NATIVE-014
 
 - crate: keld-core
-- message: The authenticated Message dialog exceeded its own finite native interaction deadline
+- message: The authenticated native dialog exceeded its own finite native interaction deadline
 - fix: Inspect the real OS session and perform a new user-directed action; never automatically replay an unknown effect.
 
 ## KELD-NATIVE-015
 
 - crate: keld-core
-- message: The original native Message operation was canceled before its terminal result committed
+- message: The original native dialog operation was canceled before its terminal result committed
 - fix: Treat the original correlation as canceled, not as a clicked Cancel button or an acknowledgement of the new Cancel correlation.
 
 ## KELD-NATIVE-016
 
 - crate: keld-core
-- message: The macOS native Message presentation or callback failed without a confirmed user selection
+- message: The macOS native dialog presentation or callback failed without a confirmed native result
 - fix: Inspect Host and AppKit's reported cause and retry only as a fresh user-directed action after physical cleanup.
 
 ## KELD-NATIVE-017
@@ -6783,7 +6784,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-update
 - message: The verified executable image does not carry exactly one readable, canonical expected-identity container
-- fix: Reinstall the signed package if its executable image is damaged. For a new image, the packaging integration must embed one valid expected-identity container before signing; `keld build` is reserved (`KELD-CLI-045`) and cannot perform this repair today. The installed image refuses to run until it carries a valid container.
+- fix: Reinstall the signed package if its executable image is damaged. For a new image, the packaging integration must embed one valid expected-identity container before signing. The local macOS `keld build` command does not support Windows packaging or repair. The installed image refuses to run until it carries a valid container.
 
 ## KELD-UPDATE-020
 
@@ -6837,7 +6838,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-pack
 - message: The executable image carries no `.keldeai` expected-identity container
-- fix: The packaging integration must use `keld-pack` to embed the expected identity into the unsigned prebuilt `keld-host.exe` or `keld-updater-helper.exe` before signing. `keld build` is reserved (`KELD-CLI-045`) and is not an available packaging command.
+- fix: The packaging integration must use `keld-pack` to embed the expected identity into the unsigned prebuilt `keld-host.exe` or `keld-updater-helper.exe` before signing. The local macOS `keld build` command does not support Windows packaging or repair.
 
 ## KELD-PACK-008
 
