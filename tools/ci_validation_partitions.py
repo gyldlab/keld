@@ -149,6 +149,7 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
         if (native.digest(directory / "inventory.json") != digest
                 or native.digest(directory / "reporting.toml") != config_hash):
             raise ValueError("retained slice inventory or configuration changed")
+        unchanged()
         native.write_json(directory / "receipt.json", {
             "schema": "keld.ci-validation-fresh-partition-slice/v1",
             "candidate": identity, "list_command": listed, "run_command": command,

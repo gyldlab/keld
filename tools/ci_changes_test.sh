@@ -821,7 +821,7 @@ expect_exact_output "repeated package owner retains its package set" packages ke
 # that output, malformed JSON, nor no JSON may publish a router selection.
 failed_metadata_dir="$temp_dir/target/failed-metadata"
 mkdir -p "$failed_metadata_dir"
-for metadata_fault in command-failed malformed-json missing-json; do
+for metadata_fault in command-failed malformed-json missing-json wrong-shape; do
     case "$metadata_fault" in
         command-failed)
             printf '%s\n' '#!/usr/bin/env bash' \
@@ -832,6 +832,12 @@ for metadata_fault in command-failed malformed-json missing-json; do
             ;;
         missing-json)
             printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$failed_metadata_dir/cargo"
+            ;;
+        wrong-shape)
+            cat >"$failed_metadata_dir/cargo" <<'METADATA_FIXTURE'
+#!/usr/bin/env bash
+printf '%s\n' '{"packages":{}}'
+METADATA_FIXTURE
             ;;
     esac
     chmod +x "$failed_metadata_dir/cargo"

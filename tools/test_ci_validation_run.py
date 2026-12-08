@@ -465,6 +465,16 @@ class ValidationRunProcessTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertFalse(output.exists())
 
+    def test_local_ignore_is_not_checkout_owned_output_configuration(self):
+        (self.root / ".git/info/exclude").write_text("local-output/\n", encoding="utf-8")
+        output = self.root / "local-output" / "evidence"
+        with patch.dict(os.environ, self.env, clear=True):
+            with self.assertRaisesRegex(ValueError, "checkout .gitignore"):
+                native_runner.output_path(self.root, output)
+            self.assertEqual(native_runner.output_path(self.root, self.root / "target/evidence"),
+                             self.root / "target/evidence")
+        self.assertFalse(output.exists())
+
     def test_index_hints_cannot_hide_changed_source(self):
         for flag in ("assume-unchanged", "skip-worktree"):
             with self.subTest(flag=flag):

@@ -326,6 +326,33 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(invalid.exists())
 
+    def test_partition_rechecks_observed_candidate_before_slice_receipt(self):
+        import ci_validation_partitions as batch
+
+        reconciled = False
+        original_candidate = batch.native.candidate
+        original_reconcile = batch.outcomes.reconcile
+
+        def reconcile(*args, **kwargs):
+            nonlocal reconciled
+            result = original_reconcile(*args, **kwargs)
+            reconciled = True
+            return result
+
+        def candidate(root):
+            value = original_candidate(root)
+            return dict(value, dirty=True) if reconciled else value
+
+        dest = self.root / "target" / "batch-changed-observation"
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(batch.native, "candidate", side_effect=candidate), \
+                patch.object(batch.outcomes, "reconcile", side_effect=reconcile):
+            with self.assertRaisesRegex(ValueError, "candidate or fresh preparation changed"):
+                batch.run(self.root, ["--locked", "-p", "tia-native-fixture"], 3, dest)
+        self.assertTrue(reconciled)
+        self.assertFalse(list(dest.glob("slice-*/receipt.json")))
+        self.assertFalse((dest / "execution.json").exists())
+
     def test_real_integration_selection_and_failure(self):
         destination, _ = self.invoke("integration", "-p", "tia-native-fixture", "--test", "basic")
         self.assertEqual(self.passed(self.receipt(destination)), {"integration"})
