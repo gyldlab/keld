@@ -54,7 +54,9 @@ class NativeValidationFixture(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.env = dict(os.environ)
-        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "KELD_TIA_FIXTURE_FAIL"):
+        local_names = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], cwd=self.root, text=True).splitlines()
+        for key in [*local_names, "KELD_TIA_FIXTURE_FAIL"]:
             self.env.pop(key, None)
         self.env.update({
             "GIT_CONFIG_GLOBAL": os.devnull,

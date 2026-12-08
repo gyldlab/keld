@@ -45,7 +45,10 @@ def capture(root: Path, command: list[str]) -> str:
 
 def candidate(root: Path) -> dict:
     """Record actual checkout identity without claiming dirty inputs are reusable."""
-    actual = Path(capture(root, [*TRUSTED_GIT_OBSERVATION, "rev-parse", "--show-toplevel"])).resolve()
+    top_level = subprocess.check_output(
+        [*TRUSTED_GIT_OBSERVATION, "rev-parse", "--show-toplevel"],
+        cwd=root, text=True, encoding="utf-8")
+    actual = Path(top_level.removesuffix("\n")).resolve()
     if actual != root.resolve():
         raise ValueError("execution root must be the Git checkout root")
     ci_inputs.require_observable_index(root)

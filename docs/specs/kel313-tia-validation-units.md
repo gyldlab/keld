@@ -187,7 +187,7 @@ Use `--locked` to require an up-to-date lockfile in discovery and execution.
 Use `--serial` to preserve the existing one-thread, zero-retry native execution and pass-status output.
 Neither option changes required CI selection.
 Linux GUI execution requires `--xvfb`. Direct `just test` retains its current full scope.
-An explicit output directory must be fresh and either Git-ignored or outside the checkout.
+An explicit output directory must be fresh and either ignored by a checkout `.gitignore` or outside the checkout.
 Omitting it allocates a fresh directory under `target/ci-validation`.
 
 Candidate checks reject index hints that can conceal tracked changes.

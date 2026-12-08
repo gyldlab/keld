@@ -234,13 +234,15 @@ load_workspace_metadata() {
     # every downstream ownership rule compares one slash-form representation.
     workspace_metadata_cache="$(
         cargo metadata --no-deps --format-version 1 |
-            jq -e '
+            jq -es '
                 def normalize_windows_path:
                     if test("^[A-Za-z]:\\\\|^\\\\\\\\") then gsub("\\\\"; "/")
                     else .
                     end;
 
-                if type != "object" or (.packages | type) != "array" then
+                if length != 1 then error("cargo metadata must contain exactly one document")
+                else .[0] end
+                | if type != "object" or (.packages | type) != "array" then
                     error("cargo metadata packages must be an array")
                 else . end
                 | .packages |= map(

@@ -46,8 +46,19 @@ class ExecutionTests(unittest.TestCase):
                        "outcomes": execute.outcomes.reconcile(files["inventory.json"],
                                                               files["junit.xml"], 0)}
             execute.native.write_json(directory / "receipt.json", receipt)
-            actual, projection, details = execute.completed_details(
-                directory, identity, allow_empty=False)
+            reads = {directory / name: 0 for name in ("inventory.json", "junit.xml")}
+            original_read = Path.read_bytes
+
+            def read_once(path):
+                if path in reads:
+                    reads[path] += 1
+                    self.assertEqual(reads[path], 1, f"report reopened: {path.name}")
+                return original_read(path)
+
+            with patch.object(Path, "read_bytes", read_once):
+                actual, projection, details = execute.completed_details(
+                    directory, identity, allow_empty=False)
+            self.assertEqual(set(reads.values()), {1})
             self.assertEqual(actual, receipt)
             self.assertEqual(projection["fixture"]["selected"], {("fixture", "alpha"), ("fixture", "beta")})
             self.assertEqual(details["inventory"], execute.outcomes.inspect_inventory(files["inventory.json"]))
@@ -302,6 +313,10 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(len(evidence), 2)
             self.assertTrue(hard)
             self.assertEqual(reason, "target-inventory-discovery-unavailable:" + units[1]["id"])
+            failed = units[1]
+            diagnostic = (destination / "preflight" / failed["package"] /
+                          failed["target"]["kind"] / failed["target"]["name"] / "discovery.stderr")
+            self.assertEqual(diagnostic.read_bytes(), b"reviewed target is unavailable")
 
     def test_active_inventory_drift_after_preflight_restarts_full_package_route(self):
         value = plan()
