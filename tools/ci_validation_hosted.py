@@ -185,7 +185,8 @@ def receipt_observation(lines, run, plan, route, platform, commands):
                                        "changed_paths": matches,
                                        "passed_cases": [case["test_name"] for case in result["passed"]
                                                         if case["binary_id"] == binary]})
-            if (info["status"] != "observed" or direct["status"] != "observed"):
+            if (info["status"] != "observed" or direct["status"] != "observed"
+                    or direct["unavailable_tracked_count"] != 0):
                 unresolved.append({"package": package, "binary_id": binary})
     return {"status": "normalized-fresh-receipts-matched", "packages": expected_packages,
             "passed": passed, "ignored": ignored, "observed_changed_input_edges": positive_edges,

@@ -118,6 +118,37 @@ class HostedReceiptTests(unittest.TestCase):
         enumerate_tracked.assert_called_once_with(Path("."))
         observe_candidate.assert_not_called()
 
+    def test_normalized_summary_counts_match_their_rows(self):
+        import test_ci_validation_receipt as fixture
+
+        _, inventory, result = hosted.outcomes.reconcile_details(
+            fixture.native_inventory(), fixture.JUNIT, 0)
+        self.assertEqual(result["counts"], {"discovered": 3, "selected": 2, "passed": 2,
+                                          "ignored": 1, "filtered": 0, "reported_skipped": 1})
+        hosted.check_normalized_counts(inventory, result)
+        for name in result["counts"]:
+            with self.subTest(counter=name):
+                inconsistent = dict(result, counts=dict(result["counts"]))
+                inconsistent["counts"][name] += 1
+                with self.assertRaisesRegex(ValueError, "normalized case counts differ"):
+                    hosted.check_normalized_counts(inventory, inconsistent)
+
+    def test_writer_enforces_the_same_chunk_limit_before_output(self):
+        with mock.patch.object(hosted, "LOG_CHUNK_SIZE", 4, create=True), \
+             mock.patch.object(hosted, "LOG_MAX_CHUNKS", 3, create=True):
+            value = {"x": "a"}
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream):
+                hosted.emit("package", "sample", value)
+            self.assertEqual(len(stream.getvalue().splitlines()), 3)
+            self.assertEqual(hosted.decode_records(stream.getvalue()),
+                             {("package", "sample"): value})
+            overflow = io.StringIO()
+            with contextlib.redirect_stdout(overflow), \
+                 self.assertRaisesRegex(ValueError, "exceeds bounds"):
+                hosted.emit("package", "sample", {"x": "ab"})
+            self.assertEqual(overflow.getvalue(), "")
+
     def test_chunked_log_records_are_integrity_checked_not_reuse_evidence(self):
         value = {"sample": "x" * 9000, "reuse": {"admissible": False}}
         stream = io.StringIO()

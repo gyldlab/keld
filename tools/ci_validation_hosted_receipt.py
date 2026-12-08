@@ -28,6 +28,8 @@ SCHEMA = "keld.ci-hosted-fresh-evidence/v1"
 TRACKED_SCHEMA = "keld.ci-hosted-tracked-files/v1"
 ORIGIN_KEYS = ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")
 LOG_PREFIX = "KELD_TIA_FRESH_EVIDENCE_V1"
+LOG_CHUNK_SIZE = 4000
+LOG_MAX_CHUNKS = 12000
 
 
 def read(path):
@@ -194,11 +196,15 @@ def canonical_bytes(value):
 def emit(kind, package, value):
     """Retain a bounded machine-readable record in ordinary hosted logs."""
     raw = canonical_bytes(value)
+    encoded_size = 4 * ((len(raw) + 2) // 3)
+    total = (encoded_size + LOG_CHUNK_SIZE - 1) // LOG_CHUNK_SIZE
+    if total > LOG_MAX_CHUNKS:
+        raise ValueError("hosted evidence log record exceeds bounds")
     digest = hashlib.sha256(raw).hexdigest()
     encoded = base64.b64encode(raw).decode("ascii")
-    chunks = [encoded[i:i + 4000] for i in range(0, len(encoded), 4000)]
-    for index, chunk in enumerate(chunks, 1):
-        print(f"{LOG_PREFIX} {kind} {package} {index}/{len(chunks)} {digest} {chunk}", flush=True)
+    for index, start in enumerate(range(0, len(encoded), LOG_CHUNK_SIZE), 1):
+        chunk = encoded[start:start + LOG_CHUNK_SIZE]
+        print(f"{LOG_PREFIX} {kind} {package} {index}/{total} {digest} {chunk}", flush=True)
 
 
 def envelope(receipt, inventory, build_inputs):
@@ -294,7 +300,7 @@ def decode_records(text):
             raise ValueError("malformed hosted evidence log record")
         kind, name, index, total, digest, data = entry.groups()
         index, total = int(index), int(total)
-        if total > 12000 or index > total or len(data) > 4000:
+        if total > LOG_MAX_CHUNKS or index > total or len(data) > LOG_CHUNK_SIZE:
             raise ValueError("hosted evidence log record exceeds bounds")
         key = (kind, name)
         previous = groups.setdefault(key, {"total": total, "digest": digest, "chunks": {}})
@@ -313,6 +319,19 @@ def decode_records(text):
         if canonical_bytes(result[key]) != raw:
             raise ValueError("hosted evidence record is not canonical")
     return result
+
+
+def check_normalized_counts(inventory, result):
+    """Check that advisory summary counts agree with their normalized rows."""
+    counts = result["counts"]
+    discovered = sum(len(inventory[key]) for key in ("selected", "ignored", "filtered"))
+    expected = {"discovered": discovered, "selected": len(inventory["selected"]),
+                "passed": len(result["passed"]), "ignored": len(inventory["ignored"]),
+                "filtered": len(inventory["filtered"]),
+                "reported_skipped": len(result["reported_skipped"])}
+    if (inventory["discovered_count"] != discovered or counts != expected
+            or any(type(value) is not int for value in counts.values())):
+        raise ValueError("hosted normalized case counts differ")
 
 
 def logged_execution(text):
@@ -375,6 +394,7 @@ def logged_execution(text):
                 or result["filtered"] != inventory["filtered"]
                 or result["undiscovered_suites"] != inventory["undiscovered_suites"]):
             raise ValueError("hosted normalized case identities differ")
+        check_normalized_counts(inventory, result)
         packages[name] = value
     return {"schema": SCHEMA, "job": job, "packages": packages,
             "origin_authenticated": False, "required_check_authority": False,
