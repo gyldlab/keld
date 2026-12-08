@@ -321,13 +321,13 @@ at module evaluation; do not provide a caller-controlled platform override.
 | `Menu.sendActionToFirstResponder` | method refusal | own value `undefined` | own value `undefined` |
 
 All other table members retain their listed presence and refusal kind. In particular,
-`nativeImage.createFromNamedImage` and `createMenuSymbol` stay present on all three:
+**FACT:** `nativeImage.createFromNamedImage` and `createMenuSymbol` stay present on all three:
 upstream registers them unconditionally even where their useful behavior is limited.
-`dialog.showCertificateTrustDialog` is likewise exported by upstream JavaScript on
-all three. A documentation platform label alone does not prove property absence.
+**FACT:** `dialog.showCertificateTrustDialog` is likewise exported by upstream JavaScript on
+all three. **INFERRED:** A documentation platform label alone does not prove property absence.
 No getter, Host call or invented method is installed for an absent member.
 
-Primary receipt (Electron v44.4.5, immutable commit
+**FACT:** Primary receipt (Electron v44.4.5, immutable commit
 `694f45852a0f1726cd23bfd379854de489cccb65`, retrieved 2026-11-07):
 
 - [Clipboard constructor](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/lib/browser/api/clipboard-item.ts#L36-L56): array/empty checks and the enumerable-property snapshot.

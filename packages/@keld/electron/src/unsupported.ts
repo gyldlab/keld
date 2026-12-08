@@ -73,7 +73,8 @@ export function isUnsupportedMemberError(
       kind === "property" ||
       kind === "constructor") &&
     typeof member === "string" &&
-    typeof ticket === "string"
+    typeof ticket === "string" &&
+    /^GH-[1-9][0-9]*$/.test(ticket)
   );
 }
 

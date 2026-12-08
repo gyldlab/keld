@@ -709,6 +709,35 @@ describe("UnsupportedMemberError classification", () => {
     }
   });
 
+  test("isUnsupportedMemberError requires a canonical GH issue ticket", () => {
+    const fields = {
+      code: electron.UNSUPPORTED_MEMBER_CODE,
+      kind: "property",
+      member: "session.defaultSession",
+    };
+    for (const ticket of [
+      "not-an-issue",
+      "GH-",
+      "GH-0",
+      "GH-01",
+      "GH-5.2",
+      "GH-553\n",
+    ]) {
+      expect(
+        isUnsupportedMemberError(
+          Object.assign(new Error("diagnostic"), fields, { ticket }),
+        ),
+      ).toBe(false);
+    }
+    for (const ticket of ["GH-1", "GH-553"]) {
+      expect(
+        isUnsupportedMemberError(
+          Object.assign(new Error("diagnostic"), fields, { ticket }),
+        ),
+      ).toBe(true);
+    }
+  });
+
   test("isUnsupportedMemberError accepts only a KELD-COMPAT-013 refusal", () => {
     const refusal = thrownBy(() => electron.shell.beep());
     expect(isUnsupportedMemberError(refusal)).toBe(true);
