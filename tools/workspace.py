@@ -376,6 +376,11 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
     check_index(ctx)
     metadata = ctx.root / "worktrees" / (name + ".json")
     env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
+    # Older Git versions can silently ignore an unknown environment variable.
+    # Require the documented capability before claiming a local-only preview.
+    local_objects = git(ctx.primary, "--no-lazy-fetch", "--version", check=False, env=env)
+    require(local_objects.returncode == 0,
+            "Recovery requires Git with --no-lazy-fetch support (2.45 or later). Upgrade Git before recovering a checkout.")
 
     def plan():
         record, path = task_record(ctx, name)

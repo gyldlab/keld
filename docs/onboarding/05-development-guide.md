@@ -655,7 +655,9 @@ takeover. Keep evidence and source while completing the remaining cleanup integr
 For an absent original active checkout, reconcile the tracker claim, owning session,
 existing branch tip, retained evidence, free space and any live consumers before invoking
 `work-recover`. Supply the exact recorded task name, original session ID, reviewed
-40-character branch commit and SHA-256 of the unchanged original task JSON. Without
+40-character branch commit and SHA-256 of the unchanged original task JSON. Recovery
+requires Git with `--no-lazy-fetch` support (documented in Git 2.45 and later); an
+older Git refuses before an operation lock or checkout is created. Without
 `--apply`, the command reports the eligible original path and logical tracked bytes;
 that estimate does not guarantee available capacity. With `--apply`, the same admission
 is rechecked under the normal operation lock and Git restores the existing branch at its

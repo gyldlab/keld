@@ -129,7 +129,11 @@ class WorkspaceTests(unittest.TestCase):
         preview = json.loads(self.cli(*args).stdout)
         self.assertEqual(preview["status"], "preview-missing-checkout")
         self.assertEqual(preview["head"], head)
-        self.assertEqual(preview["tracked_bytes"], len((self.root / ".gitignore").read_bytes()) + len(b"committed task work"))
+        # Read committed blob sizes, not checkout byte lengths: Git may convert
+        # LF to CRLF in a normal Windows checkout.
+        expected_bytes = sum(int(self.git("cat-file", "-s", head + ":" + path).stdout.strip())
+                             for path in (".gitignore", "retained.txt"))
+        self.assertEqual(preview["tracked_bytes"], expected_bytes)
         self.assertFalse(checkout.exists())
         self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, before)
         self.assertEqual(record.read_bytes(), original)
@@ -207,6 +211,28 @@ class WorkspaceTests(unittest.TestCase):
         self.cli("check")
         result = json.loads(self.cli(*self.recovery_args(task, head, original), "--apply").stdout)
         self.assertEqual(result["status"], "already-registered")
+
+    def test_recover_refuses_unavailable_local_object_capability(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        ctx = workspace.context(self.root)
+        original_git = workspace.git
+
+        def old_git(cwd, *args, **kwargs):
+            if args == ("--no-lazy-fetch", "--version"):
+                return subprocess.CompletedProcess(args, 129, b"", b"unsupported option")
+            return original_git(cwd, *args, **kwargs)
+
+        with mock.patch.object(workspace, "git", side_effect=old_git):
+            for apply in (False, True):
+                with self.assertRaisesRegex(workspace.WorkspaceError, "requires Git with --no-lazy-fetch"):
+                    workspace.recover(ctx, task["task"], "test-session", head,
+                                      hashlib.sha256(original).hexdigest(), apply)
+        self.assertFalse(checkout.exists())
+        self.assertFalse(record.with_suffix(".lock").exists())
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertTrue(evidence.exists())
+        self.cli("check", ok=False)
 
     def test_recover_refuses_wrong_session_or_stale_manifest(self):
         task, checkout, head, record, original, evidence = self.missing_checkout()
