@@ -168,15 +168,70 @@ const PUBLISHED: [PublishedPlatform; 3] = [
     },
 ];
 
-/// Bind each scored board to its source records and platform. A bare
-/// `Scoreboard` has no platform identity or receipt binding of its own.
-#[derive(Clone)]
-struct PlatformBoard {
-    platform: Platform,
-    arch: Arch,
-    records: Vec<EvidenceRecord>,
-    board: Scoreboard,
+/// A score is bound to the records used to obtain it. No caller, including
+/// the renderer, can provide an independent score or mutate either member.
+mod report_scores {
+    use super::{
+        Arch, Corpus, EvidenceRecord, Platform, PublishedPlatform, Run, Scoreboard, V0_FROZEN,
+        score,
+    };
+
+    #[derive(Clone)]
+    pub(super) struct PlatformBoard {
+        pub(super) platform: Platform,
+        pub(super) arch: Arch,
+        records: Vec<EvidenceRecord>,
+        board: Scoreboard,
+    }
+
+    impl PlatformBoard {
+        // GH-566 D7: use the owner's score from the same record vector once.
+        pub(super) fn published(
+            corpus: &Corpus,
+            platform: PublishedPlatform,
+            records: Vec<EvidenceRecord>,
+        ) -> Self {
+            let board = corpus
+                .validate_harness_run(&records, V0_FROZEN.records_as_of)
+                .map_or_else(
+                    |error| panic!("{} records: {error}", platform.label),
+                    Run::into_board,
+                );
+            Self {
+                platform: platform.platform,
+                arch: platform.arch,
+                records,
+                board,
+            }
+        }
+
+        // Adversarial fixture evidence is not an accepted harness run.
+        pub(super) fn control(
+            corpus: &Corpus,
+            platform: PublishedPlatform,
+            records: Vec<EvidenceRecord>,
+        ) -> Self {
+            let board = score(corpus.denominator(), &records, V0_FROZEN.records_as_of)
+                .expect("score synthetic report records");
+            Self {
+                platform: platform.platform,
+                arch: platform.arch,
+                records,
+                board,
+            }
+        }
+
+        pub(super) fn records(&self) -> &[EvidenceRecord] {
+            &self.records
+        }
+
+        pub(super) fn board(&self) -> &Scoreboard {
+            &self.board
+        }
+    }
 }
+
+use report_scores::PlatformBoard;
 
 /// Loads the committed lifecycle corpus through the shared owner.
 fn corpus() -> Corpus {
@@ -202,26 +257,11 @@ fn parse_records(platform: PublishedPlatform) -> Vec<EvidenceRecord> {
         .collect()
 }
 
-/// Validates one platform's records with the shared owner and returns its score.
-fn platform_board(corpus: &Corpus, published: PublishedPlatform) -> Scoreboard {
-    corpus
-        .validate_harness_run(&parse_records(published), V0_FROZEN.records_as_of)
-        .map_or_else(
-            |error| panic!("{} records: {error}", published.label),
-            Run::into_board,
-        )
-}
-
 /// Validates and scores every published platform, retaining its source identity.
 fn published_boards(corpus: &Corpus) -> Vec<PlatformBoard> {
     PUBLISHED
-        .iter()
-        .map(|published| PlatformBoard {
-            platform: published.platform,
-            arch: published.arch,
-            records: parse_records(*published),
-            board: platform_board(corpus, *published),
-        })
+        .into_iter()
+        .map(|published| PlatformBoard::published(corpus, published, parse_records(published)))
         .collect()
 }
 
@@ -233,24 +273,19 @@ fn report_rejects_changed_verdicts_even_with_recomputed_scores() {
     for preserve_totals in [false, true] {
         let mut boards = published_boards(&corpus);
         for (entry, published) in boards.iter_mut().zip(PUBLISHED) {
+            let mut records = entry.records().to_vec();
             let original = std::str::from_utf8(published.evidence[0]).expect("evidence UTF-8");
             let changed = original.replacen("\"result\": \"pass\"", "\"result\": \"fail\"", 1);
             assert_ne!(changed, original);
-            entry.records[0] = parse_evidence(changed.as_bytes()).expect("valid changed verdict");
+            records[0] = parse_evidence(changed.as_bytes()).expect("valid changed verdict");
             if preserve_totals {
                 let original = std::str::from_utf8(published.evidence[2]).expect("evidence UTF-8");
                 let changed = original.replacen("\"result\": \"fail\"", "\"result\": \"pass\"", 1);
                 assert_ne!(changed, original);
-                entry.records[2] =
-                    parse_evidence(changed.as_bytes()).expect("valid swapped verdict");
+                records[2] = parse_evidence(changed.as_bytes()).expect("valid swapped verdict");
             }
-            entry.board = score(
-                corpus.denominator(),
-                &entry.records,
-                V0_FROZEN.records_as_of,
-            )
-            .expect("score changed records");
-            assert_eq!(entry.board.passed(), if preserve_totals { 2 } else { 1 });
+            *entry = PlatformBoard::control(&corpus, published, records);
+            assert_eq!(entry.board().passed(), if preserve_totals { 2 } else { 1 });
         }
         assert!(
             render_report_from(&corpus, &boards).is_none(),
@@ -284,7 +319,8 @@ fn report_rejects_changed_source_identities_even_with_recomputed_scores() {
     let mut accepted = Vec::new();
     for (field, replacement) in alternatives {
         let mut boards = canonical.clone();
-        for (record, bytes) in boards[0].records.iter_mut().zip(PUBLISHED[0].evidence) {
+        let mut records = canonical[0].records().to_vec();
+        for (record, bytes) in records.iter_mut().zip(PUBLISHED[0].evidence) {
             let mut data: serde_json::Value =
                 serde_json::from_slice(bytes).expect("canonical evidence JSON");
             let value = data.pointer_mut(field).expect("source identity field");
@@ -293,14 +329,10 @@ fn report_rejects_changed_source_identities_even_with_recomputed_scores() {
             *record = parse_evidence(&serde_json::to_vec(&data).expect("changed evidence JSON"))
                 .expect("changed evidence remains schema-valid");
         }
-        boards[0].board = score(
-            corpus.denominator(),
-            &boards[0].records,
-            V0_FROZEN.records_as_of,
-        )
-        .expect("score changed records");
+        boards[0] = PlatformBoard::control(&corpus, PUBLISHED[0], records);
         assert_eq!(
-            boards[0].board, canonical[0].board,
+            boards[0].board(),
+            canonical[0].board(),
             "control must preserve scoreboard: {field}"
         );
         if render_report_from(&corpus, &boards).is_some() {
@@ -366,30 +398,28 @@ fn render_report_from(corpus: &Corpus, boards: &[PlatformBoard]) -> Option<Strin
             .all(|(board, published)| {
                 let receipt_uri = sha256_uri(published.receipt);
                 let frozen = parse_records(*published);
-                board.records.len() == corpus.cells().len()
-                    && board.records.len() == frozen.len()
-                    && board.records.iter().zip(&frozen).all(|(record, expected)| {
-                        record.operation() == expected.operation()
-                            && record.result() == expected.result()
-                            && record.artifact() == expected.artifact()
-                            && record.revisions() == expected.revisions()
-                    })
-                    && board.records.iter().all(|record| {
+                board.records().len() == corpus.cells().len()
+                    && board.records().len() == frozen.len()
+                    && board
+                        .records()
+                        .iter()
+                        .zip(&frozen)
+                        .all(|(record, expected)| {
+                            record.operation() == expected.operation()
+                                && record.result() == expected.result()
+                                && record.artifact() == expected.artifact()
+                                && record.revisions() == expected.revisions()
+                        })
+                    && board.records().iter().all(|record| {
                         record.artifact().platform == published.platform
                             && record.artifact().arch == published.arch
                             && record.evidence_uri() == receipt_uri.as_str()
                     })
-                    && score(
-                        corpus.denominator(),
-                        &board.records,
-                        V0_FROZEN.records_as_of,
-                    )
-                    .is_ok_and(|derived| derived == board.board)
             })
     {
         return None;
     }
-    let scores: Vec<Scoreboard> = boards.iter().map(|entry| entry.board.clone()).collect();
+    let scores: Vec<Scoreboard> = boards.iter().map(|entry| entry.board().clone()).collect();
     let authority = authority_line(&scores)?;
     Some(render_validated_report(corpus, boards, authority))
 }
@@ -447,7 +477,7 @@ fn render_validated_report(corpus: &Corpus, boards: &[PlatformBoard], authority:
     writeln!(out, "| --- | --- | ---: | ---: | ---: | --- |").expect("String write");
 
     for (published, platform_board) in PUBLISHED.iter().zip(boards) {
-        let board = &platform_board.board;
+        let board = platform_board.board();
         let receipt = parse_receipt(published.receipt);
         writeln!(
             out,
@@ -648,7 +678,7 @@ fn published_lifecycle_evidence_is_schema_valid_receipt_bound_and_platform_scope
         let receipt_uri = sha256_uri(published.receipt);
         let records = parse_records(published);
         assert_records(&corpus, published, &records, &receipt_uri);
-        assert_platform_score(&platform_board(&corpus, published));
+        assert_platform_score(PlatformBoard::published(&corpus, published, records).board());
     }
 }
 
@@ -701,7 +731,7 @@ fn lifecycle_evidence_negative_controls_change_score_and_break_receipt_binding()
 fn report_authority_line_comes_from_the_board() {
     let corpus = corpus();
     let boards = published_boards(&corpus);
-    let profiles: Vec<Scoreboard> = boards.iter().map(|entry| entry.board.clone()).collect();
+    let profiles: Vec<Scoreboard> = boards.iter().map(|entry| entry.board().clone()).collect();
     assert_eq!(
         authority_line(&profiles),
         Some(AuthorityProfile::LegacySandboxOff.as_str())
@@ -760,12 +790,7 @@ fn report_authority_line_comes_from_the_board() {
                 .iter()
                 .map(|bytes| relabel(bytes))
                 .collect();
-            PlatformBoard {
-                platform: platform.platform,
-                arch: platform.arch,
-                board: scored(&relabelled),
-                records: relabelled,
-            }
+            PlatformBoard::control(&corpus, *platform, relabelled)
         })
         .collect();
     let rendered =
@@ -804,7 +829,7 @@ fn lifecycle_report_rejects_missing_extra_or_misordered_platform_boards() {
     assert!(render_report_from(&corpus, &wrong_arch).is_none());
 
     let mut wrong_evidence = boards.clone();
-    wrong_evidence[0].records = boards[1].records.clone();
+    wrong_evidence[0] = PlatformBoard::control(&corpus, PUBLISHED[0], boards[1].records().to_vec());
     assert!(render_report_from(&corpus, &wrong_evidence).is_none());
 }
 
