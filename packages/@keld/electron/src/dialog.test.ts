@@ -75,7 +75,7 @@ test("dialog.show-message-box-sync.clicked-index today: dialog.showMessageBoxSyn
 // Real parented Open returns a native selected path or canceled: true with an
 // empty array; the macOS Host fixture proves both with OS UI and file census.
 // The broad corpus cell stays expected-fail because parentless is incomplete.
-test("dialog.show-open-dialog.canceled-paths: parented native works; parentless remains incomplete", () => {
+test("dialog.show-open-dialog.canceled-paths: parentless call returns a Promise; unsupported options refuse", () => {
   const method = dialogMethod(electron, "showOpenDialog");
   expect(typeof method).toBe("function");
   expect(dialogMethod(electron.default, "showOpenDialog")).toBe(method);
@@ -95,7 +95,7 @@ test("dialog.show-open-dialog.canceled-paths: parented native works; parentless 
 
 // Save is path-only; the OS fixture asserts positive native path without a
 // file write, plus empty canceled path. Parentless remains unimplemented.
-test("dialog.show-save-dialog.canceled-path: parented native works; parentless remains incomplete", () => {
+test("dialog.show-save-dialog.canceled-path: parentless call returns a Promise; unsupported options refuse", () => {
   const method = dialogMethod(electron, "showSaveDialog");
   expect(typeof method).toBe("function");
   expect(dialogMethod(electron.default, "showSaveDialog")).toBe(method);
@@ -116,7 +116,7 @@ test("dialog.show-save-dialog.canceled-path: parented native works; parentless r
 // Electron v44.4.5: real async facade exists on both export shapes; native
 // clicked index 0/1/2 and actual checkbox state are proved separately by
 // no_flag_macos::dialog_message on the shipping Host, not a JS-only stub.
-test("dialog.show-message-box.response-checkbox: parented async works; parentless native remains incomplete", () => {
+test("dialog.show-message-box.response-checkbox: parentless call returns a Promise; unsupported options refuse", () => {
   const method = dialogMethod(electron, "showMessageBox");
   expect(typeof method).toBe("function");
   expect(dialogMethod(electron.default, "showMessageBox")).toBe(method);
