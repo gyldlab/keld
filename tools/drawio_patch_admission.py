@@ -161,6 +161,10 @@ def verify_patch_chain(
             root, "cannot initialize isolated patch replay repository",
             "init", "--quiet", "--template=",
         )
+        _run_scratch_git(
+            root, "cannot configure isolated patch replay repository",
+            "config", "maintenance.auto", "false",
+        )
         source = root / SOURCE_PATH
         source.parent.mkdir(parents=True)
         forward_path = root / "approved-forward.patch"

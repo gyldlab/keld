@@ -141,6 +141,11 @@ class PatchAdmissionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+            subprocess.run(
+                ["git", "-C", str(root), "config", "maintenance.auto", "false"],
+                check=True,
+                capture_output=True,
+            )
             for name in ("tmp", f"tmp{os.pathsep}replay"):
                 with self.subTest(scratch_parent=name):
                     parent = root / name
