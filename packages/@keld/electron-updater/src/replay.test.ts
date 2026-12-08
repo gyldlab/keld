@@ -97,6 +97,7 @@ function runFixture(
   const child = Bun.spawnSync({
     cmd: [
       process.execPath,
+      "--no-env-file",
       // Fixture data through the canonical facts reader, not native Host proof.
       ...(launchFacts === "development"
         ? [
