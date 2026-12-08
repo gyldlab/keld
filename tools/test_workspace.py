@@ -101,6 +101,238 @@ class WorkspaceTests(unittest.TestCase):
         self.cli("start", "kel-245", "probe", "--session", "other", ok=False)
         self.assertEqual(first, self.start())
 
+    def missing_checkout(self):
+        task = self.start()
+        checkout = Path(task["path"])
+        (checkout / "retained.txt").write_text("committed task work", encoding="utf-8")
+        self.git("add", "retained.txt", cwd=checkout)
+        self.git("commit", "-m", "retain task work", cwd=checkout)
+        head = self.git("rev-parse", "HEAD", cwd=checkout).stdout.strip()
+        record = checkout.with_suffix(".json")
+        original = record.read_bytes()
+        evidence = record.parent.parent / "retained-proof.txt"
+        evidence.write_text("preserve original evidence", encoding="utf-8")
+        self.git("worktree", "remove", str(checkout))
+        self.assertFalse(checkout.exists())
+        return task, checkout, head, record, original, evidence
+
+    def recovery_args(self, task, head, original):
+        return ("recover", task["task"], "--session", "test-session",
+                "--expected-head", head, "--record-sha256", hashlib.sha256(original).hexdigest())
+
+    def test_recover_restores_original_active_checkout(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.cli("check", ok=False)
+        self.cli("start", "kel-245", "probe", "--session", "test-session", ok=False)
+        before = self.git("worktree", "list", "--porcelain").stdout
+        preview = json.loads(self.cli(*args).stdout)
+        self.assertEqual(preview["status"], "preview-missing-checkout")
+        self.assertEqual(preview["head"], head)
+        # Read committed blob sizes, not checkout byte lengths: Git may convert
+        # LF to CRLF in a normal Windows checkout.
+        expected_bytes = sum(int(self.git("cat-file", "-s", head + ":" + path).stdout.strip())
+                             for path in (".gitignore", "retained.txt"))
+        self.assertEqual(preview["tracked_bytes"], expected_bytes)
+        self.assertFalse(checkout.exists())
+        self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, before)
+        self.assertEqual(record.read_bytes(), original)
+        self.cli("check", ok=False)
+        result = json.loads(self.cli(*args, "--apply").stdout)
+        self.assertEqual(result["status"], "restored-original-checkout")
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=checkout).stdout.strip(), head)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertEqual((checkout / "retained.txt").read_text(encoding="utf-8"), "committed task work")
+        self.assertEqual(self.git("status", "--porcelain", cwd=checkout).stdout, "")
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(evidence.read_text(encoding="utf-8"), "preserve original evidence")
+        self.cli("check")
+        after = self.git("worktree", "list", "--porcelain").stdout
+        repeated = json.loads(self.cli(*args, "--apply").stdout)
+        self.assertEqual(repeated["status"], "already-registered")
+        self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, after)
+        self.assertEqual(record.read_bytes(), original)
+
+    def test_recover_keeps_unreconciled_task_global_gate_red(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        other = json.loads(self.cli("start", "kel-245", "other", "--session", "other-session").stdout)
+        other_checkout = Path(other["path"])
+        other_record = other_checkout.with_suffix(".json")
+        other_original = other_record.read_bytes()
+        self.git("worktree", "remove", str(other_checkout))
+        self.cli(*self.recovery_args(task, head, original), "--apply")
+        self.assertTrue(checkout.is_dir())
+        self.assertFalse(other_checkout.exists())
+        self.assertEqual(other_record.read_bytes(), other_original)
+        self.assertEqual(self.git("rev-parse", other["branch"]).stdout.strip(), self.base)
+        self.assertEqual(record.read_bytes(), original)
+        self.assertTrue(evidence.exists())
+        self.cli("status", ok=False)
+        self.cli("check", ok=False)
+        self.cli("recover", other["task"], "--session", "other-session", "--expected-head", self.base,
+                 "--record-sha256", hashlib.sha256(other_original).hexdigest(), "--apply")
+        self.cli("check")
+
+    def test_recover_refuses_dirty_existing_checkout_without_replacement(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.cli(*args, "--apply")
+        marker = checkout / "uncommitted.txt"
+        marker.write_text("keep local work", encoding="utf-8")
+        self.cli(*args, "--apply", ok=False)
+        self.assertEqual(marker.read_text(encoding="utf-8"), "keep local work")
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertTrue(evidence.exists())
+
+    def test_recover_retains_checkout_if_git_add_reports_failure_after_creation(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        ctx = workspace.context(self.root)
+        original_git = workspace.git
+        adds = []
+
+        def interrupted_add(cwd, *args, **kwargs):
+            result = original_git(cwd, *args, **kwargs)
+            if args[:2] == ("worktree", "add"):
+                adds.append(args)
+                raise workspace.WorkspaceError("Git add reported failure after checkout")
+            return result
+
+        with mock.patch.object(workspace, "git", side_effect=interrupted_add):
+            with self.assertRaisesRegex(workspace.WorkspaceError, "reported failure after checkout"):
+                workspace.recover(ctx, task["task"], "test-session", head,
+                                  hashlib.sha256(original).hexdigest(), True)
+        self.assertEqual(len(adds), 1)
+        self.assertTrue(checkout.is_dir())
+        self.assertFalse(record.with_suffix(".lock").exists())
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertTrue(evidence.exists())
+        self.cli("check")
+        result = json.loads(self.cli(*self.recovery_args(task, head, original), "--apply").stdout)
+        self.assertEqual(result["status"], "already-registered")
+
+    def test_recover_refuses_unavailable_local_object_capability(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        ctx = workspace.context(self.root)
+        original_git = workspace.git
+
+        def old_git(cwd, *args, **kwargs):
+            if args == ("--no-lazy-fetch", "--version"):
+                return subprocess.CompletedProcess(args, 129, b"", b"unsupported option")
+            return original_git(cwd, *args, **kwargs)
+
+        with mock.patch.object(workspace, "git", side_effect=old_git):
+            for apply in (False, True):
+                with self.assertRaisesRegex(workspace.WorkspaceError, "requires Git with --no-lazy-fetch"):
+                    workspace.recover(ctx, task["task"], "test-session", head,
+                                      hashlib.sha256(original).hexdigest(), apply)
+        self.assertFalse(checkout.exists())
+        self.assertFalse(record.with_suffix(".lock").exists())
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertTrue(evidence.exists())
+        self.cli("check", ok=False)
+
+    def test_recover_refuses_wrong_session_or_stale_manifest(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        for changed in (args[:3] + ("another-session",) + args[4:],
+                        args[:5] + (self.base,) + args[6:],
+                        args[:-1] + ("0" * 64,)):
+            with self.subTest(args=changed):
+                self.cli(*changed, "--apply", ok=False)
+                self.assertFalse(checkout.exists())
+                self.assertEqual(record.read_bytes(), original)
+                self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertTrue(evidence.exists())
+        self.cli("check", ok=False)
+
+    def test_recover_preserves_occupied_destination_and_operation_lock(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        checkout.mkdir()
+        marker = checkout / "unmanaged.txt"
+        marker.write_text("preserve", encoding="utf-8")
+        self.cli(*args, "--apply", ok=False)
+        self.assertEqual(marker.read_text(encoding="utf-8"), "preserve")
+        marker.unlink()
+        checkout.rmdir()
+        lock = record.with_suffix(".lock")
+        lock.write_text("existing operation", encoding="utf-8")
+        self.cli(*args, "--apply", ok=False)
+        self.assertEqual(lock.read_text(encoding="utf-8"), "existing operation")
+        self.assertFalse(checkout.exists())
+        self.assertEqual(record.read_bytes(), original)
+        self.assertTrue(evidence.exists())
+
+    def test_recover_refuses_missing_branch_or_branch_registered_elsewhere(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        elsewhere = self.root.parent / "existing-task"
+        self.git("worktree", "add", str(elsewhere), task["branch"])
+        self.cli(*args, "--apply", ok=False)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=elsewhere).stdout.strip(), head)
+        self.assertFalse(checkout.exists())
+        self.git("worktree", "remove", str(elsewhere))
+        self.git("branch", "-D", task["branch"])
+        self.cli(*args, "--apply", ok=False)
+        self.assertFalse(checkout.exists())
+        self.assertNotEqual(self.git("show-ref", "--verify", "--quiet", "refs/heads/" + task["branch"], check=False).returncode, 0)
+        self.assertEqual(record.read_bytes(), original)
+        self.assertTrue(evidence.exists())
+
+    def test_recover_refuses_released_task(self):
+        task = self.start()
+        checkout = Path(task["path"])
+        receipt = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(receipt))
+        record = checkout.with_suffix(".json")
+        original = record.read_bytes()
+        self.assertEqual(json.loads(original)["state"], "released")
+        self.git("worktree", "remove", str(checkout))
+        self.cli(*self.recovery_args(task, self.base, original), "--apply", ok=False)
+        self.assertFalse(checkout.exists())
+        self.assertEqual(record.read_bytes(), original)
+        self.assertTrue(receipt.is_file())
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), self.base)
+
+    def test_recover_retains_record_when_git_add_fails(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        ctx = workspace.context(self.root)
+        original_git = workspace.git
+
+        def failed_add(cwd, *args, **kwargs):
+            if args[:2] == ("worktree", "add"):
+                raise workspace.WorkspaceError("ordinary Git add failure")
+            return original_git(cwd, *args, **kwargs)
+
+        with mock.patch.object(workspace, "git", side_effect=failed_add):
+            with self.assertRaisesRegex(workspace.WorkspaceError, "ordinary Git add failure"):
+                workspace.recover(ctx, task["task"], "test-session", head,
+                                  hashlib.sha256(original).hexdigest(), True)
+        self.assertFalse(checkout.exists())
+        self.assertFalse(record.with_suffix(".lock").exists())
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertTrue(evidence.exists())
+        self.cli("check", ok=False)
+
+    def test_recover_retains_checkout_when_post_creation_validation_fails(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        ctx = workspace.context(self.root)
+        with mock.patch.object(workspace, "load_task", side_effect=workspace.WorkspaceError("interrupted validation")):
+            with self.assertRaisesRegex(workspace.WorkspaceError, "interrupted validation"):
+                workspace.recover(ctx, task["task"], "test-session", head,
+                                  hashlib.sha256(original).hexdigest(), True)
+        self.assertTrue(checkout.is_dir())
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertTrue(evidence.exists())
+        self.cli("check")
+        result = json.loads(self.cli(*self.recovery_args(task, head, original), "--apply").stdout)
+        self.assertEqual(result["status"], "already-registered")
+
     def test_github_tracker_issue_allocates_and_round_trips(self):
         task = json.loads(self.cli("start", "gh-520", "probe", "--session", "test-session").stdout)
         self.assertEqual((task["task"], task["issue"], task["branch"]), ("gh-520-probe", "GH-520", "agent/gh-520-probe"))
