@@ -93,6 +93,11 @@ report = Path(tomllib.loads(config.read_text(encoding="utf-8"))["profile"]["ci"]
 if scenario.get("block_failure_record") == args[1]:
     (report.parent / "failure.json").mkdir()
 if args[1] == "archive":
+    sys.stdout.write(scenario.get("archive_stdout", ""))
+    sys.stderr.write(scenario.get("archive_stderr", ""))
+    archive_exit = scenario.get("archive_exit", 0)
+    if archive_exit:
+        sys.exit(archive_exit)
     archive = Path(args[args.index("--archive-file") + 1])
     archive.write_bytes(b"fake archive fixture; not a native binary")
     sys.exit(0)
@@ -292,6 +297,53 @@ class ValidationRunProcessTests(unittest.TestCase):
         (output / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "archive receipt identity"):
             execution.completed_details(output, identity, allow_empty=False)
+
+    def test_archive_failure_retains_native_diagnostics_and_status(self):
+        driver = self.directory / "archive_failure_driver.py"
+        driver.write_text(textwrap.dedent("""\
+            import json
+            import sys
+            from pathlib import Path
+            import test_ci_validation_run as fixture
+            import ci_validation_run as native
+            import ci_validation_receipt as receipt
+
+            root, output = map(Path, sys.argv[1:])
+            inventory = fixture.fixture_inventory()
+            platform = {"linux": "ubuntu-latest", "darwin": "macos-latest"}[sys.platform]
+            target = {"kind": "lib", "name": "wrapper-fixture"}
+            contract = {
+                "package": "wrapper-fixture", "target": target, "platform": platform,
+                "baseline": receipt.target_inventory(
+                    inventory, package="wrapper-fixture", target=target,
+                    platform=platform, nextest_version=native.NEXTEST_VERSION),
+                "family_test_cases": ["alpha", "beta"],
+                "family_ignored_test_cases": [], "target_ignored_test_cases": [],
+            }
+            sys.exit(native.run(
+                root, ["--locked", "-p", "wrapper-fixture", "--lib", "-E",
+                       "(test(=alpha) | test(=beta))"], output=output,
+                expected_identity=native.candidate(root), expected_target_inventory=contract))
+            """), encoding="utf-8")
+        self.scenario.write_text(json.dumps({
+            "version": MOCK_VERSION, "inventory": json.dumps(fixture_inventory()),
+            "archive_exit": 37, "archive_stdout": "compiler output marker\n",
+            "archive_stderr": "compiler error marker\n",
+        }), encoding="utf-8")
+        self.log.write_text("", encoding="utf-8")
+        output = self.root / "target" / "failed-archive"
+        env = dict(self.env, PYTHONPATH=str(WRAPPER.parent))
+        result = subprocess.run([sys.executable, str(driver), str(self.root), str(output)],
+                                cwd=self.root, env=env, text=True, encoding="utf-8",
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 37, result.stderr)
+        self.assertIn("compiler output marker", result.stdout)
+        self.assertIn("compiler error marker", result.stderr)
+        calls = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(self.phases(calls), ["--version", "archive"])
+        self.assert_no_success(result, output)
+        self.assertEqual(json.loads((output / "failure.json").read_text(encoding="utf-8")), {
+            "phase": "target-archive", "native_exit_code": 37, "execution_started": False})
 
     def test_workspace_package_target_filter_and_partition_are_identical_at_both_processes(self):
         selections = [

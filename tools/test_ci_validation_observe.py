@@ -93,6 +93,14 @@ class ObservationTests(unittest.TestCase):
         partial["suites"]["reader::source"]["direct_inputs"]["unavailable_tracked_count"] = 1
         self.assertEqual(observe.observed_owner_check([path], units, inventory, partial)
                          ["unavailable_suites"], ["reader::source"])
+        partial_missing = observe.observed_owner_check([path], units[:1], inventory, partial)
+        self.assertEqual(partial_missing["status"], "incomplete")
+        self.assertEqual(partial_missing["unavailable_suites"], ["reader::source"])
+        self.assertEqual([row["binary_id"] for row in partial_missing["missing_observed_owners"]],
+                         ["reader::source"])
+        self.assertFalse(partial_missing["complete_transitive_ownership"])
+        self.assertFalse(partial_missing["required_check_authority"])
+        self.assertFalse(partial_missing["reuse"]["admissible"])
         wrong_identity = copy.deepcopy(compiler)
         wrong_identity["suites"]["reader::source"]["binary_name"] = "different"
         with self.assertRaisesRegex(ValueError, "different suite identity"):

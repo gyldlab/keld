@@ -49,7 +49,7 @@ def observed_owner_check(changed_paths, units, inventory, compiler):
         if (info["status"] != "observed" or direct["status"] != "observed"
                 or direct["unavailable_tracked_count"] != 0):
             unavailable.append(binary)
-            continue
+        # Report known positive edges even if the overall observation is incomplete.
         matches = sorted(changed & set(direct["tracked_inputs"]))
         if matches:
             row = {"binary_id": binary, "package": identity[0], "kind": identity[1],

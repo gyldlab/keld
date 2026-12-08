@@ -348,8 +348,8 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
     archive_hash = None
     if target_archive_mode:
         archive_started = time.monotonic()
-        archived = subprocess.run(archive_command, cwd=root,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # Keep native compiler diagnostics visible, as for the preparation commands.
+        archived = subprocess.run(archive_command, cwd=root)
         if archived.returncode:
             return preserve_native_failure(destination, "target-archive", archived.returncode)
         if candidate(root) != identity:

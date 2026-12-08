@@ -45,6 +45,10 @@ def selection(invocation):
             or not isinstance(run[offset + len(header)], str)
             or not run[offset + len(header)].startswith("keld-ci:")):
         raise ValueError("unsupported native command")
+    # Scheduling is part of the recorded run, not the discovery selection.
+    serial_options = ["--test-threads", "1", "--retries", "0", "--status-level", "pass"]
+    serial = run[-len(serial_options) - 1:-1] == serial_options
+    scheduling = serial_options if serial else []
     allow_empty = invocation["allow_empty"]
     archive = invocation.get("target_archive")
     if archive is not None:
@@ -76,7 +80,7 @@ def selection(invocation):
                          "--message-format", "json"]
         expected_run = [*prefix, "cargo", "nextest", "run", *reporting,
                         "--archive-file", archive_file,
-                        *run_filter, "--no-tests=fail"]
+                        *run_filter, *scheduling, "--no-tests=fail"]
         if (archive["command"] != expected_archive
                 or invocation["list_command"] != expected_list
                 or run != expected_run):
@@ -86,6 +90,8 @@ def selection(invocation):
         if type(allow_empty) is not bool or args[-1:] != ["--no-tests=" + ("pass" if allow_empty else "fail")]:
             raise ValueError("native no-tests policy disagrees")
         args = args[:-1]
+        if serial:
+            args = args[:-len(serial_options)]
         expected_list = [*prefix, "cargo", "nextest", "list", "--profile", "ci", "--tool-config-file",
                          run[offset + len(header)], *args, "--message-format", "json"]
         if invocation["list_command"] != expected_list:
@@ -198,7 +204,7 @@ def selection(invocation):
             raise ValueError("whole-target qualification requires complete family or reviewed reader cases")
         target = reviewed["target"]
     return {"package": package, "target": target, "locked": locked,
-            "xvfb": bool(prefix), "allow_empty": allow_empty,
+            "xvfb": bool(prefix), "serial": serial, "allow_empty": allow_empty,
             "test_cases": test_cases, "required_test_cases": required_test_cases,
             "reviewed_target_inventory": reviewed, "omitted_binary": omitted_binary}
 
@@ -276,7 +282,7 @@ def target_parity(root: Path, full_dir: Path, target_dir: Path):
     if fscope["target"]["kind"] != "all" or tscope["target"]["kind"] == "all":
         raise ValueError("expected full-package and specific-target observations")
     if (full["candidate"] != target["candidate"] or full["context"] != target["context"]
-            or any(fscope[key] != tscope[key] for key in ("package", "locked", "xvfb"))):
+            or any(fscope[key] != tscope[key] for key in ("package", "locked", "xvfb", "serial"))):
         raise ValueError("fresh target and full package use different candidate or native context")
     expected = {binary for binary, suite in full["suites"].items()
                 if suite["kind"] == tscope["target"]["kind"] and
