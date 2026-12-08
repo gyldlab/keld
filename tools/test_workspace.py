@@ -167,8 +167,18 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", other["branch"]).stdout.strip(), self.base)
         self.assertEqual(record.read_bytes(), original)
         self.assertTrue(evidence.exists())
-        self.cli("status", ok=False)
-        self.cli("check", ok=False)
+        # The ordinary gate must identify the actual remaining task, not
+        # merely report a generic registry error or implicate the restored one.
+        before = self.git("worktree", "list", "--porcelain").stdout
+        for command in ("status", "check"):
+            failure = self.cli(command, ok=False)
+            self.assertEqual(failure.returncode, 2)
+            self.assertIn(other["task"], failure.stderr)
+            self.assertNotIn(task["task"], failure.stderr)
+            self.assertEqual(failure.stdout, "")
+        self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, before)
+        self.assertEqual(other_record.read_bytes(), other_original)
+        self.assertEqual(record.read_bytes(), original)
         self.cli("recover", other["task"], "--session", "other-session", "--expected-head", self.base,
                  "--record-sha256", hashlib.sha256(other_original).hexdigest(), "--apply")
         self.cli("check")
