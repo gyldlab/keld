@@ -1,6 +1,9 @@
 """Ordinary fresh partition coverage contracts."""
 
 import copy
+import hashlib
+from pathlib import Path
+import tempfile
 import unittest
 
 import ci_validation_partitions as batch
@@ -40,6 +43,29 @@ class PartitionTests(unittest.TestCase):
             other[changed].append("other")
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 batch.validate_partition(full, other, set())
+
+
+    def test_final_slice_files_are_rechecked(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "slice-1"
+            directory.mkdir()
+            files = {"receipt.json": b"receipt", "inventory.json": b"inventory",
+                     "reporting.toml": b"reporting", "junit.xml": b"report"}
+            for name, raw in files.items():
+                (directory / name).write_bytes(raw)
+            hashes = {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()}
+            receipt_sha256 = hashes.pop("receipt.json")
+            batch.verify_retained_slice(directory, receipt_sha256, hashes)
+            for name, raw in files.items():
+                with self.subTest(name=name):
+                    # Model an interrupted file write in the temporary fixture.
+                    (directory / name).write_bytes(b"")
+                    with self.assertRaisesRegex(ValueError, "retained slice"):
+                        batch.verify_retained_slice(directory, receipt_sha256, hashes)
+                    (directory / name).write_bytes(raw)
+            (directory / "junit.xml").unlink()
+            with self.assertRaises(OSError):
+                batch.verify_retained_slice(directory, receipt_sha256, hashes)
 
 
 if __name__ == "__main__":

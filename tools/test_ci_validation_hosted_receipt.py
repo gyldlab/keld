@@ -133,6 +133,29 @@ class HostedReceiptTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "normalized case counts differ"):
                     hosted.check_normalized_counts(inventory, inconsistent)
 
+    def test_normalized_dispositions_preserve_native_groups(self):
+        import test_ci_validation_receipt as fixture
+
+        _, inventory, result = hosted.outcomes.reconcile_details(
+            fixture.native_inventory(), fixture.JUNIT, 0)
+        hosted.check_normalized_dispositions(inventory, result)
+        self.assertEqual(result["reported_skipped"], [
+            {"binary_id": "fixture", "test_name": "gamma"}])
+        # Ordinary inconsistent summary fixtures, never reusable execution evidence.
+        repeated = dict(result, reported_skipped=result["reported_skipped"] * 2)
+        with self.assertRaisesRegex(ValueError, "normalized case identities differ"):
+            hosted.check_normalized_dispositions(inventory, repeated)
+        repeated_inventory = dict(inventory, ignored=inventory["ignored"] * 2)
+        with self.assertRaisesRegex(ValueError, "normalized case identities differ"):
+            hosted.check_normalized_dispositions(
+                repeated_inventory, dict(result, ignored=repeated_inventory["ignored"]))
+        overlap = dict(inventory, filtered=inventory["selected"][:1])
+        with self.assertRaisesRegex(ValueError, "normalized case identities differ"):
+            hosted.check_normalized_dispositions(overlap, dict(result, filtered=overlap["filtered"]))
+        selected_skip = dict(result, reported_skipped=inventory["selected"][:1])
+        with self.assertRaisesRegex(ValueError, "normalized case identities differ"):
+            hosted.check_normalized_dispositions(inventory, selected_skip)
+
     def test_writer_enforces_the_same_chunk_limit_before_output(self):
         with mock.patch.object(hosted, "LOG_CHUNK_SIZE", 4, create=True), \
              mock.patch.object(hosted, "LOG_MAX_CHUNKS", 3, create=True):

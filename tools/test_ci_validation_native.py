@@ -355,6 +355,22 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertFalse(list(dest.glob("slice-*/receipt.json")))
         self.assertFalse((dest / "execution.json").exists())
 
+    def test_partition_batch_requires_final_slice_file_verification(self):
+        import ci_validation_partitions as batch
+
+        destination = self.root / "target" / "batch-final-check"
+        def unavailable_report(directory, receipt_sha256, artifacts):
+            self.assertEqual(directory.name, "slice-1")
+            self.assertEqual(len(list(destination.glob("slice-*/receipt.json"))), 3)
+            raise OSError("fixture final report read unavailable")
+
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(batch, "verify_retained_slice", side_effect=unavailable_report):
+            with self.assertRaisesRegex(OSError, "final report read unavailable"):
+                batch.run(self.root, ["--locked", "-p", "tia-native-fixture"], 3, destination)
+        self.assertFalse((destination / "execution.json").exists())
+        self.assertEqual(len(list(destination.glob("slice-*/receipt.json"))), 3)
+
     def test_real_integration_selection_and_failure(self):
         destination, _ = self.invoke("integration", "-p", "tia-native-fixture", "--test", "basic")
         self.assertEqual(self.passed(self.receipt(destination)), {"integration"})
