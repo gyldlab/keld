@@ -98,6 +98,24 @@ class BuildInputTests(unittest.TestCase):
         self.assertEqual(self.observe()["suites"]["fixture"]["direct_inputs"]["status"],
                          "unavailable")
 
+    def test_rustc_literal_backslash_hash_path_is_unavailable_not_rebound(self):
+        literal = self.root / "src" / "a\\#b$$.txt"
+        alias = self.root / "src" / "a#b$$.txt"
+        literal.write_text("literal backslash input", encoding="utf-8")
+        alias.write_text("different alias input", encoding="utf-8")
+        self.source.write_text(
+            'pub const VALUE: &str = include_str!("a\\\\#b$$.txt");\n',
+            encoding="utf-8")
+        self.git("add", "src")
+        result = subprocess.run(
+            ["rustc", "--crate-name", "ordinary", "--crate-type", "lib",
+             "--emit", "dep-info=" + str(self.dependency), str(self.source)],
+            cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        direct = self.observe()["suites"]["fixture"]["direct_inputs"]
+        self.assertEqual(direct["status"], "unavailable", direct)
+        self.assertEqual(direct["tracked_inputs"], {})
+
     def test_rustc_literal_paired_dollar_path(self):
         data = self.root / "src" / "cost$$.txt"
         data.write_text("ordinary compiler input", encoding="utf-8")
