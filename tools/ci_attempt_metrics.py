@@ -170,6 +170,8 @@ def _complete_jobs(attempt, pages, run_id, head_sha):
     jobs = []
     ids = set()
     for page in pages:
+        if not isinstance(page, dict):
+            raise ValueError(f"attempt {attempt}: jobs page must be an object")
         count = page.get("total_count")
         if type(count) is not int or count < 0:
             raise ValueError(f"attempt {attempt}: invalid total_count")
@@ -181,6 +183,8 @@ def _complete_jobs(attempt, pages, run_id, head_sha):
         if not isinstance(rows, list):
             raise ValueError(f"attempt {attempt}: jobs must be an array")
         for job in rows:
+            if not isinstance(job, dict):
+                raise ValueError(f"attempt {attempt}: job must be an object")
             jid = _positive_int(job.get("id"), "job.id")
             if jid in ids:
                 raise ValueError(f"attempt {attempt}: duplicate job id {jid}")
@@ -273,6 +277,10 @@ def analyse_run(run, jobs_pages_by_attempt):
     All attempts and all jobs pages must be provided; missing evidence refuses
     calculation rather than silently changing which attempt is first.
     """
+    if not isinstance(run, dict):
+        raise ValueError("run must be an object")
+    if not isinstance(jobs_pages_by_attempt, dict):
+        raise ValueError("jobs pages by attempt must be an object")
     run_id = _positive_int(run.get("id"), "run.id")
     maximum = _positive_int(run.get("run_attempt"), "run.run_attempt")
     head_sha = run.get("head_sha")
@@ -383,13 +391,13 @@ def main(argv=None):
                 json.loads(pathlib.Path(path_text).read_text(encoding="utf-8"))
             )
         report = analyse_run(run, pages)
+        encoded = json.dumps(report, sort_keys=True, indent=2) + "\n"
+        if args.output:
+            args.output.write_text(encoded, encoding="utf-8")
+        else:
+            sys.stdout.write(encoded)
     except (OSError, ValueError, TypeError) as exc:
         parser.error(str(exc))
-    encoded = json.dumps(report, sort_keys=True, indent=2) + "\n"
-    if args.output:
-        args.output.write_text(encoded, encoding="utf-8")
-    else:
-        sys.stdout.write(encoded)
     return 0
 
 
