@@ -667,8 +667,10 @@ matching checkout returns a no-op. A dirty, occupied, differently registered, lo
 released or otherwise unreconciled task refuses. An incomplete Git operation is retained
 for inspection rather than automatically deleted or retried. This is not session transfer
 or retirement, and the cooperative session ID alone is not proof of authorization. Run
-ordinary `work-check` after the owner has reconciled every missing registration; an
-individual successful recovery does not establish global workspace integrity.
+ordinary `work-check` after the owner has reconciled every missing registration. A
+registration refusal names the affected task; use that task's original record for
+owner reconciliation. An individual successful recovery does not establish global
+workspace integrity.
 
 `work-finish` requires an owned task, a clean checkout with no content missing from
 local `origin/main`, and a complete closeout receipt for the same checkout/session. It

@@ -352,7 +352,8 @@ def load_task(ctx, name, session=None, *, active=True):
     matches = [item for item in worktrees(ctx.primary) if same(item.get("worktree", ""), path)]
     require(len(matches) == 1 and matches[0].get("branch") == "refs/heads/" + record["branch"] and
             "locked" not in matches[0] and "prunable" not in matches[0],
-            "Task worktree registration/branch is missing, locked or changed. Reconcile it before continuing.")
+            f"Task worktree registration/branch is missing, locked or changed for {name}. "
+            "Preserve its original record and reconcile its owning session before continuing.")
     require(path.is_dir() and same(git_text(path, "rev-parse", "--show-toplevel"), path) and
             same(git_text(path, "rev-parse", "--path-format=absolute", "--git-common-dir"), ctx.common),
             "Task checkout resolves to a foreign repository. Preserve it and inspect registration.")
