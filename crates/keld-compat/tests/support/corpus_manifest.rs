@@ -323,6 +323,24 @@ pub const NATIVE_V1: Registration = Registration {
     ],
 };
 
+/// The pinned v44.4.5 draw.io `session.webRequest` listener cells (gh470, the F05-T1
+/// listener slice). A macOS first proof: every cell declares `macos`, so other hosts list
+/// its cells `unknown` (gh566 D13). Both cells are red until GH-553 exports `session`;
+/// the mapped target is a keld-compat libtest that observes the facade through a Bun
+/// fixture, so the slice adds no test under `packages/@keld/electron/src/`.
+pub const SESSION_V1: Registration = Registration {
+    corpus_id: "electron-session-v1",
+    fixture_dir: "fixtures/session-corpus",
+    shape: Shape::V1,
+    platforms: &[Platform::Macos],
+    targets: &[TestTarget {
+        path: "crates/keld-compat/tests/session_web_request.rs",
+        runner: Runner::Libtest {
+            target: "session_web_request",
+        },
+    }],
+};
+
 /// GH-567 initial F07 renderer/preload conformance baseline. Pending macOS cells
 /// observe a geometry-only Create request, not native renderer preload or argv.
 pub const RENDERER_PRELOAD_V1: Registration = Registration {
@@ -342,6 +360,7 @@ pub const REGISTRY: &[Registration] = &[
     WINDOW_V1,
     APP_V1,
     NATIVE_V1,
+    SESSION_V1,
     RENDERER_PRELOAD_V1,
 ];
 

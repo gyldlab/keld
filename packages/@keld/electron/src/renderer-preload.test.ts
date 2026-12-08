@@ -18,6 +18,7 @@ import {
   DrainSignal,
   FrameKind,
   FrameReader,
+  HEADER_LEN,
   LIFECYCLE_CHANNEL,
   WINDOW_CHANNEL,
   WriteQueue,
@@ -64,6 +65,7 @@ async function captureCreateRequest(
     const endpoint =
       root === undefined ? freshWin32AppLinkPipe() : join(root, "a.s");
     const reader = new FrameReader();
+    let receivedBytes = 0;
     const drain = new DrainSignal();
     let resolveOpen: (socket: Bun.Socket<undefined>) => void = () => undefined;
     const opened = new Promise<Bun.Socket<undefined>>((resolveOpenPromise) => {
@@ -81,6 +83,7 @@ async function captureCreateRequest(
           resolveOpen(socket);
         },
         data(_socket, data) {
+          receivedBytes += data.byteLength;
           reader.push(data);
         },
         drain() {
@@ -201,8 +204,14 @@ async function captureCreateRequest(
     void stderr;
 
     await withIoDeadline(closed, APP_LINK_IO_DEADLINE_MS);
-    // No second app-link frame (including a separate preload/argv admission
-    // call) was sent after Create. FrameReader retains any unconsumed bytes.
+    // Count bytes independently: a reader failure can discard unread input.
+    // Exactly the Hello, Subscribe and Create frames must have arrived.
+    expect(receivedBytes).toBe(
+      3 * HEADER_LEN +
+        hello.payload.byteLength +
+        subscribe.payload.byteLength +
+        create.payload.byteLength,
+    );
     expect(reader.bufferedBytes()).toBe(0);
     return requestBytes;
   } finally {
