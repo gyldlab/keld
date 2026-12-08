@@ -160,8 +160,10 @@ class HostedReceiptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="hosted receipt phases ") as temporary:
             root = Path(temporary)
             config = root / ".config" / "nextest.toml"
+            fallback = root / ".config" / "nextest-empty-tool.toml"
             config.parent.mkdir()
             config.write_text("[profile.ci]\nretries = 0\n", encoding="utf-8")
+            fallback.write_text("", encoding="utf-8")
             phases = (
                 ("begin", ["ci_validation_hosted_receipt.py", "begin"]),
                 ("prepare", ["ci_validation_hosted_receipt.py", "prepare", "sample"]),
@@ -177,7 +179,10 @@ class HostedReceiptTests(unittest.TestCase):
                      contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                     self.assertEqual(hosted.main(), 0)
                 self.assertIn("continuing native coverage", stderr.getvalue())
-                self.assertEqual(stdout.getvalue(), "")
+                if phase == "prepare":
+                    self.assertEqual(stdout.getvalue(), "keld-ci:" + fallback.resolve().as_posix() + "\n")
+                else:
+                    self.assertEqual(stdout.getvalue(), "")
 
             stdout, stderr = io.StringIO(), io.StringIO()
             with mock.patch.object(hosted.Path, "cwd", return_value=root), \

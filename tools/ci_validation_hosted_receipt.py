@@ -462,7 +462,14 @@ def main():
         except errors as error:
             print(f"hosted native evidence incomplete ({args.phase}); continuing native coverage: {error}",
                   file=sys.stderr)
-            # No stdout on prepare failure: the caller runs without a tool config.
+            if args.phase == "prepare":
+                # Keep the reviewed native command unchanged. This empty tool config
+                # adds no overrides; Nextest still loads the ordinary project config.
+                fallback = root / ".config" / "nextest-empty-tool.toml"
+                if not fallback.is_file():
+                    print("hosted native evidence fallback tool config is unavailable", file=sys.stderr)
+                    return 1
+                print("keld-ci:" + fallback.as_posix())
             return 0
 
     try:

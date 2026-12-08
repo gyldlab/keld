@@ -897,6 +897,7 @@ class NativeValidationFixture(unittest.TestCase):
                    '[profile.ci]\nretries = 0\n'
                    '[[profile.ci.overrides]]\nfilter = "test(first_package_marker)"\n'
                    'test-group = "macos-native-dmg"\n')
+        self.write(".config/nextest-empty-tool.toml", "")
         self.write("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
                    'version = "0.1.0"\nedition = "2021"\n[workspace]\nmembers = ["later"]\n')
         self.write("src/lib.rs",
