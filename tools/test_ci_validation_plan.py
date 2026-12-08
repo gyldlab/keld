@@ -33,6 +33,7 @@ class PlanTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.git("init", "-q")
         self.git("config", "maintenance.auto", "false")
+        self.git("config", "commit.gpgsign", "false")
         self.git("config", "user.name", "CI plan fixture")
         self.git("config", "user.email", "ci-plan@example.invalid")
         sources = {

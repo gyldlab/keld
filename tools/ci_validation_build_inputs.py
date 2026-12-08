@@ -56,7 +56,8 @@ def make_words(text: str) -> list[str]:
         elif char == "$":
             if index == len(text) or text[index] != "$":
                 raise ValueError("unsupported dependency variable")
-            word.append("$")
+            # Rustc retains paired dollar characters in literal path spellings.
+            word.append("$$")
             index += 1
         elif char == "#":
             raise ValueError("unsupported dependency comment in rule")

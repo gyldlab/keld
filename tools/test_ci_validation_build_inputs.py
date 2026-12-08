@@ -98,6 +98,23 @@ class BuildInputTests(unittest.TestCase):
         self.assertEqual(self.observe()["suites"]["fixture"]["direct_inputs"]["status"],
                          "unavailable")
 
+    def test_rustc_literal_paired_dollar_path(self):
+        data = self.root / "src" / "cost$$.txt"
+        data.write_text("ordinary compiler input", encoding="utf-8")
+        self.source.write_text('pub const VALUE: &str = include_str!("cost$$.txt");\n',
+                               encoding="utf-8")
+        self.git("add", "src")
+        result = subprocess.run(
+            ["rustc", "--crate-name", "ordinary", "--crate-type", "lib",
+             "--emit", "dep-info=" + str(self.dependency), str(self.source)],
+            cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        direct = self.observe()["suites"]["fixture"]["direct_inputs"]
+        self.assertEqual(direct["status"], "observed")
+        self.assertEqual(direct["tracked_inputs"], {
+            "src/cost$$.txt": hashlib.sha256(data.read_bytes()).hexdigest(),
+            "src/source file.rs": hashlib.sha256(self.source.read_bytes()).hexdigest()})
+
     def test_ordinary_parent_component_preserves_observed_source(self):
         (self.root / "src" / "nested").mkdir()
         self.dependency.write_text("target/fixture.d: src/nested/../source\\ file.rs\n",
@@ -148,7 +165,7 @@ class BuildInputTests(unittest.TestCase):
             "target/file\\ name.d: src/a.rs src/file\\ name.rs \\\n src/dollar$$.rs\n"
             "# env-dep:VAR=ignored\n")
         self.assertEqual(target, "target/file name.d")
-        self.assertEqual(paths, ["src/a.rs", "src/file name.rs", "src/dollar$.rs"])
+        self.assertEqual(paths, ["src/a.rs", "src/file name.rs", "src/dollar$$.rs"])
         self.assertEqual(count, 1)
         for value in ("", "no-rule", "file.d: ", "file.d: $(VAR)", "a b: src/a.rs",
                       "file.d: src/a.rs: src/b.rs"):

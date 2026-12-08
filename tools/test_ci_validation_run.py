@@ -168,6 +168,15 @@ class ValidationRunProcessTests(unittest.TestCase):
         return subprocess.check_output(
             ["git", *arguments], cwd=self.root, env=self.env, text=True, encoding="utf-8").strip()
 
+    @unittest.skipIf(os.name == "nt", "trailing spaces are a POSIX checkout-name contract")
+    def test_checkout_path_retains_trailing_space(self):
+        self.root = self.root.rename(self.directory / "checkout ")
+        expected = self.git("rev-parse", "HEAD")
+        with patch.dict(os.environ, self.env, clear=True):
+            identity = native_runner.candidate(self.root)
+        self.assertEqual(identity["commit"], expected)
+        self.assertFalse(identity["dirty"])
+
     @unittest.skipIf(os.name == "nt", "Windows ctime semantics differ from POSIX change time")
     def test_candidate_forces_trusted_stat_checks_against_repo_local_git_config(self):
         tracked = self.root / "README.md"

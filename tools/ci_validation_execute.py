@@ -398,6 +398,11 @@ def preflight_reviewed_targets(root: Path, destination: Path, identity: dict,
         if native.candidate(root) != identity:
             raise ValueError("candidate changed during reviewed target inventory discovery")
         if result.returncode:
+            try:
+                (path / "discovery.stderr").write_bytes(result.stderr)
+            except OSError as error:
+                print(f"cannot retain target discovery diagnostic: {error}", file=sys.stderr)
+                print(result.stderr.decode("utf-8", errors="replace"), file=sys.stderr)
             evidence.append({"unit": unit["id"], "status": "unavailable",
                              "exit_code": result.returncode,
                              "stderr_sha256": hashlib.sha256(result.stderr).hexdigest()})
