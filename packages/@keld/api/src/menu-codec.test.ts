@@ -59,7 +59,6 @@ test("GH480 menu wire fields have exact independent Postcard bytes", () => {
 test("GH480 codec refuses invalid structure, kinds/check state/actions and actual envelope overflow", () => {
   for (const node of [
     { ...plain, depth: 1 },
-    { ...plain, depth: 9 },
     { ...plain, label: "\ud800" },
     { ...plain, label: "x\0y" },
     { ...plain, checked: false },
@@ -87,4 +86,17 @@ test("GH480 codec refuses invalid structure, kinds/check state/actions and actua
   expect(MENU_ROLES.hideothers.modifiers).toBe(5);
   expect(MENU_ROLES.pasteandmatchstyle.modifiers).toBe(7);
   expect(MENU_ROLES.close.key).toBe("w");
+});
+
+test("GH480 maximum depth is independent of root and parent depth", () => {
+  const nodes = Array.from({ length: 9 }, (_, depth): MenuNodeV1 => ({
+    ...plain,
+    depth,
+    kind: "Submenu",
+    action: { variant: "Inert" },
+  }));
+  expect(() => encodeMenuRequest({ nodes })).not.toThrow();
+  expect(() =>
+    encodeMenuRequest({ nodes: [...nodes, { ...plain, depth: 9 }] }),
+  ).toThrow("menu preorder depth is invalid");
 });

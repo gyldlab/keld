@@ -312,7 +312,16 @@ test("every shared vector is replayed exactly once", () => {
   expect([...replayed].sort()).toEqual([...vectors.keys()].sort());
 });
 
-test("unknown discriminants and malformed scalar bytes fail closed", () => {
+test("unknown appended tags are refused as unknown", () => {
+  expect(() => decodeWindowEvent(Uint8Array.of(11))).toThrow(
+    "unknown WindowEvent extension tag",
+  );
+  expect(() => decodeWindowRequest(Uint8Array.of(9))).toThrow(
+    "unknown WindowRequest extension tag",
+  );
+});
+
+test("truncated extensions, unknown response/verdict tags, and malformed scalar bytes fail closed", () => {
   for (const [decode, bytes] of [
     [decodeWindowEvent, [7]],
     [decodeWindowRequest, [6]],
