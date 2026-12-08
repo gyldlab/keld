@@ -137,6 +137,12 @@ work-status *args:
     set -euo pipefail
     {{python_command}} -B tools/workspace.py status "$@"
 
+# Preview or restore an absent original registered checkout after owner reconciliation.
+work-recover *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/workspace.py recover "$@"
+
 # Execute a command inside a task worktree (usage: just work-run <task-name> --session <id> -- <cmd>).
 work-run *args:
     #!/usr/bin/env bash
