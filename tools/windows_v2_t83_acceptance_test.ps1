@@ -56,7 +56,41 @@ function Assert-PeHeader([string]$Name, [int]$Offset, [uint16]$Machine,
     }
 }
 
-function Test-PeHeaderBoundaries([string]$GateSource) {
+function Test-RoleSignerBoundary([System.Management.Automation.Language.ScriptBlockAst]$Ast) {
+    $reason = 'APP, RECOVERY and installer lack independent roles and distinct signed bytes'
+    $calls = @($Ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.CommandAst] -and
+            $node.GetCommandName() -ceq 'Refuse' -and $node.CommandElements.Count -eq 2 -and
+            $node.CommandElements[1] -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+            $node.CommandElements[1].Value -ceq $reason
+    }, $false))
+    if ($calls.Count -ne 1) { throw 'KEL270-T83-TEST expected one role-separation refusal' }
+    $guard = $calls[0]
+    while ($null -ne $guard -and $guard.Parent -ne $Ast.EndBlock) { $guard = $guard.Parent }
+    if ($guard -isnot [System.Management.Automation.Language.IfStatementAst]) {
+        throw 'KEL270-T83-TEST expected a top-level role-separation guard'
+    }
+
+    # Execute the gate's condition and its real Refuse function. These facts
+    # start after image observation and do not establish native signing trust.
+    $check = [scriptblock]::Create($guard.Extent.Text)
+    $app = [pscustomobject]@{ Digest = 'A' * 64; Signer = '1' * 40 }
+    $recovery = [pscustomobject]@{ Digest = 'B' * 64; Signer = '2' * 40 }
+    $installer = [pscustomobject]@{ Digest = 'C' * 64; Signer = '3' * 40 }
+    try { & $check }
+    catch { throw "KEL270-T83-TEST distinct signers and images refused: $($_.Exception.Message)" }
+    $recovery.Signer = $app.Signer
+    $diagnostic = ''
+    try { & $check }
+    catch { $diagnostic = $_.Exception.Message }
+    if ($diagnostic -cne "KEL270-T83: $reason; signed Windows v2 installed acceptance NOT_RUN") {
+        throw "KEL270-T83-TEST identical APP/RECOVERY signer with distinct images: expected role refusal, got '$diagnostic'"
+    }
+    Write-Output 'KEL270_T83_ROLE_SIGNER_BOUNDARY_PASS in_memory=true distinct_images=3'
+}
+
+function Test-GateSourceBoundaries([string]$GateSource) {
     $tokens = $null; $parseErrors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseInput(
         $GateSource, [ref]$tokens, [ref]$parseErrors)
@@ -82,6 +116,7 @@ function Test-PeHeaderBoundaries([string]$GateSource) {
         . ([scriptblock]::Create($text))
     }
 
+    Test-RoleSignerBoundary $ast
     Assert-PeHeader InstallerExe 64 0x014c 0x010b 95 'InstallerExe has a malformed PE optional header'
     Assert-PeHeader InstallerExe 64 0x014c 0x010b 96 ''
     Assert-PeHeader InstallerExe 64 0x014c 0x020b 96 'InstallerExe is not an x86 PE32 image'
@@ -98,7 +133,7 @@ function Test-PeHeaderBoundaries([string]$GateSource) {
     Write-Output 'KEL270_T83_PE_HEADER_BOUNDARIES_PASS in_memory=true'
 }
 
-Test-PeHeaderBoundaries ([IO.File]::ReadAllText($gate))
+Test-GateSourceBoundaries ([IO.File]::ReadAllText($gate))
 
 # A terminating KEL270-T83 refusal exits 1. Only named ordinary-runner
 # policy refusals can skip this distinct-role test; API/read failures and
