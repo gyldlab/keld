@@ -145,6 +145,41 @@ class FullRunTests(unittest.TestCase):
         self.assertEqual(report["interrupted_signal"], int(signal.SIGINT))
         self.assertTrue(all(len(phases) == 1 for phases in report["packages"].values()))
 
+    def test_completion_uses_one_stop_observation_for_exit_and_report(self):
+        # Request a stop immediately after the completion snapshot. The
+        # completed run and its report must describe the same decision.
+        class CompletionStop:
+            completed = False
+            reads = 0
+
+            @property
+            def signum(self):
+                if self.completed:
+                    self.reads += 1
+                    if self.reads > 1:
+                        return int(signal.SIGINT)
+                return None
+
+        stop = CompletionStop()
+        original = runner.ThreadPoolExecutor
+
+        class CompletionPool(original):
+            def __exit__(self, *args):
+                result = super().__exit__(*args)
+                stop.completed = True
+                return result
+
+        with mock.patch.object(runner, "ThreadPoolExecutor", CompletionPool):
+            status = runner.run_full(self.root, self.output, 2,
+                                     (sys.executable, str(self.fixture)), stop)
+        report = json.loads((self.output / "execution.json").read_text(encoding="utf-8"))
+        self.assertEqual(status, 0)
+        self.assertEqual(report["exit"], status)
+        self.assertEqual(report["cli_exit"], status)
+        self.assertIsNone(report["interrupted_signal"])
+        self.assertEqual(stop.reads, 1)
+        self.assertTrue(all(len(phases) == 3 for phases in report["packages"].values()))
+
     def test_interrupted_child_is_reaped(self):
         stop = runner.StopRequest()
         with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) as child:

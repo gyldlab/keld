@@ -99,14 +99,16 @@ def run_full(root, output, jobs, command, stop=None):
     checks_seconds = time.monotonic() - checks_started
     status = next((phase["exit"] for phases in rows.values() for phase in phases
                    if phase["exit"] != 0), 0)
-    if stop.signum is not None:
-        status = 128 + stop.signum
+    # One final observation defines completion and the retained report.
+    interrupted_signal = stop.signum
+    if interrupted_signal is not None:
+        status = 128 + interrupted_signal
     cli_status = status if status >= 0 else 128 - status
     report = {"scope": "local-full-developer-execution", "jobs": jobs,
               "root": str(root), "setup_seconds": setup_seconds,
               "checks_seconds": checks_seconds, "wall_seconds": time.monotonic() - started,
               "packages": rows, "exit": status, "cli_exit": cli_status,
-              "interrupted_signal": stop.signum}
+              "interrupted_signal": interrupted_signal}
     with (output / "execution.json").open("x", encoding="utf-8") as stream:
         json.dump(report, stream, indent=2)
         stream.write("\n")
