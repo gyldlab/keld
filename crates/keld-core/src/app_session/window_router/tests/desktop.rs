@@ -206,9 +206,11 @@ fn desktop_duplicate_of_original_pending_correlation_retires_the_link() -> TestR
         fixture.commands.try_recv().is_err(),
         "duplicate subscription cannot enqueue window/native effects"
     );
-    assert!(
-        read_frame(&mut fixture.peer).is_err(),
-        "retired original correlation receives link loss, never a forged second settlement"
+    let mut trailing = [0_u8; 1];
+    assert_eq!(
+        std::io::Read::read(&mut fixture.peer, &mut trailing)?,
+        0,
+        "retired original correlation must close without trailing bytes"
     );
     // A late real native sample may update the Host's latest source, but has
     // no old-generation writer and cannot complete the retired c.
