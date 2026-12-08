@@ -679,6 +679,36 @@ describe("constructors", () => {
 });
 
 describe("UnsupportedMemberError classification", () => {
+  test("isUnsupportedMemberError rejects missing or invalid refusal kinds", () => {
+    const fields = {
+      code: electron.UNSUPPORTED_MEMBER_CODE,
+      member: "session.defaultSession",
+      ticket: "GH-553",
+    };
+
+    expect(
+      isUnsupportedMemberError(Object.assign(new Error("diagnostic"), fields)),
+    ).toBe(false);
+    expect(
+      isUnsupportedMemberError(
+        Object.assign(new Error("diagnostic"), fields, { kind: "invalid" }),
+      ),
+    ).toBe(false);
+
+    for (const kind of [
+      "method",
+      "promise",
+      "property",
+      "constructor",
+    ] as const) {
+      expect(
+        isUnsupportedMemberError(
+          Object.assign(new Error("diagnostic"), fields, { kind }),
+        ),
+      ).toBe(true);
+    }
+  });
+
   test("isUnsupportedMemberError accepts only a KELD-COMPAT-013 refusal", () => {
     const refusal = thrownBy(() => electron.shell.beep());
     expect(isUnsupportedMemberError(refusal)).toBe(true);
