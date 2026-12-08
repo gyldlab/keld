@@ -155,6 +155,11 @@ class PatchAdmissionTests(unittest.TestCase):
             subprocess.run(
                 ["git", "init", "-q", str(outside)], check=True, capture_output=True
             )
+            subprocess.run(
+                ["git", "-C", str(outside), "config", "maintenance.auto", "false"],
+                check=True,
+                capture_output=True,
+            )
             with mock_patch.dict(
                 os.environ,
                 {
