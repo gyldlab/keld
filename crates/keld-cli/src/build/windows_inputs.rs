@@ -78,7 +78,7 @@ impl CapturedInputs {
         let source = std::str::from_utf8(&source)
             .map_err(|error| BuildError::input("keld.config.ts", error))?;
         let app = config::parse_app(source)?;
-        require_windows_authoring_paths(&app.entry,app.renderer.as_deref())?;
+        require_windows_authoring_paths(&app.entry, app.renderer.as_deref())?;
         if app.renderer.is_none() {
             return Err(BuildError::input(
                 "Windows application cell",
@@ -252,6 +252,34 @@ mod tests {
             fs::read_to_string(fixture.0.join("keld.config.ts")).expect("read"),
             APP
         );
+    }
+
+    #[test]
+    fn windows_authoring_check_refuses_reserved_and_trailing_names() {
+        let fixture = Fixture::new();
+        let app = fixture.check().expect("valid Strict authoring");
+        assert_eq!(app.entry, "main.js");
+        assert_eq!(app.renderer.as_deref(), Some("index.html"));
+
+        for (field, original) in [("entry", "main.js"), ("renderer", "index.html")] {
+            let original_field = format!("{field}:'{original}'");
+            assert!(APP.contains(&original_field), "fixture must name {field}");
+            for bad in ["CON", "NUL", "file.js.", "file.js "] {
+                let changed_field = format!("{field}:'{bad}'");
+                let config = APP.replacen(&original_field, &changed_field, 1);
+                fs::write(fixture.0.join("keld.config.ts"), &config)
+                    .expect("write exact authoring fixture");
+                let Err(error) = fixture.check() else {
+                    panic!("Windows authoring accepted {field}={bad:?}");
+                };
+                assert_eq!(
+                    error.phase, "Windows authoring paths",
+                    "{field}={bad:?}: {error}"
+                );
+                assert_eq!(error.exit_code(), 1);
+                assert_eq!(fs::read_dir(&fixture.0).expect("census").count(), 2);
+            }
+        }
     }
 
     #[test]
@@ -441,21 +469,38 @@ mod tests {
     }
 }
 
-
-fn require_windows_authoring_paths(entry:&str,renderer:Option<&str>)->Result<(),BuildError> {
-    let mut paths=vec![entry];if let Some(renderer)=renderer {paths.push(renderer);}
+fn require_windows_authoring_paths(entry: &str, renderer: Option<&str>) -> Result<(), BuildError> {
+    let mut paths = vec![entry];
+    if let Some(renderer) = renderer {
+        paths.push(renderer);
+    }
     keld_guard::validate_windows_package_paths(&paths)
-        .map_err(|error|BuildError::input("Windows authoring paths",error))
+        .map_err(|error| BuildError::input("Windows authoring paths", error))
 }
 #[cfg(test)]
 mod windows_authoring_path_tests {
     use super::*;
-    #[test] fn actual_windows_grammar_rejects_device_and_normalization_aliases() {
-        require_windows_authoring_paths("main.js",Some("index.html")).unwrap();
-        for bad in ["CON","NUL.txt","aux.js","main.js.","main.js ","dir/../main.js","dir/file:stream"] {
-            assert!(require_windows_authoring_paths(bad,Some("index.html")).is_err(),"entry {bad}");
-            assert!(require_windows_authoring_paths("main.js",Some(bad)).is_err(),"renderer {bad}");
+    #[test]
+    fn actual_windows_grammar_rejects_device_and_normalization_aliases() {
+        require_windows_authoring_paths("main.js", Some("index.html")).unwrap();
+        for bad in [
+            "CON",
+            "NUL.txt",
+            "aux.js",
+            "main.js.",
+            "main.js ",
+            "dir/../main.js",
+            "dir/file:stream",
+        ] {
+            assert!(
+                require_windows_authoring_paths(bad, Some("index.html")).is_err(),
+                "entry {bad}"
+            );
+            assert!(
+                require_windows_authoring_paths("main.js", Some(bad)).is_err(),
+                "renderer {bad}"
+            );
         }
-        assert!(require_windows_authoring_paths("Main.js",Some("main.js")).is_err());
+        assert!(require_windows_authoring_paths("Main.js", Some("main.js")).is_err());
     }
 }
