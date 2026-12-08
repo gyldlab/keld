@@ -24,7 +24,7 @@ Owns: boundaries, tasks, test evidence, performance and open blockers
 ### T-1: Owner approval of the corrected GH-565 contract
 - **Blocked by:** none
 
-The owner approved the exact corrected contract on 2026-11-15.
+**FACT:** The owner approved the exact corrected contract on 2026-11-15.
 This is a design-only decision and does not certify code.
 
 ### T-2: Admit red main-binding corpus cases first
@@ -33,7 +33,7 @@ This is a design-only decision and does not certify code.
 Record the pinned upstream pages, exact snapshots and manifest digests.
 Create the electron-main-bindings-v1 corpus, nine binding cases and registry entry.
 Keep the existing negative member corpus RED until its implementing tickets land.
-Historical commits captured the red-first evidence before the new bindings.
+**FACT:** Historical commits captured the red-first evidence before the new bindings.
 
 ### T-3: Export the nine typed-refusal bindings
 - **Blocked by:** T-2
@@ -79,15 +79,15 @@ pipe backpressure. No sleeps for synchronization, ports or OS UI.
 
 ### E-1: Historical package-level validation
 - **Run:** `cd packages/@keld/electron && bun test`
-- **n:** 240 passing cases at the historical reconciliation commit.
-- **Environment:** macOS, Bun 1.4.4, commit f09051340f0fc5f71a69df97c25f589e270118d4.
-- **Limits:** Before corrected platform census, owner approval and final-head verification.
+- **n:** **FACT:** 240 passing cases at the historical reconciliation commit.
+- **Environment:** **FACT:** macOS, Bun 1.4.4, commit f09051340f0fc5f71a69df97c25f589e270118d4.
+- **Limits:** **FACT:** Before corrected platform census, owner approval and final-head verification.
 
 ### E-2: Pre-correction exact-head CI
 - **Run:** https://github.com/gyldlab/keld/actions/runs/43702188707
-- **n:** 26 jobs, 24 pass and 2 fail.
-- **Environment:** GitHub Actions, 2026-11-15, head 98b0b84c19ea3765f75efd0db614d53019a83fc2.
-- **Limits:** Spec-structure baseline failure blocks CI; the implementation remains under review.
+- **n:** **FACT:** 26 jobs, 24 pass and 2 fail.
+- **Environment:** **FACT:** GitHub Actions, 2026-11-15, head 98b0b84c19ea3765f75efd0db614d53019a83fc2.
+- **Limits:** **FACT:** Spec-structure baseline failure blocks CI; the implementation remains under review.
 
 ## 9. Perf impact
 
