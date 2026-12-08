@@ -9,6 +9,24 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $scriptPath = Join-Path $PSScriptRoot 'windows_v2_dev_sign.ps1'
+$tokens = $null; $parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile(
+    $scriptPath, [ref]$tokens, [ref]$parseErrors)
+if (@($parseErrors).Count -ne 0) { throw 'DEV signer source cannot be parsed' }
+foreach ($name in @('Refuse', 'Require-LocalPath')) {
+    $definitions = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -ceq $name
+    }, $true))
+    if ($definitions.Count -ne 1) { throw "missing or duplicate path helper $name" }
+    . ([scriptblock]::Create($definitions[0].Extent.Text))
+}
+$null = Require-LocalPath $UnsignedFixture
+$null = Require-LocalPath $EvidenceDirectory
+if (!(Test-Path -LiteralPath ([IO.Path]::GetDirectoryName($EvidenceDirectory)) -PathType Container)) {
+    throw 'evidence directory parent must exist'
+}
 $pin = $FixtureSha256.ToUpperInvariant()
 if ($pin -cnotmatch '^[0-9A-F]{64}$' -or
     (Get-FileHash -LiteralPath $UnsignedFixture -Algorithm SHA256).Hash -cne $pin -or
@@ -40,6 +58,8 @@ function Require-Refusal($Arguments, [string]$Expected, [string]$Name) {
     Write-Output "PASS_NEGATIVE $Name"
 }
 
+$bodyFailure = $null
+$cleanupFailures = @()
 try {
     $ca = New-SelfSignedCertificate -Type Custom -Subject ('CN=' + $label + ' ROOT') `
         -CertStoreLocation 'Cert:\CurrentUser\My' -KeyAlgorithm RSA -KeyLength 3072 `
@@ -82,10 +102,6 @@ try {
     # Bind the signer to the retained signed image rather than a separately
     # resolved pathname. Read only the exact verifier functions from this
     # script; this test never invokes the signing entrypoint or grants trust.
-    $tokens = $null; $parseErrors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile(
-        $scriptPath, [ref]$tokens, [ref]$parseErrors)
-    if (@($parseErrors).Count -ne 0) { throw 'DEV signer source cannot be parsed' }
     foreach ($name in @('Refuse', 'Get-Sha256', 'Read-ExactRange',
             'Get-SigningLayout', 'Require-RetainedDevSigner')) {
         $definitions = @($ast.FindAll({
@@ -235,19 +251,33 @@ try {
     $a.UnsignedImage = Join-Path $common.OutputDirectory $signedReceipt.file; $a.ExpectedUnsignedSha256 = $signedReceipt.signedSha256
     Require-Refusal $a 'source image already carries a signature' 'already-signed-input'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $UnsignedFixture).Hash -cne $pin) { throw 'source fixture changed' }
-    Write-Output 'POSITIVE_2_NEGATIVE_7_SOURCE_PRESERVED'
+} catch {
+    $bodyFailure = $_
 } finally {
     foreach ($role in @('RECOVERY', 'APP', 'WRONG_ROOT', 'ROOT')) {
         if ($owned.ContainsKey($role)) {
-            $cert = $owned[$role]; $p = 'Cert:\CurrentUser\My\' + $cert.Thumbprint
-            $actual = Get-Item -LiteralPath $p -ErrorAction SilentlyContinue
-            if ($actual -and $actual.Subject -ceq $cert.Subject -and
-                [Convert]::ToBase64String($actual.RawData) -ceq [Convert]::ToBase64String($cert.RawData)) {
+            try {
+                $cert = $owned[$role]; $p = 'Cert:\CurrentUser\My\' + $cert.Thumbprint
+                $actual = Get-Item -LiteralPath $p -ErrorAction SilentlyContinue
+                if (!$actual) { throw 'owned certificate missing; key cleanup is unverified' }
+                if ($actual.Subject -cne $cert.Subject -or
+                    [Convert]::ToBase64String($actual.RawData) -cne [Convert]::ToBase64String($cert.RawData)) {
+                    throw 'unexpected certificate; preserve it'
+                }
                 Remove-Item -LiteralPath $p -DeleteKey -Force -ErrorAction Stop
                 if (Test-Path -LiteralPath $p) { throw 'owned certificate remains' }
-            } elseif ($actual) { throw 'unexpected certificate; preserve it' }
+            } catch { $cleanupFailures += "${role}: $($_.Exception.Message)" }
         }
     }
-    if ((Get-TrustInventory) -ne $trustBefore) { throw 'trust inventory changed' }
-    Write-Output 'TEMPORARY_KEYS_REMOVED_TRUST_STORES_UNCHANGED'
+    try {
+        if ((Get-TrustInventory) -ne $trustBefore) { throw 'trust inventory changed' }
+    } catch { $cleanupFailures += "trust inventory: $($_.Exception.Message)" }
 }
+if ($cleanupFailures.Count -gt 0) {
+    $details = $cleanupFailures -join '; '
+    if ($null -ne $bodyFailure) { throw "fixture failure: $($bodyFailure.Exception.Message); cleanup failures: $details" }
+    throw "cleanup failures: $details"
+}
+if ($null -ne $bodyFailure) { throw $bodyFailure }
+Write-Output 'TEMPORARY_KEYS_REMOVED_TRUST_STORES_UNCHANGED'
+Write-Output 'POSITIVE_2_NEGATIVE_7_SOURCE_PRESERVED'
