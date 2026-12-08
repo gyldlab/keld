@@ -22,6 +22,7 @@ For the complete verification gate, also install:
 |---|---|
 | CPython (exact version in [`.python-version`](../../.python-version)) | Standard-library development and CI verification; put this interpreter on PATH as `python` on Windows and `python3` elsewhere |
 | `just` | Runs the checked-in gate recipes; 1.55.0 or later (`cargo install just --locked`) |
+| Git with `--no-lazy-fetch` support (Git 2.45 or later) | Required by the workspace recovery regression suite in `work-test`, `agent-context-test`, and full `just ci`; verify with `git --no-lazy-fetch --version` |
 | `cargo-nextest` | Workspace test runner (`cargo install cargo-nextest --locked`) |
 | `cargo-deny` | Supply-chain checks (`cargo install cargo-deny --locked`) |
 | Docker-compatible engine | Runs the digest-pinned Mermaid renderer when changed Mermaid inputs select it in `just ci`, or for `just ci-full` |
