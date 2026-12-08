@@ -53,7 +53,7 @@
         "macos"
       ],
       "test_path": "packages/@keld/electron/src/dialog.test.ts",
-      "test_name": "dialog.show-open-dialog.canceled-paths: parented native works; parentless remains incomplete",
+      "test_name": "dialog.show-open-dialog.canceled-paths: parentless call returns a Promise; unsupported options refuse",
       "negative_control": "Removing the callable or changing named/default method identity, accepting the wildcard *.drawio extension instead of KELD-COMPAT-010, or returning a non-Promise for the checked parentless options fails the mapped source case. The rejection is consumed without checking its result; actual selected paths, canceled:true with empty filePaths and parentless native behavior remain separate GH-478 requirements."
     },
     {
@@ -70,7 +70,7 @@
         "macos"
       ],
       "test_path": "packages/@keld/electron/src/dialog.test.ts",
-      "test_name": "dialog.show-save-dialog.canceled-path: parented native works; parentless remains incomplete",
+      "test_name": "dialog.show-save-dialog.canceled-path: parentless call returns a Promise; unsupported options refuse",
       "negative_control": "Removing the callable or changing named/default method identity, accepting securityScopedBookmarks:true instead of KELD-COMPAT-010, or returning a non-Promise for the checked parentless options fails the mapped source case. The rejection is consumed without checking its result; actual native paths, canceled:true with an empty filePath, path-only behavior and parentless completion remain separate GH-478 requirements."
     },
     {
@@ -87,7 +87,7 @@
         "macos"
       ],
       "test_path": "packages/@keld/electron/src/dialog.test.ts",
-      "test_name": "dialog.show-message-box.response-checkbox: parented async works; parentless native remains incomplete",
+      "test_name": "dialog.show-message-box.response-checkbox: parentless call returns a Promise; unsupported options refuse",
       "negative_control": "Removing the callable or changing named/default method identity, accepting the unsupported option instead of KELD-COMPAT-010, or returning a non-Promise for valid options fails the mapped source case. The rejection is consumed without checking its result; actual clicked response, checkbox state and parentless native completion remain separate GH-478 requirements."
     },
     {
