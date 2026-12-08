@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -190,26 +191,41 @@ class FullRunTests(unittest.TestCase):
             self.assertNotEqual(result, 0)
             self.assertIsNotNone(child.poll())
 
+    def descendant_probe(self, package, stem):
+        """A private POSIX FIFO is held open for the lifetime of the fixture child."""
+        fifo = package / (stem + ".pipe")
+        ready = package / (stem + ".ready")
+        release = package / (stem + ".release")
+        expired = package / (stem + ".expired")
+        os.mkfifo(fifo, 0o600)
+        reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, reader)
+        descendant = f"""from pathlib import Path
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open({fifo.name!r}, "wb", buffering=0):
+    Path({ready.name!r}).touch()
+    end = time.monotonic() + 60
+    while not Path({release.name!r}).exists():
+        if time.monotonic() >= end:
+            Path({expired.name!r}).touch()
+            break
+        time.sleep(0.02)
+"""
+        return descendant, ready, release, expired, reader
+
+    def assert_descendant_exited(self, reader, expired):
+        # EOF before releasing the child proves that its writer closed.
+        # Natural fixture expiry is explicitly not successful cleanup.
+        readable, _, _ = select.select([reader], [], [], 2)
+        self.assertEqual(readable, [reader], "ordinary descendant still owns its pipe")
+        self.assertEqual(os.read(reader, 1), b"")
+        self.assertFalse(expired.exists(), "descendant expired instead of being stopped")
+
     @unittest.skipUnless(os.name == "posix", "POSIX owned process-group cancellation")
     def test_interruption_stops_owned_package_descendant(self):
         package = self.packages / "kipc"
-        ready = package / "descendant.ready"
-        release = package / "descendant.release"
-        late = package / "descendant.late"
-        # This benign child stays in the package command's process group. It
-        # ignores the graceful stop to exercise the bounded forced cleanup.
-        # Its own timeout and release marker also bound the failure-first case.
-        descendant = """from pathlib import Path
-import signal, time
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-Path('descendant.ready').touch()
-end = time.monotonic() + 20
-while time.monotonic() < end:
-    if Path('descendant.release').exists():
-        Path('descendant.late').touch()
-        break
-    time.sleep(0.02)
-"""
+        descendant, ready, release, expired, reader = self.descendant_probe(package, "descendant")
         replacement = ("if phase == 'test' and Path.cwd().name == 'kipc':\n"
                        "    import subprocess, time\n"
                        f"    subprocess.Popen([sys.executable, '-c', {descendant!r}])\n"
@@ -236,35 +252,19 @@ while time.monotonic() < end:
             report = json.loads((self.output / "execution.json").read_text(encoding="utf-8"))
             self.assertEqual(report["interrupted_signal"], int(signal.SIGTERM))
             self.assertEqual(report["cli_exit"], 143)
+            self.assert_descendant_exited(reader, expired)
         finally:
             release.touch()
             controller.join(timeout=9)
-            # A surviving child can now exit cleanly even on the old runner.
-            end = time.monotonic() + 2
-            while not late.exists() and time.monotonic() < end:
-                time.sleep(0.02)
+            # Let an ordinary surviving fixture exit before closing its reader.
+            select.select([reader], [], [], 2)
         self.assertFalse(controller.is_alive())
-        self.assertFalse(late.exists(), "package descendant ran after interrupted execution returned")
 
     @unittest.skipUnless(os.name == "posix", "POSIX owned process-group cancellation")
     def test_interruption_observed_at_leader_exit_stops_remaining_group(self):
         package = self.packages / "kipc"
-        ready = package / "exit-descendant.ready"
-        release = package / "exit-descendant.release"
-        late = package / "exit-descendant.late"
-        # Keep one ordinary group member alive through the graceful interval.
-        # Signal errors are tested separately rather than assumed harmless.
-        descendant = """from pathlib import Path
-import signal, time
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-Path('exit-descendant.ready').touch()
-end = time.monotonic() + 20
-while time.monotonic() < end:
-    if Path('exit-descendant.release').exists():
-        Path('exit-descendant.late').touch()
-        break
-    time.sleep(0.02)
-"""
+        descendant, ready, release, expired, reader = self.descendant_probe(
+            package, "exit-descendant")
         leader = ("from pathlib import Path\nimport subprocess, sys, time\n"
                   f"subprocess.Popen([sys.executable, '-c', {descendant!r}])\n"
                   "end = time.monotonic() + 8\n"
@@ -297,12 +297,10 @@ while time.monotonic() < end:
                 self.assertTrue(ready.exists())
                 self.assertEqual(stop.signum, int(signal.SIGTERM))
                 self.assertIsNotNone(child.returncode)
+                self.assert_descendant_exited(reader, expired)
         finally:
             release.touch()
-            end = time.monotonic() + 2
-            while not late.exists() and time.monotonic() < end:
-                time.sleep(0.02)
-        self.assertFalse(late.exists(), "owned descendant survived cancellation at leader exit")
+            select.select([reader], [], [], 2)
 
     @unittest.skipUnless(os.name == "posix", "POSIX owned process-group cancellation")
     def test_owned_group_signal_refusal_remains_an_explicit_error(self):

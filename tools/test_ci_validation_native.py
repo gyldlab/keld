@@ -975,6 +975,21 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertEqual(incomplete.stdout, "")
         self.assertIn("separate macOS GUI observation is incomplete for package comparison",
                       incomplete.stderr)
+        self.assertIn("ordinary retained reports verified", incomplete.stderr)
+        # Missing retained output is a report error, not a verified partial run.
+        split_dir = destination / "packages" / "keld-host"
+        retained = split_dir / "junit.xml"
+        moved = split_dir / "junit.xml.retained"
+        retained.rename(moved)
+        try:
+            unavailable = self.command(sys.executable, "-B", str(qualifier), "inputs",
+                                       str(split_dir), str(full_path), check=False)
+            self.assertNotEqual(unavailable.returncode, 0)
+            self.assertEqual(unavailable.stdout, "")
+            self.assertIn("junit.xml", unavailable.stderr)
+            self.assertNotIn("ordinary retained reports verified", unavailable.stderr)
+        finally:
+            moved.rename(retained)
         ids = lambda receipt: {(row["binary_id"], row["test_name"]) for row in receipt["outcomes"]["passed"]}
         union = ids(ordinary)
         for shard in range(1, 4):

@@ -226,12 +226,10 @@ def observation(root: Path, directory: Path):
     if identity["committed_tree"] != tree:
         raise ValueError("recorded candidate tree disagrees with Git")
     scope = selection(invocation)
-    if scope["omitted_binary"]:
-        raise ValueError("separate macOS GUI observation is incomplete for package comparison; "
-                         "use complete native package evidence")
+    omitted = ("keld-host", "no_flag_macos") if scope["omitted_binary"] else None
     reviewed = scope["reviewed_target_inventory"]
     verified, inventory, details = execution.completed_details(
-        directory, identity, allow_empty=scope["allow_empty"],
+        directory, identity, allow_empty=scope["allow_empty"], omitted_binary=omitted,
         expected_test_cases=scope["test_cases"],
         expected_ignored_test_cases=(reviewed["family_ignored_test_cases"]
                                      if reviewed is not None and scope["test_cases"] is not None else None),
@@ -239,6 +237,11 @@ def observation(root: Path, directory: Path):
                                             if reviewed is not None and scope["test_cases"] is not None else None))
     if receipt != verified or set(inventory) != {scope["package"]}:
         raise ValueError("package evidence differs from the invocation")
+    # An intact hosted-ordinary observation still lacks its separate GUI run.
+    # Verify the retained reports, but do not qualify an incomplete package.
+    if omitted is not None:
+        raise ValueError("separate macOS GUI observation is incomplete for package comparison; "
+                         "ordinary retained reports verified; use complete native package evidence")
     raw = details["inventory_document"]
     _, inspected = outcomes.inventory_details(raw)
     selected_names = {row["test_name"] for row in inspected["selected"]}
