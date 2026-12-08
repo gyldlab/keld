@@ -781,7 +781,10 @@ describe("UnsupportedMemberError classification", () => {
     ).toBe(false);
     expect(
       isUnsupportedMemberError(
-        Object.assign(new Error("diagnostic"), fields, { kind: "property", member: 7 }),
+        Object.assign(new Error("diagnostic"), fields, {
+          kind: "property",
+          member: 7,
+        }),
       ),
     ).toBe(false);
 
