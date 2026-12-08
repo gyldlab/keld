@@ -71,8 +71,18 @@ def require_observable_index(root: Path) -> None:
             raise ValueError("candidate index uses assume-unchanged or skip-worktree flags")
 
 
-def load(root: Path) -> dict:
-    data = json.loads((root / "tools/ci-inputs.json").read_text(encoding="utf-8"))
+def load(root: Path, *, revision: str | None = None) -> dict:
+    """Load the ordinary contract, or its exact committed revision for planning."""
+    path = "tools/ci-inputs.json"
+    if revision is None:
+        raw = (root / path).read_text(encoding="utf-8")
+    else:
+        revision = ci_validation_plan._revision(root, revision)
+        tree = ci_validation_plan._tree(root, revision)
+        if not ci_validation_plan._regular(tree, path):
+            raise ValueError("committed consumer input contract must be a regular file")
+        raw = ci_validation_plan._git(root, "cat-file", "blob", tree[path][2]).decode("utf-8")
+    data = json.loads(raw)
     if isinstance(data, dict) and data.get("schema") == "keld.ci-inputs/v1":
         raise ValueError(
             "CI-INPUTS-V1-RETIRED: schema v1 recorded reader digests, which v2 retired (GH-1275). Fix: set "
@@ -159,7 +169,7 @@ def changed_reader_sets(contract: dict, changed: list[str]) -> list[str]:
 
 
 def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_only=False,
-             base: str | None = None) -> dict[str, bool]:
+             base: str | None = None, revision: str | None = None) -> dict[str, bool]:
     selected = {"local_" + gate: True for gate in MANDATORY}
     selected.update({"input_rust": False, "input_ts": False, "input_all": False,
                      "input_router": False, "local_default": True})
@@ -167,7 +177,7 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
     # only widen a selection, never turn on narrowing.
     narrowing: dict[str, bool] = {}
     try:
-        contract = load(root)
+        contract = load(root) if revision is None else load(root, revision=revision)
         census = files(root)
         rust_census = contract.get("rust_source_census")
         if rust_census and membership_changed(root, changed, rust_census["patterns"], base, census):

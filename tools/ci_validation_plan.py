@@ -559,7 +559,8 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
     if ci_inputs.changed_reader_sets(contract, changed):
         failures.append("reader-source-drift")
     uncovered = [path for path in changed if path not in by_path]
-    other = ci_inputs.classify(root, uncovered, base=candidate["base_commit"])
+    other = ci_inputs.classify(root, uncovered, base=candidate["base_commit"],
+                               revision=candidate["tested_commit"])
     if any(active for key, active in other.items() if key.startswith("input_")):
         failures.append("uncovered-rust-or-shared-input")
     before, after = _tree(root, candidate["base_commit"]), _tree(root, candidate["tested_commit"])
@@ -753,8 +754,9 @@ def build_plan(root: Path, *, base: str, tested: str, event: str,
     changed = sorted(set(path.decode("utf-8", "strict") for path in _git(
         root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z",
         base, tested, "--").split(b"\0") if path))
-    contract = ci_inputs.load(root)
-    selected = ci_inputs.classify(root, changed, base=base)
+    registry_revision = candidate["tested_commit"]
+    contract = ci_inputs.load(root, revision=registry_revision)
+    selected = ci_inputs.classify(root, changed, base=base, revision=registry_revision)
     precision = qualify_test_inputs(root, changed, contract, selected, candidate, packages, metadata)
     router = derive_router(root, candidate) if _router is None else dict(_router)
     _require_consistent_fallback(router, selected, precision, packages, contract)
