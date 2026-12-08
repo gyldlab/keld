@@ -95,6 +95,41 @@ class HostedObservationTests(unittest.TestCase):
             self.assertIn("missing history", result["reason"])
             self.assertNotIn("ordinary_commands", result)
 
+    def test_partial_compiler_observation_keeps_positive_edges_and_reports_unavailable(self):
+        plan = fixture_plan(["windows-latest"])
+        path = "src/ordinary.rs"
+        plan["changed_paths"] = [path]
+        route = hosted.ordinary_route(plan["preserved_router"])
+        commands = hosted.ordinary_commands(plan, route)["windows-latest"]
+        package = "ordinary"
+        # In-memory advisory-summary fixture only, not native qualification.
+        rows = {}
+        for name, command in zip(route["packages"], commands):
+            rows[name] = {"receipt": {"invocation": {"run_command": [
+                *command, "--tool-config-file", "keld-ci:fixture"]},
+                "outcomes": {"counts": {"passed": 1, "ignored": 0},
+                             "passed": [{"binary_id": name, "test_name": "ordinary_case"}]}},
+                "build_inputs": {"suites": {name: {"status": "observed",
+                    "direct_inputs": {"status": "observed", "tracked_inputs": {path: "digest"},
+                                      "unavailable_tracked_count": int(name == package)}}}}}
+        decoded = {"job": {"candidate": {"dirty": False, "commit": "b" * 40,
+                    "committed_tree": "c" * 40}, "platform": "windows-latest",
+                    "existing_route": {"KELD_CI_PACKAGES": route["packages"],
+                                       "KELD_CI_UBUNTU_PACKAGES": route["ubuntu_packages"]},
+                    "packages": route["packages"], "origin": {
+                        "GITHUB_RUN_ID": "10", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "check"}},
+                   "packages": rows}
+        with mock.patch.object(hosted.fresh, "logged_execution", return_value=decoded):
+            report = hosted.receipt_observation([], {"id": 10, "run_attempt": 1},
+                                               plan, route, "windows-latest", commands)
+        self.assertEqual(report["unavailable_compiler_evidence"],
+                         [{"package": package, "binary_id": package}])
+        self.assertEqual(len(report["observed_changed_input_edges"]), 2)
+        self.assertEqual(report["passed"], 2)
+        self.assertFalse(report["origin_authenticated"])
+        self.assertFalse(report["required_check_authority"])
+        self.assertFalse(report["reuse"]["admissible"])
+
     @staticmethod
     def ordinary_log():
         lines = [

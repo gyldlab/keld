@@ -56,6 +56,13 @@ class ExecutionTests(unittest.TestCase):
             self.assertEqual(details["receipt_sha256"],
                              hashlib.sha256((directory / "receipt.json").read_bytes()).hexdigest())
             self.assertEqual(execute.completed(directory, identity, allow_empty=False), (actual, projection))
+            # The unchanged native reports must also agree with the stored summary.
+            inconsistent = copy.deepcopy(receipt)
+            inconsistent["outcomes"]["counts"]["passed"] += 1
+            (directory / "receipt.json").write_text(json.dumps(inconsistent), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "receipt disagrees with its native reports"):
+                execute.completed_details(directory, identity, allow_empty=False)
+            (directory / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
             (directory / "junit.xml").write_bytes(files["junit.xml"] + b"\n")
             with self.assertRaisesRegex(ValueError, "fresh native report changed"):
                 execute.completed_details(directory, identity, allow_empty=False)
