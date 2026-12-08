@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
+import ci_inputs
 import ci_validation_execute as execute
 import ci_validation_plan as planner
 import test_ci_validation_receipt as fixture
@@ -773,6 +774,19 @@ class TargetInventoryPreflightTests(unittest.TestCase):
         self.assertEqual(evidence[0]["selected"], len(siblings))
         self.assertEqual(reason, "required-reader-test-ignored:" + required)
         self.assertTrue(hard_failure)
+
+    def test_channel_table_reader_requires_capability_export_prerequisite_on_all_platforms(self):
+        root = Path(__file__).resolve().parents[1]
+        contract = ci_inputs.load(root)
+        reader = contract["rust_test_inputs"]["reader_units"]["input_registry"]
+        unit = next(item for item in reader["units"]
+                    if item["target"] == {"kind": "test", "name": "channel_table_scan"})
+        required = "scanned_capability_names_are_read_from_keld_guard_exports"
+        self.assertEqual(reader["ownership"]["status"], "unresolved")
+        for platform in ("ubuntu-latest", "macos-latest", "windows-latest"):
+            with self.subTest(platform=platform):
+                self.assertIn(required, unit["required_test_cases"][platform])
+                self.assertEqual(len(unit["required_test_cases"][platform]), 9)
 
     def test_new_active_case_changes_inventory_and_falls_back(self):
         def add(raw):

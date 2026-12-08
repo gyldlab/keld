@@ -1020,6 +1020,7 @@
                 "scan_input_is_crate_sources_and_fuzz_targets_never_tests_directories",
                 "named_criterion_six_controls_fail_on_real_sources",
                 "live_test_only_literals_are_real_matches_and_stay_excluded",
+                "scanned_capability_names_are_read_from_keld_guard_exports",
                 "production_rust_has_no_capability_literal_outside_keld_guard",
                 "criterion_fifteen_controls_fail_on_real_sources",
                 "only_the_table_constructs_channel_entries",
@@ -1030,6 +1031,7 @@
                 "scan_input_is_crate_sources_and_fuzz_targets_never_tests_directories",
                 "named_criterion_six_controls_fail_on_real_sources",
                 "live_test_only_literals_are_real_matches_and_stay_excluded",
+                "scanned_capability_names_are_read_from_keld_guard_exports",
                 "production_rust_has_no_capability_literal_outside_keld_guard",
                 "criterion_fifteen_controls_fail_on_real_sources",
                 "only_the_table_constructs_channel_entries",
@@ -1040,6 +1042,7 @@
                 "scan_input_is_crate_sources_and_fuzz_targets_never_tests_directories",
                 "named_criterion_six_controls_fail_on_real_sources",
                 "live_test_only_literals_are_real_matches_and_stay_excluded",
+                "scanned_capability_names_are_read_from_keld_guard_exports",
                 "production_rust_has_no_capability_literal_outside_keld_guard",
                 "criterion_fifteen_controls_fail_on_real_sources",
                 "only_the_table_constructs_channel_entries",
@@ -1074,7 +1077,7 @@
         ],
         "ownership": {
           "status": "unresolved",
-          "evidence": "KEL-313: error_registry::scanned_source_codes_match_registry directly reads crates/keld-core/src and crates/keld-update/src on all platforms. channel_table_scan::load_scan_inputs walks every .rs under crates/*/src, including cfg(test) family files; production_view lexes every file and uses its discovered file graph to compute test-only exclusions, so a test-only module declaration in lpac_probe.rs can change the scanner's exclusion graph. Eight real-source/control tests are required on all platforms. channel_id_feature reads Cargo metadata only; manifest changes are family guards and force package fallback. Both direct source-reader targets are retained in rust-readers so changes to reader implementation semantics invalidate precision. Independent incoming-reader review remains pending. Retained run 47691069179 reconciles all 27 required reader case-platform obligations from the complete normalized hosted package receipts. Final-candidate independent review remains pending; these observations do not admit reuse."
+          "evidence": "KEL-313: error_registry::scanned_source_codes_match_registry directly reads crates/keld-core/src and crates/keld-update/src on all platforms. channel_table_scan::load_scan_inputs walks every .rs under crates/*/src, including cfg(test) family files; production_view lexes every file and uses its discovered file graph to compute test-only exclusions, so a test-only module declaration in lpac_probe.rs can change the scanner's exclusion graph. Nine real-source/control tests are required on all platforms. channel_id_feature reads Cargo metadata only; manifest changes are family guards and force package fallback. Both direct source-reader targets are retained in rust-readers so changes to reader implementation semantics invalidate precision. Independent incoming-reader review remains pending. Retained run 47691069179 reconciles all 27 required reader case-platform obligations from the complete normalized hosted package receipts. Final-candidate independent review remains pending; these observations do not admit reuse."
         }
       }
     }
