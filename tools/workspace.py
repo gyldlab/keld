@@ -7,6 +7,7 @@ import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
 import getpass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -71,8 +72,8 @@ def task_name(value):
     return value
 
 
-def git(cwd, *args, check=True):
-    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=30)
+def git(cwd, *args, check=True, env=None):
+    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=30, env=env)
     if check and result.returncode:
         raise WorkspaceError("Git " + args[0] + " failed. Inspect repository state before retrying: " +
                              result.stderr.decode("utf-8", errors="replace").strip())
@@ -318,7 +319,8 @@ def task_lock(ctx, name):
         yield
 
 
-def load_task(ctx, name, session=None, *, active=True):
+def task_record(ctx, name):
+    """Read the original metadata; this alone never validates a checkout."""
     name = task_name(name)
     record = read_record(ctx.root / "worktrees" / (name + ".json"))
     fields = {"schema", "task", "issue", "branch", "base", "path", "common_dir", "owner", "sessions", "state"}
@@ -336,7 +338,17 @@ def load_task(ctx, name, session=None, *, active=True):
             "Released task has no valid closeout receipt. Preserve it and reconcile the release record.")
     for identifier in record["sessions"]:
         component(identifier, "session")
-    path = safe_path(ctx.root / record["path"])
+    return record, safe_path(ctx.root / record["path"])
+
+
+def require_task_owner(record, session, *, active=True):
+    component(session, "session")
+    require((not active or record["state"] == "active") and record["owner"] == owner() and session in record["sessions"],
+            "Task belongs to another session or is released. Use the owning session; reconcile the tracker claim before transfer.")
+
+
+def load_task(ctx, name, session=None, *, active=True):
+    record, path = task_record(ctx, name)
     matches = [item for item in worktrees(ctx.primary) if same(item.get("worktree", ""), path)]
     require(len(matches) == 1 and matches[0].get("branch") == "refs/heads/" + record["branch"] and
             "locked" not in matches[0] and "prunable" not in matches[0],
@@ -346,10 +358,85 @@ def load_task(ctx, name, session=None, *, active=True):
             "Task checkout resolves to a foreign repository. Preserve it and inspect registration.")
     check_index(Context(path, ctx.primary, ctx.common))
     if session is not None:
-        component(session, "session")
-        require((not active or record["state"] == "active") and record["owner"] == owner() and session in record["sessions"],
-                "Task belongs to another session or is released. Use the owning session; reconcile the tracker claim before transfer.")
+        require_task_owner(record, session, active=active)
     return record, path
+
+
+def recover(ctx, name, session, expected_head, record_sha256, apply=False):
+    """Restore an absent original checkout without changing its record or branch.
+
+    This is an explicit cooperative owner operation, not a release or takeover.
+    A partial Git operation is retained for inspection; never prune or force-add.
+    """
+    name = task_name(name)
+    session = component(session, "session")
+    require(re.fullmatch(r"[0-9a-f]{40}", expected_head), "Recovery requires the exact expected branch commit.")
+    require(re.fullmatch(r"[0-9a-f]{64}", record_sha256), "Recovery requires the exact original record SHA-256.")
+    admit_workspace_paths(ctx, session, name)
+    check_index(ctx)
+    metadata = ctx.root / "worktrees" / (name + ".json")
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
+
+    def plan():
+        record, path = task_record(ctx, name)
+        require_task_owner(record, session)
+        require(hashlib.sha256(metadata.read_bytes()).hexdigest() == record_sha256,
+                "Task record changed since review. Preserve it and reconcile the current manifest.")
+        ref = "refs/heads/" + record["branch"]
+        tip = git(ctx.primary, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}", env=env).stdout.decode("ascii").strip()
+        require(tip == expected_head, "Task branch changed since review. Preserve its current tip and reconcile.")
+        registrations = worktrees(ctx.primary)
+        if os.path.lexists(path):
+            restored, actual = load_task(ctx, name, session)
+            require(restored == record and same(actual, path), "Existing checkout identity changed. Preserve it.")
+            require(hashlib.sha256(metadata.read_bytes()).hexdigest() == record_sha256 and
+                    git_text(path, "rev-parse", "HEAD") == expected_head and
+                    git_text(ctx.primary, "rev-parse", ref) == expected_head and
+                    not git(path, "status", "--porcelain", "-z", env=env).stdout,
+                    "Existing checkout is changed or dirty. Preserve it; recovery cannot replace existing work.")
+            return record, path, "already-registered", 0
+        require(not any(same(item.get("worktree", ""), path) or item.get("branch") == ref for item in registrations),
+                "Git still registers the path or branch. Preserve that registration and reconcile it explicitly.")
+        # Resolve the full existing tree locally before starting a checkout. A missing
+        # object or unsupported entry is a refusal, not permission to rewrite refs.
+        entries = git(ctx.primary, "ls-tree", "-r", "-l", "-z", expected_head, env=env).stdout.split(b"\0")
+        total = 0
+        for entry in entries:
+            if not entry:
+                continue
+            header, sep, relpath = entry.partition(b"\t")
+            fields = header.split()
+            require(sep and len(fields) == 4 and fields[1] == b"blob" and fields[3].isdigit(),
+                    "Original tree has an unavailable object or unsupported entry. Restore the original objects separately.")
+            require(relpath != DIRECTORY.encode() and not relpath.startswith((DIRECTORY + "/").encode()),
+                    "Original tree contains tracked managed workspace content. Preserve it for reconciliation.")
+            total += int(fields[3])
+        return record, path, "preview-missing-checkout", total
+
+    def result(record, path, state, total):
+        return dict(task=name, branch=record["branch"], path=str(path), head=expected_head,
+                    record_sha256=record_sha256, status=state, tracked_bytes=total)
+
+    if not apply:
+        require(not os.path.lexists(safe_path(metadata.with_suffix(".lock"))) and
+                not os.path.lexists(safe_path(ctx.root / "reference.lock")),
+                "Workspace operation is active. Wait for its owner before recovery.")
+        return result(*plan())
+    with task_lock(ctx, name):
+        record, path, state, total = plan()
+        if state == "already-registered":
+            return result(record, path, state, total)
+        # Use the existing branch, never create or move a ref. Git refuses existing
+        # registrations; failed/partial additions must be inspected, not rolled back.
+        git(ctx.primary, "worktree", "add", "--no-guess-remote", str(path), record["branch"], env=env)
+        restored, actual = load_task(ctx, name, session)
+        require(restored == record and same(actual, path) and
+                hashlib.sha256(metadata.read_bytes()).hexdigest() == record_sha256 and
+                git_text(path, "rev-parse", "HEAD") == expected_head and
+                git_text(ctx.primary, "rev-parse", "refs/heads/" + record["branch"]) == expected_head and
+                not git(path, "status", "--porcelain", "-z", env=env).stdout,
+                "Recovery is incomplete or identity changed. Preserve the checkout, record and branch for inspection.")
+        return result(record, path, "restored-original-checkout", total)
 
 
 def start(ctx, issue, slug, session, base):
@@ -699,6 +786,12 @@ def main(argv=None):
     clean_parser.add_argument("--session", default=os.environ.get("KELD_WORK_SESSION"), required=not os.environ.get("KELD_WORK_SESSION"))
     clean_parser.add_argument("--apply", action="store_true")
     clean_parser.add_argument("--receipt")
+    recover_parser = commands.add_parser("recover")
+    recover_parser.add_argument("task")
+    recover_parser.add_argument("--session", required=True)
+    recover_parser.add_argument("--expected-head", required=True)
+    recover_parser.add_argument("--record-sha256", required=True)
+    recover_parser.add_argument("--apply", action="store_true")
     status_parser = commands.add_parser("status")
     status_parser.add_argument("--sizes", action="store_true")
     start_parser = commands.add_parser("start")
@@ -723,6 +816,9 @@ def main(argv=None):
             print(json.dumps(finish(ctx, options.task, options.session, options.receipt), indent=2))
         elif options.operation == "clean":
             print(json.dumps(clean(ctx, options.task, options.session, options.apply, options.receipt), indent=2))
+        elif options.operation == "recover":
+            print(json.dumps(recover(ctx, options.task, options.session, options.expected_head,
+                                     options.record_sha256, options.apply), indent=2))
         elif options.operation == "reference-root":
             reference_admission(ctx)
             print(ctx.primary.as_posix())

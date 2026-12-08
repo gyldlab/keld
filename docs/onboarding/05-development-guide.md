@@ -181,6 +181,9 @@ Recipes are grouped by developer task and lifecycle stage:
     `just work-start kel-245 workspace --session manual-session-1`).
   - `just work-status [--sizes]`: inspects active worktrees, task allocations, and session
     evidence without modifying state (`--sizes` reports disk usage).
+  - `just work-recover <task-name> --session <id> --expected-head <commit> --record-sha256 <digest> [--apply]`:
+    previews or explicitly restores an absent original active checkout after owner reconciliation;
+    preserves the original record and existing branch.
   - `just work-run <task-name> --session <id> -- <command>`: executes a command inside the
     designated task worktree (e.g.,
     `just work-run kel-245-workspace --session manual-session-1 -- just ci`).
@@ -212,6 +215,7 @@ Recipes are grouped by developer task and lifecycle stage:
 | `just llms` | `rustc ... tools/llms_docs.rs` | **Modifies tracked files** | Fast | Regenerates `llms.txt` and `llms-full.txt` from sources |
 | `just product-status` | `rustc ... tools/product_status.rs` | **Modifies tracked files** | Fast | Regenerates Markdown view from canonical TSV ledger |
 | `just work-clean` | `tools/workspace.py clean "$@"` | **Deletes scratch only with `--apply`** | Fast | Dry run by default; `--apply` removes session scratch, preserving worktree/branch |
+| `just work-recover` | `tools/workspace.py recover "$@"` | **Restores the original missing checkout only with `--apply`** | Checkout-dependent | Explicit original owner/session, record hash and existing branch tip; no retirement or ref changes |
 
 `just ci` is the local mirror of routed CI, minus the three-OS matrix and the manual Mermaid
 visual-inspection/report step. Its independent policy gates run in parallel. TypeScript
@@ -640,13 +644,28 @@ recipes hold a shared reference guard through completion, excluding new task com
 This coordinates these tools; it is not an OS lock on external reference editors.
 No command automatically clones references on task creation.
 
-This initial slice provides start/status/run/check/test plus release and scratch-only
-cleanup. Full worktree retirement, import commands and new-session native hook paths
+This slice provides start/status/run/check/test, explicit missing-checkout recovery,
+release and scratch-only cleanup. Full worktree retirement, import commands and new-session native hook paths
 are still implementation work in KEL-245;
 existing closeout hooks and legacy evidence locations remain valid. Status lists
 unmanaged legacy worktrees; it neither adopts nor deletes them. A failed/interrupted
 allocation may leave a tree or operation lock for explicit inspection, never automatic
 takeover. Keep evidence and source while completing the remaining cleanup integration.
+
+For an absent original active checkout, reconcile the tracker claim, owning session,
+existing branch tip, retained evidence, free space and any live consumers before invoking
+`work-recover`. Supply the exact recorded task name, original session ID, reviewed
+40-character branch commit and SHA-256 of the unchanged original task JSON. Without
+`--apply`, the command reports the eligible original path and logical tracked bytes;
+that estimate does not guarantee available capacity. With `--apply`, the same admission
+is rechecked under the normal operation lock and Git restores the existing branch at its
+original path, with no force, pruning, new branch or metadata rewrite. An existing clean
+matching checkout returns a no-op. A dirty, occupied, differently registered, locked,
+released or otherwise unreconciled task refuses. An incomplete Git operation is retained
+for inspection rather than automatically deleted or retried. This is not session transfer
+or retirement, and the cooperative session ID alone is not proof of authorization. Run
+ordinary `work-check` after the owner has reconciled every missing registration; an
+individual successful recovery does not establish global workspace integrity.
 
 `work-finish` requires an owned task, a clean checkout with no content missing from
 local `origin/main`, and a complete closeout receipt for the same checkout/session. It
