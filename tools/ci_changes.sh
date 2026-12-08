@@ -240,7 +240,10 @@ load_workspace_metadata() {
                     else .
                     end;
 
-                .packages |= map(
+                if type != "object" or (.packages | type) != "array" then
+                    error("cargo metadata packages must be an array")
+                else . end
+                | .packages |= map(
                     .manifest_path |= normalize_windows_path
                     | .dependencies |= map(
                         if .path == null then .

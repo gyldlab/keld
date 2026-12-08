@@ -481,6 +481,19 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(completed.call_args.kwargs["expected_target_ignored_test_cases"],
                          unit["target_ignored_test_cases"]["windows-latest"])
 
+        with patch.object(execute.native, "candidate", return_value=identity), \
+                patch.object(execute.native, "run", return_value=0) as run, \
+                patch.object(execute, "completed_details", return_value=(
+                    dict(receipt, artifacts={"build-inputs.json": "observed"}), observed,
+                    {"receipt_sha256": "verified", "inventory_document": inventory_document})):
+            status, rows = execute.run_targets(Path("."), Path("output"), identity, [unit],
+                                               "windows-latest", build_once=True)
+        self.assertEqual(status, 0)
+        self.assertNotIn("build_once", run.call_args.kwargs)
+        self.assertTrue(run.call_args.kwargs["record_build_inputs"])
+        self.assertIn("expected_target_inventory", run.call_args.kwargs)
+        self.assertEqual(rows[0]["preparation_mode"], "fresh-target-archive")
+
         late_inventory = copy.deepcopy(inventory_document)
         late_inventory["rust-suites"]["alpha"]["testcases"]["late_new_case"] = {
             "kind": "test", "ignored": False, "filter-match": {"status": "mismatch", "reason": "test filter"}}

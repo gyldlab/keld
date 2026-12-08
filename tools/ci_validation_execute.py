@@ -535,7 +535,8 @@ def run_targets(root, destination, identity, units, platform, *,
             options["record_build_inputs"] = True
         if tracked_paths is not None:
             options["tracked_paths"] = tracked_paths
-        if build_once and not xvfb:
+        archive_preparation = contract is not None or bool(required_test_cases)
+        if build_once and not xvfb and not archive_preparation:
             options["build_once"] = True
         try:
             status = native.run(root, selection, **options)
@@ -591,6 +592,7 @@ def run_targets(root, destination, identity, units, platform, *,
         if record_build_inputs or build_once:
             entries[-1]["build_inputs_sha256"] = receipt["artifacts"]["build-inputs.json"]
             entries[-1]["preparation_mode"] = (
+                "fresh-target-archive" if archive_preparation else
                 "fresh-build-once" if options.get("build_once") else "ordinary-native")
     return 0, entries
 

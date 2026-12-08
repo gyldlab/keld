@@ -134,10 +134,15 @@ def output_path(root: Path, requested: Path | None) -> Path | None:
     destination = (destination if destination.is_absolute() else root / destination).resolve()
     if destination.is_relative_to(root):
         relative = destination.relative_to(root).as_posix()
-        ignored = subprocess.run(["git", "check-ignore", "--no-index", "--quiet", "--", relative],
-                                 cwd=root).returncode
-        if ignored != 0:
-            raise ValueError("output inside the checkout must be Git-ignored; use target/ci-validation or an external path")
+        ignored = subprocess.run([*TRUSTED_GIT_OBSERVATION, "check-ignore", "--no-index",
+                                  "-v", "-z", "--stdin"], cwd=root,
+                                 input=os.fsencode(relative) + b"\0", stdout=subprocess.PIPE)
+        fields = ignored.stdout.split(b"\0")
+        source = Path(os.fsdecode(fields[0]))
+        if (ignored.returncode != 0 or len(fields) != 5 or fields[-1] != b""
+                or source.is_absolute() or source.name != ".gitignore" or ".." in source.parts
+                or fields[2].startswith(b"!") or fields[3] != os.fsencode(relative)):
+            raise ValueError("output inside the checkout must be Git-ignored by a checkout .gitignore; use target/ci-validation or an external path")
     return destination if requested is not None else None
 
 
