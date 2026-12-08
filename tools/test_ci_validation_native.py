@@ -947,6 +947,21 @@ class NativeValidationFixture(unittest.TestCase):
                          native_failure.stdout + native_failure.stderr)
         self.assertFalse((marker_dir / "later-package-ran").exists())
 
+    def test_prepare_native_discovery_failure_status_is_preserved_on_every_platform(self):
+        import ci_validation_hosted_receipt as hosted
+
+        with tempfile.TemporaryDirectory(prefix="hosted prepare native status ") as temporary:
+            root = Path(temporary)
+            directory = root / "runner-temp"
+            directory.mkdir()
+            with patch.object(hosted.Path, "cwd", return_value=root), \
+                    patch.object(hosted.sys, "argv",
+                                 ["ci_validation_hosted_receipt.py", "prepare", "sample"]), \
+                    patch.object(hosted, "hosted_directory", return_value=directory), \
+                    patch.object(hosted, "prepare", return_value=37) as prepare:
+                self.assertEqual(hosted.main(), 37)
+            prepare.assert_called_once()
+
     @unittest.skipIf(os.name == "nt", "POSIX fake cargo launcher for native discovery failure")
     def test_prepare_native_discovery_failure_preserves_status_and_stops_loop(self):
         import ci_validation_hosted_receipt as hosted
