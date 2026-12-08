@@ -2,11 +2,15 @@
 
 This is not a required check, qualification receipt, or result cache. The
 existing Just and hosted CI commands remain the assurance path.
+On POSIX, interruption stops each active phase's owned process group before
+returning. Windows retains the direct-child stop pending native tree cleanup
+qualification; detached children are outside the POSIX group guarantee.
 """
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import shutil
 import signal
@@ -33,15 +37,40 @@ class StopRequest:
             self.signum = int(signum)
 
 
-def wait_for_child(child, stop):
+def stop_owned_group(child):
+    """Stop only the POSIX process group created for this phase.
+
+    Keep the leader unreaped until both signals have been sent, so its PID
+    cannot be reused during the existing graceful-stop interval. The group
+    may outlive its leader. No unrelated process lookup or global kill occurs.
+    """
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return child.wait()
+    time.sleep(3)
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    return child.wait()
+
+
+def wait_for_child(child, stop, *, owned_group=False):
     while True:
-        if stop.signum is not None and child.poll() is None:
-            child.terminate()
-            try:
-                return child.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                return child.wait()
+        if stop.signum is not None:
+            # Do not poll/reap a group leader before stopping its group.
+            # run_phase owns the new session; direct callers and Windows
+            # retain the existing direct-child behavior.
+            if owned_group and child.returncode is None:
+                return stop_owned_group(child)
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    return child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    return child.wait()
         try:
             return child.wait(timeout=0.1)
         except subprocess.TimeoutExpired:
@@ -58,9 +87,11 @@ def run_phase(root, output, package, phase, arguments, command, stop):
                 exit_code = 128 + stop.signum
                 stream.write(b"Stopped before command launch.\n")
             else:
+                owned_group = os.name == "posix"
                 with subprocess.Popen(argv, cwd=root / "packages/@keld" / package,
-                                      stdout=stream, stderr=subprocess.STDOUT) as child:
-                    exit_code = wait_for_child(child, stop)
+                                      stdout=stream, stderr=subprocess.STDOUT,
+                                      start_new_session=owned_group) as child:
+                    exit_code = wait_for_child(child, stop, owned_group=owned_group)
         except OSError as error:
             stream.write(f"Could not execute command: {error}\n".encode("utf-8"))
             exit_code = 1

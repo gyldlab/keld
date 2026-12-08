@@ -1,12 +1,14 @@
 """Ordinary local runner regressions with real temporary subprocesses."""
 
 import json
+import os
 from pathlib import Path
 import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -152,6 +154,62 @@ class FullRunTests(unittest.TestCase):
             result = runner.wait_for_child(child, stop)
             self.assertNotEqual(result, 0)
             self.assertIsNotNone(child.poll())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX owned process-group cancellation")
+    def test_interruption_stops_owned_package_descendant(self):
+        package = self.packages / "kipc"
+        ready = package / "descendant.ready"
+        release = package / "descendant.release"
+        late = package / "descendant.late"
+        # This benign child stays in the package command's process group. It
+        # ignores the graceful stop to exercise the bounded forced cleanup.
+        # Its own timeout and release marker also bound the failure-first case.
+        descendant = """from pathlib import Path
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+Path('descendant.ready').touch()
+end = time.monotonic() + 20
+while time.monotonic() < end:
+    if Path('descendant.release').exists():
+        Path('descendant.late').touch()
+        break
+    time.sleep(0.02)
+"""
+        replacement = ("if phase == 'test' and Path.cwd().name == 'kipc':\n"
+                       "    import subprocess, time\n"
+                       f"    subprocess.Popen([sys.executable, '-c', {descendant!r}])\n"
+                       "    time.sleep(20)\n"
+                       "print(Path.cwd().name, phase, flush=True)")
+        line = "print(Path.cwd().name, phase, flush=True)"
+        self.assertEqual(FIXTURE.count(line), 1)
+        self.fixture.write_text(FIXTURE.replace(line, replacement), encoding="utf-8")
+        stop = runner.StopRequest()
+
+        def interrupt():
+            end = time.monotonic() + 8
+            while not ready.exists() and time.monotonic() < end:
+                time.sleep(0.02)
+            stop.request(signal.SIGTERM)
+
+        controller = threading.Thread(target=interrupt)
+        controller.start()
+        try:
+            status = runner.run_full(self.root, self.output, 1,
+                                     (sys.executable, str(self.fixture)), stop)
+            self.assertTrue(ready.exists(), "descendant did not reach the ordinary ready marker")
+            self.assertEqual(status, 143)
+            report = json.loads((self.output / "execution.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["interrupted_signal"], int(signal.SIGTERM))
+            self.assertEqual(report["cli_exit"], 143)
+        finally:
+            release.touch()
+            controller.join(timeout=9)
+            # A surviving child can now exit cleanly even on the old runner.
+            end = time.monotonic() + 2
+            while not late.exists() and time.monotonic() < end:
+                time.sleep(0.02)
+        self.assertFalse(controller.is_alive())
+        self.assertFalse(late.exists(), "package descendant ran after interrupted execution returned")
 
     def test_invalid_jobs_and_existing_output_refuse_execution(self):
         for jobs in (0, 4):
