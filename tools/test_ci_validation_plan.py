@@ -174,6 +174,28 @@ class PlanTests(unittest.TestCase):
         self.assertEqual({u["package"] for u in fallback["units"]},
                          {"keld-consumer", "keld-owner", "keld-reader"})
 
+    def test_committed_registry_loader_reads_exact_revision(self):
+        import ci_inputs
+
+        original = copy.deepcopy(self.contract)
+        self.contract["rust_test_inputs"]["families"][0]["ownership"]["evidence"] = "Updated review description"
+        self.write_contract()
+        latest = self.commit("ordinary registry description update")
+        self.assertEqual(ci_inputs.load(self.root, revision=self.base), original)
+        self.assertEqual(ci_inputs.load(self.root, revision=latest), self.contract)
+        self.assertEqual(ci_inputs.load(self.root), self.contract)
+
+    def test_planner_classifications_use_the_tested_registry_revision(self):
+        import ci_inputs
+
+        tested = self.edit_leaf()
+        with mock.patch.object(ci_inputs, "load", wraps=ci_inputs.load) as load:
+            result = self.build(tested)
+        self.assertEqual(result["candidate"]["tested_commit"], tested)
+        self.assertEqual(result["result_reuse"], "unsupported")
+        self.assertGreaterEqual(load.call_count, 2)
+        self.assertTrue(all(call.kwargs.get("revision") == tested for call in load.call_args_list))
+
     def test_changed_ownership_contract_cannot_supply_new_precision(self):
         self.edit_leaf()
         self.contract["rust_test_inputs"]["families"][0]["ownership"]["evidence"] = "Edited review text"

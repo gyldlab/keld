@@ -220,6 +220,9 @@ def observation(root: Path, directory: Path):
     if identity["committed_tree"] != tree:
         raise ValueError("recorded candidate tree disagrees with Git")
     scope = selection(invocation)
+    if scope["omitted_binary"]:
+        raise ValueError("separate macOS GUI observation is incomplete for package comparison; "
+                         "use complete native package evidence")
     reviewed = scope["reviewed_target_inventory"]
     verified, inventory, details = execution.completed_details(
         directory, identity, allow_empty=scope["allow_empty"],

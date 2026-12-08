@@ -925,6 +925,13 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertFalse(report["required_check_authority"])
         full_path, _ = self.invoke("hosted-full", "-p", "keld-host")
         full = self.receipt(full_path)
+        qualifier = WRAPPER.with_name("ci_validation_qualify.py")
+        incomplete = self.command(sys.executable, "-B", str(qualifier), "inputs",
+                                  str(destination / "packages" / "keld-host"), str(full_path), check=False)
+        self.assertNotEqual(incomplete.returncode, 0)
+        self.assertEqual(incomplete.stdout, "")
+        self.assertIn("separate macOS GUI observation is incomplete for package comparison",
+                      incomplete.stderr)
         ids = lambda receipt: {(row["binary_id"], row["test_name"]) for row in receipt["outcomes"]["passed"]}
         union = ids(ordinary)
         for shard in range(1, 4):
