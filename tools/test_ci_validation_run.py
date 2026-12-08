@@ -100,6 +100,10 @@ if args[1] == "archive":
         sys.exit(archive_exit)
     archive = Path(args[args.index("--archive-file") + 1])
     archive.write_bytes(b"fake archive fixture; not a native binary")
+    if scenario.get("create_ignored_reader"):
+        ignored_reader = Path(scenario["create_ignored_reader"])
+        ignored_reader.parent.mkdir(parents=True, exist_ok=True)
+        ignored_reader.write_text("late ignored reader input\n", encoding="utf-8")
     sys.exit(0)
 if args[1] == "list":
     sys.stdout.write(scenario["inventory"])
@@ -306,6 +310,47 @@ class ValidationRunProcessTests(unittest.TestCase):
         (output / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "archive receipt identity"):
             execution.completed_details(output, identity, allow_empty=False)
+
+    def test_ignored_reader_created_during_archive_invalidates_target_candidate(self):
+        # An ignored source reader present before planning widens the plan. A new
+        # ignored reader appearing after planning must also invalidate the same
+        # candidate before the reviewed target can be dispatched.
+        (self.root / ".gitignore").write_text(
+            "target/\ncrates/late-generated.rs\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "ignore generated source reader")
+        inventory = fixture_inventory()
+        platform = {"linux": "ubuntu-latest", "darwin": "macos-latest"}[sys.platform]
+        target = {"kind": "lib", "name": "wrapper-fixture"}
+        baseline = receipt_tools.target_inventory(
+            inventory, package="wrapper-fixture", target=target, platform=platform,
+            nextest_version=native_runner.NEXTEST_VERSION)
+        contract = {"package": "wrapper-fixture", "target": target, "platform": platform,
+                    "baseline": baseline, "family_test_cases": ["alpha", "beta"],
+                    "family_ignored_test_cases": [], "target_ignored_test_cases": []}
+        ignored_reader = self.root / "crates" / "late-generated.rs"
+        self.scenario.write_text(json.dumps({
+            "version": MOCK_VERSION, "inventory": json.dumps(inventory),
+            "junit": PASSING_JUNIT, "list_exit": 0, "run_exit": 0,
+            "create_ignored_reader": str(ignored_reader),
+        }), encoding="utf-8")
+        self.log.write_text("", encoding="utf-8")
+        output = self.root / "target" / "late-ignored-reader"
+        with patch.dict(os.environ, self.env, clear=True):
+            identity = native_runner.candidate(self.root)
+            self.assertFalse(identity["dirty"])
+            with self.assertRaisesRegex(ValueError, "candidate changed during target archive creation"):
+                native_runner.run(
+                    self.root, ["--locked", "-p", "wrapper-fixture", "--lib", "-E",
+                                "(test(=alpha) | test(=beta))"],
+                    output=output, expected_identity=identity, expected_target_inventory=contract)
+            after = native_runner.candidate(self.root)
+        self.assertFalse(after["dirty"])
+        self.assertNotEqual(identity["working_changes_sha256"], after["working_changes_sha256"])
+        calls = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(self.phases(calls), ["--version", "archive"])
+        self.assertTrue((output / "failure.json").is_file())
+        self.assertFalse((output / "receipt.json").exists())
 
     def test_archive_failure_retains_native_diagnostics_and_status(self):
         driver = self.directory / "archive_failure_driver.py"

@@ -63,8 +63,9 @@ def candidate(root: Path) -> dict:
          "--ignore-submodules=none", "--binary", "HEAD", "--"], cwd=root)
     changes.update(tracked_diff)
     # Dirty local execution is useful, but a boolean dirty flag cannot detect
-    # further edits during a run. Include nonignored untracked contents as well
-    # as tracked changes. This observation is not a hermetic source snapshot.
+    # further edits during a run. Include nonignored untracked contents and the
+    # ignored-reader membership that disables narrowing, as well as tracked
+    # changes. This observation is not a hermetic source snapshot.
     untracked = subprocess.check_output(
         [*TRUSTED_GIT_OBSERVATION, "ls-files", "--others", "--exclude-per-directory=.gitignore", "-z"],
         cwd=root)
@@ -78,6 +79,12 @@ def candidate(root: Path) -> dict:
             changes.update(b"file\0" + hashlib.sha256(path.read_bytes()).digest())
         else:
             raise ValueError("untracked source is not a regular file or symlink")
+    ignored_reader_inputs = sorted(ci_inputs.ignored_reader_inputs(root))
+    if ignored_reader_inputs:
+        changes.update(b"ignored-reader-inputs\0" + len(ignored_reader_inputs).to_bytes(8, "big"))
+        for name in ignored_reader_inputs:
+            raw = os.fsencode(name)
+            changes.update(len(raw).to_bytes(8, "big") + raw)
     commit, tree = capture(root, [*TRUSTED_GIT_OBSERVATION, "rev-parse", "HEAD", "HEAD^{tree}"]).splitlines()
     return {
         "commit": commit,

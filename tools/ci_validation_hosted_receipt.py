@@ -249,7 +249,6 @@ def complete(root, directory, environment, package):
                            "post_discovery_wall": time.monotonic() - prepared["prepared_at"]},
                "reuse": {"admissible": False, "reason": "observed hosted origin is not authenticated"}}
     native.write_json(dest / "receipt.json", receipt)
-    emit("package", package, envelope(receipt, normalized, before))
 
 
 def finish(root, directory, environment):
@@ -262,6 +261,7 @@ def finish(root, directory, environment):
     if native.candidate(root) != record["candidate"]:
         raise ValueError("hosted checkout changed while revalidating tracked-file census")
     rows = []
+    package_records = []
     for package in record["packages"]:
         dest = directory / package
         spec = executor.ordinary_invocation(package, record["platform"], hosted_ordinary=True)
@@ -269,14 +269,19 @@ def finish(root, directory, environment):
             dest, record["candidate"], allow_empty=True, omitted_binary=spec["omitted_binary"])
         if set(inventory) - {package} or receipt["invocation"]["route_sha256"] != native.digest(directory / "route.json"):
             raise ValueError("receipt differs from the existing package handoff")
+        package_value = envelope(
+            receipt, details["inventory"], outcomes._inventory_json(details["build_inputs"]))
+        package_records.append((package, package_value))
         rows.append({"package": package, "receipt_sha256": details["receipt_sha256"],
-                     "logged_record_sha256": hashlib.sha256(canonical_bytes(envelope(
-                         receipt, details["inventory"],
-                         outcomes._inventory_json(details["build_inputs"])))).hexdigest(),
+                     "logged_record_sha256": hashlib.sha256(canonical_bytes(package_value)).hexdigest(),
                      "counts": receipt["outcomes"]["counts"]})
     checked_route(root, directory, environment)
     report = {**record, "package_receipts": rows, "route_sha256": native.digest(directory / "route.json")}
     native.write_json(directory / "execution.json", report)
+    # Publish package records only after every package has a verified receipt.
+    # A failed complete phase cannot leave an apparently complete partial log.
+    for package, value in package_records:
+        emit("package", package, value)
     emit("job", record["platform"], report)
 
 
@@ -430,12 +435,47 @@ def main():
     if (args.package is None) != (args.phase in ("begin", "finish")):
         parser.error("package is required only for prepare/complete")
     root = Path.cwd().resolve()
-    function = {"begin": begin, "prepare": prepare, "complete": complete, "finish": finish}[args.phase]
+    environment = dict(os.environ)
+    errors = (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError)
     try:
-        environment = dict(os.environ)
-        arguments = (root, hosted_directory(root, environment), environment)
-        return function(*arguments, args.package) if args.package is not None else function(*arguments)
-    except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        directory = hosted_directory(root, environment)
+        directory_error = None
+    except errors as error:
+        directory = None
+        directory_error = error
+
+    if args.phase in ("begin", "prepare", "complete"):
+        try:
+            if directory is None:
+                raise directory_error
+            if args.phase == "begin":
+                begin(root, directory, environment)
+            elif args.phase == "prepare":
+                # Native discovery failure is not a receipt-I/O failure. Preserve
+                # its exit code so the literal shell loop stops before test run.
+                status = prepare(root, directory, environment, args.package)
+                if status:
+                    return status
+            else:
+                complete(root, directory, environment, args.package)
+            return 0
+        except errors as error:
+            print(f"hosted native evidence incomplete ({args.phase}); continuing native coverage: {error}",
+                  file=sys.stderr)
+            if args.phase == "prepare":
+                fallback = root / ".config" / "nextest.toml"
+                if not fallback.is_file():
+                    print("hosted native evidence fallback Nextest config is unavailable", file=sys.stderr)
+                    return 1
+                print("keld-ci:" + fallback.as_posix())
+            return 0
+
+    try:
+        if directory is None:
+            raise directory_error
+        finish(root, directory, environment)
+        return 0
+    except errors as error:
         print(f"hosted native evidence: {error}", file=sys.stderr)
         return 1
 
