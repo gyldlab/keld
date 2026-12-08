@@ -277,6 +277,7 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         common = [*reporting, *metadata_args, "--binaries-metadata", str(binaries_path)]
     scheduling = ["--test-threads", "1", "--retries", "0", "--status-level", "pass"] if serial else []
     archive_path = None
+    archive_extraction = None
     archive_command = None
     archive_selection = None
     run_filter = []
@@ -294,9 +295,16 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         archive_path = destination / "target-archive.tar.zst"
         archive_command = [*prefix, "cargo", "nextest", "archive", *reporting,
                            *archive_selection, "--archive-file", str(archive_path)]
+        discovery_archive_options = []
+        if record_build_inputs:
+            # Nextest otherwise removes its temporary extraction at list exit.
+            # Retain only fresh discovery bytes in this invocation's own output.
+            archive_extraction = destination / "archive-discovery"
+            archive_extraction.mkdir()
+            discovery_archive_options = ["--extract-to", str(archive_extraction)]
         list_command = [*prefix, "cargo", "nextest", "list", *reporting,
-                        "--archive-file", str(archive_path), *run_filter,
-                        "--message-format", "json"]
+                        "--archive-file", str(archive_path), *discovery_archive_options,
+                        *run_filter, "--message-format", "json"]
         run_command = [*prefix, "cargo", "nextest", "run", *reporting,
                        "--archive-file", str(archive_path), *run_filter, *scheduling,
                        "--no-tests=fail"]
@@ -336,6 +344,8 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
             "path": archive_path.name, "selection": selection,
             "command": archive_command,
         }
+    if archive_extraction is not None:
+        invocation["archive_discovery_extraction"] = archive_extraction.name
     if record_build_inputs:
         from ci_validation_build_inputs import _observe_validated as observe_build_inputs
         invocation["build_input_observation"] = True
@@ -453,10 +463,17 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
     build_inputs = None
     build_inputs_hash = None
     if record_build_inputs:
+        if archive_extraction is not None:
+            for suite in raw_inventory["rust-suites"].values():
+                binary = suite.get("binary-path")
+                if (not isinstance(binary, str) or not Path(binary).is_absolute()
+                        or not Path(binary).resolve().is_relative_to(archive_extraction.resolve())):
+                    raise ValueError("archive discovery binary is outside its fresh extraction")
         build_inputs = observe_build_inputs(root, raw_inventory, normalized, tracked=tracked_paths)
         write_json(destination / "build-inputs.json", build_inputs)
         build_inputs_hash = digest(destination / "build-inputs.json")
-        if build_once and any(row["status"] != "observed" for row in build_inputs["suites"].values()):
+        if (build_once or archive_extraction is not None) and any(
+                row["status"] != "observed" for row in build_inputs["suites"].values()):
             raise ValueError("fresh prepared binary bytes are unavailable")
         if any(digest(path) != preparation_hashes[path.name] for path in preparation_paths):
             raise ValueError("fresh preparation metadata changed before execution")

@@ -598,6 +598,31 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertEqual(result["role"], "fresh-full-vs-local-reviewed-targets")
         self.assertEqual(result["counts"], {"full_passed": 7, "routed_passed": 1,
                                             "full_ignored": 1, "routed_ignored": 0})
+        archived_target = comparison / "targets/tia-native-fixture/test/basic"
+        archived_receipt = self.receipt(archived_target)
+        self.assertEqual(archived_receipt["invocation"]["archive_discovery_extraction"],
+                         "archive-discovery")
+        compiler = json.loads((archived_target / "build-inputs.json").read_text(encoding="utf-8"))
+        self.assertFalse(compiler["required_check_authority"])
+        self.assertFalse(compiler["reuse"]["admissible"])
+        inventory = json.loads((archived_target / "inventory.json").read_text(encoding="utf-8"))
+        self.assertTrue(compiler["suites"])
+        for binary_id, row in compiler["suites"].items():
+            binary = Path(inventory["rust-suites"][binary_id]["binary-path"])
+            self.assertTrue(binary.is_file())
+            self.assertTrue(binary.resolve().is_relative_to(
+                (archived_target / "archive-discovery").resolve()))
+            self.assertEqual(row["status"], "observed")
+            self.assertEqual(row["binary_sha256"], hashlib.sha256(binary.read_bytes()).hexdigest())
+            dep = binary.with_suffix(".d") if binary.suffix.lower() == ".exe" else Path(str(binary) + ".d")
+            if not dep.is_file():
+                self.assertEqual(row["direct_inputs"]["status"], "unavailable")
+                self.assertEqual(row["direct_inputs"]["tracked_inputs"], {})
+        qualifier = WRAPPER.with_name("ci_validation_qualify.py")
+        observed = json.loads(self.command(sys.executable, "-B", str(qualifier), "inputs",
+                                          str(archived_target), str(archived_target)).stdout)
+        self.assertFalse(observed["required_check_authority"])
+        self.assertFalse(observed["reuse"]["admissible"])
         broad = self.root / "target" / "reviewed-default"
         self.command(sys.executable, "-B", str(EXECUTOR), *args, "--output", str(broad))
         fallback = json.loads((broad / "execution.json").read_text(encoding="utf-8"))
