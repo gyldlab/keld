@@ -1416,6 +1416,9 @@ fn criterion20_outbound_frames_keep_send_order() {
     expect_report(
         &output,
         &[
+            ("oversized-sendEvent", "true"),
+            ("oversized-call", "true"),
+            ("oversized-callBlocking", "true"),
             ("c2", "r2"),
             ("w-bytes-delta", "0"),
             ("w-recs-delta", "0"),
