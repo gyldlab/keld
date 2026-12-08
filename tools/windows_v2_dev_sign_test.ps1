@@ -99,6 +99,42 @@ try {
         }
         Write-Output "PASS_POSITIVE $role"
     }
+    # Each leaf changes one EKU fact. Pin the exported DER, then select the
+    # other role so a SignTool rejection cannot hide a missed preflight check.
+    $invalidEkus = @(
+        @{ Name = 'any-eku'; Oids = '1.3.6.1.5.5.7.3.3,2.5.29.37.0'; Der = '301006082B060105050703030604551D2500' },
+        @{ Name = 'duplicate-code-signing'; Oids = '1.3.6.1.5.5.7.3.3,1.3.6.1.5.5.7.3.3'; Der = '301406082B0601050507030306082B06010505070303' }
+    )
+    $ekuFailures = @()
+    foreach ($case in $invalidEkus) {
+        $name = $case.Name
+        $owned[$name] = New-SelfSignedCertificate -Type Custom -Subject ('CN=' + $label + ' ' + $name) `
+            -Signer $ca -CertStoreLocation 'Cert:\CurrentUser\My' -KeyAlgorithm RSA -KeyLength 3072 `
+            -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -KeyUsage DigitalSignature `
+            -TextExtension ('2.5.29.37={text}' + $case.Oids) -NotAfter (Get-Date).AddDays(2)
+        $ekuDer = $owned[$name].Extensions['2.5.29.37'].RawData
+        if ([BitConverter]::ToString($ekuDer).Replace('-', '') -cne $case.Der) {
+            throw "unexpected EKU fixture encoding: $name"
+        }
+        $path = Join-Path $EvidenceDirectory ($name + '.cer')
+        Export-Certificate -Cert $owned[$name] -FilePath $path -Type CERT | Out-Null
+        $leafPin = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash
+        foreach ($invalidRole in @('APP', 'RECOVERY')) {
+            $a = $common.Clone()
+            if ($invalidRole -eq 'APP') {
+                $a.Role = 'RECOVERY'
+                $a.ApplicationCertificate = $path; $a.ExpectedApplicationCertificateSha256 = $leafPin
+            } else {
+                $a.Role = 'APP'
+                $a.RecoveryCertificate = $path; $a.ExpectedRecoveryCertificateSha256 = $leafPin
+            }
+            $testName = "$name-$invalidRole"
+            $a.OutputDirectory = Join-Path $EvidenceDirectory $testName
+            try { Require-Refusal $a 'expected exactly one code-signing EKU and no anyEKU or Public Trust EKU' $testName }
+            catch { $ekuFailures += $_.Exception.Message }
+        }
+    }
+    if ($ekuFailures.Count -gt 0) { throw ($ekuFailures -join [Environment]::NewLine) }
     # Bind the signer to the retained signed image rather than a separately
     # resolved pathname. Read only the exact verifier functions from this
     # script; this test never invokes the signing entrypoint or grants trust.
@@ -254,7 +290,7 @@ try {
 } catch {
     $bodyFailure = $_
 } finally {
-    foreach ($role in @('RECOVERY', 'APP', 'WRONG_ROOT', 'ROOT')) {
+    foreach ($role in @('RECOVERY', 'APP', 'any-eku', 'duplicate-code-signing', 'WRONG_ROOT', 'ROOT')) {
         if ($owned.ContainsKey($role)) {
             try {
                 $cert = $owned[$role]; $p = 'Cert:\CurrentUser\My\' + $cert.Thumbprint
@@ -280,4 +316,4 @@ if ($cleanupFailures.Count -gt 0) {
 }
 if ($null -ne $bodyFailure) { throw $bodyFailure }
 Write-Output 'TEMPORARY_KEYS_REMOVED_TRUST_STORES_UNCHANGED'
-Write-Output 'POSITIVE_2_NEGATIVE_7_SOURCE_PRESERVED'
+Write-Output 'POSITIVE_2_NEGATIVE_11_SOURCE_PRESERVED'

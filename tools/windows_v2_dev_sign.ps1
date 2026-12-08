@@ -252,11 +252,14 @@ function Read-PublicCertificate([string]$Path, [string]$Expected) {
 function Require-DevLeaf($Certificate, $Root) {
     $eku = @($Certificate.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' })
     if ($eku.Count -ne 1) { Refuse 'expected one explicit enhanced key usage extension' }
+    $codeSigningOid = '1.3.6.1.5.5.7.3.3'
     $oids = @($eku[0].EnhancedKeyUsages | ForEach-Object { $_.Value })
-    if ($oids -cnotcontains '1.3.6.1.5.5.7.3.3' -or
-        $oids -ccontains '1.3.6.1.4.1.311.97.1.0' -or
-        $Certificate.Subject -ceq $Certificate.Issuer -or $Certificate.Issuer -cne $Root.Subject) {
-        Refuse 'expected a local CA-issued code-signing leaf, not a Public Trust identity'
+    if (@($oids -ceq $codeSigningOid).Count -ne 1 -or
+        $oids -ccontains '1.3.6.1.4.1.311.97.1.0' -or $oids -ccontains '2.5.29.37.0') {
+        Refuse 'expected exactly one code-signing EKU and no anyEKU or Public Trust EKU'
+    }
+    if ($Certificate.Subject -ceq $Certificate.Issuer -or $Certificate.Issuer -cne $Root.Subject) {
+        Refuse 'expected a local CA-issued code-signing leaf'
     }
     $now = Get-Date
     if ($now -lt $Certificate.NotBefore -or $now -ge $Certificate.NotAfter -or
@@ -270,7 +273,7 @@ function Require-DevLeaf($Certificate, $Root) {
         $chain.ChainPolicy.RevocationMode = [Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
         $chain.ChainPolicy.VerificationFlags = [Security.Cryptography.X509Certificates.X509VerificationFlags]::AllowUnknownCertificateAuthority
         [void]$chain.ChainPolicy.ExtraStore.Add($Root)
-        [void]$chain.ChainPolicy.ApplicationPolicy.Add((New-Object Security.Cryptography.Oid('1.3.6.1.5.5.7.3.3')))
+        [void]$chain.ChainPolicy.ApplicationPolicy.Add((New-Object Security.Cryptography.Oid($codeSigningOid)))
         if (!$chain.Build($Certificate) -or $chain.ChainElements.Count -ne 2 -or
             (Get-Sha256 $chain.ChainElements[0].Certificate.RawData) -cne (Get-Sha256 $Certificate.RawData) -or
             (Get-Sha256 $chain.ChainElements[1].Certificate.RawData) -cne (Get-Sha256 $Root.RawData) -or

@@ -17,7 +17,7 @@ if (@($errors).Count) { throw 'harness parse failed' }
 $outer = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.TryStatementAst] -and $n.Body.Extent.Text.Contains('$ca = New-SelfSignedCertificate') }, $true))
 if ($outer.Count -ne 1) { throw 'expected one fixture body' }
 $body = $outer[0].Body.Extent
-$marker = "Write-Output 'POSITIVE_2_NEGATIVE_7_SOURCE_PRESERVED'"
+$marker = "Write-Output 'POSITIVE_2_NEGATIVE_11_SOURCE_PRESERVED'"
 $nl = [Environment]::NewLine
 $ps = Join-Path $PSHOME 'powershell.exe'
 $loader = '& ([scriptblock]::Create([Console]::In.ReadToEnd())) -UnsignedFixture $env:KELD_DEV_TEST_FIXTURE -FixtureSha256 $env:KELD_DEV_TEST_PIN -EvidenceDirectory $env:KELD_DEV_TEST_EVIDENCE'
@@ -79,7 +79,7 @@ $fixtureTry = @($mutatedAst.FindAll({ param($n) $n -is [System.Management.Automa
 if ($fixtureTry.Count -ne 1) { throw 'expected one fixture cleanup block' }
 $mutated = $mutated.Insert($fixtureTry[0].Finally.Extent.StartOffset + 1, $nl + "throw 'CONTROLLED_CLEANUP_FAILURE'" + $nl)
 $a = Invoke-Child $mutated $fixture $evidence
-if ($a.Code -eq 0 -or !$a.Output.Contains('CONTROLLED_CLEANUP_FAILURE') -or $a.Output.Contains('POSITIVE_2_NEGATIVE_7_SOURCE_PRESERVED')) { throw 'aggregate success emitted before cleanup failure' }
+if ($a.Code -eq 0 -or !$a.Output.Contains('CONTROLLED_CLEANUP_FAILURE') -or $a.Output.Contains('POSITIVE_2_NEGATIVE_11_SOURCE_PRESERVED')) { throw 'aggregate success emitted before cleanup failure' }
 $fakeBody = @'
     $mockMode = 'MODE_SENTINEL'
     $owned['RECOVERY'] = [pscustomobject]@{ Thumbprint = 'RECOVERY'; Subject = 'R'; RawData = [byte[]]@(1) }
@@ -113,9 +113,9 @@ foreach ($mode in @('REMOVAL', 'MISSING', 'MISMATCH', 'TRUST', 'PASS')) {
     $a = Invoke-Child $fake $fixture $evidence
     if (!$a.Output.Contains('remove:APP') -or !$a.Output.Contains('trust-checked')) { throw "later cleanup or trust check missing: $mode" }
     if ($mode -eq 'PASS') {
-        if ($a.Code -ne 0 -or !$a.Output.Contains('POSITIVE_2_NEGATIVE_7_SOURCE_PRESERVED')) { throw 'successful cleanup did not report aggregate success' }
+        if ($a.Code -ne 0 -or !$a.Output.Contains('POSITIVE_2_NEGATIVE_11_SOURCE_PRESERVED')) { throw 'successful cleanup did not report aggregate success' }
     } else {
-        if ($a.Code -eq 0 -or $a.Output.Contains('POSITIVE_2_NEGATIVE_7_SOURCE_PRESERVED')) { throw "cleanup failure reported success: $mode" }
+        if ($a.Code -eq 0 -or $a.Output.Contains('POSITIVE_2_NEGATIVE_11_SOURCE_PRESERVED')) { throw "cleanup failure reported success: $mode" }
         if ($mode -eq 'REMOVAL' -and (!$a.Output.Contains('CONTROLLED_BODY_FAILURE') -or !$a.Output.Contains('CONTROLLED_REMOVAL_FAILURE'))) { throw 'body or cleanup error was lost' }
         if ($mode -eq 'TRUST' -and !$a.Output.Contains('CONTROLLED_TRUST_FAILURE')) { throw 'trust failure was lost' }
         if ($mode -eq 'MISSING' -and !$a.Output.Contains('owned certificate missing')) { throw 'missing certificate was not reported' }
