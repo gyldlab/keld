@@ -476,6 +476,20 @@ class PlanTests(unittest.TestCase):
                 plan.build_plan(self.root, base=self.base, tested=head, event="push",
                                 _metadata=self.metadata)
 
+    def test_ignored_crate_reader_membership_during_planning_invalidates_plan(self):
+        self.write(".gitignore", "/crates/generated-local.rs\n")
+        self.commit("ignore a generated Rust source under the reader root")
+        head = self.edit_leaf()
+
+        def generate_ignored_source(root, candidate):
+            self.write("crates/generated-local.rs", "// generated reader input\n")
+            return dict(self.router)
+
+        with mock.patch("ci_validation_plan.derive_router", side_effect=generate_ignored_source):
+            with self.assertRaisesRegex(ValueError, "candidate changed during validation-plan"):
+                plan.build_plan(self.root, base=self.base, tested=head, event="push",
+                                _metadata=self.metadata)
+
     def test_dirty_candidate_is_rejected(self):
         head = self.edit_leaf()
         self.write(LEAF, "uncommitted bytes\n")
