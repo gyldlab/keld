@@ -104,6 +104,23 @@ def absolute_from(root: Path, value: str) -> Path:
     return Path(os.path.abspath(path if path.is_absolute() else root / path))
 
 
+def has_link_component(root: Path, value: str) -> bool:
+    """Inspect the original prerequisite spelling before lexical normalization."""
+    raw = Path(value)
+    raw = raw if raw.is_absolute() else root / raw
+    if not raw.is_absolute():
+        return True
+    current = Path(raw.anchor)
+    for part in raw.parts[1:]:
+        if part == "..":
+            current = current.parent
+            continue
+        current /= part
+        if current.is_symlink() or (hasattr(current, "is_junction") and current.is_junction()):
+            return True
+    return raw.resolve(strict=True) != current
+
+
 def tracked_names(root: Path) -> set[str]:
     data = subprocess.check_output(["git", "ls-files", "--cached", "-z"], cwd=root)
     return {item.decode("utf-8", "strict") for item in data.split(b"\0") if item}
@@ -132,7 +149,7 @@ def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
                 continue
             # Do not follow a generated or symlinked file outside the observed
             # checkout. Only regular tracked source bytes are fingerprinted.
-            if path.resolve() != path or not path.is_file():
+            if has_link_component(root, value) or path.resolve() != path or not path.is_file():
                 unavailable.add(relative)
                 continue
             files[relative] = file_digest(path)

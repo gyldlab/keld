@@ -98,6 +98,28 @@ class BuildInputTests(unittest.TestCase):
         self.assertEqual(self.observe()["suites"]["fixture"]["direct_inputs"]["status"],
                          "unavailable")
 
+    def test_ordinary_parent_component_preserves_observed_source(self):
+        (self.root / "src" / "nested").mkdir()
+        self.dependency.write_text("target/fixture.d: src/nested/../source\\ file.rs\n",
+                                   encoding="utf-8")
+        direct = self.observe()["suites"]["fixture"]["direct_inputs"]
+        self.assertEqual(direct["tracked_inputs"], {
+            "src/source file.rs": hashlib.sha256(self.source.read_bytes()).hexdigest()})
+        self.assertEqual(direct["unavailable_tracked_count"], 0)
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlink fixture; Windows junction handling is separate")
+    def test_original_prerequisite_components_are_checked(self):
+        (self.root / "src" / "nested").mkdir()
+        alias = self.root / "src" / "alias"
+        alias.symlink_to(self.root / "src" / "nested", target_is_directory=True)
+        self.assertFalse(inputs.has_link_component(self.root, "src/nested/../source file.rs"))
+        self.assertTrue(inputs.has_link_component(self.root, "src/alias/../source file.rs"))
+        self.dependency.write_text("target/fixture.d: src/alias/../source\\ file.rs\n",
+                                   encoding="utf-8")
+        direct = self.observe()["suites"]["fixture"]["direct_inputs"]
+        self.assertEqual(direct["tracked_inputs"], {})
+        self.assertEqual(direct["unavailable_tracked_count"], 1)
+
     def test_missing_or_wrong_depinfo_does_not_prove_empty_inputs(self):
         self.dependency.write_text("another.d: src/source\\ file.rs\n", encoding="utf-8")
         row = self.observe()["suites"]["fixture"]
