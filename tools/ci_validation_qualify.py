@@ -75,9 +75,15 @@ def selection(invocation):
             raise ValueError("native target archive path is not canonical")
         expected_archive = [*prefix, "cargo", "nextest", "archive", *reporting,
                             *build_selection, "--archive-file", archive_file]
+        discovery_archive_options = []
+        if "archive_discovery_extraction" in invocation:
+            if (invocation["archive_discovery_extraction"] != "archive-discovery"
+                    or invocation.get("build_input_observation") is not True):
+                raise ValueError("unsupported archive discovery extraction")
+            discovery_archive_options = ["--extract-to", str(Path(archive_file).parent / "archive-discovery")]
         expected_list = [*prefix, "cargo", "nextest", "list", *reporting,
-                         "--archive-file", archive_file, *run_filter,
-                         "--message-format", "json"]
+                         "--archive-file", archive_file, *discovery_archive_options,
+                         *run_filter, "--message-format", "json"]
         expected_run = [*prefix, "cargo", "nextest", "run", *reporting,
                         "--archive-file", archive_file,
                         *run_filter, *scheduling, "--no-tests=fail"]
