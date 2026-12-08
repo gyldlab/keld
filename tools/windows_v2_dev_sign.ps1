@@ -130,11 +130,19 @@ function Get-SigningLayout($Stream) {
         CertificateSize = [long][BitConverter]::ToUInt32($header, 172) }
 }
 
+function Require-UnsignedSigningLayout($Source) {
+    $layout = Get-SigningLayout $Source
+    if ($layout.Certificate -ne 0 -or $layout.CertificateSize -ne 0 -or
+        $layout.RawEnd -ne $Source.Length) {
+        Refuse 'unsupported signing certificate or overlay geometry'
+    }
+    return $layout
+}
+
 function Require-SignedSourceRelation($Unsigned, $Signed) {
-    $before = Get-SigningLayout $Unsigned
+    $before = Require-UnsignedSigningLayout $Unsigned
     $after = Get-SigningLayout $Signed
-    if ($before.Certificate -ne 0 -or $before.CertificateSize -ne 0 -or
-        $before.RawEnd -ne $Unsigned.Length -or $after.RawEnd -ne $before.RawEnd -or
+    if ($after.RawEnd -ne $before.RawEnd -or
         $before.Nt -ne $after.Nt -or $after.Certificate -ne $Unsigned.Length -or
         $after.Certificate % 8 -ne 0 -or $after.CertificateSize -le 8 -or
         $after.CertificateSize -gt 1048576 -or $after.CertificateSize % 8 -ne 0 -or
@@ -326,6 +334,7 @@ try {
     if ((Get-ObservedAuthenticode $inputPath).Status -ne 'NotSigned') {
         Refuse 'source image already carries a signature or cannot be inspected'
     }
+    $null = Require-UnsignedSigningLayout $source
     # Stage in a unique sibling, never write directly into the final slot.
     # Path observations are not native directory custody. On failure retain
     # ambiguous staging rather than delete through an unretained pathname.

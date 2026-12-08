@@ -124,3 +124,100 @@ foreach ($mode in @('REMOVAL', 'MISSING', 'MISMATCH', 'TRUST', 'PASS')) {
     }
 }
 Write-Output 'HARNESS_PREFLIGHT_AND_CLEANUP_FAILURE_REGRESSIONS_PASS'
+
+function New-UnsignedPeFixture([uint16]$Machine, [uint16]$Magic, [uint16]$OptionalSize,
+    [int]$DirectoryCountOffset, [switch]$Overlay) {
+    $stream = [IO.MemoryStream]::new()
+    $writer = [IO.BinaryWriter]::new($stream)
+    try {
+        $writer.Write([uint16]0x5A4D)
+        $stream.Position = 0x3C
+        $writer.Write([int]0x40)
+        $writer.Write([uint32]0x4550)
+        $writer.Write($Machine)
+        $writer.Write([uint16]1)
+        $stream.Position = 0x40 + 20
+        $writer.Write($OptionalSize)
+        $writer.Write([uint16]2)
+        $writer.Write($Magic)
+        $stream.Position = 0x40 + 60
+        $writer.Write([uint32]512)
+        $stream.Position = 0x40 + 84
+        $writer.Write([uint32]512)
+        $stream.Position = 0x40 + $DirectoryCountOffset
+        $writer.Write([uint32]16)
+        $stream.Position = 0x40 + 24 + $OptionalSize + 16
+        $writer.Write([uint32]512)
+        $writer.Write([uint32]512)
+        $stream.SetLength(1024)
+        if ($Overlay) {
+            $stream.Position = $stream.Length
+            $writer.Write([byte]0x7F)
+        }
+        return ,$stream.ToArray()
+    } finally { $writer.Dispose() }
+}
+
+# Use the signer try block that receives the retained input. Replace signing
+# and staging with sentinels. The borrowed block cannot access a signing key.
+function Test-UnsignedSourcePreflight([string]$SignerSource) {
+    $tokens = $null; $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($SignerSource, [ref]$tokens, [ref]$errors)
+    if ($errors.Count -ne 0) { throw 'signer parse failed' }
+    foreach ($definition in $ast.EndBlock.Statements) {
+        if ($definition -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $definition.Name -cne 'Get-ObservedAuthenticode') {
+            . ([scriptblock]::Create($definition.Extent.Text))
+        }
+    }
+    function Get-ObservedAuthenticode([string]$Path) { return @{ Status = 'NotSigned' } }
+    $blocks = @($ast.EndBlock.Statements | Where-Object {
+        $_ -is [System.Management.Automation.Language.TryStatementAst] -and
+            $_.Body.Extent.Text.Contains('.ComputeHash($source)')
+    })
+    if ($blocks.Count -ne 1) { throw 'expected one retained unsigned source block' }
+    $text = $blocks[0].Extent.Text
+    $effects = @{
+        'New-Item -ItemType Directory -Path $candidate -ErrorAction Stop | Out-Null' = 'STAGING_WOULD_START'
+        '& $signTool sign /s My /sha1 $leaf.Thumbprint /fd SHA256 /ac $publicRoot /d (''keld.app-id/v1:'' + $AppId) $destination' = 'SIGNING_WOULD_START'
+    }
+    foreach ($effect in $effects.Keys) {
+        if ([regex]::Matches($text, [regex]::Escape($effect)).Count -ne 1) {
+            throw "expected one signer effect anchor: $effect"
+        }
+        $text = $text.Replace($effect, "throw '$($effects[$effect])'")
+    }
+    $preflight = [scriptblock]::Create($text)
+    $inputPath = Join-Path $PSHOME 'in-memory-fixture.exe'
+    $parent = $PSHOME
+    $clean = New-UnsignedPeFixture 0x8664 0x020B 240 132
+    $addressOnly = $clean.Clone()
+    $sizeOnly = $clean.Clone()
+    # PE32+ security directory at PE+168. Change one DWORD per fixture.
+    ([BitConverter]::GetBytes([uint32]1024)).CopyTo($addressOnly, 0x40 + 168)
+    ([BitConverter]::GetBytes([uint32]16)).CopyTo($sizeOnly, 0x40 + 172)
+    $cases = @(
+        @{ Name = 'x86'; Bytes = (New-UnsignedPeFixture 0x014C 0x010B 224 116); Refusal = 'unsupported signing PE32+ headers' },
+        @{ Name = 'amd64-overlay'; Bytes = (New-UnsignedPeFixture 0x8664 0x020B 240 132 -Overlay); Refusal = 'unsupported signing certificate or overlay geometry' },
+        @{ Name = 'amd64-certificate-address'; Bytes = $addressOnly; Refusal = 'unsupported signing certificate or overlay geometry' },
+        @{ Name = 'amd64-certificate-size'; Bytes = $sizeOnly; Refusal = 'unsupported signing certificate or overlay geometry' },
+        @{ Name = 'amd64-clean'; Bytes = $clean; Refusal = '' }
+    )
+    $failures = @()
+    foreach ($case in $cases) {
+        $sourcePin = Get-Sha256 $case.Bytes
+        $source = [IO.MemoryStream]::new([byte[]]$case.Bytes, $false)
+        $temporary = $null
+        $expected = if ($case.Refusal) {
+            "KEL270-DEV-SIGN: $($case.Refusal); no installation or production authority granted"
+        } else { 'STAGING_WOULD_START' }
+        $actual = ''
+        try { & $preflight }
+        catch { $actual = $_.Exception.Message }
+        if ($actual -cne $expected) { $failures += "$($case.Name) expected '$expected', got '$actual'" }
+    }
+    if ($failures.Count -gt 0) { throw ($failures -join [Environment]::NewLine) }
+    Write-Output 'DEV_UNSIGNED_SOURCE_PREFLIGHT_PASS x86=REFUSED overlay=REFUSED cert_address=REFUSED cert_size=REFUSED amd64=STAGING_BOUNDARY'
+}
+
+Test-UnsignedSourcePreflight ([IO.File]::ReadAllText($signer))
