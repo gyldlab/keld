@@ -98,7 +98,8 @@ crate version, not an Electron release) and `process.type` is `"browser"`
 in this main-process package. The Electron `app` facade delegates to
 `@keld/api`'s singleton lifecycle link, which uses `@keld/kipc`'s
 Worker-owned transport; the shim does not open a second link. Bundler-side
-alias (`keld build`) is deferred because `keld build` is not live.
+aliasing remains deferred. The local macOS `keld build` command does not
+implement it.
 
 Match (scoreboard ✔): with no `window-all-closed` listener, a host
 `LastWindowClosed` event quits the app — Electron's documented default
