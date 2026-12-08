@@ -1077,6 +1077,7 @@ path = "{path}"
         let checkout = temp.0.join("checkout");
         fs::create_dir(&origin).expect("origin directory");
         git(&origin, &["init", "--initial-branch=main"]);
+        git(&origin, &["config", "maintenance.auto", "false"]);
         git(&origin, &["config", "--local", "commit.gpgSign", "false"]);
         let commit = |message| {
             git(
