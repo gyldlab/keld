@@ -101,6 +101,117 @@ class WorkspaceTests(unittest.TestCase):
         self.cli("start", "kel-245", "probe", "--session", "other", ok=False)
         self.assertEqual(first, self.start())
 
+    def test_start_refuses_checkout_lost_before_record_publication(self):
+        ctx = workspace.context(self.root)
+        target = ctx.root / "worktrees" / "kel-245-probe"
+        record = target.with_suffix(".json")
+        original_git = workspace.git
+
+        def interrupted_allocation(cwd, *args, **kwargs):
+            result = original_git(cwd, *args, **kwargs)
+            if args[:4] == ("-c", "branch.autoSetupMerge=false", "worktree", "add"):
+                # Simulate an ordinary external interruption of this isolated
+                # fixture after Git created the checkout but before publication.
+                self.git("worktree", "remove", str(target))
+            return result
+
+        with mock.patch.object(workspace, "git", side_effect=interrupted_allocation):
+            with self.assertRaisesRegex(workspace.WorkspaceError, "kel-245-probe"):
+                workspace.start(ctx, "kel-245", "probe", "test-session", self.base)
+        self.assertFalse(target.exists())
+        self.assertFalse(record.exists())
+        self.assertEqual(self.git("rev-parse", "agent/kel-245-probe").stdout.strip(), self.base)
+        self.assertFalse(record.with_suffix(".lock").exists())
+
+    def test_start_refuses_checkout_lost_after_record_publication(self):
+        ctx = workspace.context(self.root)
+        target = ctx.root / "worktrees" / "kel-245-probe"
+        record = target.with_suffix(".json")
+        original_write = workspace.write_record
+        published = []
+
+        def interrupted_publication(path, value, **kwargs):
+            original_write(path, value, **kwargs)
+            if path == record:
+                published.append(path.read_bytes())
+                self.git("worktree", "remove", str(target))
+
+        with mock.patch.object(workspace, "write_record", side_effect=interrupted_publication):
+            with self.assertRaisesRegex(workspace.WorkspaceError, "kel-245-probe"):
+                workspace.start(ctx, "kel-245", "probe", "test-session", self.base)
+        self.assertEqual(len(published), 1)
+        self.assertFalse(target.exists())
+        self.assertEqual(record.read_bytes(), published[0])
+        self.assertEqual(self.git("rev-parse", "agent/kel-245-probe").stdout.strip(), self.base)
+        self.assertFalse(record.with_suffix(".lock").exists())
+        self.assertEqual(self.cli("check", ok=False).returncode, 2)
+
+    def test_start_preserves_changed_new_branch_without_publishing_record(self):
+        ctx = workspace.context(self.root)
+        target = ctx.root / "worktrees" / "kel-245-probe"
+        record = target.with_suffix(".json")
+        original_git = workspace.git
+
+        def changed_allocation(cwd, *args, **kwargs):
+            result = original_git(cwd, *args, **kwargs)
+            if args[:4] == ("-c", "branch.autoSetupMerge=false", "worktree", "add"):
+                self.git("commit", "--allow-empty", "-m", "retained task progress", cwd=target)
+            return result
+
+        with mock.patch.object(workspace, "git", side_effect=changed_allocation):
+            with self.assertRaisesRegex(workspace.WorkspaceError, "tip changed during allocation"):
+                workspace.start(ctx, "kel-245", "probe", "test-session", self.base)
+        self.assertTrue(target.is_dir())
+        self.assertFalse(record.exists())
+        tip = self.git("rev-parse", "HEAD", cwd=target).stdout.strip()
+        self.assertNotEqual(tip, self.base)
+        self.assertEqual(self.git("rev-parse", "agent/kel-245-probe").stdout.strip(), tip)
+        self.assertFalse(record.with_suffix(".lock").exists())
+
+    def test_start_preserves_changed_tip_after_record_publication(self):
+        ctx = workspace.context(self.root)
+        target = ctx.root / "worktrees" / "kel-245-probe"
+        record = target.with_suffix(".json")
+        original_write = workspace.write_record
+        published = []
+
+        def changed_publication(path, value, **kwargs):
+            original_write(path, value, **kwargs)
+            if path == record:
+                published.append(path.read_bytes())
+                self.git("commit", "--allow-empty", "-m", "retained task progress", cwd=target)
+
+        with mock.patch.object(workspace, "write_record", side_effect=changed_publication):
+            with self.assertRaisesRegex(workspace.WorkspaceError, "Published allocation changed for kel-245-probe"):
+                workspace.start(ctx, "kel-245", "probe", "test-session", self.base)
+        self.assertEqual(len(published), 1)
+        self.assertTrue(target.is_dir())
+        self.assertEqual(record.read_bytes(), published[0])
+        tip = self.git("rev-parse", "HEAD", cwd=target).stdout.strip()
+        self.assertNotEqual(tip, self.base)
+        self.assertEqual(self.git("rev-parse", "agent/kel-245-probe").stdout.strip(), tip)
+        self.assertFalse(record.with_suffix(".lock").exists())
+        self.cli("check")
+        # A later explicit original-owner start is an idempotent read, not a
+        # fresh allocation or a reset of legitimate post-creation progress.
+        existing = json.loads(self.cli("start", "kel-245", "probe", "--session", "test-session").stdout)
+        self.assertEqual(existing["base"], self.base)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=target).stdout.strip(), tip)
+        self.assertEqual(record.read_bytes(), published[0])
+
+    def test_start_retains_git_allocation_when_record_write_fails(self):
+        ctx = workspace.context(self.root)
+        target = ctx.root / "worktrees" / "kel-245-probe"
+        record = target.with_suffix(".json")
+        with mock.patch.object(workspace, "write_record", side_effect=OSError("record publication failed")):
+            with self.assertRaisesRegex(OSError, "record publication failed"):
+                workspace.start(ctx, "kel-245", "probe", "test-session", self.base)
+        self.assertTrue(target.is_dir())
+        self.assertFalse(record.exists())
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=target).stdout.strip(), self.base)
+        self.assertEqual(self.git("rev-parse", "agent/kel-245-probe").stdout.strip(), self.base)
+        self.assertFalse(record.with_suffix(".lock").exists())
+
     def missing_checkout(self):
         task = self.start()
         checkout = Path(task["path"])
