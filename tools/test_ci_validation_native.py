@@ -859,6 +859,153 @@ class NativeValidationFixture(unittest.TestCase):
                 "KELD_TIA_CHECK_OS": '["ubuntu-latest","macos-latest","windows-latest"]',
                 "KELD_TIA_PACKAGES": package, "KELD_TIA_UBUNTU_PACKAGES": package}
 
+    def test_receipt_io_failure_keeps_native_packages_running_and_fails_finish(self):
+        import ci_validation_hosted_receipt as hosted
+
+        source = WRAPPER.parent.parent / ".github/workflows/ci.yml"
+        start = source.read_text(encoding="utf-8").split("      - name: test\n", 1)[1]
+        block = start.split("        run: |\n", 1)[1]
+        lines = []
+        for line in block.splitlines():
+            if not line.startswith("          "):
+                break
+            lines.append(line[10:])
+        platform_name = {"linux": "ubuntu-latest", "darwin": "macos-latest",
+                         "win32": "windows-latest"}[sys.platform]
+        script = "\n".join(lines).replace("${{ matrix.os }}", platform_name) + "\n"
+        for name in ("ci_validation_hosted_receipt.py", "ci_validation_execute.py",
+                     "ci_validation_run.py", "ci_validation_receipt.py",
+                     "ci_validation_build_inputs.py", "ci_validation_plan.py", "ci_inputs.py"):
+            self.write("tools/" + name, (WRAPPER.parent / name).read_text(encoding="utf-8"))
+        self.write(".config/nextest.toml", "[profile.ci]\nretries = 0\n")
+        self.write("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
+                   'version = "0.1.0"\nedition = "2021"\n[workspace]\nmembers = ["later"]\n')
+        self.write("src/lib.rs",
+                   '#[test]\nfn first_package_marker() {\n'
+                   '    let dir = std::path::PathBuf::from(std::env::var_os("KELD_TIA_MARKER_DIR").unwrap());\n'
+                   '    std::fs::write(dir.join("first-package-ran"), "yes").unwrap();\n'
+                   '}\n'
+                   '#[test]\nfn native_failure_is_preserved() {\n'
+                   '    assert!(std::env::var_os("KELD_TIA_FIXTURE_FAIL").is_none());\n'
+                   '}\n')
+        self.write("later/Cargo.toml", '[package]\nname = "later-fixture"\n'
+                   'version = "0.1.0"\nedition = "2021"\n')
+        self.write("later/src/lib.rs",
+                   '#[test]\nfn later_package_marker() {\n'
+                   '    let dir = std::path::PathBuf::from(std::env::var_os("KELD_TIA_MARKER_DIR").unwrap());\n'
+                   '    std::fs::write(dir.join("later-package-ran"), "yes").unwrap();\n'
+                   '}\n')
+        self.command("cargo", "generate-lockfile", "--offline")
+        self.command("git", "add", ".")
+        self.command("git", "commit", "-qm", "ordinary receipt-failure coverage fixture")
+        head = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        marker_dir = self.root / "target" / "markers"
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        missing_runner_temp = self.root / "target" / "runner-temp-unavailable"
+        self.assertFalse(missing_runner_temp.exists())
+        env = {"GITHUB_SHA": head, "KELD_CI_PACKAGES": "tia-native-fixture later-fixture",
+               "KELD_CI_UBUNTU_PACKAGES": "tia-native-fixture later-fixture",
+               "GITHUB_REPOSITORY": "fixture/ordinary", "GITHUB_RUN_ID": "1",
+               "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "check",
+               "RUNNER_TEMP": str(missing_runner_temp),
+               "KELD_TIA_MARKER_DIR": str(marker_dir)}
+        bash = shutil.which("bash", path=self.env["PATH"])
+        self.assertIsNotNone(bash)
+        script_path = self.root / "target" / "receipt-failure-loop.sh"
+        script_path.write_text(script, encoding="utf-8", newline="\n")
+
+        result = self.command(bash, "--noprofile", "--norc", "-eo", "pipefail",
+                              str(script_path), extra=env, check=False)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue((marker_dir / "first-package-ran").is_file())
+        self.assertTrue((marker_dir / "later-package-ran").is_file())
+        self.assertFalse((missing_runner_temp / "keld-tia-hosted" / "execution.json").exists())
+        with self.assertRaises(ValueError):
+            hosted.logged_execution(result.stdout)
+
+        for marker in marker_dir.iterdir():
+            marker.unlink()
+        native_failure = self.command(
+            bash, "--noprofile", "--norc", "-eo", "pipefail", str(script_path),
+            extra=env | {"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)
+        self.assertEqual(native_failure.returncode, 100,
+                         native_failure.stdout + native_failure.stderr)
+        self.assertFalse((marker_dir / "later-package-ran").exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake cargo launcher for native discovery failure")
+    def test_prepare_native_discovery_failure_preserves_status_and_stops_loop(self):
+        import ci_validation_hosted_receipt as hosted
+
+        source = WRAPPER.parent.parent / ".github/workflows/ci.yml"
+        start = source.read_text(encoding="utf-8").split("      - name: test\n", 1)[1]
+        block = start.split("        run: |\n", 1)[1]
+        lines = []
+        for line in block.splitlines():
+            if not line.startswith("          "):
+                break
+            lines.append(line[10:])
+        platform_name = {"linux": "ubuntu-latest", "darwin": "macos-latest",
+                         "win32": "windows-latest"}[sys.platform]
+        script = "\n".join(lines).replace("${{ matrix.os }}", platform_name) + "\n"
+        for name in ("ci_validation_hosted_receipt.py", "ci_validation_execute.py",
+                     "ci_validation_run.py", "ci_validation_receipt.py",
+                     "ci_validation_build_inputs.py", "ci_validation_plan.py", "ci_inputs.py"):
+            self.write("tools/" + name, (WRAPPER.parent / name).read_text(encoding="utf-8"))
+        self.write(".config/nextest.toml", "[profile.ci]\nretries = 0\n")
+        self.write("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
+                   'version = "0.1.0"\nedition = "2021"\n[workspace]\nmembers = ["later"]\n')
+        self.write("src/lib.rs", "#[test]\nfn first() { assert_eq!(2 + 2, 4); }\n")
+        self.write("later/Cargo.toml", '[package]\nname = "later-fixture"\n'
+                   'version = "0.1.0"\nedition = "2021"\n')
+        self.write("later/src/lib.rs", "#[test]\nfn later() { assert_eq!(3 + 3, 6); }\n")
+        self.command("cargo", "generate-lockfile", "--offline")
+        self.command("git", "add", ".")
+        self.command("git", "commit", "-qm", "ordinary native discovery failure fixture")
+        head = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        real_cargo = shutil.which("cargo", path=self.env["PATH"])
+        self.assertIsNotNone(real_cargo)
+        fake_bin = self.root / "target" / "fake-bin"
+        fake_bin.mkdir(parents=True, exist_ok=True)
+        fake_cargo = fake_bin / "cargo"
+        fake_cargo.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"nextest\" ] && [ \"$2\" = \"list\" ]; then\n"
+            "  printf 'list\\n' >> \"$KELD_TIA_CARGO_LOG\"\n"
+            "  exit 37\n"
+            "fi\n"
+            "if [ \"$1\" = \"nextest\" ] && [ \"$2\" = \"run\" ]; then\n"
+            "  printf 'run\\n' >> \"$KELD_TIA_CARGO_LOG\"\n"
+            "fi\n"
+            "exec \"$KELD_TIA_REAL_CARGO\" \"$@\"\n",
+            encoding="utf-8")
+        fake_cargo.chmod(0o755)
+        cargo_log = self.root / "target" / "cargo-calls.log"
+        marker_dir = self.root / "target" / "markers"
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        runner_temp = self.root / "target" / "runner-temp"
+        runner_temp.mkdir(parents=True, exist_ok=True)
+        env = {"PATH": str(fake_bin) + os.pathsep + self.env["PATH"],
+               "KELD_TIA_REAL_CARGO": real_cargo, "KELD_TIA_CARGO_LOG": str(cargo_log),
+               "KELD_TIA_MARKER_DIR": str(marker_dir), "GITHUB_SHA": head,
+               "KELD_CI_PACKAGES": "tia-native-fixture later-fixture",
+               "KELD_CI_UBUNTU_PACKAGES": "tia-native-fixture later-fixture",
+               "GITHUB_REPOSITORY": "fixture/ordinary", "GITHUB_RUN_ID": "1",
+               "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "check",
+               "RUNNER_TEMP": str(runner_temp)}
+        bash = shutil.which("bash", path=self.env["PATH"])
+        self.assertIsNotNone(bash)
+        script_path = self.root / "target" / "native-discovery-failure-loop.sh"
+        script_path.write_text(script, encoding="utf-8", newline="\n")
+        result = self.command(bash, "--noprofile", "--norc", "-eo", "pipefail",
+                              str(script_path), extra=env, check=False)
+        self.assertEqual(result.returncode, 37, result.stdout + result.stderr)
+        self.assertEqual(cargo_log.read_text(encoding="utf-8").splitlines(), ["list"])
+        self.assertFalse((marker_dir / "first-package-ran").exists())
+        self.assertFalse((marker_dir / "later-package-ran").exists())
+        destination = runner_temp / "keld-tia-hosted"
+        self.assertFalse((destination / "execution.json").exists())
+        self.assertNotIn(hosted.LOG_PREFIX, result.stdout)
+
     def test_literal_hosted_receipt_loop_fresh_coverage_and_failure(self):
         import ci_validation_hosted_receipt as hosted
         import ci_validation_hosted as observer

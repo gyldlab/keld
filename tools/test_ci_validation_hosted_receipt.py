@@ -156,6 +156,59 @@ class HostedReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "normalized case identities differ"):
             hosted.check_normalized_dispositions(inventory, selected_skip)
 
+    def test_receipt_io_failures_are_deferred_but_finish_fails_closed(self):
+        with tempfile.TemporaryDirectory(prefix="hosted receipt phases ") as temporary:
+            root = Path(temporary)
+            config = root / ".config" / "nextest.toml"
+            config.parent.mkdir()
+            config.write_text("[profile.ci]\nretries = 0\n", encoding="utf-8")
+            phases = (
+                ("begin", ["ci_validation_hosted_receipt.py", "begin"]),
+                ("prepare", ["ci_validation_hosted_receipt.py", "prepare", "sample"]),
+                ("complete", ["ci_validation_hosted_receipt.py", "complete", "sample"]),
+            )
+            for phase, argv in phases:
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with self.subTest(phase=phase), \
+                     mock.patch.object(hosted.Path, "cwd", return_value=root), \
+                     mock.patch.object(hosted.sys, "argv", argv), \
+                     mock.patch.object(hosted, "hosted_directory",
+                                       side_effect=ValueError("runner evidence directory unavailable")), \
+                     contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    self.assertEqual(hosted.main(), 0)
+                self.assertIn("continuing native coverage", stderr.getvalue())
+                if phase == "prepare":
+                    self.assertEqual(stdout.getvalue(), "keld-ci:" + config.resolve().as_posix() + "\n")
+                else:
+                    self.assertEqual(stdout.getvalue(), "")
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.object(hosted.Path, "cwd", return_value=root), \
+                 mock.patch.object(hosted.sys, "argv", ["ci_validation_hosted_receipt.py", "finish"]), \
+                 mock.patch.object(hosted, "hosted_directory",
+                                   side_effect=ValueError("runner evidence directory unavailable")), \
+                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                self.assertEqual(hosted.main(), 1)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertIn("hosted native evidence:", stderr.getvalue())
+
+    def test_prepare_native_discovery_failure_preserves_exit_status(self):
+        with tempfile.TemporaryDirectory(prefix="hosted native discovery failure ") as temporary:
+            root = Path(temporary)
+            directory = root / "runner-temp"
+            directory.mkdir()
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.object(hosted.Path, "cwd", return_value=root), \
+                 mock.patch.object(hosted.sys, "argv",
+                                   ["ci_validation_hosted_receipt.py", "prepare", "sample"]), \
+                 mock.patch.object(hosted, "hosted_directory", return_value=directory), \
+                 mock.patch.object(hosted, "prepare", return_value=37) as prepare, \
+                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                self.assertEqual(hosted.main(), 37)
+            prepare.assert_called_once()
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertEqual(stderr.getvalue(), "")
+
     def test_writer_enforces_the_same_chunk_limit_before_output(self):
         with mock.patch.object(hosted, "LOG_CHUNK_SIZE", 4, create=True), \
              mock.patch.object(hosted, "LOG_MAX_CHUNKS", 3, create=True):
