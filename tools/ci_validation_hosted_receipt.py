@@ -334,6 +334,28 @@ def check_normalized_counts(inventory, result):
         raise ValueError("hosted normalized case counts differ")
 
 
+def check_normalized_dispositions(inventory, result):
+    """Keep normalized advisory case groups consistent with native reconciliation."""
+    def unique_ids(rows):
+        identities = {(entry["binary_id"], entry["test_name"]) for entry in rows}
+        if len(identities) != len(rows):
+            raise ValueError("hosted normalized case identities differ")
+        return identities
+
+    selected = unique_ids(inventory["selected"])
+    ignored = unique_ids(inventory["ignored"])
+    filtered = unique_ids(inventory["filtered"])
+    passed = unique_ids(result["passed"])
+    skipped = unique_ids(result["reported_skipped"])
+    if (selected & ignored or selected & filtered or ignored & filtered
+            or passed != selected or not skipped.issubset(ignored | filtered)
+            or result["ignored"] != inventory["ignored"]
+            or result["filtered"] != inventory["filtered"]
+            or result["undiscovered_suites"] != inventory["undiscovered_suites"]):
+        raise ValueError("hosted normalized case identities differ")
+    check_normalized_counts(inventory, result)
+
+
 def logged_execution(text):
     records = decode_records(text)
     jobs = [(key, value) for key, value in records.items() if key[0] == "job"]
@@ -384,17 +406,7 @@ def logged_execution(text):
         # The original raw XML is not published in logs. Reconcile the
         # already validated, normalized case identity groups without claiming
         # independent native execution or authenticated origin.
-        ids = lambda rows: {(entry["binary_id"], entry["test_name"]) for entry in rows}
-        selected, passed = inventory["selected"], result["passed"]
-        if (ids(selected) != ids(passed) or len(ids(selected)) != len(selected)
-                or len(ids(passed)) != len(passed)
-                or result["counts"]["selected"] != len(selected)
-                or result["counts"]["passed"] != len(passed)
-                or result["ignored"] != inventory["ignored"]
-                or result["filtered"] != inventory["filtered"]
-                or result["undiscovered_suites"] != inventory["undiscovered_suites"]):
-            raise ValueError("hosted normalized case identities differ")
-        check_normalized_counts(inventory, result)
+        check_normalized_dispositions(inventory, result)
         packages[name] = value
     return {"schema": SCHEMA, "job": job, "packages": packages,
             "origin_authenticated": False, "required_check_authority": False,

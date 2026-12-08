@@ -39,6 +39,15 @@ def validate_partition(full, part, seen):
     return selected
 
 
+def verify_retained_slice(directory, receipt_sha256, artifacts):
+    """Recheck completed slice files against this invocation's retained hashes."""
+    if native.digest(directory / "receipt.json") != receipt_sha256:
+        raise ValueError("retained slice receipt changed: " + directory.name)
+    for name, expected in artifacts.items():
+        if native.digest(directory / name) != expected:
+            raise ValueError("retained slice artifact changed: " + directory.name + "/" + name)
+
+
 def run(root: Path, selection: list[str], slices: int, output: Path | None,
         *, serial: bool = False) -> int:
     started = time.monotonic()
@@ -134,6 +143,7 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
         "full_inventory_sha256": inventory_hash, "build_inputs_sha256": build_inputs_hash,
     })
     rows = []
+    retained = []
     for directory, options, listed, raw, config_hash in work:
         unchanged()
         scheduling = ["--test-threads", "1", "--retries", "0", "--status-level", "pass"] if serial else []
@@ -150,21 +160,26 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
                 or native.digest(directory / "reporting.toml") != config_hash):
             raise ValueError("retained slice inventory or configuration changed")
         unchanged()
+        artifacts = {"inventory.json": digest, "reporting.toml": config_hash,
+                     "junit.xml": hashlib.sha256(junit).hexdigest()}
         native.write_json(directory / "receipt.json", {
             "schema": "keld.ci-validation-fresh-partition-slice/v1",
             "candidate": identity, "list_command": listed, "run_command": command,
             "outcomes": verified, "native_exit_code": result.returncode,
-            "artifacts": {"inventory.json": digest, "reporting.toml": config_hash,
-                          "junit.xml": hashlib.sha256(junit).hexdigest()},
+            "artifacts": artifacts,
             "seconds": seconds, "reuse": {"admissible": False},
         })
+        receipt_sha256 = native.digest(directory / "receipt.json")
+        retained.append((directory, receipt_sha256, artifacts))
         rows.append({"slice": directory.name, "passed": verified["counts"]["passed"],
-                     "receipt_sha256": native.digest(directory / "receipt.json"), "seconds": seconds})
+                     "receipt_sha256": receipt_sha256, "seconds": seconds})
     unchanged()
     if (native.digest(full_path) != inventory_hash
             or native.digest(dest / "build-inputs.json") != build_inputs_hash
             or build_inputs._observe_validated(root, document, full) != observed):
         raise ValueError("observed full inventory, binary or direct input bytes changed")
+    for directory, receipt_sha256, artifacts in retained:
+        verify_retained_slice(directory, receipt_sha256, artifacts)
     native.write_json(dest / "execution.json", {
         "schema": SCHEMA, "candidate": identity, "selection": selection,
         "scope": "one-local-fresh-batch",
