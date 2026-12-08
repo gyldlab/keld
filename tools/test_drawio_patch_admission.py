@@ -125,6 +125,28 @@ class PatchAdmissionTests(unittest.TestCase):
             with self.assertRaisesRegex(AdmissionError, "exceeds"):
                 _read_regular_file(data, MAX_SOURCE_BYTES)
 
+    @unittest.skipUnless(hasattr(os, "O_NONBLOCK"), "nonblocking open is POSIX-specific")
+    def test_descriptor_open_is_nonblocking_and_checks_file_type(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            regular = root / "source.js"
+            regular.write_bytes(self.original)
+            with mock_patch("drawio_patch_admission.os.open", wraps=os.open) as opening:
+                self.assertEqual(_read_regular_file(regular, MAX_SOURCE_BYTES), self.original)
+            self.assertTrue(opening.call_args.args[1] & os.O_NONBLOCK)
+            with self.assertRaisesRegex(AdmissionError, "non-regular input"):
+                _read_regular_file(root, MAX_SOURCE_BYTES)
+
+    def test_scratch_inside_checkout_keeps_patch_paths_relative(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+            parent = root / "tmp"
+            parent.mkdir()
+            with mock_patch.object(tempfile, "tempdir", str(parent)):
+                self.check()
+            self.assertEqual(list(parent.iterdir()), [])
+
     def test_public_cli_refuses_self_consistent_unapproved_source(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

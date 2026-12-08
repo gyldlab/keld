@@ -53,7 +53,9 @@ def _read_regular_file(path: Path, limit: int) -> bytes:
     # are used, and all patch writes stay inside a separate temporary tree.
     if path.is_symlink():
         raise AdmissionError(f"linked input path refused: {path}")
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    # Opening must not block before fstat can reject a non-regular leaf.
+    flags = (os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     try:
         descriptor = os.open(path, flags)
     except OSError as error:
@@ -88,7 +90,13 @@ def _git_apply(root: Path, patch: Path, *args: str) -> str:
     environment = {
         key: value for key, value in os.environ.items() if not key.startswith("GIT_")
     }
-    environment.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+    environment.update({
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        # An enclosing checkout must not affect apply's path prefix,
+        # including when TMPDIR resides inside that checkout.
+        "GIT_CEILING_DIRECTORIES": str(root.parent.resolve()),
+    })
     try:
         result = subprocess.run(
             [git, "-c", "core.quotepath=false", "apply", "-p1", *args, str(patch)],
