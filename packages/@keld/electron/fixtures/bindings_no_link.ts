@@ -5,8 +5,9 @@
  * (`@keld/api/src/app.ts` ensureLink), is replaced by a recorder *before* the facade
  * loads. The observer then imports the facade and touches every own member of the nine
  * link-time bindings (`ipcMain` is PR #1365's, spec D5): it calls each function with no
- * arguments, reads each accessor, constructs each class with a valid nonempty MIME record and, where construction
- * succeeds, touches the prototype members on that instance. The parent sets
+ * arguments, reads each accessor, writes each writable accessor, constructs each class
+ * with a valid nonempty MIME record and, where construction succeeds, touches the
+ * prototype members on that instance. The parent sets
  * `KELD_APP_LINK`, so a stray `ensureLink()` reaches the recorder instead of failing early
  * on the unset variable. It prints one `GH565_NO_LINK` line and exits naturally with 0 when
  * no connection occurs. A recorded connection sets exit code 1; a missing binding exits 2.
@@ -51,6 +52,14 @@ let rejected = 0;
 const pending: Promise<void>[] = [];
 
 function touch(target: object, key: string, receiver: object): void {
+  if (Object.getOwnPropertyDescriptor(target, key)?.set) {
+    touched += 1;
+    try {
+      Reflect.set(target, key, "dark", receiver);
+    } catch {
+      threw += 1;
+    }
+  }
   touched += 1;
   let value: unknown;
   try {

@@ -167,20 +167,23 @@ export class Menu {
     return refuse("method", "Menu.getApplicationMenu", "GH-556");
   }
 
-  static sendActionToFirstResponder(..._action: unknown[]): never {
-    return refuse("method", "Menu.sendActionToFirstResponder", "GH-476");
-  }
+  declare static sendActionToFirstResponder:
+    ((...action: unknown[]) => never) | undefined;
 }
 
 // Upstream Menu's JavaScript defines this own static key even where its
 // macOS-only native implementation is absent. The value is then undefined.
-if (!IS_MACOS) {
-  Object.defineProperty(Menu, "sendActionToFirstResponder", {
-    value: undefined,
-    writable: true,
-    configurable: true,
-  });
-}
+Object.defineProperty(Menu, "sendActionToFirstResponder", {
+  value: IS_MACOS
+    ? {
+        sendActionToFirstResponder(..._action: unknown[]): never {
+          return refuse("method", "Menu.sendActionToFirstResponder", "GH-476");
+        },
+      }.sendActionToFirstResponder
+    : undefined,
+  writable: true,
+  configurable: true,
+});
 
 /** Pinned `dialog.md`: the three async dialogs are GH-478's broker, the sync prompt GH-564's, the remainder GH-561's. */
 export const dialog = unsupportedSurface("dialog", {

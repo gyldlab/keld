@@ -449,6 +449,10 @@ describe("module evaluation and refusals open no app link", () => {
         touched += 1;
         if (kind === "promise") rejected += 1;
         else if (kind !== "undefined") threw += 1;
+        if (kind === "writableProperty") {
+          touched += 1;
+          threw += 1;
+        }
       }
       if (oracle.construct) {
         touched += 1;
@@ -620,6 +624,24 @@ describe("census: each binding exposes exactly the pinned page's members (spec Â
 });
 
 describe("native platform absences", () => {
+  test("Menu.sendActionToFirstResponder preserves its own static descriptor", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(
+      electron.Menu,
+      "sendActionToFirstResponder",
+    );
+    expect(descriptor).toEqual({
+      value: IS_MACOS ? expect.any(Function) : undefined,
+      writable: true,
+      configurable: true,
+      enumerable: false,
+    });
+    if (IS_MACOS) {
+      expect(() => Reflect.construct(Object, [], descriptor!.value)).toThrow(
+        TypeError,
+      );
+    }
+  });
+
   test("members absent in upstream Electron have no own key and read as undefined", () => {
     const omitted: Record<string, Record<string, readonly string[]>> = {
       darwin: {

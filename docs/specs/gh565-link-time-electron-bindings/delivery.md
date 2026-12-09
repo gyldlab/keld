@@ -8,6 +8,7 @@ Owns: boundaries, tasks, test evidence, performance and open blockers
 - Implement in:
   - `packages/@keld/electron/src/{index.ts,unsupported.ts,unsupported-bindings.ts}`;
   - `packages/@keld/electron/src/{module-bindings.test.ts,native-surface.test.ts,dialog.test.ts}`;
+  - `packages/@keld/electron/src/module-bindings.typecheck.ts` (compile-only);
   - `packages/@keld/electron/fixtures/{bindings_no_link.ts,web_request_absent.ts}`;
   - `crates/keld-compat/fixtures/main-bindings-corpus/{corpus.json,denominator.json}`;
   - `crates/keld-compat/fixtures/session-corpus/{corpus.json,denominator.json}` (rebaseline only);
@@ -74,6 +75,8 @@ Resolve the independent review findings only after exact-head evidence.
 The observer remains alive after member Promises settle. Every recorded `LifecycleLink.connect` sets exit code 1. A `setImmediate` barrier precedes the snapshot; natural exit keeps referenced work observable.
 
 Test-only pre-import, refusal-path `app.whenReady` and deferred `setImmediate` connections are negative controls. The normal path must remain `connect=0`. No current touched binding schedules an unref'ed timer.
+Touch both the read and write of every writable accessor under the recorder.
+An isolated setter-only Host-connection mutation must fail the observer.
 
 ## 7. Test plan & evidence
 
@@ -82,8 +85,8 @@ Test-only pre-import, refusal-path `app.whenReady` and deferred `setImmediate` c
 | AC-1             | `module-bindings.test.ts`, nine cell cases `<module>.binding.named-import: …`, each spawning one Bun child with a one-name import (isolated temp file, `file://` specifier)                                                                                                                                                                                  |
 | AC-2             | same file, `the eleven names of draw.io's import statement (electron.js:5-6) that this facade exports link in one module graph; ipcMain is PR #1365's` and the `MenuItem` SyntaxError control                                                                                                                                                                |
 | AC-3             | same file, `the default export carries every named binding`                                                                                                                                                                                                                                                                                                  |
-| AC-4             | same file spawning `fixtures/bindings_no_link.ts` with `KELD_APP_LINK` set; asserts `connect=0` and `touched` equal to the actual platform's available-member count plus two constructors; ClipboardItem uses a valid nonempty record; pre-import, refusal-path `app.whenReady` and deferred `setImmediate` Host-connect negative controls must exit nonzero |
-| AC-5, AC-6, AC-7 | same file, one case per table row from the test's own copy of §4.3 (independent of the implementation's table), plus a census case per binding                                                                                                                                                                                                               |
+| AC-4             | `fixtures/bindings_no_link.ts`: zero connects; independent count of members, two constructors and each writable setter; valid ClipboardItem record. T-6 controls must fail. |
+| AC-5, AC-6, AC-7 | independent §4.3 refusal and census cases; `module-bindings.typecheck.ts` checks guarded platform calls and rejects unguarded optional calls in package typecheck. |
 | AC-8             | same file, `ClipboardItem` invalid-shape, valid-record and getter-side-effect/error cases; run before and after the constructor fix                                                                                                                                                                                                                          |
 | AC-9             | existing `native-surface.test.ts` `MenuItem` cases, unchanged                                                                                                                                                                                                                                                                                                |
 | AC-10            | `cargo test -p keld-cli --test error_registry`; package `module-bindings.test.ts` canonical-ticket constructor and guard-classification cases                                                                                                                                                                                                               |
