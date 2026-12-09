@@ -273,7 +273,10 @@ WRITTEN today. A row with no live reader is not written: T-5 reports it with its
 ### Window entry resource
 - **Meaning:** The components a Host attempt may always load (§4.6 item 6, W3 rule A″)
 - **Source file:** No key today
-- **Approved grammar; live reader:** None; W3 calls it "the window's generated entry resource in W1's window mapping" (#1311 `17bc89fb` §4.6), and that mapping writes none
+- **Approved grammar; live reader:** None. W3 r17 cited "the window's generated entry resource in W1's window mapping" (#1311 `17bc89fb` §4.6). That mapping writes none.
+  W3 r18 retracts the attribution in [#1311 comment 6546560920](https://github.com/gyldlab/keld/pull/1311#issuecomment-6546560920).
+  Its later draft records no compat entry source and leaves #1311 B-22 (a) open
+  (`docs/specs/gh1185-windows-file-origin.md:1473-1481@0734b0c3b8ecb26690b2e26fbb96f3b6edc2e05b`).
 - *Source owner:* #1192 for derivation
 - **Test:** AC-25
 - **GH-497 disposition today:** BLOCKED: no row, no reader, and not in W1's ask on #497

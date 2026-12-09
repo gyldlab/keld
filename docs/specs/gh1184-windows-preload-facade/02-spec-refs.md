@@ -246,6 +246,8 @@ for the Host-admitted root, `validate_fs_component` (`lib.rs:933-938`)
 Core sets `NavTarget::Html` at `crates/keld-core/src/app_session.rs:3653@457a9c3b37f71179f167bd1f8c706c461cc4c479`.
 WebView creation calls `navigate_initial` at `crates/keld-wv/src/webview2/mod.rs:3632@457a9c3b37f71179f167bd1f8c706c461cc4c479`.
 Its HTML branch calls `NavigateToString` at `crates/keld-wv/src/webview2/guarded_navigation.rs:169@457a9c3b37f71179f167bd1f8c706c461cc4c479`.
+The original flat draft cites the later HTML navigation call at
+`crates/keld-wv/src/webview2/mod.rs:3654@457a9c3b37f71179f167bd1f8c706c461cc4c479`. Both calls use `NavigateToString`.
 
 - **Exactly what this spec consumes:** A string-loaded document reports `Source = about:blank`, `location.origin = "null"` (source probe, 3/3).
 - **Decision:** **Must change for route D** (§4.6a): the application document MUST be loaded from a Host-identifiable URL. Which path — exact `file://` under the KEL-102-verified package root (W3 [#1185](https://github.com/gyldlab/keld/issues/1185) file-origin navigation/containment) or a Keld-owned virtual host — is decided by #1192/KEL-102 and #1185 (§10 B-6).

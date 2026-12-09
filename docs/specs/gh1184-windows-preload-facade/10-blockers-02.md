@@ -92,8 +92,11 @@ The owners must identify which results release the blocked T-5 work. The full B-
   BLOCKED; a required artifact path does not automatically become a writable key; no key is invented to
   make a fixture work. W1's rows, for those two and every other key W1 has writing, are §4.8 **Output
   decisions**. *Applied:* the report's site list was never read from the manifest, so it reads NOT WRITTEN;
-  r17 moves the preload path into the proposed `sites[]` row, BLOCKED with it (§4.8). *Found by r16's sweep:* W3 defines the window's entry by "W1's window mapping", and that mapping writes
-  no such key, so the entry has a BLOCKED row of its own; it was not in W1's ask on #497. *Open:* the
+  r17 moves the preload path into the proposed `sites[]` row, BLOCKED with it (§4.8). *Found by r16's sweep:* W3 r17 cited "W1's window mapping" for the entry, and that mapping writes
+  no such key, so the entry has a BLOCKED row of its own. It was not in W1's ask on #497.
+  W3 r18 retracts that attribution in [#1311 comment 6546560920](https://github.com/gyldlab/keld/pull/1311#issuecomment-6546560920).
+  The later draft leaves #1311 B-22 (a) open; #1192 is proposed for derivation, not decided
+  (`docs/specs/gh1185-windows-file-origin.md:1473-1481@0734b0c3b8ecb26690b2e26fbb96f3b6edc2e05b`). *Open:* the
   GH-497 owner records the rows; #1192 names the entry's source; GH-484/GH-467 confirm preload semantics and
   GH-473/GH-499 and the boot/resource owner confirm the web-resource and entry-layout requirements; a
   field that truly belongs in migrated output needs "a narrow owner-reviewed amendment".

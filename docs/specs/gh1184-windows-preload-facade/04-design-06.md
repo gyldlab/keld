@@ -152,7 +152,11 @@ the media principal construction accordingly with the KEL-102 owner.
 ```
 
 - **Navigation rule: W3 #1185 rule A″.** The verbatim rule is owned by #1185 (W3 spec, PR
-  #1311 at `1db53482`, r14, open draft, §4.6). W1 binds to its substance; targets are split by
+  #1311 at `1db53482`, r14, open draft, §4.6). The rules below retain that historical proposal.
+  W3 r18 retracts the claimed W1 entry mapping ([#1311 comment 6546560920](https://github.com/gyldlab/keld/pull/1311#issuecomment-6546560920)).
+  Its later draft records that no compat entry exemption applies until #1311 B-22 (a) is recorded
+  (`docs/specs/gh1185-windows-file-origin.md:1473-1481@0734b0c3b8ecb26690b2e26fbb96f3b6edc2e05b`).
+  This records the W3 correction, not a new W1 owner decision. W1 binds to the rule's substance; targets are split by
   **who chose them**:
   1. **Page-initiated** top-level navigation proceeds iff the target matches the window's
      `web.navigation.allow`. The allowlist governs **every** page-initiated target, in-root
