@@ -30,15 +30,43 @@ const fixtures = join(import.meta.dir, "..", "fixtures");
 const OBSERVER_KILL_MS = 4_000;
 
 /** Runs a fixture with no app link at all: any transport touch is a loud failure. */
-function observe(script: string): {
+function observe(
+  script: string,
+  linkControl?: "observe" | "inject-connect",
+): {
   code: number | null;
   stderr: string;
   lines: string[];
 } {
   const env = { ...process.env };
   delete env.KELD_APP_LINK;
+  let cmd = [process.execPath, `./${script}`];
+  if (linkControl !== undefined) {
+    // A syntactically valid link reaches the recorder instead of refusing early.
+    env.KELD_APP_LINK = `1#${"ab".repeat(32)}`;
+    env.KELD_GH466_CONNECT_CONTROL =
+      linkControl === "inject-connect" ? "1" : "0";
+    cmd = [
+      process.execPath,
+      "-e",
+      `import { writeSync } from "node:fs";
+       import { LifecycleLink } from "../src/link.ts";
+       let connects = 0;
+       LifecycleLink.connect = async () => {
+         connects += 1;
+         process.exitCode = 1;
+         throw new Error("GH466_UNEXPECTED_CONNECT");
+       };
+       await import(${JSON.stringify(`./${script}`)});
+       if (process.env.KELD_GH466_CONNECT_CONTROL === "1") {
+         await LifecycleLink.connect().catch(() => {});
+       }
+       await new Promise((resolve) => setImmediate(resolve));
+       writeSync(1, "GH466_LINKS connects=" + connects + "\\n");`,
+    ];
+  }
   const child = Bun.spawnSync({
-    cmd: [process.execPath, `./${script}`],
+    cmd,
     cwd: fixtures,
     env,
     stdout: "pipe",
@@ -256,6 +284,7 @@ describe("import-time registration in draw.io's shape (no app link)", () => {
       code: 0,
       stderr: "",
       lines: [
+        "GH466_COMPOSE types=function,object,object,object,object,function,object,object,object,object,object,function default-same=true",
         "GH466_BINDINGS default-same=true emitter=true error-listeners=1",
         "GH466_REGISTERED sites=26 channels=24 app-load-finished=3 checkForUpdates=1 draftRemoved=1 export=1 export-error=1 export-finalize=1 import-error=1 import-success=1 isModified-result=1 newfile=1 openDevTools=1 render-finished=1 rendererReq=1 resetZoom=1 saveAndClose-result=1 svg-data=1 toggleFullscreen=1 toggleGoogleFonts=1 toggleSpellCheck=1 toggleStoreBkp=1 xml-data=1 xml-data-error=1 zoomIn=1 zoomOut=1",
         "GH466_REMOVED saveAndClose-result=0 import-success=0 import-error=0 render-finished=0 export-error=0 remaining=21",
@@ -263,5 +292,21 @@ describe("import-time registration in draw.io's shape (no app link)", () => {
         "GH466_DELIVERED calls=0",
       ],
     });
+  });
+
+  test("the combined import and registration open no Host link with valid link configuration", () => {
+    const result = observe("ipc_main_registration.ts", "observe");
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    expect(result.lines).toContain("GH466_DELIVERED calls=0");
+    expect(result.lines).toContain("GH466_LINKS connects=0");
+  });
+
+  test("negative control: the registration observer detects a Host link attempt even when caught", () => {
+    const result = observe("ipc_main_registration.ts", "inject-connect");
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(1);
+    expect(result.lines).toContain("GH466_DELIVERED calls=0");
+    expect(result.lines).toContain("GH466_LINKS connects=1");
   });
 });

@@ -14,11 +14,47 @@
  */
 import { EventEmitter } from "node:events";
 import { writeSync } from "node:fs";
-import electron, { ipcMain } from "electron";
+// The full pinned draw.io import, in source order. A missing name fails ESM linking.
+import electron, {
+  Menu,
+  shell,
+  dialog,
+  session,
+  screen,
+  ClipboardItem,
+  clipboard,
+  nativeImage,
+  nativeTheme,
+  ipcMain,
+  app,
+  BrowserWindow,
+} from "electron";
 
 function marker(line: string): void {
   writeSync(1, `${line}\n`);
 }
+
+const bindings = {
+  Menu,
+  shell,
+  dialog,
+  session,
+  screen,
+  ClipboardItem,
+  clipboard,
+  nativeImage,
+  nativeTheme,
+  ipcMain,
+  app,
+  BrowserWindow,
+};
+marker(
+  `GH466_COMPOSE types=${Object.values(bindings)
+    .map((binding) => typeof binding)
+    .join(
+      ",",
+    )} default-same=${Object.entries(bindings).every(([name, binding]) => Reflect.get(electron, name) === binding)}`,
+);
 
 let calls = 0;
 const listenerAt = new Map<number, () => void>();
