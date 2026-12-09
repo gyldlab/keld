@@ -219,7 +219,9 @@ Original reference-table column labels: | Existing owner (reuse, no duplicate) |
 - **Decision:** Consumed as the **only** grammar, through that one decoder in CompatV2 mode; no v1 path, no added kind. Windows-specific, set by the #540 wire owner's decision (§10 Q-1, RESOLVED, [#1307 comment 6532691875](https://github.com/gyldlab/keld/pull/1307#issuecomment-6532691875)): WebMessage string carriage; `bound` answers a verified
   `bind` (the landed macOS v1 request→response order); the `document` nonce is page-readable on route D; `send_records: 1` kept. Section 7 lists the Windows carriage and handshake vectors for #465 to append to #1122 §7.1.
   The pinned W1 row specifies the generic fixture requirement at `docs/specs/gh540-compat-ipc.md:745@d9211a96516e90a3f48effff8184d31238d3d040`.
-  The Windows set still needs an owner record there. GH-540 retains the sole grammar and #465 owns the fixture test.
+  The Windows set still needs an owner record there. GH-540 retains the sole grammar. The pre-split §7 assigns the existing W1 fixture row to
+  [GH-465](https://github.com/gyldlab/keld/issues/465), not a new grammar or parallel test owner.
+  The tracker remains open; the Windows fixture transfer is unverified.
 ### [GH-497 first-proof `keld migrate` output](https://github.com/gyldlab/keld/pull/1172) (**approved source contract at exact `984c355a`; draft PR, DO NOT MERGE, not on main**)
 - **Exactly what this spec consumes:** M01 default analysis: zero writes, child processes and executed application or config code; M02 `--write` preimage and rollback; M04 and the closed output map; M07 literal grants; M10 and the forbidden outputs: `keld.build.ts`, `keld.compat.ts`, the Bun alias and tsconfig/jsconfig Electron mappings are not
   generated (#1172 `2044f22e`; the original source selects lines 25–34, 50–63, 73, 81 and 91 within the pinned span `docs/specs/gh497-first-proof-migration-output.md:25-91@2044f22e768cbe689d64a50020ac88a1ed3f2424`).

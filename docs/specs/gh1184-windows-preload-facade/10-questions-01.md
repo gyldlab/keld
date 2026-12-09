@@ -43,9 +43,10 @@ Keys `windows.<w>.web.navigation` (`allow`, `onLoss`),
    file, line and column, and that file's per-file SHA-256) inside #541's 64 KiB manifest, and whether a creation
    site recorded there is the binding the approved amendment requires ("The host binds a configured window key to
    a WebView at creation from trusted configuration" and "A renderer cannot supply, rename, or select it", #1123
-   `57280204` `docs/specs/gh541-channel-grants-navigation.md:124@72266ab2383403db3ec201d8388df66a2945862d`; `d7d6c62f` `:122`); and whether an entry name
-   may hold any text, since AC-1 sets no key grammar. Of GH-531 (F02-T-4): the `site` field (§8). Of W3: rule 2's
-   "no URL, title or page input selects it" (#1311 `17bc89fb` `docs/specs/gh1185-windows-file-origin.md:1551@df57005319dbda258595695531773320dd6ad0c6`) needs
+   `docs/specs/gh541-channel-grants-navigation.md:124@5728020446f3c48679bacfbfeb80f8076b44e67f`;
+   `docs/specs/gh541-channel-grants-navigation.md:122@d7d6c62ff987b7342198790d7f595aa77fe6855a`); and whether an entry name
+   may hold any text, since AC-1 sets no key grammar. Of GH-531 (F02-T4): the `site` field (§8). Of W3: rule 2's
+   "no URL, title or page input selects it" (#1311 `17bc89fb` `docs/specs/gh1185-windows-file-origin.md:1551@17bc89fb1b43c32ec401f78e23c7a7c269f5b3ad`) needs
    no rewording, because a creation site is none of those, and T-4's "`WindowRequest::Create` window key" (`:2230`)
    becomes the bound row. Of GH-497: the re-map rule (§10 B-10). Of KEL-19: the per-file digest's census (§10 Q-15).
    Parked here: §4.8's option (a), a Keld-only `keldWindow` literal with a (key, preload) pair check, as the explicit

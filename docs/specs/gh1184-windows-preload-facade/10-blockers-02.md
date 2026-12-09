@@ -171,7 +171,7 @@ The owners must identify which results release the blocked T-5 work. The full B-
   preloadDigest, mainDigest, review: "<receipt URL>" }`, and rule 3 amended to `channels(w)` ⊆
   `verdict.reachableSinks` ∪ {each valid reviewed channel}, an item being valid only while both digests equal the
   current ones. It lives in the permissions file because #541 binds grants "from trusted configuration" (#541
-  `docs/specs/gh541-channel-grants-navigation.md:124@72266ab2383403db3ec201d8388df66a2945862d`). `keld migrate` never writes it (M07, #1172
+  `docs/specs/gh541-channel-grants-navigation.md:122@d7d6c62ff987b7342198790d7f595aa77fe6855a`). `keld migrate` never writes it (M07, #1172
   `docs/specs/gh497-first-proof-migration-output.md:31@2044f22e768cbe689d64a50020ac88a1ed3f2424`) and only reports stale items. The amendment keeps rule 3's
   "an attestation **never widens grants**": an attestation still adds no channel, and the only addition is an item
   that names its own channel, method, registration and caller and lapses with either digest; the release

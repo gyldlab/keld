@@ -191,7 +191,7 @@ with the document live, the reader keeps processing release control (`:322`): a 
    from them. A `refused`
    `code` must be byte-equal to a member of the **endpoint codec set**: the registry codes
    allocated for #1190's three classes (`UnsupportedValue`, `MalformedValue`, `CodecLimit`, #1190
-   `115af9ac` `docs/specs/gh544-endpoint-value-codec.md:233-238@69f85cf376a8087bf028e3acafe17f243da5d5aa`). The test is membership, not a
+   `115af9ac` `docs/specs/gh544-endpoint-value-codec.md:233-238@115af9ac62365769ae84403c6108ee25ab575d88`). The test is membership, not a
    prefix: `KELD-COMPAT-001` to `012` exist at `457a9c3b` and are not codec codes, and #540 says
    existing evidence codes are not repurposed (`:642-644`). #1190 allocates no number at its pin,
    so T-4 blocks on that allocation (§10 Q-16).

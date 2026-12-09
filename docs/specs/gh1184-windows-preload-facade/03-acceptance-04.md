@@ -9,7 +9,7 @@ Owns: Section 3 acceptance criteria AC-9 through AC-11
 - **Given:** Current document, matching epoch, channel `c` without `el:c` in `windows.<w>.channels`, on a route-D window
 - **When:** The window makes the channel call; separately, T-5 generates the report for that window.
 - **Then:** Exactly #1191 AC-5, unchanged for route D: `DenyReason::ChannelForbidden`, code `KELD-GUARD003`, kind `channel_forbidden`, fix text "Add `el:c` to this principal's channels list in keld.permissions.jsonc." and the unchanged `CallError { code, message }`, whose bytes equal `keld-guard`'s rendering for the same channel (#1191 `4f246a75`
-  `docs/specs/gh552-exact-channel-grants-guard.md:48@444b5ba21bb2dda5c2e4f5e34641cd8ed7faade8` (AC-5) and `:140`; `keld-guard` `crates/keld-guard/src/lib.rs:392-394`, asserted at `crates/keld-guard/tests/acl.rs:562-574`, at `457a9c3b`); zero app-link writes and zero Bun entries; a granted neighbour produces one Bun entry. Separately (T-5), `keld migrate`'s report for that
+  `docs/specs/gh552-exact-channel-grants-guard.md:48@4f246a7501b87e15b569d60debabac18944bb15d` (AC-5) and `:140`; `keld-guard` `crates/keld-guard/src/lib.rs:392-394`, asserted at `crates/keld-guard/tests/acl.rs:562-574`, at `457a9c3b`); zero app-link writes and zero Bun entries; a granted neighbour produces one Bun entry. Separately (T-5), `keld migrate`'s report for that
   window says its grants are generated and that
   changing them means re-running `keld migrate`, not hand-editing `windows.<w>.channels` (§4.8 rule 3).
 - **Negative control:**
