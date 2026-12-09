@@ -1,20 +1,21 @@
 # GH-1184 acceptance criteria group 6
 
 Part of: [index](index.md)
-Owns: Section 3 acceptance criteria AC-15 through AC-19
+Owns: Section 3 acceptance criteria AC-15, AC-19 and AC-16
 
 ## 3. Acceptance criteria: source rows 16 to 18
 
 ### AC-15: Classifier gate
-- **Given:** `keld migrate` over fixtures F-A..F-Z (§4.8). Every single-rule fixture
-- **When:** forwards all other arguments by rest/spread, so exactly one rule can flag it
-- **Then:** F-B, F-B-1, F-B-2 and F-O not flagged; every other fixture flagged, and the recorded `verdict.flags` names **only** the rule its row names; F-G1 flagged although representation-only (conservative; branch and delete); F-G (the combined draw.io shape) carries three flags.
+- **Given:** Fixtures F-A..F-Z (§4.8). Every single-rule fixture forwards all other arguments by rest/spread, so exactly one rule can flag it.
+- **When:** Run `keld migrate` over the fixtures.
+- **Then:** F-B, F-B1, F-B2 and F-O not flagged; every other fixture flagged, and the recorded `verdict.flags` names **only** the rule its row names; F-G1 flagged although representation-only (conservative; branch and delete); F-G (the combined draw.io shape) carries three flags.
+  F-G stays flagged under every single mutant.
 - **Negative control:**
   - **Single fault:**
     - Each mutant removes one rule: ignore every conditional on the path
-    - (F-D stays flagged, because its first argument is not forwarded by identity, and F-G1 by its delete); count only page-input-dependent branches (the r12 rule)
-    - , and F-A stays flagged; count only a conditional that encloses the sink
-    - , and F-A and F-R stay flagged; count only statement conditionals
+    - Count only page-input-dependent branches (the r12 rule)
+    - Count only a conditional that encloses the sink
+    - Count only statement conditionals
     - stop at the exposure's own body
     - judge each sink call alone
     - leave a sink with no exposure path out of the rule
@@ -32,8 +33,8 @@ Owns: Section 3 acceptance criteria AC-15 through AC-19
     - flag only non-literal `process.argv` reads
     - treat dynamic `require`/`eval` as resolvable
     - let the analyzer "prove" F-G1 representation-only by pattern
-    - (conservatism falsifier); F-G stays flagged under every single mutant. Over-flag falsifier: flag every outbound sink call
-    - (F-B-2 makes no outbound sink call). keep a branch the analyzer folded as a live condition
+    - Over-flag falsifier: flag every outbound sink call
+    - Keep a branch the analyzer folded as a live condition
   - **At-risk precondition:**
     - Run the §4.8 F-A, F-R, F-S and F-Z fixtures.
     - Run the §4.8 F-R, F-S and F-Z fixtures.
@@ -56,12 +57,12 @@ Owns: Section 3 acceptance criteria AC-15 through AC-19
     - Run the §4.8 F-M fixture.
     - Run the §4.8 F-E fixture.
     - Run the §4.8 F-G1 conservative-classification fixture.
-    - Run the §4.8 F-B and F-B-1 unflagged controls.
+    - Run the §4.8 F-B and F-B1 unflagged controls.
     - Run the §4.8 F-O unflagged control.
   - **Expected RED:**
-    - F-A, F-R, F-S and F-Z pass → RED
-    - F-R, F-S and F-Z pass → RED
-    - F-S passes → RED
+    - F-A, F-R, F-S and F-Z pass → RED (F-D stays flagged, because its first argument is not forwarded by identity, and F-G1 by its delete).
+    - F-R, F-S and F-Z pass → RED, and F-A stays flagged.
+    - F-S passes → RED, and F-A and F-R stay flagged.
     - F-Z passes → RED
     - F-Z1 passes → RED
     - F-Z2 passes → RED
@@ -79,8 +80,8 @@ Owns: Section 3 acceptance criteria AC-15 through AC-19
     - F-X passes → RED
     - F-M passes → RED
     - F-E passes → RED
-    - F-G1 passes silently → RED
-    - F-B and F-B-1 flagged → RED
+    - F-G1 passes silently → RED (conservatism falsifier).
+    - F-B and F-B1 flagged → RED (F-B2 makes no outbound sink call).
     - F-O flagged → RED
 
 ### AC-19: Verdict and attestation binding
@@ -93,10 +94,10 @@ Owns: Section 3 acceptance criteria AC-15 through AC-19
 - **Negative control:**
   - **Single fault:**
     - Accept an attestation by file path or window key instead of digest
-    - . skip the ⊆-reachable-sinks check
-    - . treat a missing verdict as "no flags"
-    - . skip the `verdict.digest == preload.digest` check
-    - . skip the release recompute
+    - Skip the ⊆-reachable-sinks check
+    - Treat a missing verdict as "no flags"
+    - Skip the `verdict.digest == preload.digest` check
+    - Skip the release recompute
   - **At-risk precondition:**
     - Exercise manifest case (ii).
     - Exercise manifest case (v) with the matching attestation.

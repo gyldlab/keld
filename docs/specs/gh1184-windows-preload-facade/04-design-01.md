@@ -90,8 +90,8 @@ Owns: Section 4 design: 4.1–4.2 trust and ownership
 - **Inputs → outputs:** → `process.contextIsolated`
 - **Failure mode:** Facade reports isolation it lacks
 - **Observable:** AC-23
-- **Evidence:** FACT (Electron `v45.1.0` [Electron v45.1.0 renderer client source](https://github.com/electron/electron/blob/v45.1.0/shell/renderer/renderer_client_base.cc#L236-L237)): `process.contextIsolated` is the frame's `context_isolation` preference; FACT ([Electron v44.2.0 context bridge
-  source](https://github.com/electron/electron/blob/v44.2.0/shell/renderer/api/electron_api_context_bridge.cc#L1145-L1169); `v44.2.0` [Electron v44.2.0 context-bridge source](https://github.com/electron/electron/blob/v44.2.0/lib/renderer/api/context-bridge.ts#L3-L11)): `exposeInMainWorld` throws when it is false.
+- **Evidence:** FACT (Electron `v45.1.0` [Electron v45.1.0 renderer client source](https://github.com/electron/electron/blob/v45.1.0/shell/renderer/renderer_client_base.cc#L236-L237)): `process.contextIsolated` is the frame's `context_isolation` preference; FACT ([Electron v45.1.0 context bridge
+  source](https://github.com/electron/electron/blob/v45.1.0/shell/renderer/api/electron_api_context_bridge.cc#L1145-L1169); `v44.2.0` [Electron v44.2.0 context-bridge source](https://github.com/electron/electron/blob/v44.2.0/lib/renderer/api/context-bridge.ts#L3-L11)): `exposeInMainWorld` throws when it is false.
 ### A14 Attestation trust
 - **Owner / boundary:** developer, recorded in `keld.permissions.jsonc` (§4.8 rule 3)
 - **Inputs → outputs:** flag sites → attestation bound to the preload and main-code digests
@@ -110,7 +110,7 @@ Owns: Section 4 design: 4.1–4.2 trust and ownership
 - **Inputs → outputs:** top-level `TryGetWebMessageAsString` string → strict bounded UTF-8 → one closed v2 variant or a typed refusal
 - **Failure mode:** a v1, unknown-kind, wrong-direction or duplicate/extra-field envelope, a non-string message or a non-`JsonBytes` payload is admitted; `get_WebMessageAsJson` becomes a second parser; a second decoder or a fallback mode appears
 - **Observable:** AC-26, AC-27, AC-37
-- **Evidence:** FACT: `decode_wv_link` is v1-only at `457a9c3b` (`crates/keld-wv/src/wv_link.rs:131-197`; `v != 1` refused at `:156`; kinds `bind`/`invoke` only, `:160-195`). FACT (#1122 `d9211a96` §4.5): the CompatV2 forms and "A mismatched `v` refuses, never switches the selected mode". DESIGN: the carriage is the #540 wire owner's decision
+- **Evidence:** FACT: `decode_wv_link` is v1-only at `457a9c3b` (`crates/keld-wv/src/wv_link.rs:131-197@457a9c3b37f71179f167bd1f8c706c461cc4c479`; `v != 1` refused at `:156`; kinds `bind`/`invoke` only, `:160-195`). FACT (#1122 `d9211a96` §4.5): the CompatV2 forms and "A mismatched `v` refuses, never switches the selected mode". DESIGN: the carriage is the #540 wire owner's decision
   (§10 Q-1(a)); it changes the carrier, not the v2 schema.
 ### A17 Process-failure kind
 - **Owner / boundary:** WebView2 `ProcessFailed`, through the one per-view handler W2 r16 D8 registers (W1 adds its kind dispatch, §4.10); W2's release barrier (#1188) for the terminal
@@ -125,13 +125,13 @@ Owns: Section 4 design: 4.1–4.2 trust and ownership
 - **Inputs → outputs:** Host ticket captured at admission + bounded message → one fence transaction (compare with live owners, final FIFO handoff), after a first comparison and Guard for a `send`, or one typed terminal
 - **Failure mode:** Queued work reaches a replaced document or a successor role; a second ticket or fence appears; the fence is held across I/O, Guard or a callback
 - **Observable:** AC-33
-- **Evidence:** DESIGN (§4.4): the #1311 B-21 owner decision covers the eval use; the r16 review accepts the renderer use as the implementation target, pending owner recording and race proof (§10 Q-14). FACT: no such fence exists at `457a9c3b`; `window_router::write_payload` (`crates/keld-core/src/app_session/window_router.rs:77`) writes the socket.
+- **Evidence:** DESIGN (§4.4): the #1311 B-21 owner decision covers the eval use; the r16 review accepts the renderer use as the implementation target, pending owner recording and race proof (§10 Q-14). FACT: no such fence exists at `457a9c3b`; `window_router::write_payload` (`crates/keld-core/src/app_session/window_router.rs:77@457a9c3b37f71179f167bd1f8c706c461cc4c479`) writes the socket.
 ### A19 Event terminal
 - **Owner / boundary:** bridge (§4.3); #1190's one decoder; #1154's emitter
 - **Inputs → outputs:** authentic `event` → decode → one `consumed` of three dispositions
 - **Failure mode:** A codec failure is labelled `consumed`; a decode error reaches the page; a record stays charged
 - **Observable:** AC-27, AC-34
-- **Evidence:** FACT (#1122 `d9211a96` `docs/specs/gh540-compat-ipc.md:317-319@ffd6d16811d684305abd3c17fdbf5c868965ede1`): the three dispositions are distinct. DESIGN (r13): decode precedes listener lookup.
+- **Evidence:** FACT (#1122 `d9211a96` `docs/specs/gh540-compat-ipc.md:317-319@d9211a96516e90a3f48effff8184d31238d3d040`): the three dispositions are distinct. DESIGN (r13): decode precedes listener lookup.
 ### A20 Floor channel
 - **Owner / boundary:** `keld-wv` step 3' (§4.4); the id comes from keld-core's channel table
 - **Inputs → outputs:** `invoke.channel` + the view's `admitted_channel` → capture, or one typed refusal
@@ -143,27 +143,29 @@ Owns: Section 4 design: 4.1–4.2 trust and ownership
 - **Inputs → outputs:** raw `consumed` disposition → a checked receipt with registered text, or a refused receipt
 - **Failure mode:** A forged reserved code or text reaches Bun; a refused receipt releases credit
 - **Observable:** AC-36
-- **Evidence:** FACT (#1190 `115af9ac` `docs/specs/gh544-endpoint-value-codec.md:233-238@69f85cf376a8087bf028e3acafe17f243da5d5aa`): three classes, no number allocated (§10 Q-16). DESIGN (r14).
+- **Evidence:** FACT (#1190 `115af9ac` `docs/specs/gh544-endpoint-value-codec.md:233-238@115af9ac62365769ae84403c6108ee25ab575d88`): three classes, no number allocated (§10 Q-16). DESIGN (r14).
 ### A22 Sequence classification
 - **Owner / boundary:** `keld-wv` STA admission state, beside #540's ledger (§4.4 step 3a)
 - **Inputs → outputs:** `message` or `request`, keyed by view, `G` and form → used (no post) or `Fresh` (r17)
 - **Failure mode:** A refusal shares its bytes with a live or completed record's terminal; a used bridge post leaves the bridge busy until a higher-numbered result settles it (§4.3)
 - **Observable:** AC-38, AC-33 (g), AC-37 (c)
-- **Evidence:** FACT (#1122 `d9211a96` `docs/specs/gh540-compat-ipc.md:355-359@ffd6d16811d684305abd3c17fdbf5c868965ede1`): the two result forms carry only `document`, the sequence and the outcome. INFERRED: `:603` names no wire carrier for a refusal (§10 Q-17). DESIGN (r15; r17: review decision 2 accepts no post for s3 and refuses s4's post).
+- **Evidence:** FACT (#1122 `d9211a96` `docs/specs/gh540-compat-ipc.md:355-359@d9211a96516e90a3f48effff8184d31238d3d040`): the two result forms carry only `document`, the sequence and the outcome. INFERRED: `:603` names no wire carrier for a refusal (§10 Q-17). DESIGN (r15; r17: review decision 2 accepts no post for s3 and refuses s4's post).
 ### A23 Input census
 - **Owner / boundary:** KEL-19 for the list (§10 Q-15); one digest function called by `keld migrate` and `keld build`
 - **Inputs → outputs:** the existing tree, read only → sorted path and hash lines → `mainDigest`
 - **Failure mode:** The list needs a forbidden output; an input is left out; two functions disagree
 - **Observable:** AC-32, AC-39
-- **Evidence:** FACT (#1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:34-73@53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`): `keld.build.ts` is not generated. FACT: neither `keld build` nor a list schema exists at `457a9c3b`. DESIGN (r15).
+- **Evidence:** FACT (#1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:34@2044f22e768cbe689d64a50020ac88a1ed3f2424`,
+  `docs/specs/gh497-first-proof-migration-output.md:73@2044f22e768cbe689d64a50020ac88a1ed3f2424`): `keld.build.ts` is not generated. FACT: neither `keld build` nor a list schema exists at `457a9c3b`. DESIGN (r15).
 ### A24 Response matrix
 - **Owner / boundary:** W1's proposal over #540's parser, correlation and ledger (§4.4); the #540 wire owner records it
 - **Inputs → outputs:** kind + state → reply, credit effect, terminal outcome
 - **Failure mode:** One no-reply rule for every kind leaves a `ReleaseConsumed` CALL unanswered; a second terminal; a duplicate releases credit
 - **Observable:** AC-33, AC-35, AC-36, AC-38, AC-40, AC-41
-- **Evidence:** FACT (#1122 `d9211a96` `docs/specs/gh540-compat-ipc.md:321-533@ffd6d16811d684305abd3c17fdbf5c868965ede1`): the receipt and terminal rules. r17: the r16 review accepts s3's no post and refuses s4's post; the merged row awaits the #540 owner's record (§10 Q-17).
+- **Evidence:** FACT (#1122 `d9211a96` `docs/specs/gh540-compat-ipc.md:321-322@d9211a96516e90a3f48effff8184d31238d3d040`,
+  `docs/specs/gh540-compat-ipc.md:531-533@d9211a96516e90a3f48effff8184d31238d3d040`): the receipt and terminal rules. r17: the r16 review accepts s3's no post and refuses s4's post; the merged row awaits the #540 owner's record (§10 Q-17).
 ### A25 Window identity (r17, proposed)
-- **Owner / boundary:** The `new BrowserWindow` creation site: the facade captures it, `Create` carries it as `site`, the Host resolves it against `windows.<w>.sites[]` with `keld_guard::preload_rel` and a per-file digest; owners GH-541/GH-1191, GH-531 F02-T-4, GH-497, KEL-19, W3 (§10 Q-2)
+- **Owner / boundary:** The `new BrowserWindow` creation site: the facade captures it, `Create` carries it as `site`, the Host resolves it against `windows.<w>.sites[]` with `keld_guard::preload_rel` and a per-file digest; owners GH-541/GH-1191, GH-531 F02-T4, GH-497, KEL-19, W3 (§10 Q-2)
 - **Inputs → outputs:** site string, rows, main file bytes → one row, or UNRESOLVED (zero grants)
 - **Failure mode:** A page-derived title, URL or run-time value selects an entry (r16's selector, rejected by review decision 1); a drifted line selects an old row; a wrong-case, relative or source-map path is accepted; a run-time preload override loads; an unresolved site falls back
 - **Observable:** AC-13, AC-14, AC-44
@@ -181,7 +183,7 @@ Owns: Section 4 design: 4.1–4.2 trust and ownership
 - **Inputs → outputs:** sink call + active registration kinds → exact literal, or UNENUMERABLE with locations
 - **Failure mode:** A computed channel mints a grant; `"*"` lets a hand-added channel past the Host's subset check
 - **Observable:** AC-13, AC-45
-- **Evidence:** FACT (#1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:31@53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`). DESIGN (r16, §10 B-10.3).
+- **Evidence:** FACT (#1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:31@2044f22e768cbe689d64a50020ac88a1ed3f2424`). DESIGN (r16, §10 B-10.3).
 
 Independence: A16 runs after A3 and before A4–A7: a refused envelope never reaches them, and a well-formed one has no authority until they pass; its `Bind` branch calls A5's `source_ok`. A4 (eligibility) and A8 (navigation) are separate rules with separate
 manifest keys; A5 and A6 are separate checks (only A6 separates a same-origin A→A2 pair), and

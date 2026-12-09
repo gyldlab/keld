@@ -40,14 +40,14 @@ Non-goals:
   preloads; it is out of scope and has no approved spec.
 - macOS/Linux preload worlds (#484/#1155, KEL-142 own macOS); `<webview>` tags; a second
   bridge or transport beside the `window.keld` floor; Host-owned popup windows.
-- The Windows preload source-integrity trust root (see §10 B4: unowned).
+- The Windows preload source-integrity trust root (see §10 B-4: unowned).
 - Arbitrary dynamic `contextBridge` graph parity, `sendSync`, `MessagePort` transfer,
   multiple preloads per window, Electron `webContents` navigation events.
 - Conformance score changes (#464/#567 own cells; nothing here flips a row).
 
 ## Parts
 
-Sections 1 and 8 are in this index. Read the detailed review prerequisites in the first blocker part.
+This index summarizes the §8 gates. The first blocker part owns their full review prerequisites.
 
 | Part | Owns | Load when |
 | --- | --- | --- |
@@ -81,8 +81,8 @@ Sections 1 and 8 are in this index. Read the detailed review prerequisites in th
 | [06-tasks.md](06-tasks.md) | §6 tasks | Read §6 |
 | [07-test-plan.md](07-test-plan.md) | §7 tests | Read §7 |
 | [09-performance.md](09-performance.md) | §9 | Read §9 |
-| [10-blockers-01.md](10-blockers-01.md) | §10 blockers and review prerequisites | Read before review or approval |
-| [10-blockers-02.md](10-blockers-02.md) | §10 blockers | Read blockers |
+| [10-blockers-01.md](10-blockers-01.md) | §8 review prerequisites and §10 B-1 through B-8 | Read before review or approval |
+| [10-blockers-02.md](10-blockers-02.md) | §10 B-9 through B-11 | Read blockers |
 | [10-questions-01.md](10-questions-01.md) | §10 questions | Read questions |
 | [10-questions-02.md](10-questions-02.md) | §10 questions | Read questions |
 | [10-questions-03.md](10-questions-03.md) | §10 questions | Read questions |

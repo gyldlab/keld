@@ -5,330 +5,294 @@ Owns: Section 4 design: 4.4 host admission and forwarding, sequence table
 
 ## 4. Design: 4.4 host admission and forwarding, sequence table
 
-### b3
-- **`bind`:** `bind`
-- **duplicate: a verified `bind` after this document's post 1:** stale: `Source` fails step 2'. An old same-root document passes it, reads as b1 or b2 and counts toward the current document's two posts (§10 B-9)
-- **document live:** document live
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** none
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Q-1 (b); review decision 4
-- **AC-29 (f), (j), (k):** AC-29 (e), (i), (j)
-### b4
-- **`bind`:** `bind`
-- **duplicate: a verified `bind` after this document's post 1:** unknown: no qualified document
-- **document live:** none qualified
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none; nothing buffered
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** the startup deadline fails the window
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Q-1 (b)
-- **AC-29 (f), (j), (k):** AC-29 (d)
-### b5
-- **`bind`:** `bound`, Host→renderer
-- **duplicate: a verified `bind` after this document's post 1:** new, document replaced before the post
-- **document live:** retired
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none: rule 1 drops it
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** that startup route fails
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Q-1 (a)
-- **AC-29 (f), (j), (k):** AC-29 (g)
-### s1
-- **`bind`:** `send` or floor `invoke`, renderer→Host
-- **duplicate: a verified `bind` after this document's post 1:** new: `Fresh`, ready role, free quota, free form
-- **document live:** admitted
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** required: one `send-result` or `invoke-result`
-- **none; no mint, no replenishment, no role or generation change:** one reservation, released once on #540's path
-- **none, or the typed startup failure:** first terminal wins
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:455-458`
-- **AC-29 (f), (j), (k):** AC-27, AC-33 (a), AC-38 (a)
-### s2
-- **`bind`:** `send` or `invoke`
-- **duplicate: a verified `bind` after this document's post 1:** new: `Fresh`, refused at step 3' or at capture
-- **document live:** admitted, or no role
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** required: one refusal
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** that refusal is the number's only answer; the number stays used
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:603`, W1 for the post
-- **AC-29 (f), (j), (k):** AC-33 (g), AC-35, AC-37 (i), AC-38 (g), (h)
-### s3
-- **`bind`:** `send` or `invoke`
-- **duplicate: a verified `bind` after this document's post 1:** used (r17 merges r16's s3 and s4): not greater than the form's watermark, whether or not a record of this document and form still holds it
-- **document live:** admitted or retired
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** **none, proposed for the merged row**: `Refusal::UsedSequence` in #540's bounded diagnostics, no second on-wire result
-- **none; no mint, no replenishment, no role or generation change:** none; a live record is untouched
-- **none, or the typed startup failure:** a live record's one terminal, if any; otherwise none
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Review decision 2 for a live duplicate; **W1, not ruled on** for the merge (§10 Q-17)
-- **AC-29 (f), (j), (k):** AC-33 (g), AC-37 (c), AC-38 (b), (c), (d), (f), (m)
-### s4
-- **`bind`:** `send` or `invoke`
-- **duplicate: a verified `bind` after this document's post 1:** withdrawn in r17, merged into s3
-- **document live:** not applicable
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none: review decision 2 refuses r16's required refusal, "fail closed with no second reply"
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** none
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Review decision 2
-- **AC-29 (f), (j), (k):** AC-38 (f)
-### s5
-- **`bind`:** `send` or `invoke`
-- **duplicate: a verified `bind` after this document's post 1:** stale: `document` is not the current nonce
-- **document live:** admitted or retired
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none
-- **none; no mint, no replenishment, no role or generation change:** none; the watermark does not move
-- **none, or the typed startup failure:** none here; an old record ends by the terminal table
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:601`
-- **AC-29 (f), (j), (k):** AC-6, AC-30 (a), (b), AC-38 (i), (j)
-### s6
-- **`bind`:** `send` or `invoke`
-- **duplicate: a verified `bind` after this document's post 1:** unknown: undecodable, no qualified document, or `Source` refused
-- **document live:** any
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** none
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:601`
-- **AC-29 (f), (j), (k):** AC-5, AC-26, AC-37 (a), (b)
-### s7
-- **`bind`:** `send` or `invoke`
-- **duplicate: a verified `bind` after this document's post 1:** new, document replaced at the fence
-- **document live:** retired (document)
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none: rule 1 has no target
-- **none; no mint, no replenishment, no role or generation change:** reservation released once
-- **none, or the typed startup failure:** `stale` on the `send` ledger; `invoke` has no form
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** terminal table, W1 reading (§10 Q-14)
-- **AC-29 (f), (j), (k):** AC-33 (b), (d)
-### s8
-- **`bind`:** `send` or `invoke`
-- **duplicate: a verified `bind` after this document's post 1:** new, role retired at the fence, or `Disconnected`
-- **document live:** retired (role)
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** required: one `route-retired`, `not-dispatched` or floor error
-- **none; no mint, no replenishment, no role or generation change:** by the terminal table: role retired, the charge follows #540 §4.9; `Disconnected`, released inside the fence. Both have a zero-write proof and #540 holds charges "after ambiguous loss" (`:535`), so whether a fence-proven role-retired charge is released at once is the #540 owner's (§10 Q-17)
-- **none, or the typed startup failure:** first terminal wins; no replay, no successor
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:320-322`
-- **AC-29 (f), (j), (k):** AC-33 (c), (f)
-### s9
-- **`bind`:** `send` or `invoke`
-- **duplicate: a verified `bind` after this document's post 1:** new, grant miss, `Full` or a closed Core queue
-- **document live:** admitted
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** required: one refusal
-- **none; no mint, no replenishment, no role or generation change:** reservation released once
-- **none, or the typed startup failure:** that refusal
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #1191 AC-5, terminal table
-- **AC-29 (f), (j), (k):** AC-9, AC-27, AC-33 (f)
-### s10
-- **`bind`:** `send` or `invoke`
-- **duplicate: a verified `bind` after this document's post 1:** new, attempted, partial or unprovable write
-- **document live:** retired
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** required while the document lives: `route-retired`, `outcome-unknown` or `KELD-WV-013`
-- **none; no mint, no replenishment, no role or generation change:** held to quiescence
-- **none, or the typed startup failure:** no retry, no replay
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:605`, `:535-536`
-- **AC-29 (f), (j), (k):** #540 §7.2 Q-10
-### c1
-- **`bind`:** `consumed`, renderer→Host
-- **duplicate: a verified `bind` after this document's post 1:** new: exact key after the native half, disposition `consumed`, `no-listener`, or a registered `refused`
-- **document live:** admitted
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none: no wire form answers it
-- **none; no mint, no replenishment, no role or generation change:** one release (rule 4)
-- **none, or the typed startup failure:** one `Deliver` REPLY, after both releases
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:322`, `:460-463`
-- **AC-29 (f), (j), (k):** AC-27, AC-34, AC-36 (e), AC-40 (a)
-### c2
-- **`bind`:** `consumed`
-- **duplicate: a verified `bind` after this document's post 1:** future: exact key before the native half
-- **document live:** admitted
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** the record stays charged
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:531-534`
-- **AC-29 (f), (j), (k):** AC-30 (f1)
-### c3
-- **`bind`:** `consumed`
-- **duplicate: a verified `bind` after this document's post 1:** duplicate: key already released
-- **document live:** admitted or retired
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** no second `Deliver` REPLY
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Reply items 1 and 2, #540 `:531-533`
-- **AC-29 (f), (j), (k):** AC-30 (f3), AC-40 (b), (c)
-### c4
-- **`bind`:** `consumed`
-- **duplicate: a verified `bind` after this document's post 1:** unknown: a key this document was never issued, a live window's own valid nonce included
-- **document live:** admitted or retired
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** none
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Reply item 1, #540 `:531-533`
-- **AC-29 (f), (j), (k):** AC-30 (f4), AC-41 (a)
-### c5
-- **`bind`:** `consumed`
-- **duplicate: a verified `bind` after this document's post 1:** wrong direction: names a `message` number
-- **document live:** admitted or retired
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** none
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Reply item 1, #540 `:532`
-- **AC-29 (f), (j), (k):** AC-41 (d)
-### c6
-- **`bind`:** `consumed`
-- **duplicate: a verified `bind` after this document's post 1:** stale: not the current nonce, no qualified document, or from a frame, which no registered event carries
-- **document live:** admitted or retired
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** none
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Reply item 1, #540 `:532`
-- **AC-29 (f), (j), (k):** AC-3, AC-41 (b), (c)
-### c7
-- **`bind`:** `consumed`
-- **duplicate: a verified `bind` after this document's post 1:** new, disposition outside the codec set
-- **document live:** admitted
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none: `Refusal::ConsumerCode`
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** the record stays charged until c1 or #540's 5,000 ms bound
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** W1 (§8); its code set waits on §10 Q-16
-- **AC-29 (f), (j), (k):** AC-36 (a)–(d)
-### c8
-- **`bind`:** `consumed`
-- **duplicate: a verified `bind` after this document's post 1:** exact key, role retired with the document live
-- **document live:** retired (role)
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none
-- **none; no mint, no replenishment, no role or generation change:** the charge follows #540 §4.9
-- **none, or the typed startup failure:** no second terminal, and no REPLY on a closed link
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Reply item 2, #540 `:322`
-- **AC-29 (f), (j), (k):** AC-40 (e)
-### d1
-- **`bind`:** `Deliver` CALL, Bun→Host→renderer
-- **duplicate: a verified `bind` after this document's post 1:** new: current target, admitted role, free record
-- **document live:** admitted
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** required: one REPLY, after both releases
-- **none; no mint, no replenishment, no role or generation change:** one event record
-- **none, or the typed startup failure:** first terminal wins
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Reply item 2, #540 `:322`
-- **AC-29 (f), (j), (k):** AC-27, AC-34
-### d2
-- **`bind`:** `Deliver`
-- **duplicate: a verified `bind` after this document's post 1:** stale: rule 1 drops the post, or the post fails
-- **document live:** admitted
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** required: one REPLY, `Stale` or `Refused`
-- **none; no mint, no replenishment, no role or generation change:** released by that terminal
-- **none, or the typed startup failure:** that REPLY; never retargeted
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:463-464`, `:609`
-- **AC-29 (f), (j), (k):** AC-30 (f5)
-### d3
-- **`bind`:** `Deliver`
-- **duplicate: a verified `bind` after this document's post 1:** document replaced after the post and before any `consumed`
-- **document live:** retired (document)
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** required: one REPLY, `RouteRetired`, `OutcomeUnknown`
-- **none; no mint, no replenishment, no role or generation change:** released once at the revocation (rule 4)
-- **none, or the typed startup failure:** that REPLY
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** W1, reading #540 `:320` (rule 4); it may conflict with `:322`'s hold until quiescence, the #540 owner's (§10 Q-17)
-- **AC-29 (f), (j), (k):** AC-30 (f6)
-### d4
-- **`bind`:** `Deliver`
-- **duplicate: a verified `bind` after this document's post 1:** unknown or busy: invalid, or no free record, refused before admission
-- **document live:** admitted
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** required: existing `CallError` ERR
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** that ERR
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:323`
-- **AC-29 (f), (j), (k):** #540 §7.2 Q-1
-### d5
-- **`bind`:** `Deliver`
-- **duplicate: a verified `bind` after this document's post 1:** no receipt within 5,000 ms, or the link retired
-- **document live:** retired
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** permitted: best-effort ERR; the link may close with no on-wire reply
-- **none; no mint, no replenishment, no role or generation change:** held until the owning work quiesces
-- **none, or the typed startup failure:** first terminal wins; no second terminal; no retry after an unknown outcome
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Reply item 2, #540 `:322`, `:496`
-- **AC-29 (f), (j), (k):** AC-36 (d), AC-40 (e)
-### d6
-- **`bind`:** `Deliver`
-- **duplicate: a verified `bind` after this document's post 1:** duplicate: a correlation still pending
-- **document live:** admitted
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none added: the canonical correlation owns it, and no second delivery starts
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** first terminal wins
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Reply item 2, #540 `:322`, W1 reading
-- **AC-29 (f), (j), (k):** the canonical correlation's own tests
-### r1
-- **`bind`:** `ReleaseConsumed` CALL, Bun→Host, renderer→Bun ledger
-- **duplicate: a verified `bind` after this document's post 1:** new: matching charge
-- **document live:** admitted
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** required: `Released`, then one `send-result` under rule 1
-- **none; no mint, no replenishment, no role or generation change:** one release
-- **none, or the typed startup failure:** the record's terminal; `Released` ends the control operation
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:321`, `:455-458`
-- **AC-29 (f), (j), (k):** AC-27, AC-40 (f)
-### r2
-- **`bind`:** `ReleaseConsumed`
-- **duplicate: a verified `bind` after this document's post 1:** duplicate, stale, unknown or wrong direction
-- **document live:** admitted
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** required: `Released`, which does not assert that anything was freed; nothing acknowledges it
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** no second `send-result`
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Reply item 1, #540 `:321`, `:531-532`
-- **AC-29 (f), (j), (k):** AC-40 (f)
-### r3
-- **`bind`:** `ReleaseConsumed`
-- **duplicate: a verified `bind` after this document's post 1:** role retired, link still open
-- **document live:** retired (role)
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** required: `Released`
-- **none; no mint, no replenishment, no role or generation change:** the charge follows #540 §4.9
-- **none, or the typed startup failure:** none added
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:322`
-- **AC-29 (f), (j), (k):** AC-40 (f)
-### n0
-- **`bind`:** `route-state: ready`, Host→renderer
-- **duplicate: a verified `bind` after this document's post 1:** new: a role not yet announced to this document
-- **document live:** admitted
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** required: one post under rule 1; a `bound` post carrying `ready: true` counts as that announcement (§10 B-9)
-- **none; no mint, no replenishment, no role or generation change:** none: it is no credit
-- **none, or the typed startup failure:** none
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:371`, `:559-560`
-- **AC-29 (f), (j), (k):** AC-27, AC-38 (l)
-### n1
-- **`bind`:** `route-state: ready`, Host→renderer
-- **duplicate: a verified `bind` after this document's post 1:** duplicate: the role was already announced to this document
-- **document live:** admitted
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none: dropped
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** none
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** W1 (rule 1, #540 `:492`)
-- **AC-29 (f), (j), (k):** AC-38 (m)
-### n2
-- **`bind`:** `route-state: retired`
-- **duplicate: a verified `bind` after this document's post 1:** lost, or never enqueued
-- **document live:** retired
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** permitted, not required
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** the bridge settles at the successor's `ready` (§4.3)
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** #540 `:557`
-- **AC-29 (f), (j), (k):** AC-38 (l)
-### n3
-- **`bind`:** `send-result`, `invoke-result` at the bridge
-- **duplicate: a verified `bind` after this document's post 1:** stale: late, or for a settled number
-- **document live:** admitted or retired
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** ignored
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** §4.3
-- **AC-29 (f), (j), (k):** AC-38 (m)
-### n4
-- **`bind`:** `event`, a later `bound`, at the bridge
-- **duplicate: a verified `bind` after this document's post 1:** stale: another `document`, or after the first `bound`
-- **document live:** admitted or retired
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** dropped
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** §4.3
-- **AC-29 (f), (j), (k):** AC-8, AC-29 (i)
-### l1
-- **`bind`:** Listener registration; **not a transport kind**
-- **duplicate: a verified `bind` after this document's post 1:** repeated `on` or `once`
-- **document live:** not applicable
-- **before the document's first authenticated `send` or `invoke`: post 2 if only one was made, `ready` computed then; after two posts, none and the typed startup failure once; after that message, none:** none
-- **none; no mint, no replenishment, no role or generation change:** none
-- **none, or the typed startup failure:** none: duplicates stay, and one removal removes one
-- **Review decision 4, selected for the design and not proved (§10 B-9); the recomputed `ready` is W1's:** Reply item 3, #540 `:647-649`, #1154 C09
-- **AC-29 (f), (j), (k):** #1154's emitter tests
+**Response matrix (r16, proposed; [#540 comment 6544878084](https://github.com/gyldlab/keld/issues/540#issuecomment-6544878084)).** The #540 owner refuses one
+no-reply rule for every kind and asks that owner to record a matrix by message kind and state: new,
+duplicate, stale or unknown; admitted or retired; reply permitted or required; credit effect; and
+terminal outcome. **This is W1's proposal for the rows W1 handles, until the #540 wire owner records
+it; it approves nothing.** It adds no parser, correlation or ledger: `decode_wv_link`, #540's
+correlation and #540's ledger decide, and this table says which of their outcomes is posted. The
+[terminal table](04-design-03.md) owns codes and dispositions, [§4.3](04-design-02.md) the bridge's side,
+and [rules 1, 4 and 5](04-design-05.md) the release rules. *Basis* says where a row stands: **#540** is that spec's text at #1122 `d9211a96`,
+**Reply** a contract item of the disposition, **Q-1** §10 Q-1's recorded decision, and **W1** this
+spec's proposal, which no owner has ruled on. Two rows carry one state word differently on purpose:
+a duplicate `consumed` gets no reply, because no wire form answers it, and a duplicate
+`ReleaseConsumed` must get one, because it is a CALL. That is why one rule cannot cover them.
+
+<table>
+<thead>
+<tr>
+  <th>Row</th><th>Kind, direction</th><th>State</th><th>Route</th><th>Reply</th><th>Credit effect</th><th>Terminal outcome</th><th>Basis</th><th>AC</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>b1</td><td><code>bind</code>, renderer→Host</td>
+  <td>new: first of the current qualified document</td><td>document live</td>
+  <td>required: one <code>bound</code>, post 1 of at most two (§10 B-9)</td>
+  <td>none</td><td>none; the startup deadline ends at the post</td>
+  <td>Q-1 (b)</td><td>AC-26, AC-29 (a), (b)</td>
+</tr>
+<tr>
+  <td>b2</td><td><code>bind</code></td>
+  <td>duplicate: a verified <code>bind</code> after this document's post 1</td><td>document live</td>
+  <td>before the document's first authenticated <code>send</code> or <code>invoke</code>: post 2 if only one was made, <code>ready</code> computed then; after two posts, none and the typed startup failure once; after that message, none</td>
+  <td>none; no mint, no replenishment, no role or generation change</td><td>none, or the typed startup failure</td>
+  <td>Review decision 4, selected for the design and not proved (§10 B-9); the recomputed <code>ready</code> is W1's</td><td>AC-29 (f), (j), (k)</td>
+</tr>
+<tr>
+  <td>b3</td><td><code>bind</code></td>
+  <td>stale: <code>Source</code> fails step 2'. An old same-root document passes it, reads as b1 or b2 and counts toward the current document's two posts (§10 B-9)</td><td>document live</td>
+  <td>none</td>
+  <td>none</td><td>none</td>
+  <td>Q-1 (b); review decision 4</td><td>AC-29 (e), (i), (j)</td>
+</tr>
+<tr>
+  <td>b4</td><td><code>bind</code></td>
+  <td>unknown: no qualified document</td><td>none qualified</td>
+  <td>none; nothing buffered</td>
+  <td>none</td><td>the startup deadline fails the window</td>
+  <td>Q-1 (b)</td><td>AC-29 (d)</td>
+</tr>
+<tr>
+  <td>b5</td><td><code>bound</code>, Host→renderer</td>
+  <td>new, document replaced before the post</td><td>retired</td>
+  <td>none: rule 1 drops it</td>
+  <td>none</td><td>that startup route fails</td>
+  <td>Q-1 (a)</td><td>AC-29 (g)</td>
+</tr>
+<tr>
+  <td>s1</td><td><code>send</code> or floor <code>invoke</code>, renderer→Host</td>
+  <td>new: <code>Fresh</code>, ready role, free quota, free form</td><td>admitted</td>
+  <td>required: one <code>send-result</code> or <code>invoke-result</code></td>
+  <td>one reservation, released once on #540's path</td><td>first terminal wins</td>
+  <td>#540 <code>:455-458</code></td><td>AC-27, AC-33 (a), AC-38 (a)</td>
+</tr>
+<tr>
+  <td>s2</td><td><code>send</code> or <code>invoke</code></td>
+  <td>new: <code>Fresh</code>, refused at step 3' or at capture</td><td>admitted, or no role</td>
+  <td>required: one refusal</td>
+  <td>none</td><td>that refusal is the number's only answer; the number stays used</td>
+  <td>#540 <code>:603</code>, W1 for the post</td><td>AC-33 (g), AC-35, AC-37 (i), AC-38 (g), (h)</td>
+</tr>
+<tr>
+  <td>s3</td><td><code>send</code> or <code>invoke</code></td>
+  <td>used (r17 merges r16's s3 and s4): not greater than the form's watermark, whether or not a record of this document and form still holds it</td><td>admitted or retired</td>
+  <td><strong>none, proposed for the merged row</strong>: <code>Refusal::UsedSequence</code> in #540's bounded diagnostics, no second on-wire result</td>
+  <td>none; a live record is untouched</td><td>a live record's one terminal, if any; otherwise none</td>
+  <td>Review decision 2 for a live duplicate; <strong>W1, not ruled on</strong> for the merge (§10 Q-17)</td><td>AC-33 (g), AC-37 (c), AC-38 (b), (c), (d), (f), (m)</td>
+</tr>
+<tr>
+  <td>s4</td><td><code>send</code> or <code>invoke</code></td>
+  <td>withdrawn in r17, merged into s3</td><td>not applicable</td>
+  <td>none: review decision 2 refuses r16's required refusal, "fail closed with no second reply"</td>
+  <td>none</td><td>none</td>
+  <td>Review decision 2</td><td>AC-38 (f)</td>
+</tr>
+<tr>
+  <td>s5</td><td><code>send</code> or <code>invoke</code></td>
+  <td>stale: <code>document</code> is not the current nonce</td><td>admitted or retired</td>
+  <td>none</td>
+  <td>none; the watermark does not move</td><td>none here; an old record ends by the terminal table</td>
+  <td>#540 <code>:601</code></td><td>AC-6, AC-30 (a), (b), AC-38 (i), (j)</td>
+</tr>
+<tr>
+  <td>s6</td><td><code>send</code> or <code>invoke</code></td>
+  <td>unknown: undecodable, no qualified document, or <code>Source</code> refused</td><td>any</td>
+  <td>none</td>
+  <td>none</td><td>none</td>
+  <td>#540 <code>:601</code></td><td>AC-5, AC-26, AC-37 (a), (b)</td>
+</tr>
+<tr>
+  <td>s7</td><td><code>send</code> or <code>invoke</code></td>
+  <td>new, document replaced at the fence</td><td>retired (document)</td>
+  <td>none: rule 1 has no target</td>
+  <td>reservation released once</td><td><code>stale</code> on the <code>send</code> ledger; <code>invoke</code> has no form</td>
+  <td>terminal table, W1 reading (§10 Q-14)</td><td>AC-33 (b), (d)</td>
+</tr>
+<tr>
+  <td>s8</td><td><code>send</code> or <code>invoke</code></td>
+  <td>new, role retired at the fence, or <code>Disconnected</code></td><td>retired (role)</td>
+  <td>required: one <code>route-retired</code>, <code>not-dispatched</code> or floor error</td>
+  <td>by the terminal table: role retired, the charge follows #540 §4.9; <code>Disconnected</code>, released inside the fence. Both have a zero-write proof and #540 holds charges "after ambiguous loss" (<code>:535</code>), so whether a fence-proven role-retired charge is released at once is the #540 owner's (§10 Q-17)</td><td>first terminal wins; no replay, no successor</td>
+  <td>#540 <code>:320-322</code></td><td>AC-33 (c), (f)</td>
+</tr>
+<tr>
+  <td>s9</td><td><code>send</code> or <code>invoke</code></td>
+  <td>new, grant miss, <code>Full</code> or a closed Core queue</td><td>admitted</td>
+  <td>required: one refusal</td>
+  <td>reservation released once</td><td>that refusal</td>
+  <td>#1191 AC5, terminal table</td><td>AC-9, AC-27, AC-33 (f)</td>
+</tr>
+<tr>
+  <td>s10</td><td><code>send</code> or <code>invoke</code></td>
+  <td>new, attempted, partial or unprovable write</td><td>retired</td>
+  <td>required while the document lives: <code>route-retired</code>, <code>outcome-unknown</code> or <code>KELD-WV-013</code></td>
+  <td>held to quiescence</td><td>no retry, no replay</td>
+  <td>#540 <code>:605</code>, <code>:535-536</code></td><td>#540 §7.2 Q10</td>
+</tr>
+<tr>
+  <td>c1</td><td><code>consumed</code>, renderer→Host</td>
+  <td>new: exact key after the native half, disposition <code>consumed</code>, <code>no-listener</code>, or a registered <code>refused</code></td><td>admitted</td>
+  <td>none: no wire form answers it</td>
+  <td>one release (rule 4)</td><td>one <code>Deliver</code> REPLY, after both releases</td>
+  <td>#540 <code>:322</code>, <code>:460-463</code></td><td>AC-27, AC-34, AC-36 (e), AC-40 (a)</td>
+</tr>
+<tr>
+  <td>c2</td><td><code>consumed</code></td>
+  <td>future: exact key before the native half</td><td>admitted</td>
+  <td>none</td>
+  <td>none</td><td>the record stays charged</td>
+  <td>#540 <code>:531-534</code></td><td>AC-30 (f1)</td>
+</tr>
+<tr>
+  <td>c3</td><td><code>consumed</code></td>
+  <td>duplicate: key already released</td><td>admitted or retired</td>
+  <td>none</td>
+  <td>none</td><td>no second <code>Deliver</code> REPLY</td>
+  <td>Reply items 1 and 2, #540 <code>:531-533</code></td><td>AC-30 (f3), AC-40 (b), (c)</td>
+</tr>
+<tr>
+  <td>c4</td><td><code>consumed</code></td>
+  <td>unknown: a key this document was never issued, a live window's own valid nonce included</td><td>admitted or retired</td>
+  <td>none</td>
+  <td>none</td><td>none</td>
+  <td>Reply item 1, #540 <code>:531-533</code></td><td>AC-30 (f4), AC-41 (a)</td>
+</tr>
+<tr>
+  <td>c5</td><td><code>consumed</code></td>
+  <td>wrong direction: names a <code>message</code> number</td><td>admitted or retired</td>
+  <td>none</td>
+  <td>none</td><td>none</td>
+  <td>Reply item 1, #540 <code>:532</code></td><td>AC-41 (d)</td>
+</tr>
+<tr>
+  <td>c6</td><td><code>consumed</code></td>
+  <td>stale: not the current nonce, no qualified document, or from a frame, which no registered event carries</td><td>admitted or retired</td>
+  <td>none</td>
+  <td>none</td><td>none</td>
+  <td>Reply item 1, #540 <code>:532</code></td><td>AC-3, AC-41 (b), (c)</td>
+</tr>
+<tr>
+  <td>c7</td><td><code>consumed</code></td>
+  <td>new, disposition outside the codec set</td><td>admitted</td>
+  <td>none: <code>Refusal::ConsumerCode</code></td>
+  <td>none</td><td>the record stays charged until c1 or #540's 5,000 ms bound</td>
+  <td>W1 (§8); its code set waits on §10 Q-16</td><td>AC-36 (a)–(d)</td>
+</tr>
+<tr>
+  <td>c8</td><td><code>consumed</code></td>
+  <td>exact key, role retired with the document live</td><td>retired (role)</td>
+  <td>none</td>
+  <td>the charge follows #540 §4.9</td><td>no second terminal, and no REPLY on a closed link</td>
+  <td>Reply item 2, #540 <code>:322</code></td><td>AC-40 (e)</td>
+</tr>
+<tr>
+  <td>d1</td><td><code>Deliver</code> CALL, Bun→Host→renderer</td>
+  <td>new: current target, admitted role, free record</td><td>admitted</td>
+  <td>required: one REPLY, after both releases</td>
+  <td>one event record</td><td>first terminal wins</td>
+  <td>Reply item 2, #540 <code>:322</code></td><td>AC-27, AC-34</td>
+</tr>
+<tr>
+  <td>d2</td><td><code>Deliver</code></td>
+  <td>stale: rule 1 drops the post, or the post fails</td><td>admitted</td>
+  <td>required: one REPLY, <code>Stale</code> or <code>Refused</code></td>
+  <td>released by that terminal</td><td>that REPLY; never retargeted</td>
+  <td>#540 <code>:463-464</code>, <code>:609</code></td><td>AC-30 (f5)</td>
+</tr>
+<tr>
+  <td>d3</td><td><code>Deliver</code></td>
+  <td>document replaced after the post and before any <code>consumed</code></td><td>retired (document)</td>
+  <td>required: one REPLY, <code>RouteRetired</code>, <code>OutcomeUnknown</code></td>
+  <td>released once at the revocation (rule 4)</td><td>that REPLY</td>
+  <td>W1, reading #540 <code>:320</code> (rule 4); it may conflict with <code>:322</code>'s hold until quiescence, the #540 owner's (§10 Q-17)</td><td>AC-30 (f6)</td>
+</tr>
+<tr>
+  <td>d4</td><td><code>Deliver</code></td>
+  <td>unknown or busy: invalid, or no free record, refused before admission</td><td>admitted</td>
+  <td>required: existing <code>CallError</code> ERR</td>
+  <td>none</td><td>that ERR</td>
+  <td>#540 <code>:323</code></td><td>#540 §7.2 Q1</td>
+</tr>
+<tr>
+  <td>d5</td><td><code>Deliver</code></td>
+  <td>no receipt within 5,000 ms, or the link retired</td><td>retired</td>
+  <td>permitted: best-effort ERR; the link may close with no on-wire reply</td>
+  <td>held until the owning work quiesces</td><td>first terminal wins; no second terminal; no retry after an unknown outcome</td>
+  <td>Reply item 2, #540 <code>:322</code>, <code>:496</code></td><td>AC-36 (d), AC-40 (e)</td>
+</tr>
+<tr>
+  <td>d6</td><td><code>Deliver</code></td>
+  <td>duplicate: a correlation still pending</td><td>admitted</td>
+  <td>none added: the canonical correlation owns it, and no second delivery starts</td>
+  <td>none</td><td>first terminal wins</td>
+  <td>Reply item 2, #540 <code>:322</code>, W1 reading</td><td>the canonical correlation's own tests</td>
+</tr>
+<tr>
+  <td>r1</td><td><code>ReleaseConsumed</code> CALL, Bun→Host, renderer→Bun ledger</td>
+  <td>new: matching charge</td><td>admitted</td>
+  <td>required: <code>Released</code>, then one <code>send-result</code> under rule 1</td>
+  <td>one release</td><td>the record's terminal; <code>Released</code> ends the control operation</td>
+  <td>#540 <code>:321</code>, <code>:455-458</code></td><td>AC-27, AC-40 (f)</td>
+</tr>
+<tr>
+  <td>r2</td><td><code>ReleaseConsumed</code></td>
+  <td>duplicate, stale, unknown or wrong direction</td><td>admitted</td>
+  <td>required: <code>Released</code>, which does not assert that anything was freed; nothing acknowledges it</td>
+  <td>none</td><td>no second <code>send-result</code></td>
+  <td>Reply item 1, #540 <code>:321</code>, <code>:531-532</code></td><td>AC-40 (f)</td>
+</tr>
+<tr>
+  <td>r3</td><td><code>ReleaseConsumed</code></td>
+  <td>role retired, link still open</td><td>retired (role)</td>
+  <td>required: <code>Released</code></td>
+  <td>the charge follows #540 §4.9</td><td>none added</td>
+  <td>#540 <code>:322</code></td><td>AC-40 (f)</td>
+</tr>
+<tr>
+  <td>n0</td><td><code>route-state: ready</code>, Host→renderer</td>
+  <td>new: a role not yet announced to this document</td><td>admitted</td>
+  <td>required: one post under rule 1; a <code>bound</code> post carrying <code>ready: true</code> counts as that announcement (§10 B-9)</td>
+  <td>none: it is no credit</td><td>none</td>
+  <td>#540 <code>:371</code>, <code>:559-560</code></td><td>AC-27, AC-38 (l)</td>
+</tr>
+<tr>
+  <td>n1</td><td><code>route-state: ready</code>, Host→renderer</td>
+  <td>duplicate: the role was already announced to this document</td><td>admitted</td>
+  <td>none: dropped</td>
+  <td>none</td><td>none</td>
+  <td>W1 (rule 1, #540 <code>:492</code>)</td><td>AC-38 (m)</td>
+</tr>
+<tr>
+  <td>n2</td><td><code>route-state: retired</code></td>
+  <td>lost, or never enqueued</td><td>retired</td>
+  <td>permitted, not required</td>
+  <td>none</td><td>the bridge settles at the successor's <code>ready</code> (§4.3)</td>
+  <td>#540 <code>:557</code></td><td>AC-38 (l)</td>
+</tr>
+<tr>
+  <td>n3</td><td><code>send-result</code>, <code>invoke-result</code> at the bridge</td>
+  <td>stale: late, or for a settled number</td><td>admitted or retired</td>
+  <td>none</td>
+  <td>none</td><td>ignored</td>
+  <td>§4.3</td><td>AC-38 (m)</td>
+</tr>
+<tr>
+  <td>n4</td><td><code>event</code>, a later <code>bound</code>, at the bridge</td>
+  <td>stale: another <code>document</code>, or after the first <code>bound</code></td><td>admitted or retired</td>
+  <td>none</td>
+  <td>none</td><td>dropped</td>
+  <td>§4.3</td><td>AC-8, AC-29 (i)</td>
+</tr>
+<tr>
+  <td>l1</td><td>Listener registration; <strong>not a transport kind</strong></td>
+  <td>repeated <code>on</code> or <code>once</code></td><td>not applicable</td>
+  <td>none</td>
+  <td>none</td><td>none: duplicates stay, and one removal removes one</td>
+  <td>Reply item 3, #540 <code>:647-649</code>, #1154 C09</td><td>#1154's emitter tests</td>
+</tr>
+</tbody>
+</table>
 
 Every row agrees with the terminal table, with §4.3 and with AC-33, AC-35, AC-36, AC-38, AC-40 and AC-41; a
 disagreement is a defect in one of them. Row s3 is the only used-number row (r17 merged s4 into it); the r16 review accepts no post for a live
