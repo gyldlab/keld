@@ -6,6 +6,7 @@ Receipts describe this invocation; they do not yet authorize cross-commit reuse.
 """
 
 import argparse
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -153,7 +154,7 @@ def preserve_native_failure(destination: Path, phase: str, code: int) -> int:
     return process_status(code)
 
 
-def output_path(root: Path, requested: Path | None) -> Path | None:
+def output_path(root: Path, requested: Path | None, *, allocated: bool = False) -> Path | None:
     """Keep generated evidence out of the candidate's nonignored source census."""
     destination = requested if requested is not None else root / "target" / "ci-validation"
     destination = (destination if destination.is_absolute() else root / destination).resolve()
@@ -161,7 +162,9 @@ def output_path(root: Path, requested: Path | None) -> Path | None:
         relative = destination.relative_to(root).as_posix()
         if relative.split("/", 1)[0] in ci_inputs.IGNORED_READER_ROOTS:
             raise ValueError("output must be outside reader roots; use target/ci-validation or an external path")
-        directory_path = os.fsencode(relative + "/")
+        # For an absent path, give Git a directory hint. After allocation,
+        # observe the directory itself, not a slash-terminated lookup.
+        directory_path = os.fsencode(relative if allocated else relative + "/")
         ignored = subprocess.run([*TRUSTED_GIT_OBSERVATION, "check-ignore", "--no-index",
                                   "-v", "-z", "--stdin"], cwd=root,
                                  input=directory_path + b"\0", stdout=subprocess.PIPE)
@@ -275,6 +278,12 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
     if xvfb and sys.platform != "linux":
         raise ValueError("xvfb execution is supported only on Linux")
     destination = allocate_output(root, output)
+    try:
+        output_path(root, destination, allocated=True)
+    except (OSError, ValueError):
+        with suppress(OSError):
+            destination.rmdir()  # Only the newly allocated, still-empty leaf.
+        raise
     plan_hash = None
     if observed_plan is not None:
         write_json(destination / "plan.json", observed_plan)
