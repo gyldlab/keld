@@ -38,6 +38,12 @@ def read(path):
     return outcomes._inventory_json(path.read_bytes())
 
 
+def emit_shell_value(value):
+    # Bash command substitution must receive LF, even through Windows stdout.
+    sys.stdout.buffer.write((value + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+
 def hosted_directory(root, environment):
     # Hosted evidence must not be restored from the Cargo build cache. The
     # runner's own temporary directory is outside that cache. Local native
@@ -191,8 +197,7 @@ def prepare(root, directory, environment, package):
             "invocation.json", "inventory.json", "reporting.toml", "build-inputs.json")},
         "discovery_seconds": elapsed, "prepared_at": time.monotonic()})
     # The shell passes this one quoted argument to the literal Nextest command.
-    sys.stdout.buffer.write(("keld-ci:" + config.as_posix() + "\n").encode("utf-8"))
-    sys.stdout.buffer.flush()
+    emit_shell_value("keld-ci:" + config.as_posix())
     return 0
 
 
@@ -469,7 +474,7 @@ def main():
                 begin(root, directory, environment)
                 # Only publish the identity after exclusive allocation and
                 # complete initialization. A failed begin returns no identity.
-                print(environment["KELD_TIA_HOSTED_INVOCATION"], flush=True)
+                emit_shell_value(environment["KELD_TIA_HOSTED_INVOCATION"])
             elif args.phase == "prepare":
                 # Native discovery failure is not a receipt-I/O failure. Preserve
                 # its exit code so the literal shell loop stops before test run.
@@ -489,7 +494,7 @@ def main():
                 if not fallback.is_file():
                     print("hosted native evidence fallback tool config is unavailable", file=sys.stderr)
                     return 1
-                print("keld-ci:" + fallback.as_posix())
+                emit_shell_value("keld-ci:" + fallback.as_posix())
             return 0
 
     try:
