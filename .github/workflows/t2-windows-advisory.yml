@@ -1,0 +1,76 @@
+# GH-1188 supplemental evidence only; not a required check or device receipt.
+name: T2 Windows advisory
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: t2-windows-advisory-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  supplemental:
+    name: T2 advisory Windows (${{ matrix.lane }})
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.head_ref == 'agent/gh-1188-t2-hosted-advisory-20261210' &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.sha == '159e99955fe2175ed19ab9ad86e0981bcad9ae22'
+    runs-on: windows-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [packet, runtime, wv, host]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "1"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: advisory
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          ref: 42feb516c4e8d6e7f7ce2c091c73e51324a4121f
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.lane == 'packet'
+        with:
+          python-version: "3.15.2"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        if: matrix.lane != 'packet'
+        with:
+          toolchain: 1.99.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: matrix.lane == 'runtime' || matrix.lane == 'host'
+        with:
+          bun-version: "1.4.4"
+          no-cache: true
+      - name: Execute pinned supplemental selectors
+        shell: pwsh
+        env:
+          T2_LANE: ${{ matrix.lane }}
+        run: |
+          & (Join-Path $env:GITHUB_WORKSPACE 'advisory/.github/scripts/t2-windows-advisory.ps1') -Lane $env:T2_LANE
+      - name: Retain advisory logs and receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: t2-advisory-${{ matrix.lane }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/keld-t2-advisory-${{ matrix.lane }}
+          retention-days: 7
+          if-no-files-found: error
