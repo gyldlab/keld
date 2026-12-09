@@ -1,11 +1,15 @@
 """Ordinary advisory observation contracts; no native or gate admission claim."""
 
-import json
 import copy
+import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import ci_validation_observe as observe
 import ci_validation_plan as planner
+from test_ci_validation_execute import write_fixture_receipt
 
 
 def unit(package, platforms):
@@ -28,6 +32,76 @@ class ObservationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             observe.routed_packages(dict(plan, units=plan["units"] + [plan["units"][0]]),
                                     "ubuntu-latest")
+
+    def observe_retained_fixture(self, destination, unavailable=None, *, changed=False):
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
+        plan = {"schema": planner.SCHEMA, "mode": "packages", "router_source": "existing-router",
+                "result_reuse": "unsupported", "units": [unit("alpha", ["ubuntu-latest"])]}
+        root = destination.parent / "checkout"
+        root.mkdir()
+
+        def run(_root, selection, **options):
+            path = options["output"]
+            write_fixture_receipt(path, identity, "alpha")
+            if selection == ["--locked", "--workspace"]:
+                plan_path = path / "plan.json"
+                observe.native.write_json(plan_path, plan)
+                receipt_path = path / "receipt.json"
+                receipt = json.loads(receipt_path.read_bytes())
+                plan_digest = observe.native.digest(plan_path)
+                receipt["artifacts"]["plan.json"] = plan_digest
+                receipt["invocation"].update(platform="ubuntu-latest",
+                                             comparison_plan={"sha256": plan_digest})
+                receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+            return 0
+
+        real_run_packages = observe.run_packages
+
+        def run_packages(*args, **kwargs):
+            status, entries = real_run_packages(*args, **kwargs)
+            self.assertEqual(status, 0)
+            self.assertEqual([entry["package"] for entry in entries], ["alpha"])
+            if unavailable is not None:
+                artifact = destination / unavailable
+                if changed:
+                    # Model an ordinary rewrite of a disposable report.
+                    with artifact.open("ab") as stream:
+                        stream.write(b"\n")
+                else:
+                    artifact.unlink()
+            return status, entries
+
+        with (patch.object(observe.sys, "platform", "linux"),
+              patch.object(observe.native, "candidate", return_value=identity),
+              patch.object(observe.native, "run", side_effect=run),
+              patch.object(observe, "run_packages", side_effect=run_packages)):
+            return observe.observe(root, {}, destination)
+
+    def test_retained_evidence_publishes_advisory_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory).resolve() / "evidence"
+            self.assertEqual(self.observe_retained_fixture(destination), 0)
+            report = json.loads((destination / "observation.json").read_bytes())
+            self.assertTrue(report["advisory_only"])
+            self.assertFalse(report["reuse"]["admissible"])
+            self.assertEqual(report["counts"]["full_passed"], 1)
+            self.assertEqual(report["counts"]["routed_passed"], 1)
+
+    def test_unavailable_retained_evidence_prevents_advisory_report(self):
+        for artifact in ("full/receipt.json", "full/junit.xml",
+                         "packages/alpha/receipt.json", "packages/alpha/junit.xml"):
+            for changed in (False, True):
+                with (self.subTest(artifact=artifact, changed=changed),
+                      tempfile.TemporaryDirectory() as directory):
+                    destination = Path(directory).resolve() / "evidence"
+                    try:
+                        self.observe_retained_fixture(destination, artifact, changed=changed)
+                    except (OSError, ValueError):
+                        refused = True
+                    else:
+                        refused = False
+                    self.assertFalse((destination / "observation.json").exists())
+                    self.assertTrue(refused, "observer must reject unavailable retained evidence")
 
     @staticmethod
     def inventory(case_name="arithmetic", *, filtered=False):

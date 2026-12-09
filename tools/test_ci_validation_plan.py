@@ -299,6 +299,30 @@ class PlanTests(unittest.TestCase):
         self.assertIn("workspace-dependency-closure-changed:owned-test-module", self.reasons(result))
         self.assertIn("dependency-root-guard-missing:owned-test-module:keld-extra", self.reasons(result))
 
+    def test_registry_dependency_does_not_hide_a_local_dependency(self):
+        self.write("crates/extra/Cargo.toml",
+                   '[package]\nname = "keld-extra"\nversion = "0.1.0"\n')
+        registry_id = "registry-dependency"
+        self.metadata["packages"].extend([
+            {"name": "registry-dependency", "id": registry_id,
+             "manifest_path": str(self.root.parent / "registry-dependency/Cargo.toml"),
+             "source": "registry+https://example.invalid/index"},
+            {"name": "keld-extra", "id": "keld-extra",
+             "manifest_path": str(self.root / "crates/extra/Cargo.toml"), "source": None},
+        ])
+        self.metadata["resolve"]["nodes"].extend([
+            {"id": registry_id, "deps": [{"pkg": "keld-extra"}]},
+            {"id": "keld-extra", "deps": []},
+        ])
+        owner_node = next(row for row in self.metadata["resolve"]["nodes"]
+                          if row["id"] == "keld-owner")
+        owner_node["deps"].append({"pkg": registry_id})
+        self.assertEqual(plan.workspace_dependency_closure(self.root, self.metadata, "keld-owner"),
+                         ["keld-extra", "keld-owner"])
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("workspace-dependency-closure-changed:owned-test-module", self.reasons(result))
+
     def test_checkout_external_path_dependency_fails_closed(self):
         external_id = "path+file:///tmp/keld-external#keld-external@0.1.0"
         self.metadata["packages"].append({

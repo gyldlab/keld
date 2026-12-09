@@ -368,6 +368,38 @@ class ExecutionTests(unittest.TestCase):
                           failed["target"]["kind"] / failed["target"]["name"] / "discovery.stderr")
             self.assertEqual(diagnostic.read_bytes(), b"reviewed target is unavailable")
 
+    def test_native_preflight_failure_preserves_status_without_execution(self):
+        value = plan()
+        fallback = value["units"]
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
+        unit = reviewed_unit("alpha")
+        value.update(mode="reviewed-targets", units=[unit], fallback_units=fallback,
+                     precision={"eligible": True, "reasons": [], "units": [unit]},
+                     candidate={"tested_commit": identity["commit"],
+                                "tested_tree": identity["committed_tree"]})
+        for native_code, expected in ((101, 101), (-15, 143)):
+            with self.subTest(native_code=native_code), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                destination = root / "evidence"
+                destination.mkdir()
+                error = b"fixture: native discovery failed"
+                with (patch.object(execute.sys, "platform", "win32"),
+                      patch.object(execute.native, "candidate", return_value=identity),
+                      patch.object(execute.planner, "build_plan", return_value=value),
+                      patch.object(execute.native, "output_path", return_value=None),
+                      patch.object(execute.native, "allocate_output", return_value=destination),
+                      patch.object(execute.subprocess, "run",
+                                   return_value=subprocess.CompletedProcess([], native_code, b"", error)),
+                      patch.object(execute, "run_targets") as run_targets,
+                      patch.object(execute, "run_packages") as run_packages):
+                    status = execute.execute(root, {}, None, local_reviewed_targets=True)
+                self.assertEqual(status, expected)
+                self.assertFalse((destination / "execution.json").exists())
+                self.assertEqual((destination / "preflight/alpha/lib/alpha/discovery.stderr").read_bytes(),
+                                 error)
+                run_targets.assert_not_called()
+                run_packages.assert_not_called()
+
     def test_active_inventory_drift_after_preflight_restarts_full_package_route(self):
         value = plan()
         fallback = value["units"]

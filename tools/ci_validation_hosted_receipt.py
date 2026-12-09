@@ -366,6 +366,15 @@ def check_normalized_dispositions(inventory, result):
     filtered = unique_ids(inventory["filtered"])
     passed = unique_ids(result["passed"])
     skipped = unique_ids(result["reported_skipped"])
+    suites = set(inventory["suite_ids"])
+    case_suites = {binary for rows in (selected, ignored, filtered)
+                   for binary, _ in rows}
+    undiscovered_rows = inventory["undiscovered_suites"]
+    undiscovered = {row["binary_id"] for row in undiscovered_rows}
+    if (not case_suites.issubset(suites) or not undiscovered.issubset(suites)
+            or case_suites & undiscovered or len(undiscovered) != len(undiscovered_rows)
+            or any(row["status"] != "skipped" for row in undiscovered_rows)):
+        raise ValueError("hosted normalized suite membership differs")
     if (selected & ignored or selected & filtered or ignored & filtered
             or passed != selected or not skipped.issubset(ignored | filtered)
             or result["ignored"] != inventory["ignored"]

@@ -306,6 +306,65 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
         self.assertTrue(evidence.exists())
 
+    def assert_recovery_preserved(self, task, checkout, head, record, original, evidence):
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=checkout).stdout.strip(), head)
+        self.assertEqual(evidence.read_text(encoding="utf-8"), "preserve original evidence")
+        self.assertFalse(record.with_suffix(".lock").exists())
+
+    def test_recover_existing_checkout_cleanliness_ignores_display_preference(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.cli(*args, "--apply")
+        ctx = workspace.context(self.root)
+        self.git("config", "status.showUntrackedFiles", "no")
+        ignored = checkout / "target" / "scratch.txt"
+        ignored.parent.mkdir()
+        ignored.write_text("ordinary ignored fixture", encoding="utf-8")
+        for extra in ((), ("--apply",)):
+            with self.subTest(clean=True, apply=bool(extra)):
+                result = json.loads(self.cli(*args, *extra).stdout)
+                self.assertEqual(result["status"], "already-registered")
+                self.assertEqual(ignored.read_text(encoding="utf-8"), "ordinary ignored fixture")
+
+        marker = checkout / "uncommitted.txt"
+        marker.write_text("keep local work", encoding="utf-8")
+        before = self.git("worktree", "list", "--porcelain").stdout
+        for apply in (False, True):
+            with self.subTest(clean=False, apply=apply):
+                try:
+                    with self.assertRaisesRegex(workspace.WorkspaceError, "Existing checkout is changed or dirty"):
+                        workspace.recover(ctx, task["task"], "test-session", head,
+                                          hashlib.sha256(original).hexdigest(), apply)
+                finally:
+                    self.assertEqual(marker.read_text(encoding="utf-8"), "keep local work")
+                    self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, before)
+                    self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+
+    def test_recover_retains_untracked_file_added_during_restore_despite_display_preference(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        ctx = workspace.context(self.root)
+        self.git("config", "status.showUntrackedFiles", "no")
+        original_git = workspace.git
+        marker = checkout / "uncommitted.txt"
+
+        def write_after_creation(cwd, *args, **kwargs):
+            result = original_git(cwd, *args, **kwargs)
+            if args[:2] == ("worktree", "add"):
+                marker.write_text("keep newly created work", encoding="utf-8")
+            return result
+
+        try:
+            with mock.patch.object(workspace, "git", side_effect=write_after_creation):
+                with self.assertRaisesRegex(workspace.WorkspaceError, "Recovery is incomplete"):
+                    workspace.recover(ctx, task["task"], "test-session", head,
+                                      hashlib.sha256(original).hexdigest(), True)
+        finally:
+            self.assertEqual(marker.read_text(encoding="utf-8"), "keep newly created work")
+            self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+        self.cli("check")
+
     def test_recover_retains_checkout_if_git_add_reports_failure_after_creation(self):
         task, checkout, head, record, original, evidence = self.missing_checkout()
         ctx = workspace.context(self.root)
