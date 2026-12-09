@@ -11,7 +11,7 @@ import base64
 import hashlib
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import platform
 import re
 import subprocess
@@ -104,6 +104,7 @@ def tracked_snapshot(directory, record):
     # read/hash race in this evidence boundary.
     digest = hashlib.sha256(snapshot_bytes).hexdigest()
     paths = snapshot.get("paths")
+    windows_paths = record.get("platform") == "windows-latest"
     if (set(snapshot) != {"schema", "candidate", "paths"}
             or snapshot.get("schema") != TRACKED_SCHEMA
             or snapshot.get("candidate") != record["candidate"]
@@ -111,10 +112,8 @@ def tracked_snapshot(directory, record):
             or any(not isinstance(item, str) or not item for item in paths)
             or paths != sorted(set(paths))
             or any(
-                item.startswith(("/", "\\")) or "\x00" in item
-                or PureWindowsPath(item).is_absolute() or PureWindowsPath(item).drive
-                or any(part in ("", ".", "..") for part in Path(item).parts)
-                or any(part in ("", ".", "..") for part in PureWindowsPath(item).parts)
+                "\x00" in item or any(part in ("", ".", "..") for part in item.split("/"))
+                or (windows_paths and (":" in item or "\\" in item))
                 for item in paths
             )
             or record.get("tracked_files_sha256") != digest
@@ -354,7 +353,7 @@ def check_normalized_counts(inventory, result):
 
 
 def check_normalized_dispositions(inventory, result):
-    """Keep normalized advisory case groups consistent with native reconciliation."""
+    """Verify the normalized advisory case groups and return the unique suite census."""
     def unique_ids(rows):
         identities = {(entry["binary_id"], entry["test_name"]) for entry in rows}
         if len(identities) != len(rows):
@@ -366,7 +365,11 @@ def check_normalized_dispositions(inventory, result):
     filtered = unique_ids(inventory["filtered"])
     passed = unique_ids(result["passed"])
     skipped = unique_ids(result["reported_skipped"])
-    suites = set(inventory["suite_ids"])
+    suite_ids = inventory["suite_ids"]
+    if (not isinstance(suite_ids, list) or any(not isinstance(name, str) or not name for name in suite_ids)
+            or len(suite_ids) != len(set(suite_ids))):
+        raise ValueError("hosted normalized suite IDs must be unique strings")
+    suites = set(suite_ids)
     case_suites = {binary for rows in (selected, ignored, filtered)
                    for binary, _ in rows}
     undiscovered_rows = inventory["undiscovered_suites"]
@@ -382,6 +385,7 @@ def check_normalized_dispositions(inventory, result):
             or result["undiscovered_suites"] != inventory["undiscovered_suites"]):
         raise ValueError("hosted normalized case identities differ")
     check_normalized_counts(inventory, result)
+    return suites
 
 
 def logged_execution(text):
@@ -433,13 +437,13 @@ def logged_execution(text):
                 or invocation.get("tracked_files_sha256") != job.get("tracked_files_sha256")
                 or compiler["schema"] != build_inputs.SCHEMA
                 or compiler["reuse"] != {"admissible": False}
-                or set(compiler["suites"]) != set(inventory["suite_ids"])
                 or invocation["route_sha256"] != job["route_sha256"]):
             raise ValueError("hosted package receipt differs from completed job record")
         # The original raw XML is not published in logs. Reconcile the
         # already validated, normalized case identity groups without claiming
         # independent native execution or authenticated origin.
-        check_normalized_dispositions(inventory, result)
+        if set(compiler["suites"]) != check_normalized_dispositions(inventory, result):
+            raise ValueError("hosted compiler suites differ from normalized suite census")
         packages[name] = value
     return {"schema": SCHEMA, "job": job, "packages": packages,
             "origin_authenticated": False, "required_check_authority": False,

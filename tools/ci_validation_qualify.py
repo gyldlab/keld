@@ -170,6 +170,8 @@ def selection(invocation):
             or any(not isinstance(name, str) or not name for name in required_test_cases)):
         raise ValueError("required reader test identities are not canonical")
     reviewed = invocation.get("reviewed_target_inventory")
+    if archive is None and (reviewed is not None or required_test_cases):
+        raise ValueError("reviewed target or required reader qualification requires a fresh target archive")
     if test_cases is not None and reviewed is None:
         raise ValueError("narrowed target receipt has no complete reviewed inventory contract")
     if reviewed is not None:

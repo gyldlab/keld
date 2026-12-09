@@ -15,12 +15,15 @@ import shutil
 import subprocess
 import sys
 
+from ci_validation_receipt import (
+    TARGET_INVENTORY_NEXTTEST_VERSION,
+    TARGET_INVENTORY_PLATFORMS as PLATFORMS,
+    TARGET_INVENTORY_PROFILE,
+    TARGET_INVENTORY_SCHEMA,
+)
+
 SCHEMA = "keld.ci-validation-plan/v4"
 TEST_INPUT_SCHEMA = "keld.rust-test-inputs/v5"
-TARGET_INVENTORY_SCHEMA = "keld.nextest-target-inventory/v1"
-TARGET_INVENTORY_NEXTTEST_VERSION = "0.9.149"
-TARGET_INVENTORY_PROFILE = "ci"
-PLATFORMS = ("ubuntu-latest", "macos-latest", "windows-latest")
 SHA256 = re.compile("[0-9a-f]{64}$")
 IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*\Z")
 TEST_CASE = re.compile(r"[A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*\Z")
@@ -534,14 +537,13 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
     import ci_inputs
 
     extension = validate_contract(contract)
-    if extension is None:
-        return {"eligible": False, "reasons": ["no-reviewed-test-input-contract"], "units": []}
-    failures, units, matched = [], [], []
-    by_path = {path: family for family in extension["families"] for path in family["paths"]}
-    covered = [path for path in changed if path in by_path]
     authority = "tools/ci-inputs.json"
+    families = extension["families"] if extension is not None else []
+    failures, units, matched = [], [], []
+    by_path = {path: family for family in families for path in family["paths"]}
+    covered = [path for path in changed if path in by_path]
     family_ids = set()
-    for family in extension["families"]:
+    for family in families:
         if any(path in family["paths"] for path in changed) or any(
             path != authority
             and path not in family["paths"]
@@ -550,6 +552,25 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
             for path in changed
         ):
             family_ids.add(family["id"])
+    # A removed candidate family still cannot silently drop a base-reviewed source.
+    if family_ids or authority in changed:
+        before, after = _tree(root, candidate["base_commit"]), _tree(root, candidate["tested_commit"])
+        contract_changed = (not _regular(before, authority) or not _regular(after, authority)
+                            or before[authority] != after[authority])
+        base_extension = extension
+        if contract_changed:
+            failures.append("test-input-contract-changed-or-unavailable")
+            base_extension = (validate_contract(ci_inputs.load(root, revision=candidate["base_commit"]))
+                              if _regular(before, authority) else None)
+        changed_paths = set(changed)
+        for family in base_extension["families"] if base_extension else []:
+            if family["ownership"]["status"] == "reviewed" and any(
+                    path in changed_paths and _regular(before, path) and not _regular(after, path)
+                    for path in family["paths"]):
+                raise ValueError("reviewed family source was deleted or changed to a non-regular file: "
+                                 + family["id"])
+    if extension is None:
+        return {"eligible": False, "reasons": ["no-reviewed-test-input-contract"], "units": []}
     if not family_ids:
         return {"eligible": False, "reasons": ["no-matching-test-input"], "units": []}
     if selected.get("input_all") or selected.get("input_router") or selected.get("input_ts"):
@@ -569,12 +590,6 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
                                revision=candidate["tested_commit"])
     if any(active for key, active in other.items() if key.startswith("input_")):
         failures.append("uncovered-rust-or-shared-input")
-    before, after = _tree(root, candidate["base_commit"]), _tree(root, candidate["tested_commit"])
-    # The candidate must not make its own ownership review effective by editing
-    # the registry in the comparison being qualified.
-    if (not _regular(before, authority) or not _regular(after, authority)
-            or before[authority] != after[authority]):
-        failures.append("test-input-contract-changed-or-unavailable")
     for family_id in sorted(family_ids):
         family = next(item for item in extension["families"] if item["id"] == family_id)
         matched.append(family_id)
@@ -586,10 +601,6 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
         )
         if affected and family["ownership"]["status"] != "reviewed":
             failures.append("unresolved-owners:" + family_id)
-        if (affected and family["ownership"]["status"] == "reviewed"
-                and any(_regular(before, path) and not _regular(after, path) for path in affected)):
-            raise ValueError("reviewed family source was deleted or changed to a non-regular file: "
-                             + family_id)
         if affected and any(not _regular(before, path) or not _regular(after, path) for path in affected):
             failures.append("test-input-membership-or-kind:" + family_id)
         exclusions = [*family["paths"], authority]

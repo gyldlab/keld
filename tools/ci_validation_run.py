@@ -23,7 +23,7 @@ import ci_inputs
 
 
 SCHEMA = "keld.ci-validation-receipt/v1"
-NEXTEST_VERSION = "0.9.149"
+NEXTEST_VERSION = ci_validation_receipt.TARGET_INVENTORY_NEXTTEST_VERSION
 TRUSTED_GIT_OBSERVATION = [
     "git", "--no-replace-objects", "-c", "core.trustctime=true", "-c", "core.checkStat=default",
     "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
@@ -79,7 +79,7 @@ def candidate(root: Path) -> dict:
             contents = os.fsencode(os.readlink(path))
             changes.update(b"symlink\0" + hashlib.sha256(contents).digest())
         elif path.is_file():
-            changes.update(b"file\0" + hashlib.sha256(path.read_bytes()).digest())
+            changes.update(b"file\0" + bytes.fromhex(digest(path)))
         else:
             raise ValueError("untracked source is not a regular file or symlink")
     ignored_reader_inputs = sorted(ci_inputs.ignored_reader_inputs(root))

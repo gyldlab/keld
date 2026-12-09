@@ -104,7 +104,30 @@ class QualificationTests(unittest.TestCase):
         native.write_json(directory / "receipt.json", receipt)
         return directory
 
-    def bundle_with_case_filter(self, label, *, identity=None, filtered=False, extra_active=False):
+    @staticmethod
+    def archive_fixture(directory, receipt):
+        # Fixture bytes exercise the receipt contract, not native archive creation.
+        invocation = receipt["invocation"]
+        old_run = invocation["run_command"]
+        reporting = old_run[3:7]
+        args = old_run[7:-1]
+        index = args.index("-E") if "-E" in args else len(args)
+        destination = directory / "target-archive.tar.zst"
+        destination.write_bytes(b"ordinary local archive contract fixture")
+        archive = ["--archive-file", str(destination)]
+        digest = native.digest(destination)
+        invocation["target_archive"] = {
+            "path": destination.name, "selection": args, "sha256": digest,
+            "command": ["cargo", "nextest", "archive", *reporting, *args[:index], *archive],
+        }
+        invocation["list_command"] = ["cargo", "nextest", "list", *reporting,
+                                      *archive, *args[index:], "--message-format", "json"]
+        invocation["run_command"] = ["cargo", "nextest", "run", *reporting,
+                                     *archive, *args[index:], "--no-tests=fail"]
+        receipt["artifacts"][destination.name] = digest
+
+    def bundle_with_case_filter(self, label, *, identity=None, filtered=False, extra_active=False,
+                                archived=True):
         directory = self.root / label
         directory.mkdir()
         specs = [("fixture", "fixture", "lib", "alpha", False),
@@ -192,6 +215,8 @@ class QualificationTests(unittest.TestCase):
                    "artifacts": {name: native.digest(directory / name)
                                  for name in ("inventory.json", "junit.xml", "reporting.toml")},
                    "seconds": {}, "reuse": {"admissible": False}}
+        if filtered and archived:
+            self.archive_fixture(directory, receipt)
         native.write_json(directory / "receipt.json", receipt)
         return directory
 
@@ -291,12 +316,26 @@ class QualificationTests(unittest.TestCase):
                     "family_test_cases": ["alpha"], "family_ignored_test_cases": [],
                     "target_ignored_test_cases": []}
         receipt["invocation"]["reviewed_target_inventory"] = contract
+        self.archive_fixture(target, receipt)
         path.write_text(json.dumps(receipt), encoding="utf-8")
         self.assertEqual(qualify.target_parity(self.root, full, target)["counts"]["target_passed"], 1)
         contract["family_test_cases"] = ["other"]
         path.write_text(json.dumps(receipt), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "case disposition"):
             qualify.target_parity(self.root, full, target)
+
+    def test_reviewed_target_and_required_reader_selection_require_archive(self):
+        reviewed = self.bundle_with_case_filter("nonarchive-filter", filtered=True, archived=False)
+        invocation = qualify.read_json(reviewed / "receipt.json")["invocation"]
+        with self.assertRaisesRegex(ValueError, "requires a fresh target archive"):
+            qualify.selection(invocation)
+
+        ordinary = self.bundle("nonarchive-ordinary", lib=True)
+        invocation = qualify.read_json(ordinary / "receipt.json")["invocation"]
+        self.assertEqual(qualify.selection(invocation)["required_test_cases"], [])
+        invocation["required_test_cases"] = ["alpha"]
+        with self.assertRaisesRegex(ValueError, "requires a fresh target archive"):
+            qualify.selection(invocation)
 
     def test_exact_fresh_test_case_projection(self):
         full = self.bundle_with_case_filter("full")

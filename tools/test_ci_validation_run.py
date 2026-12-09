@@ -273,6 +273,23 @@ class ValidationRunProcessTests(unittest.TestCase):
         self.assertEqual(identity["commit"], expected)
         self.assertFalse(identity["dirty"])
 
+    def test_candidate_streams_untracked_source_and_hashes_changed_bytes(self):
+        untracked = self.root / "note.txt"
+        untracked.write_bytes(b"first contents")
+        original_read = Path.read_bytes
+
+        def refuse_full_file_read(path):
+            self.assertNotEqual(path, untracked, "untracked source was read into one bytes object")
+            return original_read(path)
+
+        with (patch.dict(os.environ, self.env, clear=True),
+              patch.object(Path, "read_bytes", refuse_full_file_read)):
+            first = native_runner.candidate(self.root)
+            untracked.write_bytes(b"other contents")
+            second = native_runner.candidate(self.root)
+        self.assertTrue(first["dirty"])
+        self.assertNotEqual(first["working_changes_sha256"], second["working_changes_sha256"])
+
     def test_checkout_path_retains_literal_carriage_returns(self):
         for name in ("checkout\rpart", "checkout\r"):
             with self.subTest(name=name):

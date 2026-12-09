@@ -94,15 +94,15 @@ class ExecutionTests(unittest.TestCase):
                                                               files["junit.xml"], 0)}
             execute.native.write_json(directory / "receipt.json", receipt)
             reads = {directory / name: 0 for name in ("inventory.json", "junit.xml")}
-            original_read = Path.read_bytes
+            original_open = Path.open
 
-            def read_once(path):
+            def open_once(path, *args, **kwargs):
                 if path in reads:
                     reads[path] += 1
                     self.assertEqual(reads[path], 1, f"report reopened: {path.name}")
-                return original_read(path)
+                return original_open(path, *args, **kwargs)
 
-            with patch.object(Path, "read_bytes", read_once):
+            with patch.object(Path, "open", open_once):
                 actual, projection, details = execute.completed_details(
                     directory, identity, allow_empty=False)
             self.assertEqual(set(reads.values()), {1})
@@ -377,26 +377,39 @@ class ExecutionTests(unittest.TestCase):
                      precision={"eligible": True, "reasons": [], "units": [unit]},
                      candidate={"tested_commit": identity["commit"],
                                 "tested_tree": identity["committed_tree"]})
-        for native_code, expected in ((101, 101), (-15, 143)):
-            with self.subTest(native_code=native_code), tempfile.TemporaryDirectory() as temporary:
+        for native_code, expected, changes_checkout in ((101, 101, False), (-15, 143, False),
+                                                        (101, 101, True), (0, None, True)):
+            with (self.subTest(native_code=native_code, changes_checkout=changes_checkout),
+                  tempfile.TemporaryDirectory() as temporary):
                 root = Path(temporary)
                 destination = root / "evidence"
                 destination.mkdir()
                 error = b"fixture: native discovery failed"
+                observed_identity = identity
+
+                def discover(*args, **kwargs):
+                    nonlocal observed_identity
+                    if changes_checkout:
+                        observed_identity = dict(identity, dirty=True)
+                    return subprocess.CompletedProcess([], native_code, b"", error)
+
                 with (patch.object(execute.sys, "platform", "win32"),
-                      patch.object(execute.native, "candidate", return_value=identity),
+                      patch.object(execute.native, "candidate", side_effect=lambda _: observed_identity),
                       patch.object(execute.planner, "build_plan", return_value=value),
                       patch.object(execute.native, "output_path", return_value=None),
                       patch.object(execute.native, "allocate_output", return_value=destination),
-                      patch.object(execute.subprocess, "run",
-                                   return_value=subprocess.CompletedProcess([], native_code, b"", error)),
+                      patch.object(execute.subprocess, "run", side_effect=discover),
                       patch.object(execute, "run_targets") as run_targets,
                       patch.object(execute, "run_packages") as run_packages):
-                    status = execute.execute(root, {}, None, local_reviewed_targets=True)
-                self.assertEqual(status, expected)
+                    if expected is None:
+                        with self.assertRaisesRegex(ValueError, "candidate changed during"):
+                            execute.execute(root, {}, None, local_reviewed_targets=True)
+                    else:
+                        self.assertEqual(execute.execute(root, {}, None, local_reviewed_targets=True),
+                                         expected)
+                        diagnostic = destination / "preflight/alpha/lib/alpha/discovery.stderr"
+                        self.assertEqual(diagnostic.read_bytes(), error)
                 self.assertFalse((destination / "execution.json").exists())
-                self.assertEqual((destination / "preflight/alpha/lib/alpha/discovery.stderr").read_bytes(),
-                                 error)
                 run_targets.assert_not_called()
                 run_packages.assert_not_called()
 
@@ -446,6 +459,55 @@ class ExecutionTests(unittest.TestCase):
                             "target-inventory-changed-before-execution:" + unit["id"]])
                         self.assertEqual([row["package"] for row in report["packages"]], ["beta", "alpha"])
                 self.assertIn("--lib", calls[0])
+
+    def test_late_active_drift_cannot_hide_missing_reader_in_full_package_receipt(self):
+        value = plan()
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
+        platform = "windows-latest"
+        first, later = reviewed_unit("alpha"), reviewed_unit("beta")
+        reader_case = "module::reader"
+        later["test_cases"][platform].append(reader_case)
+        later["required_test_cases"] = {platform: [reader_case]}
+        full_inventory = single_case_inventory("beta")
+        full_inventory["test-count"] += 1
+        full_inventory["rust-suites"]["beta"]["testcases"][reader_case] = {
+            "kind": "test", "ignored": False, "filter-match": {"status": "matches"},
+        }
+        later["target_inventory"]["platforms"][platform] = execute.outcomes.target_inventory(
+            full_inventory, package="beta", target=later["target"], platform=platform,
+            nextest_version=execute.native.NEXTEST_VERSION)
+        units = [first, later]
+        value.update(mode="reviewed-targets", units=units, fallback_units=value["units"],
+                     precision={"eligible": True, "reasons": [], "units": units},
+                     candidate={"tested_commit": identity["commit"],
+                                "tested_tree": identity["committed_tree"]})
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / "evidence"
+            destination.mkdir()
+            calls = []
+
+            def run(root, selection, **options):
+                calls.append(selection)
+                if "--lib" in selection:
+                    raise execute.native.TargetInventoryMismatch("active case set changed")
+                # The ordinary full package ran its sibling successfully, but
+                # no longer lists the reader that was active at plan preflight.
+                write_fixture_receipt(options["output"], identity, selection[2])
+                return 0
+
+            with (patch.object(execute.sys, "platform", "win32"),
+                  patch.object(execute.native, "candidate", return_value=identity),
+                  patch.object(execute.planner, "build_plan", return_value=value),
+                  patch.object(execute.native, "output_path", return_value=None),
+                  patch.object(execute.native, "allocate_output", return_value=destination),
+                  patch.object(execute, "preflight_reviewed_targets", return_value=([], None, False)),
+                  patch.object(execute.native, "run", side_effect=run)):
+                with self.assertRaisesRegex(ValueError, "required-reader-test-not-active:module::reader"):
+                    execute.execute(root, {}, None, local_reviewed_targets=True)
+            self.assertEqual(calls, [["--locked", "-p", "alpha", "--lib", "-E",
+                                      "(test(=module::case))"], ["--locked", "-p", "beta"]])
+            self.assertFalse((destination / "execution.json").exists())
 
     def test_completed_execution_rechecks_earlier_receipts_and_artifacts(self):
         identity = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
