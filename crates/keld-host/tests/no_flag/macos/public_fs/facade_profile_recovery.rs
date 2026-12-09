@@ -10,8 +10,7 @@ use crate::support::recovery_cycle::RecoveryGeneration;
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::process::CommandExt as _;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 #[test]
 fn schema_four_legacy_recovery_freezes_policy_and_windowless_ready() {
@@ -29,27 +28,11 @@ fn schema_four_legacy_recovery_freezes_policy_and_windowless_ready() {
     let host_pid = child.id();
     let _lease = child.stdin.take().expect("retain dev lease");
     let mut cleanup = ShippingLaunchCleanup::new(child);
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        recover(&fixture, host_pid, &mut cleanup)
-    }));
-    if result.is_err() {
-        let _ = cleanup.cli.as_mut().expect("failed Host").kill();
-    }
+    // The cleanup owner reaps the Host on unwind; do not obscure a recovery panic
+    // by waiting a second time for captured output on that path.
+    let (g1, g2, guardian) = recover(&fixture, host_pid, &mut cleanup);
     let output = wait_child_output(cleanup.cli.take().expect("Host capture"), EVENT_DEADLINE);
-    eprintln!("KEL78_SCHEMA4_RECOVERY_OUTPUT {output:?}");
-    if let Err(failure) = result {
-        resume_unwind(failure);
-    }
-    let (g1, g2, guardian) = result.expect("observed recovery");
-    assert!(output.status.success(), "{output:?}");
-    let stderr = String::from_utf8(output.stderr).expect("Host stderr");
-    assert_eq!(
-        stderr
-            .matches("legacy — zero-authority claim forfeited")
-            .count(),
-        1,
-        "{stderr}"
-    );
+    assert_recovery_exit(&output);
     for pid in [g1, g2, guardian, host_pid] {
         await_process_gone(pid);
     }
@@ -60,6 +43,48 @@ fn schema_four_legacy_recovery_freezes_policy_and_windowless_ready() {
     eprintln!(
         "KEL78_SCHEMA4_RECOVERY_PASS g1={g1} g2={g2} guardian={guardian} one_ready_each=true zero_native_windows=true stale_token_refused=true original_grants=true cleanup=true"
     );
+}
+
+fn assert_recovery_exit(output: &Output) {
+    assert!(
+        output.status.success(),
+        "recovery Host exited {} (stdout_bytes={}, stderr_bytes={})",
+        output.status,
+        output.stdout.len(),
+        output.stderr.len(),
+    );
+    let stderr = std::str::from_utf8(&output.stderr).expect("Host stderr must be UTF-8");
+    assert_eq!(
+        stderr
+            .matches("legacy — zero-authority claim forfeited")
+            .count(),
+        1,
+        "expected one Legacy diagnostic (stderr_bytes={})",
+        stderr.len(),
+    );
+}
+
+#[test]
+fn recovery_exit_diagnostics_keep_raw_host_output_out_of_failures() {
+    use std::os::unix::process::ExitStatusExt as _;
+    for (exit, reason) in [
+        (1, "recovery Host exited"),
+        (0, "expected one Legacy diagnostic"),
+    ] {
+        let output = Output {
+            status: std::process::ExitStatus::from_raw(exit << 8),
+            stdout: b"fixture stdout content".repeat(512),
+            stderr: b"fixture stderr content".repeat(512),
+        };
+        let failure = std::panic::catch_unwind(|| assert_recovery_exit(&output))
+            .expect_err("invalid fixture exit must fail")
+            .downcast::<String>()
+            .expect("formatted diagnostic");
+        assert!(failure.contains(reason), "{failure}");
+        assert!(!failure.contains("fixture stdout content"));
+        assert!(!failure.contains("fixture stderr content"));
+        assert!(failure.len() < 256);
+    }
 }
 
 fn recover(

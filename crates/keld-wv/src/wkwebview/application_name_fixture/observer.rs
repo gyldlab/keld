@@ -1,9 +1,10 @@
 //! Owned loopback observer for trusted inert pages; no product IPC or authority.
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::{Read as _, Write as _};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::mpsc;
+use std::io::{self, Read as _, Write as _};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,15 @@ pub(super) struct UaObservation {
 }
 impl UaObservation {
     pub(super) fn new(wake: EventLoopProxy<WkUserEvent>) -> Result<Self, WvError> {
+        Self::start(Instant::now() + Duration::from_secs(20), move || {
+            let _ = wake.send_event(WkUserEvent::ApplicationNameFixtureWake);
+        })
+    }
+    fn start(deadline: Instant, wake: impl Fn() + Send + 'static) -> Result<Self, WvError> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .map_err(|error| failure(error.to_string()))?;
+        listener
+            .set_nonblocking(true)
             .map_err(|error| failure(error.to_string()))?;
         let address = listener
             .local_addr()
@@ -36,16 +45,18 @@ impl UaObservation {
             });
         let root = format!("http://{address}/{prefix}");
         let (outgoing, incoming) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::clone(&stop);
         let worker = std::thread::Builder::new()
             .name(String::from("keld-ua-fixture-observer"))
             .spawn(move || {
                 for _ in 0..2 {
-                    let result = receive(&listener, &prefix);
+                    let result = receive(&listener, &prefix, deadline, &stopping);
                     let terminal = result.is_err();
                     if outgoing.send(result).is_err() {
                         break;
                     }
-                    let _ = wake.send_event(WkUserEvent::ApplicationNameFixtureWake);
+                    wake();
                     if terminal {
                         break;
                     }
@@ -53,12 +64,12 @@ impl UaObservation {
             })
             .map_err(|error| failure(error.to_string()))?;
         Ok(Self {
-            deadline: Instant::now() + Duration::from_secs(20),
+            deadline,
             root,
             incoming,
             rows: BTreeMap::new(),
             server: Server {
-                address,
+                stop,
                 worker: Some(worker),
             },
         })
@@ -101,7 +112,7 @@ impl UaObservation {
 }
 
 struct Server {
-    address: SocketAddr,
+    stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 impl Server {
@@ -109,11 +120,10 @@ impl Server {
         let Some(worker) = self.worker.take() else {
             return Ok(());
         };
-        // Wake a blocked accept on failure/timeout. This is fixture-owned
-        // cancellation, never a product cleanup or native quiescence receipt.
-        if !worker.is_finished() {
-            let _ = TcpStream::connect_timeout(&self.address, Duration::from_secs(1));
-        }
+        // Every socket operation is nonblocking; unpark also interrupts the
+        // readiness backoff if a view fails before the shared deadline.
+        self.stop.store(true, Ordering::Release);
+        worker.thread().unpark();
         worker
             .join()
             .map_err(|_| failure("owned UA observer thread panicked"))
@@ -125,13 +135,43 @@ impl Drop for Server {
     }
 }
 
-fn receive(listener: &TcpListener, prefix: &str) -> Result<Value, String> {
-    let (mut stream, peer) = listener.accept().map_err(|error| error.to_string())?;
+fn io_until<T>(
+    deadline: Instant,
+    stop: &AtomicBool,
+    mut attempt: impl FnMut() -> io::Result<T>,
+) -> Result<T, String> {
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return Err(String::from("observer cancelled"));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(String::from("observer deadline expired"));
+        }
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                // Back off only on kernel readiness; cancellation wakes this park.
+                std::thread::park_timeout(remaining.min(Duration::from_millis(10)));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+fn receive(
+    listener: &TcpListener,
+    prefix: &str,
+    deadline: Instant,
+    stop: &AtomicBool,
+) -> Result<Value, String> {
+    let (mut stream, peer) = io_until(deadline, stop, || listener.accept())?;
     if !peer.ip().is_loopback() {
         return Err(String::from("non-loopback observer peer"));
     }
     stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_nonblocking(true)
         .map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
     while !bytes.ends_with(b"\r\n\r\n") {
@@ -139,7 +179,8 @@ fn receive(listener: &TcpListener, prefix: &str) -> Result<Value, String> {
             return Err(String::from("observer request exceeds12KiB"));
         }
         let mut byte = [0_u8; 1];
-        if stream.read(&mut byte).map_err(|error| error.to_string())? != 1 {
+        let read_deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+        if io_until(read_deadline, stop, || stream.read(&mut byte))? != 1 {
             return Err(String::from("incomplete observer request"));
         }
         bytes.push(byte[0]);
@@ -185,8 +226,17 @@ fn receive(listener: &TcpListener, prefix: &str) -> Result<Value, String> {
     if navigator.is_empty() || navigator.len() > 4096 || navigator != header {
         return Err(String::from("actual HTTP and navigator UA disagree"));
     }
-    stream
-        .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-        .map_err(|error| error.to_string())?;
+    let mut response =
+        &b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..];
+    while !response.is_empty() {
+        let n = io_until(deadline, stop, || stream.write(response))?;
+        if n == 0 {
+            return Err(String::from("incomplete observer response"));
+        }
+        response = &response[n..];
+    }
     Ok(json!({"path":path,"navigator_user_agent":navigator,"http_user_agent":header}))
 }
+
+#[cfg(test)]
+mod tests;

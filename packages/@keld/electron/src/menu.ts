@@ -84,12 +84,13 @@ function booleanValue(value: unknown, field: string): boolean {
     ? value
     : invalid(`menu ${field} must be boolean`);
 }
+const MAX_MENU_NODES = 256;
 interface BuildState {
   seen: Set<object>;
   nodes: number;
 }
 function existing(item: MenuItem, build: BuildState, depth: number): MenuItem {
-  if (++build.nodes > 256 || depth > 8)
+  if (++build.nodes > MAX_MENU_NODES || depth > 8)
     return invalid("menu exceeds node/depth bounds");
   if (build.seen.has(item))
     return invalid("MenuItem sharing or cycles are unsupported");
@@ -117,7 +118,7 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
     for (const item of children(input as Menu)) existing(item, build, depth);
     return input as Menu;
   }
-  let descriptors: PropertyDescriptorMap;
+  const values: unknown[] = [];
   try {
     if (
       !Array.isArray(input) ||
@@ -127,37 +128,42 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
     if (build.seen.has(input))
       return invalid("menu array sharing or cycles are unsupported");
     build.seen.add(input);
-    descriptors = Object.getOwnPropertyDescriptors(
+    const length: unknown = Object.getOwnPropertyDescriptor(
       input,
-    ) as unknown as PropertyDescriptorMap;
+      "length",
+    )?.value;
+    if (
+      typeof length !== "number" ||
+      !Number.isSafeInteger(length) ||
+      length < 0 ||
+      length > MAX_MENU_NODES - build.nodes
+    )
+      return invalid("menu exceeds node bound");
+    if (depth > 8 && length !== 0) return invalid("menu exceeds depth bound");
+    const keys = Reflect.ownKeys(input);
+    if (
+      keys.length > length + 1 ||
+      keys.some(
+        (key) =>
+          key !== "length" &&
+          (typeof key !== "string" ||
+            !/^(0|[1-9]\d*)$/.test(key) ||
+            Number(key) >= length),
+      )
+    )
+      return invalid("menu array has an unsupported own key");
+    for (let index = 0; index < length; index++) {
+      const descriptor = Object.getOwnPropertyDescriptor(input, String(index));
+      if (!descriptor || !("value" in descriptor) || !descriptor.enumerable)
+        return invalid("menu array has a hole or accessor");
+      values.push(descriptor.value);
+    }
   } catch (error) {
     if (error instanceof MenuTemplateError) throw error;
     return invalid("menu array cannot be inspected");
   }
-  const length: unknown = descriptors.length?.value;
-  if (
-    typeof length !== "number" ||
-    !Number.isSafeInteger(length) ||
-    length < 0 ||
-    length > 256
-  )
-    return invalid("menu exceeds node bound");
-  if (depth > 8 && length !== 0) return invalid("menu exceeds depth bound");
-  for (const key of Reflect.ownKeys(descriptors)) {
-    if (
-      key !== "length" &&
-      (typeof key !== "string" ||
-        !/^(0|[1-9]\d*)$/.test(key) ||
-        Number(key) >= length)
-    )
-      return invalid("menu array has an unsupported own key");
-  }
   const result: MenuItem[] = [];
-  for (let index = 0; index < length; index++) {
-    const descriptor = descriptors[String(index)];
-    if (!descriptor || !("value" in descriptor) || !descriptor.enumerable)
-      return invalid("menu array has a hole or accessor");
-    const value: unknown = descriptor.value;
+  for (const value of values) {
     if (
       value !== null &&
       typeof value === "object" &&
@@ -166,7 +172,8 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
       result.push(existing(value as MenuItem, build, depth));
       continue;
     }
-    if (++build.nodes > 256) return invalid("menu exceeds node bound");
+    if (++build.nodes > MAX_MENU_NODES)
+      return invalid("menu exceeds node bound");
     if (value === null || typeof value !== "object")
       return invalid("menu item must be a plain options object");
     let fields: PropertyDescriptorMap;

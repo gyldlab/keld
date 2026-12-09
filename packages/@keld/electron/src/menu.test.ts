@@ -205,6 +205,51 @@ test("GH480 malformed options, prototype forgery, sharing, depth and count fail 
   ).toHaveLength(256);
 });
 
+test("GH480 rejects an over-budget array before enumerating its items", () => {
+  for (const [length, nested] of [
+    [257, false],
+    [256, true],
+  ] as const) {
+    let enumerations = 0;
+    const template = new Proxy(
+      Array.from({ length }, () => ({ label: "Item" })),
+      {
+        ownKeys(target) {
+          enumerations++;
+          return Reflect.ownKeys(target);
+        },
+      },
+    );
+    expect(() =>
+      Menu.buildFromTemplate(nested ? [{ submenu: template }] : template),
+    ).toThrow(MenuTemplateError);
+    expect(enumerations).toBe(0);
+  }
+});
+
+test("GH480 accepts the exact remaining budget and reads only data entries", () => {
+  const items = Array.from({ length: 255 }, () => ({ label: "Item" }));
+  expect(
+    Menu.buildFromTemplate([{ submenu: items }]).items[0]!.submenu!.items,
+  ).toHaveLength(255);
+
+  let reads = 0;
+  const accessor = Object.defineProperty([{}], "0", {
+    enumerable: true,
+    get() {
+      reads++;
+      return {};
+    },
+  });
+  for (const input of [
+    accessor,
+    Object.defineProperty([{}], "0", { enumerable: false }),
+    Object.assign([{}], { [Symbol("extra")]: true }),
+  ])
+    expect(() => Menu.buildFromTemplate(input)).toThrow(MenuTemplateError);
+  expect(reads).toBe(0);
+});
+
 test("GH480 empty terminal submenu does not add a menu node", () => {
   const nest = (leaf: MenuItemConstructorOptions | MenuItem) => {
     let item = leaf;
