@@ -24,6 +24,7 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
+import ci_validation_partitions as partitions
 import ci_validation_run as native_runner
 import ci_validation_receipt as receipt_tools
 import ci_validation_execute as execution
@@ -123,6 +124,84 @@ if args[1] == "run":
     sys.exit(scenario["run_exit"])
 sys.exit(95)
 '''
+
+
+class EvidenceAllocationTests(unittest.TestCase):
+    """Exercise real Git ignore rules and filesystem allocation on every OS."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="keld-evidence-allocation-")
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name).resolve()
+        self.root = self.directory / "checkout"
+        self.root.mkdir()
+        self.enterContext(patch.dict(os.environ))
+        for name in subprocess.check_output(
+                ["git", "rev-parse", "--local-env-vars"], cwd=self.root, text=True).splitlines():
+            os.environ.pop(name, None)
+        os.environ.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        for args in (("init", "-q", "--object-format=sha1"),
+                     ("config", "maintenance.auto", "false"),
+                     ("config", "user.name", "allocation fixture"),
+                     ("config", "user.email", "fixture@example.invalid"),
+                     ("config", "commit.gpgsign", "false")):
+            self.git(*args)
+        (self.root / ".gitignore").write_text(
+            "/target/\n/valid/\n/evidence/*\n!/evidence/reporting.toml\n",
+            encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "allocation fixture")
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+    def test_shared_allocator_refuses_child_only_ignore(self):
+        output = self.root / "evidence"
+        # The absent-directory hint is insufficient: the actual leaf is not ignored.
+        self.assertEqual(native_runner.output_path(self.root, output), output)
+        with self.assertRaisesRegex(ValueError, "must be Git-ignored"):
+            native_runner.allocate_output(self.root, output)
+        self.assertFalse(output.exists())
+
+    def test_partition_refuses_child_only_ignore_before_native_preparation(self):
+        output = self.root / "evidence"
+        calls = []
+        original_run = subprocess.run
+
+        def observe_native(command, *args, **kwargs):
+            if command[0] != "cargo":
+                return original_run(command, *args, **kwargs)
+            calls.append(command[1:])
+            if command[1:] == ["nextest", "--version"]:
+                return subprocess.CompletedProcess(command, 0, stdout=MOCK_VERSION + "\n")
+            # Record attempted preparation without launching Cargo or building.
+            return subprocess.CompletedProcess(command, 97)
+
+        refusal = None
+        with patch.object(subprocess, "run", side_effect=observe_native):
+            try:
+                partitions.run(self.root, ["--locked", "-p", "fixture"], 2, output)
+            except ValueError as error:
+                refusal = str(error)
+        self.assertEqual(calls, [["nextest", "--version"]])
+        self.assertFalse(output.exists())
+        self.assertIn("must be Git-ignored", refusal or "")
+
+    def test_shared_allocator_preserves_fresh_ignored_default_and_external_outputs(self):
+        for requested in (self.root / "valid", None, self.directory / "external"):
+            with self.subTest(requested=requested):
+                output = native_runner.allocate_output(self.root, requested)
+                if requested is None:
+                    self.assertEqual(output.parent, self.root / "target" / "ci-validation")
+                else:
+                    self.assertEqual(output, requested)
+                self.assertTrue(output.is_dir())
+                self.assertEqual(list(output.iterdir()), [])
+                sentinel = output / "retained"
+                sentinel.write_bytes(b"existing evidence")
+                with self.assertRaises(FileExistsError):
+                    native_runner.allocate_output(self.root, output)
+                self.assertEqual(sentinel.read_bytes(), b"existing evidence")
 
 
 @unittest.skipIf(os.name == "nt", "POSIX fake executable launchers; native Windows is separately qualified")

@@ -222,6 +222,38 @@ class QualificationTests(unittest.TestCase):
         self.assertIn("scope", observed["observed_differences"])
         self.assertFalse(observed["reuse"]["admissible"])
 
+    def test_prepared_selection_rejects_serial_but_preserves_ordinary_modes(self):
+        directory = self.bundle("ordinary-selection", lib=True)
+        ordinary = qualify.read_json(directory / "receipt.json")["invocation"]
+        serial_flags = ["--test-threads", "1", "--retries", "0", "--status-level", "pass"]
+        expected = qualify.selection(ordinary)
+        self.assertEqual(expected["package"], "fixture")
+        self.assertEqual(expected["target"], {"kind": "lib", "name": "*"})
+        self.assertFalse(expected["serial"])
+        ordinary_serial = dict(ordinary, run_command=[
+            *ordinary["run_command"][:-1], *serial_flags, "--no-tests=fail"])
+        self.assertEqual(qualify.selection(ordinary_serial), dict(expected, serial=True))
+
+        # Otherwise valid fresh-build-once command shape; only scheduling differs.
+        reporting = ["--profile", "ci", "--tool-config-file",
+                     "keld-ci:" + str(directory / "reporting.toml")]
+        metadata = ["--cargo-metadata", str(directory / "cargo-metadata.json")]
+        binaries = ["--binaries-metadata", str(directory / "binaries.json")]
+        prepared = dict(ordinary, build_input_observation=True, preparation={
+            "mode": "fresh-build-once",
+            "selection": ["--locked", "-p", "fixture", "--lib"],
+            "metadata_command": ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"],
+            "build_command": ["cargo", "nextest", "list", *reporting,
+                              "--locked", "-p", "fixture", "--lib", *metadata,
+                              "--list-type", "binaries-only", "--message-format", "json"],
+        }, list_command=["cargo", "nextest", "list", *reporting, *metadata, *binaries,
+                         "--message-format", "json"],
+            run_command=["cargo", "nextest", "run", *reporting, *metadata, *binaries, "--no-tests=fail"])
+        self.assertEqual(qualify.selection(prepared), expected)
+        prepared["run_command"][-1:-1] = serial_flags
+        with self.assertRaisesRegex(ValueError, "unsupported fresh preparation selection"):
+            qualify.selection(prepared)
+
     def test_serial_archive_command_shape(self):
         # Command-shape fixture only: no claim of a completed native archive.
         directory = self.bundle("archive-shape", lib=True)

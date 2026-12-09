@@ -119,14 +119,23 @@ def announce_receipt(path: Path) -> None:
 
 
 def allocate_output(root: Path, requested: Path | None) -> Path:
+    """Exclusively create and validate the actual evidence directory."""
     if requested is not None:
         destination = requested if requested.is_absolute() else root / requested
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.mkdir()
-        return destination.resolve()
-    parent = root / "target" / "ci-validation"
-    parent.mkdir(parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(prefix="run-", dir=parent)).resolve()
+    else:
+        parent = root / "target" / "ci-validation"
+        parent.mkdir(parents=True, exist_ok=True)
+        destination = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
+    try:
+        canonical = destination.resolve()
+        output_path(root.resolve(), canonical, allocated=True)
+    except (OSError, ValueError):
+        with suppress(OSError):
+            destination.rmdir()  # Only the newly allocated, still-empty leaf.
+        raise
+    return canonical
 
 
 def preserve_native_failure(destination: Path, phase: str, code: int) -> int:
@@ -278,12 +287,6 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
     if xvfb and sys.platform != "linux":
         raise ValueError("xvfb execution is supported only on Linux")
     destination = allocate_output(root, output)
-    try:
-        output_path(root, destination, allocated=True)
-    except (OSError, ValueError):
-        with suppress(OSError):
-            destination.rmdir()  # Only the newly allocated, still-empty leaf.
-        raise
     plan_hash = None
     if observed_plan is not None:
         write_json(destination / "plan.json", observed_plan)
