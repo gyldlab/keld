@@ -445,6 +445,8 @@ The design itself changes no budget. A native role can add a process, memory, wa
 - **Impact:** T9b–T9g remain planning-only while this spec is draft.
 - **Check:** architecture/config current-versus-target text, declaration and effect contract
   receive exact-head independent review; required document gates pass before promotion.
+  The independent approval artifact must record the final reviewed commit SHA.
+  If the candidate SHA changes, obtain independent approval for the new SHA.
   Reconcile current-versus-target wording in the engineering decision log and the
   existing KEL-75 role spec without replacing historical evidence. Record the contract
   owners’ disposition of the differing `KELD-WV-011` meanings in this draft and GH-1095
