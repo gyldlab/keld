@@ -3,6 +3,7 @@
 //! The host-death Job owner retains both Job handles and alone clears kill-on-close
 //! after a settled census. Observe never terminates or creates an updater release proof.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::time::{Duration, Instant};
@@ -264,7 +265,7 @@ fn census(
         snapshots = snapshots.saturating_add(1);
         let snapshot = snapshot_ids()?;
         let mut clean = snapshot.is_settled();
-        let mut family = 0_u32;
+        let mut family_members = BTreeMap::new();
         let mut terminating = Vec::new();
         let mut waiting = None;
         for process_id in snapshot.ids {
@@ -297,7 +298,9 @@ fn census(
                 in_family |= process_in_job(raw, job, "host-death census family membership")?;
             }
             if in_family {
-                family = family.saturating_add(1);
+                // Retain the verified process object, not just its reusable ID.
+                // Windows cannot reuse its ID while this handle remains open.
+                family_members.insert(process_id, member);
                 continue;
             }
             clean = false;
@@ -330,11 +333,28 @@ fn census(
         }
         check_deadline(deadline, snapshots)?;
         if clean {
-            return Ok(CensusCounts {
-                family,
-                terminated,
-                snapshots,
-            });
+            snapshots = snapshots.saturating_add(1);
+            let confirmation = snapshot_ids()?;
+            // The original enumeration predates member classification. An
+            // exited member's ID may have been reused inside the same Job.
+            // Require every final ID to name the host or a retained, verified
+            // family object. Family exits are harmless; unknown IDs require
+            // another classification round. The final query is the observation,
+            // not a future admission lease.
+            let confirmed = confirmation.is_settled()
+                && confirmation
+                    .ids
+                    .iter()
+                    .all(|pid| *pid == own_process_id || family_members.contains_key(pid));
+            check_deadline(deadline, snapshots)?;
+            if confirmed {
+                return Ok(CensusCounts {
+                    family: confirmation.assigned
+                        - u32::from(confirmation.ids.contains(&own_process_id)),
+                    terminated,
+                    snapshots,
+                });
+            }
         }
         wait_to_retake(policy, waiting.as_ref(), deadline, snapshots)?;
     }
