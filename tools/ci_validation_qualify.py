@@ -105,7 +105,7 @@ def selection(invocation):
     if "preparation" in invocation:
         preparation = invocation["preparation"]
         if (not isinstance(preparation, dict)
-                or preparation.get("mode") != "fresh-build-once" or prefix
+                or preparation.get("mode") != "fresh-build-once" or prefix or serial
                 or invocation.get("build_input_observation") is not True
                 or not native.build_once_selection(preparation["selection"])
                 or len(args) != 4 or args[0] != "--cargo-metadata" or args[2] != "--binaries-metadata"):

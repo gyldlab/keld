@@ -391,6 +391,7 @@ jobs:
             python_command=python
           fi
           "$python_command" -B tools/test_ci_validation_native.py
+          "$python_command" -B tools/test_ci_validation_build_inputs.py -v
       - name: Real Linux foreign-owner refusal (KEL-167)
         if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
         shell: bash
