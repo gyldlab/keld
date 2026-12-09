@@ -1,8 +1,10 @@
 """Real Git/process contracts for the local-only agent workspace."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import hashlib
+import signal
 import socket
 import subprocess
 import sys
@@ -230,6 +232,193 @@ class WorkspaceTests(unittest.TestCase):
     def recovery_args(self, task, head, original):
         return ("recover", task["task"], "--session", "test-session",
                 "--expected-head", head, "--record-sha256", hashlib.sha256(original).hexdigest())
+
+    @contextmanager
+    def paused_child(self, command, env=None):
+        # The child announces its exact operation boundary, not a guessed delay.
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(20)
+            process = subprocess.Popen(command(listener.getsockname()[1]), cwd=self.root,
+                                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                connection, _ = listener.accept()
+                with connection:
+                    connection.settimeout(20)
+                    self.assertEqual(connection.recv(1), b"R")
+                    yield process, connection
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.communicate(timeout=20)
+
+    def paused_recovery(self, args, phase):
+        # All Git operations and lock acquisition are real. Instrument only
+        # the boundary around the existing worktree-add call in the child.
+        script = """
+import socket, sys
+sys.path.insert(0, sys.argv[1])
+import workspace
+port, phase = int(sys.argv[2]), sys.argv[3]
+original_git = workspace.git
+
+def barrier():
+    with socket.create_connection(("127.0.0.1", port), timeout=20) as connection:
+        connection.sendall(b"R")
+        if connection.recv(1) != b"X":
+            raise RuntimeError("fixture barrier lost")
+
+def gated_git(cwd, *args, **kwargs):
+    adding = args[:2] == ("worktree", "add")
+    if adding and phase == "before":
+        barrier()
+    result = original_git(cwd, *args, **kwargs)
+    if adding and phase == "after":
+        barrier()
+    return result
+
+workspace.git = gated_git
+sys.exit(workspace.main(sys.argv[4:]))
+"""
+        return self.paused_child(lambda port: [
+            sys.executable, "-B", "-c", script, str(TOOL.parent), str(port),
+            phase, *args, "--apply"])
+
+    def test_recover_serializes_live_same_task_but_not_other_allocation(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        lock = record.with_suffix(".lock")
+        with self.paused_recovery(args, "before") as (process, connection):
+            self.assertFalse(checkout.exists())
+            self.assertEqual(lock.read_text(), str(process.pid))
+            lock_identity = lock.stat()
+            refused = self.cli(*args, "--apply", ok=False)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn("operation lock exists", refused.stderr)
+            self.assertEqual(refused.stdout, "")
+            self.assertFalse(checkout.exists())
+            preview = self.cli(*args, ok=False)
+            self.assertEqual(preview.returncode, 2)
+            self.assertIn("Workspace operation is active", preview.stderr)
+            other = json.loads(self.cli("start", "kel-245", "other",
+                                        "--session", "other-session").stdout)
+            other_checkout = Path(other["path"])
+            other_record = other_checkout.with_suffix(".json")
+            other_original = other_record.read_bytes()
+            self.assertEqual(self.git("rev-parse", "HEAD", cwd=other_checkout).stdout.strip(), self.base)
+            self.assertEqual(lock.read_text(), str(process.pid))
+            self.assertEqual((lock.stat().st_dev, lock.stat().st_ino),
+                             (lock_identity.st_dev, lock_identity.st_ino))
+            self.assertEqual(record.read_bytes(), original)
+            connection.sendall(b"X")
+            output, errors = process.communicate(timeout=20)
+            self.assertEqual(process.returncode, 0, errors)
+            self.assertEqual(json.loads(output)["status"], "restored-original-checkout")
+        self.assertFalse(lock.exists())
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=checkout).stdout.strip(), head)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(other_record.read_bytes(), other_original)
+        self.assertEqual(evidence.read_text(), "preserve original evidence")
+        self.assertEqual(json.loads(self.cli(*args, "--apply").stdout)["status"], "already-registered")
+        self.cli("check")
+
+    def test_recover_refuses_real_reference_run_until_its_lock_releases(self):
+        task = self.start()
+        checkout = Path(task["path"])
+        record = checkout.with_suffix(".json")
+        original = record.read_bytes()
+        args = self.recovery_args(task, self.base, original)
+        reference_lock = record.parent.parent / "reference.lock"
+        task_lock = record.with_suffix(".lock")
+        script = ("import socket,sys; "
+                  "s=socket.create_connection(('127.0.0.1',int(sys.argv[1])),timeout=20); "
+                  "s.sendall(b'R'); sys.exit(0 if s.recv(1)==b'X' else 1)")
+        with self.paused_child(lambda port: [
+                sys.executable, "-B", str(TOOL), "reference-run", "--",
+                sys.executable, "-B", "-c", script, str(port)],
+                env=dict(os.environ, KELD_WORK_SESSION="test-session")) as (process, connection):
+            self.assertEqual(reference_lock.read_text(), str(process.pid))
+            reference_identity = reference_lock.stat()
+            # Controlled disappearance of a fixture checkout after reference
+            # admission. The original task record and branch remain intact.
+            self.git("worktree", "remove", str(checkout))
+            for command, diagnostic in ((args, "Workspace operation is active"),
+                                        ((*args, "--apply"), "Reference operation is active")):
+                refused = self.cli(*command, ok=False)
+                self.assertEqual(refused.returncode, 2)
+                self.assertIn(diagnostic, refused.stderr)
+                self.assertEqual(refused.stdout, "")
+                self.assertFalse(checkout.exists())
+                self.assertFalse(task_lock.exists())
+                self.assertEqual(record.read_bytes(), original)
+                self.assertEqual(reference_lock.read_text(), str(process.pid))
+                self.assertEqual((reference_lock.stat().st_dev, reference_lock.stat().st_ino),
+                                 (reference_identity.st_dev, reference_identity.st_ino))
+            connection.sendall(b"X")
+            _, errors = process.communicate(timeout=20)
+            self.assertEqual(process.returncode, 0, errors)
+        self.assertFalse(reference_lock.exists())
+        self.assertEqual(json.loads(self.cli(*args, "--apply").stdout)["status"],
+                         "restored-original-checkout")
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=checkout).stdout.strip(), self.base)
+        self.assertEqual(record.read_bytes(), original)
+        self.cli("check")
+
+    def assert_recovery_death_preserves_original(self, phase):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        lock = record.with_suffix(".lock")
+        with self.paused_recovery(args, phase) as (process, _):
+            self.assertEqual(checkout.exists(), phase == "after")
+            self.assertEqual(lock.read_text(), str(process.pid))
+            identity = lock.stat()
+            registrations = self.git("worktree", "list", "--porcelain").stdout
+            process.kill()
+            output, errors = process.communicate(timeout=20)
+            self.assertNotEqual(process.returncode, 0)
+            if os.name != "nt":
+                self.assertEqual(process.returncode, -signal.SIGKILL)
+            self.assertEqual(output, b"")
+            self.assertEqual(errors, b"")
+        # A dead owner is not authority to remove its original lock. In the
+        # after-add case Git really completed, but recovery never returned.
+        self.assertEqual(lock.read_text(), str(process.pid))
+        for command, diagnostic in ((args, "Workspace operation is active"),
+                                    ((*args, "--apply"), "operation lock exists"),
+                                    (("start", "kel-245", "probe", "--session", "test-session"),
+                                     "operation lock exists")):
+            refused = self.cli(*command, ok=False)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn(diagnostic, refused.stderr)
+            self.assertEqual(refused.stdout, "")
+            self.assertEqual(lock.read_text(), str(process.pid))
+            self.assertEqual((lock.stat().st_dev, lock.stat().st_ino),
+                             (identity.st_dev, identity.st_ino))
+        self.assertEqual(checkout.exists(), phase == "after")
+        self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, registrations)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(evidence.read_text(), "preserve original evidence")
+        if phase == "before":
+            self.assertEqual(self.cli("check", ok=False).returncode, 2)
+        else:
+            self.assertEqual(self.git("rev-parse", "HEAD", cwd=checkout).stdout.strip(), head)
+            self.assertEqual((checkout / "retained.txt").read_text(), "committed task work")
+            self.assertEqual(self.git("status", "--porcelain", cwd=checkout).stdout, "")
+        # A disjoint task can still allocate and run under its own identity.
+        other = json.loads(self.cli("start", "kel-245", "other",
+                                    "--session", "other-session").stdout)
+        self.cli("run", other["task"], "--session", "other-session", "--",
+                 sys.executable, "-c", "pass")
+        self.assertEqual(lock.read_text(), str(process.pid))
+
+    def test_recover_process_death_before_git_add_preserves_original_lock(self):
+        self.assert_recovery_death_preserves_original("before")
+
+    def test_recover_process_death_after_git_add_preserves_original_lock(self):
+        self.assert_recovery_death_preserves_original("after")
 
     def test_recover_restores_original_active_checkout(self):
         task, checkout, head, record, original, evidence = self.missing_checkout()
