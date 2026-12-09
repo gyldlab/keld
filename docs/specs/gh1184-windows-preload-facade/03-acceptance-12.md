@@ -19,8 +19,8 @@ Owns: Section 3 acceptance criteria AC-35 through AC-37
     - Case (a): the declared floor-channel fixture counts app-link writes.
     - The pure-Rust fixture uses the Host-supplied admitted channel ID.
   - **Expected RED:**
-    - (a)'s post is captured and admitted, and one app-link write happens where the baseline has none: on channel 2 if the forwarder stamps the page's id, on Echo `1` if it reuses `begin_echo_call`'s fixed `ECHO_CHANNEL` write (`app_session.rs:6155-6162` at `457a9c3b`) → → RED
-    - in pure Rust a view created with id 7 admits channel 1 (macOS's control `admitted_channel_is_the_host_supplied_id`, `macos_bridge.rs:1061` at `457a9c3b`) → → RED Source note: .
+    - (a)'s post is captured and admitted, and one app-link write happens where the baseline has none: on channel 2 if the forwarder stamps the page's id, on Echo `1` if it reuses `begin_echo_call`'s fixed `ECHO_CHANNEL` write (`app_session.rs:6155-6162` at `457a9c3b`) → RED
+    - in pure Rust a view created with id 7 admits channel 1 (macOS's control `admitted_channel_is_the_host_supplied_id`, `macos_bridge.rs:1061` at `457a9c3b`) → RED
 
 ### AC-36: Consumer disposition is Host-checked (r14, 0monish 4429800827; pure half T4a, device cells T4b)
 - **Given:** AC-27's harness and a Bun fixture's `Deliver` on `a`. Delivery 1's post has returned `S_OK`, and a page-supplied `ipcRenderer.on('a')` listener, which runs inside the bridge's dispatch, posts a raw exact-key `consumed` (the predicted key, as AC-30 (f2)) with `{status:"refused", code, message}` before the bridge's own `consumed`. Cells: (a) `code:"KELD-GUARD003"`
@@ -41,10 +41,10 @@ Owns: Section 3 acceptance criteria AC-35 through AC-37
     - Case (a): the fixture observes the release before the bridge's genuine receipt.
     - Case (e): the caller's returned text is compared with registry text.
   - **Expected RED:**
-    - in (a) the `Deliver` REPLY is `Refused` with `KELD-GUARD003`, and in (b) with `KELD-WV-013` → → RED
-    - (c)'s codes reach the caller → → RED
-    - (a)'s release counter reads 1 before the bridge's `consumed`, which then releases nothing → → RED
-    - (e)'s caller string contains `KELD-GUARD003` → → RED Source note: .
+    - in (a) the `Deliver` REPLY is `Refused` with `KELD-GUARD003`, and in (b) with `KELD-WV-013` → RED
+    - (c)'s codes reach the caller → RED
+    - (a)'s release counter reads 1 before the bridge's `consumed`, which then releases nothing → RED
+    - (e)'s caller string contains `KELD-GUARD003` → RED
 
 ### AC-37: Raw v2 envelope fields (r14 sweep; (a)–(d) T-2, (e), (f), (i) T-3, (h)'s decoder cells T4a, (g) and (h)'s device cells T4b)
 - **Given:** T-2's admission path and the real `decode_wv_link`
@@ -79,12 +79,12 @@ Owns: Section 3 acceptance criteria AC-35 through AC-37
     - Case (g): the receiving-adapter fixture exercises its argument bound.
     - Case (i): the renderer-message fixture records the committed URL separately from the current Source.
   - **Expected RED:**
-    - (a)'s `role`-bearing `invoke` is decoded → → RED
-    - (a)'s `request: 0` is decoded → → RED
-    - (b)'s `bind` is decoded → → RED
-    - (h)'s `stale` receipt is decoded → → RED
-    - (c)'s positive `message: 1` is refused → → RED
-    - (c)'s reused `request` adds a second Echo entry → → RED
-    - (d)'s app-link write counter reads 1 → → RED
-    - (g)'s 17-null `send` reaches `on('a')` → → RED
-    - (i)'s Bun fixture records the pushed query → → RED Source note: .
+    - (a)'s `role`-bearing `invoke` is decoded → RED
+    - (a)'s `request: 0` is decoded → RED
+    - (b)'s `bind` is decoded → RED
+    - (h)'s `stale` receipt is decoded → RED
+    - (c)'s positive `message: 1` is refused → RED
+    - (c)'s reused `request` adds a second Echo entry → RED
+    - (d)'s app-link write counter reads 1 → RED
+    - (g)'s 17-null `send` reaches `on('a')` → RED
+    - (i)'s Bun fixture records the pushed query → RED

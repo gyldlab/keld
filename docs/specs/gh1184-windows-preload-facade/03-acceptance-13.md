@@ -56,17 +56,17 @@ Owns: Section 3 acceptance criteria AC-38 through AC-40
     - The at-risk count is above 0.
     - The at-risk count is above 0.
   - **Expected RED:**
-    - in (b) a `send-result` for message 1 precedes the release, the `recordBusy` count reads 0, message 2 is posted early and refused, and the genuine terminal matches nothing; in (f) one `send-result` for M+1 is posted; and AC-33 (g)'s post counter for the reused `message` reads 1 → → RED
-    - (c)'s `channel: 2` post answers R and the first promise rejects → → RED
-    - (h)'s window 2 message 1 reads used and gets no `send-result`, so its next `send('a')` is a local `recordBusy`, and (i)'s B likewise → → RED
-    - in (m) the bridge's post of the refused number is admitted, and the refusal carrying that number settles the stub bridge while the record is live → → RED
-    - (j)'s forged nonce uses the number, the bridge's `send('a')` with it gets no answer and the next `send('a')` is a local `recordBusy` → → RED
-    - (e)'s `send('a')` reuses the used number M+1, gets no answer and the next `send('a')` is a local `recordBusy` → → RED
-    - (f)'s bridge stays busy after the raw result and every later `send('a')` is a local `recordBusy` until the document ends → → RED
-    - (l)'s `send('a')` is a local `recordBusy` while ready, and the floor run's next `invoke` fails busy → → RED
-    - in (m) the stub bridge settles a live send as outcome-unknown → → RED
-    - (n)'s first `send('a')` posts 4294967296, `decode_wv_link` refuses it with no post and the bit stays set, so the second is a local `recordBusy` → → RED
-    - (o)'s post is refused at the decoder with no post and the bit stays set, so `send('a')` is a local `recordBusy` → → RED Source note: .
+    - in (b) a `send-result` for message 1 precedes the release, the `recordBusy` count reads 0, message 2 is posted early and refused, and the genuine terminal matches nothing; in (f) one `send-result` for M+1 is posted; and AC-33 (g)'s post counter for the reused `message` reads 1 → RED
+    - (c)'s `channel: 2` post answers R and the first promise rejects → RED
+    - (h)'s window 2 message 1 reads used and gets no `send-result`, so its next `send('a')` is a local `recordBusy`, and (i)'s B likewise → RED
+    - in (m) the bridge's post of the refused number is admitted, and the refusal carrying that number settles the stub bridge while the record is live → RED
+    - (j)'s forged nonce uses the number, the bridge's `send('a')` with it gets no answer and the next `send('a')` is a local `recordBusy` → RED
+    - (e)'s `send('a')` reuses the used number M+1, gets no answer and the next `send('a')` is a local `recordBusy` → RED
+    - (f)'s bridge stays busy after the raw result and every later `send('a')` is a local `recordBusy` until the document ends → RED
+    - (l)'s `send('a')` is a local `recordBusy` while ready, and the floor run's next `invoke` fails busy → RED
+    - in (m) the stub bridge settles a live send as outcome-unknown → RED
+    - (n)'s first `send('a')` posts 4294967296, `decode_wv_link` refuses it with no post and the bit stays set, so the second is a local `recordBusy` → RED
+    - (o)'s post is refused at the decoder with no post and the bit stays set, so `send('a')` is a local `recordBusy` → RED
 
 ### AC-39: Digest census on GH-497's output set (r15, 0monish 4431715705; T-5)
 - **Given:** A fixture tree holding exactly GH-497's three outputs (`keld.config.ts`, `keld.permissions.jsonc`, `package.json`) beside the application's own inputs: a main file, a helper, two declared preloads, one of them flagged and attested, and a renderer bundle; no `keld.build.ts`, `keld.compat.ts`, `bunfig.toml` alias or tsconfig/jsconfig
@@ -88,9 +88,9 @@ Owns: Section 3 acceptance criteria AC-38 through AC-40
     - Case (d): the helper changes by one byte.
   - **Expected RED:**
     - GH-497 M10's write census turns → RED
-    - the fixture has none, no census exists → → RED
-    - (d)'s preload change leaves the digest equal → → RED
-    - (d)'s helper change leaves the digest equal → → RED Source note: .
+    - the fixture has none, no census exists → RED
+    - (d)'s preload change leaves the digest equal → RED
+    - (d)'s helper change leaves the digest equal → RED
 
 ### AC-40: Double consumption receipt on a live delivery (r16, [#540 comment 6544878084](https://github.com/gyldlab/keld/issues/540#issuecomment-6544878084), test 1; (f) T4a, the rest T4b)
 - **Given:** AC-27's harness. A Bun fixture issues a real `Deliver` on `a`
@@ -117,9 +117,9 @@ Owns: Section 3 acceptance criteria AC-38 through AC-40
     - Case (f): the pure ledger fixture observes settlement of each ReleaseConsumed.
     - Case (f): the pure ledger fixture counts send-result separately from Released.
   - **Expected RED:**
-    - (b)'s release counter reads 2 → → RED
-    - (b)'s REPLY counter reads 2 → → RED
-    - (f)'s receipt state grows with each delivery → → RED
-    - (d)'s second event is never posted → → RED
-    - (f)'s second CALL never settles → → RED
-    - (f)'s `send-result` counter reads 2 → → RED Source note: .
+    - (b)'s release counter reads 2 → RED
+    - (b)'s REPLY counter reads 2 → RED
+    - (f)'s receipt state grows with each delivery → RED
+    - (d)'s second event is never posted → RED
+    - (f)'s second CALL never settles → RED
+    - (f)'s `send-result` counter reads 2 → RED

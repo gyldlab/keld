@@ -18,4 +18,4 @@ Owns: Section 3 acceptance criteria AC-17 through AC-17
     - The receipt validator checks native rather than mocked WebMessageReceived evidence.
   - **Expected RED:**
     - validator → RED
-    - validator → RED Source note: .
+    - validator → RED

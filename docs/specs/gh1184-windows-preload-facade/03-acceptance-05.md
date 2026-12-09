@@ -63,20 +63,20 @@ Owns: Section 3 acceptance criteria AC-12 through AC-14
     - The sinks fixture exercises the unsupported sendToHost-only exposure.
     - The dispatch-kind fixture exercises the invoke-only registration.
   - **Expected RED:**
-    - `el:b` appears for W → → RED
-    - `doC`'s `el:c` is missing and that `once` handler is unreachable → → RED
-    - F-B's window is granted every `on`/`once` literal → → RED
-    - the page-chosen title binds the other window's entry → → RED
-    - that view is granted the other entry's channels → → RED
-    - the wrong-case `src/Main/a.js` site binds the `src/main/a.js` row → → RED
-    - a bundled fixture whose inline map names `main.js` binds `main.js`'s row although the census holds no site in the bundle → → RED
-    - the fixture application's app-relative main.js at line 10, column 15 binds the row → → RED
-    - a `site` over GH-531's bound reaches the Host's lookup, where the baseline refuses it at decode → → RED
-    - the `d:\root` vector reads outside and has no `rel` → → RED
-    - the `Create` resolving to B returns A's window → → RED
-    - the L748-shaped fixture gets a row → → RED
-    - `el:danger` is granted → → RED
-    - `el:danger` is granted → → RED Source note: .
+    - `el:b` appears for W → RED
+    - `doC`'s `el:c` is missing and that `once` handler is unreachable → RED
+    - F-B's window is granted every `on`/`once` literal → RED
+    - the page-chosen title binds the other window's entry → RED
+    - that view is granted the other entry's channels → RED
+    - the wrong-case `src/Main/a.js` site binds the `src/main/a.js` row → RED
+    - a bundled fixture whose inline map names `main.js` binds `main.js`'s row although the census holds no site in the bundle → RED
+    - the fixture application's app-relative main.js at line 10, column 15 binds the row → RED
+    - a `site` over GH-531's bound reaches the Host's lookup, where the baseline refuses it at decode → RED
+    - the `d:\root` vector reads outside and has no `rel` → RED
+    - the `Create` resolving to B returns A's window → RED
+    - the L748-shaped fixture gets a row → RED
+    - `el:danger` is granted → RED
+    - `el:danger` is granted → RED
 
 ### AC-14: Digest binding
 - **Given:** The admitted preload bytes' SHA-256 differs from `windows.W.preload.digest`
@@ -97,7 +97,7 @@ Owns: Section 3 acceptance criteria AC-12 through AC-14
     - The fixture includes the byte-exact outside copy and checks the opener decision.
     - The identity fixture exercises the changed per-file digest.
   - **Expected RED:**
-    - grants produced for another preload apply → → RED
-    - the missing-file cell keeps the row's grants → → RED
-    - the outside copy matches the digest and W keeps its grants → → RED
-    - the drifted line selects the old row and its grants → → RED Source note: .
+    - grants produced for another preload apply → RED
+    - the missing-file cell keeps the row's grants → RED
+    - the outside copy matches the digest and W keeps its grants → RED
+    - the drifted line selects the old row and its grants → RED

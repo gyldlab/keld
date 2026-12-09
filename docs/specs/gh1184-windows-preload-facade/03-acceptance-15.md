@@ -22,10 +22,10 @@ Owns: Section 3 acceptance criteria AC-44 through AC-46
     - The path-resolution fixture observes child-process creation independently of module execution.
     - The dynamic-site fixture checks the source-defined report golden.
   - **Expected RED:**
-    - the marker exists after default analysis → → RED
-    - the marker exists after `--write` → → RED
-    - the child census reads 1 → → RED
-    - the report golden differs → → RED Source note: .
+    - the marker exists after default analysis → RED
+    - the marker exists after `--write` → RED
+    - the child census reads 1 → RED
+    - the report golden differs → RED
 
 ### AC-45: M07 control (r16, [#497 comment 6544889045](https://github.com/gyldlab/keld/issues/497#issuecomment-6544889045), control 3; golden half T-5, device half T-6)
 - **Given:** Windows A and B. A's preload has literal `send('danger')` with only `ipcMain.handle('danger')`, literal `send('safe')` with `ipcMain.on('safe')`, and F-B's page-chosen sink
@@ -46,11 +46,11 @@ Owns: Section 3 acceptance criteria AC-44 through AC-46
     - The hand-edited manifest fixture exercises the literal-only reachableSinks contract.
     - The device fixture records independent handler counts for the ungranted channels.
   - **Expected RED:**
-    - `el:danger` is proposed → → RED
-    - `el:computed` is proposed → → RED
-    - A gains `el:other` → → RED
-    - the hand-edited `el:computed` loads → → RED
-    - the raw `send` on `computed` reaches its handler → → RED Source note: .
+    - `el:danger` is proposed → RED
+    - `el:computed` is proposed → RED
+    - A gains `el:other` → RED
+    - the hand-edited `el:computed` loads → RED
+    - the raw `send` on `computed` reaches its handler → RED
 
 ### AC-46: Delivery control (r16, [#497 comment 6544889045](https://github.com/gyldlab/keld/issues/497#issuecomment-6544889045), control 4; T-6; a GH-497 M17/Host/OS test, not a static pass)
 - **Given:** An approved real schema and the original draw.io paths on a real device, through the existing boot and package owners and GH-499's artifact. Blocks on those owners confirming the layout (§10 B-10.1)
@@ -66,6 +66,6 @@ Owns: Section 3 acceptance criteria AC-44 through AC-46
     - The staged source fixture includes a required web asset.
     - The staged main fixture uses an entry-relative sibling import.
   - **Expected RED:**
-    - qualification fails with AC-14's typed refusal → → RED
-    - qualification fails → → RED
-    - the sibling import fails → → RED Source note: .
+    - qualification fails with AC-14's typed refusal → RED
+    - qualification fails → RED
+    - the sibling import fails → RED

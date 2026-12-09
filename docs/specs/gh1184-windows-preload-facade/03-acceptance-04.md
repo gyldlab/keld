@@ -48,11 +48,11 @@ Owns: Section 3 acceptance criteria AC-9 through AC-11
     - The query-case fixture exercises component equality and query matching.
     - The two-window fixture exercises different policy bindings.
   - **Expected RED:**
-    - triggers k (`about:blank?`), m (`about:blank#keld`) and n (`about:blank#blocked`) replace the document → → RED
-    - the in-root non-entry navigation proceeds under that literal-only allowlist → → RED
-    - the entry-with-query link replaces the document → → RED
-    - the `p.html?mode=A` link proceeds → → RED
-    - the second window's off-allowlist target proceeds → → RED Source note: . The three `file:` mutants are device-level rule not exercised while W3 #1311 B-19 cancels every page-initiated `file:` target first; the same single faults run in W3's pure `guard_navigation_allow_forms` (#1311 `1db53482` §7, "Independent of #1311 B-19's device-level cancel"),
+    - triggers k (`about:blank?`), m (`about:blank#keld`) and n (`about:blank#blocked`) replace the document → RED
+    - the in-root non-entry navigation proceeds under that literal-only allowlist → RED
+    - the entry-with-query link replaces the document → RED
+    - the `p.html?mode=A` link proceeds → RED
+    - the second window's off-allowlist target proceeds → RED Source note: The three `file:` mutants are device-level rule not exercised while W3 #1311 B-19 cancels every page-initiated `file:` target first; the same single faults run in W3's pure `guard_navigation_allow_forms` (#1311 `1db53482` §7, "Independent of #1311 B-19's device-level cancel"),
       the entrypoint T-2 consumes; the `about:` mutant flips on device.
 
 ### AC-11: Runtime flag untouched
