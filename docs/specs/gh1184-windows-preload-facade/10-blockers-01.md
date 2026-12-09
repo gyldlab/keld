@@ -61,9 +61,10 @@ below stands as stated.
   `add_ContentLoading` and `add_SourceChanged`: W3, #1311 §8; `add_ProcessFailed`: W2 r16 D8);
   local `// SAFETY:` proofs; issue-scoped update of
   `crates/keld-wv/AGENTS.md`'s Windows FFI list; independent unsafe gate on the final diff.
-- **Dependency addition: yes.** `url` 2.5.8 as a direct, workspace-pinned dependency of
-  `keld-guard` for `https_tuple_origin` (§4.4 URL owner). The version is already in
-  `Cargo.lock` through `tao`/`wry`, but the dependency gate (`.agents/dependencies.md`) and
+- **Dependency addition: yes.** `url` as a direct, workspace-pinned dependency of
+  `keld-guard` for `https_tuple_origin` (§4.4 URL owner). The historical proposal and its
+  evidence used 2.5.8. The current workspace pins and locks 2.5.9 (`Cargo.toml`, `Cargo.lock`).
+  Revalidation against the current pin is required; the dependency gate (`.agents/dependencies.md`) and
   the keld-guard owner's acceptance still apply. The creation-site identity adds none: `preload_rel` reuses W3's component
   equality for the root and keeps the rest as bytes (§4.8 **Path rule**). T-5's analyzer may need a JavaScript parser in Rust, which GH-497 does not name: if T1
   needs one, that is a further dependency gate, not decided here.

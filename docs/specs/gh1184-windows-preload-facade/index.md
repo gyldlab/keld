@@ -3,7 +3,7 @@
 - Status: draft
 - Tracker: GH-1184
 - Owner: @amishabenramani
-- Updated: 2026-12-06
+- Updated: 2026-12-09
 - Pin: 08f6fb1eb7f0d9cfdf782dc0d02c8f734badcf89
 
 Migration checkpoint only: source equivalence and independent review remain open.

@@ -197,7 +197,7 @@ the native owner "captures an authenticated currently admitted Bun role/link gen
 admission**, not at dequeue", then "At final nonblocking handoff linearize native revocation
 versus forwarding, compare the captured original document **and** authenticated Bun role against
 current authority, then call `dispatch_privileged` exactly once", and "On revocation or role
-replacement first, never retarget old work to successor" (#1191 `4f246a75` `docs/specs/gh552-exact-channel-grants-guard.md:144-149@444b5ba21bb2dda5c2e4f5e34641cd8ed7faade8`). #1192 names
+replacement first, never retarget old work to successor" (#1191 `4f246a75` `docs/specs/gh552-exact-channel-grants-guard.md:144-149@4f246a7501b87e15b569d60debabac18944bb15d`). #1192 names
 the stamp ("Before **every** enqueue/forward, revalidate that stamp at the final nonblocking
 #552/`dispatch_privileged` boundary", #1192 `cd30f997` `docs/specs/gh542-native-document-dual-world-binding.md:141@6480e6d433743f3eb554d7efa4fe71b69e8509f2`), and #540 the queue rule ("Revalidate
 role and document under the same queue owner on **every** enqueue, including delayed core
@@ -261,7 +261,7 @@ target, subject to owner recording and race proof (§10 Q-14, r17).
   released; and enters the transaction inside `on_allow`, leaving it there. A denial selects its
   terminal after one more comparison under the fence, so a revocation that won during the evaluator
   reports its own terminal, never `KELD-GUARD003` (#1191 `4f246a75`
-  `docs/specs/gh552-exact-channel-grants-guard.md:147@444b5ba21bb2dda5c2e4f5e34641cd8ed7faade8`: stale identity returns "**before** selecting
+  `docs/specs/gh552-exact-channel-grants-guard.md:147@4f246a7501b87e15b569d60debabac18944bb15d`: stale identity returns "**before** selecting
   an absent-grant error"). The deciding comparison is always the one under the fence with the write
   or the refusal; the first one only spares Guard, so this is not the "two unsynchronized prechecks"
   #1311 B-21 rules out. A revocation in the gap costs one pure evaluation and no effect. The floor `invoke`
@@ -274,7 +274,7 @@ target, subject to owner recording and race proof (§10 Q-14, r17).
   `work` distinguishes `Renderer` and `Eval`, and no parallel fence owner. The race proof is AC-33 (i).
   *Immutability atom:* the comparison inside `on_allow` checks identity, not the grants Guard read, and that is sound
   only because #541 makes the window grant selector "an immutable borrow/handle resolved from the existing host
-  snapshot and WebView binding" (#541 `d7d6c62f` `docs/specs/gh541-channel-grants-navigation.md:132@72266ab2383403db3ec201d8388df66a2945862d`). A future grant
+  snapshot and WebView binding" (#541 `d7d6c62f` `docs/specs/gh541-channel-grants-navigation.md:130@d7d6c62ff987b7342198790d7f595aa77fe6855a`). A future grant
   reload must add a snapshot version to the ticket and to that comparison.
 - **Revocation.** Every effective `G` change on the STA (§4.5) and the runtime owner's effective
   role retirement update the same fence synchronously, before they report retirement; neither

@@ -38,7 +38,7 @@ W1 never applies `onLoss` after `ProcessFailed(BROWSER_PROCESS_EXITED)`
     ticket's `work` carry renderer work, not only an eval correlation? (b) Is §4.4's Guard placement
     acceptable? The facts for (b). Decision 1: "Never hold it across socket I/O, a callback,
     blocking Guard/Bun work, or an awaited queue slot." #1191 `4f246a75`
-    `docs/specs/gh552-exact-channel-grants-guard.md:1@444b5ba21bb2dda5c2e4f5e34641cd8ed7faade8`: stale identity returns its own category
+    `docs/specs/gh552-exact-channel-grants-guard.md:144-149@4f246a7501b87e15b569d60debabac18944bb15d`: stale identity returns its own category
     "**before** selecting an absent-grant error" (`:147`); the comparison comes before
     `dispatch_privileged` (`:148`); "Only the Allow closure can begin the original app-link write"
     (`:149`); AC-8 orders revocation against admission, with zero Bun writes when revocation wins
@@ -77,7 +77,8 @@ W1 never applies `onLoss` after `ProcessFailed(BROWSER_PROCESS_EXITED)`
     needs one input census that `keld migrate`'s analysis and `keld build`'s recompute both read
     (§4.8 rule 3), independently owned and approved by KEL-19, with **no new first-proof migrate
     write**. GH-497 M10 forbids generating `keld.build.ts`, printing "not generated: keld build is
-    reserved (KELD-CLI-045)" (#1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:34-73@53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`), so r14's recommendation that
+    reserved (KELD-CLI-045)" (#1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:34@2044f22e768cbe689d64a50020ac88a1ed3f2424` and
+    `docs/specs/gh497-first-proof-migration-output.md:73@2044f22e768cbe689d64a50020ac88a1ed3f2424`), so r14's recommendation that
     `keld migrate` write the list there is withdrawn (r15, 0monish 4431715705). At `457a9c3b`
     `keld build` is a reserved verb (`crates/keld-cli/src/verb.rs`), and neither a list schema nor a
     reader for such a file exists. Source impact: T-5 can test the digest function with a fixture list,
@@ -106,7 +107,7 @@ W1 never applies `onLoss` after `ProcessFailed(BROWSER_PROCESS_EXITED)`
 §4.4 rule 5 needs a closed set, and #1190 has none yet: "Existing canonical
     error-registry owner must allocate noncolliding `KELD-COMPAT-*` codes with fix text **before
     implementation**; this draft does **not** reserve a number or reuse COMPAT-001..009" (#1190
-    `115af9ac` `docs/specs/gh544-endpoint-value-codec.md:235-238@69f85cf376a8087bf028e3acafe17f243da5d5aa`). `KELD-COMPAT-010` to `012` are
+    `115af9ac` `docs/specs/gh544-endpoint-value-codec.md:235-238@115af9ac62365769ae84403c6108ee25ab575d88`). `KELD-COMPAT-010` to `012` are
     taken too at `457a9c3b` (`docs/engineering/keld-error-codes.md:859-871`). Source impact: AC-36, and
     the exact code in AC-34 and AC-37 (g), cannot run; T-0 to T-3 can. *Needed:* the numbers, and how
     Rust reads them. The codes and text live in the registry and #1190's TypeScript codec emits

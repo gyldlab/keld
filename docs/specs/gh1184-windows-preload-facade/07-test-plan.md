@@ -205,7 +205,7 @@ original-entry path delivery (AC-46). Host→page messages are asynchronous and 
 successful post is not proof that a page listener ran (§3 condition 5).
 
 **Windows WebMessage fixture vectors (§10 Q-1).** Byte-exact WebMessage STRING literals (ASCII
-byte counts, no outer JSON string wrapper at the decoder). Owner #465 must append these vectors
+byte counts, no outer JSON string wrapper at the decoder). The existing W1 fixture owner [GH-465](https://github.com/gyldlab/keld/issues/465), as assigned by the historical §7, must append these vectors
 to the existing W1 row in #1122 §7.1. That row specifies the generic v2 fixtures. The pinned
 spec leaves Windows native delivery open (`docs/specs/gh540-compat-ipc.md:668-670@d9211a96516e90a3f48effff8184d31238d3d040`).
 The owner already gives the same `bind` and `send` bytes elsewhere and a different `consumed` disposition

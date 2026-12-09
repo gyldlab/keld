@@ -54,7 +54,8 @@ Expected-fail cells and one scoreboard divergence entry per §4.2 accepted diver
 
 - **Blocked by:** T-1, B-3, B-4, B-6, B-9, Q-2, Q-14, Q-17, Q-18, #1122 T-2, #1311 T-2, #1311 T-4, #1311 Q-22, #1311 Q-27, #1280 T-1, #1280 T-2, #1280 T-3
 
-Under B-6, #1311 Q-27 applies to in-root page navigation. That navigation stays cancelled at +0 until the probe passes or the #1185 owner accepts the divergence.
+The dependency field lists both W3 device conditions under B-6. #1311 Q-22 applies to
+Host-driven file navigation; #1311 Q-27 applies to in-root page navigation. That navigation stays cancelled at +0 until the probe passes or the #1185 owner accepts the divergence.
 
 Owner: Windows W1 implementer. Three PRs, each with its own gates, in this order: T2a, the
   `WindowRequest::Create` `site` field, `keld_guard::preload_rel`, the Host's row lookup with its per-file digest and
@@ -124,8 +125,10 @@ AC-2's `send` half, AC-9, AC-14, AC-19 (i)–(vi), AC-32's Host half ((c), (f1),
 
 ### T-5: `keld migrate` mapping, classifier, grants, digest, attestation
 
-- **Blocked by:** B-10, Q-2, Q-9, Q-15, #497 T-1, #497 T-2
+- **Blocked by:** T-2, B-10, Q-2, Q-9, Q-15, #497 T-1, #497 T-2
 
+The T-2 reference in this field means only T2a, not completion of T2b or T2c.
+B-10 gates the `--write` cells and generated route-D keys; AC-39 (a), its digest vectors and AC-44 are exempt.
 The required W1 slice is T2a's shared `keld_guard::preload_rel`. The migration tool calls it in-process without executing application code (§4.8).
 
 Owner: `keld-cli`/KEL-17 owner; Host-side refusal in T-3's forwarder owner. **BLOCKED** by [#497 comment 6544889045](https://github.com/gyldlab/keld/issues/497#issuecomment-6544889045) until §10 B-10's decisions and tests are recorded. AC-13, AC-15, AC-19 (vii) (the release-build recompute), AC-23 (b), AC-9's report half, AC-31's golden half, AC-32's
@@ -144,7 +147,8 @@ golden half, AC-39, AC-43, AC-44, AC-45's golden half;
 
 - **Blocked by:** T-2, T-3, T-4, T-5, B-10, B-11
 
-B-10 and B-11 gate qualification for a required computed channel. B-10.2 also determines whether draw.io's main window can qualify.
+The B-10 and B-11 references in the field are conditional qualification gates, not prerequisites to
+record a non-qualification receipt. B-10 and B-11 gate qualification for a required computed channel. B-10.2 also determines whether draw.io's main window can qualify.
 T-6 records a non-qualification when the required form or reviewed literal is missing.
 
 One corpus application whose preload is pass-through or carries an attestation for its preload and main-code digests

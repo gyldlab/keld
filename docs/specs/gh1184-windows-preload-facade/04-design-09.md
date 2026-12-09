@@ -28,7 +28,7 @@ Owns: Section 4 design: 4.9–4.10 alternatives and platform seams
   `attestation`) and, proposed in r17, `windows.<w>.sites[]` (schema owner #541/#1191, §10 Q-2); channel grants per #1191.
   Permission-model gate.
 - **Wire:** one KIPC change, proposed in r17 — the `@keld/electron` window `Create` request carries one `site`
-  string, and the Host resolves it to a row (§4.8 **Window identity**; GH-531 F02-T-4); new private WebMessage string carriage of #540's CompatV2 forms, unchanged
+  string, and the Host resolves it to a row (§4.8 **Window identity**; GH-531 F02-T4); new private WebMessage string carriage of #540's CompatV2 forms, unchanged
   (no added kind, `JsonBytes` payloads), with `bound` answering a verified `bind`. Wire gate;
   #540 (§10 Q-1, RESOLVED).
 - **Public API:** `window.keld.invoke` unchanged; `@keld/electron` renderer facade reachable

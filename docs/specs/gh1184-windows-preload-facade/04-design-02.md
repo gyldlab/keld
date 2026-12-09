@@ -215,7 +215,7 @@ consumer completed synchronous dispatch" (`:317`), `NoListener` "means the endpo
 listener during this dispatch and discarded the message" (`:318`), and `Refused` "from the
 consumer means the endpoint could not decode/admit the supported value envelope" (`:319`). So
 the bridge decodes and validates the payload with #1190's one decoder **before** it looks up or
-invokes a listener. A codec failure, for example the hostile golden `ff` (#1190 `115af9ac` `docs/specs/gh544-endpoint-value-codec.md:272-276@69f85cf376a8087bf028e3acafe17f243da5d5aa`),
+invokes a listener. A codec failure, for example the hostile golden `ff` (#1190 `115af9ac` `docs/specs/gh544-endpoint-value-codec.md:272-276@115af9ac62365769ae84403c6108ee25ab575d88`),
 posts one `consumed` with `{status:"refused", code, message}`, runs no listener and raises no
 page exception; `code` and `message` are #1190's ("Consumer Refused may carry only the endpoint
 owner's registered codec codes", `:616-617`); a raw post skips this code, so the Host enforces that
@@ -249,7 +249,7 @@ epoch, `Source`, role and grant on every message and enforces readiness, the seq
 the floor's channel and the consumer code itself, because a raw post skips the bridge (§4.4,
 AC-33 (g), AC-35, AC-36). A raw `send` also skips #1190's encoder, so its refusals hold at Bun's
 receiving decoder and argument adapter (#1190 `115af9ac`
-`docs/specs/gh544-endpoint-value-codec.md:192-195@69f85cf376a8087bf028e3acafe17f243da5d5aa`; AC-37 (g)).
+`docs/specs/gh544-endpoint-value-codec.md:192-195@115af9ac62365769ae84403c6108ee25ab575d88`; AC-37 (g)).
 
 Gate options. rpipaliya's review of `043170ca` showed that the r4/r5 gate (an ASCII-folded
 `location` key against `ENTRY_KEYS`) and the parser's identity class disagree on
