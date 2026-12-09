@@ -98,7 +98,8 @@ def candidate(root: Path) -> dict:
 
 
 def digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def write_json(path: Path, value: dict) -> None:
@@ -551,11 +552,16 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         if any(digest(path) != preparation_hashes[path.name] for path in preparation_paths):
             raise ValueError("fresh preparation metadata changed during execution")
     except (ValueError, OSError) as error:
-        write_json(destination / "failure.json", {
-            "phase": "outcomes", "native_exit_code": executed.returncode,
-            "execution_started": True, "reason": str(error),
-        })
-        print(f"CI-VALIDATION: {error}; evidence retained in {destination}", file=sys.stderr)
+        try:
+            write_json(destination / "failure.json", {
+                "phase": "outcomes", "native_exit_code": executed.returncode,
+                "execution_started": True, "reason": str(error),
+            })
+        except OSError as storage_error:
+            print(f"CI-VALIDATION: {error}; cannot retain outcomes failure evidence: {storage_error}",
+                  file=sys.stderr)
+        else:
+            print(f"CI-VALIDATION: {error}; evidence retained in {destination}", file=sys.stderr)
         return process_status(executed.returncode) if executed.returncode else 1
     verification_seconds = time.monotonic() - checked_at
     receipt = {

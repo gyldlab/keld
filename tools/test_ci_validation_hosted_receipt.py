@@ -57,8 +57,11 @@ class HostedReceiptTests(unittest.TestCase):
 
     def test_begin_captures_one_integrity_bound_tracked_file_census(self):
         with tempfile.TemporaryDirectory(prefix="keld hosted tracked census ") as temporary:
-            root = Path(temporary).resolve()
-            directory = root / "target" / "hosted"
+            sandbox = Path(temporary).resolve()
+            root = sandbox / "checkout"
+            root.mkdir()
+            # Hosted workflows keep receipts under RUNNER_TEMP, outside the checkout.
+            directory = sandbox / "runner-temp" / "hosted"
             candidate = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
             record = {"schema": hosted.SCHEMA, "candidate": candidate, "packages": ["one"],
                       "platform": "ubuntu-latest", "architecture": "arm64",
@@ -159,6 +162,32 @@ class HostedReceiptTests(unittest.TestCase):
         selected_skip = dict(result, reported_skipped=inventory["selected"][:1])
         with self.assertRaisesRegex(ValueError, "normalized case identities differ"):
             hosted.check_normalized_dispositions(inventory, selected_skip)
+
+    def test_normalized_dispositions_require_case_suites_in_census(self):
+        import test_ci_validation_receipt as fixture
+
+        _, inventory, result = hosted.outcomes.reconcile_details(
+            fixture.native_inventory(), fixture.JUNIT, 0)
+        hosted.check_normalized_dispositions(inventory, result)
+
+        # A stale census label disagrees with the ordinary case rows.
+        inconsistent = dict(inventory, suite_ids=["other-suite"])
+        with self.assertRaisesRegex(ValueError, "suite"):
+            hosted.check_normalized_dispositions(inconsistent, result)
+
+        # A skipped native suite can be listed without any discovered cases.
+        native = fixture.native_inventory()
+        native["rust-suites"]["skipped-suite"] = dict(
+            native["rust-suites"]["fixture"], status="skipped", testcases={},
+            **{"binary-id": "skipped-suite"})
+        _, inventory, result = hosted.outcomes.reconcile_details(native, fixture.JUNIT, 0)
+        hosted.check_normalized_dispositions(inventory, result)
+        for suite in ("other-suite", "fixture"):
+            with self.subTest(suite=suite), self.assertRaisesRegex(ValueError, "suite"):
+                undiscovered = [{"binary_id": suite, "status": "skipped"}]
+                hosted.check_normalized_dispositions(
+                    dict(inventory, undiscovered_suites=undiscovered),
+                    dict(result, undiscovered_suites=undiscovered))
 
     def test_receipt_io_failures_are_deferred_but_finish_fails_closed(self):
         with tempfile.TemporaryDirectory(prefix="hosted receipt phases ") as temporary:

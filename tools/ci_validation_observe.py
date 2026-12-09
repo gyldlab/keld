@@ -14,7 +14,8 @@ import sys
 import time
 
 from ci_validation_execute import (NATIVE_PLATFORMS, completed_details, package_inventory,
-                                   routed_packages, run_packages, reviewed_units, run_targets)
+                                   receipt_artifact_names, routed_packages, run_packages,
+                                   reviewed_units, run_targets, verify_retained_entries)
 import ci_validation_plan as planner
 import ci_validation_build_inputs as build_inputs
 import ci_validation_receipt as receipts
@@ -111,6 +112,17 @@ def observe(root: Path, comparison: dict, output: Path | None, *, xvfb: bool = F
         return status
     if native.candidate(root) != identity or native.digest(plan_file) != plan_hash:
         raise ValueError("candidate or plan changed during experiment")
+    # Keep the completed comparison bound to the same evidence verified during
+    # execution. Later invocations may outlive or change earlier reports.
+    if native.digest(full / "receipt.json") != details["receipt_sha256"]:
+        raise ValueError("retained full receipt changed")
+    full_artifacts = receipt_artifact_names(baseline)
+    if set(baseline["artifacts"]) != set(full_artifacts) | {"plan.json"}:
+        raise ValueError("retained full receipt has unexpected artifact names")
+    for name in full_artifacts:
+        if native.digest(full / name) != baseline["artifacts"][name]:
+            raise ValueError("retained full artifact changed: " + name)
+    verify_retained_entries(destination, entries, targets=bool(units))
     report = {
         "schema": SCHEMA, "role": ("fresh-full-vs-local-reviewed-targets" if units
                                    else "fresh-full-vs-routed-packages"), "advisory_only": True,

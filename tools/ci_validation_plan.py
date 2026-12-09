@@ -350,13 +350,15 @@ def workspace_dependency_closure(root: Path, metadata: dict, package_name: str) 
             dependency_id = dependency["pkg"]
             if dependency_id not in packages_by_id:
                 raise ValueError("Cargo metadata dependency package record is missing")
-            if dependency_id in local_ids and dependency_id not in seen:
-                pending.append(dependency_id)
-            elif dependency_id not in local_ids:
+            if dependency_id not in local_ids:
                 dependency_package = packages_by_id[dependency_id]
                 if dependency_package.get("source") is None:
                     raise ValueError("checkout-local path dependency escapes the repository")
-    return sorted({packages_by_id[package_id]["name"] for package_id in seen})
+            if dependency_id not in seen:
+                pending.append(dependency_id)
+    # Registry and Git packages can resolve to a checkout-local dependency.
+    # Project the local packages only after walking the complete closure.
+    return sorted({packages_by_id[package_id]["name"] for package_id in seen & local_ids})
 
 
 def _is_within_checkout(root: Path, path: str) -> bool:

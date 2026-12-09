@@ -126,6 +126,17 @@ sys.exit(95)
 '''
 
 
+class EvidenceDigestTests(unittest.TestCase):
+    def test_digest_streams_artifact_and_preserves_sha256(self):
+        with tempfile.TemporaryDirectory(prefix="keld-evidence-digest-") as temporary:
+            artifact = Path(temporary) / "archive.bin"
+            for payload in (b"", bytes(range(256)) * 4097):
+                with self.subTest(size=len(payload)):
+                    artifact.write_bytes(payload)
+                    with patch.object(Path, "read_bytes", side_effect=AssertionError("whole-file read")):
+                        self.assertEqual(native_runner.digest(artifact), hashlib.sha256(payload).hexdigest())
+
+
 class EvidenceAllocationTests(unittest.TestCase):
     """Exercise real Git ignore rules and filesystem allocation on every OS."""
 
@@ -723,6 +734,24 @@ class ValidationRunProcessTests(unittest.TestCase):
                 failure = json.loads((output / "failure.json").read_text(encoding="utf-8"))
                 self.assertEqual(failure["phase"], "outcomes")
                 self.assertEqual(failure["native_exit_code"], 0)
+
+    def test_verifier_diagnostic_survives_unwritable_failure_artifact(self):
+        reason = "JUnit root must be unnamespaced testsuites"
+        invalid = {"junit": "<not-junit/>"}
+        control, control_output, control_calls = self.invoke(scenario=invalid)
+        self.assert_no_success(control, control_output)
+        self.assertEqual(self.phases(control_calls), ["--version", "list", "run"])
+        self.assertIn(reason, control.stderr)
+        failure = json.loads((control_output / "failure.json").read_text(encoding="utf-8"))
+        self.assertEqual((failure["phase"], failure["native_exit_code"], failure["reason"]),
+                         ("outcomes", 0, reason))
+
+        result, output, calls = self.invoke(scenario={**invalid, "block_failure_record": "run"})
+        self.assert_no_success(result, output)
+        self.assertEqual(result.returncode, control.returncode)
+        self.assertEqual(self.phases(calls), ["--version", "list", "run"])
+        self.assertTrue((output / "failure.json").is_dir())
+        self.assertIn(reason, result.stderr)
 
     def test_existing_directory_refuses_overwrite_and_cannot_reuse_stale_success(self):
         first, output, _ = self.invoke()

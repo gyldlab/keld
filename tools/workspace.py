@@ -368,6 +368,11 @@ def load_task(ctx, name, session=None, *, active=True):
     return record, path
 
 
+def recovery_checkout_clean(path, env):
+    # Trust Git's porcelain format, not the user's untracked display preference.
+    return not git(path, "status", "--porcelain", "-z", "--untracked-files=normal", env=env).stdout
+
+
 def recover(ctx, name, session, expected_head, record_sha256, apply=False):
     """Restore an absent original checkout without changing its record or branch.
 
@@ -403,7 +408,7 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
             require(hashlib.sha256(metadata.read_bytes()).hexdigest() == record_sha256 and
                     git_text(path, "rev-parse", "HEAD") == expected_head and
                     git_text(ctx.primary, "rev-parse", ref) == expected_head and
-                    not git(path, "status", "--porcelain", "-z", env=env).stdout,
+                    recovery_checkout_clean(path, env),
                     "Existing checkout is changed or dirty. Preserve it; recovery cannot replace existing work.")
             return record, path, "already-registered", 0
         require(not any(same(item.get("worktree", ""), path) or item.get("branch") == ref for item in registrations),
@@ -445,7 +450,7 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
                 hashlib.sha256(metadata.read_bytes()).hexdigest() == record_sha256 and
                 git_text(path, "rev-parse", "HEAD") == expected_head and
                 git_text(ctx.primary, "rev-parse", "refs/heads/" + record["branch"]) == expected_head and
-                not git(path, "status", "--porcelain", "-z", env=env).stdout,
+                recovery_checkout_clean(path, env),
                 "Recovery is incomplete or identity changed. Preserve the checkout, record and branch for inspection.")
         return result(record, path, "restored-original-checkout", total)
 

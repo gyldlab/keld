@@ -664,7 +664,14 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
             root, destination, identity, units, platform,
             hosted_platform=platform if hosted_ordinary else None)
         if hard_failure:
-            raise ValueError("reviewed target inventory refused: " + str(target_fallback_reason))
+            message = "reviewed target inventory refused: " + str(target_fallback_reason)
+            # The terminal discovery record carries an exit status only when
+            # Nextest itself failed. Semantic refusals still use the CLI error.
+            exit_code = target_preflight[-1].get("exit_code") if target_preflight else None
+            if exit_code:
+                print(f"ci-validation-execute: {message}; no completed package report", file=sys.stderr)
+                return native.process_status(exit_code)
+            raise ValueError(message)
         if target_fallback_reason:
             # No target has executed yet. Preserve the original router's full
             # package obligations when the reviewed inventory is stale or unknown.
