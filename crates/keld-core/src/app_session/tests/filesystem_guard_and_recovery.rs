@@ -393,7 +393,47 @@ fn successor_install_does_not_wait_for_retired_fs_recovery_ack() {
 
 #[test]
 #[cfg(target_os = "macos")]
-fn recovery_ordering_cleanup_joins_after_forced_early_panic() {
+fn recovery_ordering_cleanup_joins_after_forced_early_panic() -> std::io::Result<()> {
+    use std::io::{Read as _, Seek as _};
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "KELD_CORE_FS_RECOVERY_UNWIND_CHILD";
+    const SELECTOR: &str =
+        "app_session::tests::recovery_ordering_cleanup_joins_after_forced_early_panic";
+    const JOINED: &str = "KELD_FS_RECOVERY_JOINED ";
+    const LOG_BOUND: u64 = 16 * 1024;
+
+    if std::env::var_os(CHILD).is_none() {
+        // Drop performs synchronous joins. Only an independent owner can bound
+        // a stuck unwind and reap all fixture threads, including the installer.
+        let root = tempfile::tempdir()?;
+        let mut stderr = tempfile::tempfile()?;
+        let mut child = ReapedRouterProbe::new(
+            Command::new(std::env::current_exe()?)
+                .args(["--exact", SELECTOR, "--nocapture"])
+                .env(CHILD, "1")
+                .env("TMPDIR", root.path())
+                .env("RUST_BACKTRACE", "0")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::from(stderr.try_clone()?))
+                .spawn()?,
+        );
+        let result = child.wait_bounded_stderr(&stderr, LOG_BOUND);
+        drop(child);
+        stderr.rewind()?;
+        let mut log = String::new();
+        stderr.take(LOG_BOUND).read_to_string(&mut log)?;
+        let status = result.unwrap_or_else(|error| panic!("unwind child: {error}; {log}"));
+        assert!(status.success(), "unwind child: {status}; {log}");
+        let joined: Vec<_> = log
+            .lines()
+            .filter_map(|line| line.strip_prefix(JOINED))
+            .collect();
+        assert_eq!(joined, ["AfterWorker", "AfterInstaller"], "{log}");
+        return Ok(());
+    }
+
     for stage in [
         FsRecoveryEarlyFailure::AfterWorker,
         FsRecoveryEarlyFailure::AfterInstaller,
@@ -412,10 +452,17 @@ fn recovery_ordering_cleanup_joins_after_forced_early_panic() {
         };
         assert_eq!(message, Some(expected), "unexpected panic at {stage:?}");
         observed
-            .recv_timeout(Duration::from_secs(5))
-            .expect("cleanup did not join both threads after unwind")
+            .try_recv()
+            .expect("cleanup did not report before unwind returned")
             .unwrap_or_else(|error| panic!("{stage:?} left recovery threads live: {error}"));
+        assert_eq!(
+            observed.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected),
+            "{stage:?} still has a fixture thread holding its report sender"
+        );
+        eprintln!("{JOINED}{stage:?}");
     }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -524,6 +571,9 @@ fn exercise_fs_recovery_ordering(
     let worker_broker = snapshot
         .take_initial_broker()
         .expect("transfer worker broker");
+    // Each spawned thread holds a report sender for its lifetime. After the
+    // cleanup report, disconnection independently proves both closures retired.
+    let worker_lifetime = report.clone();
     // The worker spawn is the last initializer: no unowned, fallible step
     // remains between a successful spawn and installation of the Drop guard.
     let mut cleanup = FsRecoveryOrderingCleanup {
@@ -537,6 +587,7 @@ fn exercise_fs_recovery_ordering(
         report,
         finished: false,
         worker: Some(thread::spawn(move || {
+            let _lifetime = worker_lifetime;
             run_fs_worker(&receiver, &worker_handle, worker_broker, 1, None)
         })),
     };
@@ -568,7 +619,9 @@ fn exercise_fs_recovery_ordering(
     cleanup.successor_peer = Some(g2_client);
     let g2_handle = handle.clone();
     let (installed_tx, installed_rx) = mpsc::sync_channel(1);
+    let installer_lifetime = cleanup.report.clone();
     cleanup.installer = Some(thread::spawn(move || {
+        let _lifetime = installer_lifetime;
         let result = g2_handle.install_generation(2, g2_server);
         // The assertion thread may unwind before receiving this result.
         let _ = installed_tx.send(result);

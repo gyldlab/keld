@@ -14,7 +14,23 @@ import { pathToFileURL } from "node:url";
 import {
   TEST_HOOK_NAMES,
   buildReleaseTransport,
+  checkedSourceExports,
 } from "../scripts/package-artifacts.ts";
+
+test("flat source exports use exact mappings, not their input order", () => {
+  const expected = { ".": "./src/index.ts", "./a": "./src/a.ts" };
+  const reordered = { "./a": "./src/a.ts", ".": "./src/index.ts" };
+  const check = (exports: unknown) =>
+    checkedSourceExports({ name: "fixture", exports }, expected);
+  expect(Object.entries(check(reordered))).toEqual(Object.entries(expected));
+  for (const invalid of [
+    { ".": "./src/index.ts" },
+    { ...expected, "./extra": "./src/extra.ts" },
+    { ...expected, "./a": "./src/changed.ts" },
+    { ...expected, "./a": { default: "./src/a.ts" } },
+  ])
+    expect(() => check(invalid)).toThrow("Unexpected source package exports");
+});
 
 describe("a release build of the transport strips the WorkerLink test hooks", () => {
   test("it names no hook, and keeps the link, its Worker entry and the Quit", async () => {

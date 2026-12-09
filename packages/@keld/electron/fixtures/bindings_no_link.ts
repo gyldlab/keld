@@ -8,8 +8,8 @@
  * arguments, reads each accessor, constructs each class with `{}` and, where construction
  * succeeds, touches the prototype members on that instance. The parent sets
  * `KELD_APP_LINK`, so a stray `ensureLink()` reaches the recorder instead of failing early
- * on the unset variable. It prints one `GH565_NO_LINK` line and exits 0, or exits 2 when a
- * binding is missing.
+ * on the unset variable. At natural exit it prints one `GH565_NO_LINK` line. An attempt
+ * sets exit code 1; a missing binding exits 2. The parent bounds the child lifetime.
  * `src/module-bindings.test.ts` holds the oracle; this file derives nothing from the
  * member table under test.
  */
@@ -19,6 +19,7 @@ import { LifecycleLink } from "../src/link.ts";
 let connects = 0;
 LifecycleLink.connect = (async () => {
   connects += 1;
+  process.exitCode = 1;
   throw new Error("GH565_UNEXPECTED_CONNECT");
 }) as typeof LifecycleLink.connect;
 
@@ -102,8 +103,15 @@ for (const name of BINDINGS) {
 }
 
 await Promise.all(pending);
-writeSync(
-  1,
-  `GH565_NO_LINK connect=${connects} touched=${touched} threw=${threw} rejected=${rejected}\n`,
-);
-process.exit(0);
+if (process.env.KELD_GH565_DEFERRED_CONNECT_CONTROL === "1") {
+  setImmediate(() => {
+    void electron.app.whenReady().catch(() => {});
+  });
+}
+// Count referenced deferred work too. The parent deadline catches a child that never exits.
+process.once("exit", () => {
+  writeSync(
+    1,
+    `GH565_NO_LINK connect=${connects} touched=${touched} threw=${threw} rejected=${rejected}\n`,
+  );
+});

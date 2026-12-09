@@ -451,6 +451,24 @@ describe("link (electron-main-bindings-v1 cells)", () => {
 });
 
 describe("module evaluation and refusals open no app link", () => {
+  test("a deferred Host attempt after member promises settle is observed", () => {
+    const child = Bun.spawnSync({
+      cmd: [process.execPath, "./bindings_no_link.ts"],
+      cwd: fixtures,
+      env: {
+        ...process.env,
+        KELD_APP_LINK: `1#${"ab".repeat(32)}`,
+        KELD_GH565_DEFERRED_CONNECT_CONTROL: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: PROBE_KILL_MS,
+    });
+    expect(child.stderr.toString()).toBe("");
+    expect(child.exitCode).toBe(1);
+    expect(child.stdout.toString()).toContain("GH565_NO_LINK connect=1 ");
+  });
+
   test("touching every member of the nine bindings calls LifecycleLink.connect zero times", () => {
     let touched = 0;
     let threw = 0;
@@ -476,7 +494,11 @@ describe("module evaluation and refusals open no app link", () => {
     const child = Bun.spawnSync({
       cmd: [process.execPath, "./bindings_no_link.ts"],
       cwd: fixtures,
-      env: { ...process.env, KELD_APP_LINK: `1#${"ab".repeat(32)}` },
+      env: {
+        ...process.env,
+        KELD_APP_LINK: `1#${"ab".repeat(32)}`,
+        KELD_GH565_DEFERRED_CONNECT_CONTROL: "0",
+      },
       stdout: "pipe",
       stderr: "pipe",
       timeout: PROBE_KILL_MS,
