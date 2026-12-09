@@ -15,7 +15,7 @@ Owns: Section 3 acceptance criteria AC-20 through AC-22
   - **At-risk precondition:**
     - The post-pushState granted-call fixture exercises Source comparison without a document change.
   - **Expected RED:**
-    - the post-`pushState` call is refused → → RED Source note: .
+    - the post-`pushState` call is refused → RED
 
 ### AC-21: Host→renderer generation check (security control)
 - **Given:** Document A's granted `invoke` is admitted
@@ -27,7 +27,7 @@ Owns: Section 3 acceptance criteria AC-20 through AC-22
   - **At-risk precondition:**
     - The deterministic hold fixture exercises the Host reply-generation check after the document transition.
   - **Expected RED:**
-    - B's raw listener receives A's reply (counter ≥ 1) → → RED Source note: (tracker negative control (e), AC-22). The natural race between a post and a concurrent commit is not deterministic and is probed under §10 B-7, arm H.
+    - B's raw listener receives A's reply (counter ≥ 1) → RED Source note: (tracker negative control (e), AC-22). The natural race between a post and a concurrent commit is not deterministic and is probed under §10 B-7, arm H.
 
 ### AC-22: Route-D premise mutants (the tracker negative control)
 - **Given:** One hostile page, five single-fault Host or `keld migrate` builds, each in its own process: (a) the classifier treats omitted arguments as pass-through
@@ -39,5 +39,5 @@ Owns: Section 3 acceptance criteria AC-20 through AC-22
   - **At-risk precondition:**
     - The source's case (a) F-C fixture exercises the classifier premise; cases (b)–(e) use the referenced criteria below.
   - **Expected RED:**
-    - an `on('open-file')` listener entry with an argument the preload never sends → → RED Source note: (b) = AC-14's mutant; (c) = AC-2's mutant (the literal-grant step removed; AC-9's prefix/case-fold mutant is a different fault and stays in AC-9); (d) = AC-6's mutant (A→A2 replay reaches Bun); (e) = AC-21's mutant. AC-3 (top-level event),
+    - an `on('open-file')` listener entry with an argument the preload never sends → RED Source note: (b) = AC-14's mutant; (c) = AC-2's mutant (the literal-grant step removed; AC-9's prefix/case-fold mutant is a different fault and stays in AC-9); (d) = AC-6's mutant (A→A2 replay reaches Bun); (e) = AC-21's mutant. AC-3 (top-level event),
       AC-5 (Source rule) and AC-19 (grants ⊆ reachable sinks) carry the remaining premise mutants. The bridge's epoch check (AC-8) is not one of them.

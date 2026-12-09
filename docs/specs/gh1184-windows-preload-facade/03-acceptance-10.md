@@ -52,18 +52,18 @@ Owns: Section 3 acceptance criteria AC-29 through AC-31
     - Case (j): the exhaustion fixture records the failure counter and post count.
     - Case (k): the readiness latch and deferred listener exercise the stated ordering.
   - **Expected RED:**
-    - no `bound` arrives and the floor `invoke` never resolves → → RED
-    - the Host's log shows a `bound` post before any `bind` receipt for that document → → RED
-    - the window stays open with no `bound` and no typed failure → → RED
-    - a `bound` is posted with no post-qualification `bind` → → RED
-    - a `bound` is posted in reply to A's `bind` before B's own → → RED
-    - each duplicate produces a further `bound` with a new `document` → → RED
-    - B's raw counter for A's `bound` reads 1 → → RED
-    - the recovered document's `bind` is refused as a duplicate, no `bound` arrives and the floor `invoke` never resolves → → RED
-    - A's delayed same-root `bind` consumes the sole `bound` post and B's own `bind` is refused `DuplicateBind` (Host refusal counter 1) → → RED
-    - the window stays open with no usable `bound` and no typed failure → → RED
-    - B's own `bind` is answered and the failure counter reads 0 where the baseline reads 1 → → RED
-    - B's bridge stays not ready, rule 1 posts no further `ready`, and the floor `invoke` rejects not-ready → → RED Source note: .
+    - no `bound` arrives and the floor `invoke` never resolves → RED
+    - the Host's log shows a `bound` post before any `bind` receipt for that document → RED
+    - the window stays open with no `bound` and no typed failure → RED
+    - a `bound` is posted with no post-qualification `bind` → RED
+    - a `bound` is posted in reply to A's `bind` before B's own → RED
+    - each duplicate produces a further `bound` with a new `document` → RED
+    - B's raw counter for A's `bound` reads 1 → RED
+    - the recovered document's `bind` is refused as a duplicate, no `bound` arrives and the floor `invoke` never resolves → RED
+    - A's delayed same-root `bind` consumes the sole `bound` post and B's own `bind` is refused `DuplicateBind` (Host refusal counter 1) → RED
+    - the window stays open with no usable `bound` and no typed failure → RED
+    - B's own `bind` is answered and the failure counter reads 0 where the baseline reads 1 → RED
+    - B's bridge stays not ready, rule 1 posts no further `ready`, and the floor `invoke` rejects not-ready → RED
 
 ### AC-30: Page-readable nonce grants nothing (r11, §10 Q-1(c); T-4)
 - **Given:** A hostile page reads `bound.document` and every raw Host post through its own `chrome.webview` `message` listener (route D, §4.2) and uses the current nonce in: (a) a wrong-document envelope (a nonce not byte-equal to the current one) and (b) a stale-epoch replay (both AC-6)
@@ -91,11 +91,11 @@ Owns: Section 3 acceptance criteria AC-29 through AC-31
     - Case (f5): the held post crosses a document change.
     - Case (f6): the fixture bridge omits the receipt before the document is replaced.
   - **Expected RED:**
-    - the second event is reserved while delivery 1 is still held, and after the hook's release the Host event-record high-water reads 2 and the page receives both events → → RED
-    - the bridge's later `consumed` releases delivery 1 a second time (release counter 2; the role's event capacity reads 2) → → RED
-    - the delivery-2 `consumed` releases delivery 1's record (release counter 1) → → RED
-    - the record stays charged and the new document's first `event` is never posted → → RED
-    - the new document's first `event` is not posted until #540's 5,000 ms missing-receipt bound retires the route → → RED Source note: . (f2) has no single-fault Host mutant (rule not exercised by the Host).
+    - the second event is reserved while delivery 1 is still held, and after the hook's release the Host event-record high-water reads 2 and the page receives both events → RED
+    - the bridge's later `consumed` releases delivery 1 a second time (release counter 2; the role's event capacity reads 2) → RED
+    - the delivery-2 `consumed` releases delivery 1's record (release counter 1) → RED
+    - the record stays charged and the new document's first `event` is never posted → RED
+    - the new document's first `event` is not posted until #540's 5,000 ms missing-receipt bound retires the route → RED Source note: (f2) has no single-fault Host mutant (rule not exercised by the Host).
 
 ### AC-31: Private-state gate (r13, 0monish 4429155170; golden half T-5, device half T-6)
 - **Given:** Fixture F-R: `unlocked` is preload-private and only a trusted `click` sets it
@@ -108,4 +108,4 @@ Owns: Section 3 acceptance criteria AC-29 through AC-31
   - **At-risk precondition:**
     - The F-R fixture has no attestation and no trusted click; its golden and device halves exercise the private-state gate.
   - **Expected RED:**
-    - F-R passes unflagged, W is granted `el:delete-all`, and the raw `send` produces 1 Bun entry → → RED Source note: .
+    - F-R passes unflagged, W is granted `el:delete-all`, and the raw `send` produces 1 Bun entry → RED

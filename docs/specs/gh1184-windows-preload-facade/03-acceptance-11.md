@@ -35,13 +35,13 @@ Owns: Section 3 acceptance criteria AC-32 through AC-34
     - Case (e): migration runs twice on the unchanged source tree.
     - Cases (e) and (f): a declared preload changes while the other input identities are preserved.
   - **Expected RED:**
-    - in (c) W keeps `el:save` and the raw `send` causes the protected overwrite (counter 1) → → RED
-    - (a) is packaged → → RED
-    - (b)'s window is granted with no developer act → → RED
-    - (e)'s helper change leaves `mainDigest` equal → → RED
-    - (e)'s `handler.dat` change leaves `mainDigest` equal → → RED
-    - (e)'s second run yields a different digest → → RED
-    - (e)'s preload change leaves `mainDigest` equal, and in (f) A stays attested: (f2) is packaged and (f3)'s raw `send` causes the protected overwrite (counter 1) → → RED Source note: .
+    - in (c) W keeps `el:save` and the raw `send` causes the protected overwrite (counter 1) → RED
+    - (a) is packaged → RED
+    - (b)'s window is granted with no developer act → RED
+    - (e)'s helper change leaves `mainDigest` equal → RED
+    - (e)'s `handler.dat` change leaves `mainDigest` equal → RED
+    - (e)'s second run yields a different digest → RED
+    - (e)'s preload change leaves `mainDigest` equal, and in (f) A stays attested: (f2) is packaged and (f3)'s raw `send` causes the protected overwrite (counter 1) → RED
 
 ### AC-33: Final admission fence (r13, 0monish 4429155178; floor cells T-2, `send` cells T-3, (h) T-4)
 - **Given:** A granted route (T-2: the floor `invoke` on Echo channel `1`
@@ -92,21 +92,21 @@ Owns: Section 3 acceptance criteria AC-32 through AC-34
     - Case (i2): the stub records the original-link write count across the second comparison.
     - Case (i4): the terminal recorder observes a revocation after the completed write.
   - **Expected RED:**
-    - (b) reaches the old role's handler → → RED
-    - in (i1)'s and (i2)'s role-retirement runs the comparisons pass and the stub original FIFO takes the frame (write counter 1) → → RED
-    - (b) reaches the handler → → RED
-    - (d)'s and (i1)'s Guard counters read 1 → → RED
-    - in (i3) a revocation wins during the evaluator and the terminal is `KELD-GUARD003` → → RED
-    - (c) writes on the successor link → → RED
-    - (c)'s ticket names the successor, the comparison passes and the successor is entered → → RED
-    - at (i4)'s further barrier the revocation commits first and the original-link write follows it (the recorder's order) → → RED
-    - (g)'s raw `send` reaches the handler → → RED
-    - (g)'s reused `message` runs a second handler entry → → RED
-    - (g)'s `invoke` during the held `send` reaches Echo → → RED
-    - (h) posts the old role's `event` → → RED
-    - (f) reports `refused` → → RED
-    - (i2)'s original-link write counter reads 1 → → RED
-    - (i4)'s terminal reads `stale` while its write counter reads 1 → → RED Source note: .
+    - (b) reaches the old role's handler → RED
+    - in (i1)'s and (i2)'s role-retirement runs the comparisons pass and the stub original FIFO takes the frame (write counter 1) → RED
+    - (b) reaches the handler → RED
+    - (d)'s and (i1)'s Guard counters read 1 → RED
+    - in (i3) a revocation wins during the evaluator and the terminal is `KELD-GUARD003` → RED
+    - (c) writes on the successor link → RED
+    - (c)'s ticket names the successor, the comparison passes and the successor is entered → RED
+    - at (i4)'s further barrier the revocation commits first and the original-link write follows it (the recorder's order) → RED
+    - (g)'s raw `send` reaches the handler → RED
+    - (g)'s reused `message` runs a second handler entry → RED
+    - (g)'s `invoke` during the held `send` reaches Echo → RED
+    - (h) posts the old role's `event` → RED
+    - (f) reports `refused` → RED
+    - (i2)'s original-link write counter reads 1 → RED
+    - (i4)'s terminal reads `stale` while its write counter reads 1 → RED
 
 ### AC-34: Event decode before dispatch (r13, 0monish 4429155182; T-4)
 - **Given:** AC-27's harness. A Bun fixture issues #540's `Deliver` with payload bytes `[255]`, past #1190's encoder (the Host treats them as opaque, `gh540-compat-ipc.md:195`), so a syntactically valid `event` carries `JsonBytes` `[255]`. Cells: (a) `[255]` with a listener registered
@@ -126,7 +126,7 @@ Owns: Section 3 acceptance criteria AC-32 through AC-34
     - Case (b): the malformed value is delivered with no listener.
     - Case (c): a valid value is delivered with no listener.
   - **Expected RED:**
-    - (a) reports `consumed` → → RED
-    - (a)'s page `error` counter reads 1 → → RED
-    - (b) reports `no-listener` → → RED
-    - (c) reports `consumed` → → RED Source note: .
+    - (a) reports `consumed` → RED
+    - (a)'s page `error` counter reads 1 → RED
+    - (b) reports `no-listener` → RED
+    - (c) reports `consumed` → RED

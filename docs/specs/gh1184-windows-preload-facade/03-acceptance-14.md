@@ -25,10 +25,10 @@ Owns: Section 3 acceptance criteria AC-41 through AC-43
     - Case (c): the wrong-document and previous-document receipt cells run before the latch opens.
     - Case (d): the wrong-direction fixture has a held send and no outstanding event.
   - **Expected RED:**
-    - (a) releases window 1's record before the latch opens → → RED
-    - (b) releases it → → RED
-    - (c) releases it → → RED
-    - (d)'s release counter reads 1 before the latch opens → → RED Source note: .
+    - (a) releases window 1's record before the latch opens → RED
+    - (b) releases it → RED
+    - (c) releases it → RED
+    - (d)'s release counter reads 1 before the latch opens → RED
 
 ### AC-42: The page intercepts a facade call (r16, [#540 comment 6544878084](https://github.com/gyldlab/keld/issues/540#issuecomment-6544878084), test 3, §10 Q-18; T4b)
 - **Given:** AC-27's harness
@@ -52,10 +52,10 @@ Owns: Section 3 acceptance criteria AC-41 through AC-43
     - Case (c): the held-admission fixture crosses the document transition; the source names AC-33's pure fallback.
     - Case (d): the two-window fixture keeps the first reservation outstanding.
   - **Expected RED:**
-    - the `a` handler counter reads 1 where the baseline reads 0 → → RED
-    - (b)'s `c` handler counter reads 1 → → RED
-    - (c)'s post reaches the old role's handler → → RED
-    - (d)'s high-water reads 2 → → RED Source note: .
+    - the `a` handler counter reads 1 where the baseline reads 0 → RED
+    - (b)'s `c` handler counter reads 1 → RED
+    - (c)'s post reaches the old role's handler → RED
+    - (d)'s high-water reads 2 → RED
 
 ### AC-43: Output-table control (r16, [#497 comment 6544889045](https://github.com/gyldlab/keld/issues/497#issuecomment-6544889045), control 1; T-5; the writer's census needs GH-497 T-2)
 - **Given:** §4.8's decision table held as a data fixture, and the writer's key census over a generated tree, on GH-497 M04's own mapping check
@@ -71,6 +71,6 @@ Owns: Section 3 acceptance criteria AC-41 through AC-43
     - The writer's output census is checked against the table.
     - The table fixture checks each WRITTEN row for a live reader.
   - **Expected RED:**
-    - the mapping check fails → → RED
-    - the census fails → → RED
-    - the check fails → → RED Source note: .
+    - the mapping check fails → RED
+    - the census fails → RED
+    - the check fails → RED

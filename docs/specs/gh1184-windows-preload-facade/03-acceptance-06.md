@@ -59,29 +59,29 @@ Owns: Section 3 acceptance criteria AC-15 through AC-19
     - Run the §4.8 F-B and F-B-1 unflagged controls.
     - Run the §4.8 F-O unflagged control.
   - **Expected RED:**
-    - F-A, F-R, F-S and F-Z pass → → RED
-    - F-R, F-S and F-Z pass → → RED
-    - F-S passes → → RED
-    - F-Z passes → → RED
-    - F-Z1 passes → → RED
-    - F-Z2 passes → → RED
-    - F-Z3 passes → → RED
-    - F-T and F-Y pass → → RED
-    - F-U passes → → RED
-    - F-V passes → → RED
-    - F-W passes → → RED
-    - F-D passes → → RED
-    - F-P passes → → RED
-    - F-C, F-J pass → → RED
-    - F-H passes → → RED
-    - F-I, F-Q pass → → RED
-    - F-F, F-K, F-L, F-X pass → → RED
-    - F-X passes → → RED
-    - F-M passes → → RED
-    - F-E passes → → RED
-    - F-G1 passes silently → → RED
-    - F-B and F-B-1 flagged → → RED
-    - F-O flagged → → RED Source note: .
+    - F-A, F-R, F-S and F-Z pass → RED
+    - F-R, F-S and F-Z pass → RED
+    - F-S passes → RED
+    - F-Z passes → RED
+    - F-Z1 passes → RED
+    - F-Z2 passes → RED
+    - F-Z3 passes → RED
+    - F-T and F-Y pass → RED
+    - F-U passes → RED
+    - F-V passes → RED
+    - F-W passes → RED
+    - F-D passes → RED
+    - F-P passes → RED
+    - F-C, F-J pass → RED
+    - F-H passes → RED
+    - F-I, F-Q pass → RED
+    - F-F, F-K, F-L, F-X pass → RED
+    - F-X passes → RED
+    - F-M passes → RED
+    - F-E passes → RED
+    - F-G1 passes silently → RED
+    - F-B and F-B-1 flagged → RED
+    - F-O flagged → RED
 
 ### AC-19: Verdict and attestation binding
 - **Given:** Window W's `preload.digest` is d₁ and the recorded `verdict.flags` is non-empty; the manifest holds (i) no attestation, (ii) an attestation bound to d₂ ≠ d₁, (iii) an attestation bound to d₁; separately, each with (iii)'s matching attestation so that one fault decides, (iv) `preload.verdict` is absent, (v) `channels` lists `el:x` not
@@ -104,11 +104,11 @@ Owns: Section 3 acceptance criteria AC-15 through AC-19
     - Exercise manifest case (vi) with the matching attestation.
     - Exercise release-build case (vii).
   - **Expected RED:**
-    - case (ii) loads → → RED
-    - case (v) grants `el:x` → → RED
-    - case (iv) passes the verdict-presence check, counted there (its typed re-run-`keld migrate` refusal is absent; with an empty default `reachableSinks` the ⊆ check rejects the grants instead) → → RED
-    - case (vi) loads stale grants → → RED
-    - case (vii) is packaged → → RED Source note: .
+    - case (ii) loads → RED
+    - case (v) grants `el:x` → RED
+    - case (iv) passes the verdict-presence check, counted there (its typed re-run-`keld migrate` refusal is absent; with an empty default `reachableSinks` the ⊆ check rejects the grants instead) → RED
+    - case (vi) loads stale grants → RED
+    - case (vii) is packaged → RED
 
 ### AC-16: Same-document stability
 - **Given:** The document has a pending granted call.
@@ -120,4 +120,4 @@ Owns: Section 3 acceptance criteria AC-15 through AC-19
   - **At-risk precondition:**
     - The pending-call fixture exercises a same-document SourceChanged event.
   - **Expected RED:**
-    - the pending call is refused → → RED Source note: .
+    - the pending call is refused → RED

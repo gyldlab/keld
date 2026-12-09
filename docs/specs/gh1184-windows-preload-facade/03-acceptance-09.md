@@ -35,14 +35,14 @@ Owns: Section 3 acceptance criteria AC-26 through AC-28
     - The existing wrong-direction vector exercises direction validation.
     - The existing duplicate-key vector exercises key uniqueness.
   - **Expected RED:**
-    - the v1 `invoke` reaches the Echo handler → → RED
-    - the decoded-envelope counter counts that `send` → → RED
-    - the v2 `epoch` post is counted as decoded → → RED
-    - the v2 `hello` post is counted as a `bind` receipt → → RED
-    - `decode_wv_link` refuses every post and the floor `invoke` never resolves → → RED
-    - every string post reaches the decoder in its JSON-quoted form and is refused, so the bridge's `bind` is never answered and the floor `invoke` never resolves → → RED
-    - the page-posted `bound` vector is counted as decoded → → RED
-    - the duplicated-`document` `send` is counted as decoded → → RED Source note: .
+    - the v1 `invoke` reaches the Echo handler → RED
+    - the decoded-envelope counter counts that `send` → RED
+    - the v2 `epoch` post is counted as decoded → RED
+    - the v2 `hello` post is counted as a `bind` receipt → RED
+    - `decode_wv_link` refuses every post and the floor `invoke` never resolves → RED
+    - every string post reaches the decoder in its JSON-quoted form and is refused, so the bridge's `bind` is never answered and the floor `invoke` never resolves → RED
+    - the page-posted `bound` vector is counted as decoded → RED
+    - the duplicated-`document` `send` is counted as decoded → RED
 
 ### AC-27: Facade send trace, dispatch kind and role capacity (r9; r11, §10 Q-1(d); T-4)
 - **Given:** T-2's bridge and admission path, T-3's forwarder and T-4's facade
@@ -89,17 +89,17 @@ Owns: Section 3 acceptance criteria AC-26 through AC-28
     - The refused-send fixture checks that the following granted call can post.
     - The cross-window quota fixture checks the following call after the first result.
   - **Expected RED:**
-    - the `handle('x')` counter is 1 → → RED
-    - the early second `send('a')` is posted → → RED
-    - message 2 is never posted → → RED
-    - a post appears before `route-state: ready` → → RED
-    - the ledger counter stays 0 → → RED
-    - window 2's `send('a')` reaches `on('a')` while window 1's is outstanding (counter 2) → → RED
-    - after the successor's `ready`, `send('a')` is a local `recordBusy` and no message-2 post appears: permanently busy while ready → → RED
-    - the first delivery gets no `consumed`, the release counter stays 0 and the second event is not posted while the record stays charged → → RED
-    - the page's `error` counter stays 0 → → RED
-    - the next `send('a')` is a local `recordBusy` → → RED
-    - window 2's next `send('a')` is a local `recordBusy` → → RED Source note: .
+    - the `handle('x')` counter is 1 → RED
+    - the early second `send('a')` is posted → RED
+    - message 2 is never posted → RED
+    - a post appears before `route-state: ready` → RED
+    - the ledger counter stays 0 → RED
+    - window 2's `send('a')` reaches `on('a')` while window 1's is outstanding (counter 2) → RED
+    - after the successor's `ready`, `send('a')` is a local `recordBusy` and no message-2 post appears: permanently busy while ready → RED
+    - the first delivery gets no `consumed`, the release counter stays 0 and the second event is not posted while the record stays charged → RED
+    - the page's `error` counter stays 0 → RED
+    - the next `send('a')` is a local `recordBusy` → RED
+    - window 2's next `send('a')` is a local `recordBusy` → RED
 
 ### AC-28: Process-failure split (r10, 0monish 4427055014; T-2)
 - **Given:** A compat window holds a current epoch and one floor `invoke` reply due (T-2's floor bridge). (a) The harness terminates the window's main-frame renderer process
@@ -117,5 +117,5 @@ Owns: Section 3 acceptance criteria AC-26 through AC-28
     - Case (b): the browser-failure fixture records engine calls; AC-24 case 14 decides the relevant ordering.
     - Case (a): the renderer-failure fixture uses the stated reload-entry recovery policy.
   - **Expected RED:**
-    - a Host navigation call on the closed controller is recorded → → RED
-    - (a) records no trusted load and `onLoss` count 0 → → RED Source note: (W2's latch reads the kind itself, so the session need not end).
+    - a Host navigation call on the closed controller is recorded → RED
+    - (a) records no trusted load and `onLoss` count 0 → RED Source note: (W2's latch reads the kind itself, so the session need not end).

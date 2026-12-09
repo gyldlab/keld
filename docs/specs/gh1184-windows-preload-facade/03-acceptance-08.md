@@ -18,8 +18,8 @@ Owns: Section 3 acceptance criteria AC-23 through AC-25
     - Case (a): first-inline probe observes the preload's isolation report.
     - Case (b): F-O exercises the constant-folded branch selection.
   - **Expected RED:**
-    - the probe reads `true` → → RED
-    - `verdict.reachableSinks` gains `el:priv` (and, with `ipcMain.on('priv')` registered, `el:priv` is granted) although the application chose the limited API → → RED Source note: .
+    - the probe reads `true` → RED
+    - `verdict.reachableSinks` gains `el:priv` (and, with `ipcMain.on('priv')` registered, `el:priv` is granted) although the application chose the limited API → RED
 
 ### AC-24: In-flight hold (state machine)
 - **Given:** Pure Rust test of the Host→renderer delivery state machine with a stub engine (its `Navigate` record counts every Host navigation call, W3's header navigation included
@@ -70,20 +70,20 @@ Owns: Section 3 acceptance criteria AC-23 through AC-25
     - Case (14): browser failure drives W2's real barrier.
     - Case (15): browser failure precedes a CreateWindow and the late exit receipt.
   - **Expected RED:**
-    - the stub receives the old-epoch post between `NavigationStarting` and `ContentLoading` in (1) → → RED
-    - (2) emits the post → → RED
-    - (4) emits the old-epoch post after `NavigationCompleted(n₁)` → → RED
-    - (5) emits the post → → RED
-    - (7) releases the held reply to the new document → → RED
-    - (8) releases the held reply on a completion that raised no `SourceChanged` → → RED
-    - (9) raises FailedClosed and `onLoss` for a window whose successor commits → → RED
-    - (10) keeps the set non-empty after the stub clock passes `NAV_TERMINAL_BOUND` and the new epoch's reply is never delivered → → RED
-    - (11) the same → → RED
-    - (10)'s `onLoss` count is 1 → → RED
-    - (12) delivers the new epoch's reply before the bound → → RED
-    - (13) posts the second reply, stamped with the new epoch, after the late `ContentLoading(n)` → → RED
-    - (14) records a `Navigate` on the closed controller and `onLoss` count 1 → → RED
-    - in (15) the `CreateWindow` builds and rebinds to the new pid, the old receipt is foreign and session end stays 0 → → RED Source note: .
+    - the stub receives the old-epoch post between `NavigationStarting` and `ContentLoading` in (1) → RED
+    - (2) emits the post → RED
+    - (4) emits the old-epoch post after `NavigationCompleted(n₁)` → RED
+    - (5) emits the post → RED
+    - (7) releases the held reply to the new document → RED
+    - (8) releases the held reply on a completion that raised no `SourceChanged` → RED
+    - (9) raises FailedClosed and `onLoss` for a window whose successor commits → RED
+    - (10) keeps the set non-empty after the stub clock passes `NAV_TERMINAL_BOUND` and the new epoch's reply is never delivered → RED
+    - (11) the same → RED
+    - (10)'s `onLoss` count is 1 → RED
+    - (12) delivers the new epoch's reply before the bound → RED
+    - (13) posts the second reply, stamped with the new epoch, after the late `ContentLoading(n)` → RED
+    - (14) records a `Navigate` on the closed controller and `onLoss` count 1 → RED
+    - in (15) the `CreateWindow` builds and rebinds to the new pid, the old receipt is foreign and session end stays 0 → RED
 
 ### AC-25: Which documents get the app preload and an epoch
 - **Given:** Admitted root `D:/Keld Test/Ünï/`, entry `index.html`, allowlist `in-root:**` plus one remote `https://` scope. The application's `loadURL` (a Host attempt, admissible for the entry's components whatever the spelling, §4.6 item 6) loads (a) the entry `file:///D:/Keld%20Test/%C3%9Cn%C3%AF/index.html`, (b) `…/index%2Ehtml`, (c)
@@ -109,8 +109,8 @@ Owns: Section 3 acceptance criteria AC-23 through AC-25
     - Case (f): the refused-resource status is evaluated by the pure predicate while the device cell is blocked.
     - Case (i): the full serving-budget fixture records recovery and onLoss separately.
   - **Expected RED:**
-    - (d) lacks the API (and (b) too while Chromium keeps `%2E`) although it receives an epoch → → RED
-    - (g) has the API → → RED
-    - the pure-Rust `INDEX.HTML` vector is unequal to the entry → → RED
-    - (f) receives an epoch → → RED
-    - (i)'s recovery count rises and a further reload is issued → → RED Source note: .
+    - (d) lacks the API (and (b) too while Chromium keeps `%2E`) although it receives an epoch → RED
+    - (g) has the API → RED
+    - the pure-Rust `INDEX.HTML` vector is unequal to the entry → RED
+    - (f) receives an epoch → RED
+    - (i)'s recovery count rises and a further reload is issued → RED
