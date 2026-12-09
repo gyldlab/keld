@@ -47,8 +47,10 @@ def candidate(root: Path) -> dict:
     """Record actual checkout identity without claiming dirty inputs are reusable."""
     top_level = subprocess.check_output(
         [*TRUSTED_GIT_OBSERVATION, "rev-parse", "--show-toplevel"],
-        cwd=root, text=True, encoding="utf-8")
-    actual = Path(top_level.removesuffix("\n")).resolve()
+        cwd=root)
+    # Preserve literal POSIX carriage returns; only strip Git's record terminator.
+    terminator = b"\r\n" if os.name == "nt" and top_level.endswith(b"\r\n") else b"\n"
+    actual = Path(os.fsdecode(top_level.removesuffix(terminator))).resolve()
     if actual != root.resolve():
         raise ValueError("execution root must be the Git checkout root")
     ci_inputs.require_observable_index(root)
@@ -134,7 +136,20 @@ def preserve_native_failure(destination: Path, phase: str, code: int) -> int:
             "execution_started": phase == "execution",
         })
     except OSError as error:
-        print(f"CI-VALIDATION: cannot retain {phase} failure evidence: {error}", file=sys.stderr)
+        # A buffered stderr write can fail again during interpreter shutdown,
+        # replacing the native status with Python's stream-cleanup exit code.
+        if sys.stderr is not None:
+            message = f"CI-VALIDATION: cannot retain {phase} failure evidence: {error}"
+            try:
+                try:
+                    descriptor = sys.stderr.fileno()
+                except (AttributeError, OSError, ValueError):
+                    print(message, file=sys.stderr, flush=True)
+                else:
+                    os.write(descriptor, (message + "\n").encode(
+                        sys.stderr.encoding or "utf-8", errors="backslashreplace"))
+            except (OSError, ValueError):
+                pass  # The native process status remains authoritative.
     return process_status(code)
 
 
@@ -146,14 +161,15 @@ def output_path(root: Path, requested: Path | None) -> Path | None:
         relative = destination.relative_to(root).as_posix()
         if relative.split("/", 1)[0] in ci_inputs.IGNORED_READER_ROOTS:
             raise ValueError("output must be outside reader roots; use target/ci-validation or an external path")
+        directory_path = os.fsencode(relative + "/")
         ignored = subprocess.run([*TRUSTED_GIT_OBSERVATION, "check-ignore", "--no-index",
                                   "-v", "-z", "--stdin"], cwd=root,
-                                 input=os.fsencode(relative) + b"\0", stdout=subprocess.PIPE)
+                                 input=directory_path + b"\0", stdout=subprocess.PIPE)
         fields = ignored.stdout.split(b"\0")
         source = Path(os.fsdecode(fields[0]))
         if (ignored.returncode != 0 or len(fields) != 5 or fields[-1] != b""
                 or source.is_absolute() or source.name != ".gitignore" or ".." in source.parts
-                or fields[2].startswith(b"!") or fields[3] != os.fsencode(relative)):
+                or fields[2].startswith(b"!") or fields[3] != directory_path):
             raise ValueError("output inside the checkout must be Git-ignored by a checkout .gitignore; use target/ci-validation or an external path")
     return destination if requested is not None else None
 

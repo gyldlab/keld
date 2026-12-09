@@ -1687,7 +1687,8 @@ export function checkWorkflowSecurity(source: string): void {
         'if [ "${{ matrix.os }}" = windows-latest ]; then',
         "  python_command=python",
         "fi",
-        '"$python_command" -B tools/ci_validation_hosted_receipt.py begin',
+        'KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"',
+        "export KELD_TIA_HOSTED_INVOCATION",
         "for package in $packages; do",
         '  reporting="$("$python_command" -B tools/ci_validation_hosted_receipt.py prepare "$package")"',
         '  if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then',
@@ -2108,7 +2109,7 @@ export function checkWorkflowSecurity(source: string): void {
       "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
     // The exact native test loop now adds fresh discovery and reconciliation.
     // No package, platform, native status or separate lane is removed.
-    check: "f185181890846306f55c8e36373ae01f7f2e19561226f6d04ce8e3a441991c22",
+    check: "78760769e51fb5a2b77e47f0bd76246bb0e06baf07e57092a70a1b8d296fd8d7",
     "codeql-rust":
       "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
     "codeql-javascript-typescript":

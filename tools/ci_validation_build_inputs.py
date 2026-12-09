@@ -238,6 +238,9 @@ def compare_direct_inputs(earlier: dict, later: dict, changed_paths: list[str]) 
         if a["direct_inputs"]["status"] != "observed" or b["direct_inputs"]["status"] != "observed":
             unavailable.append(key)
             continue
+        if (a["direct_inputs"]["unavailable_tracked_count"] != 0
+                or b["direct_inputs"]["unavailable_tracked_count"] != 0):
+            unavailable.append(key)
         if a["direct_inputs"] != b["direct_inputs"]:
             changed_inputs.append(key)
     return {"observed_changed_path_matches": matching_paths,

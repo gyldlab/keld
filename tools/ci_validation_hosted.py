@@ -307,7 +307,7 @@ def main() -> int:
     else:
         try:
             report = observe_completed_pr(root, options.evidence_dir.resolve())
-        except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        except (KeyError, TypeError, ValueError, OSError, RecursionError, subprocess.CalledProcessError) as error:
             report = {"schema": SCHEMA, "advisory_only": True, "execution_receipt": False,
                       "result_reuse": "unsupported", "status": "unavailable",
                       "reason": type(error).__name__ + ": " + str(error)}

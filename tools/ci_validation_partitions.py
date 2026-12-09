@@ -135,13 +135,15 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
     if seen != identities(full["selected"]):
         raise ValueError("fresh partitions do not cover the complete ordinary inventory")
     discovery_seconds = time.monotonic() - discovery_at
-    native.write_json(dest / "invocation.json", {
+    invocation_path = dest / "invocation.json"
+    native.write_json(invocation_path, {
         "candidate": identity, "selection": selection, "slices": slices,
         "nextest": version, "rustc": native.capture(root, ["rustc", "-Vv"]),
         "preparation_commands": [command for command, _ in preparation],
         "full_discovery_command": full_command, "preparation_sha256": preparation_hashes,
         "full_inventory_sha256": inventory_hash, "build_inputs_sha256": build_inputs_hash,
     })
+    invocation_hash = native.digest(invocation_path)
     rows = []
     retained = []
     for directory, options, listed, raw, config_hash in work:
@@ -180,9 +182,11 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
         raise ValueError("observed full inventory, binary or direct input bytes changed")
     for directory, receipt_sha256, artifacts in retained:
         verify_retained_slice(directory, receipt_sha256, artifacts)
+    if native.digest(invocation_path) != invocation_hash:
+        raise ValueError("retained batch invocation changed")
     native.write_json(dest / "execution.json", {
         "schema": SCHEMA, "candidate": identity, "selection": selection,
-        "scope": "one-local-fresh-batch",
+        "scope": "one-local-fresh-batch", "invocation_sha256": invocation_hash,
         "required_check_authority": False, "reuse": {"admissible": False},
         "counts": {"passed": sum(row["passed"] for row in rows), "ignored": len(full["ignored"])},
         "preparation": {"cargo_metadata_invocations": 1, "native_build_preparations": 1},

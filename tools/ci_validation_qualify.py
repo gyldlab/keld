@@ -102,9 +102,10 @@ def selection(invocation):
                          run[offset + len(header)], *args, "--message-format", "json"]
         if invocation["list_command"] != expected_list:
             raise ValueError("native discovery and execution selections disagree")
-    preparation = invocation.get("preparation")
-    if preparation is not None:
-        if (preparation.get("mode") != "fresh-build-once" or prefix
+    if "preparation" in invocation:
+        preparation = invocation["preparation"]
+        if (not isinstance(preparation, dict)
+                or preparation.get("mode") != "fresh-build-once" or prefix
                 or invocation.get("build_input_observation") is not True
                 or not native.build_once_selection(preparation["selection"])
                 or len(args) != 4 or args[0] != "--cargo-metadata" or args[2] != "--binaries-metadata"):

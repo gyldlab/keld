@@ -401,6 +401,32 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(result["mode"], "packages")
         self.assertIn("unresolved-reader-owners:input_registry", self.reasons(result))
 
+    def test_overlapping_unresolved_inventory_conflict_keeps_package_fallback(self):
+        family = self.contract["rust_test_inputs"]["families"][0]
+        reader = self.contract["rust_test_inputs"]["reader_units"]["input_registry"]
+        owner = family["owners"][0]
+        reader["units"] = [{**self.unit("keld-owner", "lib", "keld_owner", ["windows-latest"]),
+                            "required_test_cases": {"windows-latest": ["reader_case"]},
+                            "target_ignored_test_cases": {"windows-latest": []},
+                            "target_inventory": copy.deepcopy(owner["target_inventory"])}]
+        reader["units"][0]["target_inventory"]["platforms"]["windows-latest"]["sha256"] = "b" * 64
+        for unresolved in ("reader", "family", None):
+            with self.subTest(unresolved=unresolved):
+                family["ownership"]["status"] = "unresolved" if unresolved == "family" else "reviewed"
+                reader["ownership"]["status"] = "unresolved" if unresolved == "reader" else "reviewed"
+                self.write(LEAF, "#[test]\nfn owned_case() { assert_eq!(2 + 2, 4); }\n")
+                self.contract_base()
+                tested = self.edit_leaf()
+                if unresolved is None:
+                    with self.assertRaisesRegex(ValueError, "disagree on the full inventory baseline"):
+                        self.build(tested)
+                else:
+                    result = self.build(tested)
+                    self.assertEqual(result["mode"], "packages")
+                    self.assertIn("inventory-conflict", self.reasons(result))
+                    self.assertEqual({unit["package"] for unit in result["units"]},
+                                     {"keld-consumer", "keld-owner", "keld-reader"})
+
     def test_target_must_exist_in_current_metadata(self):
         self.metadata["packages"][0]["targets"] = []
         with self.assertRaisesRegex(ValueError, "reviewed target disappeared from current Cargo metadata"):
@@ -515,6 +541,48 @@ class PlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ordered base and source parents"):
             plan.build_plan(self.root, _router=self.router, base=source, tested=merge,
                             event="pull_request", source_head=self.base, _metadata=self.metadata)
+
+    def test_local_pr_execution_refuses_missing_merge_only_package(self):
+        # The source branch changes the owner; the tested merge also changes
+        # unrelated production source. Both parents and the checkout are exact.
+        source = self.edit_leaf()
+        self.write("crates/consumer/src/lib.rs", "pub fn merge_resolution() {}\n")
+        self.git("add", "-A")
+        tree = self.git("write-tree")
+        merge = subprocess.check_output(["git", "commit-tree", tree, "-p", self.base, "-p", source],
+                                        input=b"edited fixture merge\n", cwd=self.root).decode().strip()
+        self.git("checkout", "-q", "--detach", merge)
+        source_route = dict(self.router, packages="keld-owner keld-reader",
+                            ubuntu_packages="keld-owner keld-reader")
+        tested_route = dict(self.router)
+        args = dict(base=self.base, tested=merge, event="pull_request", source_head=source,
+                    _metadata=self.metadata)
+
+        def route(root, candidate, *, comparison_head=None):
+            revision = comparison_head or candidate["source_head"]
+            changes = self.git("diff", "--name-only", candidate["base_commit"], revision).splitlines()
+            return tested_route if "crates/consumer/src/lib.rs" in changes else source_route
+
+        with mock.patch.object(plan, "derive_router", side_effect=route):
+            parity = plan.build_plan(self.root, **args)
+            self.assertEqual(parity["preserved_router"], source_route)
+            self.assertEqual(parity["mode"], "packages")
+            import ci_validation_execute as executor
+
+            build = plan.build_plan
+            comparison = {key: value for key, value in args.items() if key != "_metadata"}
+            with (mock.patch.object(plan, "build_plan", side_effect=lambda root, **kwargs:
+                                    build(root, _metadata=self.metadata, **kwargs)),
+                  mock.patch.object(executor.native, "output_path", return_value=None),
+                  mock.patch.object(executor.native, "allocate_output",
+                                    side_effect=AssertionError("incomplete route reached dispatch")) as allocate):
+                with self.assertRaisesRegex(ValueError, "local.*omits.*keld-consumer"):
+                    executor.execute(self.root, comparison, None)
+                allocate.assert_not_called()
+            source_route.update(tested_route)
+            complete = plan.build_plan(self.root, **args, require_local_coverage=True)
+            self.assertEqual({unit["package"] for unit in complete["units"]},
+                             {"keld-owner", "keld-reader", "keld-consumer"})
 
     def test_precision_cannot_override_router_no_rust(self):
         self.router["rust"] = "false"

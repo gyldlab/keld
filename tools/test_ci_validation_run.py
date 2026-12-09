@@ -139,7 +139,9 @@ class ValidationRunProcessTests(unittest.TestCase):
         self.log = self.directory / "calls.jsonl"
         self.scenario = self.directory / "scenario.json"
         self.env = dict(os.environ)
-        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        local_names = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], cwd=self.root, text=True).splitlines()
+        for key in local_names:
             self.env.pop(key, None)
         self.env.update({
             "GIT_CONFIG_GLOBAL": os.devnull,
@@ -180,6 +182,29 @@ class ValidationRunProcessTests(unittest.TestCase):
             identity = native_runner.candidate(self.root)
         self.assertEqual(identity["commit"], expected)
         self.assertFalse(identity["dirty"])
+
+    def test_checkout_path_retains_literal_carriage_returns(self):
+        for name in ("checkout\rpart", "checkout\r"):
+            with self.subTest(name=name):
+                self.root = self.root.rename(self.directory / name)
+                expected = self.git("rev-parse", "HEAD")
+                with patch.dict(os.environ, self.env, clear=True):
+                    identity = native_runner.candidate(self.root)
+                self.assertEqual(identity["commit"], expected)
+                self.assertFalse(identity["dirty"])
+
+    def test_fixture_does_not_inherit_repository_local_git_config(self):
+        # A hook can export Git's inline configuration for its own repository.
+        # The temporary repository must still initialize and run independently.
+        fixture = ValidationRunProcessTests("test_checkout_path_retains_trailing_space")
+        self.addCleanup(fixture.doCleanups)
+        with patch.dict(os.environ, {
+                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.name",
+                "GIT_CONFIG_VALUE_0": "caller-repo-fixture"}):
+            fixture.setUp()
+            self.assertEqual(fixture.git("config", "--get", "user.name"),
+                             "wrapper-process-fixture")
+            self.assertEqual(os.environ["GIT_CONFIG_VALUE_0"], "caller-repo-fixture")
 
     @unittest.skipIf(os.name == "nt", "Windows ctime semantics differ from POSIX change time")
     def test_candidate_forces_trusted_stat_checks_against_repo_local_git_config(self):
@@ -229,7 +254,7 @@ class ValidationRunProcessTests(unittest.TestCase):
         self.assertEqual(identity["committed_tree"], original_tree)
         self.assertFalse(identity["dirty"])
 
-    def invoke(self, arguments=None, *, scenario=None, output=None):
+    def invoke(self, arguments=None, *, scenario=None, output=None, stderr=subprocess.PIPE):
         self.sequence += 1
         output = output or self.root / "target" / f"receipt-{self.sequence}"
         data = {"version": MOCK_VERSION, "inventory": json.dumps(fixture_inventory()),
@@ -240,14 +265,14 @@ class ValidationRunProcessTests(unittest.TestCase):
         command = [sys.executable, str(WRAPPER), *(arguments if arguments is not None else ["--workspace"]),
                    "--output", str(output)]
         with subprocess.Popen(command, cwd=self.root, env=self.env, text=True, encoding="utf-8",
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+                              stdout=subprocess.PIPE, stderr=stderr) as process:
             try:
                 stdout, stderr = process.communicate(timeout=30)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.communicate()
                 raise
-            result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+            result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr or "")
             result.wrapper_pid = process.pid
         calls = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
         # These observations come from executed children, not patched Python
@@ -492,6 +517,19 @@ class ValidationRunProcessTests(unittest.TestCase):
                 self.assertEqual(self.phases(calls),
                                  ["--version", "list"] + (["run"] if phase == "run" else []))
 
+    def test_native_failure_survives_unwritable_failure_artifact_and_stderr(self):
+        for phase, code in (("list", 23), ("run", 37)):
+            with self.subTest(phase=phase), open(os.devnull, "rb") as read_only:
+                # An actual read-only file descriptor makes diagnostic writes fail.
+                result, output, calls = self.invoke(scenario={
+                    phase + "_exit": code, "block_failure_record": phase},
+                    stderr=read_only)
+                self.assertEqual(result.returncode, code, result.stdout)
+                self.assert_no_success(result, output)
+                self.assertTrue((output / "failure.json").is_dir())
+                self.assertEqual(self.phases(calls),
+                                 ["--version", "list"] + (["run"] if phase == "run" else []))
+
     def test_toml_path_round_trips_unicode_and_control_characters(self):
         for name in ("unicode-\U0001f600", "delete-\x7f", 'quote-"', "backslash-\\"):
             with self.subTest(name=name):
@@ -518,6 +556,20 @@ class ValidationRunProcessTests(unittest.TestCase):
         self.assertIn("must be Git-ignored", result.stderr)
         self.assertEqual(calls, [])
         self.assertFalse(output.exists())
+
+    def test_fresh_directory_only_checkout_ignore_allows_output(self):
+        with (self.root / ".gitignore").open("a", encoding="utf-8") as stream:
+            stream.write("/evidence/\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "directory-only evidence rule")
+        output = self.root / "evidence"
+        self.assertFalse(output.exists())
+        result, output, calls = self.invoke(output=output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.phases(calls), ["--version", "list", "run"])
+        receipt = json.loads((output / "receipt.json").read_text(encoding="utf-8"))
+        self.assertFalse(receipt["invocation"]["candidate"]["dirty"])
+        self.assertEqual(receipt["outcomes"]["counts"]["passed"], 2)
 
     def test_gitignored_reader_output_is_rejected_before_native_work(self):
         output = self.root / "docs/local-evidence"

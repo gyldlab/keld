@@ -367,7 +367,8 @@ jobs:
           if [ "${{ matrix.os }}" = windows-latest ]; then
             python_command=python
           fi
-          "$python_command" -B tools/ci_validation_hosted_receipt.py begin
+          KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"
+          export KELD_TIA_HOSTED_INVOCATION
           for package in $packages; do
             reporting="$("$python_command" -B tools/ci_validation_hosted_receipt.py prepare "$package")"
             if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then

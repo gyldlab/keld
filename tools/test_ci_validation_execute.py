@@ -31,6 +31,52 @@ def plan():
     }
 
 
+def single_case_inventory(package):
+    return {"rust-build-meta": {}, "test-count": 1, "rust-suites": {
+        package: {"binary-id": package, "binary-name": package, "package-name": package,
+                  "kind": "lib", "status": "listed", "testcases": {
+                      "module::case": {"kind": "test", "ignored": False,
+                                       "filter-match": {"status": "matches"}}}}}}
+
+
+def reviewed_unit(package):
+    target = {"kind": "lib", "name": package}
+    platform = "windows-latest"
+    baseline = execute.outcomes.target_inventory(
+        single_case_inventory(package), package=package, target=target, platform=platform,
+        nextest_version=execute.native.NEXTEST_VERSION)
+    return {"id": f"rust-nextest/{package}/lib/{package}", "kind": "rust-nextest",
+            "package": package, "target": target, "platforms": [platform],
+            "test_cases": {platform: ["module::case"]}, "ignored_test_cases": {platform: []},
+            "target_ignored_test_cases": {platform: []},
+            "target_inventory": {"schema": planner.TARGET_INVENTORY_SCHEMA,
+                                 "nextest_version": planner.TARGET_INVENTORY_NEXTTEST_VERSION,
+                                 "profile": planner.TARGET_INVENTORY_PROFILE,
+                                 "platforms": {platform: baseline}}}
+
+
+def write_fixture_receipt(path, identity, package, *, archived=False):
+    path.mkdir(parents=True)
+    junit = (f'<testsuites tests="1" failures="0" errors="0">'
+             f'<testsuite name="{package}" tests="1" failures="0" errors="0">'
+             f'<testcase name="module::case" classname="{package}"/>'
+             '</testsuite></testsuites>').encode()
+    files = {"inventory.json": json.dumps(single_case_inventory(package)).encode(),
+             "junit.xml": junit, "reporting.toml": b"fixture"}
+    invocation = {"candidate": identity}
+    if archived:
+        files["target-archive.tar.zst"] = b"fixture archive bytes"
+        invocation["target_archive"] = {"path": "target-archive.tar.zst",
+                                        "sha256": hashlib.sha256(files["target-archive.tar.zst"]).hexdigest()}
+    for name, raw in files.items():
+        (path / name).write_bytes(raw)
+    receipt = {"schema": execute.native.SCHEMA, "native_exit_code": 0,
+               "invocation": invocation, "reuse": {"admissible": False}, "seconds": {},
+               "artifacts": {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()},
+               "outcomes": execute.outcomes.reconcile(files["inventory.json"], junit, 0)}
+    execute.native.write_json(path / "receipt.json", receipt)
+
+
 class ExecutionTests(unittest.TestCase):
     def test_completed_details_reconciles_the_verified_report_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -271,9 +317,12 @@ class ExecutionTests(unittest.TestCase):
             root = Path(temporary)
             destination = root / "evidence"
             destination.mkdir()
-            package_rows = [
-                {"package": package, "counts": {"passed": 1, "ignored": 0}, "seconds": {}}
-                for package in ("beta", "alpha")]
+            package_rows = []
+            for package in ("beta", "alpha"):
+                path = destination / "packages" / package
+                write_fixture_receipt(path, identity, package)
+                package_rows.append({"package": package, "counts": {"passed": 1, "ignored": 0},
+                                     "seconds": {}, "receipt_sha256": execute.native.digest(path / "receipt.json")})
             with patch.object(execute.sys, "platform", "win32"), \
                     patch.object(execute.native, "candidate", return_value=identity), \
                     patch.object(execute.planner, "build_plan", return_value=value), \
@@ -323,47 +372,93 @@ class ExecutionTests(unittest.TestCase):
         value = plan()
         fallback = value["units"]
         identity = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
-        unit = {"id": "rust-nextest/alpha/lib/alpha", "kind": "rust-nextest",
-                "package": "alpha", "target": {"kind": "lib", "name": "alpha"},
-                "platforms": ["windows-latest"],
-                "test_cases": {"windows-latest": ["module::case"]},
-                "ignored_test_cases": {"windows-latest": []},
-                "target_ignored_test_cases": {"windows-latest": []},
-                "target_inventory": {"schema": planner.TARGET_INVENTORY_SCHEMA,
-                                     "nextest_version": planner.TARGET_INVENTORY_NEXTTEST_VERSION,
-                                     "profile": planner.TARGET_INVENTORY_PROFILE,
-                                     "platforms": {"windows-latest": {
-                                         "case_count": 1, "sha256": "a" * 64}}}}
+        unit = reviewed_unit("alpha")
         value.update(mode="reviewed-targets", units=[unit], fallback_units=fallback,
                      precision={"eligible": True, "reasons": [], "units": [unit]},
                      candidate={"tested_commit": identity["commit"],
                                 "tested_tree": identity["committed_tree"]})
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            destination = root / "evidence"
-            destination.mkdir()
-            package_rows = [
-                {"package": package, "counts": {"passed": 1, "ignored": 0}, "seconds": {}}
-                for package in ("beta", "alpha")]
-            with patch.object(execute.sys, "platform", "win32"), \
-                    patch.object(execute.native, "candidate", return_value=identity), \
-                    patch.object(execute.planner, "build_plan", return_value=value), \
-                    patch.object(execute.native, "output_path", return_value=None), \
-                    patch.object(execute.native, "allocate_output", return_value=destination), \
-                    patch.object(execute, "preflight_reviewed_targets", return_value=([], None, False)), \
-                    patch.object(execute, "run_targets",
-                                 side_effect=execute.TargetInventoryChanged(
-                                     "target-inventory-changed-after-preflight:" + unit["id"])) as run_targets, \
-                    patch.object(execute, "run_packages", return_value=(0, package_rows)) as run_packages:
-                status = execute.execute(root, {"base": "c" * 40, "tested": identity["commit"],
-                                                "event": "push", "source_head": None}, None,
-                                         local_reviewed_targets=True)
-            self.assertEqual(status, 0)
-            run_targets.assert_called_once()
-            self.assertEqual(run_packages.call_args.args[3], ["beta", "alpha"])
-            report = json.loads((destination / "execution.json").read_text(encoding="utf-8"))
-            self.assertEqual(report["fallback_reasons"], [
-                "target-inventory-changed-after-preflight:" + unit["id"]])
+        for error in (execute.native.TargetInventoryMismatch, execute.native.TargetInventoryRefused):
+            with self.subTest(error=error.__name__), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                destination = root / "evidence"
+                destination.mkdir()
+                calls = []
+
+                def run(root, selection, **options):
+                    calls.append(selection)
+                    if "--lib" in selection:
+                        # The abandoned target path need not contain a valid receipt.
+                        raise error("fixture inventory drift")
+                    write_fixture_receipt(options["output"], identity, selection[2])
+                    return 0
+
+                with (patch.object(execute.sys, "platform", "win32"),
+                      patch.object(execute.native, "candidate", return_value=identity),
+                      patch.object(execute.planner, "build_plan", return_value=value),
+                      patch.object(execute.native, "output_path", return_value=None),
+                      patch.object(execute.native, "allocate_output", return_value=destination),
+                      patch.object(execute, "preflight_reviewed_targets", return_value=([], None, False)),
+                      patch.object(execute.native, "run", side_effect=run)):
+                    comparison = {"base": "c" * 40, "tested": identity["commit"], "event": "push"}
+                    if error is execute.native.TargetInventoryRefused:
+                        with self.assertRaisesRegex(ValueError, "inventory refused before execution"):
+                            execute.execute(root, comparison, None, local_reviewed_targets=True)
+                        self.assertFalse((destination / "execution.json").exists())
+                        self.assertEqual(len(calls), 1)
+                    else:
+                        self.assertEqual(execute.execute(root, comparison, None,
+                                                         local_reviewed_targets=True), 0)
+                        self.assertEqual(calls[1:], [["--locked", "-p", "beta"], ["--locked", "-p", "alpha"]])
+                        report = json.loads((destination / "execution.json").read_text(encoding="utf-8"))
+                        self.assertEqual(report["fallback_reasons"], [
+                            "target-inventory-changed-before-execution:" + unit["id"]])
+                        self.assertEqual([row["package"] for row in report["packages"]], ["beta", "alpha"])
+                self.assertIn("--lib", calls[0])
+
+    def test_completed_execution_rechecks_earlier_receipts_and_artifacts(self):
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
+        for targets in (False, True):
+            value = plan()
+            if targets:
+                units = [reviewed_unit(package) for package in ("beta", "alpha")]
+                value.update(mode="reviewed-targets", units=units, fallback_units=value["units"],
+                             precision={"eligible": True, "reasons": [], "units": units})
+            value["candidate"] = {"tested_commit": identity["commit"],
+                                  "tested_tree": identity["committed_tree"]}
+            artifacts = [None, "receipt.json", "junit.xml"]
+            if targets:
+                artifacts.append("target-archive.tar.zst")
+            for artifact in artifacts:
+                with self.subTest(targets=targets, artifact=artifact), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary).resolve()
+                    destination = root / "evidence"
+                    destination.mkdir()
+                    outputs = []
+
+                    def run(root, selection, **options):
+                        path = options["output"]
+                        write_fixture_receipt(path, identity, selection[2], archived=targets)
+                        if outputs and artifact:
+                            (outputs[0] / artifact).write_bytes(b"changed after first reconciliation")
+                        outputs.append(path)
+                        return 0
+
+                    with (patch.object(execute.sys, "platform", "win32"),
+                          patch.object(execute.native, "candidate", return_value=identity),
+                          patch.object(execute.planner, "build_plan", return_value=value),
+                          patch.object(execute.native, "output_path", return_value=None),
+                          patch.object(execute.native, "allocate_output", return_value=destination),
+                          patch.object(execute, "preflight_reviewed_targets", return_value=([], None, False)),
+                          patch.object(execute.native, "run", side_effect=run)):
+                        comparison = {"base": "c" * 40, "tested": identity["commit"], "event": "push"}
+                        if artifact:
+                            with self.assertRaisesRegex(ValueError, "retained.*changed"):
+                                execute.execute(root, comparison, None, local_reviewed_targets=targets)
+                        else:
+                            self.assertEqual(execute.execute(root, comparison, None,
+                                                             local_reviewed_targets=targets), 0)
+                    self.assertEqual(len(outputs), 2)
+                    self.assertEqual((destination / "execution.json").exists(), artifact is None)
 
     def test_target_build_input_census_is_shared_across_selected_units(self):
         identity = {"commit": "fixture"}

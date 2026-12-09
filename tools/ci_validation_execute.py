@@ -155,15 +155,7 @@ def completed(directory: Path, identity: dict, *, allow_empty: bool, omitted_bin
     return receipt, inventory
 
 
-def completed_details(directory: Path, identity: dict, *, allow_empty: bool, omitted_binary=None,
-                      expected_test_cases=None, expected_ignored_test_cases=None,
-                      expected_target_ignored_test_cases=None):
-    """Independently verify retained raw reports and return normalized groups."""
-    receipt_bytes = (directory / "receipt.json").read_bytes()
-    receipt = outcomes._inventory_json(receipt_bytes)
-    if (receipt["schema"] != native.SCHEMA or receipt["invocation"]["candidate"] != identity
-            or receipt["native_exit_code"] != 0 or receipt["reuse"]["admissible"] is not False):
-        raise ValueError("unexpected candidate or incomplete fresh invocation")
+def receipt_artifact_names(receipt: dict) -> list[str]:
     invocation = receipt["invocation"]
     artifacts = ["inventory.json", "junit.xml", "reporting.toml"]
     target_archive = invocation.get("target_archive")
@@ -182,6 +174,20 @@ def completed_details(directory: Path, identity: dict, *, allow_empty: bool, omi
                 or invocation.get("build_input_observation") is not True):
             raise ValueError("unsupported fresh preparation receipt")
         artifacts.extend(["cargo-metadata.json", "binaries.json"])
+    return artifacts
+
+
+def completed_details(directory: Path, identity: dict, *, allow_empty: bool, omitted_binary=None,
+                      expected_test_cases=None, expected_ignored_test_cases=None,
+                      expected_target_ignored_test_cases=None):
+    """Independently verify retained raw reports and return normalized groups."""
+    receipt_bytes = (directory / "receipt.json").read_bytes()
+    receipt = outcomes._inventory_json(receipt_bytes)
+    if (receipt["schema"] != native.SCHEMA or receipt["invocation"]["candidate"] != identity
+            or receipt["native_exit_code"] != 0 or receipt["reuse"]["admissible"] is not False):
+        raise ValueError("unexpected candidate or incomplete fresh invocation")
+    invocation = receipt["invocation"]
+    artifacts = receipt_artifact_names(receipt)
     # Reconcile the exact bytes whose digests are checked. Previously the
     # inventory and JUnit were each read once for hashing and again for parsing.
     snapshots = {}
@@ -207,6 +213,26 @@ def completed_details(directory: Path, identity: dict, *, allow_empty: bool, omi
         "build_inputs": snapshots.get("build-inputs.json"),
         "receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
     }
+
+
+def verify_retained_entries(destination: Path, entries: list[dict], *, targets: bool = False) -> None:
+    """Before aggregate completion, recheck the exact earlier verified receipt and its artifacts."""
+    for entry in entries:
+        package = entry["package"]
+        directory = destination / "packages" / package
+        if targets:
+            target = entry["target"]
+            directory = destination / "targets" / package / target["kind"] / target["name"]
+        receipt_bytes = (directory / "receipt.json").read_bytes()
+        if hashlib.sha256(receipt_bytes).hexdigest() != entry["receipt_sha256"]:
+            raise ValueError("retained receipt changed: " + str(directory))
+        receipt = outcomes._inventory_json(receipt_bytes)
+        artifacts = receipt_artifact_names(receipt)
+        if set(artifacts) != set(receipt["artifacts"]):
+            raise ValueError("retained receipt has unexpected artifact names: " + str(directory))
+        for name in artifacts:
+            if native.digest(directory / name) != receipt["artifacts"][name]:
+                raise ValueError("retained artifact changed: " + str(directory / name))
 
 
 def routed_packages(plan: dict, platform: str) -> list[str]:
@@ -620,7 +646,7 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
     identity = native.candidate(root)
     if identity["dirty"]:
         raise ValueError("package execution requires a clean checkout")
-    plan = planner.build_plan(root, **comparison)
+    plan = planner.build_plan(root, **comparison, require_local_coverage=not hosted_ordinary)
     if (plan["candidate"]["tested_commit"] != identity["commit"]
             or plan["candidate"]["tested_tree"] != identity["committed_tree"]
             or native.candidate(root) != identity):
@@ -667,6 +693,7 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
             if (native.candidate(root) != identity or native.digest(plan_file) != plan_hash
                     or [entry["unit"] for entry in entries] != [unit["id"] for unit in units]):
                 raise ValueError("candidate, plan or completed target set changed")
+            verify_retained_entries(destination, entries, targets=True)
             report = {"schema": TARGET_SCHEMA,
                       "role": "fresh-hosted-reviewed-targets" if hosted_ordinary else "fresh-local-reviewed-targets",
                       "required_check_authority": False, "candidate": identity,
@@ -694,6 +721,7 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
     if (native.candidate(root) != identity or native.digest(plan_file) != plan_hash
             or [entry["package"] for entry in entries] != names):
         raise ValueError("candidate, plan or completed package set changed")
+    verify_retained_entries(destination, entries)
     report = {
         "schema": SCHEMA, "role": ("fresh-existing-hosted-ordinary-route" if hosted_ordinary
                                    else "fresh-existing-whole-package-route"),

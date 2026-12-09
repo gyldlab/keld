@@ -184,6 +184,30 @@ class HostedObservationTests(unittest.TestCase):
                     self.assertFalse(report["execution_receipt"])
                     self.assertEqual(report["result_reuse"], "unsupported")
 
+    def test_deeply_nested_archive_returns_unavailable_without_traceback(self):
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            # Use the standard-library Python scanner to exercise the recursion
+            # failure even on interpreters whose C scanner permits deeper JSON.
+            nested = "[" * 3000 + "0" + "]" * 3000
+            (root / "run.json").write_text(nested, encoding="utf-8")
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (mock.patch.object(json.scanner, "make_scanner", json.scanner.py_make_scanner),
+                  mock.patch.object(json, "_default_decoder", json.JSONDecoder()),
+                  mock.patch.object(hosted.sys, "argv", ["hosted", "--evidence-dir", str(root)]),
+                  contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
+                self.assertEqual(hosted.main(), 0)
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report["status"], "unavailable")
+            self.assertIn("RecursionError", report["reason"])
+            self.assertTrue(report["advisory_only"])
+            self.assertFalse(report["execution_receipt"])
+            self.assertEqual(report["result_reuse"], "unsupported")
+            self.assertEqual(stderr.getvalue(), "")
+
     def test_completed_pr_archive_comparison_and_checkout_mismatch(self):
         plan = fixture_plan(["windows-latest"])
         with tempfile.TemporaryDirectory() as temporary:

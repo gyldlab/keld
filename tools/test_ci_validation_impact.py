@@ -49,17 +49,25 @@ class ImpactTests(unittest.TestCase):
         identity = {"commit": "fixture"}
         evidence = {"job": {"candidate": identity, "platform": "macos-latest"},
                     "packages": {"a": {"receipt": {"outcomes": {"passed": [
-                        {"binary_id": "a", "test_name": "ordinary"}]}},
+                        {"binary_id": "a", "test_name": "ordinary"},
+                        {"binary_id": "c", "test_name": "partial"}]}},
                         "build_inputs": {"suites": {
                             "a": {"status": "observed", "direct_inputs": {
-                                "status": "observed", "tracked_inputs": {"src/lib.rs": "hash"}}},
-                            "b": {"status": "observed", "direct_inputs": {"status": "unavailable"}}
+                                "status": "observed", "tracked_inputs": {"src/lib.rs": "hash"},
+                                "unavailable_tracked_count": 0}},
+                            "b": {"status": "observed", "direct_inputs": {"status": "unavailable"}},
+                            "c": {"status": "observed", "direct_inputs": {
+                                "status": "observed", "tracked_inputs": {"src/lib.rs": "hash"},
+                                "unavailable_tracked_count": 1}}
                         }}}}}
         log = mock.Mock()
         with mock.patch.object(impact.hosted, "logged_execution", return_value=evidence):
             observed, unavailable = impact.receipt_edges(identity, [log], {"src/lib.rs"})
-            self.assertEqual(observed[0]["passed_cases"], ["ordinary"])
-            self.assertEqual(unavailable[0]["binary_id"], "b")
+            self.assertEqual([(row["binary_id"], row["inputs"], row["passed_cases"])
+                              for row in observed],
+                             [("a", ["src/lib.rs"], ["ordinary"]),
+                              ("c", ["src/lib.rs"], ["partial"])])
+            self.assertEqual([row["binary_id"] for row in unavailable], ["b", "c"])
             with self.assertRaisesRegex(ValueError, "duplicate native platform"):
                 impact.receipt_edges(identity, [log, log], {"src/lib.rs"})
             with self.assertRaisesRegex(ValueError, "another candidate"):
