@@ -18,23 +18,28 @@ Owns: Section 3 acceptance criteria AC-12 through AC-14
     - An unaccounted popup exists.
 
 ### AC-13: Generated grants
-- **Given:** `keld migrate`
-- **When:** sees `ipcMain.on('a')`, `ipcMain.handle('b')`, `ipcMain.once('c')`, `ipcMain.handleOnce('d')`, `ipcMain.on(dyn)` and window W's preload exposes only the fixed-channel, fully forwarding method F-B-1 (`doA: (...xs) => send('a', ...xs)`)
+- **Given:** `ipcMain.on('a')`, `ipcMain.handle('b')`, `ipcMain.once('c')`, `ipcMain.handleOnce('d')`, and `ipcMain.on(dyn)` are registered. Window W's preload exposes only the fixed-channel, fully forwarding method F-B1 (`doA: (...xs) => send('a', ...xs)`).
+- **When:** Run `keld migrate` over the fixture.
 - **Then:** `windows.W.channels == ["el:a"]`, with `"$keldWindowChannelGrants": 1` and `windows.W.preload.digest`; `b`, `c`, `d` and `dyn` are reported ungranted, `b` and `d` as reachable only through `ipcRenderer.invoke`, which route D does not support (§4.8, r9). A fixed `doC: (...xs) => send('c', ...xs)` added to the preload yields `el:c` too:
   `send` reaches `on`/`once` registrations. The page-chosen F-B (`send(c, ...xs)`) and an attested F-P (`send('app:' + c, ...xs)`, with `ipcMain.on('app:x')` added) add **no** channel: each sink is reported UNENUMERABLE with its caller and registration locations (§4.8 **Grants**, §10 B-10.3). A flagged method on the same channel that omits
   arguments (`doA: () => send('a')`) with a matching attestation yields the same `["el:a"]`, never more. Every generated key here is T-5's target under §4.8's decision table, not a permitted output until its row reads WRITTEN; `W` names a fixture entry, and no site has a run-time binding until §10 Q-2's owners record §4.8's identity proposal
   (r17).
+  **Window identity (r17, §4.8; W1's proposal, so these cells test the proposal and a view still binds no entry until §10 Q-2 records it):** a fixture main with `new BrowserWindow({ webPreferences: { preload: A } })` at `main.js` `10:15` and `… preload: B …` at `20:15` yields two entries, each `sites[]` holding
+  its site and `main.js`'s per-file digest, and the report lists both; two sites with one preload and equal generated fields yield one entry listing both; a site whose preload reaches it through a variable built by `Object.assign` (the pinned draw.io's L748 shape) has no row and is reported UNRESOLVED / NOT WRITTEN (§4.8 item 7); a site
+  whose options can override the preload is reported and its row keeps the literal preload (divergence 13). Host, pure Rust over the window registry and a stub opener: a `Create` whose `site` names a row binds it; a page-chosen `title` that main passes changes nothing, so a title equal to another window's former r16 key binds no entry
+  (zero-grant check); a `site` naming no row binds none. `keld_guard::preload_rel`'s vectors run through both callers, for a site's file and a row's preload: for root `D:\Root`, `D:\Root\src\main/a.js` and `D:\Root\src\main\..\main\a.js` give `src/main/a.js`, `d:\root\src\main\a.js` gives the same on Windows, `D:\Root\src\Main\a.js` keeps
+  `src/Main/a.js`, and a path that leaves the root and a relative path have none. Adoption: with survivors bound to rows A and B, a successor's `Create` whose site resolves to B adopts B's window though A's id is lower, and neither changes a bound row. Bun-upgrade gate: §4.8's pinned coordinate vectors run through the real facade capture
+  on the pinned Bun, and a changed value fails the gate. A source census shows `@keld/electron` holds no key rule.
+  **Sinks (r8):** with `ipcMain.on('danger')`, a preload whose only exposure is `(...xs) => ipcRenderer.sendToHost('danger', ...xs)` yields no `el:danger` and a typed incompatibility line (its run-time half, zero Bun calls when the page calls it, is AC-27's); the same for a `sendSync`-only and an `invoke`-only exposure while #1154 does
+  not implement them.
+  **Dispatch kinds (r9, 0monish 4425538678):** with `ipcMain.on('a')` and only `ipcMain.handle('danger')`, a preload exposing `doA` and a fixed `doDanger: (...xs) => ipcRenderer.send('danger', ...xs)` yields `["el:a"]` with no `el:danger` and a report line naming `danger` as `invoke`-only. AC-13 checks the generated manifest and report
+  only; the run-time refusal (`KELD-GUARD003`) and the per-kind handler counters are AC-27's.
 - **Negative control:**
   - **Single fault:**
     - Grant every `ipcMain` literal regardless of the preload's reachable sinks
-    - (over-grant). collect only `on`/`handle` registrations
-    - (under-grant; draw.io registers ten channels with `ipcMain.once`). treat a page-chosen or computed channel as reaching literals (the r15 rule)
-    - (over-grant, against M07). **Window identity (r17, §4.8; W1's proposal, so these cells test the proposal and a view still binds no entry until §10 Q-2 records it):** a fixture main with `new BrowserWindow({ webPreferences: { preload: A } })` at `main.js` `10:15` and `… preload: B …` at `20:15` yields two entries, each `sites[]` holding
-      its site and `main.js`'s per-file digest, and the report lists both; two sites with one preload and equal generated fields yield one entry listing both; a site whose preload reaches it through a variable built by `Object.assign` (the pinned draw.io's L748 shape) has no row and is reported UNRESOLVED / NOT WRITTEN (§4.8 item 7); a site
-      whose options can override the preload is reported and its row keeps the literal preload (divergence 13). Host, pure Rust over the window registry and a stub opener: a `Create` whose `site` names a row binds it; a page-chosen `title` that main passes changes nothing, so a title equal to another window's former r16 key binds no entry
-      (zero-grant check); a `site` naming no row binds none. `keld_guard::preload_rel`'s vectors run through both callers, for a site's file and a row's preload: for root `D:\Root`, `D:\Root\src\main/a.js` and `D:\Root\src\main\..\main\a.js` give `src/main/a.js`, `d:\root\src\main\a.js` gives the same on Windows, `D:\Root\src\Main\a.js` keeps
-      `src/Main/a.js`, and a path that leaves the root and a relative path have none. Adoption: with survivors bound to rows A and B, a successor's `Create` whose site resolves to B adopts B's window though A's id is lower, and neither changes a bound row. Bun-upgrade gate: §4.8's pinned coordinate vectors run through the real facade capture
-      on the pinned Bun, and a changed value fails the gate. A source census shows `@keld/electron` holds no key rule. Mutants: select the entry by the run-time `title` (the r16 rule)
+    - Collect only `on`/`handle` registrations
+    - Treat a page-chosen or computed channel as reaching literals (the r15 rule)
+    - Select the entry by the run-time `title` (the r16 rule)
     - fall back to another entry for a site with no row
     - fold case below the root
     - accept a site from an inline source map
@@ -43,12 +48,10 @@ Owns: Section 3 acceptance criteria AC-12 through AC-14
     - strip the root as a byte prefix
     - adopt by lowest id alone
     - accept a preload tied to its site through a variable (r17r)
-    - . **Sinks (r8):** with `ipcMain.on('danger')`, a preload whose only exposure is `(...xs) => ipcRenderer.sendToHost('danger', ...xs)` yields no `el:danger` and a typed incompatibility line (its run-time half, zero Bun calls when the page calls it, is AC-27's); the same for a `sendSync`-only and an `invoke`-only exposure while #1154 does
-      not implement them. Mutant: count `sendToHost` as a main-IPC sink
-    - . **Dispatch kinds (r9, 0monish 4425538678):** with `ipcMain.on('a')` and only `ipcMain.handle('danger')`, a preload exposing `doA` and a fixed `doDanger: (...xs) => ipcRenderer.send('danger', ...xs)` yields `["el:a"]` with no `el:danger` and a report line naming `danger` as `invoke`-only. AC-13 checks the generated manifest and report
-      only; the run-time refusal (`KELD-GUARD003`) and the per-kind handler counters are AC-27's. Mutant: treat every `ipcMain` registration kind as reachable by `send`
+    - Count `sendToHost` as a main-IPC sink
+    - Treat every `ipcMain` registration kind as reachable by `send`
   - **At-risk precondition:**
-    - The base migration fixture has the F-B-1 exposure and the listed registrations.
+    - The base migration fixture has the F-B1 exposure and the listed registrations.
     - The doC fixture adds the fixed exposure for the once registration.
     - The F-B fixture exercises the UNENUMERABLE result.
     - The proposed window identity fixture exercises two distinct site rows.
@@ -63,14 +66,14 @@ Owns: Section 3 acceptance criteria AC-12 through AC-14
     - The sinks fixture exercises the unsupported sendToHost-only exposure.
     - The dispatch-kind fixture exercises the invoke-only registration.
   - **Expected RED:**
-    - `el:b` appears for W → RED
-    - `doC`'s `el:c` is missing and that `once` handler is unreachable → RED
-    - F-B's window is granted every `on`/`once` literal → RED
+    - `el:b` appears for W → RED (over-grant).
+    - `doC`'s `el:c` is missing and that `once` handler is unreachable → RED (under-grant; draw.io registers ten channels with `ipcMain.once`).
+    - F-B's window is granted every `on`/`once` literal → RED (over-grant, against M07).
     - the page-chosen title binds the other window's entry → RED
     - that view is granted the other entry's channels → RED
     - the wrong-case `src/Main/a.js` site binds the `src/main/a.js` row → RED
     - a bundled fixture whose inline map names `main.js` binds `main.js`'s row although the census holds no site in the bundle → RED
-    - the fixture application's app-relative main.js at line 10, column 15 binds the row → RED
+    - the relative fixture site "./main.js:10:15" binds the row → RED
     - a `site` over GH-531's bound reaches the Host's lookup, where the baseline refuses it at decode → RED
     - the `d:\root` vector reads outside and has no `rel` → RED
     - the `Create` resolving to B returns A's window → RED
@@ -88,16 +91,16 @@ Owns: Section 3 acceptance criteria AC-12 through AC-14
 - **Negative control:**
   - **Single fault:**
     - Ignore the digest
-    - (tracker negative control (b), AC-22). treat a row preload the opener cannot find as no preload
-    - . carry the application's run-time preload path in `Create` and open it instead of the row's `rel` through W3's opener (r16's raw path), with the application's options naming the outside copy
-    - . skip the per-file digest check
+    - Treat a row preload the opener cannot find as no preload
+    - Carry the application's run-time preload path in `Create` and open it instead of the row's `rel` through W3's opener (r16's raw path), with the application's options naming the outside copy
+    - Skip the per-file digest check
   - **At-risk precondition:**
     - The fixture exercises the mismatching preload digest.
     - The fixture exercises the row whose declared preload the opener cannot find.
     - The fixture includes the byte-exact outside copy and checks the opener decision.
     - The identity fixture exercises the changed per-file digest.
   - **Expected RED:**
-    - grants produced for another preload apply → RED
+    - grants produced for another preload apply → RED (tracker negative control (b), AC-22).
     - the missing-file cell keeps the row's grants → RED
     - the outside copy matches the digest and W keeps its grants → RED
     - the drifted line selects the old row and its grants → RED

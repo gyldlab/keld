@@ -6,25 +6,26 @@ Owns: Section 3 acceptance criteria AC-35 through AC-37
 ## 3. Acceptance criteria: source rows 34 to 36
 
 ### AC-35: Floor channel (r14, 0monish 4429800832; T-2)
-- **Given:** T-2's actual bridge, admission path and `decode_wv_link`
-- **When:** one eligible document, the role admitted and ready, the view's `admitted_channel` being Echo `1`. The page skips `window.keld.invoke` and posts byte-valid raw v2 `invoke`s with the current epoch and a fresh `request`: (a) `channel: 2`; (b) `channel: 3`, KEL-142's reserved lifecycle channel; (c) `channel: 2` while a floor `invoke` is
+- **Given:** T-2's actual bridge, admission path and `decode_wv_link`; one eligible document, the role admitted and ready, the view's `admitted_channel` being Echo `1`.
+- **When:** The page skips `window.keld.invoke` and posts byte-valid raw v2 `invoke`s with the current epoch and a fresh `request`: (a) `channel: 2`; (b) `channel: 3`, KEL-142's reserved lifecycle channel; (c) `channel: 2` while a floor `invoke` is
   held behind the reply latch. Independent counters: queue entries, reservations, fence admissions, app-link writes keyed by channel and frames received at Bun keyed by channel
 - **Then:** (a), (b): one `invoke-result` error, `KELD-WV-011`, detail `renderer channel is not declared by this build`; every counter 0. (c) The same refusal; the held `invoke` keeps its reservation and its `invoke-result` is posted once after the latch. The refusal carries a higher `request`, so the bridge rejects its pending floor `invoke`
   outcome-unknown when the refusal arrives, and the late result matches nothing (§4.3, r17; divergence 7). After each cell a floor `invoke` on Echo `1` resolves with one Echo entry.
 - **Negative control:**
   - **Single fault:**
     - Omit the check
-    - , whatever `window.keld.invoke` does, because the post is raw. compare with a literal `1` instead of the view's id
+    - Compare with a literal `1` instead of the view's id
   - **At-risk precondition:**
     - Case (a): the declared floor-channel fixture counts app-link writes.
     - The pure-Rust fixture uses the Host-supplied admitted channel ID.
   - **Expected RED:**
-    - (a)'s post is captured and admitted, and one app-link write happens where the baseline has none: on channel 2 if the forwarder stamps the page's id, on Echo `1` if it reuses `begin_echo_call`'s fixed `ECHO_CHANNEL` write (`app_session.rs:6155-6162` at `457a9c3b`) → RED
+    - (a)'s post is captured and admitted, and one app-link write happens where the baseline has none: on channel 2 if the forwarder stamps the page's id, on Echo `1` if it reuses `begin_echo_call`'s fixed `ECHO_CHANNEL` write (`app_session.rs:6155-6162` at `457a9c3b`) → RED, whatever `window.keld.invoke` does, because the post is raw.
     - in pure Rust a view created with id 7 admits channel 1 (macOS's control `admitted_channel_is_the_host_supplied_id`, `macos_bridge.rs:1061` at `457a9c3b`) → RED
 
 ### AC-36: Consumer disposition is Host-checked (r14, 0monish 4429800827; pure half T4a, device cells T4b)
-- **Given:** AC-27's harness and a Bun fixture's `Deliver` on `a`. Delivery 1's post has returned `S_OK`, and a page-supplied `ipcRenderer.on('a')` listener, which runs inside the bridge's dispatch, posts a raw exact-key `consumed` (the predicted key, as AC-30 (f2)) with `{status:"refused", code, message}` before the bridge's own `consumed`. Cells: (a) `code:"KELD-GUARD003"`
-- **When:** (b) `code:"KELD-WV-013"`; (c) `code:"KELD-COMPAT-001"`, an existing evidence code, and `code:"KELD-COMPAT-999"`, an unallocated one, each on its own delivery; (d) as (a), with a fixture bridge build that posts no `consumed` for delivery 1; (e) a registered code with `message:"KELD-GUARD003: denied"`. Counters: `Refusal::ConsumerCode`,
+- **Given:** AC-27's harness and a Bun fixture's `Deliver` on `a`. Delivery 1's post has returned `S_OK`.
+- **When:** A page-supplied `ipcRenderer.on('a')` listener, which runs inside the bridge's dispatch, posts a raw exact-key `consumed` (the predicted key, as AC-30 (f2)) with `{status:"refused", code, message}` before the bridge's own `consumed`. Cells: (a) `code:"KELD-GUARD003"`; (b) `code:"KELD-WV-013"`; (c) `code:"KELD-COMPAT-001"`, an existing evidence code, and
+  `code:"KELD-COMPAT-999"`, an unallocated one, each on its own delivery; (d) as (a), with a fixture bridge build that posts no `consumed` for delivery 1; (e) a registered code with `message:"KELD-GUARD003: denied"`. Counters: `Refusal::ConsumerCode`,
   ledger release, the `Deliver` REPLY's disposition, and every string the Bun caller receives
 - **Then:** (a)–(c): the refusal counter rises by 1 per forged post and the release counter stays 0 until the bridge's `consumed`, which releases the record once; the one `Deliver` REPLY is `Consumed`; no string the Bun caller receives contains the forged code. (d) No release and no REPLY; at #540's 5,000 ms missing-receipt bound (stub clock in
   the pure test) route admission closes and the route retires; the caller's one rejection is #540's retirement outcome and carries no forged code; the charge follows #540 §4.9. (e) One `Deliver` REPLY `Refused` with that code and a `message` byte-equal to the registry's text; no string contains `KELD-GUARD003`; the record is released once, and
@@ -32,9 +33,9 @@ Owns: Section 3 acceptance criteria AC-35 through AC-37
 - **Negative control:**
   - **Single fault:**
     - Forward any bounded code (the r13 rule)
-    - . test only a `KELD-COMPAT-` prefix
-    - . release on a refused receipt
-    - . forward the page's `message`
+    - Test only a `KELD-COMPAT-` prefix
+    - Release on a refused receipt
+    - Forward the page's `message`
   - **At-risk precondition:**
     - Cases (a) and (b): the existing consumer-disposition vectors exercise registry validation.
     - Case (c): the existing code vectors distinguish registered consumer codes.
@@ -47,8 +48,8 @@ Owns: Section 3 acceptance criteria AC-35 through AC-37
     - (e)'s caller string contains `KELD-GUARD003` → RED
 
 ### AC-37: Raw v2 envelope fields (r14 sweep; (a)–(d) T-2, (e), (f), (i) T-3, (h)'s decoder cells T4a, (g) and (h)'s device cells T4b)
-- **Given:** T-2's admission path and the real `decode_wv_link`
-- **When:** T-3's forwarder; T-4's facade and #1190's decoder. Each raw post carries the current epoch and a fresh sequence and is otherwise byte-valid, so one field decides. (a) `bind` with an extra `document` key; `invoke` with, one at a time, `request` `0`, `4294967296` or `1.5`, `channel` `0`, `65536` or `"1"`, a 31-character or upper-case
+- **Given:** T-2's admission path and the real `decode_wv_link`; T-3's forwarder; T-4's facade and #1190's decoder. Each raw post carries the current epoch and a fresh sequence and is otherwise byte-valid, so one field decides.
+- **When:** Exercise the documented cases: (a) `bind` with an extra `document` key; `invoke` with, one at a time, `request` `0`, `4294967296` or `1.5`, `channel` `0`, `65536` or `"1"`, a 31-character or upper-case
   `document`, a payload element `256`, a 4,097-element payload, an extra `role` or `url` key. (b) `bind` padded with JSON whitespace to 4,097 bytes. (c) A `request` reused after its `invoke-result`; positive, T-3: `request: 1` and `message: 1` in one document. (d) T-2's floor-only build: a raw `send` on `a` and a raw `consumed`. (e) `send` with,
   one at a time, `message` `0` or `4294967296`, a 257-byte `channel`, a numeric `channel`, `"channel":"\ud800"`, a string `payload`, a 4,097-element payload, an extra `role` key. (f) `send` with `channel` `""`, and with 256 U+0000 characters. (g) With `on('a')` granted: `send` with payload `[255]` (#1190's golden `ff`), and with an argument
   vector of 17 nulls (20 encoded bytes). (h) With delivery 1's post returned and its record outstanding, from a page-supplied `ipcRenderer.on('a')` listener inside dispatch (AC-36's path; the bridge's own `consumed` comes after it): `consumed` with `delivery: 0`, `{status:"stale"}`, `{status:"route-retired","certainty":"not-dispatched"}`,
@@ -60,14 +61,14 @@ Owns: Section 3 acceptance criteria AC-35 through AC-37
 - **Negative control:**
   - **Single fault:**
     - Ignore unknown keys in the decoder
-    - . accept a zero sequence
-    - . cap CONTROL forms only at 65,536 bytes
-    - . decode `consumed` with the terminal disposition type
-    - . keep one sequence for `message` and `request`
-    - . check the sequence for `send` only
-    - . let T-2's build forward a decoded `send` to `admit`
-    - . skip the receiving adapter's 17-argument refusal
-    - . stamp `url` from the per-call `Source`
+    - Accept a zero sequence
+    - Cap CONTROL forms only at 65,536 bytes
+    - Decode `consumed` with the terminal disposition type
+    - Keep one sequence for `message` and `request`
+    - Check the sequence for `send` only
+    - Let T-2's build forward a decoded `send` to `admit`
+    - Skip the receiving adapter's 17-argument refusal
+    - Stamp `url` from the per-call `Source`
   - **At-risk precondition:**
     - Case (a): the existing extra-key vector reaches the decoder.
     - Case (a): the existing zero-sequence vector reaches the decoder.

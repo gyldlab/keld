@@ -9,15 +9,17 @@ Owns: Section 10 open blockers B-9 through B-11
 - **Status:** open
 - **Owner:** #540 wire owner; W1 implementer runs the Windows cells
 - **Impact:** T-2 can leave a healthy document silently not ready after a stale bind or exhausted re-answer budget.
-- **Check:** The #540 owner records the bounded re-answer rule and AC-29 (i), (j) and (k) pass on real Windows.
+- **Check:** T-0 requires the #540 owner's record of the selected branch on #540 or #1307.
+  At T-2, branch (ii) requires wire-owner approval and AC-29 (i), (j) and (k) GREEN on real Windows.
+  If the owner chooses branch (i), its ordering guarantee or discriminating native evidence and regression requirements below apply.
 
 *What:* #540's
-  `bind` is tokenless (`{ v: 2; kind: "bind" }`, #1122 `d9211a96` `docs/specs/gh540-compat-ipc.md:342@ffd6d16811d684305abd3c17fdbf5c868965ede1`), and the
+  `bind` is tokenless (`{ v: 2; kind: "bind" }`, #1122 `docs/specs/gh540-compat-ipc.md:342@d9211a96516e90a3f48effff8184d31238d3d040`), and the
   `WebMessageReceived` event args expose only `Source` and the message: Microsoft Learn lists
   `get_Source` ("The URI of the document that sent this web message."), `get_WebMessageAsJson`
   and `TryGetWebMessageAsString`, and the pinned `webview2-com-sys` 0.38.2 vtable has exactly
-  those ([webview2-com 0.38 generated bindings](https://docs.rs/crate/webview2-com/0.38.0/source/src/bindings.rs#L37299-L37313); `ICoreWebView2WebMessageReceivedEventArgs2` adds only
-  `AdditionalObjects`, `:37420-37426`). So a late `bind` from an old document A under the same
+  those fields at lines 37299–37313. `ICoreWebView2WebMessageReceivedEventArgs2` adds only
+  `AdditionalObjects` at lines 37420–37426 of the same [webview2-com-sys 0.38.2 generated bindings](https://docs.rs/crate/webview2-com-sys/0.38.2/source/src/bindings.rs). So a late `bind` from an old document A under the same
   root, or at the same URL, passes §4.4's Source check as the new document B's own would and
   takes B's one-use latch. No field identifies the document instance; W1 adds no field and no
   second decoder. Source impact: availability, not security. A's `bind` is answered with B's own
@@ -50,7 +52,7 @@ Owns: Section 10 open blockers B-9 through B-11
   document's first authenticated `send` or `invoke` gets post 2 if only one was made; a verified `bind` after two posts
   and before that message posts nothing and fails the window with the typed startup failure exactly once; a `bind`
   after that message posts nothing and fails nothing. Every post passes rule 1's final check and is a CONTROL record
-  within #540's per-role CONTROL share (`docs/specs/gh540-compat-ipc.md:492@ffd6d16811d684305abd3c17fdbf5c868965ede1`); the bridge keeps the first `bound` it
+  within #540's per-role CONTROL share (#1122 `docs/specs/gh540-compat-ipc.md:492@d9211a96516e90a3f48effff8184d31238d3d040`); the bridge keeps the first `bound` it
   receives and ignores the rest (§4.3); the startup deadline still ends at the first successful post (§4.4). *The
   typed startup failure:* `keld-wv`'s STA raises it on the startup deadline's existing error path (§4.4 **Startup
   deadline**), which already says the error-registry owner allocates its code; no registered code exists, so it is an
@@ -72,9 +74,16 @@ until its grammar, owner, reader and consumer test are approved.
 - **Status:** open
 - **Owner:** GH-497 owner, with #541 for key grammar
 - **Impact:** T-5 cannot produce route-D keys and T-6 remains blocked by the output-map and channel decisions.
-- **Check:** The GH-497 owner records the §4.8 rows and __dirname rule; AC-43–AC-46 evidence is recorded.
+- **Check:** At T-0 the GH-497 owner records the open decisions, including §4.8's rows and the `__dirname` reading, on #497.
+  T-2 supplies the runtime evidence for Bun's `__dirname` spelling against the admitted root and staged layout.
+  Record the rows and AC-43–AC-45 on #497. AC-43, AC-44 and the golden half of AC-45 belong to T-5.
+  The device half of AC-45 and the AC-46 delivery receipt belong to T-6. After the AC-46 receipt, AC-13 and AC-39 must be GREEN.
 
-*Disposition:* "T-5 BLOCKED for the reported first-proof output case". The reply is a new integration-gap
+**Open staging question for GH-497 and GH-1184.** The pre-split §6 blocks T-5 on B-10's decisions and tests.
+Its §10 places the final check after a T-6 receipt, and T-6 requires T-5.
+The owners must identify which results release the blocked T-5 work. The full B-10 check still applies.
+
+*Disposition:* "T5 BLOCKED for the reported first-proof output case". The reply is a new integration-gap
   handoff and does not withdraw GH-497 or reopen the fixed M07 and M08 threads. #1172 stays DRAFT / DO NOT
   MERGE, and prior source-contract approvals and docs-only CI establish no runtime product PASS. Q-14, B-9,
   Q-15 and Q-16 stay open: the reply says it does not decide them.
@@ -107,8 +116,8 @@ until its grammar, owner, reader and consumer test are approved.
   tie does not cover (§4.8 item 7), so L748, the main window, stays UNRESOLVED unless this owner admits a wider form;
   that is W1's reading for this owner, not a decision (r17r). The second condition needs run-time evidence, so it is a T-2 receipt item:
   Bun's `__dirname` spelling against the admitted root (§4.8 **Path rule**) and the staged layout. Today
-  `stage_dev_boot` stages only the configured entry, optional renderer and transport (#1172 `2044f22e`
-  `docs/specs/gh497-first-proof-migration-output.md:85@53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`), so the pinned draw.io's `electron-preload.js` is absent from
+  `stage_dev_boot` stages only the configured entry, optional renderer and transport (#1172
+  `docs/specs/gh497-first-proof-migration-output.md:85@2044f22e768cbe689d64a50020ac88a1ed3f2424`), so the pinned draw.io's `electron-preload.js` is absent from
   the stage and its window would be refused at AC-14 until GH-497 M17's delivery owners stage it (AC-46). *Re-map
   rule (r17, for this owner to record):* after a source edit `keld migrate` never guesses which old site a new
   position is; a changed site set gets `channels: []` until it is reviewed (§4.8 **Window identity**).
@@ -127,7 +136,7 @@ until its grammar, owner, reader and consumer test are approved.
   *Where the reply and its sources differ:* (1) its "design and static-scanner rule" link, L47-L49, does not
   hold the rule: L46 says the analyzer is "untrusted static input", and the no-execution text is `:81`
   and `:91`; its other link, L88-L98, covers `:91` only. The rule stands. (2) Its GH-499 A04 link is issue #499, whose
-  body has no A04; A04 is PR #1170 `5e6a8269` `docs/specs/gh499-drawio-hand-authored-migration.md:36@74733512fe1b69a3e6a0b74580afd27bf7391990`,
+  body has no A04; A04 is PR #1170 `docs/specs/gh499-drawio-hand-authored-migration.md:36@5e6a8269056668b8408bad83ce925ccae217cb71`,
   which names `ipcMain.on/once/handle` where M07 is method-compatible, and W1 follows M07. (3) Its `web`
   reads as web resources and its owners fit that (GH-473 also names `web.csp` its one CSP source), while
   W1's `windows.<w>.web` holds `csp` and `navigation`, and the reply names neither #541 nor W3 for
@@ -145,7 +154,7 @@ until its grammar, owner, reader and consumer test are approved.
 - **Status:** open
 - **Owner:** #541 schema owner, #552 evaluator owner and GH-497 owner
 - **Impact:** The current rule-3 contract has no carrier for reviewed computed channels, so draw.io cannot qualify.
-- **Check:** The owners record the reviewed-channel carrier, update rule 3 and its decision table, and map required T-6 workflows.
+- **Check:** At T-0 the owners record their answer on #1307. Update §4.8 rule 3 and the decision table to match it. At T-6 name the required workflows against that answer.
 
 *What:* §4.8 **Computed channels** and B-10.3 let "only an independently reviewed exact
   literal" grant a computed channel, and T-6 refuses draw.io's other 23 channels "unless an independently reviewed exact
@@ -156,14 +165,14 @@ until its grammar, owner, reader and consumer test are approved.
   sends `isModified` and calls `preventDefault` (`electron.js` L959-963 at blob `b57b5e20`), and only the
   `isModified-result` handler (L851) goes on to close; a dirty close needs `saveAndClose-result` (L913) and
   `draftRemoved` (L927). GH-499 A06 names the minimum first-proof set `el:rendererReq`, `el:app-load-finished` and
-  `el:isModified-result` (#1170 `5e6a8269` `docs/specs/gh499-drawio-hand-authored-migration.md:38@74733512fe1b69a3e6a0b74580afd27bf7391990`), and two of those
+  `el:isModified-result` (#1170 `docs/specs/gh499-drawio-hand-authored-migration.md:38@5e6a8269056668b8408bad83ce925ccae217cb71`), and two of those
   need a reviewed literal. *W1's proposal, which approves nothing:* a hand-authored `windows.<w>.reviewedChannels` list in
   `keld.permissions.jsonc`, each item `{ channel, method, registration: "path:line", caller: "path:line",
   preloadDigest, mainDigest, review: "<receipt URL>" }`, and rule 3 amended to `channels(w)` ⊆
   `verdict.reachableSinks` ∪ {each valid reviewed channel}, an item being valid only while both digests equal the
   current ones. It lives in the permissions file because #541 binds grants "from trusted configuration" (#541
-  `d7d6c62f` `docs/specs/gh541-channel-grants-navigation.md:122@72266ab2383403db3ec201d8388df66a2945862d`). `keld migrate` never writes it (M07, #1172 `2044f22e`
-  `docs/specs/gh497-first-proof-migration-output.md:31@53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`) and only reports stale items. The amendment keeps rule 3's
+  `docs/specs/gh541-channel-grants-navigation.md:124@72266ab2383403db3ec201d8388df66a2945862d`). `keld migrate` never writes it (M07, #1172
+  `docs/specs/gh497-first-proof-migration-output.md:31@2044f22e768cbe689d64a50020ac88a1ed3f2424`) and only reports stale items. The amendment keeps rule 3's
   "an attestation **never widens grants**": an attestation still adds no channel, and the only addition is an item
   that names its own channel, method, registration and caller and lapses with either digest; the release
   recompute (AC-19 (vii)'s owner) checks that each item's registration is an active literal of a kind its method

@@ -5,7 +5,8 @@ Owns: Section 7 tests and anti-flake requirements
 
 ## 7. Test plan & evidence
 
-Original flat-source table header (published L2404; retained L2410):
+The original table header appears in the [published draft at line 2404](https://github.com/gyldlab/keld/blob/32a2a0e7d05829c3232df3dd80f306bb82a38166/docs/specs/gh1184-windows-preload-facade.md#L2404)
+and the [reflowed draft at line 2410](https://github.com/gyldlab/keld/blob/08f6fb1eb7f0d9cfdf782dc0d02c8f734badcf89/docs/specs/gh1184-windows-preload-facade.md#L2410).
 
 `| Test | AC | Shape and anti-flake |`
 
@@ -45,7 +46,7 @@ Original flat-source table header (published L2404; retained L2410):
 ### `wv2_delivery_hold_state_machine` (pure Rust; cases 14–15 Windows-only)
 - **AC:** AC-24
 - **Shape and anti-flake:** Feeds the fifteen event sequences into the Host→renderer delivery state machine with a stub engine that records posts, `Stop()`, `Navigate` and `Reload` calls, `onLoss` and a #540 reservation counter, and a stub clock for `NAV_TERMINAL_BOUND`; cases (14) and (15) also drive W2's real barrier (`ProfileReleaseWait`; its
-  `webview2` module is Windows-only, `crates/keld-wv/src/lib.rs:104-105`) and read its latched fault and binding, so they run on Windows and the other thirteen on every OS; fourteen mutants. No device, no wall-clock timing.
+  `webview2` module is Windows-only, `crates/keld-wv/src/lib.rs:104-105@457a9c3b37f71179f167bd1f8c706c461cc4c479`) and read its latched fault and binding, so they run on Windows and the other thirteen on every OS; fourteen mutants. No device, no wall-clock timing.
 ### `wv2_host_post_generation`
 - **AC:** AC-21
 - **Shape and anti-flake:** Bun handler reply gated on a test latch released after B's `ContentLoading` is processed (deterministic; no sleeps); B's first inline installs a raw `chrome.webview` `message` counter; mutant removes the Host generation check.
@@ -85,7 +86,7 @@ Original flat-source table header (published L2404; retained L2410):
 - **Shape and anti-flake:** Existing KEL-168 test.
 ### `migrate_grant_generation` + `guard_window_site` (pure Rust; T2a) + the Bun-upgrade coordinate gate (T4b)
 - **AC:** AC-13
-- **Shape and anti-flake:** Golden manifest for F-B-1, `doC`, attested F-C, and F-B and attested F-P as reported UNENUMERABLE, against a fixed `ipcMain` set, plus the creation-site fixtures; vectors through `keld_guard::preload_rel` from both callers, the Host's `site` lookup, the zero-grant cell, the registry's adoption cell, §4.8's pinned
+- **Shape and anti-flake:** Golden manifest for F-B1, `doC`, attested F-C, and F-B and attested F-P as reported UNENUMERABLE, against a fixed `ipcMain` set, plus the creation-site fixtures; vectors through `keld_guard::preload_rel` from both callers, the Host's `site` lookup, the zero-grant cell, the registry's adoption cell, §4.8's pinned
   coordinate vectors through the real facade capture on the pinned Bun, and a source census of `@keld/electron`; fourteen mutants (grant all literals; collect only `on`/`handle`; a computed channel treated as reaching literals; entry selected by the run-time `title`; fallback for a site with no row; case folded below the root; a site from an
   inline source map; a relative site path; `site` length unbounded; root stripped as a byte prefix; adoption by lowest id alone; a preload tied to its site through a variable accepted; `sendToHost` counted as a main-IPC sink; every `ipcMain` registration kind treated as reachable by `send`).
 ### `wv2_bridge_wire_compat_v2` (device; T-2)
@@ -182,6 +183,11 @@ Original flat-source table header (published L2404; retained L2410):
 ### `wv2_delivery_qualification` (device; T-6)
 - **AC:** AC-46
 - **Shape and anti-flake:** GH-497 M17's test on the real staged layout with file hashes; one removal per run. Three mutants (preload removed; web asset removed; only the entry staged). Not a static migration result.
+
+The historical T-0 text makes AC-40–AC-46 pre-merge gates for T-2. The same draft assigns AC-46 to T-6, which depends on T-2.
+The GH-1184 owner must reconcile that order before using this receipt to clear a merge gate.
+[Historical T-0 prerequisites](https://github.com/gyldlab/keld/blob/32a2a0e7d05829c3232df3dd80f306bb82a38166/docs/specs/gh1184-windows-preload-facade.md#L2317-L2319) · [T-6 dependencies](https://github.com/gyldlab/keld/blob/32a2a0e7d05829c3232df3dd80f306bb82a38166/docs/specs/gh1184-windows-preload-facade.md#L2399-L2400)
+
 ### Receipt validator
 - **AC:** AC-17
 - **Shape and anti-flake:** `tools/` check of the acceptance comment fields.
@@ -199,8 +205,12 @@ original-entry path delivery (AC-46). Host→page messages are asynchronous and 
 successful post is not proof that a page listener ran (§3 condition 5).
 
 **Windows WebMessage fixture vectors (§10 Q-1).** Byte-exact WebMessage STRING literals (ASCII
-byte counts; no outer JSON string wrapper at the decoder), appended to #1122 §7.1's existing W1
-row (owner #465) — not another grammar or a parallel test owner:
+byte counts, no outer JSON string wrapper at the decoder). Owner #465 must append these vectors
+to the existing W1 row in #1122 §7.1. That row specifies the generic v2 fixtures. The pinned
+spec leaves Windows native delivery open (`docs/specs/gh540-compat-ipc.md:668-670@d9211a96516e90a3f48effff8184d31238d3d040`).
+The owner already gives the same `bind` and `send` bytes elsewhere and a different `consumed` disposition
+(`docs/specs/gh540-compat-ipc.md:429-447@d9211a96516e90a3f48effff8184d31238d3d040`).
+The four literals below use GH-540's grammar and #465's test. They do not establish owner incorporation or a native result.
 
 - `bind`, 21 bytes: `{"v":2,"kind":"bind"}`
 - `bound`, 174 bytes: `{"v":2,"kind":"bound","document":"0123456789abcdef0123456789abcdef","limits":{"payload_bytes":4096,"channel_utf8_bytes":256,"send_records":1,"event_records":1},"ready":false}`
@@ -213,3 +223,10 @@ the actual v2 decoder there, with one final live-document check on native outgoi
 terminal per sequence, true Host/Bun credit release and a healthy follow-up. Each receipt records
 the Windows runtime version, OS build, the W1 and decoder exact heads, independent
 message/effect/credit counters, the failing mutants and the native control's actual event order.
+
+### E-6: Historical Windows UI-thread wait during wry bridge injection
+
+- **Run:** The KEL-65 [upstream timing report](https://github.com/tauri-apps/wry/issues/1813) timed the steps of `new_in_hwnd`. It reports 96–109 ms in `attach_ipc_handler`. Keld records the attribution at `docs/agents/learnings.md:57@457a9c3b37f71179f167bd1f8c706c461cc4c479`.
+- **n:** The report gives the range across samples and omits the sample count.
+- **Environment:** Windows 11 build 10.0.26200, WebView2 Evergreen 151.0.4129.86, wry 0.56.1, release build, warm user-data folder. The report does not identify the instrumentation commit.
+- **Limits:** The range measures the synchronous UI-thread wait. The separate first-paint comparison found that wait overlapped renderer startup (`docs/engineering/budget-scoreboard.md:772-786@457a9c3b37f71179f167bd1f8c706c461cc4c479`). The asynchronous route-D first-paint cost remains unknown.

@@ -84,7 +84,9 @@ from local `2ae5aedd`/`e5870822` onto `06718ac1` — and r5 is `27d81e66`/`53ec7
 Source metadata: Linear: GH-1184 (GitHub tracker under #517; parent program #1182 W1; renderer epic #483) ·
 Owner: @amishabenramani (real Windows operator) · Updated: 2026-11-01 (r17 oracle correction)
 
-Original flat-source section headings (retained verbatim as historical titles):
+The original headings appear verbatim below. “Published” refers to the
+[published flat draft](https://github.com/gyldlab/keld/blob/32a2a0e7d05829c3232df3dd80f306bb82a38166/docs/specs/gh1184-windows-preload-facade.md).
+“Retained” refers to the [reflowed flat draft](https://github.com/gyldlab/keld/blob/08f6fb1eb7f0d9cfdf782dc0d02c8f734badcf89/docs/specs/gh1184-windows-preload-facade.md).
 
 - `## 3. Acceptance criteria (binary, each becomes a test)` (published L240; retained L240).
 - `## 4. Design` (published L320; retained L320).
@@ -107,8 +109,8 @@ Device
 evidence is one runtime and one OS build: WebView2 Evergreen `156.0.4314.50` on Windows 11
 `10.0.26300`, `webview2-com(-sys) 0.38.2` (SDK 1.0.3650.58). Evidence runs live in
 keld-research PR [0monish/keld-research#34](https://github.com/0monish/keld-research/pull/34):
-note `library/host-platforms/264-webview2-preload-isolation-route.md`, runs
-`gh1184-webview2-preload-isolation-2026-10-29` (P1–P3) and
+the [source and pin ledger](https://github.com/0monish/keld-research/blob/ee49dbf5fd830304159a300c7b498f94ac340fa5/library/host-platforms/264-webview2-preload-isolation-route.md#L69-L77) identifies the runs
+`gh1184-webview2-preload-isolation-2026-10-29` (P1–P3, evidence E1–E3) and
 `gh1184-route-d-host-rules-2026-10-29` (E5; `results.json`, per-trigger `p1-exec-*.json`,
 probe host `src_main.rs`). E5 ran **only** `https://` virtual hosts mapped with
 `DENY_CORS`, qualified documents by URL text, and its stale-document attribution statistic
@@ -181,7 +183,7 @@ Deviations this spec records (all land in **T-0**, the PR that approves this spe
 - KEL-142 §5.1 forbids a page-callable relay that carries the document nonce. Route D's
   bridge **is** such a relay on Windows (§4.2). This is a **required KEL-142 amendment for
   Windows** needing KEL-142 owner sign-off before approval (§10 B-1).
-- #540 (#1122 `d9211a96` §4.2, `docs/specs/gh540-compat-ipc.md:163@ffd6d16811d684305abd3c17fdbf5c868965ede1`) says the document nonce "stays private to native/isolated
+- #540 (#1122 `d9211a96` §4.2, `docs/specs/gh540-compat-ipc.md:163@d9211a96516e90a3f48effff8184d31238d3d040`) says the document nonce "stays private to native/isolated
   world". On Windows route D it does not: the bridge runs in the page's main world, so page
   code can read `bound.document`, inspect every raw Host post and send a raw v2 envelope. The
   #540 wire owner's decision (§10 Q-1(c)) keeps the same 32-lowercase-hex field on route D as a
@@ -198,7 +200,7 @@ Original reference-table column labels: | Existing owner (reuse, no duplicate) |
 - **Decision:** Reused unchanged. Windows supplies `Principal::Webview` and the borrowed window grants; the forwarder is #1191 T-4's, not a second one.
 ### [#1192 GH-542 checked navigation binding](https://github.com/gyldlab/keld/pull/1192) (**open draft**)
 - **Exactly what this spec consumes:** §4.2 `NativeDocumentPhase` transitions and checked `u32` generation; §4.4 application-document eligibility (verified stage/package resource identity under #499/KEL-102, never URL text) and its zero-queue early `bind` ("zero queued Bind/Invoke/Send/Consumed", #1192 `cd30f997` §4.4,
-  `docs/specs/gh542-native-document-dual-world-binding.md:133@6480e6d433743f3eb554d7efa4fe71b69e8509f2`); N11 commit tied to an allowed attempt; N15 Bun restart keeps the document; N16 one generation in stamp and principal; N21 Windows UNKNOWN.
+  `docs/specs/gh542-native-document-dual-world-binding.md:133@cd30f9976daca987fe4daac2204b0e0cd365d943`); N11 commit tied to an allowed attempt; N15 Bun restart keeps the document; N16 one generation in stamp and principal; N21 Windows UNKNOWN.
 - **Decision:** Reused as the state and eligibility model; this spec is the Windows oracle. Divergence: one realm on Windows, so §4.3's two realm credentials do not exist; the epoch nonce is page-readable and is a correlation tag for the current document, not authentication (§4.2 rule 1, §10 Q-1(c)).
 ### [#1154 GH-467 facade](https://github.com/gyldlab/keld/pull/1154) (**open draft**)
 - **Exactly what this spec consumes:** §4.5 `IpcRendererFacade`/`ContextBridgeFacade`; §4.3 graph bounds (they are the only bounds; this spec adds none); §4.7 fail-closed early-call policy: void return, **zero queued work, no replay**, one typed diagnostic (Host-private in #1154; renderer-local on route D, divergence 11); C09 emitter semantics.
@@ -215,13 +217,15 @@ Original reference-table column labels: | Existing owner (reuse, no duplicate) |
 ### [GH-540 spec PR #1122](https://github.com/gyldlab/keld/pull/1122) (**open draft**) `keld.wv-link` v2
 - **Exactly what this spec consumes:** CompatV2 `RendererToNativeV2`/`NativeToRendererV2` forms (`d9211a96` §4.5); fixed `bound.limits` ceilings, "not fresh spendable credit" (§4.5); reservations and terminal release (§4.8); `decode_wv_link` stays the one Rust decoder.
 - **Decision:** Consumed as the **only** grammar, through that one decoder in CompatV2 mode; no v1 path, no added kind. Windows-specific, set by the #540 wire owner's decision (§10 Q-1, RESOLVED, [#1307 comment 6532691875](https://github.com/gyldlab/keld/pull/1307#issuecomment-6532691875)): WebMessage string carriage; `bound` answers a verified
-  `bind` (the landed macOS v1 request→response order); the `document` nonce is page-readable on route D; `send_records: 1` kept. The Windows carriage/handshake vectors are appended to #1122 §7.1, not a parallel owner (§7).
+  `bind` (the landed macOS v1 request→response order); the `document` nonce is page-readable on route D; `send_records: 1` kept. Section 7 lists the Windows carriage and handshake vectors for #465 to append to #1122 §7.1.
+  The pinned W1 row specifies the generic fixture requirement at `docs/specs/gh540-compat-ipc.md:745@d9211a96516e90a3f48effff8184d31238d3d040`.
+  The Windows set still needs an owner record there. GH-540 retains the sole grammar and #465 owns the fixture test.
 ### [GH-497 first-proof `keld migrate` output](https://github.com/gyldlab/keld/pull/1172) (**approved source contract at exact `984c355a`; draft PR, DO NOT MERGE, not on main**)
 - **Exactly what this spec consumes:** M01 default analysis: zero writes, child processes and executed application or config code; M02 `--write` preimage and rollback; M04 and the closed output map; M07 literal grants; M10 and the forbidden outputs: `keld.build.ts`, `keld.compat.ts`, the Bun alias and tsconfig/jsconfig Electron mappings are not
-  generated (#1172 `2044f22e`; the original source selects lines 25–34, 50–63, 73, 81 and 91 within the pinned span `docs/specs/gh497-first-proof-migration-output.md:25-91@53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`).
+  generated (#1172 `2044f22e`; the original source selects lines 25–34, 50–63, 73, 81 and 91 within the pinned span `docs/specs/gh497-first-proof-migration-output.md:25-91@2044f22e768cbe689d64a50020ac88a1ed3f2424`).
 - **Decision:** Binding on every migrate write here (§4.8 output contract); `--write` is not permission to run config code (§4.8 **Window identity**, item 7). Its three-file set is consumed unchanged; W1's own manifest keys are not in its map (§10 B-10).
 ### `crates/keld-wv/src/webview2/mod.rs`, `crates/keld-wv/src/webview2/guarded_navigation.rs` at `457a9c3b`
-- **Exactly what this spec consumes:** `create` ordering (`mod.rs:3521-3632`); `GuardInstalled` mint (`crates/keld-wv/src/webview2/guarded_navigation.rs:50-154`); deny-all `NewWindowRequested` (`:142-152`); `navigate_initial` (`:161-172`); `NavigationStarting` observer (`mod.rs:2278-2297`); empty `AdditionalBrowserArguments` (`mod.rs:1432-1441`); devtools
+- **Exactly what this spec consumes:** `create` ordering (`mod.rs:3521-3632`); `GuardInstalled` mint (`crates/keld-wv/src/webview2/guarded_navigation.rs:50-154@457a9c3b37f71179f167bd1f8c706c461cc4c479`); deny-all `NewWindowRequested` (`:142-152`); `navigate_initial` (`:161-172`); `NavigationStarting` observer (`mod.rs:2278-2297`); empty `AdditionalBrowserArguments` (`mod.rs:1432-1441`); devtools
   `cfg!(debug_assertions)` (`mod.rs:3583`); media principal with generation `0` (arch 03 §4.3).
 - **Decision:** Extended inside the same mint; one generation source feeds media and channel principals (§4.5).
 ### `crates/keld-guard/src/lib.rs:136-146, 625-628, 784`
@@ -235,7 +239,12 @@ for the Host-admitted root, `validate_fs_component` (`lib.rs:933-938`)
 - **Decision:** **The one owner** of the `file:` path-inside-root decision for W3 (resource serving), W1's per-call Source rule (§4.4 step 3) and rule A″'s `file:` navigation membership (§4.6). The same owner exports the **one component equality** (per-component NFC + `CompareStringOrdinal` ignore-case, the R7 class): W3's allow-form matching,
   Host-attempt attribution and every W1 comparison of components call it (exported as `keld_guard::components_equal`, W3 §4.6 rule 2 at `1db53482`). W1 adds no `file:` URL matcher and no equality of its own: `keld_guard::preload_rel` (§4.8) reads an OS path, not a URL, and compares with that same equality. Until W3's spec is approved this is a
   dependency (§10 B-5, B-6).
-### Today's app load path: `crates/keld-core/src/app_session.rs:3653` (`NavTarget::Html`) → `crates/keld-wv/src/webview2/mod.rs:3654` (`NavigateToString`)
+### App startup at the historical code pin
+
+Core sets `NavTarget::Html` at `crates/keld-core/src/app_session.rs:3653@457a9c3b37f71179f167bd1f8c706c461cc4c479`.
+WebView creation calls `navigate_initial` at `crates/keld-wv/src/webview2/mod.rs:3632@457a9c3b37f71179f167bd1f8c706c461cc4c479`.
+Its HTML branch calls `NavigateToString` at `crates/keld-wv/src/webview2/guarded_navigation.rs:169@457a9c3b37f71179f167bd1f8c706c461cc4c479`.
+
 - **Exactly what this spec consumes:** A string-loaded document reports `Source = about:blank`, `location.origin = "null"` (source probe, 3/3).
 - **Decision:** **Must change for route D** (§4.6a): the application document MUST be loaded from a Host-identifiable URL. Which path — exact `file://` under the KEL-102-verified package root (W3 [#1185](https://github.com/gyldlab/keld/issues/1185) file-origin navigation/containment) or a Keld-owned virtual host — is decided by #1192/KEL-102 and #1185 (§10 B-6).
 
@@ -243,7 +252,8 @@ Microsoft documentation relied on (retrieved 2026-10-29):
 [`AddScriptToExecuteOnDocumentCreated`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2#addscripttoexecuteondocumentcreated),
 [`WebMessageReceived`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2#add_webmessagereceived) (top-level only; frames use [`ICoreWebView2Frame2`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2frame2#add_webmessagereceived)),
 [`WebMessageReceivedEventArgs::Source`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2webmessagereceivedeventargs#get_source) ("the URI of the document that sent this web message"),
-[`NavigationStartingEventArgs::Cancel`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2navigationstartingeventargs#put_cancel) (about schemes cancellable unless `msWebView2CancellableAboutNavigations` is disabled; frame srcdoc cancellation ignored),
+[`NavigationStartingEventArgs::Cancel`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2navigationstartingeventargs?view=webview2-1.0.3650.58#get_cancel) (checked 2026-12-09):
+“Navigations to about schemes are cancellable, unless `msWebView2CancellableAboutNavigations` feature flag is disabled.” For frame navigation to `srcdoc`, cancellation “is not supported” and WebView2 ignores it.
 [`IsRedirected`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2navigationstartingeventargs#get_isredirected),
 [`ContentLoadingEventArgs::IsErrorPage`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2contentloadingeventargs#get_iserrorpage),
 [`PostWebMessageAsString`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2#postwebmessageasstring),

@@ -30,8 +30,8 @@ Owns: Section 3 acceptance criteria AC-6 through AC-8
     - The early call produces a late Bun entry.
 
 ### AC-8: Renderer-side epoch check (**correctness guard, not a security control**)
-- **Given:** A test hook
-- **When:** posts a reply/event stamped with epoch e₁ through `PostWebMessageAsString` after document B (e₂) committed, bypassing §4.4 rule 1, which would otherwise drop it (AC-21), as the E5 variant harness did
+- **Given:** Document B (e₂) has committed.
+- **When:** A test hook posts a reply/event stamped with epoch e₁ through `PostWebMessageAsString`, bypassing §4.4 rule 1, which would otherwise drop it (AC-21), as the E5 variant harness did.
 - **Then:** The bridge drops it (and drops anything received before its own epoch); B's facade listeners never fire. This keeps stale replies away from B's facade callbacks; it protects nothing from a hostile page, whose own raw `chrome.webview` `message` listener sees every post (AC-21 is the security control).
 - **Negative control:**
   - **Single fault:**

@@ -6,13 +6,12 @@ Owns: Section 3 acceptance criteria AC-38 through AC-40
 ## 3. Acceptance criteria: source rows 37 to 39
 
 ### AC-38: Duplicate and sequence orderings (r15, 0monish 4431715702; (c), (e)'s floor half, (l)'s floor run and (m)'s `invoke` half T-2, (m)'s `send` half T-3, the rest T-4)
-- **Given:** AC-27's harness (T-4) with `on('a')`'s completion held behind the test latch
-- **When:** in T-2, the floor `invoke` behind the reply latch. The page takes each raw post's number from the AC-26 recorder (the predicted key of AC-30 (f1)), so the at-risk order holds; the recorder confirms that a raw post's number equals the bridge's next one where a cell says so (at-risk count above 0). Raw posts carry the current epoch
-  unless a cell says otherwise. Independent counters: `send-result` and `invoke-result` posts keyed by document and sequence, `Refusal::UsedSequence`, Bun writes, each handler, ledger reservations and releases, the bridge's local `recordBusy` count. AC-33 (g) is the after-completion replay, not these orders. Cells: (a) positive control:
-  `send('a')`, its `send-result`, `send('a')`; (b) in-flight duplicate: hold message 1; a raw `send` with `message: 1` on `a`; `send('a')`; release; `send('a')`; (c) floor: hold request R; a raw `invoke` with `request: R` on Echo `1`; a raw `invoke` with `request: R` and `channel: 2`; a second `window.keld.invoke`; release; `window.keld.invoke`;
-  (d) next number in flight: with M the last number the bridge used, a raw `send` with `message` M+1 on `a`, held; `send('a')`, which posts M+1; release; `send('a')`; (e) next number finished: a raw `send` with `message` M+1 on `a` and its `send-result` received, then `send('a')`; floor half: a raw `invoke` with the bridge's next `request` on
-  `channel: 2` and its `invoke-result` received, then `window.keld.invoke`; (f) a large gap: a raw `send` with `message` M+100 on `a`, held; `send('a')`, which posts M+1; release; `send('a')`; (g) slot held elsewhere: two windows on one role; window 1's message held; in window 2 a raw `send` on window 2's next number; after its `send-result`,
-  `send('a')` in window 2; release; `send('a')` in window 2; (h) two windows, one number: window 1's message 1 held; window 2's first `send('a')`, also message 1; release; `send('a')` in window 2; (i) navigation: A's message 1 held; the application's `loadURL` of the entry commits B; the replay hook delivers a duplicate carrying A's `document`
+- **Given:** AC-27's harness (T-4) with `on('a')`'s completion held behind the test latch; in T-2, the floor `invoke` behind the reply latch. The page takes each raw post's number from the AC-26 recorder (the predicted key of AC-30 (f1)), so the at-risk order holds; the recorder confirms that a raw post's number equals the bridge's next one where a cell says so
+  (at-risk count above 0). Raw posts carry the current epoch unless a cell says otherwise. Independent counters: `send-result` and `invoke-result` posts keyed by document and sequence, `Refusal::UsedSequence`, Bun writes, each handler, ledger reservations and releases, the bridge's local `recordBusy` count. AC-33 (g) is the after-completion replay, not these orders.
+- **When:** Exercise the documented cases: (a) positive control: `send('a')`, its `send-result`, `send('a')`; (b) in-flight duplicate: hold message 1; a raw `send` with `message: 1` on `a`; `send('a')`; release; `send('a')`; (c) floor: hold request R; a raw `invoke` with `request: R` on Echo `1`; a raw `invoke` with `request: R` and `channel: 2`; a second
+  `window.keld.invoke`; release; `window.keld.invoke`; (d) next number in flight: with M the last number the bridge used, a raw `send` with `message` M+1 on `a`, held; `send('a')`, which posts M+1; release; `send('a')`; (e) next number finished: a raw `send` with `message` M+1 on `a` and its `send-result` received, then `send('a')`; floor half: a raw `invoke` with
+  the bridge's next `request` on `channel: 2` and its `invoke-result` received, then `window.keld.invoke`; (f) a large gap: a raw `send` with `message` M+100 on `a`, held; `send('a')`, which posts M+1; release; `send('a')`; (g) slot held elsewhere: two windows on one role; window 1's message held; in window 2 a raw `send` on window 2's next number; after its
+  `send-result`, `send('a')` in window 2; release; `send('a')` in window 2; (h) two windows, one number: window 1's message 1 held; window 2's first `send('a')`, also message 1; release; `send('a')` in window 2; (i) navigation: A's message 1 held; the application's `loadURL` of the entry commits B; the replay hook delivers a duplicate carrying A's `document`
   after B's `ContentLoading`; B's first `send('a')`, message 1; release; `send('a')` in B; (j) wrong nonce: a raw `send` with the bridge's next number and a `document` not byte-equal to the current one; `send('a')`; (k) teardown: message 1 held; the application's `loadURL` commits B; release, so Bun's terminal arrives for a replaced document; (l)
   lost notification: AC-27's restart cell, with a test hook keeping `route-state: retired` from being enqueued (the fifth-control case of #540 `:557`; a held one would stop the successor's readiness, `:559-560`); the successor's `route-state: ready`; `send('a')`; in a separate run the same with a floor `invoke` held instead, then
   `window.keld.invoke` after the `ready`; (m) pure Rust, step 3a over a stub ledger and a stub bridge: a duplicate before and after the terminal's post, with the ledger's release before that post; a raw number refused for quota, then the bridge's post of that number with the refusal still in flight, the quota now free; a fresh number after the
@@ -33,28 +32,28 @@ Owns: Section 3 acceptance criteria AC-38 through AC-40
 - **Negative control:**
   - **Single fault:**
     - Post a refusal for a used number (the r14 rule for a live one, r16's `Spent` rule otherwise)
-    - . run step 3' before step 3a
-    - . key the watermark on the number alone, without view, `G` and form
-    - . move the watermark only on admission
-    - . classify before step 2
-    - . remove `seen`
-    - . drop the bridge's settlement on a higher-numbered result (r17)
-    - . settle only on `retired`
-    - . post every `ready`
-    - . drop the bridge's exhaustion check
-    - . drop the bridge's channel check
+    - Run step 3' before step 3a
+    - Key the watermark on the number alone, without view, `G` and form
+    - Move the watermark only on admission
+    - Classify before step 2
+    - Remove `seen`
+    - Drop the bridge's settlement on a higher-numbered result (r17)
+    - Settle only on `retired`
+    - Post every `ready`
+    - Drop the bridge's exhaustion check
+    - Drop the bridge's channel check
   - **At-risk precondition:**
-    - The at-risk count is above 0.
-    - The at-risk count is above 0.
-    - The at-risk count is above 0.
-    - The at-risk count is above 0.
-    - The at-risk count is above 0.
-    - The at-risk count is above 0.
-    - The at-risk count is above 0.
-    - The at-risk count is above 0.
-    - The at-risk count is above 0.
-    - The at-risk count is above 0.
-    - The at-risk count is above 0.
+    - Cases (b) and (f) exercise the in-flight duplicate and the large gap. AC-33 (g) exercises the after-completion replay.
+    - Case (c) holds the floor request.
+    - Cases (h) and (i) exercise the same number across windows and across navigation.
+    - Case (m) uses the stub ledger and bridge with a quota refusal still in flight.
+    - Case (j) uses the wrong nonce.
+    - Case (e) uses the next number after completion.
+    - Case (f) exercises the large gap.
+    - Case (l) loses the notification.
+    - Case (m) has a pending send when the stub bridge receives the already announced readiness.
+    - Case (n) exercises exhaustion.
+    - Case (o) exercises the channel domain.
   - **Expected RED:**
     - in (b) a `send-result` for message 1 precedes the release, the `recordBusy` count reads 0, message 2 is posted early and refused, and the genuine terminal matches nothing; in (f) one `send-result` for M+1 is posted; and AC-33 (g)'s post counter for the reused `message` reads 1 → RED
     - (c)'s `channel: 2` post answers R and the first promise rejects → RED
@@ -70,32 +69,32 @@ Owns: Section 3 acceptance criteria AC-38 through AC-40
 
 ### AC-39: Digest census on GH-497's output set (r15, 0monish 4431715705; T-5)
 - **Given:** A fixture tree holding exactly GH-497's three outputs (`keld.config.ts`, `keld.permissions.jsonc`, `package.json`) beside the application's own inputs: a main file, a helper, two declared preloads, one of them flagged and attested, and a renderer bundle; no `keld.build.ts`, `keld.compat.ts`, `bunfig.toml` alias or tsconfig/jsconfig
-  Electron mapping. The list is a fixture parameter until §10 Q-15 lands. The `--write` cells need GH-497 T-2 and §10 B-10.1. Cells: (a) default `keld migrate`; (b) `keld migrate --write`, then the release recompute on a staged copy; (c) `--write` twice over one tree, and the recompute on a second checkout of it; (d) after (b), one byte changes
-  in the other window's preload, and separately in the helper, then the recompute
-- **When:** Run the four source-defined migration and release-recompute cells (a)–(d), with the fixture parameter and dependency gates stated above.
+  Electron mapping. The list is a fixture parameter until §10 Q-15 lands. The `--write` cells need GH-497 T-2 and §10 B-10.1.
+- **When:** Run the migration and release-recompute cases: (a) default `keld migrate`; (b) `keld migrate --write`, then the release recompute on a staged copy; (c) `--write` twice over one tree, and the recompute on a second checkout of it; (d) after (b), one byte changes
+  in the other window's preload, and separately in the helper, then the recompute.
 - **Then:** (a) The report prints the digest labelled planned, and GH-497 M01's census reads zero writes and zero child processes. (b) Analysis and recompute list the same paths and file hashes and agree on `mainDigest`; M10's census shows no file beyond the three. (c) The digest does not move. (d) Each change moves the digest and the recompute
   refuses to package; after a `--write` re-run `verdict.mainDigest` moves, the attestation bound to the old digest no longer equals it, and the attested window fails closed (AC-32 (b), (c)).
 - **Negative control:**
   - **Single fault:**
     - The writer generates one forbidden output, one single-fault build each for `keld.build.ts`, `keld.compat.ts` and a `bunfig.toml` electron alias
-    - (#1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:115@53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`, that census's owner; it runs here once GH-497 T-2 lands). read the list from a `keld.build.ts`
-    - . leave the declared preloads out of the census
-    - . leave the helper out
+    - Read the list from a `keld.build.ts`
+    - Leave the declared preloads out of the census
+    - Leave the helper out
   - **At-risk precondition:**
     - GH-497 M10's write census observes the generated tree.
     - The fixture has no keld.build.ts; the input-census check still runs.
     - Case (d): the declared preload changes by one byte.
     - Case (d): the helper changes by one byte.
   - **Expected RED:**
-    - GH-497 M10's write census turns → RED
+    - GH-497 M10's write census turns RED (#1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:115@2044f22e768cbe689d64a50020ac88a1ed3f2424`, that census's owner; it runs here once GH-497 T-2 lands).
     - the fixture has none, no census exists → RED
     - (d)'s preload change leaves the digest equal → RED
     - (d)'s helper change leaves the digest equal → RED
 
 ### AC-40: Double consumption receipt on a live delivery (r16, [#540 comment 6544878084](https://github.com/gyldlab/keld/issues/540#issuecomment-6544878084), test 1; (f) T4a, the rest T4b)
-- **Given:** AC-27's harness. A Bun fixture issues a real `Deliver` on `a`
-- **When:** one page-supplied `ipcRenderer.on('a')` listener returns normally and the bridge posts its one `consumed`. A raw `message` listener the page added runs after the bridge's (INFERRED from `EventTarget` order, as AC-30 (f2); the recorder logs the order, and the reverse order is AC-30 (f3)'s case) and re-posts byte-identical `consumed`
-  envelopes. Counters: ledger release, `Deliver` REPLY, event-record high-water, `Refusal` records, the receipt state's size. Cells: (a) positive control, no re-post; (b) one re-post; (c) nine re-posts, one more than #540's 8 diagnostic records; (d) after (b), a second `Deliver` on `a`; (e) a fixture bridge build holds delivery 1's `consumed`
+- **Given:** AC-27's harness. A Bun fixture issues a real `Deliver` on `a`; one page-supplied `ipcRenderer.on('a')` listener returns normally and the bridge posts its one `consumed`. A raw `message` listener the page added runs after the bridge's (INFERRED from `EventTarget` order, as AC-30 (f2); the recorder logs the order, and the reverse order is AC-30 (f3)'s
+  case) and re-posts byte-identical `consumed` envelopes in the re-post cases below. Counters: ledger release, `Deliver` REPLY, event-record high-water, `Refusal` records, the receipt state's size.
+- **When:** Exercise the documented cases: (a) positive control, no re-post; (b) one re-post; (c) nine re-posts, one more than #540's 8 diagnostic records; (d) after (b), a second `Deliver` on `a`; (e) a fixture bridge build holds delivery 1's `consumed`
   behind a latch, the harness terminates the Bun role, the latch opens, and after the successor's `route-state: ready` a new `Deliver` runs; (f) pure Rust over #540's ledger owner with a stub writer: `ReleaseConsumed` for an admitted `send`, the same call again, one with an unknown key, one that names a `delivery`, then one on a retired role with
   the link still open; 1,000 sequential deliveries, each with a duplicate receipt
 - **Then:** (a) Release 1, REPLY 1. (b), (c) Release stays 1 and REPLY stays 1 (§4.4 matrix c3); no post answers a receipt. Whether a duplicate writes a diagnostic is #540's; if one does, it stays within the 8 fixed records, and if none does, that half has no at-risk record and (f)'s size cell alone decides boundedness. (d) The second event is
@@ -104,11 +103,11 @@ Owns: Section 3 acceptance criteria AC-38 through AC-40
 - **Negative control:**
   - **Single fault:**
     - Release on every exact-key `consumed` after the native half
-    - . answer each `consumed` with a `Deliver` REPLY
-    - . keep a completed-key set to drop duplicates
-    - (#1122 `d9211a96` `docs/specs/gh540-compat-ipc.md:533@ffd6d16811d684305abd3c17fdbf5c868965ede1`). treat a duplicate as a protocol fault that retires the route
-    - . leave a nonmatching `ReleaseConsumed` unanswered (one no-reply rule for every kind)
-    - . post a `send-result` per `ReleaseConsumed`
+    - Answer each `consumed` with a `Deliver` REPLY
+    - Keep a completed-key set to drop duplicates
+    - Treat a duplicate as a protocol fault that retires the route
+    - Leave a nonmatching `ReleaseConsumed` unanswered (one no-reply rule for every kind)
+    - Post a `send-result` per `ReleaseConsumed`
   - **At-risk precondition:**
     - Case (b): one duplicate receipt follows the original receipt.
     - Case (b): the Deliver REPLY counter is independent of release.
@@ -119,7 +118,7 @@ Owns: Section 3 acceptance criteria AC-38 through AC-40
   - **Expected RED:**
     - (b)'s release counter reads 2 → RED
     - (b)'s REPLY counter reads 2 → RED
-    - (f)'s receipt state grows with each delivery → RED
+    - (f)'s receipt state grows with each delivery → RED (#1122 `d9211a96` `docs/specs/gh540-compat-ipc.md:533@ffd6d16811d684305abd3c17fdbf5c868965ede1`).
     - (d)'s second event is never posted → RED
     - (f)'s second CALL never settles → RED
     - (f)'s `send-result` counter reads 2 → RED

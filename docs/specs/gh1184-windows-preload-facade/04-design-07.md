@@ -9,7 +9,7 @@ Owns: Section 4 design: 4.8 mapping and classifier, first half
 
 **Output contract (r15, 0monish 4431715705).** Approved GH-497 owns what `keld migrate` may write,
 and this spec adds no file to that set. Default `keld migrate` only inspects and reports; a file
-changes only under `--write`, with a preimage and rollback (#1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:25-26@53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`), so
+changes only under `--write`, with a preimage and rollback (#1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:25-26@2044f22e768cbe689d64a50020ac88a1ed3f2424`), so
 "writes" and "re-run" below mean `--write`. The output set is `keld.config.ts`,
 `keld.permissions.jsonc` and `package.json` (`:50-62`; architecture 04 §2 at `2044f22e`), plus one
 approved reversible removal, a root `tsconfig.json` `compilerOptions.paths.electron` if present (`:73`). `keld.build.ts`,
@@ -23,15 +23,16 @@ below, gives each key its row.
 **Window mapping.** Each `new BrowserWindow(opts)` expression in the main process whose position
 `keld migrate` can prove statically is a **site**, and each site maps to at most one `windows.<w>`
 entry. `keld migrate` declares the `electron` package dependency, the sole resolver (#1172 `2044f22e`
-`docs/specs/gh497-first-proof-migration-output.md:33-60@53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`), and does not rewrite application source, so
+`docs/specs/gh497-first-proof-migration-output.md:33@2044f22e768cbe689d64a50020ac88a1ed3f2424`,
+  `docs/specs/gh497-first-proof-migration-output.md:60@2044f22e768cbe689d64a50020ac88a1ed3f2424`), and does not rewrite application source, so
 the Host must recognise the site from what it receives at run time.
 
-**Window identity (r17; [#1307 comment 6546139287](https://github.com/gyldlab/keld/pull/1307#issuecomment-6546139287), decision 1; W1's PROPOSAL, which the GH-541/GH-1191, GH-531 (F02-T-4), GH-497, KEL-19 and W3 owners must record before T2a, §10 Q-2).**
+**Window identity (r17; [#1307 comment 6546139287](https://github.com/gyldlab/keld/pull/1307#issuecomment-6546139287), decision 1; W1's PROPOSAL, which the GH-541/GH-1191, GH-531 (F02-T4), GH-497, KEL-19 and W3 owners must record before T2a, §10 Q-2).**
 The review rejects r16's selector: "Do **not** approve `w = "t:" + title` as an authority selector merely
 because the Host computes it." A title Bun main derives from page input lets that page indirectly select
 another entry's grants or navigation policy, against #541's binding "from trusted configuration" (#541
-`d7d6c62f` `docs/specs/gh541-channel-grants-navigation.md:122@72266ab2383403db3ec201d8388df66a2945862d`) and W3 rule 2's "no URL, title or page
-input selects it" (#1311 `17bc89fb` `docs/specs/gh1185-windows-file-origin.md:1551@df57005319dbda258595695531773320dd6ad0c6`), and an
+`d7d6c62f` `docs/specs/gh541-channel-grants-navigation.md:122@d7d6c62ff987b7342198790d7f595aa77fe6855a`) and W3 rule 2's "no URL, title or page
+input selects it" (#1311 `17bc89fb` `docs/specs/gh1185-windows-file-origin.md:1551-1552@17bc89fb1b43c32ec401f78e23c7a7c269f5b3ad`), and an
 authenticated `Create` sender does not prove that its particular selector is trusted. The review's
 requirement: "resolve one immutable, reviewed, creation-site/configured window identity at Host
 creation; bind it to the WebView lifetime; never select grants from renderer/page-derived title, URL or
@@ -62,21 +63,22 @@ expression in Bun main.
    it root-relative (item 3), because a relative path fails closed there and a root-relative computation in
    TypeScript would be a second owner of the path rule. No
    `webPreferences` field crosses the wire, which meets GH-531 criterion 40's sentence
-   (`docs/specs/gh531-window-registry-close-state-machine.md:445-448`). The field still needs a GH-531
-   F02-T-4 amendment: its name, a length bound (only `MAX_FRAME_LEN`, 16 MiB, bounds it at the pin,
-   `crates/keld-ipc/src/lib.rs:113`, while a Windows path can reach 32,767 UTF-16 units), a golden
-   vector, the end of `WindowRequest`'s `Copy` (`crates/keld-ipc/src/window.rs:115-127`) and the adoption
+   (`docs/specs/gh531-window-registry-close-state-machine.md:445-448@457a9c3b37f71179f167bd1f8c706c461cc4c479`). The field still needs a GH-531
+   F02-T4 amendment: its name, a length bound (only `MAX_FRAME_LEN`, 16 MiB, bounds it at the pin,
+   `crates/keld-ipc/src/lib.rs:113@457a9c3b37f71179f167bd1f8c706c461cc4c479`, while a Windows path can reach 32,767 UTF-16 units), a golden
+   vector, the end of `WindowRequest`'s `Copy` (`crates/keld-ipc/src/window.rs:115-127@457a9c3b37f71179f167bd1f8c706c461cc4c479`) and the adoption
    comparison of criterion 46 (below).
 3. **Host.** The Host takes the file through `keld_guard::preload_rel`'s path rule (below): the root's
    components compared with keld-guard's one component equality, the rest kept as exact bytes. A
    relative path, one outside the admitted root, and one that is not a census file holding a row (for
    example a name an inline source map produced) have no row and fail closed. The Host looks the site up
-   in `windows.<w>.sites[]` (grammar and reader #541/#1191, inside #541's 64 KiB manifest, `d7d6c62f`
-   `:119`). Each row also carries the containing main file's **per-file** SHA-256, which the Host
+   in `windows.<w>.sites[]` (grammar and reader #541/#1191, inside #541's 64 KiB manifest,
+   `docs/specs/gh541-channel-grants-navigation.md:119@d7d6c62ff987b7342198790d7f595aa77fe6855a`). Each row also carries the containing main file's **per-file** SHA-256, which the Host
    verifies at `Create` by reading that file through W3's opener. It is not `mainDigest`: that digest
    covers every input, so any edit would invalidate every row, and the Host cannot recompute it (rule 3
    below). Nor is it GH-497 M15, which is launch-wide installed-graph admission (#1172 `2044f22e`
-   `docs/specs/gh497-first-proof-migration-output.md:39-79@53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`), not a row binding. Residual: the Host
+   `docs/specs/gh497-first-proof-migration-output.md:39@2044f22e768cbe689d64a50020ac88a1ed3f2424`,
+   `docs/specs/gh497-first-proof-migration-output.md:79@2044f22e768cbe689d64a50020ac88a1ed3f2424`), not a row binding. Residual: the Host
    hashes the bytes on disk, not the bytes Bun evaluated (UNKNOWN on a strict profile). For a main Bun runs
    through a linked or external source map they differ (FACT, W1 r17r probe: the site names the map's original
    file at `2:8`, and the bundle itself at `49:10` once the map is gone), so a stale bundle or map selects a row
@@ -103,7 +105,9 @@ expression in Bun main.
    values. The gate also pins the file string's form (item 2), so a Bun that reported Node's ES-module URL
    form fails the gate instead of failing every site closed unnoticed.
 7. **`keld migrate`.** It proves each site's coordinates statically from the AST and executes nothing,
-   under `--write` too (GH-497 M01, #1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:25-91@53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`; the reply: "Do
+   under `--write` too (GH-497 M01, #1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:25@2044f22e768cbe689d64a50020ac88a1ed3f2424`,
+   `docs/specs/gh497-first-proof-migration-output.md:81@2044f22e768cbe689d64a50020ac88a1ed3f2424`,
+   `docs/specs/gh497-first-proof-migration-output.md:91@2044f22e768cbe689d64a50020ac88a1ed3f2424`; the reply: "Do
    not weaken M01 or treat `--write` as permission to run arbitrary config code"). A row's preload path is
    provable only under §10 B-10.2's two conditions (a syntax the analyzer proves without executing, and
    agreement with the run-time root, a T-2 receipt item). The syntax covers the path expression (B-10.2's S1
@@ -153,16 +157,16 @@ Electron, not grant confusion; a site that serves several purposes grants their 
 selector that is not data has.
 
 - **What `Create` carries.** FACT: `WindowRequest::Create` holds `width`, `height`, `x` and `y` only,
-  and `WindowRequest` derives `Copy` as a whole (`crates/keld-ipc/src/window.rs:115-127` at
+  and `WindowRequest` derives `Copy` as a whole (`crates/keld-ipc/src/window.rs:115-127@457a9c3b37f71179f167bd1f8c706c461cc4c479` at
   `457a9c3b`), so `site` is a GH-531 wire change, and a `String` in an appended variant ends `Copy` for
   the enum (§8).
 - **Who needs the row in JavaScript.** Nobody: the facade sends only the site, the Host opens the
   preload and decides the row, and the collision refusal is `keld migrate`'s.
 - **Which crate.** FACT: `keld-cli` depends directly on `keld-guard`, and so does `keld-core`, where the
-  Host handles `Create` (`crates/keld-core/src/app_session/window_router.rs:511`); `keld-guard` owns the manifest the rows
+  Host handles `Create` (`crates/keld-core/src/app_session/window_router.rs:511@457a9c3b37f71179f167bd1f8c706c461cc4c479`); `keld-guard` owns the manifest the rows
   live in. So `preload_rel` reaches both callers with no new edge.
 - **Adoption.** FACT: a successor role's `Create` adopts a surviving window before it builds (GH-531
-  criterion 46, `docs/specs/gh531-window-registry-close-state-machine.md:484-503`), and GH-531 T-3 narrows
+  criterion 46, `docs/specs/gh531-window-registry-close-state-machine.md:484-503@457a9c3b37f71179f167bd1f8c706c461cc4c479`), and GH-531 T-3 narrows
   that to a window "whose triaged renderer-authority options equal the request's; if none matches, it
   creates" (`:1596-1599`). DESIGN: the bound row is such an option. An adopting `Create` never binds:
   it adopts only a survivor whose bound row equals the one its site resolves to, and otherwise builds,
@@ -330,7 +334,7 @@ a method of the active renderer facade that is implemented and dispatches to mai
 listener operations; `invoke` and `sendSync` are #1154 non-goals). `invoke`, `sendSync` and
 `postMessage` become sinks only from the #1154 revision that implements each with a
 main-bound dispatch. `sendToHost` addresses the embedding `<webview>` host page, not
-`ipcMain` (Electron `v44.2.0` [Electron v44.2.0 ipc-renderer source](https://github.com/electron/electron/blob/v44.2.0/lib/renderer/api/ipc-renderer.ts#L9-L11); W1 excludes `<webview>`),
+`ipcMain` (Electron `v44.2.0` [Electron v44.2.0 ipc-renderer source](https://github.com/electron/electron/blob/v44.2.0/lib/renderer/api/ipc-renderer.ts#L17-L19); W1 excludes `<webview>`),
 and `sendTo` does not exist in Electron `v44.2.0`; neither is ever main-bound. A reachable
 call of an unsupported or non-main-bound method is a typed migration incompatibility in the
 report and contributes **no** `el:` grant; the grant intersection below counts main-IPC

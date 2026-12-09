@@ -25,7 +25,7 @@ Owns: Section 4 design: 4.8 mapping and classifier, second half
   review's other option, proving that main cannot load a declared preload, is the cross-module
   data flow rejected above, and main has no enforced boundary that would hold it at run time.
 - *Enforce the attested argument template at the Host→Bun boundary (r13, the alternative in
-  0monish 4429155174).* Rejected: payload bytes are Host-opaque (#1190; #1122 `d9211a96` `docs/specs/gh540-compat-ipc.md:195@ffd6d16811d684305abd3c17fdbf5c868965ede1`: "Contents
+  0monish 4429155174).* Rejected: payload bytes are Host-opaque (#1190; #1122 `d9211a96` `docs/specs/gh540-compat-ipc.md:195@d9211a96516e90a3f48effff8184d31238d3d040`: "Contents
   are opaque to Rust"), so a Host check needs a second value decoder in Rust, which #540 and #1190
   forbid. It would also cover arity only: the rule (a) transforms and preload-assigned fields, and
   the main-dependent claims of rules (b) and (c), stay attested. The Bun-side form is the
@@ -55,8 +55,8 @@ flagged (conservative), never silently passed.
 | --- | --- | --- | --- |
 | F-A | `request: (m, ...xs) => { if (ALLOWED.has(m.action)) send('req', m, ...xs); }` | narrowing (page-input branch) | flagged (a) |
 | F-B | `sendMessage: (c, ...xs) => send(c, ...xs)` (page chooses the channel) | pass-through | not flagged |
-| F-B-1 | `doA: (...xs) => send('a', ...xs)` (fixed channel, all arguments forwarded) | pass-through | not flagged |
-| F-B-2 | `listen: (c, cb) => on(c, (e, ...v) => cb(...v))` | inbound pass-through | not flagged |
+| F-B1 | `doA: (...xs) => send('a', ...xs)` (fixed channel, all arguments forwarded) | pass-through | not flagged |
+| F-B2 | `listen: (c, cb) => on(c, (e, ...v) => cb(...v))` | inbound pass-through | not flagged |
 | F-C | `openFile: () => send('open-file')` | narrowing (omitted arguments) | flagged (a) |
 | F-D | `save: (p, ...xs) => send('save', path.normalize(p), ...xs)` | narrowing (page-input transform) | flagged (a) |
 | F-E | `require(name).send(...)` / `eval` | unknown | flagged (d) |
@@ -89,7 +89,7 @@ flagged (conservative), never silently passed.
 F-C, F-H and F-L use the supported sink (`send`) and listener (`on`): a reachable `invoke` is
 today a typed incompatibility, not a sink (r8), so their `invoke` forms become fixtures in the
 #1154 revision that implements `invoke` (r10 sweep). Under the r13 default every rule (a)–(d)
-row keeps its outcome: F-A's branch now flags without its page-input edge, F-B, F-B-1 and F-B-2
+row keeps its outcome: F-A's branch now flags without its page-input edge, F-B, F-B1 and F-B2
 have nothing else on the path, and F-O's branch is folded away before the path rule runs.
 
 **Rule 3 — recorded verdict and attestation (trust model stated plainly).** The preload
@@ -143,7 +143,8 @@ mechanically:
   and `attestation.mainDigest` all live in that file, and `keld migrate` does not rewrite
   application source, so the digests depend on the preload bytes and never the reverse.
   The other files in GH-497's output set
-  (`keld.config.ts`, `package.json`, and a root `tsconfig.json` it edits; #1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:50-73@53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`) carry no digest and
+  (`keld.config.ts`, `package.json`, and a root `tsconfig.json` it edits; #1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:50-62@2044f22e768cbe689d64a50020ac88a1ed3f2424`,
+  `docs/specs/gh497-first-proof-migration-output.md:73@2044f22e768cbe689d64a50020ac88a1ed3f2424`) carry no digest and
   stay in if they are inputs, so `--write` computes `mainDigest` after its other writes, default
   analysis computes it read-only over the same planned bytes and labels it planned, and a second
   run over an unchanged tree reproduces it. `mainDigest` is SHA-256 over the sorted (UTF-8
@@ -181,7 +182,7 @@ mechanically:
 - `KELD-GUARD003` stays #1191 AC-5's frozen wire error for every `ChannelForbidden` denial,
   route-D windows included: same variant, code, kind, fix text ("Add `{channel}` to this
   principal's channels list in keld.permissions.jsonc.") and `CallError` mapping (r10,
-  0monish 4427025547; #1191 `4f246a75` `docs/specs/gh552-exact-channel-grants-guard.md:48@444b5ba21bb2dda5c2e4f5e34641cd8ed7faade8` (AC-5) and `:140`; `keld-guard` `crates/keld-guard/src/lib.rs:392-394`, asserted at `crates/keld-guard/tests/acl.rs:562-574`, at `457a9c3b`).
+  0monish 4427025547; #1191 `4f246a75` `docs/specs/gh552-exact-channel-grants-guard.md:48@4f246a7501b87e15b569d60debabac18944bb15d` (AC-5) and `:140`; `keld-guard` `crates/keld-guard/src/lib.rs:392-394@457a9c3b37f71179f167bd1f8c706c461cc4c479`, asserted at `crates/keld-guard/tests/acl.rs:562-574@457a9c3b37f71179f167bd1f8c706c461cc4c479`, at `457a9c3b`).
   The route-D guidance — re-run `keld migrate`, which regenerates the verdict and grants;
   do not hand-edit `windows.<w>.channels` — lives only in trusted tooling output: `keld
   migrate`'s report for each route-D window (AC-9). A hand-added channel outside
@@ -286,7 +287,7 @@ literal at the call, whether page-chosen (F-B, draw.io's `sendMessage`), compute
 candidate registration locations, and it adds no channel, no `reachableSinks` entry and no wildcard.
 Only an independently reviewed exact literal, with a matching implemented dispatch method and an
 authenticated Host window/document principal, can grant. A source string, a run-time expression, a
-synthetic demand trace or `el:*` grants nothing (M07, #1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:31@53593f96c9d1aa9518758cc065ae0ab56ccb6d6c`; GH-541/GH-552 own channel
+synthetic demand trace or `el:*` grants nothing (M07, #1172 `2044f22e` `docs/specs/gh497-first-proof-migration-output.md:31@2044f22e768cbe689d64a50020ac88a1ed3f2424`; GH-541/GH-552 own channel
 admission and GH-542 native document identity). No approved input carries such a review yet, and W1
 invents none: until those owners name one, that set is empty and each such channel is refused
 `KELD-GUARD003` at run time. Rule 3 as written would reject a window carrying one anyway; §10 B-11 holds W1's

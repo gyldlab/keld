@@ -274,7 +274,7 @@ target, subject to owner recording and race proof (§10 Q-14, r17).
   `work` distinguishes `Renderer` and `Eval`, and no parallel fence owner. The race proof is AC-33 (i).
   *Immutability atom:* the comparison inside `on_allow` checks identity, not the grants Guard read, and that is sound
   only because #541 makes the window grant selector "an immutable borrow/handle resolved from the existing host
-  snapshot and WebView binding" (#541 `d7d6c62f` `docs/specs/gh541-channel-grants-navigation.md:130@72266ab2383403db3ec201d8388df66a2945862d`). A future grant
+  snapshot and WebView binding" (#541 `d7d6c62f` `docs/specs/gh541-channel-grants-navigation.md:132@72266ab2383403db3ec201d8388df66a2945862d`). A future grant
   reload must add a snapshot version to the ticket and to that comparison.
 - **Revocation.** Every effective `G` change on the STA (§4.5) and the runtime owner's effective
   role retirement update the same fence synchronously, before they report retirement; neither
@@ -306,7 +306,7 @@ response matrix that follows it (r17 merged row s4 into it).
 | Submit | Core's queue is closed | `send-result`, `refused`, `KELD-WV-012` (zero attempted write) | `invoke-result` error, same code | Reservation released once |
 | Fence | Document replaced or view retired: lifetime or `G` differs | `stale` on the ledger (`:320`, `:603`); no post, because rule 1 has no target | No post; `invoke-result` has no `stale` form | Reservation released once: the fence proves the work never ran; 0 writes |
 | Fence | Role retired or replaced, document live | `send-result`, `route-retired`, `not-dispatched` (the fence proves no write attempt) | `invoke-result` error, `KELD-WV-012` | 0 writes on either link; the charge follows #540 §4.9 (`:535-536`) |
-| Fence | Grant miss, ticket still current at the denial's comparison | `send-result`, `refused`, `KELD-GUARD003` (#1191 AC-5) | not applicable | Reservation released once; 0 writes |
+| Fence | Grant miss, ticket still current at the denial's comparison | `send-result`, `refused`, `KELD-GUARD003` (#1191 AC5) | not applicable | Reservation released once; 0 writes |
 | Fence | Final FIFO answers `Full` | `send-result`, `refused`, `KELD-WV-011` (W3's eval value waits instead, §4.7) | `invoke-result` error, same code | Reservation released once; 0 writes |
 | Fence | Final FIFO answers `Disconnected`: the returned frame proves no write | `send-result`, `route-retired`, `not-dispatched` | `invoke-result` error, `KELD-WV-012` | Reservation released inside the fence; #540's fail-closed link retirement; never a successor |
 | After admission | Attempted, partial or unprovable write | `send-result`, `route-retired`, `outcome-unknown` | `invoke-result` error, `KELD-WV-013` (`:605`) | Stream retired, no replay, charge held until quiescence; never `not-dispatched` |
@@ -319,19 +319,4 @@ post (step 3a, below; r17, §10 Q-17). A page that floods raw posts can only exh
 CONTROL share, which #540 fails closed by closing admission and retiring the route (`:492`): a
 self-denial for that application's role, not a widening.
 
-**Response matrix (r16, proposed; [#540 comment 6544878084](https://github.com/gyldlab/keld/issues/540#issuecomment-6544878084)).** The #540 owner refuses one
-no-reply rule for every kind and asks that owner to record a matrix by message kind and state: new,
-duplicate, stale or unknown; admitted or retired; reply permitted or required; credit effect; and
-terminal outcome. **This is W1's proposal for the rows W1 handles, until the #540 wire owner records
-it; it approves nothing.** It adds no parser, correlation or ledger: `decode_wv_link`, #540's
-correlation and #540's ledger decide, and this table says which of their outcomes is posted. The
-terminal table above owns codes and dispositions, §4.3 the bridge's side, and rules 1, 4 and 5 below
-the release rules. *Basis* says where a row stands: **#540** is that spec's text at #1122 `d9211a96`,
-**Reply** a contract item of the disposition, **Q-1** §10 Q-1's recorded decision, and **W1** this
-spec's proposal, which no owner has ruled on. Two rows carry one state word differently on purpose:
-a duplicate `consumed` gets no reply, because no wire form answers it, and a duplicate
-`ReleaseConsumed` must get one, because it is a CALL. That is why one rule cannot cover them.
-
-| Row | Kind, direction | State | Route | Reply | Credit effect | Terminal outcome | Basis | AC |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| b1 | `bind`, renderer→Host | new: first of the current qualified document | document live | required: one `bound`, post 1 of at most two (§10 B-9) | none | none; the startup deadline ends at the post | Q-1 (b) | AC-26, AC-29 (a), (b) |
+The [response matrix](04-design-04.md) continues §4.4.
