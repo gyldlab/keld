@@ -174,19 +174,19 @@ class HostedReceiptTests(unittest.TestCase):
                 ("complete", ["ci_validation_hosted_receipt.py", "complete", "sample"]),
             )
             for phase, argv in phases:
-                stdout, stderr = io.StringIO(), io.StringIO()
+                stderr = io.StringIO()
                 with self.subTest(phase=phase), \
+                     io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\r\n",
+                                      write_through=True) as stdout, \
                      mock.patch.object(hosted.Path, "cwd", return_value=root), \
                      mock.patch.object(hosted.sys, "argv", argv), \
                      mock.patch.object(hosted, "hosted_directory",
                                        side_effect=ValueError("runner evidence directory unavailable")), \
                      contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                     self.assertEqual(hosted.main(), 0)
-                self.assertIn("continuing native coverage", stderr.getvalue())
-                if phase == "prepare":
-                    self.assertEqual(stdout.getvalue(), "keld-ci:" + fallback.resolve().as_posix() + "\n")
-                else:
-                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertIn("continuing native coverage", stderr.getvalue())
+                    expected = ("keld-ci:" + fallback.resolve().as_posix() + "\n").encode("utf-8")
+                    self.assertEqual(stdout.buffer.getvalue(), expected if phase == "prepare" else b"")
 
             stdout, stderr = io.StringIO(), io.StringIO()
             with mock.patch.object(hosted.Path, "cwd", return_value=root), \
@@ -197,6 +197,23 @@ class HostedReceiptTests(unittest.TestCase):
                 self.assertEqual(hosted.main(), 1)
             self.assertEqual(stdout.getvalue(), "")
             self.assertIn("hosted native evidence:", stderr.getvalue())
+
+    def test_successful_begin_emits_exact_shell_identity(self):
+        token = "a" * 32
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            directory = root / "runner"
+            with (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\r\n",
+                                   write_through=True) as stdout,
+                  mock.patch.object(hosted.Path, "cwd", return_value=root),
+                  mock.patch.object(hosted.sys, "argv", ["receipt", "begin"]),
+                  mock.patch("uuid.uuid4", return_value=uuid.UUID(hex=token)),
+                  mock.patch.object(hosted, "hosted_directory", return_value=directory),
+                  mock.patch.object(hosted, "begin") as begin,
+                  contextlib.redirect_stdout(stdout)):
+                self.assertEqual(hosted.main(), 0)
+                begin.assert_called_once()
+                self.assertEqual(stdout.buffer.getvalue(), token.encode("ascii") + b"\n")
 
     def test_failed_begin_cannot_read_an_existing_invocation(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -235,19 +252,19 @@ class HostedReceiptTests(unittest.TestCase):
                     ("complete", ["receipt", "complete", "sample"], 0),
                     ("finish", ["receipt", "finish"], 1)):
                 with self.subTest(phase=phase):
-                    output, error = io.StringIO(), io.StringIO()
-                    with (mock.patch.object(hosted.Path, "cwd", return_value=root),
+                    error = io.StringIO()
+                    with (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\r\n",
+                                           write_through=True) as output,
+                          mock.patch.object(hosted.Path, "cwd", return_value=root),
                           mock.patch.dict(os.environ, env, clear=True),
                           mock.patch.object(hosted.sys, "argv", argv),
                           mock.patch.object(hosted, phase,
                                             side_effect=AssertionError("stale invocation reached")) as operation,
                           contextlib.redirect_stdout(output), contextlib.redirect_stderr(error)):
                         self.assertEqual(hosted.main(), status)
-                    operation.assert_not_called()
-                    if phase == "prepare":
-                        self.assertEqual(output.getvalue(), "keld-ci:" + fallback.as_posix() + "\n")
-                    else:
-                        self.assertEqual(output.getvalue(), "")
+                        operation.assert_not_called()
+                        expected = ("keld-ci:" + fallback.as_posix() + "\n").encode("utf-8")
+                        self.assertEqual(output.buffer.getvalue(), expected if phase == "prepare" else b"")
             for old in runner.iterdir():
                 self.assertEqual((old / "route.json").read_text(encoding="utf-8"), "old invocation")
                 self.assertFalse((old / "execution.json").exists())
