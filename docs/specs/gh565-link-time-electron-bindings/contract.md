@@ -278,8 +278,8 @@ export function isUnsupportedMemberError(value: unknown): value is UnsupportedMe
 export type MemberKind = "method" | "promise" | "property" | "writableProperty";
 export interface UnsupportedMember { readonly kind: MemberKind; readonly ticket: TrackingIssue }
 export type UnsupportedSurface<T extends Record<string, UnsupportedMember>> = {
-  readonly [K in keyof T]: T[K]["kind"] extends "promise" ? (...args: unknown[]) => Promise<never>
-    : T[K]["kind"] extends "method" ? (...args: unknown[]) => never
+  readonly [K in keyof T]: NonNullable<T[K]>["kind"] extends "promise" ? (...args: unknown[]) => Promise<never>
+    : NonNullable<T[K]>["kind"] extends "method" ? (...args: unknown[]) => never
     : never;
 };
 export function unsupportedSurface<T extends Record<string, UnsupportedMember>>(binding: string, members: T): UnsupportedSurface<T>;
@@ -289,6 +289,11 @@ export function unsupportedSurface<T extends Record<string, UnsupportedMember>>(
 screen, session, shell }`, re-exports `UnsupportedMemberError`,
 `isUnsupportedMemberError`, `UNSUPPORTED_MEMBER_CODE`, `TrackingIssue` and `UnsupportedKind`,
 and extends the default object with the same nine bindings. No `any` anywhere.
+
+Platform-conditional rows retain their optional callable types, not just
+`undefined`. The own static `Menu.sendActionToFirstResponder` has type
+`((...action: unknown[]) => never) | undefined` to match its platform census.
+The approved readonly property refusal types are unchanged.
 
 ### 4.3 Member table (binding · member · kind · tracking issue)
 

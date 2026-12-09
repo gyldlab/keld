@@ -153,9 +153,9 @@ export function writableProperty<T extends TrackingIssue>(
  * that never returns normally, and a property has no readable value.
  */
 export type UnsupportedSurface<T extends Record<string, UnsupportedMember>> = {
-  readonly [K in keyof T]: T[K]["kind"] extends "promise"
+  readonly [K in keyof T]: NonNullable<T[K]>["kind"] extends "promise"
     ? (...args: unknown[]) => Promise<never>
-    : T[K]["kind"] extends "method"
+    : NonNullable<T[K]>["kind"] extends "method"
       ? (...args: unknown[]) => never
       : never;
 };
