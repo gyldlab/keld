@@ -571,6 +571,17 @@ class ValidationRunProcessTests(unittest.TestCase):
         self.assertFalse(receipt["invocation"]["candidate"]["dirty"])
         self.assertEqual(receipt["outcomes"]["counts"]["passed"], 2)
 
+    def test_ignore_for_children_does_not_allow_output_directory(self):
+        with (self.root / ".gitignore").open("a", encoding="utf-8") as stream:
+            stream.write("/evidence/*\n!/evidence/reporting.toml\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-qm", "ignore only selected evidence children")
+        result, output, calls = self.invoke(output=self.root / "evidence")
+        self.assert_no_success(result, output)
+        self.assertIn("must be Git-ignored", result.stderr)
+        self.assertEqual(self.phases(calls), ["--version"])
+        self.assertFalse(output.exists())
+
     def test_gitignored_reader_output_is_rejected_before_native_work(self):
         output = self.root / "docs/local-evidence"
         ignore = self.root / ".gitignore"
