@@ -3096,7 +3096,8 @@ impl WindowsHostDeathJob {
     /// GH1188 D7: every primary generation contributes its own retained family
     /// Job, including retired generations whose descendants may still be alive.
     /// Callers must stop admitting new resources before this bounded observation.
-    /// The family owners remain borrowed for the entire call. This does not
+    /// The family owners remain borrowed for the entire call. Verified member
+    /// handles remain open through the confirming settled snapshot. This does not
     /// terminate any member, clear kill-on-close, or produce an updater detach
     /// capability. Success is one census observation, not a future liveness lease.
     ///
@@ -3166,8 +3167,10 @@ impl WindowsHostDeathJob {
     /// by `IsProcessInJob` against this Job (not in it: the ID was reused, so a
     /// new snapshot) and then against the released attempt (in it: family);
     /// terminates every member outside the family through the handle it opened,
-    /// waits for it, and takes a new snapshot, until a snapshot shows only the
-    /// host and the family or `deadline` passes. The family covers the candidate,
+    /// waits for it, and takes a new snapshot. A clean round retains verified
+    /// family handles through a confirming settled snapshot whose IDs must all
+    /// be the host or those retained members, under the same `deadline`.
+    /// The family covers the candidate,
     /// everything it starts and, by construction, its console host; outside it
     /// are the host's Bun primary and any descendant it left, a `WebView2` process
     /// past the `BrowserProcessExited` barrier, and a console host that a member
@@ -4621,7 +4624,7 @@ mod tests {
         );
         let census = host.report.next("CENSUS ");
         assert!(report_count(&census, "family") >= 1, "{census}");
-        assert!(report_count(&census, "snapshots") >= 1, "{census}");
+        assert!(report_count(&census, "snapshots") >= 2, "{census}");
         let flags = host.report.next("FLAGS ");
         assert_eq!(report_flags(&flags, "attempt"), 0, "{flags}");
         assert_eq!(report_flags(&flags, "host"), 0, "{flags}");
@@ -4765,7 +4768,7 @@ mod tests {
         let census = host.report.next("CENSUS ");
         assert!(report_count(&census, "family") >= 1, "{census}");
         assert_eq!(report_count(&census, "terminated"), 0, "{census}");
-        assert!(report_count(&census, "snapshots") >= 2, "{census}");
+        assert!(report_count(&census, "snapshots") >= 3, "{census}");
         let flags = host.report.next("FLAGS ");
         assert_eq!(report_flags(&flags, "attempt"), 0, "{flags}");
         assert_eq!(report_flags(&flags, "host"), 0, "{flags}");
@@ -4832,7 +4835,7 @@ mod tests {
         let census = host.report.next("CENSUS ");
         assert_eq!(report_count(&census, "terminated"), 1, "{census}");
         assert!(report_count(&census, "family") >= 1, "{census}");
-        assert!(report_count(&census, "snapshots") >= 2, "{census}");
+        assert!(report_count(&census, "snapshots") >= 3, "{census}");
         assert!(
             descendant.exited_now(),
             "the census must have waited for the descendant it terminated"
@@ -5188,7 +5191,7 @@ mod tests {
             open_census_member,
         )
         .expect("a member in transition must not refuse the census");
-        assert_eq!(census.snapshots(), 2, "{census:?}");
+        assert_eq!(census.snapshots(), 3, "{census:?}");
         assert_eq!(census.family(), 2, "{census:?}");
         assert_eq!(census.terminated(), 0, "{census:?}");
         for occupant in &mut occupants {
