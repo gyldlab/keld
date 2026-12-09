@@ -150,5 +150,15 @@ No human design question remains open.
 
 - **Status:** open
 - **Owner:** @0monish
-- **Impact:** As of 2026-12-09, GitHub reports `reviewDecision=CHANGES_REQUESTED` and 8/8 inline threads resolved. The latest formal decision is [Anirudh's review on f743dc78](https://github.com/gyldlab/keld/pull/1366#pullrequestreview-5912812051). PR [#1365](https://github.com/gyldlab/keld/pull/1365) remains open draft; its merge base with #1366 is the previous head `a66a39eb`, not the current `865df9e3`. PRs [#1306](https://github.com/gyldlab/keld/pull/1306) and [#1308](https://github.com/gyldlab/keld/pull/1308) are closed unmerged. Cross-PR conformance can still block merge.
-- **Check:** Obtain a fresh independent review on the published follow-up head; preserve prior review history; after #1366 lands, fast-forward/rebase #1365 onto the final #1366 ancestry and rerun the combined twelve-name import. Reconcile retained dialog corpus changes without treating #1306/#1308 as merged. Do not dismiss or replace another reviewer's decision without that reviewer's disposition. [Current PR review state](https://github.com/gyldlab/keld/pull/1366).
+- **Impact:** As of 2026-12-09, GitHub reports `reviewDecision=CHANGES_REQUESTED` and 8/8 inline threads
+  resolved. The latest formal decision is
+  [Anirudh's review on f743dc78](https://github.com/gyldlab/keld/pull/1366#pullrequestreview-5912812051). PR
+  [#1365](https://github.com/gyldlab/keld/pull/1365) remains open draft; its merge base with #1366 is the
+  previous head `a66a39eb`, not the current `865df9e3`. PRs
+  [#1306](https://github.com/gyldlab/keld/pull/1306) and [#1308](https://github.com/gyldlab/keld/pull/1308)
+  are closed unmerged. Cross-PR conformance can still block merge.
+- **Check:** Obtain a fresh independent review on the published follow-up head; preserve prior review
+  history; after #1366 lands, fast-forward/rebase #1365 onto the final #1366 ancestry and rerun the combined
+  twelve-name import. Reconcile retained dialog corpus changes without treating #1306/#1308 as merged. Do
+  not dismiss or replace another reviewer's decision without that reviewer's disposition.
+  [Current PR review state](https://github.com/gyldlab/keld/pull/1366).
