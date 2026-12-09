@@ -7,7 +7,7 @@ use std::os::windows::io::AsRawHandle as _;
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, FILETIME};
+use windows_sys::Win32::Foundation::{CompareObjectHandles, ERROR_ACCESS_DENIED, FILETIME};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
@@ -16,7 +16,9 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::spawn_blocking_descendant;
-use crate::windows_job::host_death_census::{CensusPolicy, observe_census, open_member_for_policy};
+use crate::windows_job::host_death_census::{
+    CensusPolicy, exit_census, observe_census, open_census_member, open_member_for_policy,
+};
 use crate::windows_job::{
     WindowsHostDeathJob, WindowsHostJobObservation, WindowsJobProcessIdSnapshot, WindowsProcessJob,
     list_job_process_ids, query_job_limit_flags,
@@ -279,13 +281,215 @@ fn observe_reused_pid_outside_host_job_requires_a_fresh_snapshot() {
         }
     })
     .expect("the new native snapshot, not the reused ID, proves absence");
-    assert_eq!(snapshots, 2);
+    assert_eq!(snapshots, 3);
     assert!(
         fixture.children[0]
             .try_wait()
             .expect("foreign member liveness")
             .is_none()
     );
+}
+
+#[test]
+fn observe_requires_confirmation_of_the_family_only_snapshot() {
+    let mut fixture = CensusFixture::new();
+    let family = fixture.add_member(true);
+    let outsider = fixture.add_member(false);
+    let pid = fixture.children[family].id();
+    let outer = fixture.outer.handle.as_raw_handle().cast();
+    let inner = fixture.families[0].handle.as_raw_handle().cast();
+    let mut snapshots = 0;
+    // The first ID list models a stale enumeration: opening its only ID
+    // verifies a real family member, but an unlisted non-family member lives.
+    // All subsequent lists and every membership query are native.
+    let refusal = observe_census(
+        outer,
+        &[inner],
+        Instant::now() + Duration::from_secs(2),
+        || {
+            snapshots += 1;
+            if snapshots == 1 {
+                Ok(WindowsJobProcessIdSnapshot {
+                    ids: vec![pid],
+                    assigned: 1,
+                })
+            } else {
+                list_job_process_ids(outer, "confirmation observation fixture")
+            }
+        },
+    )
+    .expect_err("the original family-only list cannot conceal the live non-family member");
+    assert!(refusal.to_string().contains("deadline"), "{refusal}");
+    assert!(
+        snapshots >= 3,
+        "confirmation did not force a retake: {snapshots}"
+    );
+    for index in [family, outsider] {
+        assert!(
+            fixture.children[index]
+                .try_wait()
+                .expect("member liveness")
+                .is_none()
+        );
+    }
+    assert_eq!(
+        query_job_limit_flags(outer).expect("limit readback"),
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    );
+    fixture.end_member(outsider);
+    fixture
+        .host
+        .observe_non_family_exit(
+            &[&fixture.families[0]],
+            Instant::now() + Duration::from_secs(2),
+        )
+        .expect("a genuinely clean census remains admissible");
+}
+
+#[test]
+fn exit_census_reaps_non_family_member_discovered_by_confirmation() {
+    let mut fixture = CensusFixture::new();
+    let family = fixture.add_member(true);
+    let outsider = fixture.add_member(false);
+    let pid = fixture.children[family].id();
+    let outer = fixture.outer.handle.as_raw_handle().cast();
+    let inner = fixture.families[0].handle.as_raw_handle().cast();
+    let mut snapshots = 0;
+    let census = exit_census(
+        outer,
+        inner,
+        Instant::now() + Duration::from_secs(3),
+        || {
+            snapshots += 1;
+            if snapshots == 1 {
+                Ok(WindowsJobProcessIdSnapshot {
+                    ids: vec![pid],
+                    assigned: 1,
+                })
+            } else {
+                list_job_process_ids(outer, "confirmation exit fixture")
+            }
+        },
+        open_census_member,
+    )
+    .expect("a newly enumerated non-family member is reaped before the clean proof");
+    assert_eq!(census.terminated(), 1, "{census:?}");
+    assert_eq!(census.family(), 1, "{census:?}");
+    assert!(census.snapshots() >= 4, "{census:?}");
+    assert!(
+        fixture.children[outsider]
+            .try_wait()
+            .expect("terminated member")
+            .is_some()
+    );
+    assert!(
+        fixture.children[family]
+            .try_wait()
+            .expect("family liveness")
+            .is_none()
+    );
+    assert_eq!(
+        query_job_limit_flags(outer).expect("limit readback"),
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    );
+}
+
+#[test]
+fn exit_confirmation_keeps_verified_family_objects_open_and_counts_the_final_list() {
+    let mut fixture = CensusFixture::new();
+    let family = fixture.add_member(true);
+    let pid = fixture.children[family].id();
+    let child = fixture.children[family].as_raw_handle().cast();
+    let outer = fixture.outer.handle.as_raw_handle().cast();
+    let inner = fixture.families[0].handle.as_raw_handle().cast();
+    let opened = std::cell::Cell::new(std::ptr::null_mut());
+    let mut snapshots = 0;
+    let census = exit_census(
+        outer,
+        inner,
+        Instant::now() + Duration::from_secs(3),
+        || {
+            snapshots += 1;
+            if snapshots == 1 {
+                return Ok(WindowsJobProcessIdSnapshot {
+                    ids: vec![pid, std::process::id()],
+                    assigned: 2,
+                });
+            }
+            if snapshots == 2 {
+                // SAFETY: the child is fixture-owned. CompareObjectHandles
+                // resolves both values in this process's handle table; a
+                // closed or unrelated handle cannot prove object identity.
+                assert_ne!(
+                    unsafe { CompareObjectHandles(opened.get(), child) },
+                    0,
+                    "the exact classified family object must remain open"
+                );
+                fixture.end_member(family);
+                // Inject the settled subset after the independent native exit
+                // wait. This isolates the subset/count rule from transient
+                // kernel count/list disagreement, tested separately below.
+                return Ok(WindowsJobProcessIdSnapshot {
+                    ids: Vec::new(),
+                    assigned: 0,
+                });
+            }
+            list_job_process_ids(outer, "family exit confirmation fixture")
+        },
+        |id| {
+            let member = open_census_member(id)?;
+            if id == pid {
+                opened.set(member.as_raw_handle().cast());
+            }
+            Ok(member)
+        },
+    )
+    .expect("a departed family member does not block a settled confirmation");
+    assert_eq!(census.family(), 0, "{census:?}");
+    assert_eq!(census.terminated(), 0, "{census:?}");
+    assert_eq!(census.snapshots(), 2, "{census:?}");
+}
+
+#[test]
+fn observe_retakes_an_unsettled_confirmation() {
+    let fixture = CensusFixture::new();
+    let raw = fixture.outer.handle.as_raw_handle().cast();
+    let mut snapshots = 0;
+    observe_census(raw, &[], Instant::now() + Duration::from_secs(2), || {
+        snapshots += 1;
+        if snapshots == 2 {
+            Ok(WindowsJobProcessIdSnapshot {
+                ids: Vec::new(),
+                assigned: 1,
+            })
+        } else {
+            list_job_process_ids(raw, "unsettled confirmation fixture")
+        }
+    })
+    .expect("an unsettled confirmation must be retaken before success");
+    assert_eq!(snapshots, 4);
+}
+
+#[test]
+fn observe_checks_the_deadline_after_the_confirming_snapshot() {
+    let fixture = CensusFixture::new();
+    let raw = fixture.outer.handle.as_raw_handle().cast();
+    let mut snapshots = 0;
+    let deadline = Instant::now() + Duration::from_millis(150);
+    let refusal = observe_census(raw, &[], deadline, || {
+        snapshots += 1;
+        let snapshot = list_job_process_ids(raw, "slow confirmation fixture")?;
+        if snapshots == 2 {
+            // Inject enumeration latency, not a synchronization dependency.
+            std::thread::sleep(
+                deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(10),
+            );
+        }
+        Ok(snapshot)
+    })
+    .expect_err("a confirmation returned after the original deadline cannot release");
+    assert_eq!(snapshots, 2);
+    assert!(refusal.to_string().contains("deadline"), "{refusal}");
 }
 
 #[test]
