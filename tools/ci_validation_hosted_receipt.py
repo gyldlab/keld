@@ -13,9 +13,11 @@ import json
 import os
 from pathlib import Path, PureWindowsPath
 import platform
+import re
 import subprocess
 import sys
 import time
+import uuid
 
 import ci_validation_build_inputs as build_inputs
 import ci_validation_execute as executor
@@ -43,7 +45,13 @@ def hosted_directory(root, environment):
     temporary = Path(environment["RUNNER_TEMP"])
     if not temporary.is_absolute() or not temporary.is_dir():
         raise ValueError("hosted evidence requires an existing absolute runner temp directory")
-    return native.output_path(root, temporary / "keld-tia-hosted")
+    invocation = environment.get("KELD_TIA_HOSTED_INVOCATION", "")
+    if not re.fullmatch(r"[0-9a-f]{32}", invocation):
+        raise ValueError("hosted evidence requires a fresh invocation identity")
+    destination = temporary.resolve() / ("keld-tia-hosted-" + invocation)
+    if native.output_path(root, destination) != destination:
+        raise ValueError("hosted evidence invocation directory is not canonical")
+    return destination
 
 
 def route(root, environment):
@@ -287,8 +295,6 @@ def finish(root, directory, environment):
 
 def decode_records(text):
     """Read exported ordinary job logs. No log record can authorize reuse."""
-    import re
-
     groups = {}
     pattern = re.compile(
         rf"{LOG_PREFIX} (package|job) ([A-Za-z0-9_][A-Za-z0-9_-]*) "
@@ -320,9 +326,12 @@ def decode_records(text):
         raw = base64.b64decode(encoded, validate=True)
         if hashlib.sha256(raw).hexdigest() != group["digest"]:
             raise ValueError("hosted evidence record digest differs")
-        result[key] = outcomes._inventory_json(raw)
-        if canonical_bytes(result[key]) != raw:
-            raise ValueError("hosted evidence record is not canonical")
+        try:
+            result[key] = outcomes._inventory_json(raw)
+            if canonical_bytes(result[key]) != raw:
+                raise ValueError("hosted evidence record is not canonical")
+        except RecursionError as error:
+            raise ValueError("hosted evidence JSON nesting exceeds supported limit") from error
     return result
 
 
@@ -393,6 +402,11 @@ def logged_execution(text):
         receipt, inventory = value["receipt"], value["inventory"]
         invocation, result = receipt["invocation"], receipt["outcomes"]
         compiler = value["build_inputs"]
+        # The envelope digest alone does not bind the compiler observation to
+        # the receipt. Reconstruct the bytes written by native.write_json.
+        raw_compiler = json.dumps(compiler, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+        if hashlib.sha256(raw_compiler.encode("utf-8")).hexdigest() != receipt["artifacts"]["build-inputs.json"]:
+            raise ValueError("hosted compiler-input artifact digest differs")
         raw_receipt = json.dumps(receipt, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
         if (hashlib.sha256(canonical_bytes(value)).hexdigest() != row["logged_record_sha256"]
                 or hashlib.sha256(raw_receipt.encode("utf-8")).hexdigest() != row["receipt_sha256"]
@@ -429,7 +443,7 @@ def main():
         try:
             print(json.dumps(logged_execution(Path(args.package).read_text(encoding="utf-8")), indent=2))
             return 0
-        except (KeyError, TypeError, ValueError, OSError) as error:
+        except (KeyError, TypeError, ValueError, OSError, RecursionError) as error:
             print(f"hosted log evidence: {error}", file=sys.stderr)
             return 1
     if (args.package is None) != (args.phase in ("begin", "finish")):
@@ -438,6 +452,9 @@ def main():
     environment = dict(os.environ)
     errors = (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError)
     try:
+        if args.phase == "begin":
+            # Never honor an inherited identity when starting a new loop.
+            environment["KELD_TIA_HOSTED_INVOCATION"] = uuid.uuid4().hex
         directory = hosted_directory(root, environment)
         directory_error = None
     except errors as error:
@@ -450,6 +467,9 @@ def main():
                 raise directory_error
             if args.phase == "begin":
                 begin(root, directory, environment)
+                # Only publish the identity after exclusive allocation and
+                # complete initialization. A failed begin returns no identity.
+                print(environment["KELD_TIA_HOSTED_INVOCATION"], flush=True)
             elif args.phase == "prepare":
                 # Native discovery failure is not a receipt-I/O failure. Preserve
                 # its exit code so the literal shell loop stops before test run.

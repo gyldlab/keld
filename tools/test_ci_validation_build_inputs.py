@@ -78,6 +78,24 @@ class BuildInputTests(unittest.TestCase):
         self.assertTrue(changed["absence_is_not_independence"])
         self.assertFalse(changed["reuse"]["admissible"])
 
+    def test_partial_inputs_remain_unavailable_with_known_deltas(self):
+        before = self.observe()
+        self.source.write_text("different input", encoding="utf-8")
+        self.binary.write_bytes(b"different fixture")
+        after = self.observe()
+        # Exercise the reporting contract for either side of a partial observation.
+        for old_count, new_count in ((1, 0), (0, 1), (1, 1)):
+            with self.subTest(old_count=old_count, new_count=new_count):
+                before["suites"]["fixture"]["direct_inputs"]["unavailable_tracked_count"] = old_count
+                after["suites"]["fixture"]["direct_inputs"]["unavailable_tracked_count"] = new_count
+                comparison = inputs.compare_direct_inputs(before, after, ["src/source file.rs"])
+                self.assertEqual(comparison["unavailable_suites"], ["fixture"])
+                self.assertEqual(comparison["observed_changed_path_matches"],
+                                 {"fixture": ["src/source file.rs"]})
+                self.assertEqual(comparison["changed_binary_bytes"], ["fixture"])
+                self.assertEqual(comparison["changed_direct_input_observations"], ["fixture"])
+                self.assertFalse(comparison["reuse"]["admissible"])
+
     def test_literal_rustc_output_path_with_spaces_is_observed(self):
         self.source.write_text("pub fn ordinary() -> u32 { 42 }\n", encoding="utf-8")
         result = subprocess.run(
@@ -98,10 +116,16 @@ class BuildInputTests(unittest.TestCase):
         self.assertEqual(self.observe()["suites"]["fixture"]["direct_inputs"]["status"],
                          "unavailable")
 
-    def test_rustc_literal_backslash_hash_path_is_unavailable_not_rebound(self):
-        literal = self.root / "src" / "a\\#b$$.txt"
+    def test_rustc_backslash_hash_path_is_unavailable_not_rebound(self):
+        # A literal backslash on POSIX is a directory separator on Windows.
+        # In either case compile the real path, alongside the distinct alias
+        # that an incorrect Make escape decoder could select.
+        source_input = self.root / "src" / "a\\#b$$.txt"
+        if os.name == "nt":
+            source_input.parent.mkdir()
         alias = self.root / "src" / "a#b$$.txt"
-        literal.write_text("literal backslash input", encoding="utf-8")
+        self.assertNotEqual(source_input, alias)
+        source_input.write_text("native backslash path input", encoding="utf-8")
         alias.write_text("different alias input", encoding="utf-8")
         self.source.write_text(
             'pub const VALUE: &str = include_str!("a\\\\#b$$.txt");\n',

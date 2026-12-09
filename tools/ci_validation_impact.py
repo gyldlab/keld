@@ -143,6 +143,8 @@ def receipt_edges(identity, logs, tracked):
                 if info["status"] != "observed" or direct["status"] != "observed":
                     unavailable.append(unit)
                     continue
+                if direct["unavailable_tracked_count"] != 0:
+                    unavailable.append(unit)
                 if not set(direct["tracked_inputs"]).issubset(tracked):
                     raise ValueError("recorded compiler inputs do not belong to the candidate tree")
                 edges.append({**unit, "inputs": sorted(direct["tracked_inputs"]),

@@ -1920,6 +1920,21 @@ test("required native main gates cannot skip, swallow failures or inherit unsafe
   }
 });
 
+test("native receipt loop must capture and export its fresh invocation identity", () => {
+  for (const line of [
+    'KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"',
+    "export KELD_TIA_HOSTED_INVOCATION",
+  ]) {
+    const f = fixture();
+    const native = step(f, "check", "test");
+    const script = String(native.run);
+    const changed = script.replace(line + "\n", "");
+    expect(changed).not.toBe(script);
+    native.run = changed;
+    expect(() => check(f)).toThrow("exact reviewed native commands");
+  }
+});
+
 test("native check rejects unreviewed steps or environment writers before Clippy and Nextest", () => {
   for (const variable of ["GITHUB_PATH", "GITHUB_ENV", "BASH_ENV"]) {
     const f = fixture();

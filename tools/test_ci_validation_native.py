@@ -939,7 +939,7 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertTrue((marker_dir / "first-package-ran").is_file())
         self.assertTrue((marker_dir / "later-package-ran").is_file())
-        self.assertFalse((missing_runner_temp / "keld-tia-hosted" / "execution.json").exists())
+        self.assertFalse(missing_runner_temp.exists())
         with self.assertRaises(ValueError):
             hosted.logged_execution(result.stdout)
 
@@ -1037,8 +1037,9 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertEqual(cargo_log.read_text(encoding="utf-8").splitlines(), ["list"])
         self.assertFalse((marker_dir / "first-package-ran").exists())
         self.assertFalse((marker_dir / "later-package-ran").exists())
-        destination = runner_temp / "keld-tia-hosted"
-        self.assertFalse((destination / "execution.json").exists())
+        destinations = list(runner_temp.glob("keld-tia-hosted*"))
+        self.assertEqual(len(destinations), 1)
+        self.assertFalse((destinations[0] / "execution.json").exists())
         self.assertNotIn(hosted.LOG_PREFIX, result.stdout)
 
     def test_literal_hosted_receipt_loop_fresh_coverage_and_failure(self):
@@ -1069,6 +1070,7 @@ class NativeValidationFixture(unittest.TestCase):
         self.write("empty/Cargo.toml", '[package]\nname = "empty-fixture"\n'
                    'version = "0.1.0"\nedition = "2021"\n[lib]\ntest = false\n')
         self.write("empty/src/lib.rs", "pub fn arithmetic() -> u32 { 2 + 2 }\n")
+        self.write(".config/nextest-empty-tool.toml", "")
         self.command("cargo", "generate-lockfile", "--offline")
         self.command("git", "add", ".")
         self.command("git", "commit", "-qm", "hosted ordinary receipt fixture")
@@ -1109,11 +1111,33 @@ class NativeValidationFixture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "observed run identity differs"):
             observer.receipt_observation(result.stdout.splitlines(), {"id": 1, "run_attempt": 2},
                                          plan, route, platform_name, commands)
-        destination = hosted.hosted_directory(self.root, env)
-        destination.rename(self.root / "target" / "completed-hosted")
+        runner = Path(env["RUNNER_TEMP"])
+        destinations = set(runner.glob("keld-tia-hosted*"))
+        self.assertEqual(len(destinations), 1)
+        original = next(iter(destinations))
+        old_receipt = (original / "tia-native-fixture" / "receipt.json").read_bytes()
+        # Model interruption after all package receipts, before the aggregate.
+        (original / "execution.json").unlink()
+        repeated = self.command(bash, "--noprofile", "--norc", "-eo", "pipefail",
+                                str(script_path), extra=env)
+        new_destinations = set(runner.glob("keld-tia-hosted*")) - destinations
+        self.assertEqual(len(new_destinations), 1, "repeat must allocate its own evidence directory")
+        current = next(iter(new_destinations))
+        self.assertFalse((original / "execution.json").exists())
+        self.assertEqual((original / "tia-native-fixture" / "receipt.json").read_bytes(), old_receipt)
+        self.assertTrue((current / "execution.json").exists())
+        repeated_decoded = hosted.logged_execution(repeated.stdout)
+        self.assertEqual(repeated_decoded["job"]["packages"], package_names)
+        self.assertEqual(repeated_decoded["packages"]["tia-native-fixture"]["receipt"]["outcomes"]["counts"]["passed"], 7)
+        self.assertNotEqual((current / "tia-native-fixture" / "receipt.json").read_bytes(), old_receipt)
+
+        destinations.update(new_destinations)
         failed = self.command(bash, "--noprofile", "--norc", "-eo", "pipefail",
                               str(script_path), extra=env | {"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)
         self.assertEqual(failed.returncode, 100, failed.stdout + failed.stderr)
+        failed_destinations = set(runner.glob("keld-tia-hosted*")) - destinations
+        self.assertEqual(len(failed_destinations), 1)
+        destination = next(iter(failed_destinations))
         self.assertFalse((destination / "execution.json").exists())
         self.assertFalse((destination / "tia-native-fixture" / "receipt.json").exists())
         self.assertFalse((destination / "empty-fixture").exists())

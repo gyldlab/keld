@@ -2,9 +2,12 @@
 
 import copy
 import hashlib
+import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import ci_validation_partitions as batch
 
@@ -66,6 +69,80 @@ class PartitionTests(unittest.TestCase):
             (directory / "junit.xml").unlink()
             with self.assertRaises(OSError):
                 batch.verify_retained_slice(directory, receipt_sha256, hashes)
+
+    def test_batch_rejects_missing_or_changed_invocation_at_completion(self):
+        # Exercise the batch state machine with independent native-shaped reports
+        # and real retained files. Native Nextest behavior has its own fixture.
+        binary = {"binary-id": "fixture", "binary-name": "fixture",
+                  "binary-path": "fixture-binary", "package-id": "fixture-id",
+                  "package-name": "fixture", "kind": "lib", "build-platform": "target"}
+        prepared = {"rust-build-meta": {}, "rust-binaries": {"fixture": binary}}
+
+        def inventory(selected):
+            cases = {name: {"kind": "test", "ignored": False,
+                            "filter-match": ({"status": "matches"} if name in selected
+                                             else {"status": "mismatch", "reason": "partition"})}
+                     for name in ("a", "b")}
+            return {"rust-build-meta": {}, "test-count": 2,
+                    "rust-suites": {"fixture": {**binary, "status": "listed", "testcases": cases}}}
+
+        for mutation in ("unchanged", "malformed", "missing"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary) / "checkout"
+                root.mkdir()
+                dest = Path(temporary) / "batch"
+                ran = []
+
+                def fake_native(command, *, cwd, stdout=None):
+                    self.assertEqual(cwd, root.resolve())
+                    if command[1] == "metadata":
+                        stdout.write(b"{}")
+                    elif "--list-type" in command:
+                        stdout.write(json.dumps(prepared).encode("utf-8"))
+                    elif command[2] == "list":
+                        names = ("a", "b")
+                        if "--partition" in command:
+                            names = ("a",) if command[-3] == "slice:1/2" else ("b",)
+                        stdout.write(json.dumps(inventory(names)).encode("utf-8"))
+                    else:
+                        self.assertEqual(command[2], "run")
+                        shard = command[command.index("--partition") + 1]
+                        ran.append(shard)
+                        index, name = (1, "a") if shard == "slice:1/2" else (2, "b")
+                        report = dest / f"slice-{index}" / "junit.xml"
+                        report.write_text(
+                            '<testsuites tests="1" failures="0" errors="0">'
+                            '<testsuite name="fixture" tests="1" failures="0" errors="0">'
+                            f'<testcase name="{name}" classname="fixture"/>'
+                            '</testsuite></testsuites>', encoding="utf-8")
+                        if index == 2:
+                            invocation = dest / "invocation.json"
+                            self.assertTrue(invocation.is_file())
+                            self.assertTrue((dest / "slice-1/receipt.json").is_file())
+                            if mutation == "malformed":
+                                invocation.write_bytes(b"{")
+                            elif mutation == "missing":
+                                invocation.unlink()
+                    return subprocess.CompletedProcess(command, 0)
+
+                with patch.object(batch.native, "candidate", return_value={"dirty": False}), \
+                        patch.object(batch.native, "capture",
+                                     side_effect=["cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
+                        patch.object(batch.build_inputs, "_observe_validated",
+                                     return_value={"suites": {"fixture": {"status": "observed"}}}), \
+                        patch.object(batch.subprocess, "run", side_effect=fake_native):
+                    if mutation == "unchanged":
+                        self.assertEqual(batch.run(root, ["--locked", "-p", "fixture"], 2, dest), 0)
+                    else:
+                        with self.assertRaises((ValueError, OSError)):
+                            batch.run(root, ["--locked", "-p", "fixture"], 2, dest)
+                self.assertEqual(ran, ["slice:1/2", "slice:2/2"])
+                self.assertEqual(len(list(dest.glob("slice-*/receipt.json"))), 2)
+                self.assertEqual((dest / "execution.json").exists(), mutation == "unchanged")
+                if mutation == "unchanged":
+                    report = json.loads((dest / "execution.json").read_text(encoding="utf-8"))
+                    self.assertEqual(report["invocation_sha256"],
+                                     hashlib.sha256((dest / "invocation.json").read_bytes()).hexdigest())
 
 
 if __name__ == "__main__":

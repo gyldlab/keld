@@ -817,11 +817,20 @@ repeated_runtime_result="$(cd "$temp_dir" && printf '%s\0' crates/keld-runtime/s
 expect_metadata_once "repeated package-owner classification"
 expect_exact_output "repeated package owner retains its package set" packages keld-runtime "$repeated_runtime_result"
 
+# A valid named host and its known normal dependencies must remain visible.
+fixture_host_dirs="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" "$router" host-dirs)"
+if [[ "$fixture_host_dirs" != $'crates/keld-host\ncrates/keld-core\ncrates/keld-ipc' ]]; then
+    echo "FAIL: named fixture host metadata did not produce the host closure" >&2
+    printf '%s\n' "$fixture_host_dirs" >&2
+    exit 1
+fi
+echo "ok: named fixture host metadata produces the host closure"
+
 # A failed cargo may have emitted valid JSON before returning nonzero. Neither
 # that output, malformed JSON, nor no JSON may publish a router selection.
 failed_metadata_dir="$temp_dir/target/failed-metadata"
 mkdir -p "$failed_metadata_dir"
-for metadata_fault in command-failed malformed-json missing-json wrong-shape multiple-json; do
+for metadata_fault in command-failed malformed-json missing-json wrong-shape multiple-json nameless-package empty-package-name nonstring-package-name; do
     case "$metadata_fault" in
         command-failed)
             printf '%s\n' '#!/usr/bin/env bash' \
@@ -844,8 +853,27 @@ METADATA_FIXTURE
                 "\"$temp_dir/fake-bin/cargo\" \"\$@\"" \
                 "\"$temp_dir/fake-bin/cargo\" \"\$@\"" >"$failed_metadata_dir/cargo"
             ;;
+        nameless-package | empty-package-name | nonstring-package-name)
+            # Change only the host name in the otherwise valid positive fixture.
+            case "$metadata_fault" in
+                nameless-package) name_fault='del(.packages[0].name)' ;;
+                empty-package-name) name_fault='.packages[0].name = ""' ;;
+                nonstring-package-name) name_fault='.packages[0].name = 17' ;;
+            esac
+            printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' \
+                "\"$temp_dir/fake-bin/cargo\" \"\$@\" | \"$real_jq\" '$name_fault'" >"$failed_metadata_dir/cargo"
+            ;;
     esac
     chmod +x "$failed_metadata_dir/cargo"
+    host_error="$failed_metadata_dir/$metadata_fault-host-error"
+    if failed_host_dirs="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" "$router" host-dirs 2>"$host_error")"; then
+        echo "FAIL: $metadata_fault metadata accepted by host-dirs" >&2
+        exit 1
+    fi
+    if [[ -n "$failed_host_dirs" ]] || ! grep -Fq 'ci router: cannot load workspace metadata' "$host_error"; then
+        echo "FAIL: $metadata_fault metadata did not fail host-dirs before output" >&2
+        exit 1
+    fi
     metadata_output="$failed_metadata_dir/$metadata_fault-output"
     if failed_metadata="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$metadata_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github 2>&1)"; then
         echo "FAIL: $metadata_fault metadata published a router selection" >&2

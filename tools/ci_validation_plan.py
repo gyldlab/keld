@@ -421,6 +421,10 @@ def _target_available(root: Path, unit: dict, packages: dict, tree: dict) -> boo
     return _target_unavailability(root, unit, packages, tree) is None
 
 
+class InventoryConflict(ValueError):
+    """Overlapping diagnostic owners disagree about one target inventory."""
+
+
 def _combine(units: list[dict]) -> list[dict]:
     combined = {}
     for unit in units:
@@ -461,12 +465,12 @@ def _combine(units: list[dict]) -> list[dict]:
             rows = unit["target_ignored_test_cases"][platform]
             previous_ignored = result["target_ignored_test_cases"].get(platform)
             if previous_ignored is not None and previous_ignored != rows:
-                raise ValueError("shared target owners disagree on ignored target inventory")
+                raise InventoryConflict("shared target owners disagree on ignored target inventory")
             result["target_ignored_test_cases"][platform] = rows
             row = unit["target_inventory"]["platforms"][platform]
             previous = result["target_inventory"].get(platform)
             if previous is not None and previous != row:
-                raise ValueError("shared target owners disagree on the full inventory baseline")
+                raise InventoryConflict("shared target owners disagree on the full inventory baseline")
             result["target_inventory"][platform] = row
 
     rows = []
@@ -650,8 +654,17 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
             raise ValueError("reviewed target disappeared from current Cargo metadata or source tree: "
                              + unit["package"] + "/" + unit["target"]["name"] + " (" + unavailable + ")")
         failures.append("target-unavailable:" + unit["package"] + "/" + unit["target"]["name"])
+    try:
+        combined = _combine(units)
+    except InventoryConflict as error:
+        if not failures:
+            raise
+        # No target selection is authorized. Conflicting diagnostic pins must
+        # not prevent execution of the already-required whole-package route.
+        failures.append("inventory-conflict:" + str(error))
+        combined = []
     return {"eligible": not failures, "reasons": sorted(set(failures)),
-            "matched_contracts": matched, "units": _combine(units)}
+            "matched_contracts": matched, "units": combined}
 
 
 def legacy_units(router: dict, packages: dict) -> list[dict]:
@@ -680,8 +693,8 @@ def legacy_units(router: dict, packages: dict) -> list[dict]:
     return units
 
 
-def derive_router(root: Path, candidate: dict) -> dict:
-    """Ask the existing router about the exact verified base-to-tested comparison."""
+def derive_router(root: Path, candidate: dict, *, comparison_head: str | None = None) -> dict:
+    """Ask the existing router for the source route or a local coverage comparison."""
     environment = os.environ.copy()
     for key in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STEP_SUMMARY"):
         environment.pop(key, None)
@@ -693,7 +706,7 @@ def derive_router(root: Path, candidate: dict) -> dict:
         "KELD_CI_BASE_SHA": candidate["base_commit"],
         # The router's PR comparison is base -> source branch. GITHUB_SHA
         # remains the tested merge commit used by candidate_identity().
-        "KELD_CI_HEAD_SHA": candidate["source_head"],
+        "KELD_CI_HEAD_SHA": comparison_head or candidate["source_head"],
         "KELD_CI_BEFORE_SHA": candidate["base_commit"],
     })
     bash = shutil.which("bash")
@@ -733,7 +746,7 @@ def _require_consistent_fallback(router: dict, selected: dict, precision: dict,
 
 def build_plan(root: Path, *, base: str, tested: str, event: str,
                source_head: str | None = None, _metadata: dict | None = None,
-               _router: dict | None = None) -> dict:
+               _router: dict | None = None, require_local_coverage: bool = False) -> dict:
     """Build a candidate-bound plan; underscored arguments are internal fixture seams."""
     import ci_inputs
 
@@ -763,6 +776,20 @@ def build_plan(root: Path, *, base: str, tested: str, event: str,
     router = derive_router(root, candidate) if _router is None else dict(_router)
     _require_consistent_fallback(router, selected, precision, packages, contract)
     fallback = legacy_units(router, packages)
+    if (require_local_coverage and event == "pull_request"
+            and _git(root, "rev-parse", candidate["source_head"] + "^{tree}").decode().strip()
+            != candidate["tested_tree"]):
+        # PR parity routes the source head. A manually resolved/edited merge
+        # may introduce additional obligations in the tested tree. Ask the
+        # same router about that tree, preserving the original PR route.
+        tested_route = derive_router(root, candidate, comparison_head=candidate["tested_commit"])
+        required = {(unit["package"], platform) for unit in legacy_units(tested_route, packages)
+                    for platform in unit["platforms"]}
+        available = {(unit["package"], platform) for unit in fallback for platform in unit["platforms"]}
+        missing = sorted(required - available)
+        if missing:
+            raise ValueError("local package route omits tested merge obligations: " +
+                             ", ".join(package + "/" + platform for package, platform in missing))
     if (candidate_identity(root, base, tested, event, source_head) != candidate
             or observe_candidate(root) != observed_before):
         raise ValueError("candidate changed during validation-plan discovery")

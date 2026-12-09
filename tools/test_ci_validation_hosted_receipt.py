@@ -1,10 +1,14 @@
 """Contract tests for the additive hosted native evidence boundary."""
 
+import base64
 import contextlib
+import hashlib
 import io
 import json
+import os
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -194,6 +198,60 @@ class HostedReceiptTests(unittest.TestCase):
             self.assertEqual(stdout.getvalue(), "")
             self.assertIn("hosted native evidence:", stderr.getvalue())
 
+    def test_failed_begin_cannot_read_an_existing_invocation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve()
+            root = parent / "checkout"
+            fallback = root / ".config" / "nextest-empty-tool.toml"
+            fallback.parent.mkdir(parents=True)
+            fallback.write_text("", encoding="utf-8")
+            runner = parent / "runner"
+            runner.mkdir()
+            token = "a" * 32
+            # Keep both the legacy fixed directory and the colliding fresh ID.
+            for name in ("keld-tia-hosted", "keld-tia-hosted-" + token):
+                old = runner / name
+                old.mkdir()
+                (old / "route.json").write_text("old invocation", encoding="utf-8")
+            env = {"RUNNER_TEMP": str(runner), "KELD_TIA_HOSTED_INVOCATION": token}
+            output, error = io.StringIO(), io.StringIO()
+            with (mock.patch.object(hosted.Path, "cwd", return_value=root),
+                  mock.patch.dict(os.environ, env, clear=True),
+                  mock.patch.object(hosted.sys, "argv", ["receipt", "begin"]),
+                  mock.patch("uuid.uuid4", return_value=uuid.UUID(hex=token)),
+                  mock.patch.object(hosted, "route", return_value={}),
+                  mock.patch.object(hosted.native, "capture",
+                                    return_value="cargo-nextest 0.9.149 (fixture)"),
+                  contextlib.redirect_stdout(output), contextlib.redirect_stderr(error)):
+                self.assertEqual(hosted.main(), 0)
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn("continuing native coverage", error.getvalue())
+
+            # Model the shell's captured begin result: failure must replace,
+            # not retain, the previously inherited invocation identity.
+            env["KELD_TIA_HOSTED_INVOCATION"] = output.getvalue().strip()
+            for phase, argv, status in (
+                    ("prepare", ["receipt", "prepare", "sample"], 0),
+                    ("complete", ["receipt", "complete", "sample"], 0),
+                    ("finish", ["receipt", "finish"], 1)):
+                with self.subTest(phase=phase):
+                    output, error = io.StringIO(), io.StringIO()
+                    with (mock.patch.object(hosted.Path, "cwd", return_value=root),
+                          mock.patch.dict(os.environ, env, clear=True),
+                          mock.patch.object(hosted.sys, "argv", argv),
+                          mock.patch.object(hosted, phase,
+                                            side_effect=AssertionError("stale invocation reached")) as operation,
+                          contextlib.redirect_stdout(output), contextlib.redirect_stderr(error)):
+                        self.assertEqual(hosted.main(), status)
+                    operation.assert_not_called()
+                    if phase == "prepare":
+                        self.assertEqual(output.getvalue(), "keld-ci:" + fallback.as_posix() + "\n")
+                    else:
+                        self.assertEqual(output.getvalue(), "")
+            for old in runner.iterdir():
+                self.assertEqual((old / "route.json").read_text(encoding="utf-8"), "old invocation")
+                self.assertFalse((old / "execution.json").exists())
+
     def test_prepare_native_discovery_failure_preserves_exit_status(self):
         with tempfile.TemporaryDirectory(prefix="hosted native discovery failure ") as temporary:
             root = Path(temporary)
@@ -210,6 +268,82 @@ class HostedReceiptTests(unittest.TestCase):
             prepare.assert_called_once()
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(stderr.getvalue(), "")
+
+    def test_deeply_nested_log_is_rejected_without_traceback(self):
+        raw = b'{"nested":' + b"[" * 3000 + b"0" + b"]" * 3000 + b"}"
+        encoded = base64.b64encode(raw).decode("ascii")
+        chunks = [encoded[i:i + hosted.LOG_CHUNK_SIZE]
+                  for i in range(0, len(encoded), hosted.LOG_CHUNK_SIZE)]
+        digest = hashlib.sha256(raw).hexdigest()
+        lines = [f"{hosted.LOG_PREFIX} job ubuntu-latest {i}/{len(chunks)} {digest} {chunk}"
+                 for i, chunk in enumerate(chunks, 1)]
+        text = "\n".join(lines)
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / "job.log"
+            log.write_text(text, encoding="utf-8")
+            stdout, stderr = io.StringIO(), io.StringIO()
+            # The Python scanner reaches the recursion limit on every
+            # supported interpreter, unlike some versions of the C scanner.
+            with (mock.patch.object(json.scanner, "make_scanner", json.scanner.py_make_scanner),
+                  mock.patch.object(hosted.sys, "argv", ["receipt", "read-log", str(log)]),
+                  contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
+                self.assertEqual(hosted.main(), 1)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertIn("hosted log evidence:", stderr.getvalue())
+            self.assertIn("nesting", stderr.getvalue())
+            self.assertNotIn("Traceback", stderr.getvalue())
+        with (mock.patch.object(json.scanner, "make_scanner", json.scanner.py_make_scanner),
+              self.assertRaisesRegex(ValueError, "nesting")):
+            hosted.decode_records(text)
+
+    def test_saved_compiler_observation_must_match_receipt_artifact(self):
+        import test_ci_validation_receipt as fixture
+
+        _, inventory, result = hosted.outcomes.reconcile_details(
+            fixture.native_inventory(), fixture.JUNIT, 0)
+        candidate = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
+        route = {"schema": hosted.SCHEMA, "candidate": candidate, "packages": ["fixture"],
+                 "platform": "ubuntu-latest",
+                 "existing_route": {"KELD_CI_PACKAGES": ["fixture"],
+                                    "KELD_CI_UBUNTU_PACKAGES": ["fixture"]},
+                 "origin": {}, "required_check_authority": False,
+                 "reuse": {"admissible": False}}
+        compiler = {"schema": hosted.build_inputs.SCHEMA, "reuse": {"admissible": False},
+                    "suites": {"fixture": {"direct_inputs": {"tracked_inputs": {"café.rs": "a" * 64}}}}}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            # The expected artifact digest comes from the actual file writer.
+            hosted.native.write_json(root / "route.json", route)
+            hosted.native.write_json(root / "build-inputs.json", compiler)
+            route_digest = hosted.native.digest(root / "route.json")
+            receipt = {"schema": hosted.native.SCHEMA, "native_exit_code": 0,
+                       "reuse": {"admissible": False}, "outcomes": result,
+                       "invocation": {"candidate": candidate, "origin": {}, "route_sha256": route_digest},
+                       "artifacts": {"build-inputs.json": hosted.native.digest(root / "build-inputs.json")}}
+            hosted.native.write_json(root / "receipt.json", receipt)
+            receipt_digest = hosted.native.digest(root / "receipt.json")
+            for changed in (False, True):
+                with self.subTest(changed=changed):
+                    observed = json.loads(json.dumps(compiler))
+                    if changed:
+                        observed["suites"]["fixture"]["direct_inputs"]["tracked_inputs"]["café.rs"] = "b" * 64
+                    value = hosted.envelope(receipt, inventory, observed)
+                    row = {"package": "fixture", "receipt_sha256": receipt_digest,
+                           "logged_record_sha256": hashlib.sha256(hosted.canonical_bytes(value)).hexdigest(),
+                           "counts": result["counts"]}
+                    report = dict(route, package_receipts=[row], route_sha256=route_digest)
+                    log = io.StringIO()
+                    with contextlib.redirect_stdout(log):
+                        hosted.emit("package", "fixture", value)
+                        hosted.emit("job", "ubuntu-latest", report)
+                    if changed:
+                        with self.assertRaisesRegex(ValueError, "compiler.input artifact digest"):
+                            hosted.logged_execution(log.getvalue())
+                    else:
+                        decoded = hosted.logged_execution(log.getvalue())
+                        self.assertEqual(decoded["packages"]["fixture"]["build_inputs"], compiler)
+                        self.assertFalse(decoded["reuse"]["admissible"])
+                        self.assertFalse(decoded["origin_authenticated"])
 
     def test_writer_enforces_the_same_chunk_limit_before_output(self):
         with mock.patch.object(hosted, "LOG_CHUNK_SIZE", 4, create=True), \

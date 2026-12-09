@@ -287,9 +287,9 @@ developer path only; it grants no required-check authority.
 
 Before local exact-case target execution, the executor performs a fresh, unfiltered `cargo nextest list` for every reviewed target. It binds the
 complete suite and case inventory, selected/ignored/filtered identities, platform, Nextest version and `ci` profile to a reviewed per-platform
-inventory digest. Only an exact match permits the subsequent exact `test(=...)` filter. A missing, stale, changed or incomplete inventory falls
-back to the existing full-package route before any target executes. A reviewed active case becoming ignored, a new ignored target case, or a
-missing reviewed case is a hard refusal. This prevents a newly added test from being hidden in the filtered inventory and prevents ignored-test
+inventory digest. Only an exact match permits the subsequent exact `test(=...)` filter. Complete inventory with active-case drift falls back to
+the existing full-package route before any target executes. Failed or incomplete discovery stops execution before dispatch. A reviewed active
+case becoming ignored, a new ignored target case, or a missing reviewed case is a hard refusal. This prevents hidden new tests and ignored-test
 drift from being reported as target success.
 
 Reviewed-target execution retains `--no-tests=fail`. Whole-package execution permits an explicitly recorded empty package (`--no-tests=pass`).
@@ -446,9 +446,10 @@ Retained inventory evidence: ordinary run 47691069179 tested merge `ffd0c9e65ccc
 `9e0f5394fe53c1e1ff97481f073fa7fa762bb1d8` (base) and `93cbc69531af842137bdc56dc6773dab0ceafff9` (source). The normalized completed package
 receipts from jobs 146213723776 (Ubuntu), 146213723838 (Windows), and 146213723864 (macOS) reconcile all five pinned family target digests: Core
 221/230/267 cases respectively, Update 309 Windows cases, and Runtime ten macOS cases. They also supply the six reader target inventory digests:
-`error_registry` has nine cases and `channel_table_scan` has sixteen cases on each of the three platforms, with no ignored cases. The 27 required
-reader case-platform obligations passed. These are retained observations from the previous source head, not new native executions of the final
-adapter or authenticated reuse evidence. The family and reader ownership statuses remain unresolved.
+`error_registry` has nine cases and `channel_table_scan` has sixteen cases on each of the three platforms, with no ignored cases. The retained
+receipts contain all 27 channel-table obligations and all three `error_registry::scanned_source_codes_match_registry` obligations required by
+the current registry (30 case-platform outcomes). These are previous-source observations, not current inventory pins or authenticated reuse
+evidence. The family and reader ownership statuses remain unresolved.
 
 ## 9. Perf impact
 

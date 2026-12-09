@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -48,7 +49,7 @@ class QualificationTests(unittest.TestCase):
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",
         })
-        self.git("init", "-q")
+        self.git("init", "-q", "--object-format=sha1")
         self.git("config", "maintenance.auto", "false")
         self.git("config", "user.name", "ordinary fixture")
         self.git("config", "user.email", "fixture@example.invalid")
@@ -281,6 +282,15 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "complete target inventory differs from reviewed baseline"):
             qualify.target_parity(self.root, full, target)
 
+    def test_target_parity_rejects_new_active_case_only_in_full_receipt(self):
+        full = self.bundle_with_case_filter("full-with-new-case", extra_active=True)
+        target = self.bundle_with_case_filter("target-unchanged", filtered=True)
+        observed = qualify.observation(self.root, target)
+        self.assertEqual(observed["inventory"]["selected"], {("fixture", "alpha")})
+        self.assertEqual(observed["inventory"]["ignored"], {("fixture", "gamma")})
+        with self.assertRaisesRegex(ValueError, "complete target inventory differs between full and narrowed receipts"):
+            qualify.target_parity(self.root, full, target)
+
     def test_native_context_or_candidate_mismatch(self):
         full = self.bundle("full")
         with self.assertRaisesRegex(ValueError, "different candidate or native context"):
@@ -291,6 +301,24 @@ class QualificationTests(unittest.TestCase):
         invalid = dict(identity, committed_tree="0" * 40)
         with self.assertRaisesRegex(ValueError, "tree disagrees"):
             qualify.observation(self.root, self.bundle("wrong-tree", identity=invalid))
+
+    def test_non_object_preparation_is_refused_without_traceback(self):
+        full = self.bundle("full")
+        target = self.bundle("target", lib=True)
+        path = target / "receipt.json"
+        receipt = qualify.read_json(path)
+        for preparation in ([], "fresh-build-once", 1, True, None):
+            with self.subTest(preparation=preparation):
+                receipt["invocation"]["preparation"] = preparation
+                path.write_text(json.dumps(receipt), encoding="utf-8")
+                result = subprocess.run(
+                    [sys.executable, "-B", str(Path(qualify.__file__).resolve()),
+                     "target", str(full), str(target)], cwd=self.root,
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("no qualification report", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
 
     def test_actual_report_bytes_and_commands_are_reconciled(self):
         full = self.bundle("full")
@@ -332,9 +360,18 @@ class QualificationTests(unittest.TestCase):
         value["invocation"]["build_input_observation"] = True
         value["artifacts"]["build-inputs.json"] = native.digest(directory / "build-inputs.json")
         path.write_text(json.dumps(value), encoding="utf-8")
-        with mock.patch.object(qualify, "read_json", wraps=qualify.read_json) as read:
+        # Count opens at the Path I/O boundary, including read_text/read_bytes.
+        reads = {directory / name: 0 for name in ("inventory.json", "build-inputs.json")}
+        original_open = Path.open
+
+        def count_open(artifact, *args, **kwargs):
+            if artifact in reads:
+                reads[artifact] += 1
+            return original_open(artifact, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", count_open):
             observed = qualify.observation(self.root, directory)
-        read.assert_called_once_with(path)
+        self.assertEqual(reads, dict.fromkeys(reads, 1))
         self.assertEqual(observed["suites"], inventory["rust-suites"])
         self.assertEqual(observed["compiler_inputs"], compiler)
 
@@ -359,6 +396,7 @@ class QualificationFixtureIsolationTests(unittest.TestCase):
                 "GIT_CONFIG_VALUE_0": "disposable caller",
                 "GIT_CONFIG_GLOBAL": os.devnull,
                 "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_DEFAULT_HASH": "sha256",
                 "KELD_QUALIFICATION_FIXTURE_CONTROL": "preserved",
             })
 
@@ -368,6 +406,10 @@ class QualificationFixtureIsolationTests(unittest.TestCase):
                     self.assertEqual(
                         os.environ["KELD_QUALIFICATION_FIXTURE_CONTROL"], "preserved")
                     self.assertTrue((self.root / ".git").is_dir())
+                    self.assertEqual(os.environ["GIT_DEFAULT_HASH"], "sha256")
+                    self.assertEqual(self.git("rev-parse", "--show-object-format"), "sha1")
+                    self.assertRegex(self.identity["commit"], r"^[0-9a-f]{40}$")
+                    self.assertRegex(self.identity["committed_tree"], r"^[0-9a-f]{40}$")
                     # Also exercise a subprocess which does not use self.git().
                     top = subprocess.check_output(
                         ["git", "rev-parse", "--show-toplevel"],

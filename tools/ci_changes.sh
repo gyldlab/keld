@@ -246,7 +246,10 @@ load_workspace_metadata() {
                     error("cargo metadata packages must be an array")
                 else . end
                 | .packages |= map(
-                    .manifest_path |= normalize_windows_path
+                    if (.name | type) != "string" or .name == "" then
+                        error("cargo metadata package name must be a nonempty string")
+                    else . end
+                    | .manifest_path |= normalize_windows_path
                     | .dependencies |= map(
                         if .path == null then .
                         else .path |= normalize_windows_path
