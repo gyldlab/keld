@@ -31,7 +31,7 @@ class PlanTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="keld-plan-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
-        self.git("init", "-q")
+        self.git("init", "-q", "--object-format=sha1")
         self.git("config", "maintenance.auto", "false")
         self.git("config", "commit.gpgsign", "false")
         self.git("config", "user.name", "CI plan fixture")
@@ -400,6 +400,32 @@ class PlanTests(unittest.TestCase):
         (self.root / LEAF).unlink()
         with self.assertRaisesRegex(ValueError, "reviewed family source was deleted"):
             self.build(self.commit("delete leaf"))
+
+    def test_candidate_ownership_edits_cannot_change_deletion_disposition(self):
+        family = self.contract["rust_test_inputs"]["families"][0]
+        family["ownership"]["status"] = "unresolved"
+        self.contract_base()
+        (self.root / LEAF).unlink()
+        family["ownership"]["status"] = "reviewed"
+        self.write_contract()
+        result = self.build(self.commit("candidate reviews and deletes unresolved source"))
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("test-input-contract-changed-or-unavailable", self.reasons(result))
+
+    def test_candidate_ownership_downgrade_cannot_hide_base_reviewed_deletion(self):
+        family = self.contract["rust_test_inputs"]["families"][0]
+        family["ownership"]["status"] = "unresolved"
+        self.write_contract()
+        (self.root / LEAF).unlink()
+        with self.assertRaisesRegex(ValueError, "reviewed family source was deleted"):
+            self.build(self.commit("candidate downgrades and deletes reviewed source"))
+
+    def test_removed_candidate_family_cannot_hide_base_reviewed_deletion(self):
+        del self.contract["rust_test_inputs"]
+        self.write_contract()
+        (self.root / LEAF).unlink()
+        with self.assertRaisesRegex(ValueError, "reviewed family source was deleted"):
+            self.build(self.commit("candidate removes registry extension and reviewed source"))
 
     def test_symlinked_reviewed_family_file_is_a_hard_refusal(self):
         (self.root / LEAF).unlink()

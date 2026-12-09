@@ -72,7 +72,7 @@ class HostedReceiptTests(unittest.TestCase):
             environment = {}
             with mock.patch.object(hosted, "route", side_effect=lambda *_: dict(record)), \
                  mock.patch.object(hosted.build_inputs, "tracked_names",
-                                   return_value={"z.rs", "a.rs"}) as enumerate_tracked, \
+                                   return_value={"z.rs", "a:notes.md", "a.rs"}) as enumerate_tracked, \
                  mock.patch.object(hosted.native, "candidate", return_value=candidate) as observe_candidate, \
                  mock.patch.object(hosted.native, "capture",
                                    side_effect=["cargo-nextest 0.9.149 (fixture)",
@@ -88,18 +88,28 @@ class HostedReceiptTests(unittest.TestCase):
 
             snapshot = hosted.read(directory / "tracked-files.json")
             self.assertEqual(snapshot, {"schema": hosted.TRACKED_SCHEMA,
-                                        "candidate": candidate, "paths": ["a.rs", "z.rs"]})
+                                        "candidate": candidate, "paths": ["a.rs", "a:notes.md", "z.rs"]})
             digest = hosted.native.digest(directory / "tracked-files.json")
             self.assertEqual(checked["tracked_files_sha256"], digest)
-            self.assertEqual(tracked, {"a.rs", "z.rs"})
+            self.assertEqual(tracked, {"a.rs", "a:notes.md", "z.rs"})
+            with self.assertRaisesRegex(ValueError, "tracked-file snapshot"):
+                hosted.tracked_snapshot(directory, dict(checked, platform="windows-latest"))
             self.assertEqual(hosted.read(directory / "tools.json")["tracked_files_sha256"], digest)
 
-            snapshot["paths"].append("late-reader.rs")
+            # Keep the changed path list structurally valid to reach both hash checks.
+            snapshot["paths"].append("zz-late-reader.rs")
             (directory / "tracked-files.json").write_text(
                 json.dumps(snapshot), encoding="utf-8")
-            with mock.patch.object(hosted, "route", side_effect=lambda *_: dict(record)), \
-                 self.assertRaisesRegex(ValueError, "tracked-file snapshot"):
-                hosted.checked_route(root, directory, environment)
+            changed_digest = hosted.native.digest(directory / "tracked-files.json")
+            route_record = hosted.read(directory / "route.json")
+            tools = hosted.read(directory / "tools.json")
+            for stale in ("route", "tools"):
+                with self.subTest(stale=stale):
+                    route_record["tracked_files_sha256"] = digest if stale == "route" else changed_digest
+                    tools["tracked_files_sha256"] = digest if stale == "tools" else changed_digest
+                    (directory / "tools.json").write_text(json.dumps(tools), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "tracked-file snapshot"):
+                        hosted.tracked_snapshot(directory, route_record)
 
             snapshot["paths"] = ["../escape"]
             (directory / "tracked-files.json").write_text(json.dumps(snapshot), encoding="utf-8")
@@ -169,6 +179,10 @@ class HostedReceiptTests(unittest.TestCase):
         _, inventory, result = hosted.outcomes.reconcile_details(
             fixture.native_inventory(), fixture.JUNIT, 0)
         hosted.check_normalized_dispositions(inventory, result)
+
+        duplicate_suites = dict(inventory, suite_ids=["fixture", "fixture"])
+        with self.assertRaisesRegex(ValueError, "suite IDs"):
+            hosted.check_normalized_dispositions(duplicate_suites, result)
 
         # A stale census label disagrees with the ordinary case rows.
         inconsistent = dict(inventory, suite_ids=["other-suite"])

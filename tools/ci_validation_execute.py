@@ -266,7 +266,8 @@ def existing_route_packages(plan: dict, platform: str) -> list[str]:
 
 
 def run_packages(root, destination, identity, names, *, xvfb_for, baseline=None,
-                 hosted_platform=None, record_build_inputs=False, build_once=False):
+                 hosted_platform=None, record_build_inputs=False, build_once=False,
+                 reviewed_fallback=None):
     """Run every supplied whole package fresh; propagate the first native failure."""
     entries = []
     empty = {"suites": set(), "selected": set(), "ignored": set()}
@@ -291,6 +292,11 @@ def run_packages(root, destination, identity, names, *, xvfb_for, baseline=None,
             package_path, identity, allow_empty=True, omitted_binary=spec["omitted_binary"])
         if set(actual) - {package}:
             raise ValueError("native inventory contains an unexpected package: " + package)
+        if reviewed_fallback is not None:
+            platform, units = reviewed_fallback
+            for unit in units:
+                if unit["package"] == package:
+                    check_fallback_target(unit, platform, actual.get(package, empty))
         if baseline is not None and actual.get(package, empty) != baseline.get(package, empty):
             raise ValueError("full/package inventory mismatch: " + package)
         entries.append({"package": package, "receipt_sha256": details["receipt_sha256"],
@@ -385,6 +391,44 @@ def unit_inventory_contract(unit, platform):
             "target_ignored_test_cases": ignored}
 
 
+def reviewed_case_refusal(contract, required, selected, ignored, filtered):
+    missing = required - selected
+    if missing:
+        reason = ("required-reader-test-ignored:" if missing & ignored else
+                  "required-reader-test-filtered:" if missing & filtered else
+                  "required-reader-test-not-active:")
+        return reason + ",".join(sorted(missing))
+    if contract is not None:
+        expected = set(contract["family_test_cases"])
+        active = expected - set(contract["family_ignored_test_cases"])
+        for reason, cases in (
+            ("reviewed-active-test-became-ignored:", active & ignored),
+            ("newly-ignored-target-test:", ignored - set(contract["target_ignored_test_cases"])),
+            ("reviewed-target-test-case-missing:", expected - selected - ignored),
+        ):
+            if cases:
+                return reason + ",".join(sorted(cases))
+    return None
+
+
+def check_fallback_target(unit, platform, inventory):
+    """Admit no full-package report that lost a reviewed target's obligations."""
+    target = unit["target"]
+    matches = {binary for binary, kind, name in inventory["suites"]
+               if (kind, name) == (target["kind"], target["name"])}
+    if len(matches) != 1:
+        raise ValueError("reviewed target missing or ambiguous in full-package fallback: " + unit["id"])
+    selected = {name for binary, name in inventory["selected"] if binary in matches}
+    ignored = {name for binary, name in inventory["ignored"] if binary in matches}
+    # completed_details already refuses filtered whole-package inventories.
+    reason = reviewed_case_refusal(
+        unit_inventory_contract(unit, platform),
+        set(unit.get("required_test_cases", {}).get(platform, [])), selected, ignored, set())
+    if reason:
+        raise ValueError("reviewed target inventory refused in full-package fallback: " +
+                         unit["id"] + ": " + reason)
+
+
 def preflight_reviewed_targets(root: Path, destination: Path, identity: dict,
                                units: list[dict], platform: str, *,
                                hosted_platform: str | None = None) -> tuple[list[dict], str | None, bool]:
@@ -421,8 +465,6 @@ def preflight_reviewed_targets(root: Path, destination: Path, identity: dict,
         if native.candidate(root) != identity:
             raise ValueError("candidate changed before reviewed target inventory discovery")
         result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if native.candidate(root) != identity:
-            raise ValueError("candidate changed during reviewed target inventory discovery")
         if result.returncode:
             try:
                 (path / "discovery.stderr").write_bytes(result.stderr)
@@ -433,6 +475,8 @@ def preflight_reviewed_targets(root: Path, destination: Path, identity: dict,
                              "exit_code": result.returncode,
                              "stderr_sha256": hashlib.sha256(result.stderr).hexdigest()})
             return evidence, "target-inventory-discovery-unavailable:" + unit["id"], True
+        if native.candidate(root) != identity:
+            raise ValueError("candidate changed during reviewed target inventory discovery")
 
         try:
             raw, inspected = outcomes.inventory_details(result.stdout)
@@ -456,6 +500,8 @@ def preflight_reviewed_targets(root: Path, destination: Path, identity: dict,
         actual_selected = {row["test_name"] for row in inspected["selected"]}
         actual_ignored = {row["test_name"] for row in inspected["ignored"]}
         actual_filtered = {row["test_name"] for row in inspected["filtered"]}
+        refusal = reviewed_case_refusal(
+            contract, required_cases, actual_selected, actual_ignored, actual_filtered)
         if not contract:
             row = {"unit": unit["id"], "status": "whole-target-discovered",
                    "actual_sha256": actual_digest, "actual_case_count": case_count,
@@ -464,24 +510,11 @@ def preflight_reviewed_targets(root: Path, destination: Path, identity: dict,
                    "required_test_cases": sorted(required_cases)}
             native.write_json(path / "preflight.json", {"inventory": {**inventory_record, **actual}, **row})
             evidence.append(row)
-            missing_required = required_cases - actual_selected
-            if missing_required:
-                ignored_required = missing_required & actual_ignored
-                filtered_required = missing_required & actual_filtered
-                if ignored_required:
-                    reason = "required-reader-test-ignored:"
-                elif filtered_required:
-                    reason = "required-reader-test-filtered:"
-                else:
-                    reason = "required-reader-test-not-active:"
-                return evidence, reason + ",".join(sorted(missing_required)), True
+            if refusal:
+                return evidence, refusal, True
             if actual_filtered or inspected["undiscovered_suites"] or not actual_selected:
                 return evidence, "whole-reader-target-discovery-incomplete:" + unit["id"], True
             continue
-        active_cases = expected_cases - family_ignored
-        missing_cases = expected_cases - (actual_selected | actual_ignored)
-        newly_ignored = active_cases & actual_ignored
-        unreviewed_ignored = actual_ignored - expected_ignored
         row = {
             "unit": unit["id"], "status": "matched" if
                 actual_digest == expected["sha256"] and case_count == expected["case_count"] else "different",
@@ -497,18 +530,8 @@ def preflight_reviewed_targets(root: Path, destination: Path, identity: dict,
             row["required_test_cases"] = sorted(required_cases)
         native.write_json(path / "preflight.json", {"inventory": {**inventory_record, **actual}, **row})
         evidence.append(row)
-        if required_cases - actual_selected:
-            missing_required = required_cases - actual_selected
-            reason = ("required-reader-test-ignored:" if missing_required & actual_ignored else
-                      "required-reader-test-filtered:" if missing_required & actual_filtered else
-                      "required-reader-test-not-active:")
-            return evidence, reason + ",".join(sorted(missing_required)), True
-        if newly_ignored:
-            return evidence, "reviewed-active-test-became-ignored:" + ",".join(sorted(newly_ignored)), True
-        if unreviewed_ignored:
-            return evidence, "newly-ignored-target-test:" + ",".join(sorted(unreviewed_ignored)), True
-        if missing_cases:
-            return evidence, "reviewed-target-test-case-missing:" + ",".join(sorted(missing_cases)), True
+        if refusal:
+            return evidence, refusal, True
         if actual_filtered or inspected["undiscovered_suites"]:
             return evidence, "unfiltered-target-discovery-incomplete:" + unit["id"], True
         if (expected_ignored - actual_ignored
@@ -659,6 +682,7 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
     destination = native.allocate_output(root, native.output_path(root, output))
     target_preflight = []
     target_fallback_reason = None
+    reviewed_fallback = None
     if units and local_reviewed_targets:
         target_preflight, target_fallback_reason, hard_failure = preflight_reviewed_targets(
             root, destination, identity, units, platform,
@@ -675,6 +699,7 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
         if target_fallback_reason:
             # No target has executed yet. Preserve the original router's full
             # package obligations when the reviewed inventory is stale or unknown.
+            reviewed_fallback = (platform, units)
             units = []
     # An empty local target selection is not an execution success. Keep the
     # whole-package lane when discovery, identity or disposition cannot be proved.
@@ -690,8 +715,10 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
                                           hosted_platform=platform if hosted_ordinary else None)
         except TargetInventoryChanged as error:
             # A new active case appeared after preflight but before the narrowed
-            # execution receipt. No result is admitted: rerun the full route now.
+            # execution receipt. Keep every obligation, including later units
+            # that never reached target execution, in the fresh package evidence.
             target_fallback_reason = str(error)
+            reviewed_fallback = (platform, units)
             units = []
             names = existing_route_packages(planner.conservative_plan(plan), platform)
         else:
@@ -722,7 +749,8 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
         root, destination, identity, names,
         xvfb_for=lambda name: platform == "ubuntu-latest" and name == "keld-host",
         hosted_platform=platform if hosted_ordinary else None,
-        record_build_inputs=record_build_inputs, build_once=build_once)
+        record_build_inputs=record_build_inputs, build_once=build_once,
+        reviewed_fallback=reviewed_fallback)
     if status:
         return status
     if (native.candidate(root) != identity or native.digest(plan_file) != plan_hash
