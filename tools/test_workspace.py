@@ -342,6 +342,23 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, before)
                     self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
 
+    def test_recovery_clean_check_overrides_submodule_ignore_preference(self):
+        child = self.root.parent / "submodule-input"
+        child.mkdir()
+        self.git("init", "-b", "main", cwd=child)
+        self.git("config", "user.name", "Workspace test submodule", cwd=child)
+        self.git("config", "user.email", "submodule@example.invalid", cwd=child)
+        self.git("config", "commit.gpgsign", "false", cwd=child)
+        (child / "README.md").write_text("baseline\n", encoding="utf-8")
+        self.git("add", "README.md", cwd=child)
+        self.git("commit", "-qm", "baseline", cwd=child)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", str(child), "fixture")
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", "add fixture")
+        self.git("config", "submodule.fixture.ignore", "all")
+        self.assertTrue(workspace.recovery_checkout_clean(self.root, os.environ))
+        (self.root / "fixture" / "README.md").write_text("edited locally\n", encoding="utf-8")
+        self.assertFalse(workspace.recovery_checkout_clean(self.root, os.environ))
+
     def test_recover_retains_untracked_file_added_during_restore_despite_display_preference(self):
         task, checkout, head, record, original, evidence = self.missing_checkout()
         ctx = workspace.context(self.root)
