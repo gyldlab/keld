@@ -16,8 +16,8 @@ import sys
 BASE = "159e99955fe2175ed19ab9ad86e0981bcad9ae22"
 PRODUCT = "42feb516c4e8d6e7f7ce2c091c73e51324a4121f"
 PRODUCT_TREE = "b2ed31bda3253e4137a4fd0acc42d364c18ec0e8"
-RECOVERY = "05bbd7a5e56d3b3d4efd9aadd3bd589a4cca9bfe"
-RECOVERY_TREE = "cc1904ea30af5ab145282401aeae7ba44b69c89c"
+RECOVERY = "31d2604759af7de71fa2f1cd82abb1c21b15fbc0"
+RECOVERY_TREE = "964d8567b03bba40e05221002d3fa95af475ddb3"
 OLD_ADVISORY = "ed8621436198d22be3d0fdded8f411d9b4377c2b"
 QUALIFIED_ADVISORY = "7041e3b007658b0dd4fce67074edffba0945f775"
 SHARED_CI = "3a44ee7c96a71f81978de960c5a9fb6b4b7ae0fc"
@@ -39,6 +39,12 @@ ADVISORY_PATHS = {
     ".github/scripts/t2-windows-advisory.test.ps1",
     ".github/scripts/t2-composed-advisory.py",
     ".github/scripts/t2-composed-advisory.test.py",
+    ".github/scripts/t2-split-evidence/reconcile.py",
+    ".github/scripts/t2-split-evidence/verify_bundle.py",
+    ".github/scripts/t2-split-evidence/test_reconcile.py",
+    ".github/scripts/t2-split-evidence/test_verify_bundle.py",
+    ".github/scripts/t2-split-evidence/README.md",
+    ".github/scripts/t2-split-evidence/accept-v5.ps1.b64",
 }
 TASK = "gh-1188-t2c"
 SESSION = "t2c"
@@ -51,6 +57,20 @@ RECOVERY_TESTS = (
     "test_cleanup_refuses_while_same_session_start_is_unpublished",
     "test_cleanup_refuses_after_same_session_start_process_death",
     "test_clean_refuses_registered_descendant_without_git_marker",
+    "test_recover_refuses_assume_unchanged_existing",
+    "test_recover_refuses_skip_worktree_existing",
+    "test_recover_refuses_hidden_edit_after_real_git_add",
+    "test_finish_refuses_hidden_edit_before_release",
+    "test_clean_refuses_hidden_edit_in_another_released_task",
+    "test_clean_refuses_release_receipt_replaced_after_planning",
+)
+CLOSEOUT_TESTS = (
+    "test_complete_receipt_refuses_hidden_index_edit",
+    "test_clean_observation_refuses_replaced_index",
+    "test_clean_observation_refuses_late_hidden_edit",
+    "test_clean_observation_refuses_active_filter_without_executing_it",
+    "test_clean_observation_refuses_reserved_literal_filter",
+    "test_clean_observation_preserves_git_text_conversion",
 )
 NATIVE = {
     "Windows": (["--test", "windows_primary_generation"], "windows_primary_generation",
@@ -410,6 +430,29 @@ def exact_result(listing, stdout, selector, system):
                 "Real crash-generation witness missing")
 
 
+def receipt_boundary(run, composed):
+    head = composed["head"]
+    directory = ".github/scripts/t2-split-evidence"
+    checks = (
+        ("split-receipt-controls", [sys.executable, "-B", directory + "/test_reconcile.py",
+          str(run.evidence / "exact-product.tsv"), directory + "/accept-v5.ps1.b64"], 35),
+        ("custody-binder-controls", [sys.executable, "-B", directory + "/test_verify_bundle.py"], 14),
+        ("closeout-cleanliness", [sys.executable, "-B", "tools/test_session_closeout.py", "-v",
+                                  *["CloseoutTests." + name for name in CLOSEOUT_TESTS]], len(CLOSEOUT_TESTS)),
+    )
+    result = {}
+    for name, argv, count in checks:
+        evidence = run.managed(name, head, argv, timeout=180)
+        log = (evidence / "stderr.log").read_text(encoding="utf-8")
+        require(f"Ran {count} tests" in log and re.search(r"(?m)^OK\s*$", log),
+                "Exact receipt/closeout control denominator differs: " + name)
+        result[name] = count
+    return {"split_receipt_controls": result["split-receipt-controls"],
+            "custody_binder_controls": result["custody-binder-controls"],
+            "closeout_cleanliness_controls": result["closeout-cleanliness"],
+            "receipt_scope": "METADATA_AND_DISPOSABLE_GIT_ONLY"}
+
+
 def native(run, composed, system):
     options, target, selector, ignored = NATIVE[system]
     head = composed["head"]
@@ -626,7 +669,8 @@ def main():
         require("Ran 14 tests" in (controls / "stderr.log").read_text(encoding="utf-8") and
                 re.search(r"(?m)^OK\s*$", (controls / "stderr.log").read_text(encoding="utf-8")),
                 "Advisory control denominator differs")
-        result = shared_ci_boundary(run, composed, system, temp)
+        result = receipt_boundary(run, composed)
+        result.update(shared_ci_boundary(run, composed, system, temp))
         result.update(native(run, composed, system))
         require(run.assert_task(composed["head"]) == record_pin, "Final private source or record changed")
         run.workspace("final-integrity", "check")
