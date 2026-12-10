@@ -396,7 +396,7 @@ class CommandTests(unittest.TestCase):
             inventory.write_text('{"nested":' * depth + "0" + "}" * depth, encoding="utf-8")
             result = subprocess.run(command, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 1)
-            self.assertIn("JSON is excessively nested", result.stderr)
+            self.assertIn("JSON nesting exceeds supported limit", result.stderr)
             self.assertIn("refusing incomplete success evidence", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
             self.assertEqual(result.stdout, "")

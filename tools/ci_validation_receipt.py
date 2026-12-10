@@ -47,7 +47,7 @@ def _inventory_json(data):
             raise ValueError("inventory must be native JSON text, bytes or an object")
         result = json.loads(data, object_pairs_hook=_object, parse_constant=_constant)
     except RecursionError as error:
-        raise ValueError("inventory JSON is excessively nested") from error
+        raise ValueError("inventory JSON nesting exceeds supported limit") from error
     if not isinstance(result, dict):
         raise ValueError("inventory root must be an object")
     return result
