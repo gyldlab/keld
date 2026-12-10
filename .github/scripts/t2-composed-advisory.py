@@ -16,8 +16,8 @@ import sys
 BASE = "159e99955fe2175ed19ab9ad86e0981bcad9ae22"
 PRODUCT = "42feb516c4e8d6e7f7ce2c091c73e51324a4121f"
 PRODUCT_TREE = "b2ed31bda3253e4137a4fd0acc42d364c18ec0e8"
-RECOVERY = "19516b34b756f575646ccd613641e41ee7705dbe"
-RECOVERY_TREE = "bd87dc6698ed5b39e07c99ca54aebd517a0119a8"
+RECOVERY = "cce0f0b503fedb047ee66d038ef4fb641f925d2f"
+RECOVERY_TREE = "da76901cc8f389a844c6c99e1f890bbd192b3a8b"
 OLD_ADVISORY = "ed8621436198d22be3d0fdded8f411d9b4377c2b"
 QUALIFIED_ADVISORY = "7041e3b007658b0dd4fce67074edffba0945f775"
 SHARED_CI = "3a44ee7c96a71f81978de960c5a9fb6b4b7ae0fc"
@@ -67,6 +67,10 @@ RECOVERY_TESTS = (
     "test_cleanup_refuses_new_nested_repository_before_unlink",
     "test_partial_cleanup_records_removed_entries_and_failure",
     "test_invalid_post_cleanup_receipt_is_recorded_as_failure",
+    "test_recovery_rejects_alternate_object_context_before_checkout",
+    "test_recovery_rejects_unsupported_filter_in_original_tree_before_checkout",
+    "test_cleanup_receipt_case_alias_requires_same_directory_identity",
+    "test_cleanup_receipt_case_alias_requires_same_file_identity",
 )
 CLOSEOUT_TESTS = (
     "test_complete_receipt_refuses_hidden_index_edit",
