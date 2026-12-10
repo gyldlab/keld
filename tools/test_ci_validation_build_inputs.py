@@ -228,6 +228,123 @@ class BuildInputTests(unittest.TestCase):
         self.assertNotIn("src/CamelCase.txt", uncertain["tracked_inputs"])
         self.assertEqual(uncertain["unavailable_tracked_paths"], ["src/CamelCase.txt"])
 
+    def compile_absolute_inputs(self, *paths):
+        self.source.write_text("\n".join(
+            "pub const VALUE_" + str(index) + ": &str = include_str!("
+            + json.dumps(str(path), ensure_ascii=False) + ");"
+            for index, path in enumerate(paths)) + "\n", encoding="utf-8")
+        result = subprocess.run(
+            ["rustc", "--crate-name", "ordinary", "--crate-type", "lib",
+             "--emit", "dep-info=" + str(self.dependency), str(self.source)],
+            cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _, emitted, _ = inputs.dep_info_rule(self.dependency.read_text(encoding="utf-8"),
+                                             literal_target=str(self.dependency))
+        for path in paths:
+            self.assertIn(str(path), emitted)
+        return self.observe()["suites"]["fixture"]["direct_inputs"]
+
+    def test_absolute_checkout_root_alias_needs_verified_identity(self):
+        alias_root = self.root.with_name(self.root.name.swapcase())
+        if not alias_root.exists() or not alias_root.samefile(self.root):
+            self.skipTest("fixture needs a case-insensitive filesystem")
+        data = self.root / "src" / "CamelCase.txt"
+        data.write_text("tracked root and suffix alias", encoding="utf-8")
+        canonical = self.root / "src" / "canonical.txt"
+        canonical.write_text("ordinary tracked control", encoding="utf-8")
+        self.git("add", "src")
+        with tempfile.TemporaryDirectory(prefix=self.root.name + "-external-",
+                                         dir=self.root.parent) as directory:
+            outside = Path(directory) / "external.txt"
+            outside.write_text("truly external control", encoding="utf-8")
+            alias = alias_root / "src" / "camelcase.txt"
+            self.assertTrue(alias.samefile(data))
+            direct = self.compile_absolute_inputs(alias, canonical, outside)
+            self.assertEqual(direct["status"], "observed", direct)
+            self.assertEqual(direct["tracked_inputs"], {
+                "src/CamelCase.txt": inputs.file_digest(data),
+                "src/canonical.txt": inputs.file_digest(canonical),
+                "src/source file.rs": inputs.file_digest(self.source)})
+            self.assertEqual(direct["external_input_count"], 1)
+            self.assertEqual(direct["untracked_input_count"], 0)
+            self.assertEqual(direct["unavailable_tracked_count"], 0)
+            # A failed root identity observation must not become a claimed
+            # external input or a digest of the canonical checkout file.
+            with mock.patch.object(Path, "samefile", side_effect=OSError("identity unavailable")):
+                uncertain = self.observe()["suites"]["fixture"]["direct_inputs"]
+            self.assertEqual(uncertain["status"], "unavailable", uncertain)
+            self.assertEqual(uncertain["tracked_inputs"], {})
+
+    def test_absolute_checkout_root_case_distinct_is_not_rebound(self):
+        alias_root = self.root.with_name(self.root.name.swapcase())
+        if alias_root.exists():
+            self.skipTest("fixture needs distinct case spellings on a case-sensitive filesystem")
+        with tempfile.TemporaryDirectory(dir=self.root.parent) as scratch:
+            # A separate disposable nested checkout with a predictable root
+            # name avoids creating any sibling of the test-owned directory.
+            parent = Path(scratch).resolve()
+            root = parent / "Checkout"
+            other = parent / "CHECKOUT"
+            root.mkdir()
+            other.mkdir()
+            self.assertFalse(root.samefile(other))
+            (root / "same.txt").write_text("tracked bytes", encoding="utf-8")
+            (other / "same.txt").write_text("distinct bytes", encoding="utf-8")
+            source = root / "lib.rs"
+            source.write_text("pub const VALUE: &str = include_str!("
+                              + json.dumps(str(other / "same.txt")) + ");\n", encoding="utf-8")
+            dependency = root / "fixture.d"
+            result = subprocess.run(
+                ["rustc", "--crate-name", "ordinary", "--crate-type", "lib",
+                 "--emit", "dep-info=" + str(dependency), str(source)],
+                cwd=root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            _, emitted, _ = inputs.dep_info_rule(dependency.read_text(encoding="utf-8"),
+                                                 literal_target=str(dependency))
+            self.assertIn(str(other / "same.txt"), emitted)
+            direct = inputs.direct_inputs(root, dependency, {"same.txt", "lib.rs"})
+            self.assertEqual(direct["status"], "unavailable", direct)
+            self.assertEqual(direct["tracked_inputs"], {})
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlink fixture; Windows junction handling is separate")
+    def test_absolute_checkout_root_alias_with_link_is_refused(self):
+        with tempfile.TemporaryDirectory(dir=self.root.parent) as scratch:
+            parent = Path(scratch).resolve()
+            root = parent / "Checkout"
+            root.mkdir()
+            alias = parent / "CHECKOUT"
+            if alias.exists():
+                # On a case-insensitive volume, hide a link behind a parent
+                # component before the differently spelled checkout root.
+                nested = parent / "nested"
+                nested.mkdir()
+                link = parent / "link"
+                link.symlink_to(nested, target_is_directory=True)
+                alias = link / ".." / "CHECKOUT"
+            else:
+                alias.symlink_to(root, target_is_directory=True)
+            tracked = root / "same.txt"
+            tracked.write_text("tracked bytes through link", encoding="utf-8")
+            self.assertTrue((alias / "same.txt").samefile(tracked))
+            source = root / "lib.rs"
+            source.write_text("pub const VALUE: &str = include_str!("
+                              + json.dumps(str(alias / "same.txt")) + ");\n", encoding="utf-8")
+            dependency = root / "fixture.d"
+            result = subprocess.run(
+                ["rustc", "--crate-name", "ordinary", "--crate-type", "lib",
+                 "--emit", "dep-info=" + str(dependency), str(source)],
+                cwd=root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            _, emitted, _ = inputs.dep_info_rule(dependency.read_text(encoding="utf-8"),
+                                                 literal_target=str(dependency))
+            self.assertIn(str(alias / "same.txt"), emitted)
+            direct = inputs.direct_inputs(root, dependency, {"same.txt", "lib.rs"})
+            self.assertNotIn("same.txt", direct["tracked_inputs"])
+            if direct["status"] == "observed":
+                self.assertEqual(direct["unavailable_tracked_paths"], ["same.txt"])
+            else:
+                self.assertEqual(direct["status"], "unavailable", direct)
+
     def test_unicode_normalization_alias_needs_verified_tracked_identity(self):
         canonical_name, alias_name = "\u00e9.txt", "e\u0301.txt"
         canonical = self.root / "src" / canonical_name

@@ -6,6 +6,11 @@
 # See KEL-81 and AGENTS.md "CI dependency routing".
 set -euo pipefail
 
+# Match the validation planner's original-object comparison for every Git
+# child, including consumers invoked from this process. Do not change the
+# caller's configuration or replacement refs.
+export GIT_NO_REPLACE_OBJECTS=1
+
 readonly TRUE=true
 readonly FALSE=false
 
@@ -256,10 +261,18 @@ load_workspace_metadata() {
                     if (.name | type) != "string" or .name == "" then
                         error("cargo metadata package name must be a nonempty string")
                     else . end
+                    | if (.id | type) != "string" or .id == "" then
+                        error("cargo metadata package ID must be a nonempty string")
+                    else . end
                     | if (.targets | type) != "array" or (.targets | length) == 0
                          or any(.targets[]; (.kind | type) != "array" or (.kind | length) == 0
                             or any(.kind[]; type != "string" or . == "")) then
                         error("cargo metadata package targets must have nonempty kind arrays")
+                    else . end
+                    | if any(.targets[].kind[];
+                        (IN("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro",
+                            "bin", "example", "test", "bench", "custom-build") | not)) then
+                        error("cargo metadata contains an unsupported target kind")
                     else . end
                     | .manifest_path |= normalize_windows_path
                     | .dependencies |= map(
@@ -268,6 +281,19 @@ load_workspace_metadata() {
                         end
                     )
                 )
+                # --no-deps returns exactly the workspace members. IDs are
+                # opaque Cargo strings; do not infer them from normalized paths.
+                | (.packages | map(.id)) as $package_ids
+                | if ($package_ids | length) != ($package_ids | unique | length) then
+                    error("cargo metadata package IDs must be unique")
+                else . end
+                | if (.packages | length) != ([.packages[].name] | unique | length) then
+                    error("cargo metadata package names must be unique")
+                else . end
+                | if (.workspace_members | type) != "array"
+                     or (.workspace_members | sort) != ($package_ids | sort) then
+                    error("cargo metadata packages must exactly cover workspace_members")
+                else . end
                 | if $require_host and ([.packages[] | select(.name == "keld-host")] | length) != 1 then
                     error("cargo metadata must contain the shipping host package exactly once")
                 else . end

@@ -2,15 +2,17 @@
 
 import base64
 import contextlib
+import copy
 import hashlib
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 import uuid
 import xml.etree.ElementTree as ET
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest import mock
 
 import ci_validation_hosted_receipt as hosted
@@ -32,6 +34,9 @@ class HostedReceiptTests(unittest.TestCase):
         hosted.native.write_json(root / "route.json", route)
         hosted.native.write_json(root / "build-inputs.json", compiler)
         route_digest = hosted.native.digest(root / "route.json")
+        config = (PureWindowsPath("C:/runner/temp") if job_os == "windows-latest"
+                  else PurePosixPath("/runner/temp")) / package / "reporting.toml"
+        listed, run = hosted.package_commands(package, job_os, config)
         receipt = {"schema": hosted.native.SCHEMA, "native_exit_code": native_exit_code,
                    "reuse": {"admissible": False}, "outcomes": result,
                    "invocation": {"candidate": candidate, "origin": {},
@@ -39,7 +44,8 @@ class HostedReceiptTests(unittest.TestCase):
                                                "architecture": (architecture if
                                                                 invocation_architecture is None
                                                                 else invocation_architecture)},
-                                  "route_sha256": route_digest},
+                                  "route_sha256": route_digest,
+                                  "list_command": listed, "run_command": run},
                    "artifacts": {"build-inputs.json": hosted.native.digest(root / "build-inputs.json")}}
         hosted.native.write_json(root / "receipt.json", receipt)
         value = hosted.envelope(receipt, inventory, compiler)
@@ -423,11 +429,14 @@ class HostedReceiptTests(unittest.TestCase):
             hosted.native.write_json(root / "route.json", route)
             hosted.native.write_json(root / "build-inputs.json", compiler)
             route_digest = hosted.native.digest(root / "route.json")
+            listed, run = hosted.package_commands(
+                "fixture", "ubuntu-latest", PurePosixPath("/runner/temp/fixture/reporting.toml"))
             receipt = {"schema": hosted.native.SCHEMA, "native_exit_code": 0,
                        "reuse": {"admissible": False}, "outcomes": result,
                        "invocation": {"candidate": candidate, "origin": {},
                                       "platform": {"os": "linux", "architecture": "arm64"},
-                                      "route_sha256": route_digest},
+                                      "route_sha256": route_digest,
+                                      "list_command": listed, "run_command": run},
                        "artifacts": {"build-inputs.json": hosted.native.digest(root / "build-inputs.json")}}
             hosted.native.write_json(root / "receipt.json", receipt)
             receipt_digest = hosted.native.digest(root / "receipt.json")
@@ -648,6 +657,13 @@ class HostedReceiptTests(unittest.TestCase):
                 log = self._logged_package_fixture(Path(tmp), inventory, result, compiler)
                 with self.assertRaisesRegex(ValueError, reason):
                     hosted.logged_execution(log)
+        # A Windows producer's absolute reporting path is parsed portably,
+        # without opening or resolving it on the reader's current OS.
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._logged_package_fixture(
+                Path(tmp), inventory, result, baseline,
+                job_os="windows-latest", invocation_os="win32")
+            self.assertEqual(hosted.logged_execution(log)["job"]["platform"], "windows-latest")
         # Recorded job machine identities are captured at begin, and may not
         # be guessed from a runner name. Only internal equality is required.
         with tempfile.TemporaryDirectory() as tmp:
@@ -661,6 +677,187 @@ class HostedReceiptTests(unittest.TestCase):
                 invocation_architecture="other_cpu")
             with self.assertRaisesRegex(ValueError, "architecture"):
                 hosted.logged_execution(mismatched)
+
+    def _producer_completed(self, sandbox, *, empty=False):
+        """Use actual Git observation and native complete with retained raw reports."""
+        import test_ci_validation_receipt as fixture
+
+        root = sandbox / "checkout"
+        root.mkdir()
+        self.enterContext(mock.patch.dict(os.environ))
+        for key in subprocess.check_output(
+                ["git", "rev-parse", "--local-env-vars"], cwd=root, text=True).splitlines():
+            os.environ.pop(key, None)
+        os.environ.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        for args in (("init", "-q"), ("config", "maintenance.auto", "false"),
+                     ("config", "user.name", "fixture"),
+                     ("config", "user.email", "fixture@example.invalid"),
+                     ("config", "commit.gpgsign", "false")):
+            subprocess.check_call(["git", *args], cwd=root)
+        (root / "source.rs").write_bytes(b"source fixture")
+        (root / ".gitignore").write_text("target/\n", encoding="utf-8")
+        subprocess.check_call(["git", "add", "."], cwd=root)
+        subprocess.check_call(["git", "commit", "-qm", "fixture"], cwd=root)
+        candidate = hosted.native.candidate(root)
+        environment = {"GITHUB_SHA": candidate["commit"], "KELD_CI_PACKAGES": "fixture",
+                       "KELD_CI_UBUNTU_PACKAGES": "fixture"}
+        directory = sandbox / "hosted"
+        dest = directory / "fixture"
+        dest.mkdir(parents=True)
+        record = hosted.route(root, environment)
+        hosted.native.write_json(directory / "tracked-files.json", {
+            "schema": hosted.TRACKED_SCHEMA, "candidate": candidate, "paths": [".gitignore", "source.rs"]})
+        record["tracked_files_sha256"] = hosted.native.digest(directory / "tracked-files.json")
+        hosted.native.write_json(directory / "route.json", record)
+        hosted.native.write_json(directory / "tools.json", {
+            "tracked_files_sha256": record["tracked_files_sha256"]})
+        target = root / "target"
+        target.mkdir()
+        binary = target / "fixture-bin"
+        binary.write_bytes(b"fixture binary")
+        binary.with_suffix(".d").write_text("target/fixture-bin.d: source.rs\n",
+                                            encoding="utf-8")
+        raw = fixture.native_inventory()
+        raw["rust-build-meta"]["target-directory"] = str(target)
+        raw["rust-suites"]["fixture"]["binary-path"] = str(binary)
+        junit = fixture.JUNIT
+        if empty:
+            raw["rust-suites"]["fixture"]["testcases"] = {}
+            raw["test-count"] = 0
+            junit = '<testsuites tests="0" skipped="0" failures="0" errors="0"/>'
+        hosted.native.write_json(dest / "inventory.json", raw)
+        (dest / "junit.xml").write_text(junit, encoding="utf-8")
+        config = dest / "reporting.toml"
+        hosted.native.write_reporting_config(config, dest / "junit.xml")
+        listed, run = hosted.package_commands("fixture", record["platform"], config)
+        hosted.native.write_json(dest / "invocation.json", {
+            "candidate": candidate, "origin": record["origin"],
+            "platform": {"os": hosted.sys.platform, "architecture": record["architecture"]},
+            "route_sha256": hosted.native.digest(directory / "route.json"),
+            "tracked_files_sha256": record["tracked_files_sha256"],
+            "list_command": listed, "run_command": run, "build_input_observation": True})
+        observed = hosted.build_inputs.observe(root, (dest / "inventory.json").read_bytes())
+        direct = observed["suites"]["fixture"]["direct_inputs"]
+        self.assertEqual(direct["tracked_inputs"],
+                         {"source.rs": hashlib.sha256(b"source fixture").hexdigest()})
+        hosted.native.write_json(dest / "build-inputs.json", observed)
+        hosted.native.write_json(dest / "prepared.json", {
+            "artifacts": {name: hosted.native.digest(dest / name) for name in (
+                "invocation.json", "inventory.json", "reporting.toml", "build-inputs.json")},
+            "discovery_seconds": 0, "prepared_at": 0})
+        hosted.complete(root, directory, environment, "fixture")
+        return root, directory, environment
+
+    def _rebound_log(self, sandbox, value, job):
+        """Rebind all affected hashes after a mutation to the actual producer envelope."""
+        artifact = sandbox / "rebound-compiler.json"
+        hosted.native.write_json(artifact, value["build_inputs"])
+        receipt = value["receipt"]
+        receipt["artifacts"]["build-inputs.json"] = hosted.native.digest(artifact)
+        artifact.unlink()
+        receipt_file = sandbox / "rebound-receipt.json"
+        hosted.native.write_json(receipt_file, receipt)
+        row = job["package_receipts"][0]
+        row.update(receipt_sha256=hosted.native.digest(receipt_file),
+                   logged_record_sha256=hashlib.sha256(hosted.canonical_bytes(value)).hexdigest(),
+                   counts=receipt["outcomes"]["counts"])
+        receipt_file.unlink()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            hosted.emit("package", "fixture", value)
+            hosted.emit("job", job["platform"], job)
+        self.assertEqual(hosted.decode_records(output.getvalue())[("package", "fixture")], value)
+        return output.getvalue()
+
+    def test_rebound_actual_completed_producer_domain(self):
+        with tempfile.TemporaryDirectory(prefix="hosted-producer-") as temporary:
+            sandbox = Path(temporary).resolve()
+            root, directory, environment = self._producer_completed(sandbox, empty=True)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                hosted.finish(root, directory, environment)
+            baseline = hosted.logged_execution(output.getvalue())
+            self.assertEqual(baseline["packages"]["fixture"]["inventory"]["discovered_count"], 0)
+            for fault in ("list", "run", "reporting", "digest", "unavailable-map",
+                          "boolean-discovered", "float-discovered"):
+                with self.subTest(fault=fault):
+                    value, job = copy.deepcopy((baseline["packages"]["fixture"], baseline["job"]))
+                    invocation = value["receipt"]["invocation"]
+                    direct = value["build_inputs"]["suites"]["fixture"]["direct_inputs"]
+                    if fault == "list":
+                        invocation["list_command"].append("--locked")
+                    elif fault == "run":
+                        invocation["run_command"].append("--locked")
+                    elif fault == "reporting":
+                        invocation["list_command"][-3] = "keld-ci:relative/reporting.toml"
+                        invocation["run_command"][-1] = "keld-ci:relative/reporting.toml"
+                    elif fault == "digest":
+                        direct["tracked_inputs"]["source.rs"] = "invalid"
+                    elif fault == "unavailable-map":
+                        direct["status"] = "unavailable"
+                    elif fault == "boolean-discovered":
+                        value["inventory"]["discovered_count"] = False
+                    elif fault == "float-discovered":
+                        value["inventory"]["discovered_count"] = 0.0
+                    log = self._rebound_log(sandbox, value, job)
+                    with self.assertRaises(ValueError):
+                        hosted.logged_execution(log)
+
+            # The original count-only form remains advisory, including positive maps.
+            value, job = copy.deepcopy((baseline["packages"]["fixture"], baseline["job"]))
+            del value["build_inputs"]["suites"]["fixture"]["direct_inputs"]["unavailable_tracked_paths"]
+            self.assertFalse(hosted.logged_execution(self._rebound_log(sandbox, value, job))
+                             ["reuse"]["admissible"])
+
+    def test_actual_finish_refuses_mutated_completed_producer_before_emission(self):
+        with tempfile.TemporaryDirectory(prefix="hosted-producer-") as temporary:
+            sandbox = Path(temporary).resolve()
+            root, directory, environment = self._producer_completed(sandbox)
+            dest = directory / "fixture"
+            receipt_path = dest / "receipt.json"
+            compiler_path = dest / "build-inputs.json"
+            original_receipt = receipt_path.read_bytes()
+            original_compiler = compiler_path.read_bytes()
+            for fault in ("receipt-exit", "outcome-exit", "outcome-count", "list", "run",
+                          "digest", "unavailable-map"):
+                with self.subTest(fault=fault):
+                    receipt = hosted.outcomes._inventory_json(original_receipt)
+                    compiler = hosted.outcomes._inventory_json(original_compiler)
+                    direct = compiler["suites"]["fixture"]["direct_inputs"]
+                    if fault == "receipt-exit":
+                        receipt["native_exit_code"] = False
+                    elif fault == "outcome-exit":
+                        receipt["outcomes"]["native_exit_code"] = False
+                    elif fault == "outcome-count":
+                        receipt["outcomes"]["counts"]["ignored"] = True
+                    elif fault == "list":
+                        receipt["invocation"]["list_command"].append("--locked")
+                    elif fault == "run":
+                        receipt["invocation"]["run_command"].append("--locked")
+                    elif fault == "digest":
+                        direct["tracked_inputs"]["source.rs"] = "invalid"
+                    elif fault == "unavailable-map":
+                        direct["status"] = "unavailable"
+                    compiler_path.unlink()
+                    hosted.native.write_json(compiler_path, compiler)
+                    receipt["artifacts"]["build-inputs.json"] = hosted.native.digest(compiler_path)
+                    receipt_path.unlink()
+                    hosted.native.write_json(receipt_path, receipt)
+                    output = io.StringIO()
+                    try:
+                        with contextlib.redirect_stdout(output), self.assertRaises(ValueError):
+                            hosted.finish(root, directory, environment)
+                        self.assertEqual(output.getvalue(), "")
+                        self.assertFalse((directory / "execution.json").exists())
+                    finally:
+                        receipt_path.write_bytes(original_receipt)
+                        compiler_path.write_bytes(original_compiler)
+                        (directory / "execution.json").unlink(missing_ok=True)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                hosted.finish(root, directory, environment)
+            self.assertEqual(hosted.logged_execution(output.getvalue())["packages"]["fixture"]
+                             ["receipt"]["outcomes"]["counts"]["passed"], 2)
 
     def test_writer_enforces_the_same_chunk_limit_before_output(self):
         with mock.patch.object(hosted, "LOG_CHUNK_SIZE", 4, create=True), \

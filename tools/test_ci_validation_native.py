@@ -385,9 +385,9 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertEqual(failure["native_exit_code"], result.returncode)
         print(f"Native {sys.platform}: integration 1; failure {result.returncode}; no success receipt")
 
-    def assert_native_term(self, command, ready, release, output, *, forbidden):
+    def assert_native_term(self, command, ready, release, output, *, forbidden, environment=None):
         transcript = ready.with_suffix(".log")
-        extra = {"KELD_TIA_NATIVE_TERM_READY": str(ready),
+        extra = (environment or {}) | {"KELD_TIA_NATIVE_TERM_READY": str(ready),
                  "KELD_TIA_NATIVE_TERM_RELEASE": str(release),
                  "PYTHONPATH": str(WRAPPER.parent)}
         native_pid = None
@@ -520,6 +520,38 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
         self.command(sys.executable, "-B", "-c", script, str(normal),
                      extra={"PYTHONPATH": str(WRAPPER.parent)})
         self.assertEqual(len(list(normal.glob("preflight/**/preflight.json"))), 1)
+
+        # The hosted helper owns discovery even though the literal workflow
+        # shell owns the subsequent native RUN. Direct TERM must reap discovery.
+        hosted = WRAPPER.with_name("ci_validation_hosted_receipt.py")
+        runner_temp = target / "hosted-term"
+        runner_temp.mkdir()
+        environment = {
+            "RUNNER_TEMP": str(runner_temp),
+            "GITHUB_SHA": self.command("git", "rev-parse", "HEAD").stdout.strip(),
+            "KELD_CI_PACKAGES": "tia-native-fixture",
+            "KELD_CI_UBUNTU_PACKAGES": "tia-native-fixture",
+            "GITHUB_REPOSITORY": "fixture/ordinary",
+            "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "check",
+        }
+        token = self.command(sys.executable, "-B", str(hosted), "begin",
+                             extra=environment).stdout.strip()
+        self.assertRegex(token, r"^[0-9a-f]{32}$")
+        destination = runner_temp / ("keld-tia-hosted-" + token) / "tia-native-fixture"
+        self.assert_native_term(
+            [sys.executable, "-B", str(hosted), "prepare", "tia-native-fixture"],
+            target / "hosted.ready", target / "hosted.release", destination,
+            forbidden=["prepared.json", "receipt.json"],
+            environment=environment | {"KELD_TIA_HOSTED_INVOCATION": token})
+        normal_token = self.command(sys.executable, "-B", str(hosted), "begin",
+                                    extra=environment).stdout.strip()
+        self.assertRegex(normal_token, r"^[0-9a-f]{32}$")
+        self.assertNotEqual(normal_token, token)
+        self.command(sys.executable, "-B", str(hosted), "prepare", "tia-native-fixture",
+                     extra=environment | {"KELD_TIA_HOSTED_INVOCATION": normal_token})
+        prepared = runner_temp / ("keld-tia-hosted-" + normal_token) / "tia-native-fixture"
+        self.assertTrue((prepared / "prepared.json").is_file())
+        self.assertFalse((prepared / "receipt.json").exists())
 
     def test_real_empty_package_preserves_native_no_tests_policy(self):
         # An explicitly empty invocation is not a passing test case.

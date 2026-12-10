@@ -202,7 +202,8 @@ def completed_details(directory: Path, identity: dict, *, allow_empty: bool, omi
     receipt_bytes = (directory / "receipt.json").read_bytes()
     receipt = outcomes._inventory_json(receipt_bytes)
     if (receipt["schema"] != native.SCHEMA or receipt["invocation"]["candidate"] != identity
-            or receipt["native_exit_code"] != 0 or receipt["reuse"]["admissible"] is not False):
+            or type(receipt["native_exit_code"]) is not int or receipt["native_exit_code"] != 0
+            or receipt["reuse"]["admissible"] is not False):
         raise ValueError("unexpected candidate or incomplete fresh invocation")
     invocation = receipt["invocation"]
     artifacts = receipt_artifact_names(receipt)
@@ -222,7 +223,9 @@ def completed_details(directory: Path, identity: dict, *, allow_empty: bool, omi
         native.check_prepared_inventory(snapshots["binaries.json"], inventory)
     raw, inspected, verified = outcomes.reconcile_details(
         inventory, snapshots["junit.xml"], 0, allow_empty=allow_empty)
-    if receipt["outcomes"] != verified:
+    # Python equality conflates JSON booleans, integers and integral floats.
+    if (json.dumps(receipt["outcomes"], sort_keys=True, allow_nan=False)
+            != json.dumps(verified, sort_keys=True, allow_nan=False)):
         raise ValueError("receipt disagrees with its native reports")
     return receipt, _package_inventory(raw, inspected, omitted_binary, expected_test_cases,
                                         expected_ignored_test_cases,

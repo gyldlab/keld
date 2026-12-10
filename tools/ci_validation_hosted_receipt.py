@@ -12,7 +12,7 @@ from collections import Counter
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import platform
 import re
 import subprocess
@@ -179,7 +179,7 @@ def prepare(root, directory, environment, package):
     native.write_json(dest / "invocation.json", invocation)
     started = time.monotonic()
     with (dest / "inventory.json").open("xb") as stream:
-        result = subprocess.run(listed, cwd=root, stdout=stream)
+        result = native.run_native(listed, cwd=root, stdout=stream)
     elapsed = time.monotonic() - started
     if result.returncode:
         return native.preserve_native_failure(dest, "discovery", result.returncode)
@@ -280,10 +280,12 @@ def finish(root, directory, environment):
         spec = executor.ordinary_invocation(package, record["platform"], hosted_ordinary=True)
         receipt, inventory, details = executor.completed_details(
             dest, record["candidate"], allow_empty=True, omitted_binary=spec["omitted_binary"])
-        if set(inventory) - {package} or receipt["invocation"]["route_sha256"] != native.digest(directory / "route.json"):
+        if set(inventory) - {package}:
             raise ValueError("receipt differs from the existing package handoff")
         package_value = envelope(
             receipt, details["inventory"], outcomes._inventory_json(details["build_inputs"]))
+        check_package_observation(package, record, native.digest(directory / "route.json"),
+                                  package_value, config=dest / "reporting.toml")
         package_records.append((package, package_value))
         rows.append({"package": package, "receipt_sha256": details["receipt_sha256"],
                      "logged_record_sha256": hashlib.sha256(canonical_bytes(package_value)).hexdigest(),
@@ -348,7 +350,8 @@ def check_normalized_counts(inventory, result):
                 "passed": len(result["passed"]), "ignored": len(inventory["ignored"]),
                 "filtered": len(inventory["filtered"]),
                 "reported_skipped": len(result["reported_skipped"])}
-    if (inventory["discovered_count"] != discovered or counts != expected
+    if (type(inventory["discovered_count"]) is not int
+            or inventory["discovered_count"] != discovered or counts != expected
             or any(type(value) is not int for value in counts.values())):
         raise ValueError("hosted normalized case counts differ")
 
@@ -436,6 +439,69 @@ def check_ordinary_package(package, job, invocation, inventory, compiler_suites,
         raise ValueError("hosted ordinary skipped suite differs from existing selection")
 
 
+def check_package_commands(package, platform_name, invocation, config=None):
+    """Reconstruct the exact ordinary vectors using only a recorded path string."""
+    run = invocation.get("run_command")
+    if (not isinstance(run, list) or not run or not isinstance(run[-1], str)
+            or not run[-1].startswith("keld-ci:")):
+        raise ValueError("hosted ordinary reporting argument differs")
+    path = outcomes._identifier(run[-1].removeprefix("keld-ci:"), "hosted reporting path")
+    path_type = PureWindowsPath if platform_name == "windows-latest" else PurePosixPath
+    recorded = path_type(path)
+    # Read logs on any OS without resolving or opening the producer's path.
+    if (not recorded.is_absolute() or recorded.as_posix() != path
+            or ".." in recorded.parts or recorded.name != "reporting.toml"
+            or recorded.parent.name != package
+            or (config is not None and config.as_posix() != path)):
+        raise ValueError("hosted ordinary reporting path differs")
+    listed, expected_run = package_commands(package, platform_name, recorded)
+    if invocation.get("list_command") != listed or run != expected_run:
+        raise ValueError("hosted ordinary command vectors differ")
+
+
+def check_direct_inputs(direct):
+    """Accept the producer's observed mapping or its unavailable empty mapping."""
+    if not isinstance(direct, dict):
+        raise ValueError("hosted direct compiler input status or mapping differs")
+    tracked = direct.get("tracked_inputs")
+    status = direct.get("status")
+    if (not isinstance(tracked, dict)
+            or any(not isinstance(path, str) or not path
+                   or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                   for path, digest in tracked.items())
+            or status not in ("observed", "unavailable")
+            or (status == "unavailable" and tracked)):
+        raise ValueError("hosted direct compiler input status or mapping differs")
+    if status == "observed" or "unavailable_tracked_paths" in direct:
+        build_inputs.unavailable_input_paths(direct)
+
+
+def check_package_observation(package, job, route_sha256, value, *, config=None):
+    """Apply the same producer-domain constraints at publication and offline read."""
+    receipt, inventory = value["receipt"], value["inventory"]
+    invocation, result = receipt["invocation"], receipt["outcomes"]
+    compiler = value["build_inputs"]
+    if (receipt["schema"] != native.SCHEMA
+            or receipt["reuse"]["admissible"] is not False
+            or type(receipt["native_exit_code"]) is not int or receipt["native_exit_code"] != 0
+            or type(result["native_exit_code"]) is not int or result["native_exit_code"] != 0
+            or result["schema"] != outcomes.SCHEMA or result["scope"] != "one-nextest-invocation"
+            or result["complete"] is not True
+            or invocation["candidate"] != job["candidate"]
+            or invocation["origin"] != job["origin"]
+            or invocation.get("tracked_files_sha256") != job.get("tracked_files_sha256")
+            or compiler["schema"] != build_inputs.SCHEMA
+            or compiler.get("required_check_authority") is not False
+            or compiler["reuse"] != {"admissible": False}
+            or invocation["route_sha256"] != route_sha256):
+        raise ValueError("hosted package receipt differs from completed job record")
+    check_package_commands(package, job["platform"], invocation, config)
+    check_ordinary_package(package, job, invocation, inventory, compiler["suites"],
+                           check_normalized_dispositions(inventory, result))
+    for suite in compiler["suites"].values():
+        check_direct_inputs(suite["direct_inputs"])
+
+
 def logged_execution(text):
     records = decode_records(text)
     jobs = [(key, value) for key, value in records.items() if key[0] == "job"]
@@ -465,8 +531,7 @@ def logged_execution(text):
     for row in job["package_receipts"]:
         name = row["package"]
         value = records[("package", name)]
-        receipt, inventory = value["receipt"], value["inventory"]
-        invocation, result = receipt["invocation"], receipt["outcomes"]
+        receipt = value["receipt"]
         compiler = value["build_inputs"]
         # The envelope digest alone does not bind the compiler observation to
         # the receipt. Reconstruct the bytes written by native.write_json.
@@ -476,29 +541,12 @@ def logged_execution(text):
         raw_receipt = json.dumps(receipt, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
         if (hashlib.sha256(canonical_bytes(value)).hexdigest() != row["logged_record_sha256"]
                 or hashlib.sha256(raw_receipt.encode("utf-8")).hexdigest() != row["receipt_sha256"]
-                or receipt["schema"] != native.SCHEMA
-                or receipt["reuse"]["admissible"] is not False
-                or type(receipt["native_exit_code"]) is not int or receipt["native_exit_code"] != 0
-                or type(result["native_exit_code"]) is not int or result["native_exit_code"] != 0
-                or result["schema"] != outcomes.SCHEMA or result["scope"] != "one-nextest-invocation"
-                or result["complete"] is not True or result["counts"] != row["counts"]
-                or invocation["candidate"] != job["candidate"]
-                or invocation["origin"] != job["origin"]
-                or invocation.get("tracked_files_sha256") != job.get("tracked_files_sha256")
-                or compiler["schema"] != build_inputs.SCHEMA
-                or compiler.get("required_check_authority") is not False
-                or compiler["reuse"] != {"admissible": False}
-                or invocation["route_sha256"] != job["route_sha256"]):
+                or canonical_bytes(receipt["outcomes"]["counts"]) != canonical_bytes(row["counts"])):
             raise ValueError("hosted package receipt differs from completed job record")
         # The original raw XML is not published in logs. Reconcile the
         # already validated, normalized case identity groups without claiming
         # independent native execution or authenticated origin.
-        check_ordinary_package(name, job, invocation, inventory, compiler["suites"],
-                               check_normalized_dispositions(inventory, result))
-        for suite in compiler["suites"].values():
-            direct = suite["direct_inputs"]
-            if direct.get("status") == "observed" or "unavailable_tracked_paths" in direct:
-                build_inputs.unavailable_input_paths(direct)
+        check_package_observation(name, job, job["route_sha256"], value)
         packages[name] = value
     return {"schema": SCHEMA, "job": job, "packages": packages,
             "origin_authenticated": False, "required_check_authority": False,
