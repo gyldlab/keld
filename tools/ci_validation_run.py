@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -172,6 +173,43 @@ def preserve_native_failure(destination: Path, phase: str, code: int) -> int:
             except (OSError, ValueError):
                 pass  # The native process status remains authoritative.
     return process_status(code)
+
+
+def run_native(command: list[str], *, cwd: Path, stdout=None) -> subprocess.CompletedProcess:
+    """On POSIX, forward direct-parent SIGTERM to the active child and reap it."""
+    if os.name != "posix":
+        return subprocess.run(command, cwd=cwd, stdout=stdout)
+
+    interrupted = False
+
+    def request_stop(_signum, _frame):
+        nonlocal interrupted
+        interrupted = True
+
+    previous = signal.signal(signal.SIGTERM, request_stop)
+    try:
+        with subprocess.Popen(command, cwd=cwd, stdout=stdout) as child:
+            while True:
+                if interrupted:
+                    if child.poll() is None:
+                        with suppress(ProcessLookupError):
+                            child.terminate()
+                        try:
+                            child.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            child.kill()
+                            child.wait()
+                    break
+                try:
+                    status = child.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    continue
+                break
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    if interrupted:
+        raise SystemExit(128 + signal.SIGTERM)
+    return subprocess.CompletedProcess(command, status)
 
 
 def output_path(root: Path, requested: Path | None, *, allocated: bool = False) -> Path | None:
@@ -415,7 +453,7 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
     if target_archive_mode:
         archive_started = time.monotonic()
         # Keep native compiler diagnostics visible, as for the preparation commands.
-        archived = subprocess.run(archive_command, cwd=root)
+        archived = run_native(archive_command, cwd=root)
         if archived.returncode:
             return preserve_native_failure(destination, "target-archive", archived.returncode)
         if candidate(root) != identity:
@@ -436,7 +474,7 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
                 ("metadata", preparation["metadata_command"], metadata_path),
                 ("build", preparation["build_command"], binaries_path)):
             with path.open("xb") as stream:
-                result = subprocess.run(command, cwd=root, stdout=stream)
+                result = run_native(command, cwd=root, stdout=stream)
             if result.returncode:
                 return preserve_native_failure(destination, name, result.returncode)
         preparation_seconds = time.monotonic() - prepared_at
@@ -445,7 +483,7 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
             raise ValueError("candidate changed during fresh build preparation")
     listed_at = time.monotonic()
     with inventory_path.open("xb") as stream:
-        listed = subprocess.run(list_command, cwd=root, stdout=stream)
+        listed = run_native(list_command, cwd=root, stdout=stream)
     discovery_seconds = time.monotonic() - listed_at
     if listed.returncode:
         return preserve_native_failure(destination, "discovery", listed.returncode)
@@ -536,7 +574,7 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
     if archive_path is not None and digest(archive_path) != archive_hash:
         raise ValueError("native target archive changed before execution")
     ran_at = time.monotonic()
-    executed = subprocess.run(run_command, cwd=root)
+    executed = run_native(run_command, cwd=root)
     execution_seconds = time.monotonic() - ran_at
     if executed.returncode:
         return preserve_native_failure(destination, "execution", executed.returncode)

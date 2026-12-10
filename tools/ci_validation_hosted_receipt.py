@@ -8,6 +8,7 @@ Hosted log records are diagnostic evidence, not authenticated reuse inputs.
 
 import argparse
 import base64
+from collections import Counter
 import hashlib
 import json
 import os
@@ -388,6 +389,49 @@ def check_normalized_dispositions(inventory, result):
     return suites
 
 
+def check_ordinary_package(package, job, invocation, inventory, compiler_suites, suite_ids):
+    """Retain the producer's whole-package selection and suite obligations."""
+    recorded_platform = invocation.get("platform")
+    if (not isinstance(recorded_platform, dict)
+            or not isinstance(recorded_platform.get("os"), str)
+            or executor.NATIVE_PLATFORMS.get(recorded_platform["os"]) != job["platform"]):
+        raise ValueError("hosted invocation platform differs from ordinary job")
+    architecture = outcomes._identifier(job.get("architecture"), "hosted job architecture")
+    if recorded_platform.get("architecture") != architecture:
+        raise ValueError("hosted invocation architecture differs from ordinary job")
+    if inventory["filtered"]:
+        raise ValueError("hosted ordinary package has filtered cases")
+    if not isinstance(compiler_suites, dict) or set(compiler_suites) != suite_ids:
+        raise ValueError("hosted compiler suites differ from normalized suite census")
+
+    selected = Counter(row["binary_id"] for row in inventory["selected"])
+    ignored = Counter(row["binary_id"] for row in inventory["ignored"])
+    for binary_id, suite in compiler_suites.items():
+        if suite["package"] != package:
+            raise ValueError("hosted ordinary suite package differs from selected package")
+        outcomes._identifier(suite.get("binary_name"), "hosted suite binary name")
+        outcomes._identifier(suite.get("kind"), "hosted suite kind")
+        if (type(suite.get("selected_cases")) is not int
+                or type(suite.get("ignored_cases")) is not int
+                or suite["selected_cases"] != selected[binary_id]
+                or suite["ignored_cases"] != ignored[binary_id]):
+            raise ValueError("hosted ordinary suite case counts differ")
+
+    # Ordinary hosted discovery permits only the existing macOS keld-host
+    # split, where Nextest reports no cases for the separately run GUI binary.
+    omitted = executor.ordinary_invocation(
+        package, job["platform"], hosted_ordinary=True)["omitted_binary"]
+    expected_skipped = [] if omitted is None else [(*omitted, "test")]
+    actual_skipped = [
+        (compiler_suites[row["binary_id"]]["package"],
+         compiler_suites[row["binary_id"]]["binary_name"],
+         compiler_suites[row["binary_id"]]["kind"])
+        for row in inventory["undiscovered_suites"]
+    ]
+    if actual_skipped != expected_skipped:
+        raise ValueError("hosted ordinary skipped suite differs from existing selection")
+
+
 def logged_execution(text):
     records = decode_records(text)
     jobs = [(key, value) for key, value in records.items() if key[0] == "job"]
@@ -442,8 +486,8 @@ def logged_execution(text):
         # The original raw XML is not published in logs. Reconcile the
         # already validated, normalized case identity groups without claiming
         # independent native execution or authenticated origin.
-        if set(compiler["suites"]) != check_normalized_dispositions(inventory, result):
-            raise ValueError("hosted compiler suites differ from normalized suite census")
+        check_ordinary_package(name, job, invocation, inventory, compiler["suites"],
+                               check_normalized_dispositions(inventory, result))
         for suite in compiler["suites"].values():
             direct = suite["direct_inputs"]
             if direct.get("status") == "observed" or "unavailable_tracked_paths" in direct:

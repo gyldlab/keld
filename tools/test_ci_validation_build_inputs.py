@@ -138,10 +138,95 @@ class BuildInputTests(unittest.TestCase):
         self.assertEqual(inputs.unavailable_input_paths(dict(
             direct, unavailable_tracked_paths=["src/a.rs", "src/b.rs"])), ["src/a.rs", "src/b.rs"])
         for paths in (None, ["src/a.rs"], ["src/b.rs", "src/a.rs"], ["src/a.rs", "src/a.rs"],
-                      ["/home/example.rs", "src/a.rs"], ["C:/example.rs", "src/a.rs"],
+                      ["/home/example.rs", "src/a.rs"],
                       ["../example.rs", "src/a.rs"], ["src/a.rs", "src/readable.rs"]):
             with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, "unavailable compiler input"):
                 inputs.unavailable_input_paths(dict(direct, unavailable_tracked_paths=paths))
+        # These are serialized Git-relative POSIX names, not native file opens;
+        # the same receipt must be readable on Windows as on POSIX.
+        self.assertEqual(inputs.unavailable_input_paths(dict(
+            direct, unavailable_tracked_paths=["C:/example.rs", "src/a.rs"])),
+            ["C:/example.rs", "src/a.rs"])
+        with mock.patch.object(inputs.os, "name", "nt"):
+            self.assertEqual(inputs.unavailable_input_paths(dict(
+                direct, unavailable_tracked_paths=["C:/example.rs", "src/a.rs"])),
+                ["C:/example.rs", "src/a.rs"])
+
+    def test_unavailable_paths_reject_non_mapping_tracked_inputs(self):
+        valid = {"unavailable_tracked_count": 1,
+                 "unavailable_tracked_paths": ["src/a.rs"],
+                 "tracked_inputs": {"src/readable.rs": "a" * 64}}
+        self.assertEqual(inputs.unavailable_input_paths(valid), ["src/a.rs"])
+        for malformed in (None, [], "src/readable.rs", 42, {"src/readable.rs": 1, 3: "bad"}):
+            with self.subTest(malformed=malformed), self.assertRaisesRegex(
+                    ValueError, "tracked compiler input mapping"):
+                inputs.unavailable_input_paths(dict(valid, tracked_inputs=malformed))
+
+    @unittest.skipIf(os.name == "nt", "a POSIX Git-relative C: directory is not a Windows drive")
+    def test_posix_drive_spelling_round_trips_unavailable_tracked_identity(self):
+        directory = self.root / "C:"
+        directory.mkdir()
+        source = directory / "input.txt"
+        source.write_text("tracked on POSIX", encoding="utf-8")
+        self.git("add", "C:/input.txt")
+        source.unlink()
+        self.dependency.write_text(
+            "target/fixture.d: src/source\\ file.rs C:/input.txt\n", encoding="utf-8")
+        direct = self.observe()["suites"]["fixture"]["direct_inputs"]
+        self.assertEqual(direct["status"], "observed", direct)
+        self.assertEqual(direct["unavailable_tracked_paths"], ["C:/input.txt"])
+        self.assertEqual(inputs.unavailable_input_paths(direct), ["C:/input.txt"])
+        self.assertEqual(direct["unavailable_tracked_count"], 1)
+
+    def test_rustc_whitespace_dependency_cannot_rebind_tracked_decoys(self):
+        # rustc emits these raw bytes; neither the Make-word separators nor
+        # the physical rule boundary distinguish the real name from decoys.
+        (self.root / "src" / "a").write_text("wrong source decoy", encoding="utf-8")
+        (self.root / "b.txt").write_text("wrong root decoy", encoding="utf-8")
+        for whitespace in ("\u00a0", "\t", "\n"):
+            if os.name == "nt" and whitespace != "\u00a0":
+                continue  # Windows does not permit these control bytes in names.
+            with self.subTest(whitespace=repr(whitespace)):
+                filename = "a" + whitespace + "b.txt"
+                (self.root / "src" / filename).write_text(
+                    "real compiler input", encoding="utf-8")
+                self.source.write_text(
+                    "pub const VALUE: &str = include_str!("
+                    + json.dumps(filename, ensure_ascii=False) + ");\n", encoding="utf-8")
+                self.git("add", "-A")
+                result = subprocess.run(
+                    ["rustc", "--crate-name", "ordinary", "--crate-type", "lib",
+                     "--emit", "dep-info=" + str(self.dependency), str(self.source)],
+                    cwd=self.root, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                direct = self.observe()["suites"]["fixture"]["direct_inputs"]
+                self.assertEqual(direct["status"], "unavailable", direct)
+                self.assertEqual(direct["tracked_inputs"], {})
+
+    def test_case_alias_needs_verified_tracked_identity(self):
+        canonical = self.root / "src" / "CamelCase.txt"
+        canonical.write_text("the Git-tracked source", encoding="utf-8")
+        alias = self.root / "src" / "camelcase.txt"
+        if not alias.exists() or not canonical.samefile(alias):
+            self.skipTest("fixture needs a case-insensitive filesystem")
+        self.source.write_text(
+            'pub const VALUE: &str = include_str!("camelcase.txt");\n', encoding="utf-8")
+        self.git("add", "src")
+        result = subprocess.run(
+            ["rustc", "--crate-name", "ordinary", "--crate-type", "lib",
+             "--emit", "dep-info=" + str(self.dependency), str(self.source)],
+            cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        direct = self.observe()["suites"]["fixture"]["direct_inputs"]
+        self.assertEqual(direct["status"], "observed", direct)
+        self.assertEqual(direct["tracked_inputs"], {
+            "src/CamelCase.txt": hashlib.sha256(canonical.read_bytes()).hexdigest(),
+            "src/source file.rs": hashlib.sha256(self.source.read_bytes()).hexdigest()})
+        # A matching spelling alone cannot authorize the canonical identity.
+        with mock.patch.object(Path, "samefile", side_effect=OSError("identity unavailable")):
+            uncertain = self.observe()["suites"]["fixture"]["direct_inputs"]
+        self.assertNotIn("src/CamelCase.txt", uncertain["tracked_inputs"])
+        self.assertEqual(uncertain["unavailable_tracked_paths"], ["src/CamelCase.txt"])
 
     def test_literal_rustc_output_path_with_spaces_is_observed(self):
         self.source.write_text("pub fn ordinary() -> u32 { 42 }\n", encoding="utf-8")
@@ -162,6 +247,48 @@ class BuildInputTests(unittest.TestCase):
             encoding="utf-8")
         self.assertEqual(self.observe()["suites"]["fixture"]["direct_inputs"]["status"],
                          "unavailable")
+
+    def test_real_rustc_link_and_dep_info_duplicate_output_rules(self):
+        self.source.write_text("fn main() {}\n", encoding="utf-8")
+        result = subprocess.run(
+            ["rustc", "--crate-name", "ordinary", "--emit=dep-info,link",
+             str(self.source), "-o", str(self.binary)],
+            cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        emitted = self.dependency.read_text(encoding="utf-8")
+        # Some rustc versions write absolute input paths; extract from the
+        # actual first rule rather than predicting the emitted source spelling.
+        self.assertIn("\n\n", emitted)
+        first_line, remainder = emitted.split("\n\n", 1)
+        self.assertTrue(first_line.startswith(str(self.dependency) + ": "), emitted)
+        native_input = first_line.removeprefix(str(self.dependency) + ": ")
+        expected_second = str(self.binary) + ": " + native_input
+        self.assertIn(expected_second + "\n", remainder)
+        direct = self.observe()["suites"]["fixture"]["direct_inputs"]
+        self.assertEqual(direct["status"], "observed", direct)
+        self.assertEqual(direct["tracked_inputs"], {
+            "src/source file.rs": hashlib.sha256(self.source.read_bytes()).hexdigest()})
+        self.assertFalse(self.observe()["reuse"]["admissible"])
+
+        # The same file list is required for every emitted output rule.
+        self.dependency.write_text(
+            emitted.replace(expected_second, str(self.binary) + ": other.rs", 1),
+            encoding="utf-8")
+        self.assertEqual(
+            self.observe()["suites"]["fixture"]["direct_inputs"]["status"], "unavailable")
+
+        self.dependency.write_text(
+            emitted.replace(expected_second, str(self.binary) + "-alias: " + native_input, 1),
+            encoding="utf-8")
+        self.assertEqual(
+            self.observe()["suites"]["fixture"]["direct_inputs"]["status"], "unavailable")
+
+        # Even matching output rules cannot excuse an incomplete phony census.
+        self.dependency.write_text(
+            emitted.replace("\n\n" + native_input + ":\n", "\n\nother.rs:\n", 1),
+            encoding="utf-8")
+        self.assertEqual(
+            self.observe()["suites"]["fixture"]["direct_inputs"]["status"], "unavailable")
 
     def test_rustc_backslash_hash_path_is_unavailable_not_rebound(self):
         # A literal backslash on POSIX is a directory separator on Windows.

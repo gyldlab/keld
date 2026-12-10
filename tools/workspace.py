@@ -376,8 +376,12 @@ def recovery_checkout_clean(path, env):
     require(not any(tag == b"S" or tag.islower() for tag in tags),
             "Cannot verify checkout cleanliness: its index uses assume-unchanged or skip-worktree. "
             "Preserve it and reconcile its index with the owning session.")
-    # Trust Git's porcelain format, not the user's status display preferences.
-    return not git(path, "status", "--porcelain", "-z", "--untracked-files=normal",
+    # Match the native candidate observer's strict stat/cache settings.
+    # Recovery is read-only here; do not change repository configuration.
+    return not git(path, "-c", "core.trustctime=true", "-c", "core.checkStat=default",
+                   "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+                   "-c", "core.ignoreStat=false",
+                   "status", "--porcelain", "-z", "--untracked-files=normal",
                    "--ignore-submodules=none", env=env).stdout
 
 
@@ -394,7 +398,8 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
     admit_workspace_paths(ctx, session, name)
     check_index(ctx)
     metadata = ctx.root / "worktrees" / (name + ".json")
-    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0",
+               GIT_NO_REPLACE_OBJECTS="1")
     # Older Git versions can silently ignore an unknown environment variable.
     # Require the documented capability before claiming a local-only preview.
     local_objects = git(ctx.primary, "--no-lazy-fetch", "--version", check=False, env=env)
@@ -402,6 +407,8 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
             "Recovery requires Git with --no-lazy-fetch support (2.45 or later). Upgrade Git before recovering a checkout.")
 
     def plan():
+        require(not git(ctx.primary, "replace", "-l", env=env).stdout,
+                "Recovery refuses Git replacement objects. Preserve the original branch and reconcile replacement refs.")
         record, path = task_record(ctx, name)
         require_task_owner(record, session)
         require(hashlib.sha256(metadata.read_bytes()).hexdigest() == record_sha256,

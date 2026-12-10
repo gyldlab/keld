@@ -94,6 +94,22 @@ class ImpactTests(unittest.TestCase):
         self.assertEqual(report["declared_reader_matches"][0]["paths"], [paths[0]])
         self.assertTrue(report["absence_is_not_independence"])
 
+    def test_declared_package_readers_preserve_source_and_documentation_relations(self):
+        contract = impact.ci_inputs.load(Path(__file__).resolve().parent.parent)
+        transport = "packages/@keld/kipc/src/transport.ts"
+        document = "docs/specs/kel53-full-package-activation.md"
+        unrelated = "unrelated.txt"
+        report = impact.explain([transport, document, unrelated], {}, [], [], {"edges": []}, [], contract)
+        self.assertEqual(report["declared_package_reader_matches"], [
+            {"package": "keld-compat", "paths": [transport], "documentation_only": False},
+            {"package": "keld-host", "paths": [transport], "documentation_only": False},
+            {"package": "keld-runtime", "paths": [transport], "documentation_only": False},
+            {"package": "keld-update", "paths": [document], "documentation_only": True},
+        ])
+        self.assertTrue(report["absence_is_not_independence"])
+        control = impact.explain([unrelated], {}, [], [], {"edges": []}, [], contract)
+        self.assertEqual(control["declared_package_reader_matches"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -263,6 +264,59 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(repeated["status"], "already-registered")
         self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, after)
         self.assertEqual(record.read_bytes(), original)
+
+    def test_recover_refuses_replacement_objects(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        (self.root / "retained.txt").write_text("replacement content", encoding="utf-8")
+        self.git("add", "retained.txt")
+        self.git("commit", "-m", "replacement")
+        replacement = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("replace", head, replacement)
+        before = self.git("worktree", "list", "--porcelain").stdout
+        for extra in ((), ("--apply",)):
+            result = self.cli(*args, *extra, ok=False)
+            self.assertIn("replacement", result.stderr.lower())
+            self.assertFalse(checkout.exists())
+            self.assertEqual(record.read_bytes(), original)
+            self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+            self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, before)
+        self.git("replace", "-d", head)
+        self.cli(*args, "--apply")
+        self.assertEqual((checkout / "retained.txt").read_text(encoding="utf-8"), "committed task work")
+        self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+
+    @unittest.skipIf(os.name == "nt", "Windows ctime semantics differ from POSIX change time")
+    def test_recover_refuses_tracked_edits_hidden_by_stat_cache(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.cli(*args, "--apply")
+        self.git("config", "core.trustctime", "false")
+        self.git("config", "core.checkStat", "minimal")
+        marker = checkout / "retained.txt"
+        original_bytes = marker.read_bytes()
+        # Age the mtime and refresh the cache before the edit, avoiding a racy index.
+        old = time.time() - 100
+        os.utime(marker, (old, old))
+        self.git("update-index", "--refresh", cwd=checkout)
+        before = marker.stat()
+        time.sleep(1.1)  # Distinct ctime even on second-resolution filesystems.
+        modified = b"x" * len(original_bytes)
+        marker.write_bytes(modified)
+        os.utime(marker, ns=(before.st_atime_ns, before.st_mtime_ns))
+        env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+        ordinary = subprocess.check_output(["git", "-C", str(checkout), "status", "--porcelain"], env=env)
+        self.assertEqual(ordinary, b"")
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index", cwd=checkout).stdout.strip())
+        snapshot = index.read_bytes()
+        for extra in ((), ("--apply",)):
+            result = self.cli(*args, *extra, ok=False)
+            self.assertIn("Existing checkout is changed or dirty", result.stderr)
+            self.assertEqual(marker.read_bytes(), modified)
+            self.assertEqual(index.read_bytes(), snapshot)
+            self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+        marker.write_bytes(original_bytes)
+        self.assertEqual(json.loads(self.cli(*args, "--apply").stdout)["status"], "already-registered")
 
     def test_recover_keeps_unreconciled_task_global_gate_red(self):
         task, checkout, head, record, original, evidence = self.missing_checkout()

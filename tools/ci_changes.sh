@@ -229,12 +229,19 @@ load_workspace_metadata() {
         echo "ci router: jq is required to parse cargo metadata on the Ubuntu GitHub runner" >&2
         exit 1
     }
+    local repo_root require_host=false
+    repo_root="$(git rev-parse --show-toplevel)"
+    # A checkout with the shipping host manifest must have its metadata row.
+    # Small external fixtures without that manifest do not have a host package.
+    if [[ -f "$repo_root/crates/keld-host/Cargo.toml" ]]; then
+        require_host=true
+    fi
     # Cargo emits native Windows paths when this Bash script calls cargo.exe
     # from Git Bash. Normalize only metadata filesystem fields at ingestion so
     # every downstream ownership rule compares one slash-form representation.
     workspace_metadata_cache="$(
         cargo metadata --no-deps --format-version 1 |
-            jq -es '
+            jq -es --argjson require_host "$require_host" '
                 def normalize_windows_path:
                     if test("^[A-Za-z]:\\\\|^\\\\\\\\") then gsub("\\\\"; "/")
                     else .
@@ -249,6 +256,11 @@ load_workspace_metadata() {
                     if (.name | type) != "string" or .name == "" then
                         error("cargo metadata package name must be a nonempty string")
                     else . end
+                    | if (.targets | type) != "array" or (.targets | length) == 0
+                         or any(.targets[]; (.kind | type) != "array" or (.kind | length) == 0
+                            or any(.kind[]; type != "string" or . == "")) then
+                        error("cargo metadata package targets must have nonempty kind arrays")
+                    else . end
                     | .manifest_path |= normalize_windows_path
                     | .dependencies |= map(
                         if .path == null then .
@@ -256,6 +268,9 @@ load_workspace_metadata() {
                         end
                     )
                 )
+                | if $require_host and ([.packages[] | select(.name == "keld-host")] | length) != 1 then
+                    error("cargo metadata must contain the shipping host package exactly once")
+                else . end
             '
     )" || {
         echo "ci router: cannot load workspace metadata; refusing to emit a selection" >&2
