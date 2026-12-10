@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::sync::mpsc::Receiver;
 use std::thread;
 use std::thread::JoinHandle;
+use std::thread::ThreadId;
 
 pub(crate) struct NavigationBlocker {
     pub(crate) port: u16,
@@ -17,6 +18,7 @@ pub(crate) struct NavigationBlocker {
     release: mpsc::Sender<()>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    join_receipt: Option<mpsc::Sender<ThreadId>>,
 }
 
 impl NavigationBlocker {
@@ -58,7 +60,25 @@ impl NavigationBlocker {
             stop,
             release,
             handle: Some(handle),
+            join_receipt: None,
         }
+    }
+
+    /// Observe successful join of the exact still-owned worker.
+    pub(crate) fn observe_join(&mut self) -> (ThreadId, Receiver<ThreadId>) {
+        let worker_id = self
+            .handle
+            .as_ref()
+            .expect("navigation worker still owned")
+            .thread()
+            .id();
+        assert!(
+            self.join_receipt.is_none(),
+            "navigation join witness already armed"
+        );
+        let (receipt, observed) = mpsc::channel();
+        self.join_receipt = Some(receipt);
+        (worker_id, observed)
     }
 
     /// Joins the only accepting worker on the success path as well as unwind.
@@ -66,7 +86,17 @@ impl NavigationBlocker {
     pub(crate) fn stop_and_join(&mut self) -> thread::Result<()> {
         self.stop.store(true, Ordering::Release);
         let _ = self.release.send(());
-        self.handle.take().map_or(Ok(()), JoinHandle::join)
+        let Some(handle) = self.handle.take() else {
+            return Ok(());
+        };
+        let worker_id = handle.thread().id();
+        let joined = handle.join();
+        if joined.is_ok()
+            && let Some(receipt) = self.join_receipt.take()
+        {
+            let _ = receipt.send(worker_id);
+        }
+        joined
     }
 }
 

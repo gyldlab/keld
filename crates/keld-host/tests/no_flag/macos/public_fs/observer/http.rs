@@ -7,10 +7,16 @@ use std::time::Instant;
 
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
 
+pub(super) struct CompleteHttpRequest {
+    pub(super) path: String,
+    pub(super) body: Vec<u8>,
+    pub(super) is_get: bool,
+}
+
 pub(super) enum RequestPoll {
     Pending,
     Closed,
-    Ready(String, Vec<u8>),
+    Ready(CompleteHttpRequest),
 }
 
 /// An incomplete TCP request cannot monopolize the observer's Quit command
@@ -53,7 +59,7 @@ impl PendingHttpRequest {
             Ok(count) => {
                 self.bytes.extend_from_slice(&chunk[..count]);
                 match decode_complete_request(&self.bytes) {
-                    Some((path, body)) => RequestPoll::Ready(path, body),
+                    Some(request) => RequestPoll::Ready(request),
                     None => RequestPoll::Pending,
                 }
             }
@@ -101,7 +107,7 @@ pub(super) fn read_observation_observing(
     let mut chunk = [0_u8; 1024];
     loop {
         if let Some(complete) = decode_complete_request(&bytes) {
-            return Some(complete);
+            return Some((complete.path, complete.body));
         }
         let count = stream
             .read(&mut chunk)
@@ -124,7 +130,7 @@ pub(super) fn read_observation_observing(
     }
 }
 
-fn decode_complete_request(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
+fn decode_complete_request(bytes: &[u8]) -> Option<CompleteHttpRequest> {
     assert!(
         bytes.len() <= MAX_REQUEST_BYTES,
         "observation request oversized"
@@ -145,13 +151,25 @@ fn decode_complete_request(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
     if bytes.len() < end + length {
         return None;
     }
-    let path = header
+    let mut request_line = header
         .lines()
         .next()
         .expect("request line")
-        .split_whitespace()
-        .nth(1)
-        .expect("request target")
-        .to_owned();
-    Some((path, bytes[end..end + length].to_vec()))
+        .split_whitespace();
+    let is_get = request_line.next().is_some_and(|method| method == "GET");
+    let path = request_line.next().expect("request target").to_owned();
+    Some(CompleteHttpRequest {
+        path,
+        body: bytes[end..end + length].to_vec(),
+        is_get,
+    })
+}
+
+#[test]
+fn completed_request_preserves_get_separately_from_the_route() {
+    let get = decode_complete_request(b"GET /quit HTTP/1.1\r\n\r\n").expect("complete GET");
+    let post = decode_complete_request(b"POST /quit HTTP/1.1\r\n\r\n").expect("complete POST");
+    assert_eq!(get.path, post.path);
+    assert!(get.is_get);
+    assert!(!post.is_get);
 }

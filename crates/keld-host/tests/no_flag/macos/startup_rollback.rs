@@ -7,7 +7,7 @@ use crate::support::control::parse_pid;
 use crate::support::control::read_control_line;
 use crate::support::control::wait_child_output;
 use crate::support::native_window::{await_no_native_windows, native_windows};
-use crate::support::process::{await_process_gone, process_exists, session_dirs_for};
+use crate::support::process::{await_process_gone, session_dirs_for};
 use crate::support::product::ProductFixture;
 use crate::support::renderer::NavigationBlocker;
 use std::cell::Cell;
@@ -99,13 +99,15 @@ fn stalled_initial_navigation_rolls_back_window_link_and_process_group() {
 
 #[test]
 fn initial_navigation_pre_wait_panic_reaps_owned_child_and_joins_blocker() {
-    // Real native subprocess and socket cleanup before and after accepted
-    // navigation. Neither panic may transfer an unowned Child or worker.
+    // Arm independent receipts before either existing unwind case. Only the
+    // owners can report a successful wait or join on the exact resource.
     for accepted in [false, true] {
-        let host_pid = Cell::new(None);
+        let child_wait = Cell::new(None);
+        let worker_join = Cell::new(None);
         let blocked_port = Cell::new(None);
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let blocker = NavigationBlocker::bind();
+            let mut blocker = NavigationBlocker::bind();
+            worker_join.set(Some(blocker.observe_join()));
             blocked_port.set(Some(blocker.port));
             let mut child = ReapOnDrop::new(
                 Command::new("/bin/sleep")
@@ -116,7 +118,7 @@ fn initial_navigation_pre_wait_panic_reaps_owned_child_and_joins_blocker() {
                     .spawn()
                     .expect("native disposable pre-wait child"),
             );
-            host_pid.set(Some(child.child_mut().id()));
+            child_wait.set(Some(child.observe_pre_wait_reap()));
             if accepted {
                 let _peer = TcpStream::connect(("127.0.0.1", blocker.port))
                     .expect("native accepted navigation socket");
@@ -133,10 +135,22 @@ fn initial_navigation_pre_wait_panic_reaps_owned_child_and_joins_blocker() {
                 .downcast_ref::<&str>(),
             Some(&"intentional pre-wait failure")
         );
-        assert!(
-            !process_exists(host_pid.get().expect("owned child identity")),
-            "pre-wait unwind abandoned a live Child"
+        // Catching the panic means synchronous Drop has already returned.
+        // An absent PID or listener would not prove either owner ran its wait.
+        let (pid, reaped) = child_wait.into_inner().expect("owned child witness armed");
+        let (reaped_pid, status) = reaped.try_recv().expect("owned Child.wait succeeded");
+        assert_eq!(
+            reaped_pid, pid,
+            "wait status {status:?} for the wrong Child"
         );
+        let (worker_id, joined) = worker_join
+            .into_inner()
+            .expect("owned worker witness armed");
+        assert_eq!(
+            joined.try_recv().expect("owned navigation worker joined"),
+            worker_id
+        );
+        // Keep the connection check as supplementary evidence of socket closure.
         assert!(
             TcpStream::connect(("127.0.0.1", blocked_port.get().expect("owned fixture port")))
                 .is_err(),
