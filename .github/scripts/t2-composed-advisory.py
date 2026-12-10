@@ -20,8 +20,8 @@ RECOVERY = "cce0f0b503fedb047ee66d038ef4fb641f925d2f"
 RECOVERY_TREE = "da76901cc8f389a844c6c99e1f890bbd192b3a8b"
 OLD_ADVISORY = "ed8621436198d22be3d0fdded8f411d9b4377c2b"
 QUALIFIED_ADVISORY = "7041e3b007658b0dd4fce67074edffba0945f775"
-SHARED_CI = "3a44ee7c96a71f81978de960c5a9fb6b4b7ae0fc"
-SHARED_CI_TREE = "e4d52146bad0bb1b9bdb764be97af2a607617cde"
+SHARED_CI = "1ec0ea74b7e6f05f632dd497bafce12ed7f69b44"
+SHARED_CI_TREE = "cbc0f728109491c080d6b0e64f3df1efb5b67742"
 SHARED_PATHS = {
     ".github/workflows/ci.yml",
     "crates/keld-compat/tests/session_web_request.rs",
