@@ -420,6 +420,42 @@ sys.exit(workspace.main(sys.argv[4:]))
     def test_recover_process_death_after_git_add_preserves_original_lock(self):
         self.assert_recovery_death_preserves_original("after")
 
+    def test_recovery_rejects_alternate_object_context_before_checkout(self):
+        task, checkout, head, record, original, _ = self.missing_checkout()
+        directory = self.root.parent / "alternate-objects"
+        directory.mkdir()
+        env = dict(os.environ, GIT_ALTERNATE_OBJECT_DIRECTORIES=str(directory))
+        args = self.recovery_args(task, head, original)
+        before = self.git("worktree", "list", "--porcelain").stdout
+        for flags in ((), ("--apply",)):
+            refused = self.cli(*args, *flags, env=env, ok=False)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn("Git directory overrides", refused.stderr)
+            self.assertFalse(checkout.exists())
+            self.assertEqual(record.read_bytes(), original)
+            self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, before)
+
+    def test_recovery_rejects_unsupported_filter_in_original_tree_before_checkout(self):
+        task = self.start()
+        checkout = Path(task["path"])
+        (checkout / "fixture.txt").write_text("ordinary fixture", encoding="utf-8")
+        (checkout / ".gitattributes").write_text("fixture.txt filter=fixture\n", encoding="utf-8")
+        self.git("add", ".gitattributes", "fixture.txt", cwd=checkout)
+        self.git("commit", "-m", "fixture attributes", cwd=checkout)
+        head = self.git("rev-parse", "HEAD", cwd=checkout).stdout.strip()
+        record = checkout.with_suffix(".json")
+        original = record.read_bytes()
+        self.git("worktree", "remove", str(checkout))
+        before = self.git("worktree", "list", "--porcelain").stdout
+        args = self.recovery_args(task, head, original)
+        for flags in ((), ("--apply",)):
+            refused = self.cli(*args, *flags, ok=False)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn("External clean filter", refused.stderr)
+            self.assertFalse(checkout.exists())
+            self.assertEqual(record.read_bytes(), original)
+            self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, before)
+
     def test_recover_refuses_replacement_commit_without_mutation(self):
         task, checkout, head, record, original, evidence = self.missing_checkout()
         args = self.recovery_args(task, head, original)
@@ -1926,6 +1962,64 @@ sys.exit(workspace.main(sys.argv[3:]))
         self.assertIn("Scratch is referenced", refused.stderr)
         self.assertEqual((scratch / "remove.txt").read_text(), "scratch")
         self.assertEqual(list((self.root / ".keld-work" / "sessions" / "test-session" / "evidence").glob("clean-*")), [])
+
+    def test_cleanup_receipt_case_alias_requires_same_directory_identity(self):
+        task = self.start()
+        release = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
+        scratch = self.root / ".keld-work" / "sessions" / "test-session" / "scratch"
+        scratch.mkdir(parents=True)
+        sentinel = scratch / "retain.txt"
+        sentinel.write_text("owned scratch", encoding="utf-8")
+        alias = scratch.with_name("SCRATCH")
+        if alias.exists():
+            self.assertTrue(os.path.samefile(alias, scratch))
+            receipt = self.cleanup_receipt(task, alias, release)
+            with self.assertRaisesRegex(workspace.session_closeout.Invalid, "removed resource still exists"):
+                workspace.session_closeout.check(receipt)
+            self.cli("clean", task["task"], "--session", "test-session", "--apply", "--receipt", str(receipt))
+            self.assertFalse(scratch.exists())
+            self.assertFalse(alias.exists())
+            self.assertEqual(workspace.session_closeout.check(receipt), "complete")
+        else:
+            alias.mkdir()
+            other = alias / "outside.txt"
+            other.write_text("distinct directory", encoding="utf-8")
+            self.assertFalse(os.path.samefile(alias, scratch))
+            receipt = self.cleanup_receipt(task, alias, release)
+            refused = self.cli("clean", task["task"], "--session", "test-session", "--apply",
+                               "--receipt", str(receipt), ok=False)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn("removed resource still exists", refused.stderr)
+            self.assertEqual(sentinel.read_text(), "owned scratch")
+            self.assertEqual(other.read_text(), "distinct directory")
+
+    def test_cleanup_receipt_case_alias_requires_same_file_identity(self):
+        task = self.start()
+        release = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
+        scratch = self.root / ".keld-work" / "sessions" / "test-session" / "scratch"
+        scratch.mkdir(parents=True)
+        path = scratch / "fixture.txt"
+        path.write_text("ordinary scratch", encoding="utf-8")
+        alias = path.with_name("FIXTURE.TXT")
+        if alias.exists():
+            self.assertTrue(os.path.samefile(alias, path))
+            receipt = self.cleanup_receipt(task, alias, release)
+            with self.assertRaisesRegex(workspace.session_closeout.Invalid, "removed resource still exists"):
+                workspace.session_closeout.check(receipt)
+            self.cli("clean", task["task"], "--session", "test-session", "--apply", "--receipt", str(receipt))
+            self.assertFalse(alias.exists())
+            self.assertEqual(workspace.session_closeout.check(receipt), "complete")
+        else:
+            alias.write_text("separate entry", encoding="utf-8")
+            self.assertFalse(os.path.samefile(alias, path))
+            # Both files are owned scratch in this fixture; the receipt may
+            # correctly name either inventoried entry.
+            receipt = self.cleanup_receipt(task, alias, release)
+            self.cli("clean", task["task"], "--session", "test-session", "--apply", "--receipt", str(receipt))
+            self.assertFalse(alias.exists())
+            self.assertEqual(workspace.session_closeout.check(receipt), "complete")
 
     def test_malformed_prepared_cleanup_receipt_preserves_scratch(self):
         task = self.start()
