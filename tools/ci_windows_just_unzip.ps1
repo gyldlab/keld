@@ -1,6 +1,6 @@
 # Native Windows install of the exact reviewed just release; no ambient ZIP tool.
 param(
-    [Parameter(Mandatory)][ValidateSet('Install','Extract','Verify')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('Install','Extract','Verify', IgnoreCase = $false)][string]$Mode,
     [string]$InstalledPath,
     [string]$CargoBin
 )
@@ -56,7 +56,8 @@ if ($Mode -ceq 'Extract') {
     Require ($IsWindows -and -not $InstalledPath -and [bool]$CargoBin -and [bool]$env:RUNNER_TEMP) 'Windows installation only'
     $directory = Get-Item -LiteralPath $CargoBin -Force
     Require ($directory.PSIsContainer -and -not ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Cargo bin must be an existing real directory'
-    $root = Join-Path $env:RUNNER_TEMP 'keld-just-zip'
+    # Use fresh private inputs per attempt, including a retry on the same runner.
+    $root = Join-Path $env:RUNNER_TEMP ('keld-just-zip-' + [Guid]::NewGuid().ToString('N'))
     Require (-not (Test-Path -LiteralPath $root)) 'Installation path already exists'
     $null = New-Item -ItemType Directory -Path $root
     $archivePath = Join-Path $root 'tmp'
@@ -72,17 +73,27 @@ if ($Mode -ceq 'Extract') {
     Require ($controlExit -eq 0 -and ($results -join "`n") -ceq ($expectedResults -join "`n")) 'Pinned ZIP regression controls failed or incomplete'
     $bytes = Read-PinnedRegular (Join-Path $root 'just.exe') $ExeSize $ExeSha
     $expected = Join-Path $directory.FullName 'just.exe'
-    # A pre-existing exact binary can be reused. Never overwrite an unknown
-    # executable or follow a link. The post-install step verifies PATH too.
-    if (Test-Path -LiteralPath $expected) {
-        $null = Read-PinnedRegular $expected $ExeSize $ExeSha
-    } else {
-        $output = [IO.File]::Open($expected,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-        try { $output.Write($bytes,0,$bytes.Length); $output.Flush($true) } finally { $output.Dispose() }
+    # Reuse only a verified existing executable. When installing, stage in the
+    # same directory so publication is a rename, not a cross-volume copy.
+    if (-not (Test-Path -LiteralPath $expected)) {
+        $staged = Join-Path $directory.FullName ('.keld-just-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+        $output = [IO.File]::Open($staged,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try {
+            try { $output.Write($bytes,0,$bytes.Length); $output.Flush($true) } finally { $output.Dispose() }
+            $null = Read-PinnedRegular $staged $ExeSize $ExeSha
+            # Never replace a destination that appeared during staging.
+            [IO.File]::Move($staged,$expected,$false)
+        } catch {
+            $failure = $_
+            # This attempt exclusively created the staging file. Do not touch the destination.
+            try { [IO.File]::Delete($staged) }
+            catch { Write-Warning 'Could not remove this attempt''s staging file' -WarningAction Continue }
+            throw $failure
+        }
     }
     $null = Read-PinnedRegular $expected $ExeSize $ExeSha
     Write-Output "KELD_JUST_ZIP: installed pinned Windows executable"
-} else {
+} elseif ($Mode -ceq 'Verify') {
     Require ($IsWindows -and [bool]$InstalledPath -and [bool]$CargoBin) 'Windows installed verification only'
     $expected = Join-Path $CargoBin 'just.exe'
     if (-not $InstalledPath.EndsWith('.exe',[StringComparison]::OrdinalIgnoreCase)) { $InstalledPath += '.exe' }
@@ -91,4 +102,6 @@ if ($Mode -ceq 'Extract') {
     $version = & $expected --version
     Require ($LASTEXITCODE -eq 0 -and @($version).Count -eq 1 -and $version -ceq 'just 1.58.0') 'Wrong installed just version'
     Write-Output "KELD_JUST_ZIP: installed exact just 1.58.0 ($ExeSha)"
+} else {
+    throw 'Unsupported Windows just ZIP mode'
 }
