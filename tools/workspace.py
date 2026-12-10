@@ -80,14 +80,14 @@ def git(cwd, *args, check=True, env=None):
     return result
 
 
-def git_text(cwd, *args):
-    return git(cwd, *args).stdout.decode("utf-8").strip()
+def git_text(cwd, *args, env=None):
+    return git(cwd, *args, env=env).stdout.decode("utf-8").strip()
 
 
-def worktrees(cwd):
+def worktrees(cwd, *, env=None):
     records = []
     record = {}
-    for raw in git(cwd, "worktree", "list", "--porcelain", "-z").stdout.split(b"\0"):
+    for raw in git(cwd, "worktree", "list", "--porcelain", "-z", env=env).stdout.split(b"\0"):
         if not raw:
             if record:
                 records.append(record)
@@ -181,12 +181,12 @@ def check_namespace(ctx):
             "Linked checkout has a nested .keld-work. Preserve it and reconcile into the primary workspace.")
 
 
-def check_index(ctx):
+def check_index(ctx, *, env=None):
     check_namespace(ctx)
     for checkout in {ctx.primary, ctx.checkout}:
-        tracked = git(checkout, "ls-files", "-z", "--", DIRECTORY).stdout
+        tracked = git(checkout, "ls-files", "-z", "--", DIRECTORY, env=env).stdout
         require(not tracked, "Managed workspace content is tracked. Unstage/untrack .keld-work without deleting local data.")
-    ignored = git(ctx.primary, "check-ignore", "--quiet", "--no-index", "--", DIRECTORY + "/probe", check=False)
+    ignored = git(ctx.primary, "check-ignore", "--quiet", "--no-index", "--", DIRECTORY + "/probe", check=False, env=env)
     require(ignored.returncode == 0, "Primary .keld-work is not ignored. Add /.keld-work/ to the primary ignore rules before allocation.")
 
 
@@ -347,22 +347,22 @@ def require_task_owner(record, session, *, active=True):
             "Task belongs to another session or is released. Use the owning session; reconcile the tracker claim before transfer.")
 
 
-def validate_task_checkout(ctx, name, record, path):
+def validate_task_checkout(ctx, name, record, path, *, env=None):
     """Validate the existing Git checkout before or after record publication."""
-    matches = [item for item in worktrees(ctx.primary) if same(item.get("worktree", ""), path)]
+    matches = [item for item in worktrees(ctx.primary, env=env) if same(item.get("worktree", ""), path)]
     require(len(matches) == 1 and matches[0].get("branch") == "refs/heads/" + record["branch"] and
             "locked" not in matches[0] and "prunable" not in matches[0],
             f"Task worktree registration/branch is missing, locked or changed for {name}. "
             "Preserve its original record and reconcile its owning session before continuing.")
-    require(path.is_dir() and same(git_text(path, "rev-parse", "--show-toplevel"), path) and
-            same(git_text(path, "rev-parse", "--path-format=absolute", "--git-common-dir"), ctx.common),
+    require(path.is_dir() and same(git_text(path, "rev-parse", "--show-toplevel", env=env), path) and
+            same(git_text(path, "rev-parse", "--path-format=absolute", "--git-common-dir", env=env), ctx.common),
             "Task checkout resolves to a foreign repository. Preserve it and inspect registration.")
-    check_index(Context(path, ctx.primary, ctx.common))
+    check_index(Context(path, ctx.primary, ctx.common), env=env)
 
 
-def load_task(ctx, name, session=None, *, active=True):
+def load_task(ctx, name, session=None, *, active=True, env=None):
     record, path = task_record(ctx, name)
-    validate_task_checkout(ctx, name, record, path)
+    validate_task_checkout(ctx, name, record, path, env=env)
     if session is not None:
         require_task_owner(record, session, active=active)
     return record, path
@@ -379,16 +379,26 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
     require(re.fullmatch(r"[0-9a-f]{40}", expected_head), "Recovery requires the exact expected branch commit.")
     require(re.fullmatch(r"[0-9a-f]{64}", record_sha256), "Recovery requires the exact original record SHA-256.")
     admit_workspace_paths(ctx, session, name)
-    check_index(ctx)
+    require(os.environ.get("GIT_REPLACE_REF_BASE", "refs/replace/") == "refs/replace/",
+            "Git replacement refs namespace override is unsupported for recovery. Preserve refs and reconcile the object view first.")
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0",
+               GIT_NO_REPLACE_OBJECTS="1", GIT_REPLACE_REF_BASE="refs/replace/")
+    check_index(ctx, env=env)
     metadata = ctx.root / "worktrees" / (name + ".json")
-    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
     # Older Git versions can silently ignore an unknown environment variable.
     # Require the documented capability before claiming a local-only preview.
     local_objects = git(ctx.primary, "--no-lazy-fetch", "--version", check=False, env=env)
     require(local_objects.returncode == 0,
             "Recovery requires Git with --no-lazy-fetch support (2.45 or later). Upgrade Git before recovering a checkout.")
 
+    def require_original_objects():
+        # Git replacement refs can substitute another tree while retaining the
+        # reviewed commit SHA. Never change that repository's refs for recovery.
+        require(not git(ctx.primary, "replace", "--list", env=env).stdout,
+                "Git replacement refs make the original checkout ambiguous. Preserve them and reconcile the object view before recovery.")
+
     def plan():
+        require_original_objects()
         record, path = task_record(ctx, name)
         require_task_owner(record, session)
         require(hashlib.sha256(metadata.read_bytes()).hexdigest() == record_sha256,
@@ -396,13 +406,13 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
         ref = "refs/heads/" + record["branch"]
         tip = git(ctx.primary, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}", env=env).stdout.decode("ascii").strip()
         require(tip == expected_head, "Task branch changed since review. Preserve its current tip and reconcile.")
-        registrations = worktrees(ctx.primary)
+        registrations = worktrees(ctx.primary, env=env)
         if os.path.lexists(path):
-            restored, actual = load_task(ctx, name, session)
+            restored, actual = load_task(ctx, name, session, env=env)
             require(restored == record and same(actual, path), "Existing checkout identity changed. Preserve it.")
             require(hashlib.sha256(metadata.read_bytes()).hexdigest() == record_sha256 and
-                    git_text(path, "rev-parse", "HEAD") == expected_head and
-                    git_text(ctx.primary, "rev-parse", ref) == expected_head and
+                    git_text(path, "rev-parse", "HEAD", env=env) == expected_head and
+                    git_text(ctx.primary, "rev-parse", ref, env=env) == expected_head and
                     not git(path, "status", "--porcelain", "-z", env=env).stdout,
                     "Existing checkout is changed or dirty. Preserve it; recovery cannot replace existing work.")
             return record, path, "already-registered", 0
@@ -432,21 +442,25 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
         require(not os.path.lexists(safe_path(metadata.with_suffix(".lock"))) and
                 not os.path.lexists(safe_path(ctx.root / "reference.lock")),
                 "Workspace operation is active. Wait for its owner before recovery.")
-        return result(*plan())
+        planned = plan()
+        require_original_objects()
+        return result(*planned)
     with task_lock(ctx, name):
         record, path, state, total = plan()
         if state == "already-registered":
+            require_original_objects()
             return result(record, path, state, total)
         # Use the existing branch, never create or move a ref. Git refuses existing
         # registrations; failed/partial additions must be inspected, not rolled back.
         git(ctx.primary, "worktree", "add", "--no-guess-remote", str(path), record["branch"], env=env)
-        restored, actual = load_task(ctx, name, session)
+        restored, actual = load_task(ctx, name, session, env=env)
         require(restored == record and same(actual, path) and
                 hashlib.sha256(metadata.read_bytes()).hexdigest() == record_sha256 and
-                git_text(path, "rev-parse", "HEAD") == expected_head and
-                git_text(ctx.primary, "rev-parse", "refs/heads/" + record["branch"]) == expected_head and
+                git_text(path, "rev-parse", "HEAD", env=env) == expected_head and
+                git_text(ctx.primary, "rev-parse", "refs/heads/" + record["branch"], env=env) == expected_head and
                 not git(path, "status", "--porcelain", "-z", env=env).stdout,
                 "Recovery is incomplete or identity changed. Preserve the checkout, record and branch for inspection.")
+        require_original_objects()
         return result(record, path, "restored-original-checkout", total)
 
 
@@ -720,6 +734,47 @@ def receipt_retained_paths(value):
             yield from receipt_retained_paths(nested)
 
 
+def refuse_registered_scratch_overlap(ctx, targets):
+    """Protect Git-registered roots even if their checkout markers are missing."""
+    if not targets:
+        return
+    registrations = worktrees(ctx.primary)
+    require(registrations and "bare" not in registrations[0] and
+            "worktree" in registrations[0] and same(registrations[0]["worktree"], ctx.primary),
+            "Primary worktree registration changed. Preserve scratch and reconcile Git metadata.")
+
+    def ancestry(path):
+        path = Path(path)
+        require(path.is_absolute(), "Unknown Git worktree path. Preserve scratch and reconcile Git metadata.")
+        try:
+            physical = path.resolve(strict=True)
+            require(physical.is_dir(), f"Worktree or scratch directory unavailable: {path}. Preserve scratch.")
+            # Use directory identities, not spelling, to cover aliases and
+            # case-insensitive filesystems without following a deletion target.
+            identities = []
+            for ancestor in (physical, *physical.parents):
+                info = ancestor.stat()
+                identities.append((info.st_dev, info.st_ino))
+            return identities
+        except (OSError, RuntimeError) as error:
+            raise WorkspaceError(f"Cannot resolve worktree or scratch directory: {path}. Preserve scratch and reconcile Git metadata.") from error
+
+    primary = ancestry(ctx.primary)[0]
+    scratch = [(target, ancestry(target)) for target in targets]
+    for _, ancestors in scratch:
+        require(primary in ancestors[1:],
+                "Scratch is not strictly inside the primary workspace. Preserve it and reconcile its ownership.")
+    # The first (primary) registration is the intentional containing root.
+    # Every other registered root must be physically disjoint from scratch.
+    for registration in registrations[1:]:
+        require("worktree" in registration, "Unknown Git worktree registration. Preserve scratch and reconcile Git metadata.")
+        root = Path(registration["worktree"])
+        ancestors = ancestry(root)
+        for target, target_ancestors in scratch:
+            require(ancestors[0] not in target_ancestors and target_ancestors[0] not in ancestors,
+                    f"Git registered worktree overlaps scratch: {root} and {target}. Preserve both for inspection.")
+
+
 def clean(ctx, name, session, apply, receipt=None):
     admit_workspace_paths(ctx, session, name)
     check_index(ctx)
@@ -759,6 +814,7 @@ def clean(ctx, name, session, apply, receipt=None):
             for evidence in [receipt_path, *receipt_retained_paths(receipt_value)]:
                 require(not any(evidence.resolve().is_relative_to(target.resolve()) for target in targets),
                         f"Scratch is referenced by closeout evidence: {evidence}. Preserve it and archive/rewrite the evidence first.")
+        refuse_registered_scratch_overlap(ctx, targets)
         nodes = [node for target in targets for node in safe_disposable_tree(target)]
         byte_count = sum(path.stat().st_size for path, _, _, directory in nodes if not directory)
         plan = dict(task=name, session=session, applied=apply, targets=[str(target) for target in targets],
@@ -774,6 +830,7 @@ def clean(ctx, name, session, apply, receipt=None):
                 result["removed"].append(str(path))
                 write_record(result_file, result)
             try:
+                refuse_registered_scratch_overlap(ctx, targets)
                 remove_disposable_tree(nodes, recorded)
                 require(session_closeout.check(cleanup_receipt_path) == "complete",
                         "Cleanup receipt is not complete after deletion. Record an explicit handoff; scratch removal is not a successful cleanup.")
