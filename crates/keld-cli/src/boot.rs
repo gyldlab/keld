@@ -415,7 +415,6 @@ impl ProjectSourceRoot {
         let mut retained_parents = Vec::with_capacity(parents.len());
         // The root and every opened ancestor omit FILE_SHARE_DELETE, so their
         // names cannot be replaced while the next component is selected.
-        let _root_guard = &self.root;
         for component in parents {
             path.push(*component);
             let directory = match OpenOptions::new()
