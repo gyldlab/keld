@@ -262,16 +262,32 @@ fn report_public_launch_witness(evidence: &LaunchEvidence) {
     );
 }
 
-// The same function called by the product fixture must emit only fixed labels
-// and counts, even when it receives plausible private native observations.
+// Do not include captured Host output or raw observer reports in CI diagnostics.
+fn report_public_quit_diagnostics(launch: usize, evidence: &LaunchEvidence, output: &Output) {
+    eprintln!(
+        "KELD_KEL140_PUBLIC_DIAGNOSTICS launch={launch} report_count={} host_exit_success={}",
+        evidence.reports.len(),
+        output.status.success(),
+    );
+}
+
+// Exercise both reporters used by the product fixture with synthetic data.
 // The child is bounded/reaped by the existing original Host-test wait owner.
 #[test]
 fn public_launch_witness_private_data_never_reaches_stderr() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
     const CHILD_ENV: &str = "KELD_KEL140_PRIVACY_WITNESS_CHILD";
     const CHILD_MARKER: &str = "KELD_KEL140_PRIVACY_WITNESS_CHILD_ENTERED";
-    const SAFE_LINE: &str = "KELD_KEL140_PUBLIC_WITNESS stage=pre_quit_observed reports=1 windows=1 family_attested=true";
+    const SAFE_RECORDS: &str = concat!(
+        "KELD_KEL140_PUBLIC_WITNESS stage=pre_quit_observed reports=1 windows=2 family_attested=true\n",
+        "KELD_KEL140_PUBLIC_WITNESS stage=pre_quit_observed reports=1 windows=2 family_attested=false\n",
+        "KELD_KEL140_PUBLIC_DIAGNOSTICS launch=7 report_count=1 host_exit_success=true\n",
+        "KELD_KEL140_PUBLIC_DIAGNOSTICS launch=8 report_count=1 host_exit_success=false",
+    );
     if matches!(std::env::var(CHILD_ENV).as_deref(), Ok("1")) {
-        let evidence = LaunchEvidence {
+        let mut evidence = LaunchEvidence {
             reports: vec![json!({
                 "phase": "page-ready",
                 "endpoint": "unix:///tmp/keld-witness-secret-root-DO_NOT_LOG/private.sock",
@@ -283,10 +299,21 @@ fn public_launch_witness_private_data_never_reaches_stderr() {
                 descendant: 318_276_465,
                 guardian: 315_928_374,
             }),
-            window: vec![314_159_265],
+            window: vec![314_159_265, 271_828_182],
             ..LaunchEvidence::default()
         };
         report_public_launch_witness(&evidence);
+        evidence.family = None;
+        report_public_launch_witness(&evidence);
+
+        let mut host_output = Output {
+            status: ExitStatus::from_raw(0),
+            stdout: b"DO_NOT_LOG_HOST_STDOUT".to_vec(),
+            stderr: b"DO_NOT_LOG_HOST_STDERR".to_vec(),
+        };
+        report_public_quit_diagnostics(7, &evidence, &host_output);
+        host_output.status = ExitStatus::from_raw(1 << 8);
+        report_public_quit_diagnostics(8, &evidence, &host_output);
         println!("{CHILD_MARKER}");
         return;
     }
@@ -318,7 +345,7 @@ fn public_launch_witness_private_data_never_reaches_stderr() {
     // sentinel and OS identifiers when this leak regression deliberately REDs.
     // Keep the failure message fixed and never format the actual payload.
     assert!(
-        stderr.trim() == SAFE_LINE,
+        stderr.trim() == SAFE_RECORDS,
         "native privacy witness emitted a nonconforming stderr record"
     );
     for private in [
@@ -326,13 +353,16 @@ fn public_launch_witness_private_data_never_reaches_stderr() {
         "318276465",
         "315928374",
         "314159265",
+        "271828182",
         "/tmp/keld-witness-secret-root-DO_NOT_LOG",
         "https://private-witness.invalid/DO_NOT_LOG_TOKEN",
         "DO_NOT_LOG_DOCUMENT_NONCE",
+        "DO_NOT_LOG_HOST_STDOUT",
+        "DO_NOT_LOG_HOST_STDERR",
     ] {
         assert!(
-            !stderr.contains(private),
-            "native witness stderr revealed a private source field"
+            !stderr.contains(private) && !stdout.contains(private),
+            "native witness output revealed a private source field"
         );
     }
 
@@ -361,9 +391,38 @@ fn public_launch_witness_private_data_never_reaches_stderr() {
         .split_once("\n    if observation_result.is_err() {")
         .expect("pre-Quit observation boundary")
         .0;
+    assert_eq!(
+        pre_quit
+            .matches("report_public_launch_witness(&evidence);")
+            .count(),
+        1,
+        "the privacy-checked reporter must run before releasing Quit"
+    );
     assert!(
         !pre_quit.contains("eprintln!("),
         "no pre-Quit inline diagnostic may bypass the checked reporter"
+    );
+
+    let post_wait = body
+        .split_once("\n    let output = wait_public_host_with_phase(")
+        .expect("post-Quit Host wait")
+        .1
+        .split_once("\n    if let Err(failure) = observation_result {")
+        .expect("first-failure propagation boundary")
+        .0;
+    let diagnostics_call = "report_public_quit_diagnostics(launch, &evidence, &output);";
+    assert_eq!(
+        body.matches(diagnostics_call).count(),
+        1,
+        "launch must call the privacy-checked diagnostics exactly once"
+    );
+    assert!(
+        post_wait.contains(diagnostics_call) && !post_wait.contains("eprintln!("),
+        "post-wait diagnostics must use the privacy-checked reporter"
+    );
+    assert!(
+        !body.contains("KELD_KEL140_PUBLIC_DIAGNOSTICS"),
+        "no inline post-wait diagnostic may bypass the checked reporter"
     );
 }
 
@@ -446,12 +505,7 @@ fn run_launch_with_causal_receipt(
         observation_result.is_ok(),
         body_receipt.as_deref_mut(),
     );
-    // CI diagnostics must never serialize private observer reports or Host output.
-    eprintln!(
-        "KELD_KEL140_PUBLIC_DIAGNOSTICS launch={launch} report_count={} host_exit_success={}",
-        evidence.reports.len(),
-        output.status.success(),
-    );
+    report_public_quit_diagnostics(launch, &evidence, &output);
     if let Err(failure) = observation_result {
         resume_unwind(failure);
     }
