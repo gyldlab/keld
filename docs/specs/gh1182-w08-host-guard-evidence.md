@@ -49,8 +49,9 @@ Non-goals:
 
 - **Given:** A Host producer emits one bounded observation for an admitted attempt.
 - **When:** The independent receiver records receipt and the actual consumer records consumption.
-- **Then:** All records bind one Host image, Bun runtime, attempt, run, interface, and role generation. They share one observation sequence and bind its observation time.
-  Existing Host admission owns these values. A caller or renderer cannot choose them.
+- **Then:** All records bind one Host image, Bun runtime, attempt, run, interface, and role generation. One Host producer assigns each observation sequence and records its observation time.
+  The receiver and consumer preserve that sequence and validate it in their own stage.
+  Existing Host admission owns the attempt facts. A caller or renderer cannot choose them.
 - **Negative control:**
   - **Single fault:** Change only the receiver's attempt or generation binding.
   - **At-risk precondition:** Producer and consumer evidence otherwise matches.
@@ -58,13 +59,14 @@ Non-goals:
 
 ### AC-3: Receiver and consumer evidence are independent
 
-- **Given:** The source producer and candidate receiver are identified.
-- **When:** A receiver accepts a record and the owning consumer processes the same generation.
-- **Then:** The evidence shows separate producer, receiver, and consumer observations. The receiver has its own attributable receipt. The consumer records the actual matching-generation outcome. A producer acknowledgement alone does not pass this criterion.
+- **Given:** The source producer, independent receiver, and actual consumer are identified.
+- **When:** The receiver records receipt and the consumer consumes that observation in the matching generation.
+- **Then:** The evidence proves separate production, independently attributable receipt, and actual consumption.
+  The consumer records the matching-generation outcome. A producer acknowledgement alone does not pass this criterion.
 - **Negative control:**
-  - **Single fault:** Remove the independent consumer observation while preserving producer and receiver records.
-  - **At-risk precondition:** Both earlier stages have valid identities and timestamps.
-  - **Expected RED:** A04 remains UNKNOWN and the report cannot claim consumption.
+  - **Single fault:** Remove only the receiver's independent attribution.
+  - **At-risk precondition:** Producer, receiver, and consumer records remain present and otherwise valid.
+  - **Expected RED:** A04 remains UNKNOWN. The report cannot infer independent receipt from the remaining records.
 
 ### AC-4: Observation uses an existing measured cold schedule and fixed budgets
 
@@ -72,24 +74,24 @@ Non-goals:
 - **When:** The reporter observes one admitted attempt.
 - **Then:** Observation starts at validated attempt admission. It uses one qualified monotonic clock domain and measured cadence.
   It adds no timer or poll loop. It adds no catch-up, retry, or product deadline.
-  The attempt owner binds the original cutoff to that clock domain and epoch.
-  The reporter and receiver compare timestamps only within that domain.
-  A different receiver clock requires an owner-approved, bounded, measured mapping.
+  The attempt owner binds the validated admission start and original cutoff to that clock domain and epoch.
+  All three stages compare timestamps in that domain.
+  A different clock requires an owner-approved, bounded, measured mapping.
   Missing, ambiguous, expired, or out-of-error-bound mapping makes evidence UNKNOWN.
-  It stops at the earliest original cutoff, attempt termination, revocation, refusal, or budget exhaustion.
+  New observation admission stops at the attempt evidence end (D-3a) or budget exhaustion, whichever occurs first.
   At most 66 opportunities are allowed, including the initial sample.
   The limits remain 64 retained slots, 66 frames, 887 bytes, and at most 66 opportunities. The 887-byte accounting scope remains UNKNOWN. No byte-budget pass is valid until its owner defines that scope.
   Overflow or truncation marks evidence incomplete. It cannot extend the attempt.
 - **Negative control:**
-  - **Single fault:** Omit terminal cost from the applicable frame or owner-selected byte accounting.
-  - **At-risk precondition:** The attempt approaches its slot, frame, opportunity, or owner-selected byte limit.
-  - **Expected RED:** The verifier rejects the over-budget composition. No observation or terminal record exceeds any aggregate ceiling.
+  - **Single fault:** Omit only the terminal frame from the frame count.
+  - **At-risk precondition:** The prefix fits all limits. Adding the terminal crosses only the 66-frame limit.
+  - **Expected RED:** The control fails if the verifier accepts the over-budget composition.
 
 ### AC-5: Mismatch, duplication, lateness, and reordering never produce a pass
 
 - **Given:** A bounded set of producer, receiver, and consumer records is available.
 - **When:** An independent verifier correlates them.
-- **Then:** The verifier rejects wrong run, attempt, Host image, Bun runtime, interface, or generation. It also rejects post-cutoff, late, missing, or out-of-order evidence.
+- **Then:** The verifier rejects wrong run, attempt, Host image, Bun runtime, interface, or generation. It rejects evidence before validated admission or after the attempt evidence end, and rejects missing or out-of-order evidence.
   It rejects a repeated observation sequence within a single stage of the attempt. Matching observations share their sequence across stages.
   It never repairs identity from a PID, display name, caller label, or log text.
 - **Negative control:**
@@ -115,15 +117,18 @@ Non-goals:
 - **Then:** The tuple carries the exact runtime identity supplied by B2. It includes the canonical selected executable identity, measured executable digest, and pinned runtime version. The existing Host supervisor binds these facts to the spawned child and generation. Child-reported version text alone is not proof.
   W08 consumes B2's runtime evidence. W08 does not create a signature, publisher, trust pin, or new authenticity claim. Missing or ambiguous B2 identity makes the attempt UNKNOWN and blocks adoption.
 - **Negative control:**
-  - **Single fault:** Swap only the selected Bun executable or its measured digest between otherwise matching attempts.
-  - **At-risk precondition:** Host, attempt, run, interface, and generation identities match.
+  - **Single fault:** Change only the measured Bun executable digest in the receiver record.
+  - **At-risk precondition:** All three stages bind the same valid attempt. Every other identity field matches.
   - **Expected RED:** The verifier rejects the runtime mismatch. It cannot accept child-reported version text as a substitute.
 
 ### AC-8: All stages use a comparable monotonic clock
 
-- **Given:** The Host attempt owner provides the selected monotonic clock and original cutoff.
+- **Given:** The Host attempt owner provides the selected monotonic clock, validated admission start, and original cutoff.
 - **When:** Producer, receiver, and consumer evidence is correlated.
-- **Then:** Every timestamp identifies its clock domain and epoch. Every cutoff uses the same domain and epoch. A different domain requires a bounded, measured mapping to the attempt domain. The mapping includes its identity, validity interval, and maximum error. Uncertain ordering makes evidence UNKNOWN. No wall clock, guessed offset, or new timer can qualify a record.
+- **Then:** Every timestamp identifies its clock domain and epoch. Every cutoff uses the same domain and epoch. A different domain requires a bounded, measured mapping to the attempt domain. The mapping includes its identity, validity interval, and maximum error.
+  The verifier proves production, receipt, and actual consumption in that order within the same validated attempt window.
+  It applies the attempt evidence end in D-3a. Uncertain timing or ordering makes evidence UNKNOWN.
+  No wall clock, guessed offset, or new timer can qualify a record.
 - **Negative control:**
   - **Single fault:** Change only the receiver clock epoch or invalidate its mapping.
   - **At-risk precondition:** All record identities match and the source timestamp precedes cutoff.
@@ -157,11 +162,11 @@ If no existing seam meets AC-1 through AC-3, the KEL-96 owner MUST record NO-REU
 
 ### D-2: Separate the three evidence owners
 
-The Host owner controls the producer and its immutable attempt context. The producer reports only facts already available at the selected source seam.
+The Host owner controls the producer and its immutable attempt context. The producer alone issues the observation sequence. It reports only facts already available at the selected source seam.
 
-The independent receiver owns receipt time, sequence validation, bounded storage, and its own identity. It MUST NOT mint Host identity or Guard authority.
+The independent receiver owns receipt time, bounded storage, and its own identity. It validates and preserves the producer's sequence. It MUST NOT mint Host identity or Guard authority.
 
-The actual consumer owner records whether the matching generation consumed the observation. The consumer evidence MUST identify the receiver record and its own generation context.
+The actual consumer owner records whether the matching generation consumed the observation. It validates and preserves the producer's sequence. Consumer evidence MUST identify the receiver record and its own generation context.
 
 An independent verifier correlates the three records. The verifier MUST preserve unknown and missing fields. It MUST NOT infer consumption from delivery, or delivery from production.
 
@@ -177,7 +182,7 @@ Each record MUST bind the shared attempt and observation fields below. The recei
 | Bun runtime identity | B2 runtime owner and Host supervisor | Exact selected canonical executable identity, measured executable digest, and pinned version for this attempt |
 | Interface identity | KEL-96 owner | Exact approved source/receiver contract identity |
 | Role generation | Existing authenticated generation owner | Host-authenticated generation; never caller-selected |
-| Sequence | Producer and receiver | Shared across the three stages for one observation; strictly increasing per stage within an attempt |
+| Sequence | Producer issues; receiver and consumer preserve and validate | One sequence per observation; strictly increasing per stage within an attempt |
 | Clock domain and epoch | Existing Host attempt/clock owner | Qualified monotonic source and epoch for observation and cutoff |
 | Observation time | Existing Host monotonic clock owner | Timestamp from the selected existing schedule in the bound domain |
 | Receive time | Independent receiver | Receipt time in that domain or through a bounded measured mapping |
@@ -189,11 +194,15 @@ B2 owns the selected runtime evidence and its admission semantics. W08 MUST cons
 
 ### D-3a: Use one comparable monotonic clock and owner-defined cutoff
 
-The KEL-96 attempt owner MUST name the monotonic clock source, domain, epoch, start, and original cutoff. The same qualified clock MUST timestamp producer observation, receiver receipt, and consumer receipt where the platform permits it.
+The KEL-96 attempt owner MUST name the monotonic clock source, domain, epoch, validated admission start, and original cutoff.
+The same qualified clock MUST timestamp actual production, receipt, and consumption where the platform permits it.
+The verifier MUST prove that all three occurred in order within the same validated attempt window.
+That window starts at validated admission. It ends at the earliest applicable original cutoff, attempt termination, revocation, or refusal. Budget exhaustion stops new observation admission under D-4; by itself it does not end the window for already reserved stages.
 
-A stage with another monotonic domain MUST supply a bounded, measured mapping. The mapping MUST target the selected attempt domain. The record MUST bind mapping identity, calibration evidence, validity interval, and maximum error. The verifier MUST include that error when checking each stage against the cutoff.
+A stage with another monotonic domain MUST supply a bounded, measured mapping. The mapping MUST target the selected attempt domain. The record MUST bind mapping identity, calibration evidence, validity interval, and maximum error. The verifier MUST include that error when checking each stage's ordering and window membership.
 
-No wall-clock conversion, guessed offset, unmeasured calibration, or fresh timer can make incomparable timestamps valid. A missing, stale, ambiguous, or out-of-bound mapping makes the evidence UNKNOWN and blocks adoption. The verifier MUST refuse a timestamp that may fall after cutoff under the mapping error. Its timeliness remains UNKNOWN. The original product cutoff remains authoritative.
+No wall-clock conversion, guessed offset, unmeasured calibration, or fresh timer can make incomparable timestamps valid. A missing, stale, ambiguous, or out-of-bound mapping makes the evidence UNKNOWN and blocks adoption. The verifier MUST withhold a pass unless the existing boundary rules prove each stage timely and in order.
+Equal clock readings alone do not prove order or eligibility. Uncertain timing leaves evidence UNKNOWN. The original product cutoff remains authoritative.
 
 ### D-4: Preserve combined bounded observation and existing scheduling
 
@@ -209,6 +218,8 @@ It MUST define the exact byte-accounting scope for the 887-byte ceiling. It MUST
 Each observation admission MUST reserve all applicable resources atomically.
 These resources are retained slots, frames, opportunities, and bytes at the selected accounting scope.
 A record is refused when any applicable limit would be exceeded.
+A valid final admission may fill a limit. Exhaustion bars further admissions; it does not retroactively invalidate that record.
+The final record's reserved stages still need independent, ordered, in-window evidence. This does not extend the attempt evidence window or reopen admission.
 A partial reservation MUST roll back without an observation. Terminal output consumes a frame.
 Terminal bytes count under the owner-selected byte scope. If a limit cannot fit, evidence remains incomplete.
 It MUST NOT exceed a limit to report exhaustion. No byte-scope choice is inferred here.
@@ -221,7 +232,7 @@ The source owner must record them. No new cap or allowance is inferred here.
 
 The owner MUST measure the existing cold scheduling cadence on the exact supported Windows build. The measurement must bind the source commit, Host image, schedule, sample count, and raw observations. A synthetic clock or a model cannot qualify the Windows cadence.
 
-Sampling MUST use the selected existing cold scheduling opportunity. It MUST NOT add a timer, poll loop, catch-up, retry, or wait on the product path. It MUST stop on the earliest original cutoff, termination, revocation, refusal, or aggregate budget exhaustion.
+Sampling MUST use the selected existing cold scheduling opportunity. It MUST NOT add a timer, poll loop, catch-up, retry, or wait on the product path. New observation admission MUST stop at the attempt evidence end (D-3a) or aggregate budget exhaustion, whichever occurs first.
 
 Required combined-boundary tests MUST exhaust each resource alone and in combination.
 Tests MUST combine the final retained slot and final opportunity. Tests MUST combine the frame ceiling with terminal output.
@@ -288,12 +299,21 @@ Required controls include:
 
 - Matched producer, receiver, and consumer records for one attempt and generation.
 - Wrong run, attempt, Host image, selected Bun executable, runtime digest, runtime version, interface, and generation, each changed alone.
+  Change runtime evidence in one stage of the same valid attempt; keep every other identity field unchanged.
 - Different clock domains, stale mapping, mapping error that overlaps cutoff, missing cutoff owner, and evidence after cutoff, termination, revocation, or refusal.
 - Missing receiver, missing consumer, delayed receiver, duplicate sequence within one stage, and out-of-order sequence.
+- Keep otherwise present producer, receiver, and consumer records but remove independent receiver attribution. A04 stays UNKNOWN.
+- Place the complete ordered, matching chain before validated admission. Its pre-admission consumption MUST NOT pass.
+- Move only consumption after revocation. Keep valid production and receipt before revocation and the original cutoff later.
+  The post-revocation consumption MUST NOT pass.
 - Zero, 64, and 65 retained slots. Test 66 and 67 frames and opportunities.
 - Test 887 and 888 bytes at the owner-selected accounting scope. Include terminal bytes when that scope requires them.
 - Combined exhaustion of slots, frames, opportunities, and the owner-selected byte scope.
 - Always count terminal frames. Include terminal bytes as required by the owner-selected byte scope.
+  Use a valid prefix where adding the terminal crosses only the frame ceiling.
+  Where terminal bytes count, test a separate byte-only crossing with all other limits fitting.
+- Let a valid admission exactly fill a limit in the combined ledger. Count the terminal frame and any terminal bytes required by the owner-selected scope.
+  Observe that record's independently attributable receipt and actual consumption after exhaustion and before the attempt evidence end. The record remains eligible. Then prove that a later record cannot reserve exhausted capacity.
 - Receiver loss and diagnostic overflow while the normal product lifecycle continues unchanged.
 - A second run using the same source but a new attempt and generation; no cross-run correlation is accepted.
 
