@@ -170,6 +170,26 @@ fn pid(report: &Value, field: &str) -> SmokeResult<u32> {
     Ok(pid)
 }
 
+const AUTH_QUIT_RECEIPT_ANCHOR: &str =
+    "console.error(\"KELD_KEL89_PUBLIC_QUIT_REQUEST \" + smokeCase);";
+
+fn with_auth_quit_body_receipt(body: &str, port: u16, token: &str) -> SmokeResult<String> {
+    require(
+        body.matches(AUTH_QUIT_RECEIPT_ANCHOR).count() == 1,
+        "unique real post-body Bun callsite",
+    )?;
+    let verified = format!(
+        r#"const nativeQuitReceipt = await fetch("http://127.0.0.1:{port}/keld-body-verified/{token}");
+if (!nativeQuitReceipt.ok || await nativeQuitReceipt.text() !== "ack") throw new Error("native Quit body receipt refused");
+"#
+    );
+    Ok(body.replacen(
+        AUTH_QUIT_RECEIPT_ANCHOR,
+        &format!("{verified}{AUTH_QUIT_RECEIPT_ANCHOR}"),
+        1,
+    ))
+}
+
 struct Project {
     root: PathBuf,
     policy_digest: String,
@@ -197,21 +217,9 @@ impl Project {
             .replace("__PORT__", &port.to_string())
             .replace("__CASE__", &serde_json::to_string(case.name)?);
         if let Some(receipt) = native_receipt {
-            // Only the new opt-in selector adds an independent native ACK.
+            // Only the separately named body-receipt test adds a native ACK.
             // The original four-case fixture remains byte-for-byte unchanged.
-            let anchor = "console.error(\"KELD_KEL89_PUBLIC_QUIT_REQUEST \" + smokeCase);";
-            require(
-                body.matches(anchor).count() == 1,
-                "unique real post-body Bun callsite",
-            )?;
-            let verified = format!(
-                r#"const nativeQuitReceipt = await fetch("http://127.0.0.1:{}/keld-body-verified/{}");
-if (!nativeQuitReceipt.ok || await nativeQuitReceipt.text() !== "ack") throw new Error("native Quit body receipt refused");
-"#,
-                receipt.port(),
-                receipt.token(),
-            );
-            body = body.replacen(anchor, &format!("{verified}{anchor}"), 1);
+            body = with_auth_quit_body_receipt(&body, receipt.port(), receipt.token())?;
         }
         require(
             !body.contains("WorkerLink") && !body.contains("invokeAuth"),
@@ -563,6 +571,14 @@ fn observed_auth_family(app_ready: &Value, cli_pid: u32) -> SmokeResult<[u32; 4]
     Ok([host, guardian, bun, descendant])
 }
 
+fn write_launch_status(project_root: &Path, status: &Value) -> SmokeResult<()> {
+    fs::write(
+        project_root.join("launch-status.json"),
+        serde_json::to_vec_pretty(status)?,
+    )?;
+    Ok(())
+}
+
 fn run_case(
     parent: &Path,
     repo: &Path,
@@ -580,6 +596,7 @@ struct AuthQuitProof<'a> {
     output: &'a std::process::Output,
     observation: &'a Observation,
     native_receipt: Option<&'a QuitBodyReceipt>,
+    quit_receipt_deadline: Instant,
     lineage: [u32; 5],
     host_image: &'a Path,
     session_dir: &'a Path,
@@ -601,10 +618,8 @@ fn verify_auth_product_quit_cleanup(
         require(
             proof
                 .observation
-                .quit_progress
-                .load(std::sync::atomic::Ordering::Acquire)
-                == 2,
-            "native Bun receipt cannot substitute for actual observer /quit GET and response",
+                .wait_for_quit_get_reply(proof.quit_receipt_deadline),
+            "native Bun receipt cannot substitute for an actual observer reply to GET /quit",
         )?;
         receipt.assert_verified();
     }
@@ -618,16 +633,6 @@ fn verify_auth_product_quit_cleanup(
         proof.with_graphics,
     )?;
     Ok(exits)
-}
-
-fn write_starting_cli_status(root: &Path, case: &Case) -> SmokeResult<()> {
-    fs::write(
-        root.join("launch-status.json"),
-        serde_json::to_vec_pretty(&json!({
-            "status":"starting-cli", "case":case.name,
-        }))?,
-    )?;
-    Ok(())
 }
 
 fn run_case_with_body_receipt(
@@ -650,7 +655,10 @@ fn run_case_with_body_receipt(
     let mut window = census.map(|path| NativeWindowObserver::arm_for_title(path, TITLE));
     let stdout = fs::File::create(project.root.join("cli.stdout"))?;
     let stderr = fs::File::create(project.root.join("cli.stderr"))?;
-    write_starting_cli_status(&project.root, case)?;
+    write_launch_status(
+        &project.root,
+        &json!({"status":"starting-cli", "case":case.name}),
+    )?;
     let cli_child = Command::new(cli)
         .arg("dev")
         .current_dir(&project.root)
@@ -663,15 +671,14 @@ fn run_case_with_body_receipt(
         .spawn()?;
     let cli_pid = cli_child.id();
     let mut cleanup = ShippingLaunchCleanup::new(cli_child);
-    fs::write(
-        project.root.join("launch-status.json"),
-        serde_json::to_vec_pretty(&json!({
-            "status":"cli-spawned", "case":case.name, "cliPid":cli_pid,
-        }))?,
+    write_launch_status(
+        &project.root,
+        &json!({"status":"cli-spawned", "case":case.name, "cliPid":cli_pid}),
     )?;
     let (app_ready, page_ready, result, journal) = await_phases(&observation, &project.root, case)?;
     let [host, guardian, bun, descendant] = observed_auth_family(&app_ready, cli_pid)?;
     cleanup.record_authenticated_groups(process_group(host), process_group(bun));
+    cleanup.record_authenticated_members(guardian, descendant);
     let host_image = process_image_path(host);
     let boot = project.verify_stock_stage(&host_image, host_source, case)?;
     let windows = window.as_mut().map_or_else(Vec::new, |window| {
@@ -702,7 +709,7 @@ fn run_case_with_body_receipt(
     ];
     observation.quit.send(())?;
     let cli_child = cleanup.cli.take().ok_or("missing retained CLI owner")?;
-    let output = wait_for_auth_cli_quit(
+    let (output, quit_receipt_deadline) = wait_for_auth_cli_quit(
         cli_child,
         &observation,
         &project.root,
@@ -716,6 +723,7 @@ fn run_case_with_body_receipt(
             output: &output,
             observation: &observation,
             native_receipt: native_receipt.as_deref(),
+            quit_receipt_deadline,
             lineage: [cli_pid, host, guardian, bun, descendant],
             host_image: &host_image,
             session_dir: &session_dir,
