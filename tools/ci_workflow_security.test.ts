@@ -24,6 +24,7 @@ import {
   checkPullRequestTargetWorkflow,
   checkWindowsMediaOracle,
   checkWindowsJustExtractor,
+  checkWindowsJustControls,
   checkWorkflowSecurity,
   checkRustToolchainPins,
   checkPythonToolchainPin,
@@ -3622,6 +3623,16 @@ test("Windows just ZIP extractor matches its exact reviewed bytes", () => {
     checkWindowsJustExtractor(
       Buffer.concat([source, Buffer.from("\n# drift")]),
     ),
+  ).toThrow("reviewed SHA-256 owner");
+});
+
+test("Windows just ZIP regression controls match their reviewed bytes", () => {
+  const source = readFileSync(
+    join(import.meta.dir, "ci_windows_just_unzip.test.ps1"),
+  );
+  expect(() => checkWindowsJustControls(source)).not.toThrow();
+  expect(() =>
+    checkWindowsJustControls(Buffer.concat([source, Buffer.from("\n# drift")])),
   ).toThrow("reviewed SHA-256 owner");
 });
 

@@ -25,13 +25,26 @@ export function checkWindowsMediaOracle(source: Uint8Array): void {
 
 const windowsJustExtractor = "tools/ci_windows_just_unzip.ps1";
 const windowsJustExtractorSha256 =
-  "549cd056ed7084f75505f9e543bf964deea778c44bc9fe0eb179c4ff90a301da";
+  "076b207087be78dc229e3568f2ff5ba6b83b37ba8cdbab383c02566b29b24031";
 
 export function checkWindowsJustExtractor(source: Uint8Array): void {
   const actual = createHash("sha256").update(source).digest("hex");
   if (actual !== windowsJustExtractorSha256) {
     fail(
       "Windows just ZIP extractor changed without updating its reviewed SHA-256 owner.",
+    );
+  }
+}
+
+const windowsJustControls = "tools/ci_windows_just_unzip.test.ps1";
+const windowsJustControlsSha256 =
+  "58439f59d24c2b45cf940ca732f7cbec98aee44f9f27f4a718cc1405aff05b14";
+
+export function checkWindowsJustControls(source: Uint8Array): void {
+  const actual = createHash("sha256").update(source).digest("hex");
+  if (actual !== windowsJustControlsSha256) {
+    fail(
+      "Windows just ZIP regression controls changed without updating their reviewed SHA-256 owner.",
     );
   }
 }
@@ -2177,6 +2190,9 @@ if (import.meta.main) {
     checkWindowsMediaOracle(readFileSync(resolve(root, windowsMediaOracle)));
     checkWindowsJustExtractor(
       readFileSync(resolve(root, windowsJustExtractor)),
+    );
+    checkWindowsJustControls(
+      readFileSync(resolve(root, windowsJustControls)),
     );
     console.log("CI workflow security semantics ok");
   } catch (error) {
