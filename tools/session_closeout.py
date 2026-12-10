@@ -17,6 +17,10 @@ import sys
 from urllib.parse import urlsplit
 
 
+GIT_IDENTITY_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+
+
 class Invalid(ValueError):
     """A receipt fails an observable closeout contract."""
 
@@ -139,6 +143,15 @@ def repository_context(receipt, baseline):
     return common, live
 
 
+def require_no_filters(attrs, paths):
+    parts = attrs.split(b"\0")
+    tracked = set(paths)
+    require(parts[-1] == b"" and (len(parts)-1) % 3 == 0 and
+            all(parts[i] in tracked and parts[i+1] != b"filter"
+                for i in range(0, len(parts)-1, 3)),
+            "External clean filter: cleanliness unobserved")
+
+
 def checkout_dirty(repo, head, *, untracked, env=None):
     """Conservative, read-only cooperative Git observation, not an atomic lease.
 
@@ -149,8 +162,7 @@ def checkout_dirty(repo, head, *, untracked, env=None):
     """
     repo = Path(repo)
     env = dict(os.environ if env is None else env)
-    require(not any(env.get(key) for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE",
-                "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")) and
+    require(not any(env.get(key) for key in GIT_IDENTITY_ENV) and
             env.get("GIT_REPLACE_REF_BASE", "refs/replace/") == "refs/replace/",
             "Git identity override: cleanliness unobserved")
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1")
@@ -212,12 +224,7 @@ def checkout_dirty(repo, head, *, untracked, env=None):
         # (such as Git LFS on CI images) do not execute and need not be removed.
         attrs = git("check-attr", "--all", "-z", "--stdin",
                     data=b"\0".join(paths) + (b"\0" if paths else b""))
-        parts = attrs.split(b"\0")
-        tracked = set(paths)
-        require(parts[-1] == b"" and (len(parts)-1) % 3 == 0 and
-                all(parts[i] in tracked and parts[i+1] != b"filter"
-                    for i in range(0, len(parts)-1, 3)),
-                "External clean filter: cleanliness unobserved")
+        require_no_filters(attrs, paths)
         require(not git("replace", "--list"), "Git replacement refs: cleanliness unobserved")
         return lines, roots, index_state, flags, stages, attrs
 
@@ -241,7 +248,29 @@ def check(receipt_path, *, expected_bytes=None, planned_removals=()):
     raw = Path(receipt_path).read_bytes()
     require(expected_bytes is None or raw == expected_bytes, "Receipt changed during validation")
     receipt = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_object)
-    pending = {os.path.normcase(os.path.abspath(path)) for path in planned_removals}
+    pending = [(os.path.abspath(path), device, inode, directory)
+               for path, device, inode, directory in planned_removals]
+
+    def pending_removal(path):
+        spelling = os.path.abspath(path)
+        for planned, device, inode, directory in pending:
+            alternate = spelling != planned
+            if alternate and spelling.casefold() != planned.casefold():
+                continue
+            # A case variant must name the same inventoried entry, not a
+            # distinct entry on a case-sensitive volume. For files, a single
+            # link is required when accepting a variant spelling.
+            for part in (path, *path.parents):
+                info = part.lstat()
+                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    return False
+            info = path.lstat()
+            if ((info.st_dev, info.st_ino) == (device, inode) and
+                    (stat.S_ISDIR(info.st_mode) and not os.path.ismount(path)
+                     if directory else stat.S_ISREG(info.st_mode) and
+                     (not alternate or info.st_nlink == 1))):
+                return True
+        return False
     fields(receipt, {"schema", "session_id", "repo", "head", "baseline", "objectives",
                      "findings", "findings_review", "resources", "checks", "outcome"},
            {"turn_id", "preserved_untracked"})
@@ -362,7 +391,7 @@ def check(receipt_path, *, expected_bytes=None, planned_removals=()):
         meaningful(row["reason"])
         require(row["status"] in {"removed", "retained", "blocked"}, "invalid resource status")
         if row["status"] == "removed":
-            require(not os.path.lexists(path) or key in pending, "removed resource still exists: " + str(path))
+            require(not os.path.lexists(path) or pending_removal(path), "removed resource still exists: " + str(path))
             require(key not in registered, "removed resource remains registered worktree: " + str(path))
         elif row["status"] == "retained":
             require(os.path.lexists(path), "retained resource missing: " + str(path))

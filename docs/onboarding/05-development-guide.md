@@ -216,7 +216,7 @@ Recipes are grouped by developer task and lifecycle stage:
 | `just llms` | `rustc ... tools/llms_docs.rs` | **Modifies tracked files** | Fast | Regenerates `llms.txt` and `llms-full.txt` from sources |
 | `just product-status` | `rustc ... tools/product_status.rs` | **Modifies tracked files** | Fast | Regenerates Markdown view from canonical TSV ledger |
 | `just work-clean` | `tools/workspace.py clean "$@"` | **Deletes scratch only with `--apply`** | Fast | Dry run by default; `--apply` removes session scratch, preserving worktree/branch |
-| `just work-recover` | `tools/workspace.py recover "$@"` | **Restores the original missing checkout only with `--apply`** | Checkout-dependent | Explicit original owner/session, record hash and existing branch tip; no retirement or ref changes |
+| `just work-recover` | `python3 -B tools/workspace.py recover "$@"` (Unix); `python -B tools/workspace.py recover "$@"` (Windows) | **Restores the original missing checkout only with `--apply`** | Checkout-dependent | Explicit original owner/session, record hash and existing branch tip; no retirement or ref changes |
 
 `just ci` is the local mirror of routed CI, minus the three-OS matrix and the manual Mermaid
 visual-inspection/report step. Its independent policy gates run in parallel. TypeScript

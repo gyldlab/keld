@@ -27,7 +27,7 @@ DIRECTORY = ".keld-work"
 SCHEMA = "keld.workspace-task/v1"
 MIB = 1024 * 1024
 MAX_RECORD = 64 * 1024
-GIT_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY")
+GIT_ENV = session_closeout.GIT_IDENTITY_ENV
 
 
 class WorkspaceError(ValueError):
@@ -72,8 +72,8 @@ def task_name(value):
     return value
 
 
-def git(cwd, *args, check=True, env=None):
-    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=30, env=env)
+def git(cwd, *args, check=True, env=None, data=None):
+    result = subprocess.run(["git", "-C", str(cwd), *args], input=data, capture_output=True, timeout=30, env=env)
     if check and result.returncode:
         raise WorkspaceError("Git " + args[0] + " failed. Inspect repository state before retrying: " +
                              result.stderr.decode("utf-8", errors="replace").strip())
@@ -159,7 +159,7 @@ def admit_workspace_paths(ctx, session=None, task=None):
 
 def context(cwd=None):
     require(not any(os.environ.get(key) for key in GIT_ENV),
-            "Git directory overrides are set. Unset GIT_DIR/WORK_TREE/COMMON_DIR/INDEX_FILE/OBJECT_DIRECTORY for workspace commands.")
+            "Git directory overrides are set. Unset GIT_DIR/WORK_TREE/COMMON_DIR/INDEX_FILE/OBJECT_DIRECTORY/ALTERNATE_OBJECT_DIRECTORIES for workspace commands.")
     launch = safe_path(cwd or Path.cwd())
     checkout = safe_path(git_text(launch, "rev-parse", "--show-toplevel"))
     common = safe_path(git_text(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"))
@@ -445,6 +445,7 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
         # object or unsupported entry is a refusal, not permission to rewrite refs.
         entries = git(ctx.primary, "ls-tree", "-r", "-l", "-z", expected_head, env=env).stdout.split(b"\0")
         total = 0
+        paths = []
         for entry in entries:
             if not entry:
                 continue
@@ -455,6 +456,10 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
             require(relpath != DIRECTORY.encode() and not relpath.startswith((DIRECTORY + "/").encode()),
                     "Original tree contains tracked managed workspace content. Preserve it for reconciliation.")
             total += int(fields[3])
+            paths.append(relpath)
+        attrs = git(ctx.primary, "check-attr", "--source", expected_head, "--all", "-z", "--stdin",
+                    data=b"\0".join(paths) + (b"\0" if paths else b""), env=env).stdout
+        session_closeout.require_no_filters(attrs, paths)
         return record, path, "preview-missing-checkout", total
 
     def result(record, path, state, total):
@@ -909,7 +914,7 @@ def clean(ctx, name, session, apply, receipt=None):
             def preflight_cleanup():
                 require(session_closeout.check(cleanup_receipt_path,
                             expected_bytes=receipt_pins[cleanup_receipt_path],
-                            planned_removals=[node[0] for node in nodes]) == "complete" and
+                            planned_removals=nodes) == "complete" and
                         cleanup_receipt_path.read_bytes() == receipt_pins[cleanup_receipt_path],
                         "Cleanup receipt is incomplete or changed before deletion. Preserve scratch.")
                 check_receipt_references()
