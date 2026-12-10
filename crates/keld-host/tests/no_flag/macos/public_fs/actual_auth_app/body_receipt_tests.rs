@@ -1,14 +1,20 @@
-//! Source-local opt-in real Bun response-body witness for KEL89 actual auth.
-//! The original KEL89 four-case selection is unchanged.
-use super::quit_diagnostics::observed_wv_tail_text_stage;
+//! Separately selectable KEL89 Bun Quit receipt tests. The default macOS suite
+//! includes them; they do not arm a receipt in the original four-case test.
+use super::quit_diagnostics::{initial_bun_body_stage, observed_wv_tail_text_stage};
 use super::{
-    AuthReceipts, CASES, QuitBodyReceipt, SmokeResult, require, run_case_with_body_receipt,
+    AUTH_QUIT_RECEIPT_ANCHOR, AuthReceipts, CASES, QuitBodyReceipt, SmokeResult, require,
+    run_case_with_body_receipt, with_auth_quit_body_receipt,
 };
+use crate::support::EVENT_DEADLINE;
+use crate::support::control::wait_child_output;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const AUTH_FIXTURE: &str = include_str!("../../../../fixtures/public_auth_app.ts");
 
 #[test]
 fn actual_default_deny_quit_body_is_verified_by_real_bun_before_kernel_exit() -> SmokeResult<()> {
-    // This separate opt-in never changes the original KEL89 four-case test.
+    // This separately named test never changes the original KEL89 four-case test.
     // The same real Host/Guardian/Bun chain and original per-CLI 20s clock
     // remain mandatory. A native one-use GET/ACK proves body consumption
     // before the fixture reaches its actual app.quit() callsite.
@@ -43,14 +49,13 @@ fn actual_default_deny_quit_body_is_verified_by_real_bun_before_kernel_exit() ->
 
 #[test]
 fn shipping_auth_fixture_really_checks_quit_body_before_native_ack_and_app_quit() {
-    let fixture = include_str!("../../../../fixtures/public_auth_app.ts");
-    let body = fixture
+    let body = AUTH_FIXTURE
         .find("await quit.text() !== \"quit\"")
         .expect("original real Bun body comparison before native receipt");
-    let receipt_anchor = fixture
-        .find("console.error(\"KELD_KEL89_PUBLIC_QUIT_REQUEST \" + smokeCase);")
-        .expect("real Bun post-body marker used as the unique opt-in insertion point");
-    let quit = fixture
+    let receipt_anchor = AUTH_FIXTURE
+        .find(AUTH_QUIT_RECEIPT_ANCHOR)
+        .expect("real Bun post-body marker used by the separate selector");
+    let quit = AUTH_FIXTURE
         .find("await app.quit();")
         .expect("shipping ordinary API Quit callsite");
     assert!(
@@ -60,9 +65,63 @@ fn shipping_auth_fixture_really_checks_quit_body_before_native_ack_and_app_quit(
 }
 
 #[test]
-fn real_bun_receives_correlated_quit_reply_before_original_kernel_exits() -> SmokeResult<()> {
-    // This separate opt-in adds evidence AFTER await app.quit() returns.
-    // Original four-case KEL89 and its ordinary shipping fixture remain intact.
+fn initial_body_diagnostic_distinguishes_armed_from_unarmed() {
+    assert_eq!(initial_bun_body_stage(false), "not_armed");
+    assert_eq!(initial_bun_body_stage(true), "armed_not_sampled");
+}
+
+#[test]
+fn generated_auth_fixture_only_publishes_after_the_expected_synthetic_body() -> SmokeResult<()> {
+    // Test the exact body's generated verifier with a local stub, not a live
+    // auth request, listener, launcher, or an altered shipping fixture.
+    let rendered = with_auth_quit_body_receipt(AUTH_FIXTURE, 1, "fixture-only")?;
+    let verifier = rendered
+        .split_once("const quit = await fetch(observation + \"/quit\");\n")
+        .expect("actual fixture response acquisition")
+        .1
+        .split_once(AUTH_QUIT_RECEIPT_ANCHOR)
+        .expect("end of the generated verification and receipt fragment")
+        .0;
+    let script = format!(
+        r#"
+const check = async (text, expected) => {{
+  const quit = new Response(text);
+  let sent = 0;
+  const fetch = async () => {{
+    sent++;
+    return new Response("ack");
+  }};
+  try {{
+    {verifier}
+    if (!expected) throw new Error("incorrect synthetic body was accepted");
+  }} catch (error) {{
+    if (expected || error.message !== "invalid ordinary fixture Quit command") throw error;
+  }}
+  if (sent !== Number(expected)) throw new Error("incorrect synthetic receipt count");
+}};
+await check("quit", true);
+await check("keep-open", false);
+"#
+    );
+    let child = Command::new("bun")
+        .args(["-e", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let output = wait_child_output(child, EVENT_DEADLINE);
+    require(
+        output.status.success(),
+        "synthetic auth Quit verifier failed",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn actual_default_deny_observes_bun_quit_reply_and_original_kernel_exits() -> SmokeResult<()> {
+    // Require both the real Bun continuation after the correlated reply and
+    // the original family's kernel exit statuses in the same run. The ACK
+    // precedes Bun's explicit fixture exit, not necessarily every kernel exit.
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -90,30 +149,34 @@ fn real_bun_receives_correlated_quit_reply_before_original_kernel_exits() -> Smo
             post_reply: Some(&mut reply_receipt),
         },
     )?;
-    let project = report["project"]
-        .as_str()
-        .ok_or("missing owned opt-in project path")?;
-    // Regression for the diagnostic plumbing only. This is text, not an
-    // authenticated receipt or evidence that an unobserved Host exited.
-    require(
-        observed_wv_tail_text_stage(&Path::new(project).join("cli.stderr"))
-            == "profile_shutdown_returned",
-        "successful opt-in stock Host did not emit the fixed WebView tail text phase",
-    )?;
+    // The real receipt/cleanup checks above run in both profiles. Only the
+    // supplementary diagnostic text is deliberately absent in release builds.
+    if cfg!(debug_assertions) {
+        let project = report["project"]
+            .as_str()
+            .ok_or("missing owned opt-in project path")?;
+        require(
+            observed_wv_tail_text_stage(&Path::new(project).join("cli.stderr"))
+                == "profile_shutdown_returned",
+            "successful opt-in stock Host did not emit the fixed WebView tail text phase",
+        )?;
+    }
     Ok(())
 }
 
 #[test]
 fn shipping_fixture_preserves_post_quit_native_receipt_insertion_point() {
-    let fixture = include_str!("../../../../fixtures/public_auth_app.ts");
-    let quit = fixture
+    let quit = AUTH_FIXTURE
         .find("await app.quit();")
         .expect("ordinary public Quit");
-    let exit = fixture
+    let exit = AUTH_FIXTURE
         .find("process.exit(0);")
         .expect("ordinary Bun post-Quit exit");
-    assert!(quit < exit, "actual Bun return site precedes app exit");
-    // The shipping public API separately owns reply/close semantics; this
-    // fixture guard keeps our native ACK strictly after the awaited call.
-    assert_eq!(fixture.matches("await app.quit();").count(), 1);
+    assert!(
+        quit < exit,
+        "awaited Quit precedes Bun's explicit exit call"
+    );
+    // The shipping public API owns reply/close semantics. The injected native
+    // ACK follows the awaited call and precedes the fixture's explicit exit.
+    assert_eq!(AUTH_FIXTURE.matches("await app.quit();").count(), 1);
 }

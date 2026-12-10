@@ -5,30 +5,31 @@ use crate::support::control::wait_child_output_observing;
 use crate::support::process::ProcessExitObserver;
 use crate::support::process::process_exists;
 use std::fs;
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
-use std::process::{Child, Output};
+use std::process::{Child, ExitStatus, Output};
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
-/// Look for one exact, nonsecret marker in a bounded tail of the actual CLI
-/// redirect. Never print the file's untrusted paths, credentials, or log text.
-fn cli_tail_contains_marker(path: &Path, marker: &[u8]) -> bool {
-    let Ok(mut file) = fs::File::open(path) else {
-        return false;
-    };
-    let Ok(length) = file.metadata().map(|metadata| metadata.len()) else {
-        return false;
-    };
-    if file
-        .seek(SeekFrom::Start(length.saturating_sub(64 * 1024)))
-        .is_err()
-    {
-        return false;
-    }
+const CLI_TAIL_LIMIT: u64 = 64 * 1024;
+
+/// Take one bounded snapshot of the actual CLI redirect. Never print the
+/// file's untrusted paths, credentials, or log text.
+fn read_cli_tail(path: &Path) -> Option<Vec<u8>> {
+    let mut file = fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(CLI_TAIL_LIMIT)))
+        .ok()?;
     let mut tail = Vec::new();
-    if file.take(64 * 1024).read_to_end(&mut tail).is_err() {
-        return false;
-    }
+    file.take(CLI_TAIL_LIMIT).read_to_end(&mut tail).ok()?;
+    Some(tail)
+}
+
+fn cli_tail_contains_marker(path: &Path, marker: &[u8]) -> bool {
+    read_cli_tail(path).is_some_and(|tail| tail_contains_marker(&tail, marker))
+}
+
+fn tail_contains_marker(tail: &[u8], marker: &[u8]) -> bool {
     // The real line can appear in a quoted wrapper, but a longer name such
     // as KELD_KEL89_PUBLIC_QUIT_REQUEST_FORGED is not the same event. Count
     // only an independent token, never an attacker-controlled prefix match.
@@ -45,7 +46,17 @@ fn cli_tail_contains_marker(path: &Path, marker: &[u8]) -> bool {
 /// Textual debug phases are supplementary. They are readable from the exact
 /// opt-in CLI redirect, but are not authenticated events or OS liveness proof.
 pub(super) fn observed_wv_tail_text_stage(path: &Path) -> &'static str {
+    read_cli_tail(path).map_or("no_text_phase", |tail| wv_tail_text_stage(&tail))
+}
+
+fn wv_tail_text_stage(tail: &[u8]) -> &'static str {
+    // The bridge join follows both owner outcomes. It cannot hide an
+    // explicit failure to prove main-owner drain in the same snapshot.
     for (marker, stage) in [
+        (
+            b"KELD_KEL89_WV_TAIL_STAGE stage=main_owner_unproved".as_slice(),
+            "main_owner_unproved",
+        ),
         (
             b"KELD_KEL89_WV_TAIL_STAGE stage=profile_shutdown_returned".as_slice(),
             "profile_shutdown_returned",
@@ -53,10 +64,6 @@ pub(super) fn observed_wv_tail_text_stage(path: &Path) -> &'static str {
         (
             b"KELD_KEL89_WV_TAIL_STAGE stage=wake_bridges_joined".as_slice(),
             "wake_bridges_joined",
-        ),
-        (
-            b"KELD_KEL89_WV_TAIL_STAGE stage=main_owner_unproved".as_slice(),
-            "main_owner_unproved",
         ),
         (
             b"KELD_KEL89_WV_TAIL_STAGE stage=main_owner_drained".as_slice(),
@@ -75,7 +82,7 @@ pub(super) fn observed_wv_tail_text_stage(path: &Path) -> &'static str {
             "wake_bridge_quit_received",
         ),
     ] {
-        if cli_tail_contains_marker(path, marker) {
+        if tail_contains_marker(tail, marker) {
             return stage;
         }
     }
@@ -89,6 +96,7 @@ pub(super) fn observed_wv_tail_text_stage(path: &Path) -> &'static str {
 enum ExitPhase {
     NotSampled,
     NoEvent,
+    Interrupted,
     Observed,
     Unproved,
 }
@@ -98,30 +106,60 @@ impl ExitPhase {
         match self {
             Self::NotSampled => "not_sampled",
             Self::NoEvent => "no_event",
+            Self::Interrupted => "kernel_read_interrupted",
             Self::Observed => "original_kernel_exit_observed",
             Self::Unproved => "kernel_read_unproved",
         }
     }
 }
 
-fn sample_original_kernel_exit(witness: &mut ProcessExitObserver) -> ExitPhase {
-    match witness.try_poll_exit() {
+fn classify_original_kernel_read(read: io::Result<Option<ExitStatus>>) -> ExitPhase {
+    match read {
         Ok(Some(_)) => ExitPhase::Observed,
         Ok(None) => ExitPhase::NoEvent,
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => ExitPhase::Interrupted,
         Err(_) => ExitPhase::Unproved,
     }
 }
 
-fn resample_original_kernel_exit(stage: ExitPhase) -> bool {
-    matches!(stage, ExitPhase::NotSampled | ExitPhase::NoEvent)
+fn sample_original_kernel_exit(witness: &mut ProcessExitObserver) -> ExitPhase {
+    // The retry helper combines interruption and a completed empty read.
+    classify_original_kernel_read(witness.try_read_exit())
 }
 
-fn safe_quit_http_label(stage: u8) -> &'static str {
+fn resample_original_kernel_exit(stage: ExitPhase) -> bool {
+    matches!(
+        stage,
+        ExitPhase::NotSampled | ExitPhase::NoEvent | ExitPhase::Interrupted
+    )
+}
+
+fn safe_quit_http_label(stage: Option<u8>) -> &'static str {
     match stage {
-        0 => "no_http_quit_observed",
-        1 => "http_quit_received",
-        2 => "observer_response_written",
-        _ => "unproved_http_stage",
+        None => "not_sampled",
+        Some(0) => "no_http_quit_observed",
+        Some(1) => "http_quit_received",
+        Some(2) => "observer_response_written",
+        Some(_) => "unproved_http_stage",
+    }
+}
+
+pub(super) fn initial_bun_body_stage(armed: bool) -> &'static str {
+    if armed {
+        "armed_not_sampled"
+    } else {
+        "not_armed"
+    }
+}
+
+fn safe_post_reply_label(armed: bool, sampled: Option<&str>) -> &'static str {
+    match (armed, sampled) {
+        (false, _) => "not_armed",
+        (true, None) => "not_sampled",
+        (true, Some("bun_body_verified")) => "native_post_quit_ack_written",
+        (true, Some("invalid_bun_receipt")) => "invalid_post_quit_ack",
+        (true, Some("no_bun_body_receipt")) => "no_post_quit_ack",
+        (true, Some(_)) => "unproved_post_quit_ack",
     }
 }
 
@@ -137,37 +175,34 @@ pub(super) fn wait_for_auth_cli_quit(
     family: [u32; 4],
     native_exits: &mut [ProcessExitObserver; 4],
     receipts: AuthReceipts<'_>,
-) -> Output {
+) -> (Output, Instant) {
     let AuthReceipts {
         body: mut native_receipt,
         post_reply: mut post_reply_receipt,
     } = receipts;
-    let mut last_live_http = 0_u8;
-    let mut last_live_bun_body = "not_armed";
-    let mut last_live_post_reply = "not_armed";
-    let native_receipt_deadline = std::time::Instant::now() + EVENT_DEADLINE;
+    let mut last_live_http = None;
+    let mut last_live_bun_body = initial_bun_body_stage(native_receipt.is_some());
+    let post_reply_armed = post_reply_receipt.is_some();
+    let mut last_live_post_reply = None;
+    let native_receipt_deadline = Instant::now() + EVENT_DEADLINE;
     let mut last_live_kernel = [ExitPhase::NotSampled; 4];
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         wait_child_output_observing(cli_child, EVENT_DEADLINE, || {
             // This callback runs while the exact CLI Child is still live and
             // before its original 20-second exit/output deadline is checked.
-            last_live_http = observation.quit_progress.load(Ordering::Acquire);
+            last_live_http = Some(observation.quit_progress.load(Ordering::Acquire));
             if let Some(receipt) = native_receipt.as_deref_mut() {
                 receipt.poll(native_receipt_deadline);
                 last_live_bun_body = receipt.stage();
             }
             if let Some(receipt) = post_reply_receipt.as_deref_mut() {
                 receipt.poll(native_receipt_deadline);
-                last_live_post_reply = match receipt.stage() {
-                    "bun_body_verified" => "native_post_quit_ack_written",
-                    "invalid_bun_receipt" => "invalid_post_quit_ack",
-                    _ => "no_post_quit_ack",
-                };
+                last_live_post_reply = Some(receipt.stage());
             }
             for (stage, witness) in last_live_kernel.iter_mut().zip(native_exits.iter_mut()) {
-                // Refusal is sticky: a later empty read cannot erase a
-                // failed native kernel observation. An observed original exit
-                // is also retained without consuming a second event.
+                // Retain a genuine read failure or an observed original exit.
+                // An interrupted read is not a completed observation and may
+                // be retried during the next existing live callback.
                 if resample_original_kernel_exit(*stage) {
                     *stage = sample_original_kernel_exit(witness);
                 }
@@ -186,23 +221,27 @@ pub(super) fn wait_for_auth_cli_quit(
         },
         safe_quit_http_label(last_live_http),
         last_live_bun_body,
-        last_live_post_reply,
+        safe_post_reply_label(post_reply_armed, last_live_post_reply),
         last_live_kernel[0].label(),
         last_live_kernel[1].label(),
         last_live_kernel[2].label(),
         last_live_kernel[3].label(),
     );
     match result {
-        Ok(output) => output,
+        Ok(output) => (output, native_receipt_deadline),
         Err(original) => {
             // CLI stdout/stderr were redirected to project files. Thus its
             // captured stderr_bytes=0 is not a Bun/Host logging observation.
             // Never echo any contents, private paths, endpoints or tokens.
             let marker = b"KELD_KEL89_PUBLIC_QUIT_REQUEST";
-            let cli_quit_marker_seen =
-                cli_tail_contains_marker(&project.join("cli.stderr"), marker)
-                    || cli_tail_contains_marker(&project.join("cli.stdout"), marker);
-            let wv_tail_stage = observed_wv_tail_text_stage(&project.join("cli.stderr"));
+            let stderr_tail = read_cli_tail(&project.join("cli.stderr"));
+            let cli_quit_marker_seen = stderr_tail
+                .as_deref()
+                .is_some_and(|tail| tail_contains_marker(tail, marker))
+                || cli_tail_contains_marker(&project.join("cli.stdout"), marker);
+            let wv_tail_stage = stderr_tail
+                .as_deref()
+                .map_or("no_text_phase", wv_tail_text_stage);
             let _ = writeln!(
                 std::io::stderr().lock(),
                 "KELD_KEL89_QUIT_BOUNDARY case={} http_quit_stage={} cli_quit_marker_seen={} wv_tail_text_stage={} post_cli_cleanup_host_pid_visible={} post_cli_cleanup_guardian_pid_visible={} post_cli_cleanup_bun_pid_visible={} post_cli_cleanup_descendant_pid_visible={}",
@@ -223,12 +262,15 @@ pub(super) fn wait_for_auth_cli_quit(
 #[cfg(test)]
 mod tests {
     use super::{
-        ExitPhase, cli_tail_contains_marker, resample_original_kernel_exit,
-        sample_original_kernel_exit,
+        ExitPhase, classify_original_kernel_read, cli_tail_contains_marker,
+        resample_original_kernel_exit, safe_post_reply_label, safe_quit_http_label,
+        sample_original_kernel_exit, wv_tail_text_stage,
     };
     use crate::support::PROCESS_DEADLINE;
     use crate::support::process::ProcessExitObserver;
-    use std::process::{Child, Command, Stdio};
+    use std::io;
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::process::{Child, Command, ExitStatus, Stdio};
     use std::time::Instant;
 
     struct OwnedNativeChild(Child);
@@ -242,9 +284,60 @@ mod tests {
     }
 
     #[test]
+    fn post_reply_label_distinguishes_armed_unsampled_from_no_ack() {
+        assert_eq!(safe_post_reply_label(false, None), "not_armed");
+        assert_eq!(safe_post_reply_label(true, None), "not_sampled");
+        assert_eq!(
+            safe_post_reply_label(true, Some("no_bun_body_receipt")),
+            "no_post_quit_ack"
+        );
+        assert_eq!(
+            safe_post_reply_label(true, Some("bun_body_verified")),
+            "native_post_quit_ack_written"
+        );
+        assert_eq!(
+            safe_post_reply_label(true, Some("invalid_bun_receipt")),
+            "invalid_post_quit_ack"
+        );
+        assert_eq!(
+            safe_post_reply_label(true, Some("unrecognized")),
+            "unproved_post_quit_ack"
+        );
+    }
+
+    #[test]
+    fn unsampled_http_is_distinct_from_sampled_zero() {
+        assert_eq!(safe_quit_http_label(None), "not_sampled");
+        assert_eq!(safe_quit_http_label(Some(0)), "no_http_quit_observed");
+        assert_eq!(safe_quit_http_label(Some(1)), "http_quit_received");
+        assert_eq!(safe_quit_http_label(Some(2)), "observer_response_written");
+        assert_eq!(safe_quit_http_label(Some(3)), "unproved_http_stage");
+    }
+
+    #[test]
+    fn interrupted_kernel_read_is_distinct_from_completed_empty() {
+        let interrupted =
+            classify_original_kernel_read(Err(io::Error::from(io::ErrorKind::Interrupted)));
+        let empty = classify_original_kernel_read(Ok(None));
+        let observed = classify_original_kernel_read(Ok(Some(ExitStatus::from_raw(23 << 8))));
+        let unproved =
+            classify_original_kernel_read(Err(io::Error::from(io::ErrorKind::InvalidData)));
+
+        assert_eq!(interrupted, ExitPhase::Interrupted);
+        assert_eq!(interrupted.label(), "kernel_read_interrupted");
+        assert_eq!(empty, ExitPhase::NoEvent);
+        assert_eq!(empty.label(), "no_event");
+        assert_eq!(observed, ExitPhase::Observed);
+        assert_eq!(observed.label(), "original_kernel_exit_observed");
+        assert_eq!(unproved, ExitPhase::Unproved);
+        assert_eq!(unproved.label(), "kernel_read_unproved");
+    }
+
+    #[test]
     fn native_observer_refusal_can_never_be_overwritten_by_later_no_event() {
         assert!(resample_original_kernel_exit(ExitPhase::NotSampled));
         assert!(resample_original_kernel_exit(ExitPhase::NoEvent));
+        assert!(resample_original_kernel_exit(ExitPhase::Interrupted));
         assert!(!resample_original_kernel_exit(ExitPhase::Unproved));
         assert!(!resample_original_kernel_exit(ExitPhase::Observed));
     }
@@ -269,23 +362,45 @@ mod tests {
                 .is_none(),
             "direct Child must remain live while its exact stdin owner is held"
         );
-        assert_eq!(
-            sample_original_kernel_exit(&mut witness),
-            ExitPhase::NoEvent,
-            "a live original Child cannot be reported as an observed kernel exit"
-        );
-        drop(child.0.stdin.take());
         let deadline = Instant::now() + PROCESS_DEADLINE;
         loop {
             match sample_original_kernel_exit(&mut witness) {
+                ExitPhase::NoEvent => break,
+                ExitPhase::Interrupted if Instant::now() < deadline => std::thread::yield_now(),
+                _ => panic!("expected a completed empty kernel read from the live original Child"),
+            }
+        }
+        drop(child.0.stdin.take());
+        loop {
+            match sample_original_kernel_exit(&mut witness) {
                 ExitPhase::Observed => break,
-                ExitPhase::NoEvent if Instant::now() < deadline => std::thread::yield_now(),
+                ExitPhase::NoEvent | ExitPhase::Interrupted if Instant::now() < deadline => {
+                    std::thread::yield_now();
+                }
                 _ => panic!("owned native process exit event missing before original deadline"),
             }
         }
         assert_eq!(
             child.0.wait().expect("reap exact owned shell").code(),
             Some(23)
+        );
+    }
+
+    #[test]
+    fn wv_tail_diagnostic_keeps_explicit_unproved_owner_visible() {
+        let tail = b"KELD_KEL89_WV_TAIL_STAGE stage=main_owner_unproved\n\
+                     KELD_KEL89_WV_TAIL_STAGE stage=wake_bridges_joined\n";
+        assert_eq!(wv_tail_text_stage(tail), "main_owner_unproved");
+        assert_eq!(
+            wv_tail_text_stage(
+                b"KELD_KEL89_WV_TAIL_STAGE stage=main_owner_drained\n\
+                  KELD_KEL89_WV_TAIL_STAGE stage=profile_shutdown_returned\n"
+            ),
+            "profile_shutdown_returned"
+        );
+        assert_eq!(
+            wv_tail_text_stage(b"KELD_KEL89_WV_TAIL_STAGE stage=main_owner_unproved_suffix\n"),
+            "no_text_phase"
         );
     }
 
