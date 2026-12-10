@@ -709,6 +709,8 @@ git -C "$temp_dir" config maintenance.auto false
 git -C "$temp_dir" config user.email ci-router@example.invalid
 git -C "$temp_dir" config user.name ci-router-test
 mkdir -p "$temp_dir/crates/keld-runtime/src" "$temp_dir/fake-bin" "$temp_dir/tools"
+mkdir -p "$temp_dir/crates/keld-host"
+printf '[package]\nname = "keld-host"\nversion = "0.1.0"\n' >"$temp_dir/crates/keld-host/Cargo.toml"
 mkdir -p "$temp_dir/packages/@fake/bootstrap/src"
 printf '{"name":"@fake/bootstrap"}\n' >"$temp_dir/packages/@fake/bootstrap/package.json"
 printf 'import { test } from "bun:test";\n' >"$temp_dir/packages/@fake/bootstrap/src/unit.test.ts"
@@ -731,7 +733,7 @@ contract = {"schema": ci_inputs.SCHEMA, "known_inputs": ["*"],
             "reader_sets": {native["reader_set"]: reader}, "consumers": [native]}
 (fixture / "tools/ci-inputs.json").write_text(json.dumps(contract) + "\n", encoding="utf-8")
 PY
-git -C "$temp_dir" add README.md .gitignore tools/ci-inputs.json tools/ci_inputs.py tools/ci_validation_plan.py packages
+git -C "$temp_dir" add README.md .gitignore tools/ci-inputs.json tools/ci_inputs.py tools/ci_validation_plan.py packages crates/keld-host/Cargo.toml
 git -C "$temp_dir" commit -qm base
 base_sha="$(git -C "$temp_dir" rev-parse HEAD)"
 real_jq="$(command -v jq)"
@@ -751,7 +753,7 @@ printf '%s\n' \
     'case "$root" in' \
     '  /*)' \
     '    json_unix_root="${root//\\/\\\\}"' \
-    '    literal_package=",{\"name\":\"keld-literal\",\"manifest_path\":\"${json_unix_root}/crates/literal\\\\component/Cargo.toml\",\"dependencies\":[]}"' \
+    '    literal_package=",{\"name\":\"keld-literal\",\"manifest_path\":\"${json_unix_root}/crates/literal\\\\component/Cargo.toml\",\"dependencies\":[],\"targets\":[{\"kind\":[\"bin\"]}]}"' \
     '    ;;' \
     'esac' \
     'case "$root" in' \
@@ -761,7 +763,7 @@ printf '%s\n' \
     '    ;;' \
     '  *) root="${root//\\/\\\\}" ;;' \
     'esac' \
-    'printf "{\\\"packages\\\":[{\\\"name\\\":\\\"keld-host\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-host/Cargo.toml\\\",\\\"dependencies\\\":[{\\\"name\\\":\\\"keld-core\\\",\\\"path\\\":\\\"%s/crates/keld-core\\\"}]},{\\\"name\\\":\\\"keld-core\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-core/Cargo.toml\\\",\\\"dependencies\\\":[{\\\"name\\\":\\\"keld-ipc\\\",\\\"path\\\":\\\"%s/crates/keld-ipc\\\"}]},{\\\"name\\\":\\\"keld-ipc\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-ipc/Cargo.toml\\\",\\\"dependencies\\\":[]},{\\\"name\\\":\\\"keld-runtime\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-runtime/Cargo.toml\\\",\\\"dependencies\\\":[],\\\"targets\\\":[{\\\"kind\\\":[\\\"lib\\\"]}]}%s]}\\n" "$root" "$root" "$root" "$root" "$root" "$root" "$literal_package"' \
+    'printf "{\\\"packages\\\":[{\\\"name\\\":\\\"keld-host\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-host/Cargo.toml\\\",\\\"dependencies\\\":[{\\\"name\\\":\\\"keld-core\\\",\\\"path\\\":\\\"%s/crates/keld-core\\\"}],\\\"targets\\\":[{\\\"kind\\\":[\\\"bin\\\"]}]},{\\\"name\\\":\\\"keld-core\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-core/Cargo.toml\\\",\\\"dependencies\\\":[{\\\"name\\\":\\\"keld-ipc\\\",\\\"path\\\":\\\"%s/crates/keld-ipc\\\"}],\\\"targets\\\":[{\\\"kind\\\":[\\\"bin\\\"]}]},{\\\"name\\\":\\\"keld-ipc\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-ipc/Cargo.toml\\\",\\\"dependencies\\\":[],\\\"targets\\\":[{\\\"kind\\\":[\\\"bin\\\"]}]},{\\\"name\\\":\\\"keld-runtime\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-runtime/Cargo.toml\\\",\\\"dependencies\\\":[],\\\"targets\\\":[{\\\"kind\\\":[\\\"lib\\\"]}]}%s]}\\n" "$root" "$root" "$root" "$root" "$root" "$root" "$literal_package"' \
     >"$temp_dir/fake-bin/cargo"
 chmod +x "$temp_dir/fake-bin/cargo"
 
@@ -830,7 +832,7 @@ echo "ok: named fixture host metadata produces the host closure"
 # that output, malformed JSON, nor no JSON may publish a router selection.
 failed_metadata_dir="$temp_dir/target/failed-metadata"
 mkdir -p "$failed_metadata_dir"
-for metadata_fault in command-failed malformed-json missing-json wrong-shape multiple-json nameless-package empty-package-name nonstring-package-name; do
+for metadata_fault in command-failed malformed-json missing-json wrong-shape multiple-json nameless-package empty-package-name nonstring-package-name missing-targets empty-targets invalid-target-kind missing-host; do
     case "$metadata_fault" in
         command-failed)
             printf '%s\n' '#!/usr/bin/env bash' \
@@ -853,12 +855,16 @@ METADATA_FIXTURE
                 "\"$temp_dir/fake-bin/cargo\" \"\$@\"" \
                 "\"$temp_dir/fake-bin/cargo\" \"\$@\"" >"$failed_metadata_dir/cargo"
             ;;
-        nameless-package | empty-package-name | nonstring-package-name)
-            # Change only the host name in the otherwise valid positive fixture.
+        nameless-package | empty-package-name | nonstring-package-name | missing-targets | empty-targets | invalid-target-kind | missing-host)
+            # Change one field or package in the otherwise valid positive fixture.
             case "$metadata_fault" in
                 nameless-package) name_fault='del(.packages[0].name)' ;;
                 empty-package-name) name_fault='.packages[0].name = ""' ;;
                 nonstring-package-name) name_fault='.packages[0].name = 17' ;;
+                missing-targets) name_fault='del(.packages[] | select(.name == "keld-runtime") | .targets)' ;;
+                empty-targets) name_fault='(.packages[] | select(.name == "keld-runtime") | .targets) = []' ;;
+                invalid-target-kind) name_fault='(.packages[] | select(.name == "keld-runtime") | .targets[0].kind) = "lib"' ;;
+                missing-host) name_fault='del(.packages[] | select(.name == "keld-host"))' ;;
             esac
             printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' \
                 "\"$temp_dir/fake-bin/cargo\" \"\$@\" | \"$real_jq\" '$name_fault'" >"$failed_metadata_dir/cargo"
@@ -1214,7 +1220,7 @@ if empty_metadata_output="$(cd "$temp_dir" && PATH="$temp_dir/empty-bin:$PATH" K
     printf '%s\n' "$empty_metadata_output" >&2
     exit 1
 fi
-if ! grep -Fq "ci router: Rust checks selected no Ubuntu packages" <<<"$empty_metadata_output"; then
+if ! grep -Fq "ci router: cannot load workspace metadata" <<<"$empty_metadata_output"; then
     echo "FAIL: empty Ubuntu package selection did not report the fail-closed router error" >&2
     printf '%s\n' "$empty_metadata_output" >&2
     exit 1

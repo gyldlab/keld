@@ -9,6 +9,7 @@ import os
 import tempfile
 import unittest
 import uuid
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
@@ -16,6 +17,46 @@ import ci_validation_hosted_receipt as hosted
 
 
 class HostedReceiptTests(unittest.TestCase):
+    def _logged_package_fixture(self, root, inventory, result, compiler, *,
+                                package="fixture", job_os="ubuntu-latest",
+                                invocation_os="linux", architecture="arm64",
+                                invocation_architecture=None):
+        """Write every digest afresh, including the enclosing job log record."""
+        candidate = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
+        route = {"schema": hosted.SCHEMA, "candidate": candidate, "packages": [package],
+                 "platform": job_os, "architecture": architecture,
+                 "existing_route": {"KELD_CI_PACKAGES": [package],
+                                    "KELD_CI_UBUNTU_PACKAGES": [package]},
+                 "origin": {}, "required_check_authority": False,
+                 "reuse": {"admissible": False}}
+        hosted.native.write_json(root / "route.json", route)
+        hosted.native.write_json(root / "build-inputs.json", compiler)
+        route_digest = hosted.native.digest(root / "route.json")
+        receipt = {"schema": hosted.native.SCHEMA, "native_exit_code": 0,
+                   "reuse": {"admissible": False}, "outcomes": result,
+                   "invocation": {"candidate": candidate, "origin": {},
+                                  "platform": {"os": invocation_os,
+                                               "architecture": (architecture if
+                                                                invocation_architecture is None
+                                                                else invocation_architecture)},
+                                  "route_sha256": route_digest},
+                   "artifacts": {"build-inputs.json": hosted.native.digest(root / "build-inputs.json")}}
+        hosted.native.write_json(root / "receipt.json", receipt)
+        value = hosted.envelope(receipt, inventory, compiler)
+        row = {"package": package, "receipt_sha256": hosted.native.digest(root / "receipt.json"),
+               "logged_record_sha256": hashlib.sha256(hosted.canonical_bytes(value)).hexdigest(),
+               "counts": result["counts"]}
+        job = dict(route, package_receipts=[row], route_sha256=route_digest)
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            hosted.emit("package", package, value)
+            hosted.emit("job", job_os, job)
+        # This check proves that every mutation below changes a self-consistent
+        # digest-bound envelope, not merely a stale checksum.
+        self.assertEqual(hosted.decode_records(log.getvalue()),
+                         {("package", package): value, ("job", job_os): job})
+        return log.getvalue()
+
     def test_hosted_helper_exposes_only_full_package_receipt_phases(self):
         with mock.patch.object(hosted.sys, "argv", ["ci_validation_hosted_receipt.py", "plan-mode"]), \
              mock.patch.object(hosted.argparse.ArgumentParser, "error", side_effect=ValueError("invalid phase")):
@@ -363,13 +404,15 @@ class HostedReceiptTests(unittest.TestCase):
             fixture.native_inventory(), fixture.JUNIT, 0)
         candidate = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
         route = {"schema": hosted.SCHEMA, "candidate": candidate, "packages": ["fixture"],
-                 "platform": "ubuntu-latest",
+                 "platform": "ubuntu-latest", "architecture": "arm64",
                  "existing_route": {"KELD_CI_PACKAGES": ["fixture"],
                                     "KELD_CI_UBUNTU_PACKAGES": ["fixture"]},
                  "origin": {}, "required_check_authority": False,
                  "reuse": {"admissible": False}}
         compiler = {"schema": hosted.build_inputs.SCHEMA, "reuse": {"admissible": False},
-                    "suites": {"fixture": {"direct_inputs": {
+                    "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
+                                          "kind": "lib", "selected_cases": 2, "ignored_cases": 1,
+                                          "direct_inputs": {
                         "status": "observed", "tracked_inputs": {"café.rs": "a" * 64},
                         "unavailable_tracked_count": 1, "unavailable_tracked_paths": ["src/missing.rs"],
                     }}}}
@@ -381,7 +424,9 @@ class HostedReceiptTests(unittest.TestCase):
             route_digest = hosted.native.digest(root / "route.json")
             receipt = {"schema": hosted.native.SCHEMA, "native_exit_code": 0,
                        "reuse": {"admissible": False}, "outcomes": result,
-                       "invocation": {"candidate": candidate, "origin": {}, "route_sha256": route_digest},
+                       "invocation": {"candidate": candidate, "origin": {},
+                                      "platform": {"os": "linux", "architecture": "arm64"},
+                                      "route_sha256": route_digest},
                        "artifacts": {"build-inputs.json": hosted.native.digest(root / "build-inputs.json")}}
             hosted.native.write_json(root / "receipt.json", receipt)
             receipt_digest = hosted.native.digest(root / "receipt.json")
@@ -419,6 +464,155 @@ class HostedReceiptTests(unittest.TestCase):
                         self.assertEqual(decoded["packages"]["fixture"]["build_inputs"], compiler)
                         self.assertFalse(decoded["reuse"]["admissible"])
                         self.assertFalse(decoded["origin_authenticated"])
+
+    def test_rebound_ordinary_package_contradictions_are_rejected(self):
+        import test_ci_validation_receipt as fixture
+
+        native_inventory = fixture.native_inventory()
+        _, inventory, result = hosted.outcomes.reconcile_details(
+            native_inventory, fixture.JUNIT, 0, allow_empty=True)
+        compiler = {"schema": hosted.build_inputs.SCHEMA, "reuse": {"admissible": False},
+                    "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
+                                          "kind": "lib", "selected_cases": 2, "ignored_cases": 1,
+                                          "direct_inputs": {"status": "unavailable",
+                                                            "tracked_inputs": {}}}}}
+
+        filtered = json.loads(json.dumps(native_inventory))
+        filtered["rust-suites"]["fixture"]["testcases"]["beta"]["filter-match"] = {
+            "status": "mismatch", "reason": "test filter"}
+        xml = ET.fromstring(fixture.JUNIT)
+        suite = xml.find("testsuite")
+        suite.remove(next(row for row in suite if row.get("name") == "beta"))
+        suite.set("tests", "2")
+        xml.set("tests", "2")
+        _, filtered_inventory, filtered_result = hosted.outcomes.reconcile_details(
+            filtered, ET.tostring(xml, encoding="unicode"), 0, allow_empty=True)
+        filtered_compiler = json.loads(json.dumps(compiler))
+        filtered_compiler["suites"]["fixture"]["selected_cases"] = 1
+
+        extra_skipped = json.loads(json.dumps(native_inventory))
+        extra_skipped["rust-suites"]["unexpected"] = {
+            "binary-id": "unexpected", "binary-name": "unexpected",
+            "package-name": "fixture", "kind": "test", "status": "skipped", "testcases": {}}
+        _, skipped_inventory, skipped_result = hosted.outcomes.reconcile_details(
+            extra_skipped, fixture.JUNIT, 0, allow_empty=True)
+        skipped_compiler = json.loads(json.dumps(compiler))
+        skipped_compiler["suites"]["unexpected"] = {
+            "package": "fixture", "binary_name": "unexpected", "kind": "test",
+            "selected_cases": 0, "ignored_cases": 0,
+            "direct_inputs": {"status": "unavailable", "tracked_inputs": {}}}
+
+        foreign_compiler = json.loads(json.dumps(compiler))
+        foreign_compiler["suites"]["fixture"]["package"] = "other-package"
+        variants = (
+            ("filtered", filtered_inventory, filtered_result, filtered_compiler, "linux",
+             "filtered"),
+            ("foreign-package", inventory, result, foreign_compiler, "linux", "package"),
+            ("unauthorized-skip", skipped_inventory, skipped_result, skipped_compiler, "linux",
+             "skipped"),
+            ("windows-in-ubuntu", inventory, result, compiler, "win32", "platform"),
+        )
+        for name, cases, outcomes, observed, invocation_os, reason in variants:
+            with self.subTest(contradiction=name), tempfile.TemporaryDirectory() as tmp:
+                log = self._logged_package_fixture(
+                    Path(tmp), cases, outcomes, observed, invocation_os=invocation_os)
+                with self.assertRaisesRegex(ValueError, reason):
+                    hosted.logged_execution(log)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._logged_package_fixture(Path(tmp), inventory, result, compiler)
+            decoded = hosted.logged_execution(log)
+            self.assertEqual(decoded["packages"]["fixture"]["receipt"]["outcomes"], result)
+            self.assertFalse(decoded["reuse"]["admissible"])
+
+    def test_mac_host_exception_and_zero_case_package_remain_valid(self):
+        import test_ci_validation_receipt as fixture
+
+        raw = fixture.native_inventory()
+        raw["rust-suites"]["fixture"]["package-name"] = "keld-host"
+        raw["rust-suites"]["no_flag_macos"] = {
+            "binary-id": "no_flag_macos", "binary-name": "no_flag_macos",
+            "package-name": "keld-host", "kind": "test", "status": "skipped", "testcases": {}}
+        _, inventory, result = hosted.outcomes.reconcile_details(
+            raw, fixture.JUNIT, 0, allow_empty=True)
+        compiler = {"schema": hosted.build_inputs.SCHEMA, "reuse": {"admissible": False},
+                    "suites": {
+                        "fixture": {"package": "keld-host", "binary_name": "fixture", "kind": "lib",
+                                    "selected_cases": 2, "ignored_cases": 1,
+                                    "direct_inputs": {"status": "unavailable", "tracked_inputs": {}}},
+                        "no_flag_macos": {"package": "keld-host", "binary_name": "no_flag_macos",
+                                          "kind": "test", "selected_cases": 0, "ignored_cases": 0,
+                                          "direct_inputs": {"status": "unavailable",
+                                                            "tracked_inputs": {}}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._logged_package_fixture(Path(tmp), inventory, result, compiler,
+                                               package="keld-host", job_os="macos-latest",
+                                               invocation_os="darwin")
+            self.assertEqual(hosted.logged_execution(log)["job"]["platform"], "macos-latest")
+        for changed_key, replacement in (("binary_name", "other_gui"),
+                                         ("kind", "lib")):
+            with self.subTest(omitted_suite=changed_key), tempfile.TemporaryDirectory() as tmp:
+                inconsistent = json.loads(json.dumps(compiler))
+                inconsistent["suites"]["no_flag_macos"][changed_key] = replacement
+                log = self._logged_package_fixture(
+                    Path(tmp), inventory, result, inconsistent, package="keld-host",
+                    job_os="macos-latest", invocation_os="darwin")
+                with self.assertRaisesRegex(ValueError, "skipped suite"):
+                    hosted.logged_execution(log)
+
+        # An honest package may have no selected or ignored cases. The suite
+        # is still 'listed'; it is not a skipped binary.
+        empty = fixture.native_inventory()
+        empty["rust-suites"]["fixture"]["testcases"] = {}
+        empty["test-count"] = 0
+        xml = '<testsuites tests="0" skipped="0" failures="0" errors="0" />'
+        _, inventory, result = hosted.outcomes.reconcile_details(empty, xml, 0, allow_empty=True)
+        zero_compiler = {"schema": hosted.build_inputs.SCHEMA, "reuse": {"admissible": False},
+                         "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
+                                               "kind": "lib", "selected_cases": 0,
+                                               "ignored_cases": 0,
+                                               "direct_inputs": {"status": "unavailable",
+                                                                 "tracked_inputs": {}}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._logged_package_fixture(Path(tmp), inventory, result, zero_compiler)
+            self.assertEqual(hosted.logged_execution(log)["packages"]["fixture"]["receipt"]
+                             ["outcomes"]["counts"]["passed"], 0)
+
+    def test_rebound_suite_counts_names_and_architecture_must_match_producer(self):
+        import test_ci_validation_receipt as fixture
+
+        _, inventory, result = hosted.outcomes.reconcile_details(
+            fixture.native_inventory(), fixture.JUNIT, 0, allow_empty=True)
+        baseline = {"schema": hosted.build_inputs.SCHEMA, "reuse": {"admissible": False},
+                    "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
+                                          "kind": "lib", "selected_cases": 2, "ignored_cases": 1,
+                                          "direct_inputs": {"status": "unavailable",
+                                                            "tracked_inputs": {}}}}}
+        for key, wrong, reason in (
+            ("selected_cases", 1, "case count"),
+            ("ignored_cases", True, "case count"),
+            ("binary_name", "", "binary"),
+            ("kind", "", "kind"),
+        ):
+            with self.subTest(field=key), tempfile.TemporaryDirectory() as tmp:
+                compiler = json.loads(json.dumps(baseline))
+                compiler["suites"]["fixture"][key] = wrong
+                log = self._logged_package_fixture(Path(tmp), inventory, result, compiler)
+                with self.assertRaisesRegex(ValueError, reason):
+                    hosted.logged_execution(log)
+        # Recorded job machine identities are captured at begin, and may not
+        # be guessed from a runner name. Only internal equality is required.
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._logged_package_fixture(Path(tmp), inventory, result, baseline,
+                                               architecture="unusual_cpu_name")
+            self.assertEqual(hosted.logged_execution(log)["job"]["architecture"],
+                             "unusual_cpu_name")
+        with tempfile.TemporaryDirectory() as tmp:
+            mismatched = self._logged_package_fixture(
+                Path(tmp), inventory, result, baseline, architecture="unusual_cpu_name",
+                invocation_architecture="other_cpu")
+            with self.assertRaisesRegex(ValueError, "architecture"):
+                hosted.logged_execution(mismatched)
 
     def test_writer_enforces_the_same_chunk_limit_before_output(self):
         with mock.patch.object(hosted, "LOG_CHUNK_SIZE", 4, create=True), \

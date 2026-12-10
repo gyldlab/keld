@@ -8,10 +8,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -382,6 +384,69 @@ class NativeValidationFixture(unittest.TestCase):
         failure = json.loads((destination / "failure.json").read_text(encoding="utf-8"))
         self.assertEqual(failure["native_exit_code"], result.returncode)
         print(f"Native {sys.platform}: integration 1; failure {result.returncode}; no success receipt")
+
+    @unittest.skipUnless(sys.platform == "darwin", "real macOS Nextest direct SIGTERM")
+    def test_real_nextest_direct_sigterm_reaps_child_and_normal_control(self):
+        original = "    fn zeta() { assert_eq!(6 + 6, 12); }"
+        self.assertEqual(RUST_SOURCE.count(original), 1)
+        blocking = """    fn zeta() {
+        if let Some(ready) = std::env::var_os("KELD_TIA_NATIVE_TERM_READY") {
+            let release = std::env::var_os("KELD_TIA_NATIVE_TERM_RELEASE").unwrap();
+            std::fs::write(ready, "native test started").unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+            while !std::path::Path::new(&release).exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(std::path::Path::new(&release).exists(), "fixture release timed out");
+        }
+        assert_eq!(6 + 6, 12);
+    }"""
+        self.write("src/lib.rs", RUST_SOURCE.replace(original, blocking))
+        self.command("git", "add", "src/lib.rs")
+        self.command("git", "commit", "-qm", "native SIGTERM fixture")
+
+        output = self.root / "target" / "term-interrupted"
+        ready = self.root / "target" / "term.ready"
+        release = self.root / "target" / "term.release"
+        transcript = self.root / "target" / "term-wrapper.log"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        extra = {"KELD_TIA_NATIVE_TERM_READY": str(ready),
+                 "KELD_TIA_NATIVE_TERM_RELEASE": str(release)}
+        command = [sys.executable, "-B", str(WRAPPER), "--locked", "-p", "tia-native-fixture",
+                   "--lib", "-E", "test(=tests::zeta)", "--output", str(output)]
+        with transcript.open("wb") as stream:
+            with subprocess.Popen(command, cwd=self.root, env=self.env | extra,
+                                  stdout=stream, stderr=subprocess.STDOUT) as wrapper:
+                try:
+                    deadline = time.monotonic() + 90
+                    while not ready.exists() and wrapper.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertTrue(ready.exists(),
+                                    f"real Nextest did not start test: {transcript.read_text(errors='replace')}")
+                    processes = self.command("ps", "-axo", "pid=,ppid=,command=").stdout.splitlines()
+                    native = [int(parts[0]) for line in processes if (parts := line.split(maxsplit=2))
+                              and len(parts) == 3 and parts[1] == str(wrapper.pid)
+                              and "nextest" in parts[2]]
+                    self.assertEqual(len(native), 1, "expected one live direct Nextest child")
+                    os.kill(wrapper.pid, signal.SIGTERM)
+                    self.assertEqual(wrapper.wait(timeout=15), 128 + signal.SIGTERM)
+                    self.assertFalse((output / "receipt.json").exists())
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(native[0], 0)
+                finally:
+                    release.touch()
+                    if wrapper.poll() is None:
+                        wrapper.terminate()
+                        try:
+                            wrapper.wait(timeout=15)
+                        except subprocess.TimeoutExpired:
+                            wrapper.kill()
+                            wrapper.wait()
+
+        normal, result = self.invoke("term-normal-control", "-p", "tia-native-fixture", "--lib",
+                                     "-E", "test(=tests::zeta)")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.passed(self.receipt(normal)), {"tests::zeta"})
 
     def test_real_empty_package_preserves_native_no_tests_policy(self):
         # An explicitly empty invocation is not a passing test case.

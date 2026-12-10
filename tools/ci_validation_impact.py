@@ -168,6 +168,18 @@ def explain(paths, directories, cargo_edges, targets, bun, observed, contract):
             path, consumer["inputs"] + consumer.get("documentation_inputs", []) + reader_patterns))
         if hits:
             readers.append({"owner": consumer["owner"], "paths": hits, "outputs": consumer["outputs"]})
+    package_inputs = contract.get("rust_package_inputs", {})
+    package_documentation = contract.get("rust_package_documentation_inputs", {})
+    package_readers = []
+    for package in sorted(set(package_inputs) | set(package_documentation)):
+        inputs = package_inputs.get(package, [])
+        documentation = package_documentation.get(package, [])
+        hits = sorted(path for path in changed if ci_inputs.matches(path, inputs + documentation))
+        if hits:
+            package_readers.append({
+                "package": package, "paths": hits,
+                "documentation_only": ci_inputs.documentation_only(hits, inputs, documentation),
+            })
     return {
         "paths": sorted(changed), "direct_package_owners": sorted(owners),
         "possible_cargo_consumers": consumers,
@@ -177,6 +189,7 @@ def explain(paths, directories, cargo_edges, targets, bun, observed, contract):
                                     if path.startswith("packages/@keld/")
                                     and path.endswith((".test.ts", ".spec.ts"))],
         "declared_reader_matches": readers,
+        "declared_package_reader_matches": package_readers,
         "observed_native_input_matches": [
             {**edge, "matched_paths": sorted(changed & set(edge["inputs"]))}
             for edge in observed if changed.intersection(edge["inputs"])],

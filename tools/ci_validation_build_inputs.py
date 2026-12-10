@@ -38,10 +38,14 @@ def make_words(text: str) -> list[str]:
     while index < len(text):
         char = text[index]
         index += 1
-        if char.isspace():
+        if char == " ":
             if word:
                 words.append("".join(word))
                 word = []
+        elif char.isspace():
+            # rustc can emit literal tabs, newlines and Unicode whitespace in
+            # filenames. Treating those as separators can fingerprint decoys.
+            raise ValueError("unsupported dependency whitespace")
         elif char == "\\":
             if index == len(text):
                 raise ValueError("dangling dependency escape")
@@ -70,8 +74,10 @@ def make_words(text: str) -> list[str]:
 
 def dep_info_rule(text: str, *, literal_target: str | None = None) -> tuple[str, list[str], int]:
     """Read the first rustc rule; never retain environment-dependency values."""
-    lines = text.splitlines()
-    first = next((index for index, line in enumerate(lines) if line.strip()), None)
+    # Only LF is a record separator. splitlines() also splits literal Unicode
+    # filename characters, silently turning a real input into another path.
+    lines = text.split("\n")
+    first = next((index for index, line in enumerate(lines) if line.strip(" ")), None)
     if first is None:
         raise ValueError("empty compiler dependency file")
     rule = lines[first]
@@ -97,6 +103,41 @@ def dep_info_rule(text: str, *, literal_target: str | None = None) -> tuple[str,
     inputs = make_words(rule[split + 1:])
     if not inputs:
         raise ValueError("dependency rule has no observed inputs")
+    # With --emit=dep-info,link rustc repeats the exact prerequisites for the
+    # linked output (the .d target without its suffix). Only that second output
+    # spelling is supported. A literal newline in an input name can truncate
+    # the first rule and leave plausible tracked decoys, so validate every
+    # subsequent output and the phony input census against the first rule.
+    linked = targets[0][:-2] if targets[0].endswith(".d") else None
+    linked_targets = {linked, linked + ".exe"} if linked and os.name == "nt" else {linked}
+    observed_link = False
+    phony = []
+    for line in lines[following:]:
+        if not line or line.startswith("# env-dep:"):
+            continue
+        if line.endswith(":"):
+            words = make_words(line[:-1])
+            if len(words) != 1:
+                raise ValueError("ambiguous compiler dependency phony rule")
+            phony.extend(words)
+            continue
+        matches = list(re.finditer(r"(?<!\\):(?=\s|$)", line))
+        if len(matches) != 1 or observed_link or phony:
+            raise ValueError("unsupported compiler dependency record")
+        split = matches[0].start()
+        raw_target = line[:split]
+        extra_targets = ([raw_target] if raw_target in linked_targets
+                         else make_words(raw_target))
+        if len(extra_targets) != 1 or extra_targets[0] not in linked_targets:
+            raise ValueError("unexpected compiler dependency output")
+        if make_words(line[split + 1:]) != inputs:
+            raise ValueError("compiler dependency output prerequisites differ")
+        observed_link = True
+    if observed_link and not phony:
+        raise ValueError("compiler dependency phony rules missing")
+    if phony and (lines[following] != "" or set(phony) != set(inputs)
+                  or len(phony) != len(set(phony))):
+        raise ValueError("compiler dependency phony rules differ from inputs")
     return targets[0], inputs, sum(line.startswith("# env-dep:") for line in lines)
 
 
@@ -134,14 +175,17 @@ def unavailable_input_paths(direct: dict) -> list[str]:
         raise ValueError("invalid unavailable compiler input count")
     if "unavailable_tracked_paths" not in direct:
         return []  # Historical v1 receipts retain their original incomplete count.
+    tracked_inputs = direct.get("tracked_inputs")
+    if not isinstance(tracked_inputs, dict) or any(
+            not isinstance(path, str) for path in tracked_inputs):
+        raise ValueError("invalid tracked compiler input mapping")
     paths = direct["unavailable_tracked_paths"]
     if (not isinstance(paths, list) or len(paths) != count
             or any(not isinstance(path, str) or "\0" in path or "\\" in path
-                   or re.match(r"^[A-Za-z]:/", path)
                    or any(part in ("", ".", "..") for part in path.split("/"))
                    for path in paths)
             or paths != sorted(set(paths))
-            or set(paths) & direct["tracked_inputs"].keys()):
+            or set(paths) & tracked_inputs.keys()):
         raise ValueError("inconsistent unavailable compiler input paths")
     return paths
 
@@ -157,6 +201,7 @@ def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
         if absolute_from(root, target).resolve() != dependency.resolve():
             raise ValueError("compiler dependency target differs from native artifact")
         files = {}
+        case_candidates = None
         outside, generated, unavailable = set(), set(), set()
         for value in inputs:
             path = absolute_from(root, value)
@@ -165,8 +210,30 @@ def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
                 continue
             relative = path.relative_to(root).as_posix()
             if relative not in tracked:
-                generated.add(relative)
-                continue
+                # Match only Git-census spellings. A case-only alias on an
+                # insensitive volume must be verified with samefile before it
+                # can acquire that tracked name; unresolved aliases stay unknown.
+                if case_candidates is None:
+                    case_candidates = {}
+                    for tracked_name in tracked:
+                        case_candidates.setdefault(tracked_name.casefold(), []).append(tracked_name)
+                candidates = case_candidates.get(relative.casefold(), ())
+                if not candidates:
+                    generated.add(relative)
+                    continue
+                if len(candidates) != 1:
+                    raise ValueError("ambiguous Git-tracked compiler input casing")
+                relative = candidates[0]
+                try:
+                    candidate = root / relative
+                    if (has_link_component(root, value) or has_link_component(root, relative)
+                            or not path.samefile(candidate)):
+                        unavailable.add(relative)
+                        continue
+                    path = candidate
+                except (OSError, ValueError):
+                    unavailable.add(relative)
+                    continue
             # Do not follow a generated or symlinked file outside the observed
             # checkout. Only regular tracked source bytes are fingerprinted.
             try:

@@ -17,10 +17,12 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from unittest.mock import patch
 
@@ -71,6 +73,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import tomllib
 
 tool, *args = sys.argv[1:]
@@ -91,6 +94,20 @@ if not config_arg.startswith("keld-ci:"):
     sys.exit(96)
 config = Path(config_arg[len("keld-ci:"):])
 report = Path(tomllib.loads(config.read_text(encoding="utf-8"))["profile"]["ci"]["junit"]["path"])
+def block_if_selected(phase):
+    if scenario.get("block_phase") != phase:
+        return
+    if scenario.get("ignore_native_term"):
+        import signal
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    ready = Path(scenario["ready_path"])
+    release = Path(scenario["release_path"])
+    ready.write_text(str(os.getpid()), encoding="utf-8")
+    deadline = time.monotonic() + 20
+    while not release.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    if not release.exists():
+        sys.exit(93)
 if scenario.get("block_failure_record") == args[1]:
     (report.parent / "failure.json").mkdir()
 if args[1] == "archive":
@@ -105,8 +122,10 @@ if args[1] == "archive":
         ignored_reader = Path(scenario["create_ignored_reader"])
         ignored_reader.parent.mkdir(parents=True, exist_ok=True)
         ignored_reader.write_text("late ignored reader input\n", encoding="utf-8")
+    block_if_selected("archive")
     sys.exit(0)
 if args[1] == "list":
+    block_if_selected("list")
     sys.stdout.write(scenario["inventory"])
     sys.stdout.flush()
     sys.exit(scenario["list_exit"])
@@ -119,6 +138,7 @@ if args[1] == "run":
             stream.write(b"\n")
     if scenario["junit"] is not None:
         report.write_text(scenario["junit"], encoding="utf-8")
+    block_if_selected("run")
     sys.stdout.write(scenario.get("run_stdout", ""))
     sys.stdout.flush()
     sys.exit(scenario["run_exit"])
@@ -469,6 +489,45 @@ class ValidationRunProcessTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((output / "receipt.json").exists())
         self.assertNotIn("CI validation receipt:", result.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "direct POSIX SIGTERM delivery")
+    def test_direct_sigterm_reaps_active_native_phase_and_never_writes_receipt(self):
+        for phase, ignores_term in (("list", False), ("run", False), ("run", True)):
+            with self.subTest(phase=phase, ignores_term=ignores_term):
+                self.sequence += 1
+                output = self.root / "target" / f"term-{phase}-{self.sequence}"
+                ready = self.directory / f"{phase}-{self.sequence}.ready"
+                release = self.directory / f"{phase}-{self.sequence}.release"
+                self.scenario.write_text(json.dumps({
+                    "version": MOCK_VERSION, "inventory": json.dumps(fixture_inventory()),
+                    "junit": PASSING_JUNIT, "list_exit": 0, "run_exit": 0,
+                    "block_phase": phase, "ready_path": str(ready), "release_path": str(release),
+                    "ignore_native_term": ignores_term,
+                }), encoding="utf-8")
+                self.log.write_text("", encoding="utf-8")
+                command = [sys.executable, str(WRAPPER), "--workspace", "--output", str(output)]
+                with subprocess.Popen(command, cwd=self.root, env=self.env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as wrapper:
+                    try:
+                        deadline = time.monotonic() + 10
+                        while not ready.exists() and wrapper.poll() is None and time.monotonic() < deadline:
+                            time.sleep(0.02)
+                        self.assertTrue(ready.exists(), "native phase never reached its ready marker")
+                        native_pid = int(ready.read_text(encoding="utf-8"))
+                        os.kill(wrapper.pid, signal.SIGTERM)
+                        self.assertEqual(wrapper.wait(timeout=10), 128 + signal.SIGTERM)
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(native_pid, 0)
+                        self.assertFalse((output / "receipt.json").exists())
+                    finally:
+                        release.touch()
+                        if wrapper.poll() is None:
+                            wrapper.terminate()
+                            try:
+                                wrapper.wait(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                wrapper.kill()
+                                wrapper.wait()
 
     def test_archive_list_and_run_share_exact_case_filter_and_complete_inventory(self):
         inventory = fixture_inventory()
