@@ -687,6 +687,11 @@ unsupported/link/reparse/mount/nested-Git target. Scratch must not overlap anoth
 Git-registered worktree, even when its checkout marker is missing. Unresolvable
 registrations refuse cleanup. Registration checks are repeated before deletion;
 they coordinate cooperative operations, not arbitrary concurrent Git writers.
+Task start and cleanup take an exclusive session operation lock before their
+task lock. Potential case-alias spellings share this lock without merging
+their ownership. Cleanup refuses ambiguous or physically aliased session roots;
+physically distinct case-sensitive roots remain separate. A lost lock is retained
+for explicit owner reconciliation, not timed out or removed automatically.
 Pre-mutation admission failures perform no deletion. A post-mutation receipt failure is recorded as failed cleanup with exact
 removed paths and requires handoff; it is never reported as success. Full worktree
 retirement, evidence archival and legacy import remain explicit

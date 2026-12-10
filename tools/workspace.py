@@ -136,7 +136,9 @@ def admit_workspace_paths(ctx, session=None, task=None):
         records.append(target.with_suffix(".json"))
         files.append(target.with_suffix(".lock"))
     if session is not None:
-        root = ctx.root / "sessions" / component(session, "session")
+        session = component(session, "session")
+        root = ctx.root / "sessions" / session
+        files.append(ctx.root / "worktrees" / ("session-" + session.casefold() + ".lock"))
         records.append(root / "scratch-owners" / "00000000.json")
         # clean- plus UUID is longer than run- plus UUID. Reserve its result,
         # both captured streams, and write_record's same-directory replacement.
@@ -319,6 +321,20 @@ def task_lock(ctx, name):
         yield
 
 
+@contextmanager
+def session_lock(ctx, session):
+    """Serialize admission of new session work with cleanup of its scratch."""
+    # Keep this lock in the existing reference-operation lock census. The
+    # prefix cannot collide with a task name (kel-/gh-). Do not create a
+    # sessions directory merely to start a task.
+    # Case variants may share a scratch root even when the lock directory has
+    # different filesystem case rules. Serialize only this spelling group;
+    # ownership records and physically distinct session roots stay separate.
+    path = ctx.root / "worktrees" / ("session-" + component(session, "session").casefold() + ".lock")
+    with operation_lock(path):
+        yield
+
+
 def task_record(ctx, name):
     """Read the original metadata; this alone never validates a checkout."""
     name = task_name(name)
@@ -475,7 +491,7 @@ def start(ctx, issue, slug, session, base):
     target = ctx.root / "worktrees" / name
     metadata = target.with_suffix(".json")
     if metadata.exists():
-        with task_lock(ctx, name):
+        with session_lock(ctx, session), task_lock(ctx, name):
             record, path = load_task(ctx, name, session)
             return dict(record, path=str(path))
     resolved = git(ctx.primary, "rev-parse", "--verify", "--end-of-options", base + "^{commit}", check=False)
@@ -485,7 +501,7 @@ def start(ctx, issue, slug, session, base):
     branch = "agent/" + name
     exists = git(ctx.primary, "show-ref", "--verify", "--quiet", "refs/heads/" + branch, check=False)
     require(exists.returncode == 1, "Task branch already exists or Git cannot inspect it. Reconcile the existing branch before starting.")
-    with task_lock(ctx, name):
+    with session_lock(ctx, session), task_lock(ctx, name):
         require(not os.path.lexists(target) and not os.path.lexists(metadata), "Task was allocated concurrently. Re-read status.")
         git(ctx.primary, "-c", "branch.autoSetupMerge=false", "worktree", "add", "-b", branch, str(target), sha)
         record = dict(schema=SCHEMA, task=name, issue=issue.upper(), branch=branch, base=sha,
@@ -778,14 +794,32 @@ def refuse_registered_scratch_overlap(ctx, targets):
 def clean(ctx, name, session, apply, receipt=None):
     admit_workspace_paths(ctx, session, name)
     check_index(ctx)
-    with task_lock(ctx, name):
+    with session_lock(ctx, session), task_lock(ctx, name):
         record, checkout = load_task(ctx, name, session, active=False)
         require(record["state"] == "released", "Task is active. Finish it with a complete closeout receipt before cleanup.")
         directory = safe_path(ctx.root / "worktrees")
         releases = []
+        session_root = safe_path(ctx.root / "sessions" / session)
         if directory.exists():
             for file in directory.glob("*.json"):
                 other, other_checkout = load_task(ctx, file.stem)
+                for identifier in other["sessions"]:
+                    if identifier != session and identifier.casefold() == session.casefold():
+                        alias = safe_path(ctx.root / "sessions" / identifier)
+                        try:
+                            root_info = session_root.stat()
+                        except FileNotFoundError as error:
+                            raise WorkspaceError("Session scratch identity is unavailable for a case-variant session. Preserve scratch and reconcile session identities.") from error
+                        require(stat.S_ISDIR(root_info.st_mode),
+                                "Session scratch root is not a directory. Preserve scratch and reconcile session identities.")
+                        try:
+                            alias_info = alias.stat()
+                        except FileNotFoundError:
+                            # An existing root and absent alternate spelling
+                            # are distinct on this filesystem.
+                            continue
+                        require(stat.S_ISDIR(alias_info.st_mode) and not os.path.samestat(root_info, alias_info),
+                                "Session scratch path aliases another recorded session. Preserve scratch and reconcile session identities.")
                 if session not in other["sessions"]:
                     continue
                 require(other["state"] != "active",
