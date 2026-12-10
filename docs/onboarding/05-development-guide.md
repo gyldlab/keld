@@ -667,7 +667,9 @@ that estimate does not guarantee available capacity. With `--apply`, the same ad
 is rechecked under the normal operation lock and Git restores the existing branch at its
 original path, with no force, pruning, new branch or metadata rewrite. An existing clean
 matching checkout returns a no-op. A dirty, occupied, differently registered, locked,
-released or otherwise unreconciled task refuses. An incomplete Git operation is retained
+released or otherwise unreconciled task refuses. Recovery refuses Git replacement refs
+and nondefault replacement-ref namespaces; Git operations use original objects without
+lazy fetching. An incomplete Git operation is retained
 for inspection rather than automatically deleted or retried. This is not session transfer
 or retirement, and the cooperative session ID alone is not proof of authorization. Run
 ordinary `work-check` after the owner has reconciled every missing registration. A
@@ -681,8 +683,11 @@ only releases the local task record. `work-clean` previews the exact released se
 recorded scratch directories and legacy session scratch by default; `--apply` requires a prepared current-turn receipt,
 revalidates it then removes scratch only and validates the receipt after the mutation. It
 retains evidence, the Git worktree and branch, all caches, all legacy folders and any
-unsupported/link/reparse/mount/nested-Git target. Pre-mutation admission failures perform
-no deletion. A post-mutation receipt failure is recorded as failed cleanup with exact
+unsupported/link/reparse/mount/nested-Git target. Scratch must not overlap another
+Git-registered worktree, even when its checkout marker is missing. Unresolvable
+registrations refuse cleanup. Registration checks are repeated before deletion;
+they coordinate cooperative operations, not arbitrary concurrent Git writers.
+Pre-mutation admission failures perform no deletion. A post-mutation receipt failure is recorded as failed cleanup with exact
 removed paths and requires handoff; it is never reported as success. Full worktree
 retirement, evidence archival and legacy import remain explicit
 later KEL-245 work, not hidden behavior in this command.

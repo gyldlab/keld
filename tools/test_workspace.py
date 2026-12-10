@@ -420,6 +420,67 @@ sys.exit(workspace.main(sys.argv[4:]))
     def test_recover_process_death_after_git_add_preserves_original_lock(self):
         self.assert_recovery_death_preserves_original("after")
 
+    def test_recover_refuses_replacement_commit_without_mutation(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        # Git replacement refs can preserve the reviewed SHA while substituting
+        # a tree without retained.txt. Ordinary status then falsely looks clean.
+        raw_tree = self.git("--no-replace-objects", "rev-parse", head + "^{tree}").stdout.strip()
+        for namespace in ("refs/replace/", "refs/fixture-replace/"):
+            with self.subTest(namespace=namespace):
+                env = dict(os.environ, GIT_REPLACE_REF_BASE=namespace)
+                env.pop("GIT_NO_REPLACE_OBJECTS", None)
+                ref = namespace + head
+                self.git("update-ref", ref, self.base)
+                try:
+                    refs = self.git("show-ref").stdout
+                    effective = subprocess.run(
+                        ["git", "-C", str(self.root), "rev-parse", head + "^{tree}"],
+                        env=env, capture_output=True, text=True, check=True, timeout=20)
+                    self.assertNotEqual(effective.stdout.strip(), raw_tree)
+                    self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+                    for extra in ((), ("--apply",)):
+                        refused = self.cli(*args, *extra, env=env, ok=False)
+                        self.assertEqual(refused.returncode, 2)
+                        self.assertIn("Git replacement refs", refused.stderr)
+                        self.assertEqual(refused.stdout, "")
+                        self.assertFalse(checkout.exists())
+                        self.assertFalse(record.with_suffix(".lock").exists())
+                        self.assertEqual(record.read_bytes(), original)
+                        self.assertEqual(self.git("show-ref").stdout, refs)
+                finally:
+                    # Remove only the replacement explicitly created by this fixture.
+                    self.git("update-ref", "-d", ref, self.base)
+        self.assertEqual(json.loads(self.cli(*args, "--apply").stdout)["status"],
+                         "restored-original-checkout")
+        self.assertEqual((checkout / "retained.txt").read_text(), "committed task work")
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(evidence.read_text(), "preserve original evidence")
+        self.cli("check")
+
+    def test_recover_refuses_replacement_introduced_during_git_add(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        with self.paused_recovery(args, "before") as (process, connection):
+            self.git("replace", head, self.base)
+            refs = self.git("show-ref").stdout
+            connection.sendall(b"X")
+            output, errors = process.communicate(timeout=20)
+            self.assertEqual(process.returncode, 2, errors)
+            self.assertEqual(output, b"")
+            self.assertIn(b"Git replacement refs", errors)
+        # The operation is incomplete, but Git must have used the original
+        # object view. Never replace or clean up the checkout automatically.
+        self.assertTrue(checkout.is_dir())
+        self.assertEqual((checkout / "retained.txt").read_text(), "committed task work")
+        self.assertEqual(self.git("--no-replace-objects", "status", "--porcelain",
+                                  cwd=checkout).stdout, "")
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=checkout).stdout.strip(), head)
+        self.assertEqual(self.git("show-ref").stdout, refs)
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(evidence.read_text(), "preserve original evidence")
+        self.assertFalse(record.with_suffix(".lock").exists())
+
     def test_recover_restores_original_active_checkout(self):
         task, checkout, head, record, original, evidence = self.missing_checkout()
         args = self.recovery_args(task, head, original)
@@ -1162,6 +1223,101 @@ print(json.dumps({'socket': endpoint, 'temp': str(tmp)}))
         result = self.cli("run", task["task"], "--session", session, "--",
                           sys.executable, "-c", "import os; print(os.environ['TMPDIR'])")
         return Path(result.stdout.strip())
+
+    def assert_registered_scratch_refused(self, relation):
+        task = self.start()
+        if relation == "ancestor":
+            nested = self.root / ".keld-work" / "tmp"
+            self.git("worktree", "add", "--no-checkout", "-b", "fixture-source", str(nested), self.base)
+        scratch = self.run_scratch(task)
+        if relation != "ancestor":
+            nested = scratch if relation == "equal" else scratch / "nested-source"
+            self.git("worktree", "add", "-b", "fixture-source", str(nested), self.base)
+        sentinel = nested / "uncommitted.txt" if relation != "ancestor" else scratch / "uncommitted.txt"
+        sentinel.write_text("unique uncommitted source", encoding="utf-8")
+        registration = self.git("worktree", "list", "--porcelain").stdout
+        self.assertIn(str(nested), registration)
+        release = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
+        receipt = self.cleanup_receipt(task, scratch, release)
+        # Simulate an interrupted checkout: the marker is absent, but Git still
+        # registers this path and branch. The remaining data is not disposable.
+        (nested / ".git").unlink()
+        registration = self.git("worktree", "list", "--porcelain").stdout
+        self.assertIn(str(nested), registration)
+        owner_record = (self.root / ".keld-work" / "sessions" / "test-session" /
+                        "scratch-owners" / (scratch.name + ".json"))
+        original = owner_record.read_bytes()
+        for extra in ((), ("--apply", "--receipt", str(receipt))):
+            refused = self.cli("clean", task["task"], "--session", "test-session", *extra, ok=False)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn("registered worktree overlaps scratch", refused.stderr)
+            self.assertEqual(refused.stdout, "")
+            self.assertEqual(sentinel.read_text(), "unique uncommitted source")
+            self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, registration)
+            self.assertEqual(self.git("rev-parse", "refs/heads/fixture-source").stdout.strip(), self.base)
+            self.assertEqual(owner_record.read_bytes(), original)
+
+    def test_clean_refuses_registered_descendant_without_git_marker(self):
+        self.assert_registered_scratch_refused("descendant")
+
+    def test_clean_refuses_registered_scratch_root_without_git_marker(self):
+        self.assert_registered_scratch_refused("equal")
+
+    def test_clean_refuses_registered_ancestor_without_git_marker(self):
+        self.assert_registered_scratch_refused("ancestor")
+
+    def test_clean_preserves_scratch_if_registered_root_cannot_be_resolved(self):
+        task = self.start()
+        scratch = self.run_scratch(task)
+        sentinel = scratch / "preserve.txt"
+        sentinel.write_text("must survive", encoding="utf-8")
+        stale = self.root / ".keld-work" / "missing-source"
+        self.git("worktree", "add", "--no-checkout", "-b", "stale-source", str(stale), self.base)
+        (stale / ".git").unlink()
+        stale.rmdir()
+        registration = self.git("worktree", "list", "--porcelain").stdout
+        self.assertIn(str(stale), registration)
+        release = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
+        receipt = self.cleanup_receipt(task, scratch, release)
+        for extra in ((), ("--apply", "--receipt", str(receipt))):
+            refused = self.cli("clean", task["task"], "--session", "test-session", *extra, ok=False)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn("Cannot resolve worktree or scratch directory", refused.stderr)
+            self.assertEqual(refused.stdout, "")
+            self.assertEqual(sentinel.read_text(), "must survive")
+            self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, registration)
+            self.assertFalse(stale.exists())
+
+    def test_clean_refuses_registration_created_after_scratch_inventory(self):
+        task = self.start()
+        scratch = self.run_scratch(task)
+        nested = scratch / "late-source"
+        nested.mkdir()
+        sentinel = scratch / "preserve.txt"
+        sentinel.write_text("must survive", encoding="utf-8")
+        release = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
+        receipt = self.cleanup_receipt(task, scratch, release)
+        original = workspace.write_record
+
+        def register_after_plan(path, value, **kwargs):
+            original(path, value, **kwargs)
+            if value.get("schema") == "keld.workspace-clean/v1" and kwargs.get("exclusive"):
+                self.git("worktree", "add", "--no-checkout", "-b", "late-source", str(nested), self.base)
+                (nested / ".git").unlink()
+
+        with mock.patch.object(workspace, "write_record", register_after_plan):
+            with self.assertRaisesRegex(workspace.WorkspaceError, "registered worktree overlaps scratch"):
+                workspace.clean(workspace.context(self.root), task["task"], "test-session", True, receipt)
+        self.assertEqual(sentinel.read_text(), "must survive")
+        self.assertTrue(nested.is_dir())
+        self.assertIn(str(nested), self.git("worktree", "list", "--porcelain").stdout)
+        evidence = self.root / ".keld-work" / "sessions" / "test-session" / "evidence"
+        result = json.loads(next(evidence.glob("clean-*/result.json")).read_text())
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(result["removed"], [])
 
     def test_short_scratch_cleanup_preserves_other_sessions_unknown_dirs_and_evidence(self):
         task = self.start()
