@@ -2191,9 +2191,7 @@ if (import.meta.main) {
     checkWindowsJustExtractor(
       readFileSync(resolve(root, windowsJustExtractor)),
     );
-    checkWindowsJustControls(
-      readFileSync(resolve(root, windowsJustControls)),
-    );
+    checkWindowsJustControls(readFileSync(resolve(root, windowsJustControls)));
     console.log("CI workflow security semantics ok");
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
