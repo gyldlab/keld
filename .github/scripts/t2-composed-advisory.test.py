@@ -109,6 +109,7 @@ class Controls(TestCase):
             module.git(repo, env, "config", "user.name", "Private test")
             module.git(repo, env, "config", "user.email", "validation@example.invalid")
             module.git(repo, env, "config", "maintenance.auto", "false")
+            module.git(repo, env, "config", "core.autocrlf", "false")
             module.git(repo, env, "add", ".gitignore", "tools")
             module.git(repo, env, "commit", "-m", "disposable")
             earlier = module.value(repo, env, "rev-parse", "HEAD")
