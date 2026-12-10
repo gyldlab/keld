@@ -221,16 +221,24 @@ class Run:
         stem = self.evidence / f"{self.count:02d}-{label}"
         args = [str(a) for a in argv]
         write_json(stem.with_suffix(".start.json"), {"argv": args, "timeout": timeout})
-        # Timeout is a failed boundary, not a child-tree cleanup assertion.
-        try:
-            result = command(self.repo, self.env, args, timeout)
-            out, err, code = result.stdout, result.stderr, result.returncode
-        except subprocess.TimeoutExpired as exc:
-            out, err, code = exc.stdout or b"", exc.stderr or b"", None
-        stem.with_suffix(".stdout.log").write_bytes(out)
-        stem.with_suffix(".stderr.log").write_bytes(err)
-        write_json(stem.with_suffix(".result.json"), {"exit": code, "stdout_sha256": digest(out),
-                                                       "stderr_sha256": digest(err)})
+        # Direct file streams retain partial output on timeout and do not
+        # wait on descendant-owned inherited capture pipes. The outer timeout
+        # stops only its direct process; it makes no child-tree cleanup claim.
+        out_path = stem.with_suffix(".stdout.log")
+        err_path = stem.with_suffix(".stderr.log")
+        code = None
+        problem = None
+        with out_path.open("xb") as out_file, err_path.open("xb") as err_file:
+            try:
+                result = subprocess.run(args, cwd=self.repo, env=self.env, stdin=subprocess.DEVNULL,
+                                        stdout=out_file, stderr=err_file, timeout=timeout)
+                code = result.returncode
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                problem = type(exc).__name__
+        out, err = out_path.read_bytes(), err_path.read_bytes()
+        write_json(stem.with_suffix(".result.json"), {"exit": code, "error": problem,
+                    "stdout_sha256": digest(out), "stderr_sha256": digest(err),
+                    "terminal_direct_exit": code is not None})
         require(code == expected and (marker is None or marker.encode() in out + err),
                 f"Failed boundary {label}; preserve receipts, no retry")
         print(f"PASS {label}: exit={code}", flush=True)
@@ -242,24 +250,43 @@ class Run:
     def managed(self, label, head, argv, timeout=180):
         directory = self.repo / ".keld-work/sessions" / SESSION / "evidence"
         before = set(directory.glob("run-*"))
-        self.workspace(label, "run", TASK, "--session", SESSION, "--log-limit-mib", "32",
-                       "--", *argv, timeout=timeout)
-        created = set(directory.glob("run-*")) - before
-        require(len(created) == 1, "Missing or ambiguous managed receipt")
-        path = next(iter(created))
-        row = json.loads((path / "result.json").read_text())
-        require(row["source_head"] == head and row["task"] == TASK and row["session"] == SESSION and
-                row["state"] == "complete" and row["exit_code"] == row["runner_exit_code"] == 0 and
+        problem = None
+        try:
+            self.workspace(label, "run", TASK, "--session", SESSION, "--log-limit-mib", "32",
+                           "--", *argv, timeout=timeout)
+        except Exception as exc:
+            problem = exc
+        created = sorted(set(directory.glob("run-*")) - before)
+        # Archive observed owned receipt bytes even when the child or wrapper
+        # fails. An incomplete/timeout observation never qualifies as a pass.
+        archive = self.evidence / label
+        archive.mkdir(exist_ok=False)
+        hashes = {}
+        if len(created) == 1 and re.fullmatch(r"run-[0-9a-f]{32}", created[0].name):
+            path = created[0]
+            require(path.is_dir() and not path.is_symlink(), "Unsafe managed receipt directory")
+            for name in ("result.json", "stdout.log", "stderr.log"):
+                file = path / name
+                if file.is_file() and not file.is_symlink():
+                    data = file.read_bytes()
+                    (archive / name).write_bytes(data)
+                    hashes[name] = digest(data)
+        write_json(self.evidence / (label + "-sha256.json"),
+                   {"files": hashes, "observed_run_dirs": [p.name for p in created],
+                    "wrapper_succeeded": problem is None})
+        if problem is not None:
+            raise problem
+        require(len(created) == 1 and len(hashes) == 3, "Missing or ambiguous managed receipt")
+        row = json.loads((archive / "result.json").read_text())
+        require(row["schema"] == "keld.workspace-run/v1" and row["source_head"] == head and
+                row["task"] == TASK and row["session"] == SESSION and row["state"] == "complete" and
+                row["exit_code"] == row["runner_exit_code"] == 0 and
                 not row["stdout"]["truncated"] and not row["stderr"]["truncated"], "Invalid managed result")
         for stream in ("stdout", "stderr"):
-            captured = path / (stream + ".log")
+            captured = archive / (stream + ".log")
             require(captured.stat().st_size == row[stream]["retained_bytes"] == row[stream]["total_bytes"]
                     and row[stream]["omitted_bytes"] == 0 and row[stream]["capture_error"] is None,
                     "Managed stream length mismatch")
-        archive = self.evidence / label
-        shutil.copytree(path, archive)
-        write_json(self.evidence / (label + "-sha256.json"),
-                   {f.name: hash_file(f) for f in sorted(archive.iterdir()) if f.is_file()})
         return archive
 
 
@@ -296,7 +323,8 @@ def exact_result(listing, stdout, selector, system):
     require(listing.splitlines().count(selector + ": test") == 1,
             "Exact native selector absent or ambiguous")
     require(len(re.findall(r"(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored;", stdout)) == 1
-            and selector in stdout, "No exact 1/1 native result")
+            and len(re.findall(r"(?m)^test " + re.escape(selector) + r" \.\.\. (?:KELD_T2_PRIMARY_FAMILIES[^\r\n]*\r?\n)?ok[ \t]*$", stdout)) == 1,
+            "No exact 1/1 native result")
     if system == "Windows":
         require(re.search(r"KELD_T2_PRIMARY_FAMILIES .*enrolled=true sealed=true live_echo=true", stdout),
                 "Real crash-generation witness missing")
@@ -372,6 +400,11 @@ def main():
         env["CARGO_TARGET_DIR"] = str(temp / "t2c-target")
         require(not Path(env["CARGO_TARGET_DIR"]).exists(), "Existing Cargo target")
         path, record_pin = lifecycle(run, composed)
+        controls = run.managed("advisory-controls", composed["head"],
+                               [sys.executable, "-B", ".github/scripts/t2-composed-advisory.test.py"])
+        require("Ran 8 tests" in (controls / "stderr.log").read_text(encoding="utf-8") and
+                re.search(r"(?m)^OK\s*$", (controls / "stderr.log").read_text(encoding="utf-8")),
+                "Advisory control denominator differs")
         result = native(run, composed, system)
         require(not git(path, env, "status", "--porcelain") and not git(repo, env, "status", "--porcelain")
                 and hash_file(path.with_suffix(".json")) == record_pin, "Final private source or record changed")

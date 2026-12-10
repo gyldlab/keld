@@ -2,6 +2,10 @@
 import copy
 import importlib.util
 import os
+import json
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 from unittest import TestCase, main
 
@@ -81,6 +85,45 @@ class Controls(TestCase):
         finally:
             os.environ.clear()
             os.environ.update(original)
+
+    def test_failed_managed_command_retains_inner_receipt(self):
+        # Real Git and the actual workspace runner in a new disposable repo.
+        # Do not simulate the receipt that is the object of this assertion.
+        source = Path(__file__).resolve().parents[2]
+        env = module.clean_env()
+        with tempfile.TemporaryDirectory(prefix="t2-failure-") as temporary:
+            root = Path(temporary).resolve()
+            repo = root / "repo"
+            repo.mkdir()
+            (repo / "tools").mkdir()
+            (repo / ".gitignore").write_text("/.keld-work/\n/target/\n")
+            for name in ("workspace.py", "session_closeout.py"):
+                shutil.copyfile(source / "tools" / name, repo / "tools" / name)
+            module.git(repo, env, "init", "-b", "main")
+            module.git(repo, env, "config", "user.name", "Private test")
+            module.git(repo, env, "config", "user.email", "validation@example.invalid")
+            module.git(repo, env, "config", "maintenance.auto", "false")
+            module.git(repo, env, "add", ".gitignore", "tools")
+            module.git(repo, env, "commit", "-m", "disposable")
+            head = module.value(repo, env, "rev-parse", "HEAD")
+            evidence = root / "evidence"
+            evidence.mkdir()
+            run = module.Run(repo, env, evidence)
+            run.workspace("allocate", "start", "gh-1188", "t2c", "--session",
+                          module.SESSION, "--base", head)
+            with self.assertRaisesRegex(RuntimeError, "Failed boundary failed-child"):
+                run.managed("failed-child", head,
+                            [sys.executable, "-c",
+                             "import sys;sys.stdout.buffer.write(bytes([255,0,13,10]));sys.exit(7)"])
+            row = json.loads((evidence / "failed-child/result.json").read_text())
+            self.assertEqual(row["source_head"], head)
+            self.assertEqual(row["state"], "complete")
+            self.assertEqual(row["exit_code"], 7)
+            self.assertEqual(row["runner_exit_code"], 7)
+            self.assertEqual((evidence / "failed-child/stdout.log").read_bytes(), b"\xff\x00\r\n")
+            manifest = json.loads((evidence / "failed-child-sha256.json").read_text())
+            self.assertIs(manifest["wrapper_succeeded"], False)
+            self.assertEqual(manifest["files"]["stdout.log"], module.digest(b"\xff\x00\r\n"))
 
     def test_overlay_delta_is_exact(self):
         base = {"a": ("100644", "1"), "b": ("100644", "2")}
