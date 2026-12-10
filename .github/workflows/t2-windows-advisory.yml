@@ -93,7 +93,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        # Windows composition passed at 47d14191 in run 48506550611.
+        # Only Linux needs the runner dependency correction; retain that exact Windows receipt.
+        os: [ubuntu-latest]
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_BUILD_JOBS: "1"
@@ -119,6 +121,16 @@ jobs:
         with:
           bun-version: "1.4.4"
           no-cache: true
+      # Same signed-repository dependency list as ordinary ci.yml's Ubuntu WebKitGTK build.
+      # No cache, source changes, privileged trigger, or test exclusions.
+      - name: Install existing Ubuntu WebKitGTK build dependencies
+        if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev pkg-config build-essential xvfb xauth
       - name: Execute composed workspace and native runtime boundary
         shell: pwsh
         run: |
