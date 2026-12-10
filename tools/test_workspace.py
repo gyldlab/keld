@@ -1326,6 +1326,198 @@ print(json.dumps({'socket': endpoint, 'temp': str(tmp)}))
         self.assertEqual(result["state"], "failed")
         self.assertEqual(result["removed"], [])
 
+    def test_same_session_start_refuses_while_cleanup_owns_session(self):
+        task = self.start()
+        scratch = self.run_scratch(task)
+        sentinel = scratch / "shared.txt"
+        sentinel.write_text("session data", encoding="utf-8")
+        release = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
+        receipt = self.cleanup_receipt(task, scratch, release)
+        # Pause the actual cleanup after its admission checks, before unlink.
+        script = """
+import socket, sys
+sys.path.insert(0, sys.argv[1])
+import workspace
+original = workspace.remove_disposable_tree
+def gated(nodes, recorded):
+    with socket.create_connection(("127.0.0.1", int(sys.argv[2])), timeout=20) as conn:
+        conn.sendall(b"R")
+        if conn.recv(1) != b"X":
+            raise RuntimeError("fixture barrier lost")
+    return original(nodes, recorded)
+workspace.remove_disposable_tree = gated
+sys.exit(workspace.main(sys.argv[3:]))
+"""
+        args = ("start", "kel-245", "other", "--session", "test-session")
+        with self.paused_child(lambda port: [
+                sys.executable, "-B", "-c", script, str(TOOL.parent), str(port),
+                "clean", task["task"], "--session", "test-session", "--apply",
+                "--receipt", str(receipt)]) as (process, connection):
+            before = self.git("worktree", "list", "--porcelain").stdout
+            refused = self.cli(*args, ok=False)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn("operation lock exists", refused.stderr)
+            self.assertEqual(refused.stdout, "")
+            self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, before)
+            self.assertEqual(self.git("show-ref", "--verify", "--quiet",
+                                      "refs/heads/agent/kel-245-other", check=False).returncode, 1)
+            self.assertFalse((self.root / ".keld-work/worktrees/kel-245-other.json").exists())
+            self.assertEqual(sentinel.read_text(), "session data")
+            # Potential case aliases serialize even when the lock directory
+            # and session directory have different filesystem case rules.
+            alias = self.cli("start", "kel-245", "other", "--session", "TEST-SESSION", ok=False)
+            self.assertEqual(alias.returncode, 2)
+            self.assertIn("operation lock exists", alias.stderr)
+            self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, before)
+            self.assertEqual(sentinel.read_text(), "session data")
+            # A different session need not wait for this cleanup.
+            separate = json.loads(self.cli("start", "kel-245", "separate",
+                                           "--session", "other-session").stdout)
+            separate_scratch = self.run_scratch(separate, "other-session")
+            connection.sendall(b"X")
+            output, errors = process.communicate(timeout=20)
+            self.assertEqual(process.returncode, 0, errors)
+            self.assertTrue(json.loads(output)["applied"])
+        self.assertFalse(scratch.exists())
+        self.assertTrue(separate_scratch.is_dir())
+        admitted = json.loads(self.cli(*args).stdout)
+        self.assertEqual(admitted["state"], "active")
+        self.cli("check")
+
+    def paused_task_start(self):
+        # Start has acquired its locks, but Git has not yet allocated its tree.
+        script = """
+import socket, sys
+sys.path.insert(0, sys.argv[1])
+import workspace
+original = workspace.git
+def gated(cwd, *args, **kwargs):
+    if args[:4] == ("-c", "branch.autoSetupMerge=false", "worktree", "add"):
+        with socket.create_connection(("127.0.0.1", int(sys.argv[2])), timeout=20) as conn:
+            conn.sendall(b"R")
+            if conn.recv(1) != b"X":
+                raise RuntimeError("fixture barrier lost")
+    return original(cwd, *args, **kwargs)
+workspace.git = gated
+sys.exit(workspace.main(sys.argv[3:]))
+"""
+        return self.paused_child(lambda port: [
+                sys.executable, "-B", "-c", script, str(TOOL.parent), str(port),
+                "start", "kel-245", "other", "--session", "test-session"])
+
+    def test_cleanup_refuses_while_same_session_start_is_unpublished(self):
+        task = self.start()
+        scratch = self.run_scratch(task)
+        sentinel = scratch / "shared.txt"
+        sentinel.write_text("session data", encoding="utf-8")
+        release = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
+        receipt = self.cleanup_receipt(task, scratch, release)
+        with self.paused_task_start() as (process, connection):
+            self.assertFalse((self.root / ".keld-work/worktrees/kel-245-other.json").exists())
+            for extra in ((), ("--apply", "--receipt", str(receipt))):
+                refused = self.cli("clean", task["task"], "--session", "test-session", *extra, ok=False)
+                self.assertEqual(refused.returncode, 2)
+                self.assertIn("operation lock exists", refused.stderr)
+                self.assertEqual(refused.stdout, "")
+                self.assertEqual(sentinel.read_text(), "session data")
+            connection.sendall(b"X")
+            output, errors = process.communicate(timeout=20)
+            self.assertEqual(process.returncode, 0, errors)
+            self.assertEqual(json.loads(output)["state"], "active")
+        refused = self.cli("clean", task["task"], "--session", "test-session", "--apply",
+                           "--receipt", str(receipt), ok=False)
+        self.assertIn("Another active task owns this session scratch", refused.stderr)
+        self.assertEqual(sentinel.read_text(), "session data")
+        self.cli("check")
+
+    def test_cleanup_refuses_after_same_session_start_process_death(self):
+        task = self.start()
+        scratch = self.run_scratch(task)
+        sentinel = scratch / "shared.txt"
+        sentinel.write_text("session data", encoding="utf-8")
+        release = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
+        receipt = self.cleanup_receipt(task, scratch, release)
+        with self.paused_task_start() as (process, _):
+            registry = self.root / ".keld-work" / "worktrees"
+            locks = [registry / name for name in ("session-test-session.lock", "kel-245-other.lock")]
+            identities = [(lock.stat().st_dev, lock.stat().st_ino) for lock in locks]
+            self.assertEqual([lock.read_text() for lock in locks], [str(process.pid)] * 2)
+            process.kill()
+            output, errors = process.communicate(timeout=20)
+            self.assertNotEqual(process.returncode, 0)
+            if os.name != "nt":
+                self.assertEqual(process.returncode, -signal.SIGKILL)
+            self.assertEqual(output, b"")
+            self.assertEqual(errors, b"")
+        self.assertFalse((registry / "kel-245-other.json").exists())
+        self.assertEqual(self.git("show-ref", "--verify", "--quiet",
+                                  "refs/heads/agent/kel-245-other", check=False).returncode, 1)
+        for args in (("clean", task["task"], "--session", "test-session"),
+                     ("clean", task["task"], "--session", "test-session", "--apply", "--receipt", str(receipt)),
+                     ("start", "kel-245", "third", "--session", "test-session")):
+            refused = self.cli(*args, ok=False)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn("operation lock exists", refused.stderr)
+            self.assertEqual(refused.stdout, "")
+            self.assertEqual(sentinel.read_text(), "session data")
+            self.assertEqual([(lock.stat().st_dev, lock.stat().st_ino) for lock in locks], identities)
+            self.assertEqual([lock.read_text() for lock in locks], [str(process.pid)] * 2)
+        separate = json.loads(self.cli("start", "kel-245", "separate",
+                                       "--session", "other-session").stdout)
+        self.assertTrue(self.run_scratch(separate, "other-session").is_dir())
+        self.assertEqual(sentinel.read_text(), "session data")
+
+    def test_cleanup_refuses_case_alias_of_active_session(self):
+        task = self.start()
+        scratch = self.root / ".keld-work" / "sessions" / "test-session" / "scratch"
+        scratch.mkdir(parents=True)
+        sentinel = scratch / "legacy.txt"
+        sentinel.write_text("legacy session data", encoding="utf-8")
+        alias = scratch.parent.with_name("TEST-SESSION") / "scratch"
+        if not alias.exists() or not alias.samefile(scratch):
+            self.skipTest("native filesystem does not alias the session spelling")
+        release = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
+        other = json.loads(self.cli("start", "kel-245", "other", "--session", "TEST-SESSION").stdout)
+        self.assertEqual(other["state"], "active")
+        record = Path(other["path"]).with_suffix(".json")
+        original = record.read_bytes()
+        receipt = self.cleanup_receipt(task, scratch, release)
+        for extra in ((), ("--apply", "--receipt", str(receipt))):
+            refused = self.cli("clean", task["task"], "--session", "test-session", *extra, ok=False)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn("Session scratch path aliases", refused.stderr)
+            self.assertEqual(refused.stdout, "")
+            self.assertEqual(sentinel.read_text(), "legacy session data")
+            self.assertEqual(record.read_bytes(), original)
+
+    def test_cleanup_preserves_physically_distinct_case_variant_session(self):
+        task = self.start()
+        scratch = self.root / ".keld-work" / "sessions" / "test-session" / "scratch"
+        scratch.mkdir(parents=True)
+        alias = scratch.parent.with_name("TEST-SESSION")
+        if alias.exists():
+            self.skipTest("native filesystem aliases the session spelling")
+        sentinel = scratch / "legacy.txt"
+        sentinel.write_text("released data", encoding="utf-8")
+        release = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
+        other = json.loads(self.cli("start", "kel-245", "other", "--session", "TEST-SESSION").stdout)
+        other_scratch = self.run_scratch(other, "TEST-SESSION")
+        self.assertFalse(alias.samefile(scratch.parent))
+        marker = other_scratch / "keep.txt"
+        marker.write_text("active data", encoding="utf-8")
+        other_record = Path(other["path"]).with_suffix(".json")
+        original = other_record.read_bytes()
+        self.cli("clean", task["task"], "--session", "test-session", "--apply",
+                 "--receipt", str(self.cleanup_receipt(task, scratch, release)))
+        self.assertFalse(scratch.exists())
+        self.assertEqual(marker.read_text(), "active data")
+        self.assertEqual(other_record.read_bytes(), original)
+
     def test_short_scratch_cleanup_preserves_other_sessions_unknown_dirs_and_evidence(self):
         task = self.start()
         scratch = self.run_scratch(task)
