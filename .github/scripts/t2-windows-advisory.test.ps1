@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $tokens=$null; $errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile($ScriptPath,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in @('Require','Validate-Event','Assert-ExactTest')) {
+foreach ($name in @('Require','Validate-Event','Assert-ExactTest','Tree-RelativePath')) {
     $nodes=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$false))
     if ($nodes.Count -ne 1) { throw "Missing/ambiguous $name" }
     . ([ScriptBlock]::Create($nodes[0].Extent.Text))
@@ -42,4 +42,12 @@ Reject { Assert-ExactTest "$list$([char]10)$list" $result 'fixture::one' '' }
 Reject { Assert-ExactTest $list "$result$([char]10)$result" 'fixture::one' '' }
 Reject { Assert-ExactTest $list $result 'fixture::one' 'required marker' }
 Write-Output 'PASS ambiguous-or-missing-observable'
-Write-Output 'ADVISORY CONTROLS 10/10 PASS'
+# Real hosted attempt 1 returned 100644 rather than the file path.
+$oid='a'*40
+Require ((Tree-RelativePath ("100644 blob $oid"+[char]9+'.github/workflows/ci.yml')) -ceq '.github/workflows/ci.yml') 'Git file mode must not become the path'
+Require ((Tree-RelativePath ("100755 blob $oid"+[char]9+'tools/a b.sh')) -ceq 'tools/a b.sh') 'Executable path with spaces changed'
+Reject { Tree-RelativePath ("100644 blob $oid"+[char]9+'../outside') }
+Reject { Tree-RelativePath ("120000 blob $oid"+[char]9+'symlink') }
+Reject { Tree-RelativePath ("100644 blob $oid"+[char]9+'C:\foreign') }
+Write-Output 'PASS git-tree-relative-path'
+Write-Output 'ADVISORY CONTROLS 11/11 PASS'

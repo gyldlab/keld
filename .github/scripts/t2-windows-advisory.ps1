@@ -36,17 +36,25 @@ function Assert-ExactTest([string]$Listing,[string]$Output,[string]$Selector,[st
     Require ([regex]::Matches($Output,'(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored;').Count -eq 1) "No exact 1/1 result: $Selector"
     if ($Marker) { Require ([regex]::IsMatch($Output,$Marker)) "Missing observable: $Selector" }
 }
+function Tree-RelativePath([string]$Line) {
+    $m = [regex]::Match($Line,'^(?:100644|100755) blob [0-9a-f]{40}\t(?<relative>[^\r\n\t]+)$')
+    Require $m.Success 'Unexpected source tree entry'
+    $rel = $m.Groups['relative'].Value
+    Require ($rel -notmatch '[\\:"\x00]' -and -not $rel.StartsWith('/') -and
+        @($rel.Split('/') | Where-Object { $_ -in @('','.','..') }).Count -eq 0) 'Noncanonical source path'
+    $rel
+}
 function Assert-ProductSource([string]$ManifestName) {
     Require (((Git-Read $Product @('rev-parse','HEAD')) -join '') -ceq $Source) 'Product SHA mismatch'
     Require (((Git-Read $Product @('rev-parse','HEAD^{tree}')) -join '') -ceq $Tree) 'Product tree mismatch'
     Require (@(Git-Read $Product @('status','--porcelain','--untracked-files=all')).Count -eq 0) 'Product checkout changed'
     $rows = [Collections.Generic.List[string]]::new()
     foreach ($line in (Git-Read $Product @('-c','core.quotepath=false','ls-tree','-r','--full-tree',$Source))) {
-        $m = [regex]::Match($line,'^(100644|100755) blob [0-9a-f]{40}\t(.+)$')
-        Require $m.Success 'Unexpected source tree entry'
-        $rel = $m.Groups[1].Value
+        $rel = Tree-RelativePath $line
         $path = [IO.Path]::GetFullPath((Join-Path $Product $rel))
-        Require ($path.StartsWith($Product.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) 'Source path escaped'
+        $separator = [IO.Path]::DirectorySeparatorChar
+        $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+        Require ($path.StartsWith($Product.TrimEnd($separator)+$separator,$comparison)) 'Source path escaped'
         $rows.Add((Hash $path)+[char]9+$rel)
     }
     Require ($rows.Count -eq 1379) 'Unexpected tracked source denominator'
@@ -199,7 +207,7 @@ try {
         $ps = (Get-Process -Id $PID).Path
         $controls = Join-Path $Advisory '.github/scripts/t2-windows-advisory.test.ps1'
         $check = Run-Logged 'advisory-admission-regressions' $ps @('-NoLogo','-NoProfile','-NonInteractive','-File',$controls,'-ScriptPath',$PSCommandPath)
-        Require ($check.Text -match 'ADVISORY CONTROLS 10/10 PASS') 'Advisory control count mismatch'
+        Require ($check.Text -match 'ADVISORY CONTROLS 11/11 PASS') 'Advisory control count mismatch'
         $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
         $result = Run-Logged 'packet-regression' $ps @('-NoLogo','-NoProfile','-NonInteractive','-File',$reg,'-Packet',$packet,'-EvidenceRoot',$Evidence,'-Python',$python)
         Require ($result.Text -match 'PACKET CONTROLS 16/16 PASS') 'Packet regression count mismatch'
