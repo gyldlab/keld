@@ -716,24 +716,33 @@ class RouterFailureBoundaryTests(unittest.TestCase):
         source = Path(__file__).resolve().parent
         bash = shutil.which("bash")
         self.assertIsNotNone(bash, "router tests require the same Bash used by CI")
-        for fault in ("helper-exit", "[]", "null", "42", "invalid"):
+        for fault, expected_diagnostic in (
+            ("helper-exit", "fixture input helper exited 37"),
+            ("[]", "invalid consumer input contract"),
+            ("null", "invalid consumer input contract"),
+            ("42", "invalid consumer input contract"),
+            ("invalid", "input contract unavailable: Expecting value:"),
+        ):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix="keld-ci-boundary-") as temporary:
                 root = Path(temporary)
                 repo = root / "repo"
                 (repo / "tools").mkdir(parents=True)
                 (repo / ".github").mkdir()
                 (root / "bin").mkdir()
-                for name in ("ci_changes.sh", "ci_inputs.py", "ci_validation_plan.py"):
+                for name in ("ci_changes.sh", "ci_inputs.py", "ci_validation_plan.py", "ci_validation_receipt.py"):
                     shutil.copyfile(source / name, repo / "tools" / name)
                 (repo / "tools/ci-inputs.json").write_text("{}" if fault == "helper-exit" else fault, encoding="utf-8")
                 if fault == "helper-exit":
-                    (repo / "tools/ci_inputs.py").write_text("raise SystemExit(37)\n", encoding="utf-8")
+                    (repo / "tools/ci_inputs.py").write_text(
+                        "import sys\nprint('fixture input helper exited 37', file=sys.stderr)\n"
+                        "raise SystemExit(37)\n", encoding="utf-8")
                 owners = repo / ".github/CODEOWNERS"
                 owners.write_text("* @before\n", encoding="utf-8")
                 cargo = root / "bin/cargo"
                 cargo.write_text('#!/usr/bin/env bash\nprintf \'%s\\n\' \'{"packages":[]}\'\n', encoding="utf-8")
                 cargo.chmod(0o755)
                 environment = os.environ.copy()
+                environment.pop("PYTHONPATH", None)
                 environment["PATH"] = str(root / "bin") + os.pathsep + environment["PATH"]
                 for args in (("init", "-q"), ("config", "maintenance.auto", "false"),
                              ("config", "user.name", "CI boundary"),
@@ -751,9 +760,12 @@ class RouterFailureBoundaryTests(unittest.TestCase):
                     environment["GITHUB_OUTPUT"] = str(output)
                     result = subprocess.run([bash, "tools/ci_changes.sh", mode], cwd=repo,
                                             env=environment, capture_output=True, text=True, encoding="utf-8")
-                    self.assertNotEqual(result.returncode, 0, (fault, mode, result.stdout, result.stderr))
-                    self.assertEqual(result.stdout, "", (fault, mode))
-                    self.assertFalse(output.exists(), (fault, mode))
+                    # The router intentionally normalizes a helper failure to 1.
+                    with self.subTest(mode=mode):
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn(expected_diagnostic, result.stderr)
+                        self.assertEqual(result.stdout, "")
+                        self.assertFalse(output.exists())
 
 
 class ProductionConsumerTests(unittest.TestCase):

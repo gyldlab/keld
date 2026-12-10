@@ -1101,7 +1101,8 @@ class NativeValidationFixture(unittest.TestCase):
                 "changed_paths": ["tests/basic.rs"]}
         route = {"packages": package_names, "ubuntu_packages": package_names}
         commands = [executor.existing_hosted_command(p, platform_name) for p in package_names]
-        observed = observer.receipt_observation(result.stdout.splitlines(), {"id": 1, "run_attempt": 1},
+        run = {"id": 1, "run_attempt": 1, "repository": {"full_name": "fixture/ordinary"}}
+        observed = observer.receipt_observation(result.stdout.splitlines(), run,
                                                 plan, route, platform_name, commands)
         self.assertEqual(observed["passed"], 7)
         self.assertEqual(observed["ignored"], 1)
@@ -1109,7 +1110,7 @@ class NativeValidationFixture(unittest.TestCase):
                             for edge in observed["observed_changed_input_edges"]))
         self.assertFalse(observed["reuse"]["admissible"])
         with self.assertRaisesRegex(ValueError, "observed run identity differs"):
-            observer.receipt_observation(result.stdout.splitlines(), {"id": 1, "run_attempt": 2},
+            observer.receipt_observation(result.stdout.splitlines(), dict(run, run_attempt=2),
                                          plan, route, platform_name, commands)
         runner = Path(env["RUNNER_TEMP"])
         destinations = set(runner.glob("keld-tia-hosted*"))

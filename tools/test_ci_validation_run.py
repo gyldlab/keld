@@ -284,6 +284,64 @@ class ValidationRunProcessTests(unittest.TestCase):
         return subprocess.check_output(
             ["git", *arguments], cwd=self.root, env=self.env, text=True, encoding="utf-8").strip()
 
+    def test_candidate_streams_tracked_binary_diff_and_preserves_hash(self):
+        tracked = self.root / "tracked.bin"
+        tracked.write_bytes(b"\0old")
+        self.git("add", "tracked.bin")
+        self.git("commit", "-qm", "tracked binary")
+        # Incompressible binary forces more than one read; bytes are deterministic.
+        tracked.write_bytes(b"\0" + hashlib.shake_256(b"tracked fixture").digest(256 * 1024))
+        observed_reads = []
+        original_popen = subprocess.Popen
+        original_check_output = subprocess.check_output
+
+        def guard_bulk_capture(command, *args, **kwargs):
+            self.assertNotIn("--binary", command, "tracked diff must not be buffered")
+            return original_check_output(command, *args, **kwargs)
+
+        def guard_diff_reads(command, *args, **kwargs):
+            child = original_popen(command, *args, **kwargs)
+            if "--binary" in command:
+                read = child.stdout.read
+
+                def bounded_read(size):
+                    self.assertGreater(size, 0)
+                    self.assertLessEqual(size, 64 * 1024)
+                    chunk = read(size)
+                    observed_reads.append(len(chunk))
+                    return chunk
+
+                child.stdout.read = bounded_read
+            return child
+
+        with patch.dict(os.environ, self.env, clear=True):
+            status = subprocess.check_output(
+                [*native_runner.TRUSTED_GIT_OBSERVATION, "status", "--porcelain", "-z",
+                 "--untracked-files=all"], cwd=self.root)
+            diff = subprocess.check_output(
+                [*native_runner.TRUSTED_GIT_OBSERVATION, "diff", "--no-ext-diff", "--no-textconv",
+                 "--ignore-submodules=none", "--binary", "HEAD", "--"], cwd=self.root)
+            with patch.object(subprocess, "check_output", guard_bulk_capture), \
+                    patch.object(subprocess, "Popen", guard_diff_reads):
+                identity = native_runner.candidate(self.root)
+        self.assertEqual(sum(observed_reads), len(diff))
+        self.assertGreater(len([size for size in observed_reads if size]), 1)
+        self.assertTrue(identity["dirty"])
+        self.assertEqual(identity["working_changes_sha256"], hashlib.sha256(status + diff).hexdigest())
+
+    def test_candidate_rejects_partial_tracked_diff_from_failed_process(self):
+        original_popen = subprocess.Popen
+
+        def fail_diff(command, *args, **kwargs):
+            if "--binary" in command:
+                command = [sys.executable, "-c", "import sys; print('partial diff'); sys.exit(37)"]
+            return original_popen(command, *args, **kwargs)
+
+        with patch.dict(os.environ, self.env, clear=True), patch.object(subprocess, "Popen", fail_diff):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                native_runner.candidate(self.root)
+        self.assertEqual(failure.exception.returncode, 37)
+
     @unittest.skipIf(os.name == "nt", "trailing spaces are a POSIX checkout-name contract")
     def test_checkout_path_retains_trailing_space(self):
         self.root = self.root.rename(self.directory / "checkout ")

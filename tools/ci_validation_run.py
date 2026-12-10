@@ -61,10 +61,20 @@ def candidate(root: Path) -> dict:
         [*TRUSTED_GIT_OBSERVATION, "status", "--porcelain", "-z", "--untracked-files=all"],
         cwd=root)
     changes = hashlib.sha256(status)
-    tracked_diff = subprocess.check_output(
-        [*TRUSTED_GIT_OBSERVATION, "diff", "--no-ext-diff", "--no-textconv",
-         "--ignore-submodules=none", "--binary", "HEAD", "--"], cwd=root)
-    changes.update(tracked_diff)
+    diff_command = [*TRUSTED_GIT_OBSERVATION, "diff", "--no-ext-diff", "--no-textconv",
+                    "--ignore-submodules=none", "--binary", "HEAD", "--"]
+    has_tracked_diff = False
+    with subprocess.Popen(diff_command, cwd=root, stdout=subprocess.PIPE) as diff:
+        try:
+            while chunk := diff.stdout.read(64 * 1024):
+                changes.update(chunk)
+                has_tracked_diff = True
+        except BaseException:
+            # Do not wait for a writer whose pipe we have stopped draining.
+            diff.kill()
+            raise
+        if result := diff.wait():
+            raise subprocess.CalledProcessError(result, diff_command)
     # Dirty local execution is useful, but a boolean dirty flag cannot detect
     # further edits during a run. Include nonignored untracked contents and the
     # ignored-reader membership that disables narrowing, as well as tracked
@@ -92,7 +102,7 @@ def candidate(root: Path) -> dict:
     return {
         "commit": commit,
         "committed_tree": tree,
-        "dirty": bool(status or tracked_diff or untracked),
+        "dirty": bool(status or has_tracked_diff or untracked),
         "working_changes_sha256": changes.hexdigest(),
     }
 

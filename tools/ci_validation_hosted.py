@@ -143,12 +143,20 @@ def logged_ordinary_step(lines: list[str]) -> dict:
 def receipt_observation(lines, run, plan, route, platform, commands):
     """Bind normalized fresh receipt logs to the observed job and its plan.
 
-    This still does not authenticate the operator-supplied archive, reconstruct
-    raw native XML, or authorize reuse or omission.
+    Repository agreement is checked against the saved run metadata, not an
+    authentication of the operator-supplied archive. This does not reconstruct
+    raw native XML or authorize reuse or omission.
     """
+    repository = run.get("repository")
+    full_name = repository.get("full_name") if isinstance(repository, dict) else None
+    if (not isinstance(full_name, str)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", full_name)
+            or any(part in (".", "..") for part in full_name.split("/"))):
+        raise ValueError("saved workflow run has a missing or malformed repository")
     decoded = fresh.logged_execution("\n".join(lines))
     recorded = decoded["job"]
     identity = recorded["candidate"]
+    origin = recorded.get("origin")
     expected_route = {"KELD_CI_PACKAGES": route["packages"],
                       "KELD_CI_UBUNTU_PACKAGES": route["ubuntu_packages"]}
     expected_packages = route["ubuntu_packages"] if platform == "ubuntu-latest" else route["packages"]
@@ -157,9 +165,11 @@ def receipt_observation(lines, run, plan, route, platform, commands):
             or identity["committed_tree"] != plan["candidate"]["tested_tree"]
             or recorded["existing_route"] != expected_route
             or recorded["packages"] != expected_packages
-            or recorded["origin"]["GITHUB_RUN_ID"] != str(run["id"])
-            or recorded["origin"]["GITHUB_RUN_ATTEMPT"] != str(run["run_attempt"])
-            or recorded["origin"]["GITHUB_JOB"] != "check"):
+            or not isinstance(origin, dict)
+            or origin.get("GITHUB_REPOSITORY") != full_name
+            or origin.get("GITHUB_RUN_ID") != str(run["id"])
+            or origin.get("GITHUB_RUN_ATTEMPT") != str(run["run_attempt"])
+            or origin.get("GITHUB_JOB") != "check"):
         raise ValueError("fresh receipt candidate, route or observed run identity differs")
     if len(commands) != len(expected_packages):
         raise ValueError("fresh receipt package count differs from ordinary commands")

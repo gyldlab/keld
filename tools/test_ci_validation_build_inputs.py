@@ -96,6 +96,37 @@ class BuildInputTests(unittest.TestCase):
                 self.assertEqual(comparison["changed_direct_input_observations"], ["fixture"])
                 self.assertFalse(comparison["reuse"]["admissible"])
 
+    def test_unreadable_tracked_input_preserves_readable_siblings(self):
+        unavailable = self.root / "src" / "unavailable.rs"
+        sibling = self.root / "src" / "sibling.rs"
+        unavailable.write_bytes(b"ordinary unavailable source")
+        sibling.write_bytes(b"ordinary readable sibling")
+        self.git("add", "src")
+        self.dependency.write_text(
+            "target/fixture.d: src/source\\ file.rs src/unavailable.rs src/sibling.rs\n",
+            encoding="utf-8")
+        before = self.observe()
+        digest = inputs.file_digest
+
+        def digest_with_read_error(path):
+            if path == unavailable:
+                raise PermissionError("fixture input could not be read")
+            return digest(path)
+
+        with mock.patch.object(inputs, "file_digest", side_effect=digest_with_read_error):
+            partial = self.observe()
+        unavailable.unlink()
+        self.assertEqual(self.observe(), partial)
+        direct = partial["suites"]["fixture"]["direct_inputs"]
+        self.assertEqual(direct["status"], "observed", direct)
+        self.assertEqual(direct["unavailable_tracked_count"], 1)
+        self.assertEqual(direct["tracked_inputs"], {
+            "src/source file.rs": digest(self.source), "src/sibling.rs": digest(sibling)})
+        comparison = inputs.compare_direct_inputs(before, partial, ["src/sibling.rs"])
+        self.assertEqual(comparison["unavailable_suites"], ["fixture"])
+        self.assertEqual(comparison["observed_changed_path_matches"], {"fixture": ["src/sibling.rs"]})
+        self.assertFalse(comparison["reuse"]["admissible"])
+
     def test_literal_rustc_output_path_with_spaces_is_observed(self):
         self.source.write_text("pub fn ordinary() -> u32 { 42 }\n", encoding="utf-8")
         result = subprocess.run(

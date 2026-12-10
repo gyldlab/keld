@@ -342,6 +342,34 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, before)
                     self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
 
+    def test_recover_refuses_unobservable_index_without_changing_it(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.cli(*args, "--apply")
+        result = json.loads(self.cli(*args).stdout)
+        self.assertEqual(result["status"], "already-registered")
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index",
+                              cwd=checkout).stdout.strip())
+        registrations = self.git("worktree", "list", "--porcelain").stdout
+        for hint in ("assume-unchanged", "skip-worktree"):
+            with self.subTest(hint=hint):
+                self.git("update-index", "--" + hint, "--", "retained.txt", cwd=checkout)
+                snapshot = index.read_bytes()
+                try:
+                    for extra in ((), ("--apply",)):
+                        with self.subTest(apply=bool(extra)):
+                            result = self.cli(*args, *extra, ok=False)
+                            self.assertEqual(result.returncode, 2)
+                            self.assertIn("Cannot verify checkout cleanliness", result.stderr)
+                            self.assertEqual(result.stdout, "")
+                            self.assertEqual(index.read_bytes(), snapshot)
+                            self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, registrations)
+                            self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+                finally:
+                    self.git("update-index", "--no-" + hint, "--", "retained.txt", cwd=checkout)
+        result = json.loads(self.cli(*args, "--apply").stdout)
+        self.assertEqual(result["status"], "already-registered")
+
     def test_recovery_clean_check_overrides_submodule_ignore_preference(self):
         child = self.root.parent / "submodule-input"
         child.mkdir()
