@@ -78,7 +78,7 @@ Non-goals:
   All three stages compare timestamps in that domain.
   A different clock requires an owner-approved, bounded, measured mapping.
   Missing, ambiguous, expired, or out-of-error-bound mapping makes evidence UNKNOWN.
-  New observation admission stops at the attempt evidence end (D-3a) or budget exhaustion, whichever occurs first.
+  New observation admission stops at the attempt evidence end (D-3a). An exhausted limit blocks only admissions that need its capacity.
   At most 66 opportunities are allowed, including the initial sample.
   The limits remain 64 retained slots, 66 frames, 887 bytes, and at most 66 opportunities. The 887-byte accounting scope remains UNKNOWN. No byte-budget pass is valid until its owner defines that scope.
   Overflow or truncation marks evidence incomplete. It cannot extend the attempt.
@@ -197,7 +197,7 @@ B2 owns the selected runtime evidence and its admission semantics. W08 MUST cons
 The KEL-96 attempt owner MUST name the monotonic clock source, domain, epoch, validated admission start, and original cutoff.
 The same qualified clock MUST timestamp actual production, receipt, and consumption where the platform permits it.
 The verifier MUST prove that all three occurred in order within the same validated attempt window.
-That window starts at validated admission. It ends at the earliest applicable original cutoff, attempt termination, revocation, or refusal. Budget exhaustion stops new observation admission under D-4; by itself it does not end the window for already reserved stages.
+That window starts at validated admission. It ends at the earliest applicable original cutoff, attempt termination, revocation, or refusal. Budget exhaustion blocks new admissions that need that capacity under D-4; by itself it does not end the window for already reserved stages.
 
 A stage with another monotonic domain MUST supply a bounded, measured mapping. The mapping MUST target the selected attempt domain. The record MUST bind mapping identity, calibration evidence, validity interval, and maximum error. The verifier MUST include that error when checking each stage's ordering and window membership.
 
@@ -218,7 +218,8 @@ It MUST define the exact byte-accounting scope for the 887-byte ceiling. It MUST
 Each observation admission MUST reserve all applicable resources atomically.
 These resources are retained slots, frames, opportunities, and bytes at the selected accounting scope.
 A record is refused when any applicable limit would be exceeded.
-A valid final admission may fill a limit. Exhaustion bars further admissions; it does not retroactively invalidate that record.
+A valid admission may fill a limit. Exhaustion bars later admissions that need that capacity. It does not retroactively invalidate admitted work.
+If bytes are scoped per record or per frame, one full unit does not spend another unit's allowance. All shared attempt limits still apply.
 The final record's reserved stages still need independent, ordered, in-window evidence. This does not extend the attempt evidence window or reopen admission.
 A partial reservation MUST roll back without an observation. Terminal output consumes a frame.
 Terminal bytes count under the owner-selected byte scope. If a limit cannot fit, evidence remains incomplete.
@@ -232,7 +233,7 @@ The source owner must record them. No new cap or allowance is inferred here.
 
 The owner MUST measure the existing cold scheduling cadence on the exact supported Windows build. The measurement must bind the source commit, Host image, schedule, sample count, and raw observations. A synthetic clock or a model cannot qualify the Windows cadence.
 
-Sampling MUST use the selected existing cold scheduling opportunity. It MUST NOT add a timer, poll loop, catch-up, retry, or wait on the product path. New observation admission MUST stop at the attempt evidence end (D-3a) or aggregate budget exhaustion, whichever occurs first.
+Sampling MUST use the selected existing cold scheduling opportunity. It MUST NOT add a timer, poll loop, catch-up, retry, or wait on the product path. New observation admission MUST stop at the attempt evidence end (D-3a) or exhaustion of capacity applicable to that observation.
 
 Required combined-boundary tests MUST exhaust each resource alone and in combination.
 Tests MUST combine the final retained slot and final opportunity. Tests MUST combine the frame ceiling with terminal output.
@@ -312,8 +313,9 @@ Required controls include:
 - Always count terminal frames. Include terminal bytes as required by the owner-selected byte scope.
   Use a valid prefix where adding the terminal crosses only the frame ceiling.
   Where terminal bytes count, test a separate byte-only crossing with all other limits fitting.
-- Let a valid admission exactly fill a limit in the combined ledger. Count the terminal frame and any terminal bytes required by the owner-selected scope.
-  Observe that record's independently attributable receipt and actual consumption after exhaustion and before the attempt evidence end. The record remains eligible. Then prove that a later record cannot reserve exhausted capacity.
+- Let a valid admission exactly fill a shared limit in the combined ledger. Count the terminal frame and any terminal bytes required by the owner-selected scope.
+  Prove independent receipt and actual consumption after exhaustion and before the attempt evidence end. The record remains eligible. While the shared limit remains exhausted and the attempt remains open, refuse a later otherwise eligible reservation that needs that capacity.
+- If the owner selects per-record or per-frame bytes, let one unit use exactly 887 bytes. A distinct unit within its own limit remains eligible when all applicable shared limits fit. Refuse an otherwise eligible 888-byte unit at that scope.
 - Receiver loss and diagnostic overflow while the normal product lifecycle continues unchanged.
 - A second run using the same source but a new attempt and generation; no cross-run correlation is accepted.
 
