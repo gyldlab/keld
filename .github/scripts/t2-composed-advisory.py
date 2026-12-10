@@ -19,6 +19,18 @@ PRODUCT_TREE = "b2ed31bda3253e4137a4fd0acc42d364c18ec0e8"
 RECOVERY = "05bbd7a5e56d3b3d4efd9aadd3bd589a4cca9bfe"
 RECOVERY_TREE = "cc1904ea30af5ab145282401aeae7ba44b69c89c"
 OLD_ADVISORY = "ed8621436198d22be3d0fdded8f411d9b4377c2b"
+QUALIFIED_ADVISORY = "7041e3b007658b0dd4fce67074edffba0945f775"
+SHARED_CI = "3a44ee7c96a71f81978de960c5a9fb6b4b7ae0fc"
+SHARED_CI_TREE = "e4d52146bad0bb1b9bdb764be97af2a607617cde"
+SHARED_PATHS = {
+    ".github/workflows/ci.yml",
+    "crates/keld-compat/tests/session_web_request.rs",
+    "tools/ci_windows_just_unzip.ps1",
+    "tools/ci_windows_just_unzip.test.ps1",
+    "tools/ci_workflow_security.ts",
+    "tools/ci_workflow_security.test.ts",
+}
+JUST_SHA = "a4587e6e6a0f048eb4323d572f97796059e96cb65264fe10330294d38c1fe2dd"
 INVENTORY = "5f5dfb3ae93645013ee58286b81385973e0d597f0d94dbf8987d39470d9f6520"
 BRANCH = "agent/gh-1188-t2-hosted-advisory-20261210"
 ADVISORY_PATHS = {
@@ -143,22 +155,39 @@ def changes(base, other):
     return {path for path in base.keys() | other.keys() if base.get(path) != other.get(path)}
 
 
+def validate_shared_overlay(base, shared, advisory):
+    # No arbitrary workflow changes may enter through the advisory head.
+    # The six paths must be precisely the independently qualified CI repair,
+    # including file modes and the test-only GH470 fixture.
+    require(changes(base, shared) == SHARED_PATHS and not SHARED_PATHS & ADVISORY_PATHS,
+            "Shared CI repair path scope differs")
+    require(changes(shared, advisory) == ADVISORY_PATHS and not ADVISORY_PATHS & base.keys(),
+            "Advisory/shared CI overlay differs")
+    require(all(advisory.get(p) == shared.get(p) for p in SHARED_PATHS),
+            "Shared CI repair bytes or modes differ")
+
+
 def compose(repo, env, advisory, evidence):
     require(not git(repo, env, "replace", "--list"), "Replacement refs refused")
     require(value(repo, env, "rev-parse", PRODUCT + "^{tree}") == PRODUCT_TREE and
             value(repo, env, "rev-parse", RECOVERY + "^{tree}") == RECOVERY_TREE, "Source tree mismatch")
+    require(value(repo, env, "rev-parse", SHARED_CI + "^{tree}") == SHARED_CI_TREE and
+            value(repo, env, "merge-base", BASE, SHARED_CI) == BASE,
+            "Qualified shared CI identity differs")
     require(value(repo, env, "merge-base", BASE, advisory) == BASE and
-            command(repo, env, ["git", "merge-base", "--is-ancestor", OLD_ADVISORY, advisory]).returncode == 0,
-            "Advisory ancestry mismatch")
+            all(command(repo, env, ["git", "merge-base", "--is-ancestor", h, advisory]).returncode == 0
+                for h in (OLD_ADVISORY, QUALIFIED_ADVISORY, SHARED_CI)),
+            "Advisory or shared CI ancestry mismatch")
     base = entries(repo, env, BASE)
     source = {head: entries(repo, env, head) for head in (PRODUCT, RECOVERY, advisory)}
+    validate_shared_overlay(base, entries(repo, env, SHARED_CI), source[advisory])
     expected = dict(base)
     changed = set()
     for head, rows in source.items():
         require(value(repo, env, "merge-base", BASE, head) == BASE, "Input base mismatch")
         paths = changes(base, rows)
         if head == advisory:
-            require(paths == ADVISORY_PATHS and not (paths & base.keys()), "Advisory path scope changed")
+            require(paths == ADVISORY_PATHS | SHARED_PATHS, "Advisory path scope changed")
         require(not changed & paths, "Overlapping changes refused")
         changed |= paths
         for path in paths:
@@ -204,6 +233,8 @@ def compose(repo, env, advisory, evidence):
         actual = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
         require(actual == oid, f"Checkout bytes changed: {path}")
     receipt = {"product": PRODUCT, "recovery": RECOVERY, "advisory": advisory,
+               "shared_ci": SHARED_CI, "shared_ci_tree": SHARED_CI_TREE,
+               "shared_ci_paths": sorted(SHARED_PATHS),
                "head": current, "tree": value(repo, env, "rev-parse", "HEAD^{tree}"),
                "changed_paths": len(changed), "product_inventory": INVENTORY,
                "physical": False, "signing": False, "merge_authority": False}
@@ -431,13 +462,91 @@ def native(run, composed, system):
             "runtime": "PASS"}
 
 
+def shared_ci_boundary(run, composed, system, temp):
+    # Exercise actual shared tooling from the recovered composed task, not
+    # the original product checkout or an asserted result from another PR.
+    head = composed["head"]
+    semantic = run.managed("shared-semantic", head,
+                           ["bun", "tools/ci_workflow_security.ts", "check", "."])
+    require((semantic / "stdout.log").read_text(encoding="utf-8").strip() ==
+            "CI workflow security semantics ok", "Composed shared semantic result differs")
+    result = {"shared_semantic": "PASS"}
+    if system == "Windows":
+        # Private destination only; do not overwrite the runner's Cargo bin.
+        # This is the exact qualified installer and real official release ZIP.
+        bin_dir = temp / "t2c-private-bin"
+        bin_dir.mkdir(exist_ok=False)
+        powershell = shutil.which("pwsh")
+        require(powershell is not None, "Missing native PowerShell")
+        installer = [powershell, "-NoProfile", "-NonInteractive", "-File",
+                     "tools/ci_windows_just_unzip.ps1"]
+        installed = run.managed("shared-just-install", head,
+                                installer + ["-Mode", "Install", "-CargoBin", str(bin_dir)])
+        exe = bin_dir / "just.exe"
+        require(exe.is_file() and not exe.is_symlink() and hash_file(exe) == JUST_SHA and
+                "KELD_JUST_ZIP: exact archive and executable verified" in
+                (installed / "stdout.log").read_text(encoding="utf-8"),
+                "Composed just install identity differs")
+        checked = run.managed("shared-just-verify", head, installer + ["-Mode", "Verify",
+                               "-CargoBin", str(bin_dir), "-InstalledPath", str(exe)])
+        require("KELD_JUST_ZIP: installed exact just 1.58.0 (" + JUST_SHA + ")" in
+                (checked / "stdout.log").read_text(encoding="utf-8") and hash_file(exe) == JUST_SHA,
+                "Composed just executable verification differs")
+        zip_evidence = temp / "t2c-zip-controls"
+        zip_evidence.mkdir(exist_ok=False)
+        controls = run.managed("shared-zip-controls", head,
+                               [powershell, "-NoProfile", "-NonInteractive", "-File",
+                                "tools/ci_windows_just_unzip.test.ps1", "-Archive",
+                                str(temp / "keld-just-zip" / "tmp"), "-EvidenceRoot", str(zip_evidence)])
+        stdout = (controls / "stdout.log").read_text(encoding="utf-8").splitlines()
+        require([line for line in stdout if line.startswith("PASS ")] ==
+                ["PASS valid", "PASS tampered-same-size", "PASS truncated", "PASS occupied-output"]
+                and stdout.count("PINNED ZIP CONTROLS PASS") == 1 and hash_file(exe) == JUST_SHA,
+                "Composed Windows ZIP control denominator differs")
+        result.update(shared_just_sha256=JUST_SHA, shared_windows_zip_controls=4,
+                      shared_just_scope="PRIVATE_RECOVERED_TASK")
+    # The GH470 fixture is standalone and uses the actual composed Bun
+    # packages. Compile exact test source in recovered work-run and execute
+    # all five controls without changing test deadlines or corpus semantics.
+    binary = temp / ("t2c-gh470.exe" if system == "Windows" else "t2c-gh470")
+    require(not binary.exists(), "GH470 output already exists")
+    build = ("import os,sys,subprocess;from pathlib import Path;"
+             "env=dict(os.environ,CARGO_MANIFEST_DIR=str(Path.cwd()/'crates/keld-compat'));"
+             "sys.exit(subprocess.call(sys.argv[1:],env=env))")
+    run.managed("shared-probe-build", head, [sys.executable, "-B", "-c", build,
+                "rustc", "--edition=2024", "-D", "warnings", "--test",
+                "crates/keld-compat/tests/session_web_request.rs", "-o", str(binary)])
+    pin = hash_file(binary)
+    listing = run.managed("shared-probe-list", head, [str(binary), "--list", "--format", "terse"])
+    expected = {
+        "probe_child_control", "probe_deadline_reaps_non_exiting_child_and_preserves_success_output",
+        "probe_output_roots_are_distinct_at_the_same_clock_tick",
+        "web_request_on_before_request_file_url_filter_default_session_refuses_typed",
+        "web_request_on_headers_received_default_session_refuses_typed",
+    }
+    names = [line[:-6] for line in (listing / "stdout.log").read_text().splitlines()
+             if line.endswith(": test")]
+    require(len(names) == len(expected) and set(names) == expected and hash_file(binary) == pin,
+            "Composed GH470 selector denominator differs")
+    run.env.pop("GH470_CHILD_CONTROL", None)
+    cases = run.managed("shared-probe-tests", head, [str(binary), "--nocapture", "--test-threads=5"])
+    output = (cases / "stdout.log").read_text(encoding="utf-8")
+    require(len(re.findall(r"(?m)^test result: ok\. 5 passed; 0 failed; 0 ignored;", output)) == 1
+            and all(re.search(r"(?m)^test " + re.escape(name) + r" \.\.\. ok\s*$", output)
+                    for name in expected) and hash_file(binary) == pin,
+            "Composed GH470 tests did not pass exactly")
+    result.update(shared_probe_tests=5, shared_probe_sha256=pin)
+    return result
+
+
 def main():
     temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     evidence = temp / "keld-t2-composed-evidence"
     evidence.mkdir(exist_ok=False)
     identity = {"run_id": os.environ.get("GITHUB_RUN_ID"), "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
                 "merge_sha": os.environ.get("GITHUB_SHA"), "base": BASE,
-                "product": PRODUCT, "recovery": RECOVERY, "physical": False, "signing": False}
+                "product": PRODUCT, "recovery": RECOVERY, "shared_ci": SHARED_CI,
+                "physical": False, "signing": False}
     try:
         env = clean_env()
         system = platform.system()
@@ -473,10 +582,11 @@ def main():
         path, record_pin = lifecycle(run, composed)
         controls = run.managed("advisory-controls", composed["head"],
                                [sys.executable, "-B", ".github/scripts/t2-composed-advisory.test.py"])
-        require("Ran 9 tests" in (controls / "stderr.log").read_text(encoding="utf-8") and
+        require("Ran 12 tests" in (controls / "stderr.log").read_text(encoding="utf-8") and
                 re.search(r"(?m)^OK\s*$", (controls / "stderr.log").read_text(encoding="utf-8")),
                 "Advisory control denominator differs")
-        result = native(run, composed, system)
+        result = shared_ci_boundary(run, composed, system, temp)
+        result.update(native(run, composed, system))
         require(run.assert_task(composed["head"]) == record_pin, "Final private source or record changed")
         run.workspace("final-integrity", "check")
         require(not git(repo, env, "remote"), "Private repository has a remote")

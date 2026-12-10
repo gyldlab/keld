@@ -23,6 +23,19 @@ export function checkWindowsMediaOracle(source: Uint8Array): void {
   }
 }
 
+const windowsJustExtractor = "tools/ci_windows_just_unzip.ps1";
+const windowsJustExtractorSha256 =
+  "549cd056ed7084f75505f9e543bf964deea778c44bc9fe0eb179c4ff90a301da";
+
+export function checkWindowsJustExtractor(source: Uint8Array): void {
+  const actual = createHash("sha256").update(source).digest("hex");
+  if (actual !== windowsJustExtractorSha256) {
+    fail(
+      "Windows just ZIP extractor changed without updating its reviewed SHA-256 owner.",
+    );
+  }
+}
+
 function mapping(value: unknown, label: string): Mapping {
   if (
     value === null ||
@@ -1485,7 +1498,11 @@ export function checkWorkflowSecurity(source: string): void {
         // Only the exact reviewed job-specific tool sets are admitted.
         const tool =
           jobName === "check"
-            ? "nextest@0.9.149,just@1.58.0"
+            ? step.if === "matrix.os == 'windows-latest'"
+              ? "nextest@0.9.149"
+              : step.if === "matrix.os != 'windows-latest'"
+                ? "nextest@0.9.149,just@1.58.0"
+                : undefined
             : jobName === "windows-media" || jobName === "macos-gui"
               ? "nextest@0.9.149"
               : jobName === "macos-router"
@@ -1495,7 +1512,7 @@ export function checkWorkflowSecurity(source: string): void {
           fail(`${label} taiki installer is not approved in jobs.${jobName}.`);
         exactKeys(
           step,
-          ["uses", "with"],
+          jobName === "check" ? ["uses", "if", "with"] : ["uses", "with"],
           `${label} reviewed taiki installer step`,
         );
         inputsMatch(
@@ -1563,13 +1580,26 @@ export function checkWorkflowSecurity(source: string): void {
         ? [index]
         : [],
     );
-    if (installers.length !== 1) {
+    const expectedInstallers = jobName === "check" ? 2 : 1;
+    if (installers.length !== expectedInstallers) {
       fail(
-        `jobs.${jobName} must contain exactly one reviewed taiki installer, never runner-default native tools.`,
+        `jobs.${jobName} must contain exactly ${expectedInstallers} reviewed taiki installer steps, never runner-default native tools.`,
       );
     }
+    if (jobName === "check") {
+      const routes = installers.map((index) => steps[index]!.if);
+      if (
+        routes[0] !== "matrix.os != 'windows-latest'" ||
+        routes[1] !== "matrix.os == 'windows-latest'" ||
+        installers[1] !== installers[0]! + 1
+      )
+        fail(
+          "native check installer routes must be complementary and adjacent.",
+        );
+    }
+    const lastInstaller = installers[installers.length - 1]!;
     for (const consumer of consumers) {
-      if (steps.indexOf(namedStep(steps, consumer)) <= installers[0]!) {
+      if (steps.indexOf(namedStep(steps, consumer)) <= lastInstaller) {
         fail(
           `jobs.${jobName} reviewed taiki installer must precede ${consumer}.`,
         );
@@ -1582,7 +1612,7 @@ export function checkWorkflowSecurity(source: string): void {
     );
     if (
       verifierIndices.length !== 1 ||
-      verifierIndices[0] !== installers[0]! + 1
+      verifierIndices[0] !== lastInstaller + 1
     ) {
       fail(
         `jobs.${jobName} must verify the pinned Nextest version immediately after installation.`,
@@ -2089,7 +2119,7 @@ export function checkWorkflowSecurity(source: string): void {
     fmt: "5021013ee751a651b110df9c3f45d96425b8a51ca5f6b7e13ce107c4a0042ea9",
     "windows-media":
       "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
-    check: "965fcfc88f5b876dd631569ab2b0cd6229a99e721abb70465afeddc989c4c1b1",
+    check: "4a0b5488e1af0c241bd6e7383ecc266caed27093a42319700e441d75d1f2d36a",
     "codeql-rust":
       "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
     "codeql-javascript-typescript":
@@ -2145,6 +2175,9 @@ if (import.meta.main) {
       );
     }
     checkWindowsMediaOracle(readFileSync(resolve(root, windowsMediaOracle)));
+    checkWindowsJustExtractor(
+      readFileSync(resolve(root, windowsJustExtractor)),
+    );
     console.log("CI workflow security semantics ok");
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
