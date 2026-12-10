@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $tokens=$null; $errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile($ScriptPath,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in @('Require','Validate-Event','Assert-ExactTest','Tree-RelativePath')) {
+foreach ($name in @('Require','Validate-Event','Assert-ExactTest','Tree-RelativePath','Assert-CurrentOwnerRows')) {
     $nodes=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$false))
     if ($nodes.Count -ne 1) { throw "Missing/ambiguous $name" }
     . ([ScriptBlock]::Create($nodes[0].Extent.Text))
@@ -50,4 +50,12 @@ Reject { Tree-RelativePath ("100644 blob $oid"+[char]9+'../outside') }
 Reject { Tree-RelativePath ("120000 blob $oid"+[char]9+'symlink') }
 Reject { Tree-RelativePath ("100644 blob $oid"+[char]9+'C:\foreign') }
 Write-Output 'PASS git-tree-relative-path'
-Write-Output 'ADVISORY CONTROLS 11/11 PASS'
+$sid='S-1-5-21-1-2-3-1001'
+$rows=@(foreach ($role in @('root','project','src','config','entry','renderer')) { [pscustomobject]@{role=$role;owner=$sid;reparse=$false} })
+Assert-CurrentOwnerRows $sid $rows
+$rows[1].owner='S-1-5-32-544'; Reject { Assert-CurrentOwnerRows $sid $rows }; $rows[1].owner=$sid
+$rows[2].reparse=$true; Reject { Assert-CurrentOwnerRows $sid $rows }; $rows[2].reparse=$false
+$rows[2].role='entry'; Reject { Assert-CurrentOwnerRows $sid $rows }; $rows[2].role='src'
+Reject { Assert-CurrentOwnerRows $sid @() }
+Write-Output 'PASS exact-temp-owner-probe-denominator'
+Write-Output 'ADVISORY CONTROLS 12/12 PASS'
