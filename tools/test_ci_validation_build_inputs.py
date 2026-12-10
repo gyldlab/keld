@@ -228,6 +228,36 @@ class BuildInputTests(unittest.TestCase):
         self.assertNotIn("src/CamelCase.txt", uncertain["tracked_inputs"])
         self.assertEqual(uncertain["unavailable_tracked_paths"], ["src/CamelCase.txt"])
 
+    def test_unicode_normalization_alias_needs_verified_tracked_identity(self):
+        canonical_name, alias_name = "\u00e9.txt", "e\u0301.txt"
+        canonical = self.root / "src" / canonical_name
+        alias = self.root / "src" / alias_name
+        canonical.write_text("tracked Unicode input", encoding="utf-8")
+        self.git("config", "core.precomposeunicode", "true")
+        self.git("add", "src/" + canonical_name)
+        self.assertIn("src/" + canonical_name, inputs.tracked_names(self.root))
+        if not alias.exists():
+            alias.write_text("distinct untracked input", encoding="utf-8")
+        same = canonical.samefile(alias)
+        self.source.write_text(
+            'pub const VALUE: &str = include_str!("' + alias_name + '");\n', encoding="utf-8")
+        result = subprocess.run(
+            ["rustc", "--crate-name", "ordinary", "--crate-type", "lib",
+             "--emit", "dep-info=" + str(self.dependency), str(self.source)],
+            cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(alias_name, self.dependency.read_text(encoding="utf-8"))
+        direct = self.observe()["suites"]["fixture"]["direct_inputs"]
+        identity = "src/" + canonical_name
+        self.assertEqual(direct["status"], "observed", direct)
+        if same:
+            self.assertEqual(direct["tracked_inputs"][identity], inputs.file_digest(canonical))
+            self.assertEqual(direct["unavailable_tracked_count"], 0)
+        else:
+            self.assertNotIn(identity, direct["tracked_inputs"])
+            self.assertEqual(direct["unavailable_tracked_paths"], [identity])
+        self.assertEqual(direct["untracked_input_count"], 0)
+
     def test_literal_rustc_output_path_with_spaces_is_observed(self):
         self.source.write_text("pub fn ordinary() -> u32 { 42 }\n", encoding="utf-8")
         result = subprocess.run(

@@ -482,7 +482,7 @@ def preflight_reviewed_targets(root: Path, destination: Path, identity: dict,
                    *selection, "--message-format", "json"]
         if native.candidate(root) != identity:
             raise ValueError("candidate changed before reviewed target inventory discovery")
-        result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        result = native.run_native(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if result.returncode:
             try:
                 (path / "discovery.stderr").write_bytes(result.stderr)

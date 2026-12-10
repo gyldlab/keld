@@ -356,13 +356,17 @@ def check_normalized_counts(inventory, result):
 def check_normalized_dispositions(inventory, result):
     """Verify the normalized advisory case groups and return the unique suite census."""
     def unique_ids(rows):
-        identities = {(entry["binary_id"], entry["test_name"]) for entry in rows}
+        identities = {(outcomes._identifier(entry["binary_id"], "hosted suite identity"),
+                       outcomes._identifier(entry["test_name"], "hosted test name"))
+                      for entry in rows}
         if len(identities) != len(rows):
             raise ValueError("hosted normalized case identities differ")
         return identities
 
     selected = unique_ids(inventory["selected"])
     ignored = unique_ids(inventory["ignored"])
+    if any(row.get("reason") != "ignored" for row in inventory["ignored"]):
+        raise ValueError("hosted normalized ignored reason differs")
     filtered = unique_ids(inventory["filtered"])
     passed = unique_ids(result["passed"])
     skipped = unique_ids(result["reported_skipped"])
@@ -474,12 +478,15 @@ def logged_execution(text):
                 or hashlib.sha256(raw_receipt.encode("utf-8")).hexdigest() != row["receipt_sha256"]
                 or receipt["schema"] != native.SCHEMA
                 or receipt["reuse"]["admissible"] is not False
-                or receipt["native_exit_code"] != 0 or result["native_exit_code"] != 0
+                or type(receipt["native_exit_code"]) is not int or receipt["native_exit_code"] != 0
+                or type(result["native_exit_code"]) is not int or result["native_exit_code"] != 0
+                or result["schema"] != outcomes.SCHEMA or result["scope"] != "one-nextest-invocation"
                 or result["complete"] is not True or result["counts"] != row["counts"]
                 or invocation["candidate"] != job["candidate"]
                 or invocation["origin"] != job["origin"]
                 or invocation.get("tracked_files_sha256") != job.get("tracked_files_sha256")
                 or compiler["schema"] != build_inputs.SCHEMA
+                or compiler.get("required_check_authority") is not False
                 or compiler["reuse"] != {"admissible": False}
                 or invocation["route_sha256"] != job["route_sha256"]):
             raise ValueError("hosted package receipt differs from completed job record")

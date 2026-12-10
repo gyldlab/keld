@@ -175,10 +175,10 @@ def preserve_native_failure(destination: Path, phase: str, code: int) -> int:
     return process_status(code)
 
 
-def run_native(command: list[str], *, cwd: Path, stdout=None) -> subprocess.CompletedProcess:
+def run_native(command: list[str], *, cwd: Path, stdout=None, stderr=None) -> subprocess.CompletedProcess:
     """On POSIX, forward direct-parent SIGTERM to the active child and reap it."""
     if os.name != "posix":
-        return subprocess.run(command, cwd=cwd, stdout=stdout)
+        return subprocess.run(command, cwd=cwd, stdout=stdout, stderr=stderr)
 
     interrupted = False
 
@@ -188,20 +188,25 @@ def run_native(command: list[str], *, cwd: Path, stdout=None) -> subprocess.Comp
 
     previous = signal.signal(signal.SIGTERM, request_stop)
     try:
-        with subprocess.Popen(command, cwd=cwd, stdout=stdout) as child:
+        with subprocess.Popen(command, cwd=cwd, stdout=stdout, stderr=stderr) as child:
             while True:
                 if interrupted:
                     if child.poll() is None:
                         with suppress(ProcessLookupError):
                             child.terminate()
-                        try:
-                            child.wait(timeout=3)
-                        except subprocess.TimeoutExpired:
-                            child.kill()
-                            child.wait()
+                    try:
+                        child.communicate(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        if child.poll() is None:
+                            with suppress(ProcessLookupError):
+                                child.kill()
+                        # Descendants may retain the pipes after the owned
+                        # child exits. Reap that child without an unbounded drain.
+                        child.wait()
                     break
                 try:
-                    status = child.wait(timeout=0.1)
+                    captured_stdout, captured_stderr = child.communicate(timeout=0.1)
+                    status = child.returncode
                 except subprocess.TimeoutExpired:
                     continue
                 break
@@ -209,7 +214,7 @@ def run_native(command: list[str], *, cwd: Path, stdout=None) -> subprocess.Comp
         signal.signal(signal.SIGTERM, previous)
     if interrupted:
         raise SystemExit(128 + signal.SIGTERM)
-    return subprocess.CompletedProcess(command, status)
+    return subprocess.CompletedProcess(command, status, captured_stdout, captured_stderr)
 
 
 def output_path(root: Path, requested: Path | None, *, allocated: bool = False) -> Path | None:

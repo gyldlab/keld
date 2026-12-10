@@ -229,7 +229,8 @@ class EvidenceAllocationTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 97)
 
         refusal = None
-        with patch.object(subprocess, "run", side_effect=observe_native):
+        with patch.object(subprocess, "run", side_effect=observe_native), \
+                patch.object(partitions.native, "run_native", side_effect=observe_native):
             try:
                 partitions.run(self.root, ["--locked", "-p", "fixture"], 2, output)
             except ValueError as error:
@@ -528,6 +529,75 @@ class ValidationRunProcessTests(unittest.TestCase):
                             except subprocess.TimeoutExpired:
                                 wrapper.kill()
                                 wrapper.wait()
+
+    def test_native_capture_preserves_large_stdout_stderr_and_status(self):
+        script = """import hashlib, json, subprocess, sys
+from pathlib import Path
+from ci_validation_run import run_native
+result = run_native([sys.executable, "-c", sys.argv[1], sys.argv[2]],
+                    cwd=Path.cwd(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+print(json.dumps([result.returncode, hashlib.sha256(result.stdout).hexdigest(),
+                  hashlib.sha256(result.stderr).hexdigest()]))
+"""
+        child = ("import sys; sys.stdout.buffer.write(b'a' * (2 * 1024 * 1024)); "
+                 "sys.stderr.buffer.write(b'b' * (2 * 1024 * 1024)); sys.exit(int(sys.argv[1]))")
+        for status in (0, 100):
+            with self.subTest(status=status):
+                result = subprocess.run([sys.executable, "-B", "-c", script, child, str(status)],
+                                        cwd=self.root, env=self.env | {"PYTHONPATH": str(WRAPPER.parent)},
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), [
+                    status, hashlib.sha256(b"a" * (2 * 1024 * 1024)).hexdigest(),
+                    hashlib.sha256(b"b" * (2 * 1024 * 1024)).hexdigest()])
+
+    @unittest.skipUnless(os.name == "posix", "real POSIX inherited capture pipes")
+    def test_native_cancel_reaps_direct_child_with_inherited_capture_pipes(self):
+        ready, release, finished = (self.directory / name for name in
+                                    ("capture.ready", "capture.release", "capture.finished"))
+        script = """import subprocess, sys
+from pathlib import Path
+from ci_validation_run import run_native
+run_native([sys.executable, "-c", *sys.argv[1:]], cwd=Path.cwd(),
+           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+"""
+        child = """import os, signal, sys, time
+from pathlib import Path
+ready, release, finished = map(Path, sys.argv[1:])
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+grandchild = os.fork()
+if grandchild:
+    ready.write_text(str(os.getpid()))
+deadline = time.monotonic() + 30
+while not release.exists() and time.monotonic() < deadline:
+    time.sleep(.02)
+if not grandchild:
+    finished.touch()
+"""
+        command = [sys.executable, "-B", "-c", script, child, str(ready), str(release), str(finished)]
+        with subprocess.Popen(command, cwd=self.root, env=self.env | {"PYTHONPATH": str(WRAPPER.parent)},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as wrapper:
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.exists() and wrapper.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertTrue(ready.exists(), "owned child did not start")
+                native_pid = int(ready.read_text())
+                os.kill(wrapper.pid, signal.SIGTERM)
+                self.assertEqual(wrapper.wait(timeout=10), 128 + signal.SIGTERM)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(native_pid, 0)
+            finally:
+                release.touch()
+                if wrapper.poll() is None:
+                    wrapper.kill()
+                    wrapper.wait()
+                # The child owns only its direct process, not detached or
+                # inherited-pipe descendants. Release the fixture descendant.
+                deadline = time.monotonic() + 10
+                while ready.exists() and not finished.exists() and time.monotonic() < deadline:
+                    time.sleep(.02)
+        self.assertTrue(finished.exists())
 
     def test_archive_list_and_run_share_exact_case_filter_and_complete_inventory(self):
         inventory = fixture_inventory()

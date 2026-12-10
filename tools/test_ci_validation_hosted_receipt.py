@@ -20,7 +20,7 @@ class HostedReceiptTests(unittest.TestCase):
     def _logged_package_fixture(self, root, inventory, result, compiler, *,
                                 package="fixture", job_os="ubuntu-latest",
                                 invocation_os="linux", architecture="arm64",
-                                invocation_architecture=None):
+                                invocation_architecture=None, native_exit_code=0):
         """Write every digest afresh, including the enclosing job log record."""
         candidate = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
         route = {"schema": hosted.SCHEMA, "candidate": candidate, "packages": [package],
@@ -32,7 +32,7 @@ class HostedReceiptTests(unittest.TestCase):
         hosted.native.write_json(root / "route.json", route)
         hosted.native.write_json(root / "build-inputs.json", compiler)
         route_digest = hosted.native.digest(root / "route.json")
-        receipt = {"schema": hosted.native.SCHEMA, "native_exit_code": 0,
+        receipt = {"schema": hosted.native.SCHEMA, "native_exit_code": native_exit_code,
                    "reuse": {"admissible": False}, "outcomes": result,
                    "invocation": {"candidate": candidate, "origin": {},
                                   "platform": {"os": invocation_os,
@@ -409,7 +409,8 @@ class HostedReceiptTests(unittest.TestCase):
                                     "KELD_CI_UBUNTU_PACKAGES": ["fixture"]},
                  "origin": {}, "required_check_authority": False,
                  "reuse": {"admissible": False}}
-        compiler = {"schema": hosted.build_inputs.SCHEMA, "reuse": {"admissible": False},
+        compiler = {"schema": hosted.build_inputs.SCHEMA, "required_check_authority": False,
+                    "reuse": {"admissible": False},
                     "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
                                           "kind": "lib", "selected_cases": 2, "ignored_cases": 1,
                                           "direct_inputs": {
@@ -471,7 +472,8 @@ class HostedReceiptTests(unittest.TestCase):
         native_inventory = fixture.native_inventory()
         _, inventory, result = hosted.outcomes.reconcile_details(
             native_inventory, fixture.JUNIT, 0, allow_empty=True)
-        compiler = {"schema": hosted.build_inputs.SCHEMA, "reuse": {"admissible": False},
+        compiler = {"schema": hosted.build_inputs.SCHEMA, "required_check_authority": False,
+                    "reuse": {"admissible": False},
                     "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
                                           "kind": "lib", "selected_cases": 2, "ignored_cases": 1,
                                           "direct_inputs": {"status": "unavailable",
@@ -525,6 +527,49 @@ class HostedReceiptTests(unittest.TestCase):
             self.assertEqual(decoded["packages"]["fixture"]["receipt"]["outcomes"], result)
             self.assertFalse(decoded["reuse"]["admissible"])
 
+    def test_rebound_normalized_records_must_match_native_producer(self):
+        import test_ci_validation_receipt as fixture
+
+        _, inventory, result = hosted.outcomes.reconcile_details(
+            fixture.native_inventory(), fixture.JUNIT, 0, allow_empty=True)
+        compiler = {"schema": hosted.build_inputs.SCHEMA,
+                    "required_check_authority": False, "reuse": {"admissible": False},
+                    "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
+                                          "kind": "lib", "selected_cases": 2, "ignored_cases": 1,
+                                          "direct_inputs": {"status": "unavailable",
+                                                            "tracked_inputs": {}}}}}
+        for fault in (None, "empty-name", "wrong-reason", "receipt-boolean", "outcome-boolean",
+                      "outcome-schema", "outcome-scope", "compiler-authority"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                cases, outcomes, observed = json.loads(json.dumps([inventory, result, compiler]))
+                receipt_exit = 0
+                if fault == "empty-name":
+                    cases["selected"][0]["test_name"] = ""
+                    outcomes["passed"][0]["test_name"] = ""
+                elif fault == "wrong-reason":
+                    cases["ignored"][0]["reason"] = "test filter"
+                    outcomes["ignored"][0]["reason"] = "test filter"
+                elif fault == "receipt-boolean":
+                    receipt_exit = False
+                elif fault == "outcome-boolean":
+                    outcomes["native_exit_code"] = False
+                elif fault == "outcome-schema":
+                    outcomes["schema"] = "wrong"
+                elif fault == "outcome-scope":
+                    outcomes["scope"] = "wrong"
+                elif fault == "compiler-authority":
+                    observed["required_check_authority"] = True
+                log = self._logged_package_fixture(
+                    Path(tmp), cases, outcomes, observed, native_exit_code=receipt_exit)
+                if fault is None:
+                    decoded = hosted.logged_execution(log)
+                    self.assertEqual(decoded["packages"]["fixture"]["receipt"]["outcomes"], result)
+                    self.assertFalse(decoded["required_check_authority"])
+                    self.assertFalse(decoded["reuse"]["admissible"])
+                else:
+                    with self.assertRaises(ValueError):
+                        hosted.logged_execution(log)
+
     def test_mac_host_exception_and_zero_case_package_remain_valid(self):
         import test_ci_validation_receipt as fixture
 
@@ -535,7 +580,8 @@ class HostedReceiptTests(unittest.TestCase):
             "package-name": "keld-host", "kind": "test", "status": "skipped", "testcases": {}}
         _, inventory, result = hosted.outcomes.reconcile_details(
             raw, fixture.JUNIT, 0, allow_empty=True)
-        compiler = {"schema": hosted.build_inputs.SCHEMA, "reuse": {"admissible": False},
+        compiler = {"schema": hosted.build_inputs.SCHEMA, "required_check_authority": False,
+                    "reuse": {"admissible": False},
                     "suites": {
                         "fixture": {"package": "keld-host", "binary_name": "fixture", "kind": "lib",
                                     "selected_cases": 2, "ignored_cases": 1,
@@ -567,7 +613,8 @@ class HostedReceiptTests(unittest.TestCase):
         empty["test-count"] = 0
         xml = '<testsuites tests="0" skipped="0" failures="0" errors="0" />'
         _, inventory, result = hosted.outcomes.reconcile_details(empty, xml, 0, allow_empty=True)
-        zero_compiler = {"schema": hosted.build_inputs.SCHEMA, "reuse": {"admissible": False},
+        zero_compiler = {"schema": hosted.build_inputs.SCHEMA, "required_check_authority": False,
+                    "reuse": {"admissible": False},
                          "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
                                                "kind": "lib", "selected_cases": 0,
                                                "ignored_cases": 0,
@@ -583,7 +630,8 @@ class HostedReceiptTests(unittest.TestCase):
 
         _, inventory, result = hosted.outcomes.reconcile_details(
             fixture.native_inventory(), fixture.JUNIT, 0, allow_empty=True)
-        baseline = {"schema": hosted.build_inputs.SCHEMA, "reuse": {"admissible": False},
+        baseline = {"schema": hosted.build_inputs.SCHEMA, "required_check_authority": False,
+                    "reuse": {"admissible": False},
                     "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
                                           "kind": "lib", "selected_cases": 2, "ignored_cases": 1,
                                           "direct_inputs": {"status": "unavailable",

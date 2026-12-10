@@ -330,7 +330,7 @@ class ExecutionTests(unittest.TestCase):
                     patch.object(execute.planner, "build_plan", return_value=value), \
                     patch.object(execute.native, "output_path", return_value=None), \
                     patch.object(execute.native, "allocate_output", return_value=destination), \
-                    patch.object(execute.subprocess, "run", side_effect=discover), \
+                    patch.object(execute.native, "run_native", side_effect=discover), \
                     patch.object(execute, "run_targets") as run_targets, \
                     patch.object(execute, "run_packages", return_value=(0, package_rows)) as run_packages:
                 status = execute.execute(root, {"base": "c" * 40, "tested": identity["commit"],
@@ -358,7 +358,7 @@ class ExecutionTests(unittest.TestCase):
             ]
             with (patch.object(execute.native, "candidate", return_value=identity),
                   patch.object(execute.native, "write_reporting_config"),
-                  patch.object(execute.subprocess, "run", side_effect=observations) as discover):
+                  patch.object(execute.native, "run_native", side_effect=observations) as discover):
                 evidence, reason, hard = execute.preflight_reviewed_targets(
                     root, destination, identity, units, "windows-latest")
             self.assertEqual(discover.call_count, 2)
@@ -409,7 +409,7 @@ class ExecutionTests(unittest.TestCase):
                       patch.object(execute.planner, "build_plan", return_value=value),
                       patch.object(execute.native, "output_path", return_value=None),
                       patch.object(execute.native, "allocate_output", return_value=destination),
-                      patch.object(execute.subprocess, "run", side_effect=discover),
+                      patch.object(execute.native, "run_native", side_effect=discover),
                       patch.object(execute, "run_targets") as run_targets,
                       patch.object(execute, "run_packages") as run_packages):
                     if expected is None:
@@ -851,7 +851,7 @@ class TargetInventoryPreflightTests(unittest.TestCase):
             destination.mkdir()
             with (patch.object(execute.native, "candidate", return_value=identity),
                   patch.object(execute.native, "write_reporting_config"),
-                  patch.object(execute.subprocess, "run", return_value=subprocess.CompletedProcess(
+                  patch.object(execute.native, "run_native", return_value=subprocess.CompletedProcess(
                       ["cargo", "nextest", "list"], 0, json.dumps(actual_raw).encode(), b""))):
                 return execute.preflight_reviewed_targets(
                     root, destination, identity, [unit], "ubuntu-latest")
@@ -891,7 +891,7 @@ class TargetInventoryPreflightTests(unittest.TestCase):
             destination.mkdir()
             with (patch.object(execute.native, "candidate", return_value=identity),
                   patch.object(execute.native, "write_reporting_config"),
-                  patch.object(execute.subprocess, "run", return_value=subprocess.CompletedProcess(
+                  patch.object(execute.native, "run_native", return_value=subprocess.CompletedProcess(
                       ["cargo", "nextest", "list"], 0, json.dumps(inventory).encode(), b""))):
                 return execute.preflight_reviewed_targets(
                     root, destination, identity, [unit], "ubuntu-latest")
@@ -934,7 +934,7 @@ class TargetInventoryPreflightTests(unittest.TestCase):
             destination.mkdir()
             with (patch.object(execute.native, "candidate", return_value=identity),
                   patch.object(execute.native, "write_reporting_config"),
-                  patch.object(execute.subprocess, "run", return_value=subprocess.CompletedProcess(
+                  patch.object(execute.native, "run_native", return_value=subprocess.CompletedProcess(
                       ["cargo", "nextest", "list"], 0, json.dumps(raw).encode(), b""))):
                 evidence, reason, hard_failure = execute.preflight_reviewed_targets(
                     root, destination, identity, [unit], "ubuntu-latest")
@@ -1101,7 +1101,7 @@ class RequiredReaderPreflightTests(unittest.TestCase):
                     "returncode": 0, "stdout": raw, "stderr": b""})()
                 with patch.object(execute.native, "candidate", return_value=identity), \
                         patch.object(execute.native, "write_reporting_config"), \
-                        patch.object(execute.subprocess, "run", return_value=completed):
+                        patch.object(execute.native, "run_native", return_value=completed):
                     evidence, reason, hard_refusal = execute.preflight_reviewed_targets(
                         root, destination, identity, [unit], "ubuntu-latest")
                 self.assertTrue(evidence)
