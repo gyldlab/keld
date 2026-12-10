@@ -50,7 +50,7 @@ class ObservationTests(unittest.TestCase):
                 receipt = json.loads(receipt_path.read_bytes())
                 plan_digest = observe.native.digest(plan_path)
                 receipt["artifacts"]["plan.json"] = plan_digest
-                receipt["invocation"].update(platform="ubuntu-latest",
+                receipt["invocation"].update(platform={"os": "linux", "architecture": "x86_64"},
                                              comparison_plan={"sha256": plan_digest})
                 receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
             return 0
@@ -83,6 +83,7 @@ class ObservationTests(unittest.TestCase):
             self.assertEqual(self.observe_retained_fixture(destination), 0)
             report = json.loads((destination / "observation.json").read_bytes())
             self.assertTrue(report["advisory_only"])
+            self.assertEqual(report["platform"], {"os": "linux", "architecture": "x86_64"})
             self.assertFalse(report["reuse"]["admissible"])
             self.assertEqual(report["counts"]["full_passed"], 1)
             self.assertEqual(report["counts"]["routed_passed"], 1)
