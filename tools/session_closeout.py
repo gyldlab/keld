@@ -232,9 +232,16 @@ def checkout_dirty(repo, head, *, untracked, env=None):
     return bool(observed)
 
 
-def check(receipt_path):
-    """Raise Invalid/OSError on rejected evidence, otherwise return the declared outcome."""
-    receipt = read_json(Path(receipt_path))
+def check(receipt_path, *, expected_bytes=None, planned_removals=()):
+    """Validate evidence, optionally admitting exact pending cleanup removals.
+
+    The default (including the CLI) always requires completed removals. The
+    cleanup caller may preflight only paths in its validated deletion inventory.
+    """
+    raw = Path(receipt_path).read_bytes()
+    require(expected_bytes is None or raw == expected_bytes, "Receipt changed during validation")
+    receipt = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_object)
+    pending = {os.path.normcase(os.path.abspath(path)) for path in planned_removals}
     fields(receipt, {"schema", "session_id", "repo", "head", "baseline", "objectives",
                      "findings", "findings_review", "resources", "checks", "outcome"},
            {"turn_id", "preserved_untracked"})
@@ -355,7 +362,7 @@ def check(receipt_path):
         meaningful(row["reason"])
         require(row["status"] in {"removed", "retained", "blocked"}, "invalid resource status")
         if row["status"] == "removed":
-            require(not os.path.lexists(path), "removed resource still exists: " + str(path))
+            require(not os.path.lexists(path) or key in pending, "removed resource still exists: " + str(path))
             require(key not in registered, "removed resource remains registered worktree: " + str(path))
         elif row["status"] == "retained":
             require(os.path.lexists(path), "retained resource missing: " + str(path))
