@@ -369,8 +369,9 @@ def load_task(ctx, name, session=None, *, active=True):
 
 
 def recovery_checkout_clean(path, env):
-    # Trust Git's porcelain format, not the user's untracked display preference.
-    return not git(path, "status", "--porcelain", "-z", "--untracked-files=normal", env=env).stdout
+    # Trust Git's porcelain format, not the user's status display preferences.
+    return not git(path, "status", "--porcelain", "-z", "--untracked-files=normal",
+                   "--ignore-submodules=none", env=env).stdout
 
 
 def recover(ctx, name, session, expected_head, record_sha256, apply=False):
