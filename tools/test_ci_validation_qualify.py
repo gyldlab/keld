@@ -457,6 +457,95 @@ class QualificationTests(unittest.TestCase):
         self.assertIn("candidate", result["observed_differences"])
         self.assertEqual(result["reuse"]["decision"], "fresh-required")
 
+    def test_saved_compiler_comparison_requires_path_digest_map(self):
+        first = self.bundle("first-map", lib=True)
+        original_hash = native.digest(self.root / "README.md")
+        target = self.bundle("target-map", lib=True, identity=self.commit("changed"))
+        changed_hash = native.digest(self.root / "README.md")
+
+        def attach(directory, mapping, *, status="observed", direct_status="observed"):
+            receipt_path = directory / "receipt.json"
+            receipt = qualify.read_json(receipt_path)
+            raw = qualify.read_json(directory / "inventory.json")
+            direct = {"status": direct_status, "tracked_inputs": mapping}
+            if direct_status == "observed":
+                direct["unavailable_tracked_count"] = 1
+            compiler = {"schema": qualify.build_inputs.SCHEMA, "reuse": {"admissible": False},
+                        "suites": {key: {"package": suite["package-name"], "kind": suite["kind"],
+                                         "binary_name": suite["binary-name"], "status": status,
+                                         "direct_inputs": direct,
+                                         **({"binary_sha256": "a" * 64} if status == "observed" else {})}
+                                   for key, suite in raw["rust-suites"].items()}}
+            path = directory / "build-inputs.json"
+            path.write_text(json.dumps(compiler), encoding="utf-8")
+            receipt["invocation"]["build_input_observation"] = True
+            receipt["artifacts"]["build-inputs.json"] = native.digest(path)
+            receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+
+        # Historical count-only records remain usable as partial advisory
+        # evidence, but a file name alone is not an observed digest.
+        attach(first, {"README.md": original_hash})
+        for malformed in (["README.md"], "README.md", {"README.md": "not-a-hash"},
+                          {"README.md": True}, {"README.md": None},
+                          {"../README.md": changed_hash}, {"": changed_hash}):
+            with self.subTest(mapping=malformed):
+                attach(target, malformed)
+                result = subprocess.run(
+                    [sys.executable, "-B", str(Path(qualify.__file__).resolve()),
+                     "inputs", str(first), str(target)], cwd=self.root,
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("invalid tracked compiler input mapping", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        attach(target, {"README.md": changed_hash})
+        report = qualify.input_comparison(self.root, first, target)
+        comparison = report["compiler_input_comparison"]
+        self.assertEqual(comparison["observed_changed_path_matches"], {"fixture": ["README.md"]})
+        self.assertEqual(comparison["unavailable_suites"], ["fixture"])
+        self.assertFalse(report["reuse"]["admissible"])
+
+        # An unavailable observation cannot claim a matching digest.
+        for suite_status, direct_status in (("observed", "unavailable"),
+                                            ("unavailable", "observed"),
+                                            ("unavailable", "unavailable")):
+            with self.subTest(suite_status=suite_status, direct_status=direct_status):
+                attach(target, {"README.md": changed_hash}, status=suite_status, direct_status=direct_status)
+                with self.assertRaisesRegex(ValueError, "compiler input observation status or mapping differs"):
+                    qualify.input_comparison(self.root, first, target)
+        for suite_status in ("observed", "unavailable"):
+            with self.subTest(unavailable_side=suite_status):
+                attach(target, {}, status=suite_status, direct_status="unavailable")
+                for a, b in ((first, target), (target, first)):
+                    report = qualify.input_comparison(self.root, a, b)
+                    comparison = report["compiler_input_comparison"]
+                    self.assertEqual(comparison["observed_changed_path_matches"], {"fixture": ["README.md"]})
+                    self.assertEqual(comparison["unavailable_suites"], ["fixture"])
+                    self.assertFalse(report["reuse"]["admissible"])
+
+    def test_non_string_saved_filter_is_refused_without_traceback(self):
+        full = self.bundle("full-filter")
+        target = self.bundle("target-filter", lib=True)
+        path = target / "receipt.json"
+        original = path.read_bytes()
+        for malformed in (None, [], True, 3):
+            with self.subTest(operand=malformed):
+                value = json.loads(original)
+                invocation = value["invocation"]
+                invocation["list_command"][-2:-2] = ["-E", malformed]
+                invocation["run_command"][-1:-1] = ["-E", malformed]
+                path.write_text(json.dumps(value), encoding="utf-8")
+                result = subprocess.run(
+                    [sys.executable, "-B", str(Path(qualify.__file__).resolve()),
+                     "target", str(full), str(target)], cwd=self.root,
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("unsupported target test filter", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        path.write_bytes(original)
+        self.assertFalse(qualify.target_parity(self.root, full, target)["reuse"]["admissible"])
+
     def test_observation_consumes_verified_native_documents(self):
         directory = self.bundle("recorded", lib=True)
         path = directory / "receipt.json"

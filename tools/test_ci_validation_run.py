@@ -206,6 +206,35 @@ class EvidenceAllocationTests(unittest.TestCase):
     def git(self, *args):
         subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
 
+    @unittest.skipUnless(os.name == "posix", "POSIX tracked symlink identity")
+    def test_candidate_detects_symlink_type_hidden_by_git_config(self):
+        data = self.root / "data.txt"
+        data.write_bytes(b"tracked target bytes")
+        link = self.root / "link"
+        try:
+            link.symlink_to(data.name)
+        except OSError as error:
+            self.skipTest("fixture filesystem cannot represent symlinks: " + str(error))
+        self.git("-c", "core.symlinks=true", "add", "data.txt", "link")
+        self.git("commit", "-qm", "tracked symlink")
+        clean = native_runner.candidate(self.root)
+        self.assertFalse(clean["dirty"])
+        self.git("config", "core.symlinks", "false")
+        link.unlink()
+        link.write_bytes(b"data.txt")
+        self.assertEqual(subprocess.check_output(["git", "status", "--porcelain"], cwd=self.root), b"")
+        self.assertEqual(subprocess.check_output(
+            ["git", "-c", "core.symlinks=true", "status", "--porcelain"], cwd=self.root), b" T link\n")
+        dirty = native_runner.candidate(self.root)
+        self.assertTrue(dirty["dirty"])
+        self.assertNotEqual(dirty["working_changes_sha256"], clean["working_changes_sha256"])
+        self.assertEqual(dirty["committed_tree"], clean["committed_tree"])
+        self.assertEqual(subprocess.check_output(
+            ["git", "config", "--get", "core.symlinks"], cwd=self.root).strip(), b"false")
+        link.unlink()
+        link.symlink_to(data.name)
+        self.assertEqual(native_runner.candidate(self.root), clean)
+
     def test_shared_allocator_refuses_child_only_ignore(self):
         output = self.root / "evidence"
         # The absent-directory hint is insufficient: the actual leaf is not ignored.

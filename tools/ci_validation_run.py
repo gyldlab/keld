@@ -29,6 +29,8 @@ TRUSTED_GIT_OBSERVATION = [
     "git", "--no-replace-objects", "-c", "core.trustctime=true", "-c", "core.checkStat=default",
     "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
     "-c", "core.ignoreStat=false", "-c", "core.filemode=" + ("false" if os.name == "nt" else "true"),
+    # Match workspace recovery's strict POSIX tracked-symlink observation.
+    *(["-c", "core.symlinks=true"] if os.name == "posix" else []),
     "-c", "diff.ignoreSubmodules=none",
 ]
 

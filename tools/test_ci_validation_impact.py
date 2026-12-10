@@ -127,6 +127,49 @@ class ImpactTests(unittest.TestCase):
         self.assertEqual(report["declared_reader_matches"][0]["paths"], [paths[0]])
         self.assertTrue(report["absence_is_not_independence"])
 
+    @unittest.skipUnless(shutil.which("cargo"), "real Cargo metadata requires Cargo")
+    def test_root_package_and_deepest_nested_member_own_changes(self):
+        with tempfile.TemporaryDirectory(prefix="keld-root-package-") as temporary:
+            root = Path(temporary).resolve()
+            for directory, name, extra in (
+                (root, "root-fixture",
+                 '[workspace]\nmembers = ["nested", "nested/leaf"]\n'
+                 '[dependencies]\nnested-fixture = {path = "nested"}\n'),
+                (root / "nested", "nested-fixture",
+                 '[dependencies]\nleaf-fixture = {path = "leaf"}\n'),
+                (root / "nested/leaf", "leaf-fixture", ""),
+            ):
+                (directory / "src").mkdir(parents=True)
+                (directory / "src/lib.rs").write_text("pub fn fixture() {}\n", encoding="utf-8")
+                (directory / "Cargo.toml").write_text(
+                    f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n' + extra,
+                    encoding="utf-8")
+            metadata = json.loads(subprocess.check_output(
+                ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"],
+                cwd=root))
+            directories, edges, targets = impact.cargo_graph(root, metadata)
+            self.assertEqual(directories, {"root-fixture": ".", "nested-fixture": "nested",
+                                          "leaf-fixture": "nested/leaf"})
+            contract = {"consumers": [], "reader_sets": {}}
+            for paths, owners, consumers in (
+                (["src/lib.rs"], ["root-fixture"], ["root-fixture"]),
+                (["nested/src/lib.rs"], ["nested-fixture"], ["nested-fixture", "root-fixture"]),
+                (["nested/leaf/src/lib.rs"], ["leaf-fixture"],
+                 ["leaf-fixture", "nested-fixture", "root-fixture"]),
+                (["nested-other/src/lib.rs"], ["root-fixture"], ["root-fixture"]),
+                (["src/lib.rs", "nested/leaf/src/lib.rs"], ["leaf-fixture", "root-fixture"],
+                 ["leaf-fixture", "nested-fixture", "root-fixture"]),
+            ):
+                with self.subTest(paths=paths):
+                    report = impact.explain(paths, directories, edges, targets, {"edges": []}, [], contract)
+                    self.assertEqual(report["direct_package_owners"], owners)
+                    self.assertEqual(report["possible_cargo_consumers"], consumers)
+            without_root = {name: directory for name, directory in directories.items()
+                            if name != "root-fixture"}
+            report = impact.explain(["nested-other/src/lib.rs"], without_root, edges, targets,
+                                    {"edges": []}, [], contract)
+            self.assertEqual(report["direct_package_owners"], [])
+
     def test_declared_package_readers_preserve_source_and_documentation_relations(self):
         contract = impact.ci_inputs.load(Path(__file__).resolve().parent.parent)
         transport = "packages/@keld/kipc/src/transport.ts"

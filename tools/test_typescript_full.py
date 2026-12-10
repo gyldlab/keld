@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -301,6 +302,70 @@ with open({fifo.name!r}, "wb", buffering=0):
         finally:
             release.touch()
             select.select([reader], [], [], 2)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX owned process-group cancellation")
+    def test_owned_group_wait_reaps_only_terminal_status(self):
+        for nonterminal in (os.CLD_STOPPED, os.CLD_TRAPPED, os.CLD_CONTINUED):
+            for terminal in (os.CLD_EXITED, os.CLD_KILLED, os.CLD_DUMPED):
+                with self.subTest(nonterminal=nonterminal, terminal=terminal):
+                    child = mock.Mock(pid=12345, returncode=None)
+                    child.wait.return_value = 17
+                    statuses = [SimpleNamespace(si_pid=child.pid, si_code=nonterminal),
+                                SimpleNamespace(si_pid=child.pid, si_code=terminal)]
+                    with mock.patch.object(os, "waitid", side_effect=statuses) as observe, \
+                            mock.patch.object(runner.time, "sleep") as pause:
+                        self.assertEqual(runner.wait_for_owned_group(child, runner.StopRequest()), 17)
+                    self.assertEqual(observe.call_count, 2)
+                    pause.assert_called_once_with(0.1)
+                    child.wait.assert_called_once_with()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX stopped owned process-group cancellation")
+    def test_stopped_owned_child_remains_cancellable(self):
+        stop = runner.StopRequest()
+        with subprocess.Popen([sys.executable, "-c",
+                               "import os, signal; os.kill(os.getpid(), signal.SIGSTOP)"],
+                              start_new_session=True) as child:
+            pool = runner.ThreadPoolExecutor(max_workers=1)
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    status = os.waitid(os.P_PID, child.pid, os.WSTOPPED | os.WNOHANG | os.WNOWAIT)
+                    if status is not None and status.si_code == os.CLD_STOPPED:
+                        break
+                    time.sleep(0.02)
+                else:
+                    self.fail("owned fixture did not stop")
+
+                # Request cancellation after the worker either continues polling
+                # or incorrectly enters the blocking wait on the stopped child.
+                progressed = threading.Event()
+                actual_wait, actual_sleep = child.wait, time.sleep
+
+                def observe_wait(*args, **kwargs):
+                    progressed.set()
+                    return actual_wait(*args, **kwargs)
+
+                def observe_sleep(seconds):
+                    if seconds == 0.1:
+                        progressed.set()
+                    actual_sleep(seconds)
+
+                with mock.patch.object(child, "wait", side_effect=observe_wait), \
+                        mock.patch.object(runner.time, "sleep", side_effect=observe_sleep):
+                    result = pool.submit(runner.wait_for_owned_group, child, stop)
+                    self.assertTrue(progressed.wait(5), "worker did not observe stopped child")
+                    stop.request(signal.SIGTERM)
+                    self.assertLess(result.result(timeout=10), 0)
+                self.assertIsNotNone(child.returncode)
+            finally:
+                # A failing regression may be blocked in wait. Terminate only
+                # this unreaped, test-owned group before joining the worker.
+                if child.returncode is None:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                pool.shutdown(wait=True)
 
     @unittest.skipUnless(os.name == "posix", "POSIX owned process-group cancellation")
     def test_owned_group_signal_refusal_remains_an_explicit_error(self):

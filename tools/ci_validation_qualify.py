@@ -25,14 +25,7 @@ BUILD_PLATFORM_FIELDS = ("platforms", "target-platform", "target-platforms")
 
 
 def read_json(path):
-    def unique(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("duplicate JSON field: " + key)
-            result[key] = value
-        return result
-    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    return outcomes._inventory_json(path.read_bytes())
 
 
 def selection(invocation):
@@ -145,6 +138,8 @@ def selection(invocation):
         if len(selection_tail) != 2 or selection_tail[0] != "-E":
             raise ValueError("unsupported target test filter")
         expression = selection_tail[1]
+        if not isinstance(expression, str):
+            raise ValueError("unsupported target test filter")
         suffix = " & !binary(=no_flag_macos)"
         if expression.endswith(suffix):
             omitted_binary = True

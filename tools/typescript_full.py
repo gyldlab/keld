@@ -63,7 +63,8 @@ def wait_for_owned_group(child, stop):
         if stop.signum is not None:
             return stop_owned_group(child)
         observed = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-        if observed is not None and observed.si_pid == child.pid:
+        if (observed is not None and observed.si_pid == child.pid
+                and observed.si_code in (os.CLD_EXITED, os.CLD_KILLED, os.CLD_DUMPED)):
             # A stop can arrive during the exit observation. Decide whether
             # the phase is complete before reaping its leader; an observed
             # stop still owns the group and must not leave its work running.
