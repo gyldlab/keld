@@ -1224,6 +1224,14 @@ print(json.dumps({'socket': endpoint, 'temp': str(tmp)}))
                           sys.executable, "-c", "import os; print(os.environ['TMPDIR'])")
         return Path(result.stdout.strip())
 
+    def assert_registered_worktree(self, path):
+        # Git emits slash-separated paths on Windows; compare complete paths,
+        # not substrings of the porcelain listing. NUL fields preserve spaces.
+        fields = self.git("worktree", "list", "--porcelain", "-z").stdout.split("\0")
+        paths = [Path(field.removeprefix("worktree ")) for field in fields
+                 if field.startswith("worktree ")]
+        self.assertEqual(paths.count(path), 1, paths)
+
     def assert_registered_scratch_refused(self, relation):
         task = self.start()
         if relation == "ancestor":
@@ -1235,8 +1243,7 @@ print(json.dumps({'socket': endpoint, 'temp': str(tmp)}))
             self.git("worktree", "add", "-b", "fixture-source", str(nested), self.base)
         sentinel = nested / "uncommitted.txt" if relation != "ancestor" else scratch / "uncommitted.txt"
         sentinel.write_text("unique uncommitted source", encoding="utf-8")
-        registration = self.git("worktree", "list", "--porcelain").stdout
-        self.assertIn(str(nested), registration)
+        self.assert_registered_worktree(nested)
         release = self.closeout(task)
         self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
         receipt = self.cleanup_receipt(task, scratch, release)
@@ -1244,7 +1251,7 @@ print(json.dumps({'socket': endpoint, 'temp': str(tmp)}))
         # registers this path and branch. The remaining data is not disposable.
         (nested / ".git").unlink()
         registration = self.git("worktree", "list", "--porcelain").stdout
-        self.assertIn(str(nested), registration)
+        self.assert_registered_worktree(nested)
         owner_record = (self.root / ".keld-work" / "sessions" / "test-session" /
                         "scratch-owners" / (scratch.name + ".json"))
         original = owner_record.read_bytes()
@@ -1277,7 +1284,7 @@ print(json.dumps({'socket': endpoint, 'temp': str(tmp)}))
         (stale / ".git").unlink()
         stale.rmdir()
         registration = self.git("worktree", "list", "--porcelain").stdout
-        self.assertIn(str(stale), registration)
+        self.assert_registered_worktree(stale)
         release = self.closeout(task)
         self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
         receipt = self.cleanup_receipt(task, scratch, release)
@@ -1313,7 +1320,7 @@ print(json.dumps({'socket': endpoint, 'temp': str(tmp)}))
                 workspace.clean(workspace.context(self.root), task["task"], "test-session", True, receipt)
         self.assertEqual(sentinel.read_text(), "must survive")
         self.assertTrue(nested.is_dir())
-        self.assertIn(str(nested), self.git("worktree", "list", "--porcelain").stdout)
+        self.assert_registered_worktree(nested)
         evidence = self.root / ".keld-work" / "sessions" / "test-session" / "evidence"
         result = json.loads(next(evidence.glob("clean-*/result.json")).read_text())
         self.assertEqual(result["state"], "failed")
