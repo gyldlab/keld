@@ -285,7 +285,8 @@ def finish(root, directory, environment):
         package_value = envelope(
             receipt, details["inventory"], outcomes._inventory_json(details["build_inputs"]))
         check_package_observation(package, record, native.digest(directory / "route.json"),
-                                  package_value, config=dest / "reporting.toml")
+                                  package_value, config=dest / "reporting.toml",
+                                  inventory_document=details["inventory_document"])
         package_records.append((package, package_value))
         rows.append({"package": package, "receipt_sha256": details["receipt_sha256"],
                      "logged_record_sha256": hashlib.sha256(canonical_bytes(package_value)).hexdigest(),
@@ -396,7 +397,8 @@ def check_normalized_dispositions(inventory, result):
     return suites
 
 
-def check_ordinary_package(package, job, invocation, inventory, compiler_suites, suite_ids):
+def check_ordinary_package(package, job, invocation, inventory, compiler_suites, suite_ids,
+                           inventory_document=None):
     """Retain the producer's whole-package selection and suite obligations."""
     recorded_platform = invocation.get("platform")
     if (not isinstance(recorded_platform, dict)
@@ -418,6 +420,13 @@ def check_ordinary_package(package, job, invocation, inventory, compiler_suites,
             raise ValueError("hosted ordinary suite package differs from selected package")
         outcomes._identifier(suite.get("binary_name"), "hosted suite binary name")
         outcomes._identifier(suite.get("kind"), "hosted suite kind")
+        # Only finish retains the raw Nextest suite metadata. Offline logs
+        # contain normalized case identities, not independently verifiable names/kinds.
+        if inventory_document is not None:
+            raw_suite = inventory_document["rust-suites"][binary_id]
+            if (suite["package"], suite["binary_name"], suite["kind"]) != (
+                    raw_suite["package-name"], raw_suite["binary-name"], raw_suite["kind"]):
+                raise ValueError("hosted compiler suite identity differs from raw inventory")
         if (type(suite.get("selected_cases")) is not int
                 or type(suite.get("ignored_cases")) is not int
                 or suite["selected_cases"] != selected[binary_id]
@@ -472,11 +481,32 @@ def check_direct_inputs(direct):
             or status not in ("observed", "unavailable")
             or (status == "unavailable" and tracked)):
         raise ValueError("hosted direct compiler input status or mapping differs")
-    if status == "observed" or "unavailable_tracked_paths" in direct:
+    diagnostic_counts = ("external_input_count", "untracked_input_count", "environment_record_count")
+    if status == "observed":
+        for key in diagnostic_counts:
+            outcomes._integer(direct.get(key), "hosted " + key)
         build_inputs.unavailable_input_paths(direct)
+    elif any(key in direct for key in (*diagnostic_counts, "unavailable_tracked_count",
+                                       "unavailable_tracked_paths")):
+        raise ValueError("unavailable hosted direct compiler input has observation counts")
 
 
-def check_package_observation(package, job, route_sha256, value, *, config=None):
+def check_compiler_suite(suite):
+    direct = suite["direct_inputs"]
+    check_direct_inputs(direct)
+    status = suite.get("status")
+    if status == "observed":
+        digest = suite.get("binary_sha256")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("invalid hosted observed binary digest")
+        outcomes._integer(suite.get("binary_bytes"), "hosted observed binary size")
+    elif (status != "unavailable" or direct["status"] != "unavailable"
+          or "binary_sha256" in suite or "binary_bytes" in suite):
+        raise ValueError("hosted compiler suite observation status differs")
+
+
+def check_package_observation(package, job, route_sha256, value, *, config=None,
+                              inventory_document=None):
     """Apply the same producer-domain constraints at publication and offline read."""
     receipt, inventory = value["receipt"], value["inventory"]
     invocation, result = receipt["invocation"], receipt["outcomes"]
@@ -491,15 +521,16 @@ def check_package_observation(package, job, route_sha256, value, *, config=None)
             or invocation["origin"] != job["origin"]
             or invocation.get("tracked_files_sha256") != job.get("tracked_files_sha256")
             or compiler["schema"] != build_inputs.SCHEMA
+            or compiler.get("scope") != "direct-compiler-input-observation"
             or compiler.get("required_check_authority") is not False
             or compiler["reuse"] != {"admissible": False}
             or invocation["route_sha256"] != route_sha256):
         raise ValueError("hosted package receipt differs from completed job record")
     check_package_commands(package, job["platform"], invocation, config)
     check_ordinary_package(package, job, invocation, inventory, compiler["suites"],
-                           check_normalized_dispositions(inventory, result))
+                           check_normalized_dispositions(inventory, result), inventory_document)
     for suite in compiler["suites"].values():
-        check_direct_inputs(suite["direct_inputs"])
+        check_compiler_suite(suite)
 
 
 def logged_execution(text):

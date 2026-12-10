@@ -46,9 +46,9 @@ def _revision(root: Path, value: str) -> str:
 def candidate_identity(root: Path, base: str, tested: str, event: str,
                        source_head: str | None = None) -> dict:
     """Bind discovery to a clean checkout and, for a PR, its ordered merge parents."""
-    from ci_validation_run import candidate as observe_candidate
+    from ci_validation_run import candidate as observe_candidate, decode_checkout_root
 
-    toplevel = Path(_git(root, "rev-parse", "--show-toplevel").decode().removesuffix("\n")).resolve()
+    toplevel = decode_checkout_root(_git(root, "rev-parse", "--show-toplevel"))
     if root.resolve() != toplevel:
         raise ValueError("candidate root must be the Git checkout toplevel")
     base, tested = _revision(root, base), _revision(root, tested)

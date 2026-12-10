@@ -161,7 +161,14 @@ def has_link_component(root: Path, value: str) -> bool:
         current /= part
         if current.is_symlink() or (hasattr(current, "is_junction") and current.is_junction()):
             return True
-    return raw.resolve(strict=True) != current
+    resolved = raw.resolve(strict=True)
+    if os.name == "posix" and raw.anchor == "//":
+        # POSIX permits implementation-defined // semantics. Path.resolve can
+        # collapse that anchor even when no component is a link. Accept the
+        # single-slash spelling only with actual filesystem identity.
+        ordinary = Path("/", *current.parts[1:])
+        return resolved not in (current, ordinary) or not raw.samefile(ordinary)
+    return resolved != current
 
 
 def tracked_names(root: Path) -> set[str]:
@@ -215,6 +222,10 @@ def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
                 # component count. A spelling match alone proves no identity.
                 prefix_key = tuple(unicodedata.normalize("NFC", part).casefold()
                                    for part in prefix_parts)
+                if os.name == "posix" and path.anchor == "//" and root.anchor == "/":
+                    # Consider only the corresponding checkout prefix plausible;
+                    # preserve its original spelling for the identity checks.
+                    prefix_key = ("/", *prefix_key[1:])
                 if prefix_key != root_key:
                     outside.add(value)
                     continue

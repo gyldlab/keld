@@ -281,6 +281,8 @@ def observation(root: Path, directory: Path):
                     raw["rust-suites"][key]["binary-name"]):
                 raise ValueError("compiler input suite identity disagrees")
             direct = row.get("direct_inputs", {})
+            if not isinstance(direct, dict):
+                raise ValueError("invalid compiler direct_inputs record")
             if direct.get("status") == "observed" or "unavailable_tracked_paths" in direct:
                 build_inputs.unavailable_input_paths(direct)
     return {"receipt": receipt, "candidate": identity, "scope": scope, "context": context,

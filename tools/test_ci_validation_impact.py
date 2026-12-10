@@ -2,6 +2,8 @@
 
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -44,6 +46,37 @@ class ImpactTests(unittest.TestCase):
                                    return_value=json.dumps({"version": "1.4.3", "rows": {}}).encode()):
                 with self.assertRaisesRegex(ValueError, "differs from the package-manager pins"):
                     impact.bun_graph(root, {manifest})
+
+    @unittest.skipUnless(shutil.which("bun"), "real Bun scanner requires Bun")
+    def test_bun_scanner_contains_files_at_filesystem_root(self):
+        scanner = Path(impact.__file__).with_name("ci_validation_bun_inputs.ts").resolve()
+        with tempfile.TemporaryDirectory(prefix="keld-bun-containment-") as temporary:
+            sandbox = Path(temporary).resolve()
+            checkout = sandbox / "checkout"
+            checkout.mkdir()
+            source = checkout / "source.ts"
+            source.write_text('import "./dependency";\n', encoding="utf-8")
+            outside = sandbox / "checkout-outside.ts"
+            outside.write_text("export const outside = 1;\n", encoding="utf-8")
+            filesystem_root = Path(source.anchor)
+            for root, name in ((checkout, source.name),
+                               (filesystem_root, source.relative_to(filesystem_root).as_posix())):
+                with self.subTest(root=root):
+                    result = subprocess.run(
+                        ["bun", str(scanner)], cwd=root, input=json.dumps([name]),
+                        capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    row = json.loads(result.stdout)["rows"][name]
+                    self.assertEqual(row["status"], "observed")
+                    self.assertIn({"path": "./dependency", "kind": "import-statement"}, row["imports"])
+            for name in ("../" + outside.name, "."):
+                with self.subTest(outside=name):
+                    result = subprocess.run(
+                        ["bun", str(scanner)], cwd=checkout, input=json.dumps([name]),
+                        capture_output=True, text=True, timeout=30)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("source is outside checkout", result.stderr)
+                    self.assertEqual(result.stdout, "")
 
     def test_native_observations_require_same_candidate_and_distinct_platform(self):
         identity = {"commit": "fixture"}

@@ -45,14 +45,19 @@ def capture(root: Path, command: list[str]) -> str:
     return subprocess.check_output(command, cwd=root, text=True, encoding="utf-8").strip()
 
 
+def decode_checkout_root(top_level: bytes) -> Path:
+    """Decode Git's filesystem path without changing tracked-path validation."""
+    # Preserve literal POSIX carriage returns; only strip Git's record terminator.
+    terminator = b"\r\n" if os.name == "nt" and top_level.endswith(b"\r\n") else b"\n"
+    return Path(os.fsdecode(top_level.removesuffix(terminator))).resolve()
+
+
 def candidate(root: Path) -> dict:
     """Record actual checkout identity without claiming dirty inputs are reusable."""
     top_level = subprocess.check_output(
         [*TRUSTED_GIT_OBSERVATION, "rev-parse", "--show-toplevel"],
         cwd=root)
-    # Preserve literal POSIX carriage returns; only strip Git's record terminator.
-    terminator = b"\r\n" if os.name == "nt" and top_level.endswith(b"\r\n") else b"\n"
-    actual = Path(os.fsdecode(top_level.removesuffix(terminator))).resolve()
+    actual = decode_checkout_root(top_level)
     if actual != root.resolve():
         raise ValueError("execution root must be the Git checkout root")
     ci_inputs.require_observable_index(root)

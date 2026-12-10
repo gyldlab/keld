@@ -275,6 +275,55 @@ class BuildInputTests(unittest.TestCase):
             self.assertEqual(uncertain["status"], "unavailable", uncertain)
             self.assertEqual(uncertain["tracked_inputs"], {})
 
+    @unittest.skipUnless(os.name == "posix", "POSIX double-slash anchor")
+    def test_absolute_checkout_root_double_slash_needs_verified_identity(self):
+        data = self.root / "src" / "canonical.txt"
+        data.write_text("tracked absolute compiler input", encoding="utf-8")
+        self.git("add", "src")
+        alias = Path("/" + str(data))
+        if not alias.exists() or not alias.samefile(data):
+            self.skipTest("fixture needs // and / to address the same file")
+        with tempfile.TemporaryDirectory(prefix=self.root.name + "-external-",
+                                         dir=self.root.parent) as directory:
+            outside = Path(directory) / "external.txt"
+            outside.write_text("truly external control", encoding="utf-8")
+            outside_alias = Path("/" + str(outside))
+            self.assertTrue(outside_alias.samefile(outside))
+            for spelling in (data, alias):
+                with self.subTest(spelling=str(spelling)):
+                    direct = self.compile_absolute_inputs(spelling, outside_alias)
+                    self.assertEqual(direct["status"], "observed", direct)
+                    self.assertEqual(direct["tracked_inputs"], {
+                        "src/canonical.txt": inputs.file_digest(data),
+                        "src/source file.rs": inputs.file_digest(self.source)})
+                    self.assertEqual(direct["external_input_count"], 1)
+                    self.assertEqual(direct["untracked_input_count"], 0)
+                    self.assertEqual(direct["unavailable_tracked_paths"], [])
+            with mock.patch.object(Path, "samefile", side_effect=OSError("identity unavailable")):
+                uncertain = self.observe()["suites"]["fixture"]["direct_inputs"]
+            self.assertEqual(uncertain["status"], "unavailable", uncertain)
+            self.assertEqual(uncertain["tracked_inputs"], {})
+
+    @unittest.skipUnless(os.name == "posix", "POSIX double-slash anchor and symlink")
+    def test_absolute_checkout_root_double_slash_refuses_original_link(self):
+        data = self.root / "src" / "canonical.txt"
+        data.write_text("tracked compiler input through link", encoding="utf-8")
+        self.git("add", "src")
+        nested = self.root / "src" / "nested"
+        nested.mkdir()
+        link = self.root / "src" / "link"
+        link.symlink_to(nested, target_is_directory=True)
+        alias = Path("/" + str(link / ".." / data.name))
+        if not alias.exists() or not alias.samefile(data):
+            self.skipTest("fixture needs // and / to address the same file")
+        direct = self.compile_absolute_inputs(alias)
+        self.assertEqual(direct["status"], "observed", direct)
+        self.assertEqual(direct["tracked_inputs"], {
+            "src/source file.rs": inputs.file_digest(self.source)})
+        self.assertEqual(direct["external_input_count"], 0)
+        self.assertEqual(direct["untracked_input_count"], 0)
+        self.assertEqual(direct["unavailable_tracked_paths"], ["src/canonical.txt"])
+
     def test_absolute_checkout_root_case_distinct_is_not_rebound(self):
         alias_root = self.root.with_name(self.root.name.swapcase())
         if alias_root.exists():

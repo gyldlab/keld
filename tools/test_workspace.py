@@ -214,11 +214,18 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "agent/kel-245-probe").stdout.strip(), self.base)
         self.assertFalse(record.with_suffix(".lock").exists())
 
-    def missing_checkout(self):
+    def missing_checkout(self, *, symlink=False):
         task = self.start()
         checkout = Path(task["path"])
         (checkout / "retained.txt").write_text("committed task work", encoding="utf-8")
         self.git("add", "retained.txt", cwd=checkout)
+        if symlink:
+            try:
+                (checkout / "link").symlink_to("retained.txt")
+            except OSError as error:
+                self.skipTest("Fixture filesystem does not support symlinks: " + str(error))
+            self.git("-c", "core.symlinks=true", "add", "link", cwd=checkout)
+            self.assertTrue(self.git("ls-files", "--stage", "--", "link", cwd=checkout).stdout.startswith("120000 "))
         self.git("commit", "-m", "retain task work", cwd=checkout)
         head = self.git("rev-parse", "HEAD", cwd=checkout).stdout.strip()
         record = checkout.with_suffix(".json")
@@ -386,6 +393,69 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(json.loads(self.cli(*args, *extra).stdout)["status"], "already-registered")
         self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlink checkout semantics")
+    def test_recover_refuses_symlink_type_change_hidden_by_config(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout(symlink=True)
+        args = self.recovery_args(task, head, original)
+        self.cli(*args, "--apply")
+        self.git("config", "core.symlinks", "false")
+        marker = checkout / "link"
+        self.assertTrue(marker.is_symlink())
+        self.assertEqual(os.readlink(marker), "retained.txt")
+        registrations = self.git("worktree", "list", "--porcelain").stdout
+        for extra in ((), ("--apply",)):
+            self.assertEqual(json.loads(self.cli(*args, *extra).stdout)["status"], "already-registered")
+        marker.unlink()
+        marker.write_bytes(b"retained.txt")
+        self.assertEqual(self.git("status", "--porcelain", cwd=checkout).stdout, "")
+        self.assertEqual(self.git("-c", "core.symlinks=true", "status", "--porcelain",
+                                  cwd=checkout).stdout, " T link\n")
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index",
+                              cwd=checkout).stdout.strip())
+        snapshot = index.read_bytes()
+        for extra in ((), ("--apply",)):
+            with self.subTest(apply=bool(extra)):
+                result = self.cli(*args, *extra, ok=False)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("Existing checkout is changed or dirty", result.stderr)
+                self.assertFalse(marker.is_symlink())
+                self.assertEqual(marker.read_bytes(), b"retained.txt")
+                self.assertEqual(index.read_bytes(), snapshot)
+                self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, registrations)
+                self.assertEqual(self.git("config", "core.symlinks").stdout.strip(), "false")
+                self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+        marker.unlink()
+        marker.symlink_to("retained.txt")
+        for extra in ((), ("--apply",)):
+            self.assertEqual(json.loads(self.cli(*args, *extra).stdout)["status"], "already-registered")
+        self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlink checkout semantics")
+    def test_recover_restores_symlink_with_symlinks_config_disabled(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout(symlink=True)
+        args = self.recovery_args(task, head, original)
+        self.git("config", "core.symlinks", "false")
+        registrations = self.git("worktree", "list", "--porcelain").stdout
+        preview = json.loads(self.cli(*args).stdout)
+        self.assertEqual(preview["status"], "preview-missing-checkout")
+        self.assertFalse(checkout.exists())
+        self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, registrations)
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertEqual(evidence.read_text(encoding="utf-8"), "preserve original evidence")
+        result = json.loads(self.cli(*args, "--apply").stdout)
+        self.assertEqual(result["status"], "restored-original-checkout")
+        marker = checkout / "link"
+        self.assertTrue(marker.is_symlink())
+        self.assertEqual(os.readlink(marker), "retained.txt")
+        self.assertEqual(marker.read_bytes(), b"committed task work")
+        self.assertEqual(self.git("-c", "core.symlinks=true", "status", "--porcelain", cwd=checkout).stdout, "")
+        self.assertEqual(self.git("config", "core.symlinks").stdout.strip(), "false")
+        self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+        self.assertEqual(json.loads(self.cli(*args, "--apply").stdout)["status"], "already-registered")
+        self.cli("check")
+
     def test_recover_keeps_unreconciled_task_global_gate_red(self):
         task, checkout, head, record, original, evidence = self.missing_checkout()
         other = json.loads(self.cli("start", "kel-245", "other", "--session", "other-session").stdout)
@@ -519,7 +589,7 @@ class WorkspaceTests(unittest.TestCase):
 
         def write_after_creation(cwd, *args, **kwargs):
             result = original_git(cwd, *args, **kwargs)
-            if args[:2] == ("worktree", "add"):
+            if args[-5:-3] == ("worktree", "add"):
                 marker.write_text("keep newly created work", encoding="utf-8")
             return result
 
@@ -541,7 +611,7 @@ class WorkspaceTests(unittest.TestCase):
 
         def interrupted_add(cwd, *args, **kwargs):
             result = original_git(cwd, *args, **kwargs)
-            if args[:2] == ("worktree", "add"):
+            if args[-5:-3] == ("worktree", "add"):
                 adds.append(args)
                 raise workspace.WorkspaceError("Git add reported failure after checkout")
             return result
@@ -651,7 +721,7 @@ class WorkspaceTests(unittest.TestCase):
         original_git = workspace.git
 
         def failed_add(cwd, *args, **kwargs):
-            if args[:2] == ("worktree", "add"):
+            if args[-5:-3] == ("worktree", "add"):
                 raise workspace.WorkspaceError("ordinary Git add failure")
             return original_git(cwd, *args, **kwargs)
 
