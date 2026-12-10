@@ -93,9 +93,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows composition passed at 47d14191 in run 48506550611.
-        # Only Linux needs the runner dependency correction; retain that exact Windows receipt.
-        os: [ubuntu-latest]
+        # New exact shared CI ancestry changes the composed tree. Preserve
+        # previous receipts and qualify both real hosted platforms anew.
+        os: [windows-latest, ubuntu-latest]
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_BUILD_JOBS: "1"

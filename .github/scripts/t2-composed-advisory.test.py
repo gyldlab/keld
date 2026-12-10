@@ -143,6 +143,35 @@ class Controls(TestCase):
             self.assertIs(manifest["wrapper_succeeded"], False)
             self.assertEqual(manifest["files"]["stdout.log"], module.digest(b"\xff\x00\r\n"))
 
+    def shared_fixture(self):
+        base = {p: ("100644", "old") for p in module.SHARED_PATHS
+                if p not in ("tools/ci_windows_just_unzip.ps1", "tools/ci_windows_just_unzip.test.ps1")}
+        base["unrelated"] = ("100644", "base")
+        shared = {**base, **{p: ("100644", "qualified") for p in module.SHARED_PATHS}}
+        advisory = {**shared, **{p: ("100644", "advisory") for p in module.ADVISORY_PATHS}}
+        return base, shared, advisory
+
+    def test_exact_shared_overlay(self):
+        base, shared, advisory = self.shared_fixture()
+        module.validate_shared_overlay(base, shared, advisory)
+
+    def test_shared_overlay_rejects_changed_shared_blob_or_mode(self):
+        base, shared, advisory = self.shared_fixture()
+        for path in module.SHARED_PATHS:
+            for entry in (("100644", "tampered"), ("100755", "qualified")):
+                with self.subTest(path=path, entry=entry), self.assertRaises(RuntimeError):
+                    module.validate_shared_overlay(base, shared, {**advisory, path: entry})
+
+    def test_shared_overlay_refuses_extra_or_missing_paths(self):
+        base, shared, advisory = self.shared_fixture()
+        with self.assertRaises(RuntimeError):
+            module.validate_shared_overlay(base, {**shared, "unrelated": ("100644", "changed")}, advisory)
+        with self.assertRaises(RuntimeError):
+            module.validate_shared_overlay(base, shared, {**advisory, "unrelated": ("100644", "changed")})
+        for path in module.ADVISORY_PATHS:
+            with self.assertRaises(RuntimeError):
+                module.validate_shared_overlay(base, shared, {p: v for p, v in advisory.items() if p != path})
+
     def test_overlay_delta_is_exact(self):
         base = {"a": ("100644", "1"), "b": ("100644", "2")}
         other = {"a": ("100755", "1"), "c": ("100644", "3")}
