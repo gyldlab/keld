@@ -172,6 +172,37 @@ class Controls(TestCase):
             with self.assertRaises(RuntimeError):
                 module.validate_shared_overlay(base, shared, {p: v for p, v in advisory.items() if p != path})
 
+    def test_zip_case_logs_preserve_partial_failure_bytes(self):
+        with tempfile.TemporaryDirectory(prefix="t2-zip-logs-") as directory:
+            root = Path(directory)
+            inputs = root / "inputs"
+            inputs.mkdir()
+            fixture = inputs / ("zip-controls-" + "a" * 32)
+            fixture.mkdir()
+            for name, raw in (("valid", b"actual bytes\x00\xff"), ("tampered-same-size", b"refusal\r\n")):
+                case = fixture / name
+                case.mkdir()
+                (case / "result.log").write_bytes(raw)
+            evidence = root / "evidence"
+            evidence.mkdir()
+            observed = module.retain_zip_case_logs(inputs, evidence)
+            archive = evidence / "shared-zip-case-logs"
+            self.assertEqual((archive / "valid.log").read_bytes(), b"actual bytes\x00\xff")
+            self.assertEqual((archive / "tampered-same-size.log").read_bytes(), b"refusal\r\n")
+            self.assertEqual(observed["valid.log"], module.digest(b"actual bytes\x00\xff"))
+            self.assertIs(json.loads((archive / "manifest.json").read_text())["complete"], False)
+
+    def test_zip_case_logs_require_owned_roots(self):
+        with tempfile.TemporaryDirectory(prefix="t2-zip-logs-") as directory:
+            root = Path(directory)
+            inputs = root / "inputs"
+            inputs.mkdir()
+            (inputs / "unrelated").mkdir()
+            evidence = root / "evidence"
+            evidence.mkdir()
+            with self.assertRaisesRegex(RuntimeError, "Unexpected ZIP control evidence root"):
+                module.retain_zip_case_logs(inputs, evidence)
+
     def test_overlay_delta_is_exact(self):
         base = {"a": ("100644", "1"), "b": ("100644", "2")}
         other = {"a": ("100755", "1"), "c": ("100644", "3")}
