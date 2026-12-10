@@ -247,7 +247,55 @@ class Run:
     def workspace(self, label, *args, **options):
         return self.step(label, [sys.executable, "-B", "tools/workspace.py", *args], **options)
 
+    def assert_task(self, head):
+        path = self.repo / ".keld-work/worktrees" / TASK
+        ref = "refs/heads/agent/" + TASK
+        tree = value(self.repo, self.env, "rev-parse", head + "^{tree}")
+        require(value(self.repo, self.env, "rev-parse", "HEAD") == head and
+                value(self.repo, self.env, "rev-parse", "HEAD^{tree}") == tree and
+                value(path, self.env, "rev-parse", "HEAD") == head and
+                value(path, self.env, "rev-parse", "HEAD^{tree}") == tree and
+                value(path, self.env, "symbolic-ref", "HEAD") == ref and
+                value(self.repo, self.env, "rev-parse", ref) == head,
+                "Managed source identity changed")
+        require(os.path.samefile(value(path, self.env, "rev-parse", "--show-toplevel"), path) and
+                os.path.samefile(value(path, self.env, "rev-parse", "--path-format=absolute",
+                                       "--git-common-dir"), self.repo / ".git"),
+                "Managed physical checkout identity changed")
+        fields = git(self.repo, self.env, "worktree", "list", "--porcelain", "-z").split(b"\0")
+        rows, row = [], {}
+        for field in fields:
+            if field:
+                key, _, item = field.decode().partition(" ")
+                require(key not in row, "Ambiguous worktree field")
+                row[key] = item
+            elif row:
+                rows.append(row)
+                row = {}
+        if row:
+            rows.append(row)
+        matches = [x for x in rows if x.get("branch") == ref or
+                   os.path.normcase(os.path.abspath(x.get("worktree", ""))) ==
+                   os.path.normcase(str(path))]
+        require(len(matches) == 1 and matches[0].get("branch") == ref and
+                "locked" not in matches[0] and "prunable" not in matches[0] and
+                os.path.samefile(matches[0]["worktree"], path), "Managed Git registration changed")
+        require(not os.path.lexists(path / ".keld-work") and
+                not git(path, self.env, "status", "--porcelain") and
+                not git(self.repo, self.env, "status", "--porcelain") and
+                not git(self.repo, self.env, "replace", "--list"), "Managed source changed")
+        # Verify physical raw bytes against the composed source object IDs,
+        # including files Git filters or index flags could otherwise conceal.
+        for rel, (_, oid) in entries(self.repo, self.env, head).items():
+            f = path / rel
+            require(f.is_file() and not f.is_symlink(), "Managed file identity changed")
+            data = f.read_bytes()
+            require(hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest() == oid,
+                    f"Managed raw source changed: {rel}")
+        return hash_file(path.with_suffix(".json"))
+
     def managed(self, label, head, argv, timeout=180):
+        pin = self.assert_task(head)
         directory = self.repo / ".keld-work/sessions" / SESSION / "evidence"
         before = set(directory.glob("run-*"))
         problem = None
@@ -287,6 +335,7 @@ class Run:
             require(captured.stat().st_size == row[stream]["retained_bytes"] == row[stream]["total_bytes"]
                     and row[stream]["omitted_bytes"] == 0 and row[stream]["capture_error"] is None,
                     "Managed stream length mismatch")
+        require(self.assert_task(head) == pin, "Managed original record changed")
         return archive
 
 
@@ -341,19 +390,32 @@ def native(run, composed, system):
     log = (controls / "stderr.log").read_text()
     require(f"Ran {len(RECOVERY_TESTS)} tests" in log and re.search(r"(?m)^OK\s*$", log),
             "Recovery interleaving denominator differs")
-    build = run.managed("native-build", head, ["cargo", "test", "--locked", "-p", "keld-runtime",
-                                             *options, "--no-run", "--message-format=json"], timeout=900)
+    crate = run.repo / ".keld-work/worktrees" / TASK / "crates/keld-runtime"
+    metadata = run.managed("cargo-metadata", head, ["cargo", "metadata", "--locked", "--no-deps",
+                                                  "--format-version", "1"])
+    packages = [p for p in json.loads((metadata / "stdout.log").read_text(encoding="utf-8"))["packages"]
+                if p["name"] == "keld-runtime" and Path(p["manifest_path"]).resolve() ==
+                (crate / "Cargo.toml").resolve()]
+    require(len(packages) == 1, "Exact runtime Cargo package absent")
+    native_target = "x86_64-pc-windows-msvc" if system == "Windows" else "x86_64-unknown-linux-gnu"
+    source = crate / ("tests/windows_primary_generation.rs" if system == "Windows" else "src/lib.rs")
+    build = run.managed("native-build", head, ["cargo", "test", "--locked", "--target", native_target,
+                                             "-p", "keld-runtime", *options, "--no-run",
+                                             "--message-format=json"], timeout=900)
     rows = []
     for line in (build / "stdout.log").read_text().splitlines():
         if not line.startswith("{"):
             continue
         item = json.loads(line)
-        if (item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == target
+        if (item.get("reason") == "compiler-artifact" and item.get("package_id") == packages[0]["id"]
+                and item.get("target", {}).get("name") == target
+                and Path(item["target"]["src_path"]).resolve() == source.resolve()
                 and item.get("profile", {}).get("test") is True and item.get("executable")):
             rows.append(item)
     require(len(rows) == 1, "Wrong or ambiguous native executable")
     executable = Path(rows[0]["executable"]).resolve(strict=True)
-    require(executable.is_relative_to(Path(run.env["CARGO_TARGET_DIR"]).resolve()), "Foreign executable")
+    require(executable.is_relative_to((Path(run.env["CARGO_TARGET_DIR"]) / native_target).resolve()),
+            "Foreign native-target executable")
     pin = hash_file(executable)
     flags = [selector, "--exact"] + (["--ignored"] if ignored else [])
     listed = run.managed("native-list", head, [str(executable), *flags, "--list", "--format", "terse"])
@@ -364,7 +426,8 @@ def native(run, composed, system):
     stdout = (result / "stdout.log").read_text(encoding="utf-8")
     exact_result((listed / "stdout.log").read_text(encoding="utf-8"), stdout, selector, system)
     require(hash_file(executable) == pin, "Executable changed after test")
-    return {"selector": selector, "binary_sha256": pin, "recovery_interleavings": len(RECOVERY_TESTS),
+    return {"selector": selector, "binary_sha256": pin, "cargo_package_id": packages[0]["id"],
+            "native_target": native_target, "recovery_interleavings": len(RECOVERY_TESTS),
             "runtime": "PASS"}
 
 
@@ -372,9 +435,14 @@ def main():
     temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     evidence = temp / "keld-t2-composed-evidence"
     evidence.mkdir(exist_ok=False)
+    identity = {"run_id": os.environ.get("GITHUB_RUN_ID"), "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+                "merge_sha": os.environ.get("GITHUB_SHA"), "base": BASE,
+                "product": PRODUCT, "recovery": RECOVERY, "physical": False, "signing": False}
     try:
         env = clean_env()
         system = platform.system()
+        require(all(isinstance(identity[k], str) and re.fullmatch(r"[1-9][0-9]*", identity[k])
+                    for k in ("run_id", "run_attempt")), "Missing hosted run identity")
         require(system in NATIVE and os.environ.get("RUNNER_OS") == system and platform.machine().lower() in ("amd64", "x86_64"),
                 "Native hosted x64 runner required")
         source = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True) / "advisory"
@@ -383,6 +451,9 @@ def main():
         advisory = event_head(event, os.environ, value(source, env, "show", "-s", "--format=%P", "HEAD").split())
         require(value(source, env, "rev-parse", "HEAD^{tree}") ==
                 value(source, env, "rev-parse", advisory + "^{tree}"), "Unexpected event merge tree")
+        identity["advisory"] = advisory
+        identity["runner"] = system
+        write_json(evidence / "admission.json", identity)
         repo = temp / "t2c"
         require(not repo.exists(), "Private repository already exists")
         git(source, env, "clone", "--no-hardlinks", "--local", "--no-checkout", str(source), str(repo), timeout=180)
@@ -402,18 +473,17 @@ def main():
         path, record_pin = lifecycle(run, composed)
         controls = run.managed("advisory-controls", composed["head"],
                                [sys.executable, "-B", ".github/scripts/t2-composed-advisory.test.py"])
-        require("Ran 8 tests" in (controls / "stderr.log").read_text(encoding="utf-8") and
+        require("Ran 9 tests" in (controls / "stderr.log").read_text(encoding="utf-8") and
                 re.search(r"(?m)^OK\s*$", (controls / "stderr.log").read_text(encoding="utf-8")),
                 "Advisory control denominator differs")
         result = native(run, composed, system)
-        require(not git(path, env, "status", "--porcelain") and not git(repo, env, "status", "--porcelain")
-                and hash_file(path.with_suffix(".json")) == record_pin, "Final private source or record changed")
+        require(run.assert_task(composed["head"]) == record_pin, "Final private source or record changed")
+        run.workspace("final-integrity", "check")
         require(not git(repo, env, "remote"), "Private repository has a remote")
-        write_json(evidence / "result.json", {**composed, **result, "record_sha256": record_pin,
-                                              "runner": system, "scope": "HOSTED_COMPOSED_ONLY"})
+        write_json(evidence / "result.json", {**identity, **composed, **result,
+                                              "record_sha256": record_pin, "scope": "HOSTED_COMPOSED_ONLY"})
     except Exception as exc:
-        write_json(evidence / "blocked.json", {"status": "BLOCKED", "reason": str(exc),
-                                                "physical": False, "signing": False})
+        write_json(evidence / "blocked.json", {**identity, "status": "BLOCKED", "reason": str(exc)})
         raise
 
 
