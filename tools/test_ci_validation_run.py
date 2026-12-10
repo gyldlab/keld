@@ -126,6 +126,26 @@ sys.exit(95)
 '''
 
 
+def forbid_unbounded_reads(target):
+    """Check the fixture file's actual read calls without blocking readinto()."""
+    original_open = Path.open
+
+    def guarded_open(path, *args, **kwargs):
+        stream = original_open(path, *args, **kwargs)
+        if path == target:
+            original_read = stream.read
+
+            def bounded_read(size=-1):
+                if size is None or size < 0:
+                    raise AssertionError(f"unbounded read of {target.name}")
+                return original_read(size)
+
+            stream.read = bounded_read
+        return stream
+
+    return patch.object(Path, "open", guarded_open)
+
+
 class EvidenceDigestTests(unittest.TestCase):
     def test_digest_streams_artifact_and_preserves_sha256(self):
         with tempfile.TemporaryDirectory(prefix="keld-evidence-digest-") as temporary:
@@ -133,7 +153,7 @@ class EvidenceDigestTests(unittest.TestCase):
             for payload in (b"", bytes(range(256)) * 4097):
                 with self.subTest(size=len(payload)):
                     artifact.write_bytes(payload)
-                    with patch.object(Path, "read_bytes", side_effect=AssertionError("whole-file read")):
+                    with forbid_unbounded_reads(artifact):
                         self.assertEqual(native_runner.digest(artifact), hashlib.sha256(payload).hexdigest())
 
 
@@ -276,14 +296,7 @@ class ValidationRunProcessTests(unittest.TestCase):
     def test_candidate_streams_untracked_source_and_hashes_changed_bytes(self):
         untracked = self.root / "note.txt"
         untracked.write_bytes(b"first contents")
-        original_read = Path.read_bytes
-
-        def refuse_full_file_read(path):
-            self.assertNotEqual(path, untracked, "untracked source was read into one bytes object")
-            return original_read(path)
-
-        with (patch.dict(os.environ, self.env, clear=True),
-              patch.object(Path, "read_bytes", refuse_full_file_read)):
+        with patch.dict(os.environ, self.env, clear=True), forbid_unbounded_reads(untracked):
             first = native_runner.candidate(self.root)
             untracked.write_bytes(b"other contents")
             second = native_runner.candidate(self.root)

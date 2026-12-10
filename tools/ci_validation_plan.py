@@ -531,6 +531,11 @@ def _combine(units: list[dict]) -> list[dict]:
     return rows
 
 
+def _active_reader_outputs(selected: dict) -> list[str]:
+    return sorted(output for output, active in selected.items()
+                  if active and (output == "input_registry" or output.startswith("input_package_")))
+
+
 def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected: dict,
                         candidate: dict, packages: dict, metadata: dict) -> dict:
     """Return reasons and target candidates; this does not change legacy router flags."""
@@ -552,23 +557,61 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
             for path in changed
         ):
             family_ids.add(family["id"])
-    # A removed candidate family still cannot silently drop a base-reviewed source.
+    reader_outputs = _active_reader_outputs(selected)
+    # A removed candidate family still cannot silently drop a base-reviewed obligation.
     if family_ids or authority in changed:
         before, after = _tree(root, candidate["base_commit"]), _tree(root, candidate["tested_commit"])
+        changed_sources = set(changed) - {authority}
+        removed_sources = {path for path in changed_sources
+                           if _regular(before, path) and not _regular(after, path)}
         contract_changed = (not _regular(before, authority) or not _regular(after, authority)
                             or before[authority] != after[authority])
         base_extension = extension
         if contract_changed:
             failures.append("test-input-contract-changed-or-unavailable")
-            base_extension = (validate_contract(ci_inputs.load(root, revision=candidate["base_commit"]))
-                              if _regular(before, authority) else None)
-        changed_paths = set(changed)
-        for family in base_extension["families"] if base_extension else []:
-            if family["ownership"]["status"] == "reviewed" and any(
-                    path in changed_paths and _regular(before, path) and not _regular(after, path)
-                    for path in family["paths"]):
-                raise ValueError("reviewed family source was deleted or changed to a non-regular file: "
-                                 + family["id"])
+            base_extension = None
+            # A registry-only repair cannot remove a source or affect a source
+            # family's native obligations. With other edits, a base family not
+            # present in the candidate can still carry a target obligation.
+            if changed_sources and _regular(before, authority):
+                try:
+                    base_extension = validate_contract(ci_inputs.load(
+                        root, revision=candidate["base_commit"]))
+                except ValueError:
+                    if removed_sources:
+                        raise
+                    # Without a valid prior contract and with no potential
+                    # removal, the ordinary package route remains authoritative.
+        if base_extension:
+            affected_families = [family for family in base_extension["families"]
+                                 if changed_sources.intersection(family["paths"])]
+            reviewed_targets = []
+            for family in affected_families:
+                if family["ownership"]["status"] != "reviewed":
+                    continue
+                if removed_sources.intersection(family["paths"]):
+                    raise ValueError("reviewed family source was deleted or changed to a non-regular file: "
+                                     + family["id"])
+                reviewed_targets.extend(family["owners"])
+            if changed_sources and (family_ids or affected_families):
+                base_reader_outputs = reader_outputs
+                if contract_changed:
+                    # The candidate can remove an output or widen all routes
+                    # through a registry edit. Neither changes base authority.
+                    base_revision = candidate["base_commit"]
+                    base_selected = ci_inputs.classify(
+                        root, sorted(changed_sources), base=base_revision, revision=base_revision)
+                    base_reader_outputs = _active_reader_outputs(base_selected)
+                for output in base_reader_outputs:
+                    reader = base_extension["reader_units"].get(output)
+                    if reader is not None and reader["ownership"]["status"] == "reviewed":
+                        reviewed_targets.extend(reader["units"])
+            for target in reviewed_targets:
+                unavailable = _target_unavailability(root, target, packages, after)
+                if unavailable not in (None, "required-features", "separate-macos-gui-target"):
+                    raise ValueError("reviewed target disappeared from current Cargo metadata or source tree: "
+                                     + target["package"] + "/" + target["target"]["name"]
+                                     + " (" + unavailable + ")")
     if extension is None:
         return {"eligible": False, "reasons": ["no-reviewed-test-input-contract"], "units": []}
     if not family_ids:
@@ -637,9 +680,7 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
             for owner in family["owners"]:
                 unit = _owner(owner)
                 units.append({**unit, "reasons": ["test-input:" + family_id], "inputs": affected})
-    for output, active in sorted(selected.items()):
-        if not active or (output != "input_registry" and not output.startswith("input_package_")):
-            continue
+    for output in reader_outputs:
         reader = extension["reader_units"].get(output)
         if reader is None:
             failures.append("unresolved-reader-output:" + output)
@@ -649,24 +690,9 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
         for obligation in reader["units"]:
             units.append({**_reader_target(obligation), "reasons": ["source-reader:" + output],
                           "inputs": sorted(changed)})
-    reviewed_families = {family["id"]: family["ownership"]["status"] == "reviewed"
-                         for family in extension["families"]}
-    reviewed_readers = {output: reader["ownership"]["status"] == "reviewed"
-                        for output, reader in extension["reader_units"].items()}
     for unit in units:
-        unavailable = _target_unavailability(root, unit, packages, after)
-        if unavailable is None:
-            continue
-        reviewed = any(
-            (reason.startswith("test-input:")
-             and reviewed_families.get(reason.removeprefix("test-input:"), False))
-            or (reason.startswith("source-reader:")
-                and reviewed_readers.get(reason.removeprefix("source-reader:"), False))
-            for reason in unit["reasons"])
-        if reviewed and unavailable not in ("required-features", "separate-macos-gui-target"):
-            raise ValueError("reviewed target disappeared from current Cargo metadata or source tree: "
-                             + unit["package"] + "/" + unit["target"]["name"] + " (" + unavailable + ")")
-        failures.append("target-unavailable:" + unit["package"] + "/" + unit["target"]["name"])
+        if _target_unavailability(root, unit, packages, after) is not None:
+            failures.append("target-unavailable:" + unit["package"] + "/" + unit["target"]["name"])
     try:
         combined = _combine(units)
     except InventoryConflict as error:

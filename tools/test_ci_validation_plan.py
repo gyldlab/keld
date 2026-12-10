@@ -31,6 +31,14 @@ class PlanTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="keld-plan-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
+        # Isolate all Git subprocesses, including those in the planner,
+        # from calling hooks, configuration and repository-local variables.
+        clean = {name: value for name, value in os.environ.items()
+                 if not name.upper().startswith("GIT_")}
+        clean.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        environment = mock.patch.dict(os.environ, clean, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
         self.git("init", "-q", "--object-format=sha1")
         self.git("config", "maintenance.auto", "false")
         self.git("config", "commit.gpgsign", "false")
@@ -486,6 +494,82 @@ class PlanTests(unittest.TestCase):
         self.metadata["packages"][1]["targets"] = []
         with self.assertRaisesRegex(ValueError, "reviewed target disappeared.*keld-reader/source_scan"):
             self.build(self.edit_leaf())
+
+
+    def test_registry_only_repair_does_not_load_malformed_base(self):
+        import ci_inputs
+
+        self.write("tools/ci-inputs.json", "{\n")
+        self.base = self.commit("malformed base registry")
+        self.write_contract()
+        tested = self.commit("registry-only repair")
+        with mock.patch.object(ci_inputs, "load", wraps=ci_inputs.load) as load:
+            result = self.build(tested)
+        self.assertEqual(result["mode"], "packages")
+        self.assertEqual(result["preserved_router"], self.router)
+        self.assertTrue(all(call.kwargs.get("revision") == tested for call in load.call_args_list))
+
+    def test_invalid_base_registry_with_potential_source_removal_refuses(self):
+        self.write("tools/ci-inputs.json", "{\n")
+        self.base = self.commit("malformed base registry")
+        self.write_contract()
+        (self.root / LEAF).unlink()
+        with self.assertRaises(ValueError):
+            self.build(self.commit("registry repair with source removal"))
+
+    def test_new_reviewed_target_status_cannot_refuse_current_fallback(self):
+        family = self.contract["rust_test_inputs"]["families"][0]
+        reader = self.contract["rust_test_inputs"]["reader_units"]["input_registry"]
+        family["ownership"]["status"] = reader["ownership"]["status"] = "unresolved"
+        self.contract_base()
+        family["ownership"]["status"] = reader["ownership"]["status"] = "reviewed"
+        self.metadata["packages"][0]["targets"] = []
+        self.metadata["packages"][1]["targets"] = []
+        self.write_contract()
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertEqual(result["preserved_router"], self.router)
+        self.assertIn("target-unavailable:keld-owner/keld_owner", self.reasons(result))
+        self.assertIn("target-unavailable:keld-reader/source_scan", self.reasons(result))
+
+    def test_new_targets_do_not_inherit_review_from_family_or_reader_id(self):
+        family = self.contract["rust_test_inputs"]["families"][0]
+        reader = self.contract["rust_test_inputs"]["reader_units"]["input_registry"]
+        family["owners"][0]["target"]["name"] = "future_owner"
+        reader["units"][0]["target"]["name"] = "future_reader"
+        self.write_contract()
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertIn("target-unavailable:keld-owner/future_owner", self.reasons(result))
+        self.assertIn("target-unavailable:keld-reader/future_reader", self.reasons(result))
+
+    def test_candidate_retarget_cannot_hide_reviewed_base_owner_disappearance(self):
+        family = self.contract["rust_test_inputs"]["families"][0]
+        family["owners"][0]["target"]["name"] = "future_owner"
+        self.metadata["packages"][0]["targets"][0]["name"] = "future_owner"
+        self.write_contract()
+        with self.assertRaisesRegex(ValueError, "reviewed target disappeared.*keld-owner/keld_owner"):
+            self.build(self.edit_leaf())
+
+    def test_candidate_removal_cannot_hide_reviewed_base_reader_disappearance(self):
+        del self.contract["rust_test_inputs"]["reader_units"]["input_registry"]
+        self.contract["consumers"][0]["outputs"].remove("input_registry")
+        self.metadata["packages"][1]["targets"] = []
+        self.write_contract()
+        with self.assertRaisesRegex(ValueError, "reviewed target disappeared.*keld-reader/source_scan"):
+            self.build(self.edit_leaf())
+
+    def test_registry_edit_does_not_activate_unrelated_base_reader_refusal(self):
+        self.contract["consumers"][0]["inputs"] = ["README.md"]
+        self.contract_base()
+        self.contract["rust_test_inputs"]["reader_units"]["input_registry"]["ownership"]["evidence"] = (
+            "Revised reader review description")
+        self.metadata["packages"][1]["targets"] = []
+        self.write_contract()
+        result = self.build(self.edit_leaf())
+        self.assertEqual(result["mode"], "packages")
+        self.assertEqual(result["preserved_router"], self.router)
+        self.assertIn("target-unavailable:keld-reader/source_scan", self.reasons(result))
 
     def test_unqualified_required_feature_does_not_narrow(self):
         self.metadata["packages"][0]["targets"][0]["required-features"] = ["special-acceptance"]
@@ -973,6 +1057,30 @@ class PlanTests(unittest.TestCase):
     def test_duplicate_router_output_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             plan.parse_router("rust=true\nrust=false\n")
+
+
+class GitFixtureIsolationTests(unittest.TestCase):
+    def test_global_hook_and_local_environment_do_not_leak_into_planner_fixture(self):
+        with tempfile.TemporaryDirectory(prefix="keld-plan-caller-") as directory:
+            caller = Path(directory)
+            hooks = caller / "hooks"
+            hooks.mkdir()
+            hook = hooks / "pre-commit"
+            hook.write_bytes(b"#!/bin/sh\necho caller-hook-ran >&2\nexit 73\n")
+            hook.chmod(0o755)
+            config = caller / "global.gitconfig"
+            subprocess.check_call(["git", "config", "--file", str(config), "core.hooksPath",
+                                   str(hooks)], cwd=caller)
+            for local_overrides in ({}, {"GIT_INDEX_FILE": str(caller / "unused.index"),
+                                         "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
+                                         "GIT_CONFIG_VALUE_0": str(hooks)}):
+                with self.subTest(local_overrides=local_overrides), mock.patch.dict(os.environ, {
+                        "GIT_CONFIG_GLOBAL": str(config), **local_overrides}):
+                    result = unittest.TestResult()
+                    name = "test_whole_file_selects_owner_and_raw_reader_without_reverse_consumer"
+                    PlanTests(name).run(result)
+                    self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+                    self.assertEqual(result.testsRun, 1)
 
 
 if __name__ == "__main__":
