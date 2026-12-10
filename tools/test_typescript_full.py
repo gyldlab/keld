@@ -367,6 +367,71 @@ with open({fifo.name!r}, "wb", buffering=0):
                         pass
                 pool.shutdown(wait=True)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin zombie-group semantics")
+    def test_darwin_zombie_only_group_can_be_reaped(self):
+        with subprocess.Popen([sys.executable, "-c", "pass"],
+                              start_new_session=True) as child:
+            observed = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            self.assertEqual(observed.si_code, os.CLD_EXITED)
+            self.assertTrue(runner.darwin_owned_group_has_exited(child))
+            self.assertIsNone(child.returncode)
+            self.assertEqual(runner.stop_owned_group(child), 0)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin zombie-group semantics")
+    def test_darwin_ambiguous_group_membership_preserves_refusal(self):
+        import ctypes
+
+        child = mock.Mock(pid=12345, returncode=None)
+        terminal = SimpleNamespace(si_pid=child.pid, si_code=os.CLD_EXITED)
+        failure = PermissionError("group signal refused")
+        with mock.patch.object(os, "waitid", return_value=terminal), \
+                mock.patch.object(os, "killpg", side_effect=failure), \
+                mock.patch.object(ctypes, "CDLL") as load:
+            members = load.return_value.proc_listpgrppids
+            for count, pid, error in ((0, 0, 0), (1, 12346, 0),
+                                      (2, child.pid, 0), (1, child.pid, 1)):
+                with self.subTest(count=count, pid=pid, error=error):
+                    def scan(_group, pids, _size):
+                        pids[0] = pid
+                        ctypes.set_errno(error)
+                        return count
+
+                    members.side_effect = scan
+                    with self.assertRaisesRegex(PermissionError, "group signal refused"):
+                        runner.stop_owned_group(child)
+            load.side_effect = OSError("libproc unavailable")
+            with self.assertRaisesRegex(PermissionError, "group signal refused"):
+                runner.stop_owned_group(child)
+        child.wait.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin zombie-group semantics")
+    def test_darwin_terminal_leader_with_live_descendant_is_not_empty(self):
+        package = self.packages / "kipc"
+        descendant, ready, release, expired, reader = self.descendant_probe(
+            package, "darwin-live-descendant")
+        leader = ("from pathlib import Path\nimport subprocess, sys, time\n"
+                  f"subprocess.Popen([sys.executable, '-c', {descendant!r}])\n"
+                  "end = time.monotonic() + 8\n"
+                  "while not Path('darwin-live-descendant.ready').exists() and time.monotonic() < end:\n"
+                  "    time.sleep(0.02)\n")
+        try:
+            with subprocess.Popen([sys.executable, "-c", leader], cwd=package,
+                                  start_new_session=True) as child:
+                observed = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+                self.assertEqual(observed.si_code, os.CLD_EXITED)
+                self.assertTrue(ready.exists())
+                self.assertFalse(runner.darwin_owned_group_has_exited(child))
+                failure = PermissionError("live group signal refused")
+                with mock.patch.object(os, "killpg", side_effect=failure):
+                    with self.assertRaisesRegex(PermissionError, "live group signal refused"):
+                        runner.stop_owned_group(child)
+                self.assertIsNone(child.returncode)
+                self.assertEqual(runner.stop_owned_group(child), 0)
+                self.assert_descendant_exited(reader, expired)
+        finally:
+            release.touch()
+            select.select([reader], [], [], 2)
+
     @unittest.skipUnless(os.name == "posix", "POSIX owned process-group cancellation")
     def test_owned_group_signal_refusal_remains_an_explicit_error(self):
         # A failed group signal is not proof that the group is empty. The

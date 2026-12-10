@@ -38,6 +38,38 @@ class StopRequest:
             self.signum = int(signum)
 
 
+def darwin_owned_group_has_exited(child):
+    """Recognize only the unreaped, exited leader in a Darwin group.
+
+    Darwin can reject signalling a group containing only zombies. A terminal
+    leader alone is not sufficient evidence: its descendants may still run.
+    Use the kernel's group-membership snapshot rather than a racy per-process
+    status census. Any additional member, even a zombie, or ambiguity retains
+    the original refusal. The caller owns the unreaped session leader.
+    """
+    if sys.platform != "darwin" or child.returncode is not None:
+        return False
+    try:
+        observed = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        if (observed is None or observed.si_pid != child.pid
+                or observed.si_code not in (os.CLD_EXITED, os.CLD_KILLED, os.CLD_DUMPED)):
+            return False
+        import ctypes
+
+        libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        members = libproc.proc_listpgrppids
+        members.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+        members.restype = ctypes.c_int
+        # The API includes zombies. Two slots distinguish the sole leader
+        # from a group with additional members or a truncated result.
+        pids = (ctypes.c_int * 2)()
+        ctypes.set_errno(0)
+        count = members(child.pid, pids, ctypes.sizeof(pids))
+        return count == 1 and pids[0] == child.pid and ctypes.get_errno() == 0
+    except (OSError, ImportError, AttributeError, ValueError, OverflowError):
+        return False
+
+
 def stop_owned_group(child):
     """Stop only the POSIX process group created for this phase.
 
@@ -49,11 +81,18 @@ def stop_owned_group(child):
         os.killpg(child.pid, signal.SIGTERM)
     except ProcessLookupError:
         return child.wait()
+    except PermissionError:
+        if not darwin_owned_group_has_exited(child):
+            raise
+        return child.wait()
     time.sleep(3)
     try:
         os.killpg(child.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+    except PermissionError:
+        if not darwin_owned_group_has_exited(child):
+            raise
     return child.wait()
 
 
