@@ -87,6 +87,12 @@ class Controls(TestCase):
             os.environ.update(original)
 
     def test_failed_managed_command_retains_inner_receipt(self):
+        self.real_managed_failure(detach=False)
+
+    def test_clean_detached_child_is_not_exact_source_success(self):
+        self.real_managed_failure(detach=True)
+
+    def real_managed_failure(self, detach):
         # Real Git and the actual workspace runner in a new disposable repo.
         # Do not simulate the receipt that is the object of this assertion.
         source = Path(__file__).resolve().parents[2]
@@ -105,12 +111,23 @@ class Controls(TestCase):
             module.git(repo, env, "config", "maintenance.auto", "false")
             module.git(repo, env, "add", ".gitignore", "tools")
             module.git(repo, env, "commit", "-m", "disposable")
+            earlier = module.value(repo, env, "rev-parse", "HEAD")
+            module.git(repo, env, "commit", "--allow-empty", "-m", "distinct clean identity")
             head = module.value(repo, env, "rev-parse", "HEAD")
             evidence = root / "evidence"
             evidence.mkdir()
             run = module.Run(repo, env, evidence)
             run.workspace("allocate", "start", "gh-1188", "t2c", "--session",
                           module.SESSION, "--base", head)
+            if detach:
+                with self.assertRaisesRegex(RuntimeError, "Managed source identity changed"):
+                    run.managed("detached-child", head, ["git", "switch", "--detach", earlier])
+                row = json.loads((evidence / "detached-child/result.json").read_text())
+                self.assertEqual(row["source_head"], head)
+                self.assertEqual(row["exit_code"], 0)
+                task = repo / ".keld-work/worktrees" / module.TASK
+                self.assertEqual(module.value(task, env, "rev-parse", "HEAD"), earlier)
+                return
             with self.assertRaisesRegex(RuntimeError, "Failed boundary failed-child"):
                 run.managed("failed-child", head,
                             [sys.executable, "-c",
