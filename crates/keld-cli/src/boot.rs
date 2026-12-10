@@ -339,10 +339,7 @@ impl ProjectSourceRoot {
             .metadata()
             .map_err(|source| BootCompileError::new(kind, source.to_string()))?;
         if !metadata.is_file() {
-            return Err(BootCompileError::new(
-                kind,
-                "target is not a regular file",
-            ));
+            return Err(BootCompileError::new(kind, "target is not a regular file"));
         }
         #[cfg(windows)]
         {
@@ -434,8 +431,7 @@ impl ProjectSourceRoot {
             let metadata = directory
                 .metadata()
                 .map_err(|source| BootCompileError::new(kind, source.to_string()))?;
-            if !metadata.is_dir()
-                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
             {
                 return Err(BootCompileError::new(
                     kind,
@@ -650,21 +646,15 @@ where
         validate_relative("renderer", renderer)?;
     }
 
-    let mut entry_source =
-        project_sources.open_required(&entry, "entry", &mut owner_check)?;
+    let mut entry_source = project_sources.open_required(&entry, "entry", &mut owner_check)?;
     let mut renderer_source = match renderer.as_deref() {
-        Some(relative) => Some(project_sources.open_required(
-            relative,
-            "renderer",
-            &mut owner_check,
-        )?),
+        Some(relative) => {
+            Some(project_sources.open_required(relative, "renderer", &mut owner_check)?)
+        }
         None => None,
     };
-    let mut transport_source = project_sources.open_optional(
-        KIPC_TRANSPORT_REL,
-        "kipc transport",
-        &mut owner_check,
-    )?;
+    let mut transport_source =
+        project_sources.open_optional(KIPC_TRANSPORT_REL, "kipc transport", &mut owner_check)?;
     let (developer_host_path, mut host_source, host_source_metadata) =
         open_developer_executable(developer_host, "developer host")?;
     #[cfg(not(target_os = "linux"))]
@@ -730,12 +720,7 @@ where
         stage_project_file(&root, renderer, source, "renderer")?;
     }
     if let Some(source) = transport_source.as_mut() {
-        stage_project_file(
-            &root,
-            KIPC_TRANSPORT_REL,
-            source,
-            "kipc transport",
-        )?;
+        stage_project_file(&root, KIPC_TRANSPORT_REL, source, "kipc transport")?;
     }
     #[cfg(target_os = "macos")]
     let permissions_snapshot = ProjectPermissionsSource::open(&project_root)?.capture()?;
@@ -1270,9 +1255,8 @@ mod tests {
         .expect("transport source");
         let canonical_project = project.canonicalize().expect("canonical project");
         let mut owner_check = ensure_current_principal_owns_open_file;
-        let sources =
-            ProjectSourceRoot::open_with_owner_check(canonical_project, &mut owner_check)
-                .expect("retained project root");
+        let sources = ProjectSourceRoot::open_with_owner_check(canonical_project, &mut owner_check)
+            .expect("retained project root");
         let mut config = sources
             .open_required("keld.config.ts", "project config", &mut owner_check)
             .expect("retained config");
@@ -1317,21 +1301,22 @@ mod tests {
         config
             .read_to_string(&mut selected_config)
             .expect("read retained config");
-        assert!(selected_config.contains("Stage Fixture"), "{selected_config}");
-        assert!(!selected_config.contains("replacement.ts"), "{selected_config}");
+        assert!(
+            selected_config.contains("Stage Fixture"),
+            "{selected_config}"
+        );
+        assert!(
+            !selected_config.contains("replacement.ts"),
+            "{selected_config}"
+        );
 
         let stage = temp.path().join("retained-source-stage");
         fs::create_dir(&stage).expect("capture stage");
         stage_project_file(&stage, "src/main.ts", &mut entry, "entry").expect("stage entry");
         stage_project_file(&stage, "index.html", &mut renderer, "renderer")
             .expect("stage renderer");
-        stage_project_file(
-            &stage,
-            KIPC_TRANSPORT_REL,
-            &mut transport,
-            "kipc transport",
-        )
-        .expect("stage transport");
+        stage_project_file(&stage, KIPC_TRANSPORT_REL, &mut transport, "kipc transport")
+            .expect("stage transport");
         assert_eq!(
             fs::read(stage.join("src/main.ts")).expect("staged entry"),
             b"console.log('fixture');\n"
@@ -1353,16 +1338,11 @@ mod tests {
         fs::create_dir(&outside).expect("outside directory");
         fs::write(outside.join("main.ts"), b"outside parent bytes\n").expect("outside entry");
         symlink(&outside, project.join("linked-parent")).expect("linked parent");
-        symlink(
-            outside.join("main.ts"),
-            project.join("linked-entry.ts"),
-        )
-        .expect("linked leaf");
+        symlink(outside.join("main.ts"), project.join("linked-entry.ts")).expect("linked leaf");
         let canonical_project = project.canonicalize().expect("canonical project");
         let mut owner_check = ensure_current_principal_owns_open_file;
-        let sources =
-            ProjectSourceRoot::open_with_owner_check(canonical_project, &mut owner_check)
-                .expect("retained project root");
+        let sources = ProjectSourceRoot::open_with_owner_check(canonical_project, &mut owner_check)
+            .expect("retained project root");
 
         for relative in ["linked-parent/main.ts", "linked-entry.ts"] {
             let error = sources
@@ -1711,10 +1691,9 @@ mod tests {
     #[test]
     fn stage_dev_boot_refuses_a_foreign_owned_project_root() {
         let (_temp, project, source_host) = fixture();
-        let error =
-            stage_dev_boot_platform_with_owner_check(&project, &source_host, |_, _| {
-                Err(ProjectOwnershipError::foreign(project.clone()))
-            })
+        let error = stage_dev_boot_platform_with_owner_check(&project, &source_host, |_, _| {
+            Err(ProjectOwnershipError::foreign(project.clone()))
+        })
         .expect_err("foreign-owned project input must fail before staging");
 
         assert!(error.to_string().contains("KELD-CLI-049"), "{error}");
@@ -1731,10 +1710,8 @@ mod tests {
             .join("src/main.ts")
             .canonicalize()
             .expect("canonical entry fixture");
-        let error = stage_dev_boot_platform_with_owner_check(
-            &project,
-            &source_host,
-            |candidate, file| {
+        let error =
+            stage_dev_boot_platform_with_owner_check(&project, &source_host, |candidate, file| {
                 if candidate == entry {
                     assert!(
                         file.metadata().expect("opened entry metadata").is_file(),
@@ -1744,9 +1721,8 @@ mod tests {
                 } else {
                     Ok(())
                 }
-            },
-        )
-        .expect_err("foreign-owned executable project bytes must not be staged");
+            })
+            .expect_err("foreign-owned executable project bytes must not be staged");
 
         assert!(error.to_string().contains("KELD-CLI-049"), "{error}");
         assert!(error.to_string().contains("src/main.ts"), "{error}");
