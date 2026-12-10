@@ -3,7 +3,7 @@
 - Status: draft
 - Tracker: GH-1182
 - Owner: GYLDLAB (KELD specification owners)
-- Updated: 2026-11-28
+- Updated: 2026-12-10
 - Pin: 2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a
 
 ## 1. Goal & non-goals
@@ -49,7 +49,8 @@ Non-goals:
 
 - **Given:** A Host producer emits one bounded observation for an admitted attempt.
 - **When:** The independent receiver records receipt and the actual consumer records consumption.
-- **Then:** All records bind one Host image, Bun runtime, attempt, run, interface, and role generation. They also bind sequence and observation time. Existing Host admission owns these values. A caller or renderer cannot choose them.
+- **Then:** All records bind one Host image, Bun runtime, attempt, run, interface, and role generation. They share one observation sequence and bind its observation time.
+  Existing Host admission owns these values. A caller or renderer cannot choose them.
 - **Negative control:**
   - **Single fault:** Change only the receiver's attempt or generation binding.
   - **At-risk precondition:** Producer and consumer evidence otherwise matches.
@@ -88,9 +89,11 @@ Non-goals:
 
 - **Given:** A bounded set of producer, receiver, and consumer records is available.
 - **When:** An independent verifier correlates them.
-- **Then:** The verifier rejects wrong run, attempt, Host image, Bun runtime, interface, or generation. It also rejects post-cutoff, duplicate, late, missing, or out-of-order evidence. It never repairs identity from a PID, display name, caller label, or log text.
+- **Then:** The verifier rejects wrong run, attempt, Host image, Bun runtime, interface, or generation. It also rejects post-cutoff, late, missing, or out-of-order evidence.
+  It rejects a repeated observation sequence within a single stage of the attempt. Matching observations share their sequence across stages.
+  It never repairs identity from a PID, display name, caller label, or log text.
 - **Negative control:**
-  - **Single fault:** Duplicate one otherwise valid sequence number.
+  - **Single fault:** Repeat one otherwise valid observation sequence within a single stage.
   - **At-risk precondition:** A valid producer, receiver, and consumer chain exists.
   - **Expected RED:** The verifier rejects the duplicate and does not issue a passing receipt.
 
@@ -98,7 +101,7 @@ Non-goals:
 
 - **Given:** The normal Host, Guard, and SDK lifecycle runs with diagnostic delivery unavailable.
 - **When:** The receiver refuses, expires, overflows, or loses its consumer.
-- **Then:** Existing authorization, Guard decisions, Ready publication, startup, recovery, shutdown, and retirement follow their approved contracts. Diagnostic failure yields UNKNOWN evidence only. No role gains authority and no product path waits for diagnostic success.
+- **Then:** Existing authorization, Guard decisions, Ready publication, startup, recovery, shutdown, and retirement follow their approved contracts. Diagnostic failure yields only nonpassing evidence: UNKNOWN or REFUSED. The affected attempt's A04 remains UNKNOWN. No role gains authority and no product path waits for diagnostic success.
 - **Negative control:**
   - **Single fault:** Make diagnostic receiver delivery unavailable while keeping the normal lifecycle inputs unchanged.
   - **At-risk precondition:** The product session is otherwise eligible to reach its existing lifecycle outcome.
@@ -164,7 +167,7 @@ An independent verifier correlates the three records. The verifier MUST preserve
 
 ### D-3: Bind every record to one immutable attempt tuple
 
-The future record schema MUST bind these values:
+Each record MUST bind the shared attempt and observation fields below. The receiver and consumer record their own stage-specific fields. The producer cannot attest to later receipt or consumption.
 
 | Field | Owner | Required meaning |
 |---|---|---|
@@ -174,7 +177,7 @@ The future record schema MUST bind these values:
 | Bun runtime identity | B2 runtime owner and Host supervisor | Exact selected canonical executable identity, measured executable digest, and pinned version for this attempt |
 | Interface identity | KEL-96 owner | Exact approved source/receiver contract identity |
 | Role generation | Existing authenticated generation owner | Host-authenticated generation; never caller-selected |
-| Sequence | Producer and receiver | Strictly increasing within the one attempt |
+| Sequence | Producer and receiver | Shared across the three stages for one observation; strictly increasing per stage within an attempt |
 | Clock domain and epoch | Existing Host attempt/clock owner | Qualified monotonic source and epoch for observation and cutoff |
 | Observation time | Existing Host monotonic clock owner | Timestamp from the selected existing schedule in the bound domain |
 | Receive time | Independent receiver | Receipt time in that domain or through a bounded measured mapping |
@@ -188,9 +191,9 @@ B2 owns the selected runtime evidence and its admission semantics. W08 MUST cons
 
 The KEL-96 attempt owner MUST name the monotonic clock source, domain, epoch, start, and original cutoff. The same qualified clock MUST timestamp producer observation, receiver receipt, and consumer receipt where the platform permits it.
 
-A stage with another monotonic domain MUST supply a bounded, measured mapping. The mapping MUST target the selected attempt domain. The record MUST bind mapping identity, calibration evidence, validity interval, and maximum error. The verifier MUST include that error when deciding whether receipt preceded cutoff.
+A stage with another monotonic domain MUST supply a bounded, measured mapping. The mapping MUST target the selected attempt domain. The record MUST bind mapping identity, calibration evidence, validity interval, and maximum error. The verifier MUST include that error when checking each stage against the cutoff.
 
-No wall-clock conversion, guessed offset, unmeasured calibration, or fresh timer can make incomparable timestamps valid. A missing, stale, ambiguous, or out-of-bound mapping makes the evidence UNKNOWN and blocks adoption. A timestamp that may fall after cutoff under the mapping error is late and MUST be refused. The original product cutoff remains authoritative.
+No wall-clock conversion, guessed offset, unmeasured calibration, or fresh timer can make incomparable timestamps valid. A missing, stale, ambiguous, or out-of-bound mapping makes the evidence UNKNOWN and blocks adoption. The verifier MUST refuse a timestamp that may fall after cutoff under the mapping error. Its timeliness remains UNKNOWN. The original product cutoff remains authoritative.
 
 ### D-4: Preserve combined bounded observation and existing scheduling
 
@@ -286,11 +289,11 @@ Required controls include:
 - Matched producer, receiver, and consumer records for one attempt and generation.
 - Wrong run, attempt, Host image, selected Bun executable, runtime digest, runtime version, interface, and generation, each changed alone.
 - Different clock domains, stale mapping, mapping error that overlaps cutoff, missing cutoff owner, and evidence after cutoff, termination, revocation, or refusal.
-- Missing receiver, missing consumer, delayed receiver, duplicate sequence, and out-of-order sequence.
+- Missing receiver, missing consumer, delayed receiver, duplicate sequence within one stage, and out-of-order sequence.
 - Zero, 64, and 65 retained slots. Test 66 and 67 frames and opportunities.
 - Test 887 and 888 bytes at the owner-selected accounting scope. Include terminal bytes when that scope requires them.
 - Combined exhaustion of slots, frames, opportunities, and the owner-selected byte scope.
-- Include terminal frames and bytes when required by the selected accounting scope.
+- Always count terminal frames. Include terminal bytes as required by the owner-selected byte scope.
 - Receiver loss and diagnostic overflow while the normal product lifecycle continues unchanged.
 - A second run using the same source but a new attempt and generation; no cross-run correlation is accepted.
 
@@ -298,7 +301,7 @@ Required controls include:
 
 - **Run:** Existing KEL-96/KEL-102/GH446 owner records and source review; no W08 receiver is selected by this draft.
 - **n:** One published P1 council decision and the current pinned owner specifications.
-- **Environment:** Current `main` source at `2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`; Windows native evidence remains unrun.
+- **Environment:** Historical source pin `2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`; Windows native evidence remains unrun.
 - **Limits:** Does not prove an actual receiver, measured cadence, native delivery, consumer receipt, or implementation behavior.
 
 ### E-2: Future native cadence and delivery qualification
