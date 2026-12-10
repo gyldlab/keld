@@ -62,6 +62,48 @@ function Assert-ProductSource([string]$ManifestName) {
     [IO.File]::WriteAllText($manifest,(($rows -join [char]10)+[char]10),$Utf8)
     Require ((Hash $manifest) -ceq $Inventory) 'Raw source inventory mismatch (including CRLF/filter changes)'
 }
+# A created fixture is eligible only if its actual owner is the invoking user.
+# Never fix a failing observation by assigning an owner or changing a token/ACL.
+function Assert-CurrentOwnerRows([string]$UserSid,[object[]]$Rows) {
+    $roles = @('root','project','src','config','entry','renderer')
+    Require ($UserSid -match '^S-1-\d+(?:-\d+)+$' -and $Rows.Count -eq $roles.Count) 'Invalid owner-probe denominator'
+    foreach ($role in $roles) {
+        $r = @($Rows | Where-Object { $_.role -ceq $role })
+        Require ($r.Count -eq 1 -and $r[0].owner -is [string] -and $r[0].owner -ceq $UserSid -and $r[0].reparse -is [bool] -and -not $r[0].reparse) "Fixture owner/reparse admission failed: $role; no ACL/token repair"
+    }
+}
+function Assert-NormalHostTemp {
+    $raw = [IO.Path]::GetTempPath()
+    $temp = [IO.Path]::GetFullPath($raw).TrimEnd('\')
+    Require ($temp -match '^[A-Za-z]:\\.+$') 'Expected existing local OS temp directory'
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($temp))
+    Require ($drive.DriveType -eq [IO.DriveType]::Fixed -and $drive.DriveFormat -ceq 'NTFS') 'Host temp must be fixed local NTFS'
+    $ancestor = [IO.DirectoryInfo]::new($temp)
+    while ($null -ne $ancestor) {
+        Require ($ancestor.Exists -and -not ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) "Host temp ancestor absent or reparse: $($ancestor.FullName)"
+        $ancestor = $ancestor.Parent
+    }
+    $root = Join-Path $temp ('keld-t2-owner-probe-'+[Guid]::NewGuid().ToString('N'))
+    $project = Join-Path $root 'project'
+    $src = Join-Path $project 'src'
+    $entry = Join-Path $src 'main.ts'
+    $config = Join-Path $project 'keld.config.ts'
+    $renderer = Join-Path $project 'index.html'
+    Require (-not (Test-Path -LiteralPath $root)) 'Owner probe root already exists'
+    foreach ($path in @($root,$project,$src)) {
+        $null = New-Item -ItemType Directory -Path $path
+    }
+    foreach ($file in @($config,$entry,$renderer)) { [IO.File]::WriteAllText($file,'isolated owner probe',$Utf8) }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $rows = @(foreach ($pair in @(@('root',$root),@('project',$project),@('src',$src),@('config',$config),@('entry',$entry),@('renderer',$renderer))) {
+        $item = Get-Item -LiteralPath $pair[1] -Force
+        $acl = Get-Acl -LiteralPath $pair[1]
+        [pscustomobject]@{role=$pair[0];path=$item.FullName;owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value;reparse=[bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)}
+    })
+    Save-Receipt 'host-normal-temp-ownership.json' @{source=$Source;scope='HOSTED_PROBE_ONLY';userSid=$identity.User.Value;temp=$temp;envTemp=$env:TEMP;envTmp=$env:TMP;envTmpdir=$env:TMPDIR;driveFormat=$drive.DriveFormat;rows=$rows;ownerMutation=$false}
+    Assert-CurrentOwnerRows $identity.User.Value $rows
+    Write-Host 'PASS normal Host fixture temp ownership; no ownership mutation'
+}
 function Save-Receipt([string]$Name,$Value) {
     $path = Join-Path $Evidence $Name
     Require (-not (Test-Path -LiteralPath $path)) "Existing evidence: $Name"
@@ -207,7 +249,7 @@ try {
         $ps = (Get-Process -Id $PID).Path
         $controls = Join-Path $Advisory '.github/scripts/t2-windows-advisory.test.ps1'
         $check = Run-Logged 'advisory-admission-regressions' $ps @('-NoLogo','-NoProfile','-NonInteractive','-File',$controls,'-ScriptPath',$PSCommandPath)
-        Require ($check.Text -match 'ADVISORY CONTROLS 11/11 PASS') 'Advisory control count mismatch'
+        Require ($check.Text -match 'ADVISORY CONTROLS 12/12 PASS') 'Advisory control count mismatch'
         $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
         $result = Run-Logged 'packet-regression' $ps @('-NoLogo','-NoProfile','-NonInteractive','-File',$reg,'-Packet',$packet,'-EvidenceRoot',$Evidence,'-Python',$python)
         Require ($result.Text -match 'PACKET CONTROLS 16/16 PASS') 'Packet regression count mismatch'
@@ -223,10 +265,17 @@ try {
         Require ($rv.Text -match '(?m)^release: 1\.99\.1\s*$' -and $rv.Text -match '(?m)^host: x86_64-pc-windows-msvc\s*$') 'Wrong Rust toolchain'
         $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP "keld-t2-target-$Lane"
         Require (-not (Test-Path -LiteralPath $env:CARGO_TARGET_DIR)) 'Existing build target'
-        $temp = Join-Path $env:LOCALAPPDATA ('Keld\t2-hosted-'+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT+'-'+$Lane)
-        Require (-not (Test-Path -LiteralPath $temp)) 'Existing native fixture temp'
-        $null = New-Item -ItemType Directory -Path $temp
-        $env:TEMP=$temp; $env:TMP=$temp; $env:TMPDIR=$temp
+        if ($Lane -ceq 'host') {
+            # Previous exact ordinary CI used OS temp; our extra LocalAppData
+            # override was not admitted by the actual project-owner guard.
+            # Probe untouched default TEMP/TMP/TMPDIR before building anything.
+            Assert-NormalHostTemp
+        } else {
+            $temp = Join-Path $env:LOCALAPPDATA ('Keld\t2-hosted-'+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT+'-'+$Lane)
+            Require (-not (Test-Path -LiteralPath $temp)) 'Existing native fixture temp'
+            $null = New-Item -ItemType Directory -Path $temp
+            $env:TEMP=$temp; $env:TMP=$temp; $env:TMPDIR=$temp
+        }
         if ($Lane -in @('runtime','host')) {
             $Bun = (Get-Command bun.exe -CommandType Application | Select-Object -First 1).Source
             $bv = Run-Logged 'bun-version' $Bun @('--version') 60000
