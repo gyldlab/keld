@@ -1717,7 +1717,7 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
     );
     expect(installer).toBeDefined();
     expect(installer!.uses).toBe(
-      "taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c",
+      "taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721",
     );
     expect((installer!.with as Step).tool).toBe(reviewed);
     expect((installer!.with as Step).fallback).toBe("none");
@@ -1727,6 +1727,7 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
     for (const staleSha of [
       "8cca0918f8471c33515202b73f56ab27f2bed283",
       "ab49d3c64680143e184118bed66a46419fc15519",
+      "fe3acb53a98b62c772db35de75ce0e4595e7ca8c",
     ]) {
       const oldAction = fixture();
       const staleInstaller = oldAction.jobs[jobName]!.steps.find((candidate) =>
@@ -2304,7 +2305,7 @@ test("B3 Bun setup ownership rejects duplicated and rogue post-cache savers", ()
 });
 
 const gh502NodeAction =
-  "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1";
+  "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce";
 
 function gh502NodeStep(f: Fixture): Step {
   const matches = f.jobs["bun-test"]!.steps.filter(
