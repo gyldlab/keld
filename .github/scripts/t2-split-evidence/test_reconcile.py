@@ -385,6 +385,27 @@ class Controls(unittest.TestCase):
         self.change(d,stem+".json","stdoutSha256",r.v.digest(raw))
         with self.assertRaises(ValueError):self.validate(m,op,d,c)
 
+    def test_refuse_second_failed_summary(self):
+        m="UnsignedHost";op,d,c=fixture(m)
+        stem=self.stem(d,"retired-admission-switch-hook-host")
+        d[stem+".stdout.log"]+=b"\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\n"
+        self.change(d,stem+".json","stdoutSha256",r.v.digest(d[stem+".stdout.log"]))
+        with self.assertRaises(ValueError):self.validate(m,op,d,c)
+
+    def test_refuse_unexpected_test_start(self):
+        m="UnsignedHost";op,d,c=fixture(m)
+        stem=self.stem(d,"retired-admission-switch-hook-host")
+        d[stem+".stdout.log"]+=b"\ntest unrelated ... FAILED\n"
+        self.change(d,stem+".json","stdoutSha256",r.v.digest(d[stem+".stdout.log"]))
+        with self.assertRaises(ValueError):self.validate(m,op,d,c)
+
+    def test_refuse_extra_listed_selector(self):
+        m="UnsignedHost";op,d,c=fixture(m)
+        stem=self.stem(d,"list-retired-admission-switch-hook-host")
+        d[stem+".stdout.log"]+=b"unrelated: test\n"
+        self.change(d,stem+".json","stdoutSha256",r.v.digest(d[stem+".stdout.log"]))
+        with self.assertRaises(ValueError):self.validate(m,op,d,c)
+
     def test_refuse_wrong_numeric_types(self):
         for which in ("grace","timeout","outer-omitted","outer-total"):
             with self.subTest(which=which):
