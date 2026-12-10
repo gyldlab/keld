@@ -695,7 +695,7 @@ def finish(ctx, name, session, receipt):
         receipt_path = Path(receipt)
         receipt_raw = receipt_path.read_bytes()
         value = json.loads(receipt_raw.decode("utf-8-sig"), object_pairs_hook=session_closeout.unique_object)
-        require(session_closeout.check(receipt) == "complete" and receipt_path.read_bytes() == receipt_raw,
+        require(session_closeout.check(receipt_path, expected_bytes=receipt_raw) == "complete" and receipt_path.read_bytes() == receipt_raw,
                 "Closeout receipt is not complete or changed. Repair the receipt before release.")
         require(same(value["repo"], checkout) and value["session_id"] == session,
                 "Closeout receipt belongs to another task or session. Preserve it and use the owning receipt.")
@@ -741,10 +741,32 @@ def safe_disposable_tree(root):
 
 
 def remove_disposable_tree(nodes, recorded):
-    for path, device, inode, directory in sorted(nodes, key=lambda item: len(item[0].parts), reverse=True):
+    directories = {path: (device, inode) for path, device, inode, directory in nodes if directory}
+
+    def verify(path, device, inode, directory):
+        safe_path(path)
         info = path.lstat()
-        require((info.st_dev, info.st_ino) == (device, inode),
+        require((info.st_dev, info.st_ino) == (device, inode) and
+                (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)),
                 f"Disposable cleanup target changed: {path}. Stop and inspect it; no further deletion was attempted.")
+        if directory:
+            require(not os.path.ismount(path) and not os.path.lexists(path / ".git"),
+                    f"Mount or nested Git repository refused during cleanup: {path}. Preserve it for inspection.")
+
+    # Refuse any observed substitution or new entry before the first unlink.
+    roots = [path for path in directories if path.parent not in directories]
+    if roots:
+        require(set(nodes) == {node for root in roots for node in safe_disposable_tree(root)},
+                "Disposable cleanup inventory changed. Preserve scratch for inspection.")
+    for node in nodes:
+        verify(*node)
+    for path, device, inode, directory in sorted(nodes, key=lambda item: len(item[0].parts), reverse=True):
+        # The initial inventory is not an atomic lease. Recheck known parent
+        # identities immediately before each destructive cooperative operation.
+        for parent in path.parents:
+            if parent in directories:
+                verify(parent, *directories[parent], True)
+        verify(path, device, inode, directory)
         if directory:
             path.rmdir()
         else:
@@ -865,7 +887,7 @@ def clean(ctx, name, session, apply, receipt=None):
             require_clean(released_checkout, release_receipt["head"])
             require(same(release_receipt["repo"], released_checkout) and
                     release_receipt["session_id"] == session and
-                    session_closeout.check(receipt_path) == "complete",
+                    session_closeout.check(receipt_path, expected_bytes=receipt_pins[receipt_path]) == "complete",
                     "Released task closeout receipt no longer validates for this session. Preserve scratch and repair its evidence first.")
             receipts.append((receipt_path, release_receipt))
         if apply:
@@ -884,6 +906,15 @@ def clean(ctx, name, session, apply, receipt=None):
                     scratch_bytes=byte_count, retained_evidence=str(ctx.root / "sessions" / session / "evidence"),
                     retained_worktree=str(checkout), reason="released task scratch only; evidence, source branch and worktree are retained")
         if apply:
+            def preflight_cleanup():
+                require(session_closeout.check(cleanup_receipt_path,
+                            expected_bytes=receipt_pins[cleanup_receipt_path],
+                            planned_removals=[node[0] for node in nodes]) == "complete" and
+                        cleanup_receipt_path.read_bytes() == receipt_pins[cleanup_receipt_path],
+                        "Cleanup receipt is incomplete or changed before deletion. Preserve scratch.")
+                check_receipt_references()
+
+            preflight_cleanup()
             evidence = safe_path(ctx.root / "sessions" / session / "evidence" / ("clean-" + uuid.uuid4().hex))
             mkdir(evidence)
             result = dict(schema="keld.workspace-clean/v1", state="running", removed=[], **plan)
@@ -899,13 +930,14 @@ def clean(ctx, name, session, apply, receipt=None):
                             "Released task identity changed. Preserve scratch.")
                     release_receipt = read_cleanup_receipt(Path(released["receipt"]))
                     require_clean(released_checkout, release_receipt["head"])
-                    require(session_closeout.check(Path(released["receipt"])) == "complete",
+                    require(session_closeout.check(Path(released["receipt"]),
+                                expected_bytes=receipt_pins[Path(released["receipt"])]) == "complete",
                             "Released task evidence changed. Preserve scratch.")
-                check_receipt_references()
+                preflight_cleanup()
                 refuse_registered_scratch_overlap(ctx, targets)
                 remove_disposable_tree(nodes, recorded)
                 require(cleanup_receipt_path.read_bytes() == receipt_pins[cleanup_receipt_path] and
-                        session_closeout.check(cleanup_receipt_path) == "complete" and
+                        session_closeout.check(cleanup_receipt_path, expected_bytes=receipt_pins[cleanup_receipt_path]) == "complete" and
                         cleanup_receipt_path.read_bytes() == receipt_pins[cleanup_receipt_path],
                         "Cleanup receipt is not complete after deletion. Record an explicit handoff; scratch removal is not a successful cleanup.")
             except (WorkspaceError, session_closeout.Invalid, OSError, subprocess.SubprocessError) as error:

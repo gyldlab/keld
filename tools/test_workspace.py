@@ -1857,6 +1857,39 @@ sys.exit(workspace.main(sys.argv[3:]))
             with self.assertRaisesRegex(workspace.WorkspaceError, "mount"):
                 workspace.safe_disposable_tree(root)
 
+    def test_cleanup_refuses_parent_link_substitution_after_inventory(self):
+        scratch = self.root / "scratch-fixture"
+        nested = scratch / "nested"
+        nested.mkdir(parents=True)
+        (nested / "sentinel.txt").write_text("retain original bytes", encoding="utf-8")
+        nodes = workspace.safe_disposable_tree(scratch)
+        moved = self.root.parent / "moved-original"
+        nested.rename(moved)
+        try:
+            nested.symlink_to(moved, target_is_directory=True)
+        except OSError as error:
+            self.skipTest("directory symlink unavailable: " + str(error))
+        removed = []
+        with self.assertRaises((workspace.WorkspaceError, OSError)):
+            workspace.remove_disposable_tree(nodes, removed.append)
+        self.assertEqual(removed, [])
+        self.assertEqual((moved / "sentinel.txt").read_text(), "retain original bytes")
+
+    def test_cleanup_refuses_new_nested_repository_before_unlink(self):
+        scratch = self.root / "scratch-fixture"
+        nested = scratch / "nested"
+        nested.mkdir(parents=True)
+        sentinel = nested / "sentinel.txt"
+        sentinel.write_text("retain source bytes", encoding="utf-8")
+        nodes = workspace.safe_disposable_tree(scratch)
+        self.git("init", "-b", "main", cwd=nested)
+        removed = []
+        with self.assertRaises((workspace.WorkspaceError, OSError)):
+            workspace.remove_disposable_tree(nodes, removed.append)
+        self.assertEqual(removed, [])
+        self.assertEqual(sentinel.read_text(), "retain source bytes")
+        self.assertTrue((nested / ".git").is_dir())
+
     def test_partial_cleanup_records_removed_entries_and_failure(self):
         task = self.start()
         self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(self.closeout(task)))
@@ -1892,6 +1925,44 @@ sys.exit(workspace.main(sys.argv[3:]))
         self.assertIn("Scratch is referenced", refused.stderr)
         self.assertEqual((scratch / "remove.txt").read_text(), "scratch")
         self.assertEqual(list((self.root / ".keld-work" / "sessions" / "test-session" / "evidence").glob("clean-*")), [])
+
+    def test_malformed_prepared_cleanup_receipt_preserves_scratch(self):
+        task = self.start()
+        scratch = self.run_scratch(task)
+        sentinel = scratch / "retain.txt"
+        sentinel.write_text("must survive", encoding="utf-8")
+        release = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
+        receipt = self.cleanup_receipt(task, scratch, release)
+        valid = json.loads(receipt.read_text())
+        outside = self.root.parent / "outside.txt"
+        outside.write_text("not scratch", encoding="utf-8")
+        malformed = {
+            "schema": dict(valid, schema="unsupported"),
+            "checks": dict(valid, checks=[]),
+            "handoff": dict(valid, outcome="handoff"),
+            "missing proof": dict(valid, findings_review=[{
+                "path": str(self.root.parent / "missing-proof"), "sha256": "0" * 64}]),
+            "unplanned removal": dict(valid, resources=[dict(valid["resources"][0], path=str(outside))]),
+        }
+        for label, value in malformed.items():
+            with self.subTest(case=label):
+                scratch.mkdir(parents=True, exist_ok=True)
+                sentinel.write_text("must survive", encoding="utf-8")
+                receipt.write_text(json.dumps(value), encoding="utf-8")
+                self.cli("clean", task["task"], "--session", "test-session", "--apply",
+                         "--receipt", str(receipt), ok=False)
+                self.assertTrue(sentinel.exists(), "invalid receipt authorized deletion")
+                self.assertEqual(sentinel.read_text(), "must survive")
+                self.assertEqual(outside.read_text(), "not scratch")
+        receipt.write_text(json.dumps(valid), encoding="utf-8")
+        # A planned removal must not weaken the standalone receipt check.
+        with self.assertRaisesRegex(workspace.session_closeout.Invalid, "removed resource still exists"):
+            workspace.session_closeout.check(receipt)
+        self.cli("clean", task["task"], "--session", "test-session", "--apply",
+                 "--receipt", str(receipt))
+        self.assertFalse(scratch.exists())
+        self.assertEqual(workspace.session_closeout.check(receipt), "complete")
 
     def test_invalid_post_cleanup_receipt_is_recorded_as_failure(self):
         task = self.start()
