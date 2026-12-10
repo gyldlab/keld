@@ -389,11 +389,13 @@ def validate_run(mode, op, pins, data, carrier, carrier_pin):
                     "Selector, binary or temp differs: "+label)
         prefix="test "+selector+" ... "
         test_lines=log.splitlines()
-        starts=[i for i,line in enumerate(test_lines) if line.startswith(prefix)]
-        summaries=[i for i,line in enumerate(test_lines)
-                   if re.match(r"^test result: ok\. 1 passed; 0 failed; 0 ignored;",line)]
-        require(list_log.splitlines().count(selector+": test")==1 and len(starts)==len(summaries)==1
-                and starts[0]<summaries[0], "Missing exact 1/1 selector: "+label)
+        starts=[i for i,line in enumerate(test_lines) if re.match(r"^test .+ \.\.\. ",line)]
+        summaries=[i for i,line in enumerate(test_lines) if line.startswith("test result:")]
+        listed=[line for line in list_log.splitlines() if line.endswith((": test", ": benchmark"))]
+        require(listed==[selector+": test"] and len(starts)==len(summaries)==1
+                and test_lines[starts[0]].startswith(prefix) and starts[0]<summaries[0]
+                and re.match(r"^test result: ok\. 1 passed; 0 failed; 0 ignored;",test_lines[summaries[0]]),
+                "Missing or contradictory exact 1/1 selector: "+label)
         block=[line.strip() for line in test_lines[starts[0]:summaries[0]] if line.strip()]
         require(block[-1] in ("ok",prefix+"ok") and
                 block[0][len(prefix):] not in ("FAILED","ignored") and

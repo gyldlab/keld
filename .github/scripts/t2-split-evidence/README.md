@@ -9,8 +9,8 @@ independent review's five false-pass findings. The original companion v1 and pri
 retained separately.
 
 Pins:
-- reconcile.py: 04be86eb6c5f9dfcc0ee13c89a7baba0818b854a0eeed7326c43195f194371c1
-- test_reconcile.py: 26512125f78daf3bb282f9264001beddf3831d108419a3e3e5d43d18d4847c9a
+- reconcile.py: c69dcdf98f5798b7b3936402be8b66fc3bda283cee69dd2c122779e5e30bc1bb
+- test_reconcile.py: 1ec05d466cd9d2dcd413392e807f49e10029b0bfff7ae3029c81c54fad315d13
 - historical private controls.log: 039daad0f43a3d0b814bbe26f0c02d69d50440cdf603f35708ad190d343d0402
 - historical private controls-v1-red.log: 6f2b5cc1431fd9da6e686f2a7dedcf5d00f86f5e5bde0553ab62af57c6af99a3
 - adjacent reviewed verify_bundle.py: 6dd6ee19dfdc764e95b999d0be49f50c42b9e779b54ab13e5259daae80510a22
@@ -105,7 +105,7 @@ Development validation: the previous 13 metadata controls are retained;
 eight new causal regressions failed against v1 (controls-v1-red.log).
 The initial v2 28 controls passed. A further reviewed batch rejects contradictory
 terminal outcomes, invalid numeric types, nonfinite JSON, malformed rows,
-extra acceptance claims and descending command timestamps. All 35 split
+extra acceptance claims, descending command timestamps and extra libtest summaries, starts or listings. All 38 split
 controls and 14 custody-binder controls run against the retained exact source
 inventory and packet. JSON permits a UTF-8 BOM without changing any raw-byte
 pin; independently supplied SHA256 pins must be lowercase at generation.

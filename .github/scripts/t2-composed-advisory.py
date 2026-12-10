@@ -435,7 +435,7 @@ def receipt_boundary(run, composed):
     directory = ".github/scripts/t2-split-evidence"
     checks = (
         ("split-receipt-controls", [sys.executable, "-B", directory + "/test_reconcile.py",
-          str(run.evidence / "exact-product.tsv"), directory + "/accept-v5.ps1.b64"], 35),
+          str(run.evidence / "exact-product.tsv"), directory + "/accept-v5.ps1.b64"], 38),
         ("custody-binder-controls", [sys.executable, "-B", directory + "/test_verify_bundle.py"], 14),
         ("closeout-cleanliness", [sys.executable, "-B", "tools/test_session_closeout.py", "-v",
                                   *["CloseoutTests." + name for name in CLOSEOUT_TESTS]], len(CLOSEOUT_TESTS)),
