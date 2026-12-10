@@ -16,8 +16,8 @@ import sys
 BASE = "159e99955fe2175ed19ab9ad86e0981bcad9ae22"
 PRODUCT = "42feb516c4e8d6e7f7ce2c091c73e51324a4121f"
 PRODUCT_TREE = "b2ed31bda3253e4137a4fd0acc42d364c18ec0e8"
-RECOVERY = "31d2604759af7de71fa2f1cd82abb1c21b15fbc0"
-RECOVERY_TREE = "964d8567b03bba40e05221002d3fa95af475ddb3"
+RECOVERY = "efbbe67829b1028ae41d4bb9c1d7e983e60278c0"
+RECOVERY_TREE = "c52ad2b565de88444e84af9793466d1f661ab5fc"
 OLD_ADVISORY = "ed8621436198d22be3d0fdded8f411d9b4377c2b"
 QUALIFIED_ADVISORY = "7041e3b007658b0dd4fce67074edffba0945f775"
 SHARED_CI = "3a44ee7c96a71f81978de960c5a9fb6b4b7ae0fc"
@@ -63,6 +63,10 @@ RECOVERY_TESTS = (
     "test_finish_refuses_hidden_edit_before_release",
     "test_clean_refuses_hidden_edit_in_another_released_task",
     "test_clean_refuses_release_receipt_replaced_after_planning",
+    "test_malformed_prepared_cleanup_receipt_preserves_scratch",
+    "test_cleanup_refuses_new_nested_repository_before_unlink",
+    "test_partial_cleanup_records_removed_entries_and_failure",
+    "test_invalid_post_cleanup_receipt_is_recorded_as_failure",
 )
 CLOSEOUT_TESTS = (
     "test_complete_receipt_refuses_hidden_index_edit",
