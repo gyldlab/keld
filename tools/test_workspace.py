@@ -556,6 +556,125 @@ sys.exit(workspace.main(sys.argv[4:]))
         self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
         self.assertTrue(evidence.exists())
 
+    def hide_tracked_edit(self, checkout, name, flag):
+        self.git("update-index", flag, "--", name, cwd=checkout)
+        marker = checkout / name
+        with marker.open("ab") as out:
+            out.write(b"\n# retained hidden fixture change\n")
+        self.assertEqual(self.git("status", "--porcelain", cwd=checkout).stdout, "")
+        return marker.read_bytes()
+
+    def assert_recover_hidden_existing(self, flag):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.cli(*args, "--apply")
+        changed = self.hide_tracked_edit(checkout, "retained.txt", flag)
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index",
+                              cwd=checkout).stdout.strip())
+        saved_index = index.read_bytes()
+        for options in ((), ("--apply",)):
+            result = self.cli(*args, *options, ok=False)
+            self.assertIn("index flags", result.stderr)
+        self.assertEqual((checkout / "retained.txt").read_bytes(), changed)
+        self.assertEqual(index.read_bytes(), saved_index)
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertTrue(evidence.exists())
+
+    def test_recover_refuses_assume_unchanged_existing(self):
+        self.assert_recover_hidden_existing("--assume-unchanged")
+
+    def test_recover_refuses_skip_worktree_existing(self):
+        self.assert_recover_hidden_existing("--skip-worktree")
+
+    def test_recover_refuses_hidden_edit_after_real_git_add(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        with self.paused_recovery(args, "after") as (process, connection):
+            changed = self.hide_tracked_edit(checkout, "retained.txt", "--assume-unchanged")
+            connection.sendall(b"X")
+            output, errors = process.communicate(timeout=20)
+            self.assertEqual(process.returncode, 2, errors)
+            self.assertEqual(output, b"")
+            self.assertIn(b"index flags", errors)
+        self.assertEqual((checkout / "retained.txt").read_bytes(), changed)
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertTrue(evidence.exists())
+
+    def test_finish_refuses_hidden_edit_before_release(self):
+        task = self.start()
+        checkout = Path(task["path"])
+        record = checkout.with_suffix(".json")
+        original = record.read_bytes()
+        receipt = self.closeout(task)
+        changed = self.hide_tracked_edit(checkout, ".gitignore", "--skip-worktree")
+        result = self.cli("finish", task["task"], "--session", "test-session",
+                          "--receipt", str(receipt), ok=False)
+        self.assertIn("index flags", result.stderr)
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual((checkout / ".gitignore").read_bytes(), changed)
+
+    def test_clean_refuses_hidden_edit_in_another_released_task(self):
+        first = self.start()
+        second = json.loads(self.cli("start", "kel-245", "second", "--session", "test-session").stdout)
+        scratch = self.run_scratch(second)
+        sentinel = scratch / "keep.txt"
+        sentinel.write_bytes(b"preserve scratch")
+        first_receipt = self.closeout(first)
+        value = json.loads(first_receipt.read_text())
+        baseline = Path(value["baseline"]["path"])
+        first_baseline = baseline.with_name("first-baseline.json")
+        first_baseline.write_bytes(baseline.read_bytes())
+        value["baseline"] = self.proof(first_baseline)
+        saved_first = first_receipt.with_name("first-release.json")
+        saved_first.write_text(json.dumps(value), encoding="utf-8")
+        second_receipt = self.closeout(second)
+        self.cli("finish", first["task"], "--session", "test-session", "--receipt", str(saved_first))
+        self.cli("finish", second["task"], "--session", "test-session", "--receipt", str(second_receipt))
+        checkout = Path(second["path"])
+        record = checkout.with_suffix(".json")
+        original = record.read_bytes()
+        changed = self.hide_tracked_edit(checkout, ".gitignore", "--assume-unchanged")
+        cleanup = self.cleanup_receipt(first, scratch, saved_first)
+        for options in ((), ("--apply", "--receipt", str(cleanup))):
+            result = self.cli("clean", first["task"], "--session", "test-session", *options, ok=False)
+            self.assertIn("index flags", result.stderr)
+        self.assertEqual(sentinel.read_bytes(), b"preserve scratch")
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual((checkout / ".gitignore").read_bytes(), changed)
+
+    def test_clean_refuses_release_receipt_replaced_after_planning(self):
+        task = self.start()
+        scratch = self.run_scratch(task)
+        sentinel = scratch / "new-proof.txt"
+        sentinel.write_bytes(b"preserve newly retained proof")
+        release = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
+        cleanup = self.cleanup_receipt(task, scratch, release)
+        value = json.loads(release.read_text())
+        value["findings_review"].append(self.proof(sentinel))
+        ctx = workspace.context(self.root)
+        real_write = workspace.write_record
+        mutated = []
+
+        def change_after_plan(path, obj, **kw):
+            real_write(path, obj, **kw)
+            if obj.get("schema") == "keld.workspace-clean/v1" and obj["state"] == "running" and not mutated:
+                release.write_text(json.dumps(value), encoding="utf-8")
+                self.assertEqual(workspace.session_closeout.check(release), "complete")
+                mutated.append(True)
+
+        with mock.patch.object(workspace, "write_record", side_effect=change_after_plan):
+            with self.assertRaisesRegex(workspace.WorkspaceError, "Receipt changed"):
+                workspace.clean(ctx, task["task"], "test-session", True, cleanup)
+        self.assertTrue(mutated)
+        self.assertEqual(sentinel.read_bytes(), b"preserve newly retained proof")
+        result = next((ctx.root / "sessions" / "test-session" / "evidence").glob("clean-*/result.json"))
+        row = json.loads(result.read_text())
+        self.assertEqual(row["state"], "failed")
+        self.assertEqual(row["removed"], [])
+
     def test_recover_retains_checkout_if_git_add_reports_failure_after_creation(self):
         task, checkout, head, record, original, evidence = self.missing_checkout()
         ctx = workspace.context(self.root)
