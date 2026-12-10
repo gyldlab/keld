@@ -5,9 +5,9 @@ use crate::support::control::wait_child_output_observing;
 use crate::support::process::ProcessExitObserver;
 use crate::support::process::process_exists;
 use std::fs;
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
-use std::process::{Child, Output};
+use std::process::{Child, ExitStatus, Output};
 use std::sync::atomic::Ordering;
 
 /// Look for one exact, nonsecret marker in a bounded tail of the actual CLI
@@ -49,6 +49,7 @@ fn cli_tail_contains_marker(path: &Path, marker: &[u8]) -> bool {
 enum ExitPhase {
     NotSampled,
     NoEvent,
+    Interrupted,
     Observed,
     Unproved,
 }
@@ -58,30 +59,41 @@ impl ExitPhase {
         match self {
             Self::NotSampled => "not_sampled",
             Self::NoEvent => "no_event",
+            Self::Interrupted => "kernel_read_interrupted",
             Self::Observed => "original_kernel_exit_observed",
             Self::Unproved => "kernel_read_unproved",
         }
     }
 }
 
-fn sample_original_kernel_exit(witness: &mut ProcessExitObserver) -> ExitPhase {
-    match witness.try_poll_exit() {
+fn classify_original_kernel_read(read: io::Result<Option<ExitStatus>>) -> ExitPhase {
+    match read {
         Ok(Some(_)) => ExitPhase::Observed,
         Ok(None) => ExitPhase::NoEvent,
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => ExitPhase::Interrupted,
         Err(_) => ExitPhase::Unproved,
     }
 }
 
-fn resample_original_kernel_exit(stage: ExitPhase) -> bool {
-    matches!(stage, ExitPhase::NotSampled | ExitPhase::NoEvent)
+fn sample_original_kernel_exit(witness: &mut ProcessExitObserver) -> ExitPhase {
+    // The retry helper combines interruption and a completed empty read.
+    classify_original_kernel_read(witness.try_read_exit())
 }
 
-fn safe_quit_http_label(stage: u8) -> &'static str {
+fn resample_original_kernel_exit(stage: ExitPhase) -> bool {
+    matches!(
+        stage,
+        ExitPhase::NotSampled | ExitPhase::NoEvent | ExitPhase::Interrupted
+    )
+}
+
+fn safe_quit_http_label(stage: Option<u8>) -> &'static str {
     match stage {
-        0 => "no_http_quit_observed",
-        1 => "http_quit_received",
-        2 => "observer_response_written",
-        _ => "unproved_http_stage",
+        None => "not_sampled",
+        Some(0) => "no_http_quit_observed",
+        Some(1) => "http_quit_received",
+        Some(2) => "observer_response_written",
+        Some(_) => "unproved_http_stage",
     }
 }
 
@@ -97,17 +109,17 @@ pub(super) fn wait_for_auth_cli_quit(
     family: [u32; 4],
     native_exits: &mut [ProcessExitObserver; 4],
 ) -> Output {
-    let mut last_live_http = 0_u8;
+    let mut last_live_http = None;
     let mut last_live_kernel = [ExitPhase::NotSampled; 4];
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         wait_child_output_observing(cli_child, EVENT_DEADLINE, || {
             // This callback runs while the exact CLI Child is still live and
             // before its original 20-second exit/output deadline is checked.
-            last_live_http = observation.quit_progress.load(Ordering::Acquire);
+            last_live_http = Some(observation.quit_progress.load(Ordering::Acquire));
             for (stage, witness) in last_live_kernel.iter_mut().zip(native_exits.iter_mut()) {
-                // Refusal is sticky: a later empty read cannot erase a
-                // failed native kernel observation. An observed original exit
-                // is also retained without consuming a second event.
+                // Retain a genuine read failure or an observed original exit.
+                // An interrupted read is not a completed observation and may
+                // be retried during the next existing live callback.
                 if resample_original_kernel_exit(*stage) {
                     *stage = sample_original_kernel_exit(witness);
                 }
@@ -159,12 +171,14 @@ pub(super) fn wait_for_auth_cli_quit(
 #[cfg(test)]
 mod tests {
     use super::{
-        ExitPhase, cli_tail_contains_marker, resample_original_kernel_exit,
-        sample_original_kernel_exit,
+        ExitPhase, classify_original_kernel_read, cli_tail_contains_marker,
+        resample_original_kernel_exit, safe_quit_http_label, sample_original_kernel_exit,
     };
     use crate::support::PROCESS_DEADLINE;
     use crate::support::process::ProcessExitObserver;
-    use std::process::{Child, Command, Stdio};
+    use std::io;
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::process::{Child, Command, ExitStatus, Stdio};
     use std::time::Instant;
 
     struct OwnedNativeChild(Child);
@@ -178,9 +192,38 @@ mod tests {
     }
 
     #[test]
+    fn unsampled_http_is_distinct_from_sampled_zero() {
+        assert_eq!(safe_quit_http_label(None), "not_sampled");
+        assert_eq!(safe_quit_http_label(Some(0)), "no_http_quit_observed");
+        assert_eq!(safe_quit_http_label(Some(1)), "http_quit_received");
+        assert_eq!(safe_quit_http_label(Some(2)), "observer_response_written");
+        assert_eq!(safe_quit_http_label(Some(3)), "unproved_http_stage");
+    }
+
+    #[test]
+    fn interrupted_kernel_read_is_distinct_from_completed_empty() {
+        let interrupted =
+            classify_original_kernel_read(Err(io::Error::from(io::ErrorKind::Interrupted)));
+        let empty = classify_original_kernel_read(Ok(None));
+        let observed = classify_original_kernel_read(Ok(Some(ExitStatus::from_raw(23 << 8))));
+        let unproved =
+            classify_original_kernel_read(Err(io::Error::from(io::ErrorKind::InvalidData)));
+
+        assert_eq!(interrupted, ExitPhase::Interrupted);
+        assert_eq!(interrupted.label(), "kernel_read_interrupted");
+        assert_eq!(empty, ExitPhase::NoEvent);
+        assert_eq!(empty.label(), "no_event");
+        assert_eq!(observed, ExitPhase::Observed);
+        assert_eq!(observed.label(), "original_kernel_exit_observed");
+        assert_eq!(unproved, ExitPhase::Unproved);
+        assert_eq!(unproved.label(), "kernel_read_unproved");
+    }
+
+    #[test]
     fn native_observer_refusal_can_never_be_overwritten_by_later_no_event() {
         assert!(resample_original_kernel_exit(ExitPhase::NotSampled));
         assert!(resample_original_kernel_exit(ExitPhase::NoEvent));
+        assert!(resample_original_kernel_exit(ExitPhase::Interrupted));
         assert!(!resample_original_kernel_exit(ExitPhase::Unproved));
         assert!(!resample_original_kernel_exit(ExitPhase::Observed));
     }
@@ -205,17 +248,21 @@ mod tests {
                 .is_none(),
             "direct Child must remain live while its exact stdin owner is held"
         );
-        assert_eq!(
-            sample_original_kernel_exit(&mut witness),
-            ExitPhase::NoEvent,
-            "a live original Child cannot be reported as an observed kernel exit"
-        );
-        drop(child.0.stdin.take());
         let deadline = Instant::now() + PROCESS_DEADLINE;
         loop {
             match sample_original_kernel_exit(&mut witness) {
+                ExitPhase::NoEvent => break,
+                ExitPhase::Interrupted if Instant::now() < deadline => std::thread::yield_now(),
+                _ => panic!("expected a completed empty kernel read from the live original Child"),
+            }
+        }
+        drop(child.0.stdin.take());
+        loop {
+            match sample_original_kernel_exit(&mut witness) {
                 ExitPhase::Observed => break,
-                ExitPhase::NoEvent if Instant::now() < deadline => std::thread::yield_now(),
+                ExitPhase::NoEvent | ExitPhase::Interrupted if Instant::now() < deadline => {
+                    std::thread::yield_now();
+                }
                 _ => panic!("owned native process exit event missing before original deadline"),
             }
         }
