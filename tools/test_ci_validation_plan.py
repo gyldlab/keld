@@ -890,6 +890,62 @@ class PlanTests(unittest.TestCase):
             self.assertTrue(actual["units"])
             self.assertFalse(unexpected_output.exists(), "child router must not publish workflow outputs")
 
+    @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
+                         "real router fixture requires POSIX Bash, jq and Cargo")
+    def test_static_base_replacement_preserves_ordinary_package_route(self):
+        # Use real Cargo metadata and the actual router, with no precision
+        # contract or registry readers to obscure the ordinary package route.
+        import ci_inputs
+
+        source = Path(plan.__file__).resolve().parent
+        router_source = source / "ci_changes.sh"
+        if not router_source.is_file():
+            router_source = source / "_reference/ci_changes.sh"
+        for original, name in ((router_source, "ci_changes.sh"),
+                               (Path(ci_inputs.__file__), "ci_inputs.py"),
+                               (Path(plan.__file__), "ci_validation_plan.py"),
+                               (source / "ci_validation_run.py", "ci_validation_run.py"),
+                               (source / "ci_validation_receipt.py", "ci_validation_receipt.py")):
+            shutil.copyfile(original, self.root / "tools" / name)
+        self.contract.pop("rust_test_inputs")
+        self.contract["consumers"][0]["outputs"] = ["input_rust", "local_test"]
+        self.write("Cargo.toml", '[workspace]\nmembers = ["crates/owner", "crates/reader", "crates/consumer"]\n'
+                   'resolver = "2"\n')
+        for name in ("owner", "reader", "consumer"):
+            self.write(f"crates/{name}/Cargo.toml", f'[package]\nname = "keld-{name}"\n'
+                       'version = "0.1.0"\nedition = "2021"\n')
+        self.write("crates/reader/src/lib.rs", "pub fn reader() {}\n")
+        self.write(".gitignore", "/target/\n")
+        self.write("packages/fixture/package.json", '{"name":"ci-plan-fixture"}\n')
+        self.write("packages/fixture/fixture.test.ts", 'test("fixture", () => {});\n')
+        subprocess.check_call(["cargo", "generate-lockfile", "--offline"], cwd=self.root)
+        self.contract_base()
+        (self.root / LEAF).unlink()
+        replacement = self.commit("replacement tree omits existing source")
+        self.git("checkout", "--detach", self.base)
+        head = self.edit_leaf()
+
+        def ordinary(tested):
+            return plan.build_plan(self.root, base=self.base, tested=tested, event="push")
+
+        normal = ordinary(head)
+        self.assertEqual(normal["router_source"], "existing-router")
+        self.assertEqual(normal["mode"], "packages")
+        self.assertEqual(normal["changed_paths"], [LEAF])
+        self.assertEqual({unit["package"] for unit in normal["units"]}, {"keld-owner"})
+        self.git("replace", self.base, replacement)
+        self.assertNotIn(LEAF, self.git("ls-tree", "-r", "--name-only", self.base).splitlines())
+        self.assertIn(LEAF, self.git("--no-replace-objects", "ls-tree", "-r", "--name-only",
+                                     self.base).splitlines())
+        self.assertEqual(ordinary(head), normal)
+
+        # An actual membership addition must still select the whole workspace.
+        self.write("crates/owner/src/new.rs", "pub fn added() {}\n")
+        added = ordinary(self.commit("genuine new Rust source"))
+        self.assertEqual(added["mode"], "packages")
+        self.assertEqual({unit["package"] for unit in added["units"]},
+                         {"keld-owner", "keld-reader", "keld-consumer"})
+
     def test_duplicate_family_and_wildcard_contracts_are_rejected(self):
         bad = copy.deepcopy(self.contract)
         bad["rust_test_inputs"]["families"].append(copy.deepcopy(bad["rust_test_inputs"]["families"][0]))

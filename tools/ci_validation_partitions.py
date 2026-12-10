@@ -74,7 +74,7 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
     prepared_at = time.monotonic()
     for command, path in preparation:
         with path.open("xb") as stream:
-            result = subprocess.run(command, cwd=root, stdout=stream)
+            result = native.run_native(command, cwd=root, stdout=stream)
         if result.returncode:
             return native.preserve_native_failure(dest, path.stem, result.returncode)
     prepared_bytes = binaries.read_bytes()
@@ -91,7 +91,7 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
     def list_cases(arguments, path):
         command = [*common, "list", *arguments, "--message-format", "json"]
         with path.open("xb") as stream:
-            result = subprocess.run(command, cwd=root, stdout=stream)
+            result = native.run_native(command, cwd=root, stdout=stream)
         if result.returncode:
             return result.returncode, command, None
         raw = path.read_bytes()
@@ -151,7 +151,7 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
         scheduling = ["--test-threads", "1", "--retries", "0", "--status-level", "pass"] if serial else []
         command = [*common, "run", *options, *scheduling, "--no-tests=fail"]
         ran_at = time.monotonic()
-        result = subprocess.run(command, cwd=root)
+        result = native.run_native(command, cwd=root)
         seconds = time.monotonic() - ran_at
         if result.returncode:
             return native.preserve_native_failure(directory, "execution", result.returncode)

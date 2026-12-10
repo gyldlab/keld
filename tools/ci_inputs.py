@@ -59,7 +59,7 @@ def ignored_reader_inputs(root: Path) -> list[str]:
 
 def tree_paths(root: Path, revision: str) -> set[str]:
     """Every path tracked at `revision`; the comparison side of membership changes."""
-    data = subprocess.check_output(["git", "ls-tree", "-r", "-z", "--name-only", revision], cwd=root)
+    data = ci_validation_plan._git(root, "ls-tree", "-r", "-z", "--name-only", revision)
     return {item.decode("utf-8", "strict") for item in data.split(b"\0") if item}
 
 

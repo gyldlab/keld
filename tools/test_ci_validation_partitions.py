@@ -130,7 +130,7 @@ class PartitionTests(unittest.TestCase):
                                      side_effect=["cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
                         patch.object(batch.build_inputs, "_observe_validated",
                                      return_value={"suites": {"fixture": {"status": "observed"}}}), \
-                        patch.object(batch.subprocess, "run", side_effect=fake_native):
+                        patch.object(batch.native, "run_native", side_effect=fake_native):
                     if mutation == "unchanged":
                         self.assertEqual(batch.run(root, ["--locked", "-p", "fixture"], 2, dest), 0)
                     else:

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import unicodedata
 
 import ci_validation_receipt
 
@@ -201,7 +202,7 @@ def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
         if absolute_from(root, target).resolve() != dependency.resolve():
             raise ValueError("compiler dependency target differs from native artifact")
         files = {}
-        case_candidates = None
+        alias_candidates = None
         outside, generated, unavailable = set(), set(), set()
         for value in inputs:
             path = absolute_from(root, value)
@@ -210,19 +211,20 @@ def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
                 continue
             relative = path.relative_to(root).as_posix()
             if relative not in tracked:
-                # Match only Git-census spellings. A case-only alias on an
-                # insensitive volume must be verified with samefile before it
-                # can acquire that tracked name; unresolved aliases stay unknown.
-                if case_candidates is None:
-                    case_candidates = {}
+                # Match only Git-census spellings. Case or normalization
+                # aliases need actual filesystem identity, not just a matching key.
+                if alias_candidates is None:
+                    alias_candidates = {}
                     for tracked_name in tracked:
-                        case_candidates.setdefault(tracked_name.casefold(), []).append(tracked_name)
-                candidates = case_candidates.get(relative.casefold(), ())
+                        key = unicodedata.normalize("NFC", tracked_name).casefold()
+                        alias_candidates.setdefault(key, []).append(tracked_name)
+                key = unicodedata.normalize("NFC", relative).casefold()
+                candidates = alias_candidates.get(key, ())
                 if not candidates:
                     generated.add(relative)
                     continue
                 if len(candidates) != 1:
-                    raise ValueError("ambiguous Git-tracked compiler input casing")
+                    raise ValueError("ambiguous Git-tracked compiler input alias")
                 relative = candidates[0]
                 try:
                     candidate = root / relative
