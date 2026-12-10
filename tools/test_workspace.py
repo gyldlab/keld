@@ -346,6 +346,7 @@ class WorkspaceTests(unittest.TestCase):
         child = self.root.parent / "submodule-input"
         child.mkdir()
         self.git("init", "-b", "main", cwd=child)
+        self.git("config", "maintenance.auto", "false", cwd=child)
         self.git("config", "user.name", "Workspace test submodule", cwd=child)
         self.git("config", "user.email", "submodule@example.invalid", cwd=child)
         self.git("config", "commit.gpgsign", "false", cwd=child)

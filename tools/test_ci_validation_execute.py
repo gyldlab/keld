@@ -3,8 +3,10 @@
 import json
 import hashlib
 import copy
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -377,23 +379,32 @@ class ExecutionTests(unittest.TestCase):
                      precision={"eligible": True, "reasons": [], "units": [unit]},
                      candidate={"tested_commit": identity["commit"],
                                 "tested_tree": identity["committed_tree"]})
-        for native_code, expected, changes_checkout in ((101, 101, False), (-15, 143, False),
-                                                        (101, 101, True), (0, None, True)):
-            with (self.subTest(native_code=native_code, changes_checkout=changes_checkout),
-                  tempfile.TemporaryDirectory() as temporary):
+        scenarios = (
+            (101, 101, False, False), (-15, 143, False, False),
+            (101, 101, True, False), (0, None, True, False),
+            (101, 101, True, True),
+        )
+        for native_code, expected, changes_checkout, block_diagnostic in scenarios:
+            with (self.subTest(native_code=native_code, changes_checkout=changes_checkout,
+                               block_diagnostic=block_diagnostic),
+                  tempfile.TemporaryDirectory() as temporary, open(os.devnull, "r") as read_only):
                 root = Path(temporary)
                 destination = root / "evidence"
                 destination.mkdir()
                 error = b"fixture: native discovery failed"
                 observed_identity = identity
+                diagnostic = destination / "preflight/alpha/lib/alpha/discovery.stderr"
 
                 def discover(*args, **kwargs):
                     nonlocal observed_identity
                     if changes_checkout:
                         observed_identity = dict(identity, dirty=True)
+                    if block_diagnostic:
+                        diagnostic.mkdir()
                     return subprocess.CompletedProcess([], native_code, b"", error)
 
                 with (patch.object(execute.sys, "platform", "win32"),
+                      patch.object(execute.sys, "stderr", read_only),
                       patch.object(execute.native, "candidate", side_effect=lambda _: observed_identity),
                       patch.object(execute.planner, "build_plan", return_value=value),
                       patch.object(execute.native, "output_path", return_value=None),
@@ -407,11 +418,23 @@ class ExecutionTests(unittest.TestCase):
                     else:
                         self.assertEqual(execute.execute(root, {}, None, local_reviewed_targets=True),
                                          expected)
-                        diagnostic = destination / "preflight/alpha/lib/alpha/discovery.stderr"
-                        self.assertEqual(diagnostic.read_bytes(), error)
+                        if block_diagnostic:
+                            self.assertTrue(diagnostic.is_dir())
+                        else:
+                            self.assertEqual(diagnostic.read_bytes(), error)
                 self.assertFalse((destination / "execution.json").exists())
                 run_targets.assert_not_called()
                 run_packages.assert_not_called()
+
+    def test_cli_semantic_refusal_survives_unwritable_stderr(self):
+        command = [sys.executable, str(Path(execute.__file__).resolve())]
+        writable = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(writable.returncode, 1)
+        self.assertIn("explicit candidate comparison is required", writable.stderr)
+        with open(os.devnull, "rb") as read_only:
+            blocked = subprocess.run(command, stdout=subprocess.PIPE, stderr=read_only, text=True)
+        self.assertEqual(blocked.returncode, 1, blocked.stdout)
+        self.assertEqual(blocked.stdout, "")
 
     def test_active_inventory_drift_after_preflight_restarts_full_package_route(self):
         value = plan()

@@ -33,6 +33,24 @@ class TargetInventoryChanged(ValueError):
     """A successful narrow run observed new active cases; rerun the full route."""
 
 
+def write_diagnostic(message: str) -> None:
+    """Emit terminal diagnostics without replacing the command's exit status."""
+    stream = sys.stderr
+    if stream is None:
+        return
+    try:
+        try:
+            descriptor = stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            print(message, file=stream, flush=True)
+        else:
+            # Do not leave a buffered write that can fail again at Python exit.
+            os.write(descriptor, (message + "\n").encode(
+                stream.encoding or "utf-8", errors="backslashreplace"))
+    except (OSError, ValueError):
+        pass  # The discovery or CLI failure remains authoritative.
+
+
 def ordinary_route(values: dict) -> dict:
     """Normalize only spacing, retaining the existing ordered route."""
     if values["rust"] not in ("true", "false") or values["gui"] not in ("true", "false"):
@@ -469,8 +487,8 @@ def preflight_reviewed_targets(root: Path, destination: Path, identity: dict,
             try:
                 (path / "discovery.stderr").write_bytes(result.stderr)
             except OSError as error:
-                print(f"cannot retain target discovery diagnostic: {error}", file=sys.stderr)
-                print(result.stderr.decode("utf-8", errors="replace"), file=sys.stderr)
+                write_diagnostic(f"cannot retain target discovery diagnostic: {error}")
+                write_diagnostic(result.stderr.decode("utf-8", errors="replace"))
             evidence.append({"unit": unit["id"], "status": "unavailable",
                              "exit_code": result.returncode,
                              "stderr_sha256": hashlib.sha256(result.stderr).hexdigest()})
@@ -693,7 +711,7 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
             # Nextest itself failed. Semantic refusals still use the CLI error.
             exit_code = target_preflight[-1].get("exit_code") if target_preflight else None
             if exit_code:
-                print(f"ci-validation-execute: {message}; no completed package report", file=sys.stderr)
+                write_diagnostic(f"ci-validation-execute: {message}; no completed package report")
                 return native.process_status(exit_code)
             raise ValueError(message)
         if target_fallback_reason:
@@ -812,5 +830,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
-        print(f"ci-validation-execute: {error}; no completed package report", file=sys.stderr)
+        write_diagnostic(f"ci-validation-execute: {error}; no completed package report")
         sys.exit(1)
