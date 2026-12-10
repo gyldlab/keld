@@ -63,6 +63,13 @@ if ($Mode -ceq 'Extract') {
     Invoke-WebRequest -Uri 'https://github.com/casey/just/releases/download/1.58.0/just-1.58.0-x86_64-pc-windows-msvc.zip' -OutFile $archivePath -MaximumRedirection 5 -TimeoutSec 90 -ErrorAction Stop
     Push-Location $root
     try { Extract-PinnedJust } finally { Pop-Location }
+    # Run the reviewed disposable regression suite against this same pinned download.
+    $controls = Join-Path $PSScriptRoot 'ci_windows_just_unzip.test.ps1'
+    $results = @(& ([Environment]::ProcessPath) -NoProfile -NonInteractive -File $controls -Archive $archivePath -EvidenceRoot $root)
+    $controlExit = $LASTEXITCODE
+    $results | Write-Output
+    $expectedResults = @('PASS valid','PASS tampered-same-size','PASS truncated','PASS occupied-output','PINNED ZIP CONTROLS PASS')
+    Require ($controlExit -eq 0 -and ($results -join "`n") -ceq ($expectedResults -join "`n")) 'Pinned ZIP regression controls failed or incomplete'
     $bytes = Read-PinnedRegular (Join-Path $root 'just.exe') $ExeSize $ExeSha
     $expected = Join-Path $directory.FullName 'just.exe'
     # A pre-existing exact binary can be reused. Never overwrite an unknown
