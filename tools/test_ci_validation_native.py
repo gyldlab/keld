@@ -177,7 +177,7 @@ class NativeValidationFixture(unittest.TestCase):
         contract = self.runner_target_contract(inventory)
         destination = self.root.parent / (self.root.name + "-candidate-drift")
 
-        def archive_and_list(command, *, cwd, stdout=None, stderr=None):
+        def archive_and_list(command, *, cwd, stdout=None):
             if "archive" in command:
                 Path(command[command.index("--archive-file") + 1]).write_bytes(b"fixture archive")
             elif "list" in command:
@@ -190,7 +190,7 @@ class NativeValidationFixture(unittest.TestCase):
             with patch.object(native_runner, "candidate", side_effect=[identity, identity, changed]), \
                     patch.object(native_runner, "capture", side_effect=[
                         "cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
-                    patch.object(native_runner.subprocess, "run", side_effect=archive_and_list) as run:
+                    patch.object(native_runner, "run_native", side_effect=archive_and_list) as run:
                 with self.assertRaisesRegex(ValueError, "changed after native discovery and before execution"):
                     native_runner.run(
                         self.root, ["--locked", "-p", "fixture", "--lib", "-E", "(test(=module::case))"],
@@ -209,7 +209,7 @@ class NativeValidationFixture(unittest.TestCase):
         contract = self.runner_target_contract(inventory, baseline_override=wrong)
         destination = self.root.parent / (self.root.name + "-inventory-drift")
 
-        def archive_and_list(command, *, cwd, stdout=None, stderr=None):
+        def archive_and_list(command, *, cwd, stdout=None):
             if "archive" in command:
                 Path(command[command.index("--archive-file") + 1]).write_bytes(b"fixture archive")
             elif "list" in command:
@@ -222,7 +222,7 @@ class NativeValidationFixture(unittest.TestCase):
             with patch.object(native_runner, "candidate", side_effect=[identity, identity, identity]), \
                     patch.object(native_runner, "capture", side_effect=[
                         "cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
-                    patch.object(native_runner.subprocess, "run", side_effect=archive_and_list) as run:
+                    patch.object(native_runner, "run_native", side_effect=archive_and_list) as run:
                 with self.assertRaises(native_runner.TargetInventoryMismatch):
                     native_runner.run(
                         self.root, ["--locked", "-p", "fixture", "--lib", "-E", "(test(=module::case))"],
@@ -242,7 +242,7 @@ class NativeValidationFixture(unittest.TestCase):
         contract = self.runner_target_contract(self.runner_inventory_fixture())
         destination = self.root.parent / (self.root.name + "-newly-ignored")
 
-        def archive_and_list(command, *, cwd, stdout=None, stderr=None):
+        def archive_and_list(command, *, cwd, stdout=None):
             if "archive" in command:
                 Path(command[command.index("--archive-file") + 1]).write_bytes(b"fixture archive")
             elif "list" in command:
@@ -255,7 +255,7 @@ class NativeValidationFixture(unittest.TestCase):
             with patch.object(native_runner, "candidate", return_value=identity), \
                     patch.object(native_runner, "capture", side_effect=[
                         "cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
-                    patch.object(native_runner.subprocess, "run", side_effect=archive_and_list) as run:
+                    patch.object(native_runner, "run_native", side_effect=archive_and_list) as run:
                 with self.assertRaises(native_runner.TargetInventoryRefused):
                     native_runner.run(
                         self.root, ["--locked", "-p", "fixture", "--lib", "-E", "(test(=module::case))"],
