@@ -12,7 +12,7 @@ authors.workspace = true
 keld-ipc = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nix = { workspace = true }
+nix = { workspace = true, features = ["socket"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["event"] }
@@ -21,7 +21,7 @@ rustix = { workspace = true, features = ["event"] }
 rustix = { workspace = true, features = ["process"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { workspace = true }
+nix = { workspace = true, features = ["socket"] }
 seccompiler = { workspace = true }
 landlock = { workspace = true }
 

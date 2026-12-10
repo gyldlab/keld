@@ -938,7 +938,14 @@ fn prepare_linux_strict(
     profile: &LinuxStrictProfile,
     provisioned: ProvisionedRoleGeneration,
 ) -> Result<PreparedChild<RoleGenerationLease>, RuntimeError> {
-    let ProvisionedRoleGeneration { app_link, lease } = provisioned;
+    let ProvisionedRoleGeneration {
+        app_link,
+        mut lease,
+    } = provisioned;
+    // Bubblewrap remains the supervisor's retained direct Child while the Bun
+    // target runs below it in the new PID namespace. Admission must therefore
+    // accept that exact process family rather than the outer Bubblewrap PID.
+    lease.allow_descendant_peer = true;
     let prepared = (|| {
         if config.current_dir.is_some() {
             return Err(RuntimeError::Lifecycle {
@@ -1092,6 +1099,8 @@ impl RoleGenerationOwner {
                 admission_thread: None,
                 admission_done: false,
                 link: Arc::new(Mutex::new(None)),
+                #[cfg(unix)]
+                allow_descendant_peer: false,
                 events_tx: self.events_tx.clone(),
                 bound_tx: self.bound_tx.clone(),
                 #[cfg(test)]
@@ -1141,6 +1150,117 @@ pub(crate) struct ProvisionedRoleGeneration {
     pub(crate) lease: RoleGenerationLease,
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct UnixRolePeer {
+    root_pid: u32,
+    allow_descendant: bool,
+}
+
+#[cfg(unix)]
+fn verify_unix_role_peer(
+    stream: &BootstrapStream,
+    expected: UnixRolePeer,
+) -> std::io::Result<()> {
+    let peer_pid = unix_peer_process_id(stream)?;
+    #[cfg(target_os = "linux")]
+    let admitted = unix_peer_is_in_role(peer_pid, expected)?;
+    #[cfg(not(target_os = "linux"))]
+    let admitted = unix_peer_is_in_role(peer_pid, expected);
+    if admitted {
+        return Ok(());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "connected Unix peer is outside the launched role process family",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn unix_peer_process_id(stream: &BootstrapStream) -> std::io::Result<u32> {
+    let credentials = nix::sys::socket::getsockopt(
+        stream,
+        nix::sys::socket::sockopt::PeerCredentials,
+    )
+    .map_err(std::io::Error::from)?;
+    u32::try_from(credentials.pid()).map_err(|source| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Unix peer PID is not a positive u32: {source}"),
+        )
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn unix_peer_process_id(stream: &BootstrapStream) -> std::io::Result<u32> {
+    let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid)
+        .map_err(std::io::Error::from)?;
+    u32::try_from(pid).map_err(|source| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Unix peer PID is not a positive u32: {source}"),
+        )
+    })
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn unix_peer_process_id(_stream: &BootstrapStream) -> std::io::Result<u32> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Unix app-link peer process authentication is unsupported on this platform",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn unix_peer_is_in_role(peer_pid: u32, expected: UnixRolePeer) -> std::io::Result<bool> {
+    if peer_pid == expected.root_pid {
+        return Ok(true);
+    }
+    if !expected.allow_descendant {
+        return Ok(false);
+    }
+
+    let mut cursor = peer_pid;
+    while cursor > 1 {
+        let Some(parent) = linux_parent_pid(cursor)? else {
+            return Ok(false);
+        };
+        if parent == expected.root_pid {
+            return Ok(true);
+        }
+        if parent == 0 || parent == cursor {
+            return Ok(false);
+        }
+        cursor = parent;
+    }
+    Ok(false)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn unix_peer_is_in_role(peer_pid: u32, expected: UnixRolePeer) -> bool {
+    !expected.allow_descendant && peer_pid == expected.root_pid
+}
+
+#[cfg(target_os = "linux")]
+fn linux_parent_pid(pid: u32) -> std::io::Result<Option<u32>> {
+    let status = match std::fs::read_to_string(format!("/proc/{pid}/status")) {
+        Ok(status) => status,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(source),
+    };
+    let parent = status
+        .lines()
+        .find_map(|line| line.strip_prefix("PPid:"))
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Linux peer status has no valid PPid",
+            )
+        })?;
+    Ok(Some(parent))
+}
+
 pub(crate) struct RoleGenerationLease {
     owner: RoleOwner,
     generation: RoleGeneration,
@@ -1153,6 +1273,8 @@ pub(crate) struct RoleGenerationLease {
     admission_thread: Option<JoinHandle<()>>,
     admission_done: bool,
     link: Arc<Mutex<Option<BootstrapStream>>>,
+    #[cfg(unix)]
+    allow_descendant_peer: bool,
     events_tx: Sender<RoleEvent>,
     bound_tx: Option<Sender<BoundRoleGeneration>>,
     #[cfg(test)]
@@ -1186,13 +1308,28 @@ impl GenerationLease for RoleGenerationLease {
             events_tx: self.events_tx.clone(),
             seen_rejections: AtomicU8::new(0),
         };
+        #[cfg(unix)]
+        let expected_peer = UnixRolePeer {
+            root_pid: pid,
+            allow_descendant: self.allow_descendant_peer,
+        };
         self.admission_thread = Some(
             thread::Builder::new()
                 .name(owner.admission_thread_name().to_owned())
                 .spawn(move || {
                     let result = match listener.accept_authenticated_until(deadline, &observer) {
                         Ok(BootstrapAdmission::Authenticated(stream)) => {
-                            AdmissionResult::Bound(stream)
+                            #[cfg(unix)]
+                            let peer = verify_unix_role_peer(&stream, expected_peer);
+                            #[cfg(windows)]
+                            let peer = Ok::<(), std::io::Error>(());
+                            match peer {
+                                Ok(()) => AdmissionResult::Bound(stream),
+                                Err(source) => AdmissionResult::Failed(RuntimeError::Lifecycle {
+                                    phase: owner.bootstrap_admission_phase(),
+                                    source,
+                                }),
+                            }
                         }
                         Ok(BootstrapAdmission::Cancelled) => AdmissionResult::Cancelled,
                         Ok(BootstrapAdmission::DeadlineElapsed) => AdmissionResult::DeadlineElapsed,
@@ -1909,6 +2046,8 @@ mod lifecycle_tests {
             admission_thread: None,
             admission_done: false,
             link: Arc::new(Mutex::new(None)),
+            #[cfg(unix)]
+            allow_descendant_peer: false,
             events_tx,
             bound_tx: Some(bound_tx),
             #[cfg(test)]
@@ -1985,6 +2124,53 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    #[test]
+    fn unix_peer_credentials_identify_the_connecting_process() {
+        let (host, _peer) = std::os::unix::net::UnixStream::pair().expect("Unix stream pair");
+        assert_eq!(
+            unix_peer_process_id(&host).expect("connected peer PID"),
+            std::process::id(),
+            "the kernel credential must identify the process that owns the peer endpoint"
+        );
+    }
+
+    #[test]
+    fn token_bearing_foreign_process_never_mints_a_role_principal() {
+        let fixture = PrimaryFixture::new();
+        let (probe_tx, probe_rx) = mpsc::channel();
+        let supervisor = RoleSupervisor::start_with_bound_generations(
+            RoleConfig::primary("bun")
+                .arg(PrimaryFixture::script_path())
+                .arg(fixture.control_path())
+                .current_dir(fixture.dir())
+                .restart_policy(RestartPolicy {
+                    max_crashes: 1,
+                    window_secs: 30,
+                })
+                .admission_timeout(Duration::from_secs(5))
+                .with_probe(probe_tx),
+        )
+        .expect("spawn the legitimate role");
+        let provisioned = probe_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("provisioned app link");
+        let mut control = fixture.accept_control();
+        assert_ready_line(&mut control, &provisioned.app_link);
+
+        let (endpoint, token) = parse_app_link(&provisioned.app_link).expect("app link");
+        let mut relay = std::os::unix::net::UnixStream::connect(endpoint)
+            .expect("same-UID relay reaches the real listener");
+        keld_ipc::link::handshake_client(&mut relay, &token)
+            .expect("the relay possesses the client-first token");
+
+        let bound = supervisor.recv_bound_generation(Duration::from_secs(2));
+        supervisor.shutdown();
+        assert!(
+            bound.is_none(),
+            "token possession by a foreign Unix process must not emit BoundRoleGeneration"
+        );
+    }
 
     #[test]
     fn authenticated_bound_roles_preserve_owner_and_rotate_principal() {
