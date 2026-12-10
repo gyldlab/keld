@@ -391,6 +391,45 @@ class QualificationTests(unittest.TestCase):
                 self.assertIn("no qualification report", result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
 
+    def test_non_object_direct_inputs_is_refused_without_traceback(self):
+        full = self.bundle("full-direct", lib=True)
+        target = self.bundle("target-direct", lib=True)
+        for directory in (full, target):
+            receipt_path = directory / "receipt.json"
+            receipt = qualify.read_json(receipt_path)
+            raw = qualify.read_json(directory / "inventory.json")
+            compiler = {"schema": qualify.build_inputs.SCHEMA, "reuse": {"admissible": False},
+                        "suites": {key: {"package": suite["package-name"], "kind": suite["kind"],
+                                         "binary_name": suite["binary-name"], "status": "unavailable",
+                                         "direct_inputs": {"status": "unavailable", "tracked_inputs": {}}}
+                                   for key, suite in raw["rust-suites"].items()}}
+            native.write_json(directory / "build-inputs.json", compiler)
+            receipt["invocation"]["build_input_observation"] = True
+            receipt["artifacts"]["build-inputs.json"] = native.digest(directory / "build-inputs.json")
+            receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+        path = target / "build-inputs.json"
+        original = qualify.read_json(path)
+        receipt_path = target / "receipt.json"
+        receipt = qualify.read_json(receipt_path)
+        for malformed in (None, [], True, "not-an-object", original["suites"]["fixture"]["direct_inputs"]):
+            with self.subTest(direct_inputs=malformed):
+                original["suites"]["fixture"]["direct_inputs"] = malformed
+                path.write_text(json.dumps(original), encoding="utf-8")
+                receipt["artifacts"]["build-inputs.json"] = native.digest(path)
+                receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+                result = subprocess.run(
+                    [sys.executable, "-B", str(Path(qualify.__file__).resolve()),
+                     "inputs", str(full), str(target)], cwd=self.root,
+                    capture_output=True, text=True, timeout=30)
+                if isinstance(malformed, dict):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(json.loads(result.stdout)["reuse"]["admissible"])
+                else:
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("invalid compiler direct_inputs record", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+
     def test_actual_report_bytes_and_commands_are_reconciled(self):
         full = self.bundle("full")
         target = self.bundle("target", lib=True)

@@ -415,12 +415,16 @@ class HostedReceiptTests(unittest.TestCase):
                                     "KELD_CI_UBUNTU_PACKAGES": ["fixture"]},
                  "origin": {}, "required_check_authority": False,
                  "reuse": {"admissible": False}}
-        compiler = {"schema": hosted.build_inputs.SCHEMA, "required_check_authority": False,
+        compiler = {"schema": hosted.build_inputs.SCHEMA,
+                    "scope": "direct-compiler-input-observation", "required_check_authority": False,
                     "reuse": {"admissible": False},
                     "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
                                           "kind": "lib", "selected_cases": 2, "ignored_cases": 1,
-                                          "direct_inputs": {
+                                          "status": "observed", "binary_sha256": "b" * 64,
+                                          "binary_bytes": 123, "direct_inputs": {
                         "status": "observed", "tracked_inputs": {"café.rs": "a" * 64},
+                        "external_input_count": 0, "untracked_input_count": 0,
+                        "environment_record_count": 0,
                         "unavailable_tracked_count": 1, "unavailable_tracked_paths": ["src/missing.rs"],
                     }}}}
         with tempfile.TemporaryDirectory() as temporary:
@@ -481,10 +485,12 @@ class HostedReceiptTests(unittest.TestCase):
         native_inventory = fixture.native_inventory()
         _, inventory, result = hosted.outcomes.reconcile_details(
             native_inventory, fixture.JUNIT, 0, allow_empty=True)
-        compiler = {"schema": hosted.build_inputs.SCHEMA, "required_check_authority": False,
+        compiler = {"schema": hosted.build_inputs.SCHEMA,
+                    "scope": "direct-compiler-input-observation", "required_check_authority": False,
                     "reuse": {"admissible": False},
                     "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
                                           "kind": "lib", "selected_cases": 2, "ignored_cases": 1,
+                                          "status": "unavailable", "reason": "binary missing",
                                           "direct_inputs": {"status": "unavailable",
                                                             "tracked_inputs": {}}}}}
 
@@ -511,6 +517,7 @@ class HostedReceiptTests(unittest.TestCase):
         skipped_compiler["suites"]["unexpected"] = {
             "package": "fixture", "binary_name": "unexpected", "kind": "test",
             "selected_cases": 0, "ignored_cases": 0,
+            "status": "unavailable", "reason": "binary missing",
             "direct_inputs": {"status": "unavailable", "tracked_inputs": {}}}
 
         foreign_compiler = json.loads(json.dumps(compiler))
@@ -542,9 +549,11 @@ class HostedReceiptTests(unittest.TestCase):
         _, inventory, result = hosted.outcomes.reconcile_details(
             fixture.native_inventory(), fixture.JUNIT, 0, allow_empty=True)
         compiler = {"schema": hosted.build_inputs.SCHEMA,
+                    "scope": "direct-compiler-input-observation",
                     "required_check_authority": False, "reuse": {"admissible": False},
                     "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
                                           "kind": "lib", "selected_cases": 2, "ignored_cases": 1,
+                                          "status": "unavailable", "reason": "binary missing",
                                           "direct_inputs": {"status": "unavailable",
                                                             "tracked_inputs": {}}}}}
         for fault in (None, "empty-name", "wrong-reason", "receipt-boolean", "outcome-boolean",
@@ -589,14 +598,17 @@ class HostedReceiptTests(unittest.TestCase):
             "package-name": "keld-host", "kind": "test", "status": "skipped", "testcases": {}}
         _, inventory, result = hosted.outcomes.reconcile_details(
             raw, fixture.JUNIT, 0, allow_empty=True)
-        compiler = {"schema": hosted.build_inputs.SCHEMA, "required_check_authority": False,
+        compiler = {"schema": hosted.build_inputs.SCHEMA,
+                    "scope": "direct-compiler-input-observation", "required_check_authority": False,
                     "reuse": {"admissible": False},
                     "suites": {
                         "fixture": {"package": "keld-host", "binary_name": "fixture", "kind": "lib",
                                     "selected_cases": 2, "ignored_cases": 1,
+                                    "status": "unavailable", "reason": "binary missing",
                                     "direct_inputs": {"status": "unavailable", "tracked_inputs": {}}},
                         "no_flag_macos": {"package": "keld-host", "binary_name": "no_flag_macos",
                                           "kind": "test", "selected_cases": 0, "ignored_cases": 0,
+                                          "status": "unavailable", "reason": "binary missing",
                                           "direct_inputs": {"status": "unavailable",
                                                             "tracked_inputs": {}}}}}
         with tempfile.TemporaryDirectory() as tmp:
@@ -622,11 +634,13 @@ class HostedReceiptTests(unittest.TestCase):
         empty["test-count"] = 0
         xml = '<testsuites tests="0" skipped="0" failures="0" errors="0" />'
         _, inventory, result = hosted.outcomes.reconcile_details(empty, xml, 0, allow_empty=True)
-        zero_compiler = {"schema": hosted.build_inputs.SCHEMA, "required_check_authority": False,
+        zero_compiler = {"schema": hosted.build_inputs.SCHEMA,
+                    "scope": "direct-compiler-input-observation", "required_check_authority": False,
                     "reuse": {"admissible": False},
                          "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
                                                "kind": "lib", "selected_cases": 0,
                                                "ignored_cases": 0,
+                                               "status": "unavailable", "reason": "binary missing",
                                                "direct_inputs": {"status": "unavailable",
                                                                  "tracked_inputs": {}}}}}
         with tempfile.TemporaryDirectory() as tmp:
@@ -639,10 +653,12 @@ class HostedReceiptTests(unittest.TestCase):
 
         _, inventory, result = hosted.outcomes.reconcile_details(
             fixture.native_inventory(), fixture.JUNIT, 0, allow_empty=True)
-        baseline = {"schema": hosted.build_inputs.SCHEMA, "required_check_authority": False,
+        baseline = {"schema": hosted.build_inputs.SCHEMA,
+                    "scope": "direct-compiler-input-observation", "required_check_authority": False,
                     "reuse": {"admissible": False},
                     "suites": {"fixture": {"package": "fixture", "binary_name": "fixture",
                                           "kind": "lib", "selected_cases": 2, "ignored_cases": 1,
+                                          "status": "unavailable", "reason": "binary missing",
                                           "direct_inputs": {"status": "unavailable",
                                                             "tracked_inputs": {}}}}}
         for key, wrong, reason in (
@@ -678,7 +694,7 @@ class HostedReceiptTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "architecture"):
                 hosted.logged_execution(mismatched)
 
-    def _producer_completed(self, sandbox, *, empty=False):
+    def _producer_completed(self, sandbox, *, empty=False, availability="observed"):
         """Use actual Git observation and native complete with retained raw reports."""
         import test_ci_validation_receipt as fixture
 
@@ -717,6 +733,10 @@ class HostedReceiptTests(unittest.TestCase):
         binary.write_bytes(b"fixture binary")
         binary.with_suffix(".d").write_text("target/fixture-bin.d: source.rs\n",
                                             encoding="utf-8")
+        if availability == "binary-unavailable":
+            binary.unlink()
+        elif availability == "direct-unavailable":
+            binary.with_suffix(".d").unlink()
         raw = fixture.native_inventory()
         raw["rust-build-meta"]["target-directory"] = str(target)
         raw["rust-suites"]["fixture"]["binary-path"] = str(binary)
@@ -739,7 +759,8 @@ class HostedReceiptTests(unittest.TestCase):
         observed = hosted.build_inputs.observe(root, (dest / "inventory.json").read_bytes())
         direct = observed["suites"]["fixture"]["direct_inputs"]
         self.assertEqual(direct["tracked_inputs"],
-                         {"source.rs": hashlib.sha256(b"source fixture").hexdigest()})
+                         {"source.rs": hashlib.sha256(b"source fixture").hexdigest()}
+                         if availability == "observed" else {})
         hosted.native.write_json(dest / "build-inputs.json", observed)
         hosted.native.write_json(dest / "prepared.json", {
             "artifacts": {name: hosted.native.digest(dest / name) for name in (
@@ -805,7 +826,9 @@ class HostedReceiptTests(unittest.TestCase):
 
             # The original count-only form remains advisory, including positive maps.
             value, job = copy.deepcopy((baseline["packages"]["fixture"], baseline["job"]))
-            del value["build_inputs"]["suites"]["fixture"]["direct_inputs"]["unavailable_tracked_paths"]
+            direct = value["build_inputs"]["suites"]["fixture"]["direct_inputs"]
+            del direct["unavailable_tracked_paths"]
+            direct["unavailable_tracked_count"] = 1
             self.assertFalse(hosted.logged_execution(self._rebound_log(sandbox, value, job))
                              ["reuse"]["admissible"])
 
@@ -858,6 +881,92 @@ class HostedReceiptTests(unittest.TestCase):
                 hosted.finish(root, directory, environment)
             self.assertEqual(hosted.logged_execution(output.getvalue())["packages"]["fixture"]
                              ["receipt"]["outcomes"]["counts"]["passed"], 2)
+
+    def test_actual_producer_unavailable_observations_remain_valid(self):
+        for availability, suite_status in (("direct-unavailable", "observed"),
+                                           ("binary-unavailable", "unavailable")):
+            with self.subTest(availability=availability), tempfile.TemporaryDirectory() as tmp:
+                root, directory, environment = self._producer_completed(
+                    Path(tmp).resolve(), availability=availability)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    hosted.finish(root, directory, environment)
+                decoded = hosted.logged_execution(output.getvalue())
+                suite = decoded["packages"]["fixture"]["build_inputs"]["suites"]["fixture"]
+                self.assertEqual(suite["status"], suite_status)
+                self.assertEqual(suite["direct_inputs"]["status"], "unavailable")
+                self.assertEqual(suite["direct_inputs"]["tracked_inputs"], {})
+                self.assertFalse(decoded["required_check_authority"])
+                self.assertFalse(decoded["reuse"]["admissible"])
+
+    def test_compiler_metadata_mutations_at_finish_and_offline_read(self):
+        # Each mutant changes a single field of a real completed observation.
+        # Rebind all hashes so rejection must come from semantic validation.
+        cases = [
+            ("suite", "binary_name", "other-binary", False),
+            ("suite", "kind", "test", False),
+            ("suite", "status", "unavailable", True),
+            ("suite", "binary_sha256", "invalid", True),
+            ("compiler", "scope", "wrong", True),
+        ]
+        cases.extend(("direct", key, value, True)
+                     for key in ("external_input_count", "untracked_input_count",
+                                 "environment_record_count")
+                     for value in (-1, True, 1.25, "2", None))
+        # Additional producer-shape boundaries, including a nonnegative integer size.
+        cases.extend(("suite", "binary_bytes", value, True)
+                     for value in (-1, True, 1.25, "2", None))
+        cases.append(("suite", "status", "unknown", True))
+        with tempfile.TemporaryDirectory(prefix="hosted-metadata-") as temporary:
+            sandbox = Path(temporary).resolve()
+            root, directory, environment = self._producer_completed(sandbox)
+            dest = directory / "fixture"
+            receipt_path = dest / "receipt.json"
+            compiler_path = dest / "build-inputs.json"
+            original_receipt = receipt_path.read_bytes()
+            original_compiler = compiler_path.read_bytes()
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                hosted.finish(root, directory, environment)
+            baseline = hosted.logged_execution(output.getvalue())
+            self.assertFalse(baseline["required_check_authority"])
+            self.assertFalse(baseline["origin_authenticated"])
+            self.assertFalse(baseline["reuse"]["admissible"])
+            (directory / "execution.json").unlink()
+            for level, field, replacement, reader_rejects in cases:
+                value, job = copy.deepcopy((baseline["packages"]["fixture"], baseline["job"]))
+                compiler = value["build_inputs"]
+                suite = compiler["suites"]["fixture"]
+                {"compiler": compiler, "suite": suite,
+                 "direct": suite["direct_inputs"]}[level][field] = replacement
+                log = self._rebound_log(sandbox, value, job)
+                with self.subTest(boundary="reader", field=field, value=replacement):
+                    if reader_rejects:
+                        with self.assertRaises(ValueError):
+                            hosted.logged_execution(log)
+                    else:
+                        # The normalized log has no raw suite metadata. A
+                        # plausible ordinary name/kind cannot be authenticated here.
+                        self.assertFalse(hosted.logged_execution(log)["reuse"]["admissible"])
+                with self.subTest(boundary="finish", field=field, value=replacement):
+                    compiler_path.unlink()
+                    hosted.native.write_json(compiler_path, compiler)
+                    receipt_path.unlink()
+                    hosted.native.write_json(receipt_path, value["receipt"])
+                    output = io.StringIO()
+                    try:
+                        with contextlib.redirect_stdout(output), self.assertRaises(ValueError):
+                            hosted.finish(root, directory, environment)
+                        self.assertEqual(output.getvalue(), "")
+                        self.assertFalse((directory / "execution.json").exists())
+                    finally:
+                        receipt_path.write_bytes(original_receipt)
+                        compiler_path.write_bytes(original_compiler)
+                        (directory / "execution.json").unlink(missing_ok=True)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                hosted.finish(root, directory, environment)
+            self.assertEqual(hosted.logged_execution(output.getvalue()), baseline)
 
     def test_writer_enforces_the_same_chunk_limit_before_output(self):
         with mock.patch.object(hosted, "LOG_CHUNK_SIZE", 4, create=True), \

@@ -6,6 +6,7 @@ tests do not claim native execution or establish Keld's ownership review.
 """
 
 import copy
+import errno
 import json
 import os
 from pathlib import Path
@@ -621,6 +622,29 @@ class PlanTests(unittest.TestCase):
                              head)
         finally:
             renamed.rename(self.root)
+
+    @unittest.skipIf(os.name == "nt", "non-UTF-8 byte names are POSIX filesystem paths")
+    def test_candidate_root_preserves_non_utf8_parent_bytes(self):
+        import ci_validation_run as native
+
+        head = self.edit_leaf()
+        with tempfile.TemporaryDirectory(prefix="keld-plan-parent-") as temporary:
+            parent = Path(temporary).resolve() / os.fsdecode(b"parent-\xff")
+            try:
+                parent.mkdir()
+            except OSError as error:
+                if error.errno in (errno.EILSEQ, errno.EINVAL):
+                    self.skipTest("filesystem cannot represent non-UTF-8 path bytes")
+                raise
+            # Clone the real fixture with ASCII tracked paths into the
+            # differently encoded parent. Do not use Cargo path serialization.
+            checkout = parent / "checkout"
+            subprocess.check_call(["git", "clone", "-q", "--local", str(self.root), str(checkout)])
+            self.assertFalse(native.candidate(checkout)["dirty"])
+            self.assertEqual(plan.candidate_identity(checkout, self.base, head, "push")["tested_commit"],
+                             head)
+            with self.assertRaisesRegex(ValueError, "Git checkout toplevel"):
+                plan.candidate_identity(checkout / "crates/owner", self.base, head, "push")
 
     def test_ignored_reader_change_during_planning_invalidates_plan(self):
         self.write(".gitignore", "/docs/generated-local/\n")

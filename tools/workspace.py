@@ -368,20 +368,36 @@ def load_task(ctx, name, session=None, *, active=True):
     return record, path
 
 
+def recovery_symlink_options(path, env, has_symlinks):
+    # POSIX recovery requires the tracked type, regardless of the user's Git
+    # preference. On Windows retain native checkout support; if Git cannot
+    # represent symlinks there, refuse instead of accepting regular substitutes.
+    if os.name != "nt":
+        return ("-c", "core.symlinks=true")
+    if has_symlinks:
+        setting = git(path, "config", "--type=bool", "--default", "true", "--get", "core.symlinks", check=False, env=env)
+        require(setting.returncode == 0 and setting.stdout.strip() == b"true",
+                "Recovery cannot preserve tracked symlinks with this Windows Git configuration. "
+                "Preserve the original task and reconcile symlink support with its owner.")
+    return ()
+
+
 def recovery_checkout_clean(path, env):
     # -v marks assume-unchanged with lowercase tags; S marks skip-worktree.
     # Refuse an unverifiable index without refreshing or changing it.
-    entries = git(path, "ls-files", "-v", "-z", env=env).stdout.split(b"\0")
+    entries = git(path, "ls-files", "-v", "--stage", "-z", env=env).stdout.split(b"\0")
     tags = (entry[:1] for entry in entries)
     require(not any(tag == b"S" or tag.islower() for tag in tags),
             "Cannot verify checkout cleanliness: its index uses assume-unchanged or skip-worktree. "
             "Preserve it and reconcile its index with the owning session.")
     # Match the native candidate observer's strict stat/cache settings.
     # Recovery is read-only here; do not change repository configuration.
+    symlink_options = recovery_symlink_options(path, env, any(entry[2:].startswith(b"120000 ") for entry in entries))
     return not git(path, "-c", "core.trustctime=true", "-c", "core.checkStat=default",
                    "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
                    "-c", "core.ignoreStat=false",
                    "-c", "core.filemode=" + ("false" if os.name == "nt" else "true"),
+                   *symlink_options,
                    "status", "--porcelain", "-z", "--untracked-files=normal",
                    "--ignore-submodules=none", env=env).stdout
 
@@ -426,13 +442,14 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
                     git_text(ctx.primary, "rev-parse", ref) == expected_head and
                     recovery_checkout_clean(path, env),
                     "Existing checkout is changed or dirty. Preserve it; recovery cannot replace existing work.")
-            return record, path, "already-registered", 0
+            return record, path, "already-registered", 0, ()
         require(not any(same(item.get("worktree", ""), path) or item.get("branch") == ref for item in registrations),
                 "Git still registers the path or branch. Preserve that registration and reconcile it explicitly.")
         # Resolve the full existing tree locally before starting a checkout. A missing
         # object or unsupported entry is a refusal, not permission to rewrite refs.
         entries = git(ctx.primary, "ls-tree", "-r", "-l", "-z", expected_head, env=env).stdout.split(b"\0")
         total = 0
+        has_symlinks = False
         for entry in entries:
             if not entry:
                 continue
@@ -443,7 +460,8 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
             require(relpath != DIRECTORY.encode() and not relpath.startswith((DIRECTORY + "/").encode()),
                     "Original tree contains tracked managed workspace content. Preserve it for reconciliation.")
             total += int(fields[3])
-        return record, path, "preview-missing-checkout", total
+            has_symlinks |= fields[0] == b"120000"
+        return record, path, "preview-missing-checkout", total, recovery_symlink_options(ctx.primary, env, has_symlinks)
 
     def result(record, path, state, total):
         return dict(task=name, branch=record["branch"], path=str(path), head=expected_head,
@@ -453,14 +471,15 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
         require(not os.path.lexists(safe_path(metadata.with_suffix(".lock"))) and
                 not os.path.lexists(safe_path(ctx.root / "reference.lock")),
                 "Workspace operation is active. Wait for its owner before recovery.")
-        return result(*plan())
+        record, path, state, total, _ = plan()
+        return result(record, path, state, total)
     with task_lock(ctx, name):
-        record, path, state, total = plan()
+        record, path, state, total, symlink_options = plan()
         if state == "already-registered":
             return result(record, path, state, total)
         # Use the existing branch, never create or move a ref. Git refuses existing
         # registrations; failed/partial additions must be inspected, not rolled back.
-        git(ctx.primary, "worktree", "add", "--no-guess-remote", str(path), record["branch"], env=env)
+        git(ctx.primary, *symlink_options, "worktree", "add", "--no-guess-remote", str(path), record["branch"], env=env)
         restored, actual = load_task(ctx, name, session)
         require(restored == record and same(actual, path) and
                 hashlib.sha256(metadata.read_bytes()).hexdigest() == record_sha256 and
