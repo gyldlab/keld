@@ -1,0 +1,92 @@
+"""Portable controls for the diagnostic admission predicates only."""
+import copy
+import importlib.util
+import os
+from pathlib import Path
+from unittest import TestCase, main
+
+spec = importlib.util.spec_from_file_location("t2_composed_advisory",
+                                                Path(__file__).with_name("t2-composed-advisory.py"))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+class Controls(TestCase):
+    def setUp(self):
+        self.head = "a" * 40
+        self.event = {"action": "synchronize", "pull_request": {
+            "number": 1635, "draft": True,
+            "head": {"sha": self.head, "ref": module.BRANCH, "repo": {"full_name": "gyldlab/keld"}},
+            "base": {"sha": module.BASE, "ref": "main", "repo": {"full_name": "gyldlab/keld"}},
+        }}
+        self.env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "pull_request",
+                    "GITHUB_REPOSITORY": "gyldlab/keld", "GITHUB_REF": "refs/pull/1635/merge"}
+        self.parents = [module.BASE, self.head]
+
+    def test_exact_event(self):
+        self.assertEqual(module.event_head(self.event, self.env, self.parents), self.head)
+
+    def test_refuse_non_draft(self):
+        for v in (False, "true", 1):
+            e = copy.deepcopy(self.event)
+            e["pull_request"]["draft"] = v
+            with self.assertRaises(RuntimeError):
+                module.event_head(e, self.env, self.parents)
+
+    def test_refuse_wrong_repository_branch_base_or_pr(self):
+        for side, key, value in (("head", "ref", "main"), ("base", "sha", "c"*40),
+                                 ("head", "repo", {"full_name": "other/keld"})):
+            e = copy.deepcopy(self.event)
+            e["pull_request"][side][key] = value
+            with self.assertRaises(RuntimeError):
+                module.event_head(e, self.env, self.parents)
+        e = copy.deepcopy(self.event)
+        e["pull_request"]["number"] = 1389
+        with self.assertRaises(RuntimeError):
+            module.event_head(e, self.env, self.parents)
+
+    def test_refuse_parent_order_old_head_or_privileged_event(self):
+        with self.assertRaises(RuntimeError):
+            module.event_head(self.event, self.env, self.parents[::-1])
+        e = copy.deepcopy(self.event)
+        e["pull_request"]["head"]["sha"] = module.OLD_ADVISORY
+        with self.assertRaises(RuntimeError):
+            module.event_head(e, self.env, [module.BASE, module.OLD_ADVISORY])
+        with self.assertRaises(RuntimeError):
+            module.event_head(self.event, {**self.env, "GITHUB_EVENT_NAME": "pull_request_target"}, self.parents)
+
+    def test_exact_result_and_marker(self):
+        selector = module.NATIVE["Windows"][2]
+        listing = selector + ": test\n"
+        result = f"test {selector} ... ok\nKELD_T2_PRIMARY_FAMILIES first=1 enrolled=true sealed=true live_echo=true\n"
+        result += "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;"
+        module.exact_result(listing, result, selector, "Windows")
+        for bad in (result.replace("1 passed", "0 passed"), result + "\n" + result,
+                    result.replace("sealed=true", "sealed=false"), result.replace(selector, "other")):
+            with self.assertRaises(RuntimeError):
+                module.exact_result(listing, bad, selector, "Windows")
+        with self.assertRaises(RuntimeError):
+            module.exact_result(listing + listing, result, selector, "Windows")
+
+    def test_env_does_not_forward_tokens_or_git_overrides(self):
+        original = dict(os.environ)
+        try:
+            os.environ.update(GH_TOKEN="fixture-not-a-real-token", GIT_DIR="fixture",
+                              GITHUB_OUTPUT="fixture", GIT_CONFIG_COUNT="1")
+            env = module.clean_env()
+            for key in ("GH_TOKEN", "GIT_DIR", "GITHUB_OUTPUT", "GIT_CONFIG_COUNT"):
+                self.assertNotIn(key, env)
+            self.assertEqual(env["GIT_NO_REPLACE_OBJECTS"], "1")
+            self.assertEqual(env["GIT_NO_LAZY_FETCH"], "1")
+        finally:
+            os.environ.clear()
+            os.environ.update(original)
+
+    def test_overlay_delta_is_exact(self):
+        base = {"a": ("100644", "1"), "b": ("100644", "2")}
+        other = {"a": ("100755", "1"), "c": ("100644", "3")}
+        self.assertEqual(module.changes(base, other), {"a", "b", "c"})
+
+
+if __name__ == "__main__":
+    main(verbosity=2)
