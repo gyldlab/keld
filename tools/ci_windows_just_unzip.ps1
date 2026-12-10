@@ -1,7 +1,6 @@
-# Compatibility for the exact pinned taiki-e/install-action v2.90.8 Windows
-# invocation "unzip -q tmp". This is not a general-purpose ZIP extractor.
+# Native Windows install of the exact reviewed just release; no ambient ZIP tool.
 param(
-    [Parameter(Mandatory)][ValidateSet('Provision','Extract','Verify')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('Install','Extract','Verify')][string]$Mode,
     [string]$InstalledPath,
     [string]$CargoBin
 )
@@ -29,10 +28,8 @@ function Read-PinnedRegular([string]$Path,[long]$Size,[string]$Sha) {
     } finally { $stream.Dispose() }
 }
 
-if ($Mode -ceq 'Extract') {
-    Require (-not $InstalledPath -and -not $CargoBin) 'Extraction accepts no paths'
-    # Upstream has already downloaded and verified this extensionless file.
-    # Recheck the same immutable bytes consumed by ZipArchive.
+function Extract-PinnedJust {
+    # Check the same immutable bytes consumed by ZipArchive.
     $archive = Read-PinnedRegular (Join-Path (Get-Location).ProviderPath 'tmp') $ArchiveSize $ArchiveSha
     $memory = [IO.MemoryStream]::new($archive,$false)
     $zip = [IO.Compression.ZipArchive]::new($memory,[IO.Compression.ZipArchiveMode]::Read)
@@ -51,29 +48,33 @@ if ($Mode -ceq 'Extract') {
         try { $output.Write($bytes,0,$bytes.Length); $output.Flush($true) } finally { $output.Dispose() }
         Write-Output 'KELD_JUST_ZIP: exact archive and executable verified'
     } finally { $zip.Dispose(); $memory.Dispose() }
-} elseif ($Mode -ceq 'Provision') {
-    Require ($IsWindows -and -not $InstalledPath -and -not $CargoBin) 'Windows provisioning only'
-    Require ([bool]$env:RUNNER_TEMP -and [bool]$env:GITHUB_PATH) 'Expected hosted runner paths'
+}
+if ($Mode -ceq 'Extract') {
+    Require (-not $InstalledPath -and -not $CargoBin) 'Extraction accepts no paths'
+    Extract-PinnedJust
+} elseif ($Mode -ceq 'Install') {
+    Require ($IsWindows -and -not $InstalledPath -and [bool]$CargoBin -and [bool]$env:RUNNER_TEMP) 'Windows installation only'
+    $directory = Get-Item -LiteralPath $CargoBin -Force
+    Require ($directory.PSIsContainer -and -not ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Cargo bin must be an existing real directory'
     $root = Join-Path $env:RUNNER_TEMP 'keld-just-zip'
-    Require (-not (Test-Path -LiteralPath $root)) 'Shim path already exists'
+    Require (-not (Test-Path -LiteralPath $root)) 'Installation path already exists'
     $null = New-Item -ItemType Directory -Path $root
-    $utf8 = [Text.UTF8Encoding]::new($false)
-    [IO.File]::WriteAllBytes((Join-Path $root 'extract.ps1'),[IO.File]::ReadAllBytes($PSCommandPath))
-    $shim = @'
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ $# != 2 || $1 != -q || $2 != tmp ]]; then
-  echo 'KELD_JUST_ZIP: unsupported unzip invocation' >&2
-  exit 2
-fi
-script="$(cd -- "$(dirname -- "$0")" && pwd -P)/extract.ps1"
-exec pwsh.exe -NoProfile -NonInteractive -File "$(cygpath -w "$script")" -Mode Extract
-'@
-    [IO.File]::WriteAllText((Join-Path $root 'unzip'),($shim.Replace("`r`n","`n")+"`n"),$utf8)
-    # Git Bash recognizes the shebang on Windows. The step below asserts
-    # resolution before the pinned action downloads anything.
-    [IO.File]::AppendAllText($env:GITHUB_PATH,$root+[Environment]::NewLine,$utf8)
-    Write-Output "KELD_JUST_ZIP: provisioned narrow job-local extractor"
+    $archivePath = Join-Path $root 'tmp'
+    Invoke-WebRequest -Uri 'https://github.com/casey/just/releases/download/1.58.0/just-1.58.0-x86_64-pc-windows-msvc.zip' -OutFile $archivePath -MaximumRedirection 5 -TimeoutSec 90 -ErrorAction Stop
+    Push-Location $root
+    try { Extract-PinnedJust } finally { Pop-Location }
+    $bytes = Read-PinnedRegular (Join-Path $root 'just.exe') $ExeSize $ExeSha
+    $expected = Join-Path $directory.FullName 'just.exe'
+    # A pre-existing exact binary can be reused. Never overwrite an unknown
+    # executable or follow a link. The post-install step verifies PATH too.
+    if (Test-Path -LiteralPath $expected) {
+        $null = Read-PinnedRegular $expected $ExeSize $ExeSha
+    } else {
+        $output = [IO.File]::Open($expected,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try { $output.Write($bytes,0,$bytes.Length); $output.Flush($true) } finally { $output.Dispose() }
+    }
+    $null = Read-PinnedRegular $expected $ExeSize $ExeSha
+    Write-Output "KELD_JUST_ZIP: installed pinned Windows executable"
 } else {
     Require ($IsWindows -and [bool]$InstalledPath -and [bool]$CargoBin) 'Windows installed verification only'
     $expected = Join-Path $CargoBin 'just.exe'

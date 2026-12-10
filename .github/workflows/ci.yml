@@ -322,33 +322,27 @@ jobs:
         run: |
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
           New-Item -ItemType Directory -Force -Path (Join-Path $cargoHome 'bin') | Out-Null
-      # Windows image 20261207.335.1 lacks unzip. Supply only the exact
-      # pinned just ZIP operation, retaining the install action checksum.
-      - name: Provision pinned Windows just ZIP extractor
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: ./tools/ci_windows_just_unzip.ps1 -Mode Provision
-      - name: Verify Windows extractor resolution
-        if: matrix.os == 'windows-latest'
-        shell: bash
-        run: |
-          set -euo pipefail
-          shim="$(cygpath -u "$RUNNER_TEMP")/keld-just-zip/unzip"
-          chmod +x "$shim"
-          [[ "$(cygpath -aw "$(type -P unzip)")" == "$(cygpath -aw "$shim")" ]]
-          if unzip --help; then
-            echo "Unexpected general-purpose unzip admission" >&2
-            exit 1
-          else
-            [[ $? == 2 ]]
-          fi
+      # Keep the existing pinned tool set on Unix. Windows runner images
+      # differ in ambient unzip/PATH; use the exact pinned native ZIP route.
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        if: matrix.os != 'windows-latest'
         with:
           tool: nextest@0.9.149,just@1.58.0
+          fallback: none
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        if: matrix.os == 'windows-latest'
+        with:
+          tool: nextest@0.9.149
           fallback: none
       - name: Verify cargo-nextest 0.9.149
         shell: bash
         run: cargo nextest --version | grep -E '^cargo-nextest 0[.]9[.]149 [(]'
+      - name: Install pinned Windows just 1.58.0
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pwsh.exe -NoProfile -NonInteractive -File tools/ci_windows_just_unzip.ps1 -Mode Install -CargoBin "$(cygpath -w "$(dirname "$(type -P cargo)")")"
       - name: Verify installed Windows just 1.58.0
         if: matrix.os == 'windows-latest'
         shell: bash

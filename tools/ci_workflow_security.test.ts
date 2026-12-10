@@ -1758,7 +1758,7 @@ test("Nextest version verifier is mandatory on both native runner jobs", () => {
   for (const jobName of ["check", "windows-media"] as const) {
     const clean = fixture();
     const steps = clean.jobs[jobName]!.steps;
-    const installer = steps.findIndex((step) =>
+    const installer = steps.findLastIndex((step) =>
       String(step.uses ?? "").startsWith("taiki-e/install-action@"),
     );
     const verifier = steps[installer + 1];
@@ -1962,8 +1962,12 @@ test("native jobs reject missing, duplicate or delayed reviewed Nextest installe
       }
       const reason =
         kind === "delayed"
-          ? "reviewed taiki installer must precede"
-          : "must contain exactly one reviewed taiki installer";
+          ? jobName === "check"
+            ? "installer routes must be complementary and adjacent"
+            : "reviewed taiki installer must precede"
+          : "must contain exactly " +
+            (jobName === "check" ? 2 : 1) +
+            " reviewed taiki installer";
       expect(() => check(altered), `${jobName}: ${kind}`).toThrow(reason);
     }
   }
@@ -3592,8 +3596,7 @@ test("macOS required evaluation binds and checks one inventory per shard", () =>
 
 test("Windows just ZIP provisioning and verification cannot be skipped or changed", () => {
   for (const name of [
-    "Provision pinned Windows just ZIP extractor",
-    "Verify Windows extractor resolution",
+    "Install pinned Windows just 1.58.0",
     "Verify installed Windows just 1.58.0",
   ]) {
     for (const mutation of ["removed", "skip", "ignore", "command"] as const) {
@@ -3620,4 +3623,34 @@ test("Windows just ZIP extractor matches its exact reviewed bytes", () => {
       Buffer.concat([source, Buffer.from("\n# drift")]),
     ),
   ).toThrow("reviewed SHA-256 owner");
+});
+
+test("Windows Nextest action and Unix combined action have exact complementary routes", () => {
+  for (const mutation of [
+    "condition",
+    "checksum",
+    "tool",
+    "fallback",
+    "missing",
+    "duplicate",
+  ] as const) {
+    const f = fixture();
+    const steps = f.jobs.check!.steps;
+    const i = steps.findIndex(
+      (s) =>
+        s.if === "matrix.os == 'windows-latest'" &&
+        String(s.uses ?? "").startsWith("taiki-e/install-action@"),
+    );
+    expect(i).toBeGreaterThan(0);
+    const selected = steps[i]!;
+    if (mutation === "condition") selected.if = "matrix.os != 'windows-latest'";
+    else if (mutation === "checksum") (selected.with as Step).checksum = false;
+    else if (mutation === "tool")
+      (selected.with as Step).tool = "nextest@0.9.148";
+    else if (mutation === "fallback")
+      (selected.with as Step).fallback = "cargo-install";
+    else if (mutation === "missing") steps.splice(i, 1);
+    else steps.splice(i, 0, structuredClone(selected));
+    expect(() => check(f), mutation).toThrow();
+  }
 });
