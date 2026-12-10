@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import hashlib
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -317,6 +318,73 @@ class WorkspaceTests(unittest.TestCase):
             self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
         marker.write_bytes(original_bytes)
         self.assertEqual(json.loads(self.cli(*args, "--apply").stdout)["status"], "already-registered")
+
+    @unittest.skipIf(os.name == "nt", "Windows does not expose POSIX executable modes")
+    def test_recover_refuses_mode_change_hidden_by_filemode_config(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.cli(*args, "--apply")
+        self.git("config", "core.filemode", "false")
+        marker = checkout / "retained.txt"
+        original_bytes = marker.read_bytes()
+        original_mode = stat.S_IMODE(marker.stat().st_mode)
+        self.assertFalse(original_mode & stat.S_IXUSR)
+        modified_mode = original_mode | stat.S_IXUSR
+        registrations = self.git("worktree", "list", "--porcelain").stdout
+        for extra in ((), ("--apply",)):
+            self.assertEqual(json.loads(self.cli(*args, *extra).stdout)["status"], "already-registered")
+        marker.chmod(modified_mode)
+        self.assertEqual(self.git("status", "--porcelain", cwd=checkout).stdout, "")
+        self.assertEqual(self.git("-c", "core.filemode=true", "status", "--porcelain",
+                                  cwd=checkout).stdout, " M retained.txt\n")
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index",
+                              cwd=checkout).stdout.strip())
+        snapshot = index.read_bytes()
+        for extra in ((), ("--apply",)):
+            with self.subTest(apply=bool(extra)):
+                result = self.cli(*args, *extra, ok=False)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("Existing checkout is changed or dirty", result.stderr)
+                self.assertEqual(stat.S_IMODE(marker.stat().st_mode), modified_mode)
+                self.assertEqual(marker.read_bytes(), original_bytes)
+                self.assertEqual(index.read_bytes(), snapshot)
+                self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, registrations)
+                self.assertEqual(self.git("config", "core.filemode").stdout.strip(), "false")
+                self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+        marker.chmod(original_mode)
+        for extra in ((), ("--apply",)):
+            self.assertEqual(json.loads(self.cli(*args, *extra).stdout)["status"], "already-registered")
+
+    @unittest.skipIf(os.name == "nt", "Windows does not expose POSIX executable modes")
+    def test_recover_retains_mode_change_from_post_checkout_hook(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.git("config", "core.filemode", "false")
+        hooks = self.root / ".git" / "recovery-test-hooks"
+        hooks.mkdir()
+        hook = hooks / "post-checkout"
+        hook.write_text("#!/bin/sh\nchmod 755 retained.txt\n", encoding="utf-8")
+        hook.chmod(0o755)
+        self.git("config", "core.hooksPath", str(hooks))
+        self.assertEqual(json.loads(self.cli(*args).stdout)["status"], "preview-missing-checkout")
+        self.assertFalse(checkout.exists())
+        result = self.cli(*args, "--apply", ok=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("Recovery is incomplete", result.stderr)
+        marker = checkout / "retained.txt"
+        self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o755)
+        self.assertEqual(marker.read_bytes(), b"committed task work")
+        self.assertEqual(self.git("status", "--porcelain", cwd=checkout).stdout, "")
+        self.assertEqual(self.git("-c", "core.filemode=true", "status", "--porcelain",
+                                  cwd=checkout).stdout, " M retained.txt\n")
+        self.assertEqual(self.git("config", "core.filemode").stdout.strip(), "false")
+        self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+        marker.chmod(0o644)
+        for extra in ((), ("--apply",)):
+            self.assertEqual(json.loads(self.cli(*args, *extra).stdout)["status"], "already-registered")
+        self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
 
     def test_recover_keeps_unreconciled_task_global_gate_red(self):
         task, checkout, head, record, original, evidence = self.missing_checkout()

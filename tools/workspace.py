@@ -381,6 +381,7 @@ def recovery_checkout_clean(path, env):
     return not git(path, "-c", "core.trustctime=true", "-c", "core.checkStat=default",
                    "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
                    "-c", "core.ignoreStat=false",
+                   "-c", "core.filemode=" + ("false" if os.name == "nt" else "true"),
                    "status", "--porcelain", "-z", "--untracked-files=normal",
                    "--ignore-submodules=none", env=env).stdout
 

@@ -204,11 +204,27 @@ def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
         files = {}
         alias_candidates = None
         outside, generated, unavailable = set(), set(), set()
+        root_parts = root.parts
+        root_key = tuple(unicodedata.normalize("NFC", part).casefold() for part in root_parts)
         for value in inputs:
             path = absolute_from(root, value)
-            if not path.is_relative_to(root):
-                outside.add(value)
-                continue
+            prefix_parts = path.parts[:len(root_parts)]
+            if prefix_parts != root_parts:
+                # Path membership is lexical (and case-insensitive on Windows).
+                # Check only plausible checkout prefixes, bounded by the root's
+                # component count. A spelling match alone proves no identity.
+                prefix_key = tuple(unicodedata.normalize("NFC", part).casefold()
+                                   for part in prefix_parts)
+                if prefix_key != root_key:
+                    outside.add(value)
+                    continue
+                prefix = Path(*prefix_parts)
+                if (has_link_component(root, str(prefix)) or has_link_component(root, str(root))
+                        or not prefix.samefile(root)):
+                    raise ValueError("unverified compiler input checkout root alias")
+                # Preserve the compiler's suffix for the existing Git alias
+                # lookup and check the original prerequisite for links below.
+                path = root.joinpath(*path.parts[len(root_parts):])
             relative = path.relative_to(root).as_posix()
             if relative not in tracked:
                 # Match only Git-census spellings. Case or normalization

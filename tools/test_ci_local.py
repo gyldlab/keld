@@ -712,6 +712,148 @@ class ExecutorTests(SelectionTests):
 
 
 class RouterFailureBoundaryTests(unittest.TestCase):
+    def real_router_fixture(self):
+        temporary = tempfile.TemporaryDirectory(prefix="keld-ci-real-router-")
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve() / "repo"
+        root.mkdir()
+        environment = {key: value for key, value in os.environ.items()
+                       if not key.upper().startswith("GIT_")}
+        environment.pop("GITHUB_OUTPUT", None)
+        environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                           CARGO_NET_OFFLINE="true")
+        source = Path(__file__).resolve().parent
+        (root / "tools").mkdir()
+        for name in ("ci_changes.sh", "ci_inputs.py", "ci_validation_plan.py",
+                     "ci_validation_receipt.py"):
+            shutil.copyfile(source / name, root / "tools" / name)
+
+        def write(path, text):
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=root, env=environment,
+                                           text=True).strip()
+
+        write("Cargo.toml", '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n')
+        for name, library in (
+            ("probe", '["lib"]'), ("linked", '["rlib", "dylib"]'),
+            ("ffi", '["cdylib", "staticlib"]'), ("macro", '["proc-macro"]'),
+            ("extra", None),
+        ):
+            manifest = f'[package]\nname = "keld-{name}"\nversion = "0.1.0"\nedition = "2021"\n'
+            if library:
+                manifest += f'\n[lib]\ncrate-type = {library}\n'
+                write(f"crates/{name}/src/lib.rs", "pub fn fixture() {}\n")
+            else:
+                write(f"crates/{name}/src/main.rs", "fn main() {}\n")
+            write(f"crates/{name}/Cargo.toml", manifest)
+        for path in ("src/main.rs", "examples/example.rs", "tests/integration.rs",
+                     "benches/benchmark.rs", "build.rs"):
+            write(f"crates/probe/{path}", "fn main() {}\n")
+        write("packages/fixture/package.json", '{"name":"router-fixture"}\n')
+        write("packages/fixture/fixture.test.ts", 'test("fixture", () => {});\n')
+        write(".gitignore", "/target/\n")
+        write("tools/ci-inputs.json", json.dumps({
+            "schema": ci_inputs.SCHEMA, "known_inputs": ["*"],
+            "reader_sets": {}, "consumers": [],
+        }))
+        git("init", "-q")
+        git("config", "maintenance.auto", "false")
+        git("config", "commit.gpgsign", "false")
+        git("config", "user.name", "CI router fixture")
+        git("config", "user.email", "ci-router@example.invalid")
+        subprocess.check_call(["cargo", "generate-lockfile", "--offline"], cwd=root,
+                              env=environment)
+        git("add", ".")
+        git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD")
+        write("crates/probe/src/lib.rs", "pub fn changed() {}\n")
+        git("commit", "-qam", "changed source")
+        head = git("rev-parse", "HEAD")
+        environment.update(KELD_CI_EVENT_NAME="pull_request", KELD_CI_BASE_SHA=base,
+                           KELD_CI_HEAD_SHA=head, KELD_CI_BASE_REF=base)
+        return root, environment, git, base, head
+
+    @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
+                         "real Cargo router control requires POSIX Bash, jq and Cargo")
+    def test_direct_router_ignores_real_git_replacement_refs(self):
+        root, environment, git, base, head = self.real_router_fixture()
+
+        def route(mode, **overrides):
+            result = subprocess.run(["bash", "tools/ci_changes.sh", mode], cwd=root,
+                                    env={**environment, **overrides}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        ordinary = {mode: route(mode) for mode in ("github", "local")}
+        for selection in ordinary.values():
+            self.assertIn("packages=keld-probe\n", selection)
+        # Replacing the base with the current tree conceals the changed source
+        # under ambient semantics while leaving the real commit identities intact.
+        replacement = git("commit-tree", git("rev-parse", head + "^{tree}"),
+                          "-m", "replacement base tree")
+        git("replace", base, replacement)
+        self.assertEqual(git("diff", "--name-only", base, head), "")
+        self.assertEqual(git("--no-replace-objects", "diff", "--name-only", base, head),
+                         "crates/probe/src/lib.rs")
+        for mode, expected in ordinary.items():
+            with self.subTest(mode=mode):
+                self.assertEqual(route(mode, GIT_NO_REPLACE_OBJECTS="1"), expected)
+                self.assertEqual(route(mode), expected)
+        self.assertEqual(git("rev-parse", f"refs/replace/{base}"), replacement)
+
+    @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
+                         "real Cargo metadata fault control requires POSIX Bash, jq and Cargo")
+    def test_real_metadata_membership_and_target_kinds_fail_before_publication(self):
+        root, environment, _, _, _ = self.real_router_fixture()
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=root, env=environment))
+        self.assertEqual({kind for package in metadata["packages"] for target in package["targets"]
+                          for kind in target["kind"]},
+                         {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro",
+                          "bin", "example", "test", "bench", "custom-build"})
+        positive = subprocess.run(["bash", "tools/ci_changes.sh", "github"], cwd=root,
+                                  env=environment, capture_output=True, text=True)
+        self.assertEqual(positive.returncode, 0, positive.stderr)
+        self.assertIn("packages=keld-probe\n", positive.stdout)
+        self.assertIn("doctest_packages=keld-probe\n", positive.stdout)
+
+        # Filter a real Cargo response, keeping the original member IDs and
+        # all other fields unless the named fault changes them.
+        helpers = root.parent / "bin"
+        helpers.mkdir()
+        cargo = helpers / "cargo"
+        cargo.write_text('#!/usr/bin/env bash\nset -euo pipefail\n'
+                         '"$KELD_TEST_REAL_CARGO" "$@" | jq -c "$KELD_TEST_METADATA_FILTER"\n',
+                         encoding="utf-8")
+        cargo.chmod(0o755)
+        environment.update(KELD_TEST_REAL_CARGO=shutil.which("cargo"),
+                           PATH=str(helpers) + os.pathsep + environment["PATH"])
+        for label, fault in (
+            ("missing package", 'del(.packages[] | select(.name == "keld-extra"))'),
+            ("missing member", '.workspace_members |= .[1:]'),
+            ("extra member", '.workspace_members += ["foreign-id"]'),
+            ("duplicate member", '.workspace_members += [.workspace_members[0]]'),
+            ("duplicate package ID", '.packages[1].id = .packages[0].id'),
+            ("duplicate package name", '.packages[1].name = .packages[0].name'),
+            ("missing package ID", 'del(.packages[0].id)'),
+            ("unsupported target kind", '(.packages[] | select(.name == "keld-probe")'
+             ' | .targets[] | select(.kind == ["lib"]) | .kind) = ["invented-kind"]'),
+        ):
+            with self.subTest(fault=label):
+                output = root.parent / ("output-" + label.replace(" ", "-"))
+                result = subprocess.run(["bash", "tools/ci_changes.sh", "github"], cwd=root,
+                                        env={**environment, "KELD_TEST_METADATA_FILTER": fault,
+                                             "GITHUB_OUTPUT": str(output)},
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("ci router: cannot load workspace metadata", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(output.exists())
+
     def test_real_github_and_local_entrypoints_never_publish_after_helper_failure(self):
         source = Path(__file__).resolve().parent
         bash = shutil.which("bash")
@@ -739,7 +881,7 @@ class RouterFailureBoundaryTests(unittest.TestCase):
                 owners = repo / ".github/CODEOWNERS"
                 owners.write_text("* @before\n", encoding="utf-8")
                 cargo = root / "bin/cargo"
-                cargo.write_text('#!/usr/bin/env bash\nprintf \'%s\\n\' \'{"packages":[]}\'\n', encoding="utf-8")
+                cargo.write_text('#!/usr/bin/env bash\nprintf \'%s\\n\' \'{"packages":[],"workspace_members":[]}\'\n', encoding="utf-8")
                 cargo.chmod(0o755)
                 environment = os.environ.copy()
                 environment.pop("PYTHONPATH", None)
