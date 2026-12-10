@@ -13,15 +13,18 @@ import shutil
 import subprocess
 import sys
 
+# Historical common source base and the independently pinned hosted event base.
 BASE = "159e99955fe2175ed19ab9ad86e0981bcad9ae22"
+EVENT_BASE = "12649ada87fe5c9f1f340cee96afb7fd6cb83168"
+EVENT_BASE_TREE = "ca8b7331a1870a11a0720ec00b7bc93c5253a46e"
 PRODUCT = "42feb516c4e8d6e7f7ce2c091c73e51324a4121f"
 PRODUCT_TREE = "b2ed31bda3253e4137a4fd0acc42d364c18ec0e8"
 RECOVERY = "cce0f0b503fedb047ee66d038ef4fb641f925d2f"
 RECOVERY_TREE = "da76901cc8f389a844c6c99e1f890bbd192b3a8b"
 OLD_ADVISORY = "ed8621436198d22be3d0fdded8f411d9b4377c2b"
 QUALIFIED_ADVISORY = "7041e3b007658b0dd4fce67074edffba0945f775"
-SHARED_CI = "1ec0ea74b7e6f05f632dd497bafce12ed7f69b44"
-SHARED_CI_TREE = "cbc0f728109491c080d6b0e64f3df1efb5b67742"
+SHARED_CI = "d8a8e88f4a1f356099b50408245fd0b144861744"
+SHARED_CI_TREE = "7ec3b88aeb49d2b60315edca0eb9d7c00f1bf9dc"
 SHARED_PATHS = {
     ".github/workflows/ci.yml",
     "crates/keld-compat/tests/session_web_request.rs",
@@ -152,10 +155,10 @@ def event_head(event, env, parents):
     head = pr["head"]["sha"]
     require(type(head) is str and re.fullmatch("[a-f0-9]{40}", head) and head != OLD_ADVISORY,
             "Unexpected advisory head")
-    require(pr["head"]["ref"] == BRANCH and pr["base"]["ref"] == "main" and pr["base"]["sha"] == BASE,
+    require(pr["head"]["ref"] == BRANCH and pr["base"]["ref"] == "main" and pr["base"]["sha"] == EVENT_BASE,
             "Wrong branch or immutable base")
     require(type(pr["number"]) is int and pr["number"] == 1635 and
-            env.get("GITHUB_REF") == "refs/pull/1635/merge" and parents == [BASE, head],
+            env.get("GITHUB_REF") == "refs/pull/1635/merge" and parents == [EVENT_BASE, head],
             "Wrong PR or merge parents")
     return head
 
@@ -206,7 +209,15 @@ def compose(repo, env, advisory, evidence):
             all(command(repo, env, ["git", "merge-base", "--is-ancestor", h, advisory]).returncode == 0
                 for h in (OLD_ADVISORY, QUALIFIED_ADVISORY, SHARED_CI)),
             "Advisory or shared CI ancestry mismatch")
+    require(value(repo, env, "rev-parse", EVENT_BASE + "^{tree}") == EVENT_BASE_TREE and
+            value(repo, env, "merge-base", BASE, EVENT_BASE) == BASE and
+            value(repo, env, "merge-base", EVENT_BASE, SHARED_CI) == EVENT_BASE and
+            value(repo, env, "merge-base", EVENT_BASE, advisory) == EVENT_BASE,
+            "Hosted event base ancestry or tree mismatch")
     base = entries(repo, env, BASE)
+    event_base = entries(repo, env, EVENT_BASE)
+    require(changes(base, event_base) == {".github/workflows/ci.yml"},
+            "Unexpected landed base path delta")
     source = {head: entries(repo, env, head) for head in (PRODUCT, RECOVERY, advisory)}
     validate_shared_overlay(base, entries(repo, env, SHARED_CI), source[advisory])
     expected = dict(base)
@@ -261,6 +272,7 @@ def compose(repo, env, advisory, evidence):
         actual = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
         require(actual == oid, f"Checkout bytes changed: {path}")
     receipt = {"product": PRODUCT, "recovery": RECOVERY, "advisory": advisory,
+               "composition_base": BASE, "event_base": EVENT_BASE, "event_base_tree": EVENT_BASE_TREE,
                "shared_ci": SHARED_CI, "shared_ci_tree": SHARED_CI_TREE,
                "shared_ci_paths": sorted(SHARED_PATHS),
                "head": current, "tree": value(repo, env, "rev-parse", "HEAD^{tree}"),
@@ -637,6 +649,7 @@ def main():
     evidence.mkdir(exist_ok=False)
     identity = {"run_id": os.environ.get("GITHUB_RUN_ID"), "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
                 "merge_sha": os.environ.get("GITHUB_SHA"), "base": BASE,
+                "event_base": EVENT_BASE, "event_base_tree": EVENT_BASE_TREE,
                 "product": PRODUCT, "recovery": RECOVERY, "shared_ci": SHARED_CI,
                 "physical": False, "signing": False}
     try:
