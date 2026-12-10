@@ -25,7 +25,7 @@ export function checkWindowsMediaOracle(source: Uint8Array): void {
 
 const windowsJustExtractor = "tools/ci_windows_just_unzip.ps1";
 const windowsJustExtractorSha256 =
-  "076b207087be78dc229e3568f2ff5ba6b83b37ba8cdbab383c02566b29b24031";
+  "87273da01e9a8b92638f4a84b7dff29e23f98fda7612baf0bb491f74bbf30281";
 
 export function checkWindowsJustExtractor(source: Uint8Array): void {
   const actual = createHash("sha256").update(source).digest("hex");
@@ -38,7 +38,7 @@ export function checkWindowsJustExtractor(source: Uint8Array): void {
 
 const windowsJustControls = "tools/ci_windows_just_unzip.test.ps1";
 const windowsJustControlsSha256 =
-  "58439f59d24c2b45cf940ca732f7cbec98aee44f9f27f4a718cc1405aff05b14";
+  "cfb61a72fc34cb52b7e649575d6b46d83a08a31fa225b76b1a4e08a22bb2cf37";
 
 export function checkWindowsJustControls(source: Uint8Array): void {
   const actual = createHash("sha256").update(source).digest("hex");

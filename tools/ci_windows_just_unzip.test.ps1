@@ -1,7 +1,13 @@
 # Run against the exact public release archive, on a disposable directory only.
-param([Parameter(Mandatory)][string]$Archive,[Parameter(Mandatory)][string]$EvidenceRoot)
+param(
+    [Parameter(Mandatory)][string]$Archive,
+    [Parameter(Mandatory)][string]$EvidenceRoot,
+    [switch]$RequireLinkControl
+)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# A caller requiring the five-case non-Windows receipt must not pass here on Windows.
+if ($RequireLinkControl -and $IsWindows) { throw 'The link-output control requires non-Windows PowerShell' }
 $source = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'ci_windows_just_unzip.ps1')).Path
 $archive = (Resolve-Path -LiteralPath $Archive).Path
 $exeSha = 'a4587e6e6a0f048eb4323d572f97796059e96cb65264fe10330294d38c1fe2dd'
