@@ -1,0 +1,388 @@
+"""GH-1188 supplemental hosted composition; never an installed/device receipt.
+
+Use a separate ordinary Git repository and a new disposable managed task.
+No changes to the source repositories, refs, credentials, signing or owners.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+
+BASE = "159e99955fe2175ed19ab9ad86e0981bcad9ae22"
+PRODUCT = "42feb516c4e8d6e7f7ce2c091c73e51324a4121f"
+PRODUCT_TREE = "b2ed31bda3253e4137a4fd0acc42d364c18ec0e8"
+RECOVERY = "05bbd7a5e56d3b3d4efd9aadd3bd589a4cca9bfe"
+RECOVERY_TREE = "cc1904ea30af5ab145282401aeae7ba44b69c89c"
+OLD_ADVISORY = "ed8621436198d22be3d0fdded8f411d9b4377c2b"
+INVENTORY = "5f5dfb3ae93645013ee58286b81385973e0d597f0d94dbf8987d39470d9f6520"
+BRANCH = "agent/gh-1188-t2-hosted-advisory-20261210"
+ADVISORY_PATHS = {
+    ".github/workflows/t2-windows-advisory.yml",
+    ".github/scripts/t2-windows-advisory.ps1",
+    ".github/scripts/t2-windows-advisory.test.ps1",
+    ".github/scripts/t2-composed-advisory.py",
+    ".github/scripts/t2-composed-advisory.test.py",
+}
+TASK = "gh-1188-t2c"
+SESSION = "t2c"
+RECOVERY_TESTS = (
+    "test_recover_serializes_live_same_task_but_not_other_allocation",
+    "test_recover_process_death_after_git_add_preserves_original_lock",
+    "test_recover_refuses_replacement_introduced_during_git_add",
+    "test_clean_refuses_registration_created_after_scratch_inventory",
+    "test_same_session_start_refuses_while_cleanup_owns_session",
+    "test_cleanup_refuses_while_same_session_start_is_unpublished",
+    "test_cleanup_refuses_after_same_session_start_process_death",
+    "test_clean_refuses_registered_descendant_without_git_marker",
+)
+NATIVE = {
+    "Windows": (["--test", "windows_primary_generation"], "windows_primary_generation",
+                "families::windows_primary_family_release_covers_real_crash_generations", True),
+    "Linux": (["--lib"], "keld_runtime",
+              "tests::unix_requested_restart_retires_inherited_capture", False),
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def hash_file(path):
+    return digest(path.read_bytes())
+
+
+def write_json(path, value):
+    with path.open("x", encoding="utf-8", newline="\n") as out:
+        json.dump(value, out, indent=2)
+        out.write("\n")
+
+
+def clean_env():
+    env = dict(os.environ)
+    for key in list(env):
+        if key.startswith("GIT_CONFIG_") or key in {
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_ENV", "GITHUB_OUTPUT",
+            "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "ACTIONS_RUNTIME_TOKEN",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL",
+        }:
+            del env[key]
+    env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+               GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0",
+               GIT_REPLACE_REF_BASE="refs/replace/", CARGO_BUILD_JOBS="1",
+               CARGO_INCREMENTAL="0", CARGO_PROFILE_TEST_DEBUG="0")
+    return env
+
+
+def command(cwd, env, argv, timeout=30, data=None):
+    return subprocess.run([str(a) for a in argv], cwd=cwd, env=env,
+                          input=data, capture_output=True, timeout=timeout)
+
+
+def git(cwd, env, *args, data=None, timeout=30):
+    result = command(cwd, env, ["git", *args], timeout, data)
+    require(result.returncode == 0, f"Git {args[0]} failed: {result.stderr.decode(errors='replace')}")
+    return result.stdout
+
+
+def value(cwd, env, *args):
+    return git(cwd, env, *args).decode().strip()
+
+
+def event_head(event, env, parents):
+    pr = event["pull_request"]
+    require(env.get("GITHUB_ACTIONS") == "true" and env.get("GITHUB_EVENT_NAME") == "pull_request",
+            "Only hosted pull_request execution")
+    require(env.get("GITHUB_REPOSITORY") == "gyldlab/keld" and
+            pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"] == "gyldlab/keld",
+            "Foreign repository")
+    require(event["action"] in ("opened", "synchronize", "reopened") and pr["draft"] is True,
+            "Draft event required")
+    head = pr["head"]["sha"]
+    require(type(head) is str and re.fullmatch("[a-f0-9]{40}", head) and head != OLD_ADVISORY,
+            "Unexpected advisory head")
+    require(pr["head"]["ref"] == BRANCH and pr["base"]["ref"] == "main" and pr["base"]["sha"] == BASE,
+            "Wrong branch or immutable base")
+    require(type(pr["number"]) is int and pr["number"] == 1635 and
+            env.get("GITHUB_REF") == "refs/pull/1635/merge" and parents == [BASE, head],
+            "Wrong PR or merge parents")
+    return head
+
+
+def entries(repo, env, head):
+    rows = {}
+    for entry in git(repo, env, "ls-tree", "-r", "-z", "--full-tree", head).split(b"\0"):
+        if not entry:
+            continue
+        header, sep, name = entry.partition(b"\t")
+        fields = header.decode().split()
+        path = name.decode("utf-8")
+        require(sep and len(fields) == 3 and fields[0] in ("100644", "100755")
+                and fields[1] == "blob" and re.fullmatch("[a-f0-9]{40}", fields[2]),
+                "Non-regular source object")
+        require(not any(x in path for x in ('\\', ':', '"', '\r', '\n', '\t')) and
+                all(p not in ("", ".", "..") for p in path.split("/")) and path not in rows,
+                "Noncanonical or duplicate source path")
+        rows[path] = (fields[0], fields[2])
+    require(len({p.casefold() for p in rows}) == len(rows), "Case-colliding source paths")
+    return rows
+
+
+def changes(base, other):
+    return {path for path in base.keys() | other.keys() if base.get(path) != other.get(path)}
+
+
+def compose(repo, env, advisory, evidence):
+    require(not git(repo, env, "replace", "--list"), "Replacement refs refused")
+    require(value(repo, env, "rev-parse", PRODUCT + "^{tree}") == PRODUCT_TREE and
+            value(repo, env, "rev-parse", RECOVERY + "^{tree}") == RECOVERY_TREE, "Source tree mismatch")
+    require(value(repo, env, "merge-base", BASE, advisory) == BASE and
+            command(repo, env, ["git", "merge-base", "--is-ancestor", OLD_ADVISORY, advisory]).returncode == 0,
+            "Advisory ancestry mismatch")
+    base = entries(repo, env, BASE)
+    source = {head: entries(repo, env, head) for head in (PRODUCT, RECOVERY, advisory)}
+    expected = dict(base)
+    changed = set()
+    for head, rows in source.items():
+        require(value(repo, env, "merge-base", BASE, head) == BASE, "Input base mismatch")
+        paths = changes(base, rows)
+        if head == advisory:
+            require(paths == ADVISORY_PATHS and not (paths & base.keys()), "Advisory path scope changed")
+        require(not changed & paths, "Overlapping changes refused")
+        changed |= paths
+        for path in paths:
+            if path in rows:
+                expected[path] = rows[path]
+            else:
+                del expected[path]
+    # Read actual Git blob bytes to bind the original qualified source, even
+    # for paths intentionally changed by recovery or the advisory.
+    inventory = bytearray()
+    ordered = sorted(source[PRODUCT].items())
+    request = "".join(oid + "\n" for _, (_, oid) in ordered).encode()
+    raw = git(repo, env, "cat-file", "--batch", data=request, timeout=120)
+    offset = 0
+    for path, (_, oid) in ordered:
+        end = raw.index(b"\n", offset)
+        fields = raw[offset:end].decode().split()
+        require(len(fields) == 3 and fields[:2] == [oid, "blob"] and fields[2].isdigit(),
+                "Missing original product blob")
+        start = end + 1
+        end = start + int(fields[2])
+        require(raw[end:end + 1] == b"\n", "Malformed original object stream")
+        inventory.extend(f"{digest(raw[start:end])}\t{path}\n".encode())
+        offset = end + 1
+    require(offset == len(raw), "Unexpected trailing product objects")
+    require(len(source[PRODUCT]) == 1379 and digest(inventory) == INVENTORY, "Product inventory mismatch")
+    (evidence / "exact-product.tsv").write_bytes(inventory)
+    current = PRODUCT
+    for other in (RECOVERY, advisory):
+        tree = value(repo, env, "merge-tree", "--write-tree", current, other)
+        require(re.fullmatch("[a-f0-9]{40}", tree), "Composition tree not unique")
+        current = git(repo, env, "-c", "user.name=Private validation",
+                      "-c", "user.email=validation@example.invalid", "commit-tree", tree,
+                      "-p", current, "-p", other, data=b"Private supplemental composition\n").decode().strip()
+    require(entries(repo, env, current) == expected, "Composition lost or changed a source blob")
+    git(repo, env, "switch", "--detach", current, timeout=120)
+    git(repo, env, "update-ref", "refs/remotes/origin/main", current)
+    require(not git(repo, env, "status", "--porcelain"), "Dirty composition")
+    for path, (_, oid) in expected.items():
+        f = repo / path
+        require(f.is_file() and not f.is_symlink(), f"Missing regular checkout file: {path}")
+        data = f.read_bytes()
+        actual = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+        require(actual == oid, f"Checkout bytes changed: {path}")
+    receipt = {"product": PRODUCT, "recovery": RECOVERY, "advisory": advisory,
+               "head": current, "tree": value(repo, env, "rev-parse", "HEAD^{tree}"),
+               "changed_paths": len(changed), "product_inventory": INVENTORY,
+               "physical": False, "signing": False, "merge_authority": False}
+    write_json(evidence / "composition.json", receipt)
+    return receipt
+
+
+class Run:
+    def __init__(self, repo, env, evidence):
+        self.repo, self.env, self.evidence = repo, env, evidence
+        self.count = 0
+
+    def step(self, label, argv, timeout=120, expected=0, marker=None):
+        self.count += 1
+        stem = self.evidence / f"{self.count:02d}-{label}"
+        args = [str(a) for a in argv]
+        write_json(stem.with_suffix(".start.json"), {"argv": args, "timeout": timeout})
+        # Timeout is a failed boundary, not a child-tree cleanup assertion.
+        try:
+            result = command(self.repo, self.env, args, timeout)
+            out, err, code = result.stdout, result.stderr, result.returncode
+        except subprocess.TimeoutExpired as exc:
+            out, err, code = exc.stdout or b"", exc.stderr or b"", None
+        stem.with_suffix(".stdout.log").write_bytes(out)
+        stem.with_suffix(".stderr.log").write_bytes(err)
+        write_json(stem.with_suffix(".result.json"), {"exit": code, "stdout_sha256": digest(out),
+                                                       "stderr_sha256": digest(err)})
+        require(code == expected and (marker is None or marker.encode() in out + err),
+                f"Failed boundary {label}; preserve receipts, no retry")
+        print(f"PASS {label}: exit={code}", flush=True)
+        return out
+
+    def workspace(self, label, *args, **options):
+        return self.step(label, [sys.executable, "-B", "tools/workspace.py", *args], **options)
+
+    def managed(self, label, head, argv, timeout=180):
+        directory = self.repo / ".keld-work/sessions" / SESSION / "evidence"
+        before = set(directory.glob("run-*"))
+        self.workspace(label, "run", TASK, "--session", SESSION, "--log-limit-mib", "32",
+                       "--", *argv, timeout=timeout)
+        created = set(directory.glob("run-*")) - before
+        require(len(created) == 1, "Missing or ambiguous managed receipt")
+        path = next(iter(created))
+        row = json.loads((path / "result.json").read_text())
+        require(row["source_head"] == head and row["task"] == TASK and row["session"] == SESSION and
+                row["state"] == "complete" and row["exit_code"] == row["runner_exit_code"] == 0 and
+                not row["stdout"]["truncated"] and not row["stderr"]["truncated"], "Invalid managed result")
+        for stream in ("stdout", "stderr"):
+            captured = path / (stream + ".log")
+            require(captured.stat().st_size == row[stream]["retained_bytes"] == row[stream]["total_bytes"]
+                    and row[stream]["omitted_bytes"] == 0 and row[stream]["capture_error"] is None,
+                    "Managed stream length mismatch")
+        archive = self.evidence / label
+        shutil.copytree(path, archive)
+        write_json(self.evidence / (label + "-sha256.json"),
+                   {f.name: hash_file(f) for f in sorted(archive.iterdir()) if f.is_file()})
+        return archive
+
+
+def lifecycle(run, composed):
+    head = composed["head"]
+    repo, env = run.repo, run.env
+    path = repo / ".keld-work/worktrees" / TASK
+    record = path.with_suffix(".json")
+    run.workspace("allocate", "start", "gh-1188", "t2c", "--session", SESSION, "--base", head)
+    original = record.read_bytes()
+    pin = digest(original)
+    ref = "refs/heads/agent/" + TASK
+    require(value(path, env, "rev-parse", "HEAD") == value(repo, env, "rev-parse", ref) == head and
+            not git(path, env, "status", "--porcelain"), "New private task changed")
+    # Only our new, clean, private checkout. No force or source-owner operation.
+    run.step("controlled-removal", ["git", "worktree", "remove", str(path)])
+    require(not path.exists() and record.read_bytes() == original, "Controlled removal changed identity")
+    args = ["recover", TASK, "--session", SESSION, "--expected-head", head, "--record-sha256", pin]
+    run.workspace("global-refusal", "check", expected=2, marker="registration/branch is missing")
+    run.workspace("owner-refusal", "recover", TASK, "--session", "wrong-owner", "--expected-head", head,
+                  "--record-sha256", pin, expected=2, marker="another session")
+    run.workspace("digest-refusal", *args[:-1], "0" * 64, expected=2, marker="record changed")
+    run.workspace("preview", *args, marker="preview-missing-checkout")
+    require(not path.exists() and record.read_bytes() == original, "Preview mutated identity")
+    run.workspace("restore", *args, "--apply", marker="restored-original-checkout")
+    require(record.read_bytes() == original and value(path, env, "rev-parse", "HEAD") == head and
+            value(repo, env, "rev-parse", ref) == head and not git(path, env, "status", "--porcelain"),
+            "Restored identity changed")
+    run.workspace("reconciled", "check")
+    return path, pin
+
+
+def exact_result(listing, stdout, selector, system):
+    require(listing.splitlines().count(selector + ": test") == 1,
+            "Exact native selector absent or ambiguous")
+    require(len(re.findall(r"(?m)^test result: ok\. 1 passed; 0 failed; 0 ignored;", stdout)) == 1
+            and selector in stdout, "No exact 1/1 native result")
+    if system == "Windows":
+        require(re.search(r"KELD_T2_PRIMARY_FAMILIES .*enrolled=true sealed=true live_echo=true", stdout),
+                "Real crash-generation witness missing")
+
+
+def native(run, composed, system):
+    options, target, selector, ignored = NATIVE[system]
+    head = composed["head"]
+    # Run the real composed workspace contract tests in the restored task;
+    # each test creates its own disposable repository/process fixture.
+    controls = run.managed("recovery-interleavings", head,
+                           [sys.executable, "-B", "tools/test_workspace.py", "-v",
+                            *["WorkspaceTests." + name for name in RECOVERY_TESTS]], timeout=360)
+    log = (controls / "stderr.log").read_text()
+    require(f"Ran {len(RECOVERY_TESTS)} tests" in log and re.search(r"(?m)^OK\s*$", log),
+            "Recovery interleaving denominator differs")
+    build = run.managed("native-build", head, ["cargo", "test", "--locked", "-p", "keld-runtime",
+                                             *options, "--no-run", "--message-format=json"], timeout=900)
+    rows = []
+    for line in (build / "stdout.log").read_text().splitlines():
+        if not line.startswith("{"):
+            continue
+        item = json.loads(line)
+        if (item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == target
+                and item.get("profile", {}).get("test") is True and item.get("executable")):
+            rows.append(item)
+    require(len(rows) == 1, "Wrong or ambiguous native executable")
+    executable = Path(rows[0]["executable"]).resolve(strict=True)
+    require(executable.is_relative_to(Path(run.env["CARGO_TARGET_DIR"]).resolve()), "Foreign executable")
+    pin = hash_file(executable)
+    flags = [selector, "--exact"] + (["--ignored"] if ignored else [])
+    listed = run.managed("native-list", head, [str(executable), *flags, "--list", "--format", "terse"])
+    require((listed / "stdout.log").read_text().splitlines().count(selector + ": test") == 1,
+            "Exact native selector absent")
+    require(hash_file(executable) == pin, "Executable changed")
+    result = run.managed("native-case", head, [str(executable), *flags, "--nocapture", "--test-threads=1"])
+    stdout = (result / "stdout.log").read_text(encoding="utf-8")
+    exact_result((listed / "stdout.log").read_text(encoding="utf-8"), stdout, selector, system)
+    require(hash_file(executable) == pin, "Executable changed after test")
+    return {"selector": selector, "binary_sha256": pin, "recovery_interleavings": len(RECOVERY_TESTS),
+            "runtime": "PASS"}
+
+
+def main():
+    temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    evidence = temp / "keld-t2-composed-evidence"
+    evidence.mkdir(exist_ok=False)
+    try:
+        env = clean_env()
+        system = platform.system()
+        require(system in NATIVE and os.environ.get("RUNNER_OS") == system and platform.machine().lower() in ("amd64", "x86_64"),
+                "Native hosted x64 runner required")
+        source = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True) / "advisory"
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        require(value(source, env, "rev-parse", "HEAD") == os.environ["GITHUB_SHA"], "Wrong merge checkout")
+        advisory = event_head(event, os.environ, value(source, env, "show", "-s", "--format=%P", "HEAD").split())
+        require(value(source, env, "rev-parse", "HEAD^{tree}") ==
+                value(source, env, "rev-parse", advisory + "^{tree}"), "Unexpected event merge tree")
+        repo = temp / "t2c"
+        require(not repo.exists(), "Private repository already exists")
+        git(source, env, "clone", "--no-hardlinks", "--local", "--no-checkout", str(source), str(repo), timeout=180)
+        git(repo, env, "remote", "remove", "origin")
+        require(not (repo / ".git/objects/info/alternates").exists(), "Shared object store refused")
+        git(repo, env, "config", "core.autocrlf", "false")
+        git(repo, env, "config", "maintenance.auto", "false")
+        composed = compose(repo, env, advisory, evidence)
+        run = Run(repo, env, evidence)
+        toolchain = run.step("rustc", ["rustc", "-Vv"]).decode().splitlines()
+        expected_host = "x86_64-pc-windows-msvc" if system == "Windows" else "x86_64-unknown-linux-gnu"
+        require("release: 1.99.1" in toolchain and "host: " + expected_host in toolchain,
+                "Wrong native Rust toolchain")
+        require(run.step("bun", ["bun", "--version"]).decode().strip() == "1.4.4", "Wrong Bun version")
+        env["CARGO_TARGET_DIR"] = str(temp / "t2c-target")
+        require(not Path(env["CARGO_TARGET_DIR"]).exists(), "Existing Cargo target")
+        path, record_pin = lifecycle(run, composed)
+        result = native(run, composed, system)
+        require(not git(path, env, "status", "--porcelain") and not git(repo, env, "status", "--porcelain")
+                and hash_file(path.with_suffix(".json")) == record_pin, "Final private source or record changed")
+        require(not git(repo, env, "remote"), "Private repository has a remote")
+        write_json(evidence / "result.json", {**composed, **result, "record_sha256": record_pin,
+                                              "runner": system, "scope": "HOSTED_COMPOSED_ONLY"})
+    except Exception as exc:
+        write_json(evidence / "blocked.json", {"status": "BLOCKED", "reason": str(exc),
+                                                "physical": False, "signing": False})
+        raise
+
+
+if __name__ == "__main__":
+    main()
