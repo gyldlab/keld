@@ -150,10 +150,14 @@ def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
                 continue
             # Do not follow a generated or symlinked file outside the observed
             # checkout. Only regular tracked source bytes are fingerprinted.
-            if has_link_component(root, value) or path.resolve() != path or not path.is_file():
+            try:
+                if has_link_component(root, value) or path.resolve() != path or not path.is_file():
+                    unavailable.add(relative)
+                    continue
+                files[relative] = file_digest(path)
+            except (OSError, ValueError):
+                # One missing or unreadable input does not erase readable siblings.
                 unavailable.add(relative)
-                continue
-            files[relative] = file_digest(path)
         return {"status": "observed", "tracked_inputs": dict(sorted(files.items())),
                 "external_input_count": len(outside), "untracked_input_count": len(generated),
                 "unavailable_tracked_count": len(unavailable),

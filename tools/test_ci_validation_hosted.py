@@ -117,11 +117,35 @@ class HostedObservationTests(unittest.TestCase):
                     "existing_route": {"KELD_CI_PACKAGES": route["packages"],
                                        "KELD_CI_UBUNTU_PACKAGES": route["ubuntu_packages"]},
                     "packages": route["packages"], "origin": {
-                        "GITHUB_RUN_ID": "10", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "check"}},
+                        "GITHUB_REPOSITORY": "fixture/ordinary", "GITHUB_RUN_ID": "10",
+                        "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "check"}},
                    "packages": rows}
+        run = {"id": 10, "run_attempt": 1, "repository": {"full_name": "fixture/ordinary"}}
         with mock.patch.object(hosted.fresh, "logged_execution", return_value=decoded):
-            report = hosted.receipt_observation([], {"id": 10, "run_attempt": 1},
+            report = hosted.receipt_observation([], run, plan, route, "windows-latest", commands)
+            for repository in (None, "fixture/ordinary", {}, {"full_name": 1},
+                               {"full_name": "fixture/ordinary/extra"},
+                               {"full_name": "fixture/.."}, {"full_name": " fixture/ordinary"}):
+                with self.subTest(repository=repository), self.assertRaisesRegex(
+                        ValueError, "missing or malformed repository"):
+                    hosted.receipt_observation([], dict(run, repository=repository),
                                                plan, route, "windows-latest", commands)
+            missing_repository = {key: value for key, value in run.items() if key != "repository"}
+            with self.assertRaisesRegex(ValueError, "missing or malformed repository"):
+                hosted.receipt_observation([], missing_repository, plan, route,
+                                           "windows-latest", commands)
+            wrong_repository = dict(run, repository={"full_name": "other/ordinary"})
+            with self.assertRaisesRegex(ValueError, "observed run identity differs"):
+                hosted.receipt_observation([], wrong_repository, plan, route,
+                                           "windows-latest", commands)
+            for reported_repository in (None, {"full_name": "fixture/ordinary"}):
+                decoded["job"]["origin"]["GITHUB_REPOSITORY"] = reported_repository
+                with self.subTest(reported_repository=reported_repository), self.assertRaisesRegex(
+                        ValueError, "observed run identity differs"):
+                    hosted.receipt_observation([], run, plan, route, "windows-latest", commands)
+            del decoded["job"]["origin"]["GITHUB_REPOSITORY"]
+            with self.assertRaisesRegex(ValueError, "observed run identity differs"):
+                hosted.receipt_observation([], run, plan, route, "windows-latest", commands)
         self.assertEqual(report["unavailable_compiler_evidence"],
                          [{"package": package, "binary_id": package}])
         self.assertEqual(len(report["observed_changed_input_edges"]), 2)

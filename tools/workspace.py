@@ -369,6 +369,13 @@ def load_task(ctx, name, session=None, *, active=True):
 
 
 def recovery_checkout_clean(path, env):
+    # -v marks assume-unchanged with lowercase tags; S marks skip-worktree.
+    # Refuse an unverifiable index without refreshing or changing it.
+    entries = git(path, "ls-files", "-v", "-z", env=env).stdout.split(b"\0")
+    tags = (entry[:1] for entry in entries)
+    require(not any(tag == b"S" or tag.islower() for tag in tags),
+            "Cannot verify checkout cleanliness: its index uses assume-unchanged or skip-worktree. "
+            "Preserve it and reconcile its index with the owning session.")
     # Trust Git's porcelain format, not the user's status display preferences.
     return not git(path, "status", "--porcelain", "-z", "--untracked-files=normal",
                    "--ignore-submodules=none", env=env).stdout
