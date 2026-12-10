@@ -23,6 +23,7 @@ import {
   webkitgtkDebCachePath,
   checkPullRequestTargetWorkflow,
   checkWindowsMediaOracle,
+  checkWindowsJustExtractor,
   checkWorkflowSecurity,
   checkRustToolchainPins,
   checkPythonToolchainPin,
@@ -3587,4 +3588,36 @@ test("macOS required evaluation binds and checks one inventory per shard", () =>
     command.run = String(command.run).replace(' "$' + name + '"', "");
     expect(() => check(noArgument)).toThrow("CI required evaluator");
   }
+});
+
+test("Windows just ZIP provisioning and verification cannot be skipped or changed", () => {
+  for (const name of [
+    "Provision pinned Windows just ZIP extractor",
+    "Verify Windows extractor resolution",
+    "Verify installed Windows just 1.58.0",
+  ]) {
+    for (const mutation of ["removed", "skip", "ignore", "command"] as const) {
+      const f = fixture();
+      const steps = f.jobs.check!.steps;
+      const i = steps.findIndex((s) => s.name === name);
+      expect(i).toBeGreaterThan(0);
+      if (mutation === "removed") steps.splice(i, 1);
+      else if (mutation === "skip") steps[i]!.if = false;
+      else if (mutation === "ignore") steps[i]!["continue-on-error"] = true;
+      else steps[i]!.run = "echo unverified";
+      expect(() => check(f), name + "/" + mutation).toThrow();
+    }
+  }
+});
+
+test("Windows just ZIP extractor matches its exact reviewed bytes", () => {
+  const source = readFileSync(
+    join(import.meta.dir, "ci_windows_just_unzip.ps1"),
+  );
+  expect(() => checkWindowsJustExtractor(source)).not.toThrow();
+  expect(() =>
+    checkWindowsJustExtractor(
+      Buffer.concat([source, Buffer.from("\n# drift")]),
+    ),
+  ).toThrow("reviewed SHA-256 owner");
 });
