@@ -462,6 +462,42 @@ def native(run, composed, system):
             "runtime": "PASS"}
 
 
+ZIP_CASES = ("valid", "tampered-same-size", "truncated", "occupied-output")
+
+
+def retain_zip_case_logs(root, evidence):
+    # The qualified test helper writes inner logs outside the managed stdout.
+    # Preserve the known, bounded raw logs even when its wrapper fails.
+    archive = evidence / "shared-zip-case-logs"
+    archive.mkdir(exist_ok=False)
+    roots = sorted(root.iterdir())
+    hashes = {}
+    if roots:
+        require(len(roots) == 1 and re.fullmatch(r"zip-controls-[0-9a-f]{32}", roots[0].name)
+                and roots[0].is_dir() and not roots[0].is_symlink()
+                and not roots[0].is_junction(), "Unexpected ZIP control evidence root")
+        for name in ZIP_CASES:
+            case = roots[0] / name
+            if not os.path.lexists(case):
+                continue
+            require(case.is_dir() and not case.is_symlink() and not case.is_junction(),
+                    "Unsafe ZIP case evidence directory")
+            log = case / "result.log"
+            if not os.path.lexists(log):
+                continue
+            require(log.is_file() and not log.is_symlink(), "Unsafe ZIP case log")
+            with log.open("rb") as source:
+                raw = source.read(1024 * 1024 + 1)
+            require(len(raw) <= 1024 * 1024, "ZIP case log exceeds evidence bound")
+            filename = name + ".log"
+            (archive / filename).write_bytes(raw)
+            hashes[filename] = digest(raw)
+    write_json(archive / "manifest.json",
+               {"files": hashes, "observed_roots": [p.name for p in roots],
+                "complete": set(hashes) == {name + ".log" for name in ZIP_CASES}})
+    return hashes
+
+
 def shared_ci_boundary(run, composed, system, temp):
     # Exercise actual shared tooling from the recovered composed task, not
     # the original product checkout or an asserted result from another PR.
@@ -494,16 +530,21 @@ def shared_ci_boundary(run, composed, system, temp):
                 "Composed just executable verification differs")
         zip_evidence = temp / "t2c-zip-controls"
         zip_evidence.mkdir(exist_ok=False)
-        controls = run.managed("shared-zip-controls", head,
-                               [powershell, "-NoProfile", "-NonInteractive", "-File",
-                                "tools/ci_windows_just_unzip.test.ps1", "-Archive",
-                                str(temp / "keld-just-zip" / "tmp"), "-EvidenceRoot", str(zip_evidence)])
+        try:
+            controls = run.managed("shared-zip-controls", head,
+                                   [powershell, "-NoProfile", "-NonInteractive", "-File",
+                                    "tools/ci_windows_just_unzip.test.ps1", "-Archive",
+                                    str(temp / "keld-just-zip" / "tmp"), "-EvidenceRoot", str(zip_evidence)])
+        finally:
+            raw_case_hashes = retain_zip_case_logs(zip_evidence, run.evidence)
         stdout = (controls / "stdout.log").read_text(encoding="utf-8").splitlines()
         require([line for line in stdout if line.startswith("PASS ")] ==
-                ["PASS valid", "PASS tampered-same-size", "PASS truncated", "PASS occupied-output"]
-                and stdout.count("PINNED ZIP CONTROLS PASS") == 1 and hash_file(exe) == JUST_SHA,
+                ["PASS " + name for name in ZIP_CASES]
+                and stdout.count("PINNED ZIP CONTROLS PASS") == 1 and hash_file(exe) == JUST_SHA
+                and set(raw_case_hashes) == {name + ".log" for name in ZIP_CASES},
                 "Composed Windows ZIP control denominator differs")
         result.update(shared_just_sha256=JUST_SHA, shared_windows_zip_controls=4,
+                      shared_zip_case_log_sha256=raw_case_hashes,
                       shared_just_scope="PRIVATE_RECOVERED_TASK")
     # The GH470 fixture is standalone and uses the actual composed Bun
     # packages. Compile exact test source in recovered work-run and execute
@@ -582,7 +623,7 @@ def main():
         path, record_pin = lifecycle(run, composed)
         controls = run.managed("advisory-controls", composed["head"],
                                [sys.executable, "-B", ".github/scripts/t2-composed-advisory.test.py"])
-        require("Ran 12 tests" in (controls / "stderr.log").read_text(encoding="utf-8") and
+        require("Ran 14 tests" in (controls / "stderr.log").read_text(encoding="utf-8") and
                 re.search(r"(?m)^OK\s*$", (controls / "stderr.log").read_text(encoding="utf-8")),
                 "Advisory control denominator differs")
         result = shared_ci_boundary(run, composed, system, temp)
