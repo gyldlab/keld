@@ -47,6 +47,8 @@ def observed_owner_check(changed_paths, units, inventory, compiler):
         if (info["package"], info["kind"], info["binary_name"]) != identity:
             raise ValueError("full compiler observation has different suite identity")
         direct = info["direct_inputs"]
+        if direct["status"] == "observed":
+            build_inputs.unavailable_input_paths(direct)
         if (info["status"] != "observed" or direct["status"] != "observed"
                 or direct["unavailable_tracked_count"] != 0):
             unavailable.append(binary)

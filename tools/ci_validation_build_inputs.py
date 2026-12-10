@@ -127,6 +127,25 @@ def tracked_names(root: Path) -> set[str]:
     return {item.decode("utf-8", "strict") for item in data.split(b"\0") if item}
 
 
+def unavailable_input_paths(direct: dict) -> list[str]:
+    """Check additive path identities without upgrading count-only v1 evidence."""
+    count = direct.get("unavailable_tracked_count")
+    if type(count) is not int or count < 0:
+        raise ValueError("invalid unavailable compiler input count")
+    if "unavailable_tracked_paths" not in direct:
+        return []  # Historical v1 receipts retain their original incomplete count.
+    paths = direct["unavailable_tracked_paths"]
+    if (not isinstance(paths, list) or len(paths) != count
+            or any(not isinstance(path, str) or "\0" in path or "\\" in path
+                   or re.match(r"^[A-Za-z]:/", path)
+                   or any(part in ("", ".", "..") for part in path.split("/"))
+                   for path in paths)
+            or paths != sorted(set(paths))
+            or set(paths) & direct["tracked_inputs"].keys()):
+        raise ValueError("inconsistent unavailable compiler input paths")
+    return paths
+
+
 def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
     # A regular local .d file is expected beside the native test executable.
     # An unsupported file cannot be treated as evidence of zero dependencies.
@@ -158,9 +177,13 @@ def direct_inputs(root: Path, dependency: Path, tracked: set[str]) -> dict:
             except (OSError, ValueError):
                 # One missing or unreadable input does not erase readable siblings.
                 unavailable.add(relative)
+        # A second spelling of the same checkout path can still be unverifiable.
+        for relative in unavailable:
+            files.pop(relative, None)
         return {"status": "observed", "tracked_inputs": dict(sorted(files.items())),
                 "external_input_count": len(outside), "untracked_input_count": len(generated),
                 "unavailable_tracked_count": len(unavailable),
+                "unavailable_tracked_paths": sorted(unavailable),
                 "environment_record_count": environment_records}
     except (OSError, UnicodeError, ValueError) as error:
         return {"status": "unavailable", "reason": str(error).splitlines()[0],
@@ -242,10 +265,15 @@ def compare_direct_inputs(earlier: dict, later: dict, changed_paths: list[str]) 
         if a["direct_inputs"]["status"] != "observed" or b["direct_inputs"]["status"] != "observed":
             unavailable.append(key)
             continue
-        if (a["direct_inputs"]["unavailable_tracked_count"] != 0
-                or b["direct_inputs"]["unavailable_tracked_count"] != 0):
+        old_direct, new_direct = a["direct_inputs"], b["direct_inputs"]
+        old_paths = unavailable_input_paths(old_direct)
+        new_paths = unavailable_input_paths(new_direct)
+        if old_direct["unavailable_tracked_count"] or new_direct["unavailable_tracked_count"]:
             unavailable.append(key)
-        if a["direct_inputs"] != b["direct_inputs"]:
+        path_key = "unavailable_tracked_paths"
+        if ({k: v for k, v in old_direct.items() if k != path_key}
+                != {k: v for k, v in new_direct.items() if k != path_key}
+                or (path_key in old_direct and path_key in new_direct and old_paths != new_paths)):
             changed_inputs.append(key)
     return {"observed_changed_path_matches": matching_paths,
             "changed_binary_bytes": changed_binaries, "changed_direct_input_observations": changed_inputs,
