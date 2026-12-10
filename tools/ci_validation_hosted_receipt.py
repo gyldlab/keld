@@ -444,6 +444,10 @@ def logged_execution(text):
         # independent native execution or authenticated origin.
         if set(compiler["suites"]) != check_normalized_dispositions(inventory, result):
             raise ValueError("hosted compiler suites differ from normalized suite census")
+        for suite in compiler["suites"].values():
+            direct = suite["direct_inputs"]
+            if direct.get("status") == "observed" or "unavailable_tracked_paths" in direct:
+                build_inputs.unavailable_input_paths(direct)
         packages[name] = value
     return {"schema": SCHEMA, "job": job, "packages": packages,
             "origin_authenticated": False, "required_check_authority": False,

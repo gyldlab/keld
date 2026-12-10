@@ -88,6 +88,9 @@ class BuildInputTests(unittest.TestCase):
             with self.subTest(old_count=old_count, new_count=new_count):
                 before["suites"]["fixture"]["direct_inputs"]["unavailable_tracked_count"] = old_count
                 after["suites"]["fixture"]["direct_inputs"]["unavailable_tracked_count"] = new_count
+                for result, count in ((before, old_count), (after, new_count)):
+                    result["suites"]["fixture"]["direct_inputs"]["unavailable_tracked_paths"] = (
+                        ["src/unavailable.rs"] if count else [])
                 comparison = inputs.compare_direct_inputs(before, after, ["src/source file.rs"])
                 self.assertEqual(comparison["unavailable_suites"], ["fixture"])
                 self.assertEqual(comparison["observed_changed_path_matches"],
@@ -120,12 +123,25 @@ class BuildInputTests(unittest.TestCase):
         direct = partial["suites"]["fixture"]["direct_inputs"]
         self.assertEqual(direct["status"], "observed", direct)
         self.assertEqual(direct["unavailable_tracked_count"], 1)
+        self.assertEqual(direct["unavailable_tracked_paths"], ["src/unavailable.rs"])
+        self.assertEqual(before["suites"]["fixture"]["direct_inputs"]["unavailable_tracked_paths"], [])
         self.assertEqual(direct["tracked_inputs"], {
             "src/source file.rs": digest(self.source), "src/sibling.rs": digest(sibling)})
         comparison = inputs.compare_direct_inputs(before, partial, ["src/sibling.rs"])
         self.assertEqual(comparison["unavailable_suites"], ["fixture"])
         self.assertEqual(comparison["observed_changed_path_matches"], {"fixture": ["src/sibling.rs"]})
         self.assertFalse(comparison["reuse"]["admissible"])
+
+    def test_unavailable_paths_must_be_sorted_relative_unique_and_match_count(self):
+        direct = {"unavailable_tracked_count": 2, "tracked_inputs": {"src/readable.rs": "a" * 64}}
+        self.assertEqual(inputs.unavailable_input_paths(direct), [])  # Legacy count-only evidence.
+        self.assertEqual(inputs.unavailable_input_paths(dict(
+            direct, unavailable_tracked_paths=["src/a.rs", "src/b.rs"])), ["src/a.rs", "src/b.rs"])
+        for paths in (None, ["src/a.rs"], ["src/b.rs", "src/a.rs"], ["src/a.rs", "src/a.rs"],
+                      ["/home/example.rs", "src/a.rs"], ["C:/example.rs", "src/a.rs"],
+                      ["../example.rs", "src/a.rs"], ["src/a.rs", "src/readable.rs"]):
+            with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, "unavailable compiler input"):
+                inputs.unavailable_input_paths(dict(direct, unavailable_tracked_paths=paths))
 
     def test_literal_rustc_output_path_with_spaces_is_observed(self):
         self.source.write_text("pub fn ordinary() -> u32 { 42 }\n", encoding="utf-8")

@@ -369,7 +369,10 @@ class HostedReceiptTests(unittest.TestCase):
                  "origin": {}, "required_check_authority": False,
                  "reuse": {"admissible": False}}
         compiler = {"schema": hosted.build_inputs.SCHEMA, "reuse": {"admissible": False},
-                    "suites": {"fixture": {"direct_inputs": {"tracked_inputs": {"café.rs": "a" * 64}}}}}
+                    "suites": {"fixture": {"direct_inputs": {
+                        "status": "observed", "tracked_inputs": {"café.rs": "a" * 64},
+                        "unavailable_tracked_count": 1, "unavailable_tracked_paths": ["src/missing.rs"],
+                    }}}}
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             # The expected artifact digest comes from the actual file writer.
@@ -382,11 +385,21 @@ class HostedReceiptTests(unittest.TestCase):
                        "artifacts": {"build-inputs.json": hosted.native.digest(root / "build-inputs.json")}}
             hosted.native.write_json(root / "receipt.json", receipt)
             receipt_digest = hosted.native.digest(root / "receipt.json")
-            for changed in (False, True):
-                with self.subTest(changed=changed):
+            for fault in (None, "artifact-digest", "inconsistent-paths"):
+                with self.subTest(fault=fault):
                     observed = json.loads(json.dumps(compiler))
-                    if changed:
-                        observed["suites"]["fixture"]["direct_inputs"]["tracked_inputs"]["café.rs"] = "b" * 64
+                    direct = observed["suites"]["fixture"]["direct_inputs"]
+                    if fault == "artifact-digest":
+                        direct["tracked_inputs"]["café.rs"] = "b" * 64
+                    if fault == "inconsistent-paths":
+                        direct["unavailable_tracked_paths"] = []
+                        # An honest digest cannot rescue contradictory contents.
+                        inconsistent = root / "inconsistent-build-inputs.json"
+                        hosted.native.write_json(inconsistent, observed)
+                        receipt["artifacts"]["build-inputs.json"] = hosted.native.digest(inconsistent)
+                        inconsistent_receipt = root / "inconsistent-receipt.json"
+                        hosted.native.write_json(inconsistent_receipt, receipt)
+                        receipt_digest = hosted.native.digest(inconsistent_receipt)
                     value = hosted.envelope(receipt, inventory, observed)
                     row = {"package": "fixture", "receipt_sha256": receipt_digest,
                            "logged_record_sha256": hashlib.sha256(hosted.canonical_bytes(value)).hexdigest(),
@@ -396,8 +409,10 @@ class HostedReceiptTests(unittest.TestCase):
                     with contextlib.redirect_stdout(log):
                         hosted.emit("package", "fixture", value)
                         hosted.emit("job", "ubuntu-latest", report)
-                    if changed:
-                        with self.assertRaisesRegex(ValueError, "compiler.input artifact digest"):
+                    if fault:
+                        expected = ("compiler.input artifact digest" if fault == "artifact-digest"
+                                    else "inconsistent unavailable compiler input paths")
+                        with self.assertRaisesRegex(ValueError, expected):
                             hosted.logged_execution(log.getvalue())
                     else:
                         decoded = hosted.logged_execution(log.getvalue())

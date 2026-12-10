@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 import ci_inputs
+import ci_validation_build_inputs as build_inputs
 import ci_validation_hosted_receipt as hosted
 import ci_validation_plan as planner
 import ci_validation_run as native
@@ -145,7 +146,8 @@ def receipt_edges(identity, logs, tracked):
                     continue
                 if direct["unavailable_tracked_count"] != 0:
                     unavailable.append(unit)
-                if not set(direct["tracked_inputs"]).issubset(tracked):
+                unavailable_paths = build_inputs.unavailable_input_paths(direct)
+                if not set(direct["tracked_inputs"]).union(unavailable_paths).issubset(tracked):
                     raise ValueError("recorded compiler inputs do not belong to the candidate tree")
                 edges.append({**unit, "inputs": sorted(direct["tracked_inputs"]),
                               "passed_cases": [row["test_name"] for row in result["passed"]
