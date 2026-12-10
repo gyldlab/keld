@@ -349,8 +349,25 @@ def compare_direct_inputs(earlier: dict, later: dict, changed_paths: list[str]) 
         a, b = old.get(key), new.get(key)
         inputs = set()
         for row in (a, b):
-            if row is not None:
-                inputs.update(row["direct_inputs"]["tracked_inputs"])
+            if row is None:
+                continue
+            direct = row["direct_inputs"]
+            tracked = direct["tracked_inputs"]
+            # Count-only historical records still require actual digests.
+            if not isinstance(tracked, dict) or any(
+                    not isinstance(path, str) or "\0" in path
+                    or any(part in ("", ".", "..") for part in path.split("/"))
+                    or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                    for path, digest in tracked.items()):
+                raise ValueError("invalid tracked compiler input mapping")
+            suite_status, direct_status = row.get("status"), direct.get("status")
+            if (suite_status not in ("observed", "unavailable")
+                    or direct_status not in ("observed", "unavailable")
+                    or (suite_status == "unavailable" and direct_status != "unavailable")
+                    or (direct_status == "unavailable" and tracked)):
+                raise ValueError("compiler input observation status or mapping differs")
+            if direct_status == "observed":
+                inputs.update(tracked)
         if changed & inputs:
             matching_paths[key] = sorted(changed & inputs)
         if a is None or b is None or a["status"] != "observed" or b["status"] != "observed":

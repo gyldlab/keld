@@ -157,8 +157,16 @@ def receipt_edges(identity, logs, tracked):
 
 def explain(paths, directories, cargo_edges, targets, bun, observed, contract):
     changed = set(paths)
-    owners = {name for name, directory in directories.items()
-              if any(path.startswith(directory + "/") for path in changed)}
+    # Cargo metadata represents the checkout-root package as ".". Attribute
+    # each path to its deepest containing member, not every package ancestor.
+    members = sorted(((PurePosixPath(directory), name) for name, directory in directories.items()),
+                     key=lambda member: len(member[0].parts), reverse=True)
+    owners = set()
+    for path in changed:
+        for directory, name in members:
+            if PurePosixPath(path).is_relative_to(directory):
+                owners.add(name)
+                break
     consumers = reverse_closure(owners, [(e["consumer"], e["input"]) for e in cargo_edges])
     ts = reverse_closure(changed, [(e["consumer"], e["input"]) for e in bun["edges"]])
     readers = []

@@ -376,6 +376,36 @@ class CommandTests(unittest.TestCase):
                 self.assertFalse((root / "outcome.json").exists())
                 self.assertIn("ci-validation-receipt:", result.stderr)
 
+    def test_nested_saved_json_refuses_without_traceback(self):
+        # Python runtimes differ in the native decoder's nesting limit. Use
+        # the actual standard-library fallback scanner for this negative
+        # control, rather than mocking a thrown exception.
+        fallback = ("import json.scanner, runpy, sys; "
+                    "json.scanner.make_scanner = json.scanner.py_make_scanner; "
+                    "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inventory = root / "inventory.json"
+            junit = root / "junit.xml"
+            output = root / "outcome.json"
+            junit.write_text(JUNIT, encoding="utf-8")
+            command = [sys.executable, "-B", "-c", fallback, str(Path(receipt.__file__).resolve()),
+                       "verify", "--inventory", str(inventory), "--junit", str(junit),
+                       "--exit-code", "0", "--output", str(output)]
+            depth = 2 * sys.getrecursionlimit()
+            inventory.write_text('{"nested":' * depth + "0" + "}" * depth, encoding="utf-8")
+            result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("JSON is excessively nested", result.stderr)
+            self.assertIn("refusing incomplete success evidence", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertFalse(output.exists())
+            inventory.write_text(json.dumps(native_inventory()), encoding="utf-8")
+            result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(json.loads(output.read_text(encoding="utf-8"))["complete"])
+
     def test_cli_rejects_existing_output_and_missing_input(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -37,14 +37,17 @@ def _constant(value):
 
 
 def _inventory_json(data):
-    if isinstance(data, dict):
-        # Also reject non-JSON numeric values supplied through the Python API.
-        data = json.dumps(data, allow_nan=False)
-    if isinstance(data, bytes):
-        data = data.decode("utf-8", "strict")
-    if not isinstance(data, str):
-        raise ValueError("inventory must be native JSON text, bytes or an object")
-    result = json.loads(data, object_pairs_hook=_object, parse_constant=_constant)
+    try:
+        if isinstance(data, dict):
+            # Also reject non-JSON numeric values supplied through the Python API.
+            data = json.dumps(data, allow_nan=False)
+        if isinstance(data, bytes):
+            data = data.decode("utf-8", "strict")
+        if not isinstance(data, str):
+            raise ValueError("inventory must be native JSON text, bytes or an object")
+        result = json.loads(data, object_pairs_hook=_object, parse_constant=_constant)
+    except RecursionError as error:
+        raise ValueError("inventory JSON is excessively nested") from error
     if not isinstance(result, dict):
         raise ValueError("inventory root must be an object")
     return result
