@@ -1883,6 +1883,7 @@ sys.exit(workspace.main(sys.argv[3:]))
         sentinel.write_text("retain source bytes", encoding="utf-8")
         nodes = workspace.safe_disposable_tree(scratch)
         self.git("init", "-b", "main", cwd=nested)
+        self.git("config", "maintenance.auto", "false", cwd=nested)
         removed = []
         with self.assertRaises((workspace.WorkspaceError, OSError)):
             workspace.remove_disposable_tree(nodes, removed.append)
