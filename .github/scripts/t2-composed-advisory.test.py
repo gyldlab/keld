@@ -21,11 +21,11 @@ class Controls(TestCase):
         self.event = {"action": "synchronize", "pull_request": {
             "number": 1635, "draft": True,
             "head": {"sha": self.head, "ref": module.BRANCH, "repo": {"full_name": "gyldlab/keld"}},
-            "base": {"sha": module.BASE, "ref": "main", "repo": {"full_name": "gyldlab/keld"}},
+            "base": {"sha": module.EVENT_BASE, "ref": "main", "repo": {"full_name": "gyldlab/keld"}},
         }}
         self.env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "pull_request",
                     "GITHUB_REPOSITORY": "gyldlab/keld", "GITHUB_REF": "refs/pull/1635/merge"}
-        self.parents = [module.BASE, self.head]
+        self.parents = [module.EVENT_BASE, self.head]
 
     def test_exact_event(self):
         self.assertEqual(module.event_head(self.event, self.env, self.parents), self.head)
@@ -38,7 +38,7 @@ class Controls(TestCase):
                 module.event_head(e, self.env, self.parents)
 
     def test_refuse_wrong_repository_branch_base_or_pr(self):
-        for side, key, value in (("head", "ref", "main"), ("base", "sha", "c"*40),
+        for side, key, value in (("head", "ref", "main"), ("base", "sha", "c"*40), ("base", "sha", module.BASE),
                                  ("head", "repo", {"full_name": "other/keld"})):
             e = copy.deepcopy(self.event)
             e["pull_request"][side][key] = value
@@ -55,7 +55,7 @@ class Controls(TestCase):
         e = copy.deepcopy(self.event)
         e["pull_request"]["head"]["sha"] = module.OLD_ADVISORY
         with self.assertRaises(RuntimeError):
-            module.event_head(e, self.env, [module.BASE, module.OLD_ADVISORY])
+            module.event_head(e, self.env, [module.EVENT_BASE, module.OLD_ADVISORY])
         with self.assertRaises(RuntimeError):
             module.event_head(self.event, {**self.env, "GITHUB_EVENT_NAME": "pull_request_target"}, self.parents)
 

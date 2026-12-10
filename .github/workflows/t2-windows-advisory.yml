@@ -86,7 +86,7 @@ jobs:
       github.head_ref == 'agent/gh-1188-t2-hosted-advisory-20261210' &&
       github.event.pull_request.draft == true &&
       github.event.pull_request.base.ref == 'main' &&
-      github.event.pull_request.base.sha == '159e99955fe2175ed19ab9ad86e0981bcad9ae22' &&
+      github.event.pull_request.base.sha == '12649ada87fe5c9f1f340cee96afb7fd6cb83168' &&
       github.event.pull_request.head.sha != 'ed8621436198d22be3d0fdded8f411d9b4377c2b'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
