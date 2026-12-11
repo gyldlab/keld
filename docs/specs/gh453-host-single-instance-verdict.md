@@ -22,7 +22,9 @@ profile leasing and Windows/Linux lock qualification are separate.
 - [Owning issue GH-453](https://github.com/gyldlab/keld/issues/453) and its latest public owner decisions.
 - [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
 - [Current app facade](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/app.ts).
-- [Boot contract owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-core/src/app_session/boot_contract.rs).
+- FACT: Existing no-flag Host boot entry: `crates/keld-host/src/main.rs:146-155@9d436455d58a1f6917a5e30ce7182ccb0ac28136`.
+- FACT: Existing Core startup with a validated selection: `crates/keld-core/src/app_session.rs:1970-1983@9d436455d58a1f6917a5e30ce7182ccb0ac28136`.
+- FACT: Existing compiled boot descriptor: `crates/keld-core/src/app_session/boot_contract.rs:13-58@9d436455d58a1f6917a5e30ce7182ccb0ac28136`.
 - [Session facts draft](https://github.com/gyldlab/keld/blob/c2dd2ff53767adf20dc0e91d276310095fe31acf/docs/specs/gh452-app-session-facts.md).
 - [Private-lock owner correction](https://github.com/gyldlab/keld/issues/453#issuecomment-6564005869).
 - [Reported kernel-lock observations](https://github.com/gyldlab/keld/issues/453#issuecomment-6560426753).
@@ -133,9 +135,12 @@ Repeat with only `hasSingleInstanceLock()` returning true. Exercise both asserti
 
 ### 4.1 Identity and custody
 
-Reuse the repository's existing instance-lock owner and approved std::fs::File::try_lock proposal; do not add a lock daemon,
-second election service or PID-file protocol. Identity is compiled application identity plus the approved per-user namespace, not
-argv or a renderer string. The original Host holds the descriptor for the complete elected lifetime.
+Propose Host-owned cooperative instance election before Bun starts. Integrate its declaration through the existing boot path in
+section 2. Use the approved `std::fs::File::try_lock` proposal. The boot references do not show a shipped instance lock. B-2 tracks
+the proposed custody owner. Do not add a lock daemon, second election service or PID-file protocol.
+
+Use compiled application identity and the approved per-user namespace. Do not use argv or a renderer string as identity.
+The elected Host holds the descriptor for the complete elected lifetime. Profile leases remain separate.
 
 ### 4.2 Stable namespace
 
@@ -244,8 +249,9 @@ No numerical product performance claim is made without a reproducible pinned wor
 Obtain the actual KEL-96 and GH-452 owner decisions before implementing T-1 or T-3.
 The historic schema-v1 wording alone does not approve the present schema.
 
-### Q-2: Does the current private-lock code implement the approved namespace correction?
-Compare the current owning source and actual two-process fixture with the published private-lock decision before T-2.
+### Q-2: Which owner holds the proposed instance lock?
+Confirm the proposed custody owner against the current boot references before T-2.
+During T-2, compare the resulting source and two-process fixture with the published private-lock decision.
 
 ### Q-3: What must qualify on other platforms?
 Keep Windows/Linux and hostile same-user replacement outside the macOS acceptance claim until separately specified.
@@ -260,11 +266,12 @@ Until that extension qualifies, release/reacquire stay typed unsupported. A stal
 - **Impact:** T-1 and T-3 cannot ship an unapproved declaration or facts contract.
 - **Check:** Read the approved, pinned KEL-96 and GH-452 decision and record its accepted schema and cells.
 
-### B-2: Current private-lock implementation and OS proof are unverified here
+### B-2: Proposed private-lock custody and OS proof remain unverified
 - **Status:** open
-- **Owner:** @0monish (GH-453 tracker), coordinating the existing native lock owner.
-- **Impact:** T-2 cannot claim stable custody, refusal or kernel release without current code and two-process evidence.
-- **Check:** Compare the owning source with the public correction and run the synchronized contention/release and substitution cases.
+- **Owner:** @0monish (GH-453 tracker), coordinating the no-flag Host and Core boot owners.
+- **Impact:** T-2 needs a pinned custody decision. The boot references do not prove stable custody, refusal or kernel release.
+- **Check:** Record the approved custody decision before T-2. T-2 later records the owning source and synchronized contention,
+  release and substitution results.
 
 ### B-3: GH-524 release contract needs a separate joint amendment
 - **Status:** open
