@@ -470,11 +470,15 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
         require(not git(ctx.primary, "replace", "--list", env=env).stdout,
                 "Git replacement refs make the original checkout ambiguous. Preserve them and reconcile the object view before recovery.")
 
-    def observe_recovered(record, path, ref):
+    def observe_recovered(record, path, ref, *, existing):
         original_identity = path.stat()
-        require_clean(path, expected_head, env=env)
-        require(recovery_checkout_clean(path, env),
-                "Recovery checkout cleanliness could not be independently confirmed. Preserve it for inspection.")
+        try:
+            require_clean(path, expected_head, env=env)
+            require(recovery_checkout_clean(path, env),
+                    "Recovery checkout cleanliness could not be independently confirmed. Preserve it for inspection.")
+        except WorkspaceError as error:
+            phase = "Existing checkout is changed or dirty" if existing else "Recovery is incomplete"
+            raise WorkspaceError(f"{phase}. Cannot verify checkout cleanliness: {error}") from error
         restored, actual = load_task(ctx, name, session, env=env)
         require(restored == record and same(actual, path) and
                 os.path.samestat(original_identity, actual.stat()) and
@@ -496,7 +500,7 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
         if os.path.lexists(path):
             restored, actual = load_task(ctx, name, session, env=env)
             require(restored == record and same(actual, path), "Existing checkout identity changed. Preserve it.")
-            observe_recovered(record, path, ref)
+            observe_recovered(record, path, ref, existing=True)
             return record, path, "already-registered", 0, ()
         require(not any(same(item.get("worktree", ""), path) or item.get("branch") == ref for item in registrations),
                 "Git still registers the path or branch. Preserve that registration and reconcile it explicitly.")
@@ -542,7 +546,7 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
         # Use the existing branch, never create or move a ref. Git refuses existing
         # registrations; failed/partial additions must be inspected, not rolled back.
         git(ctx.primary, *symlink_options, "worktree", "add", "--no-guess-remote", str(path), record["branch"], env=env)
-        observe_recovered(record, path, "refs/heads/" + record["branch"])
+        observe_recovered(record, path, "refs/heads/" + record["branch"], existing=False)
         require_original_objects()
         return result(record, path, "restored-original-checkout", total)
 
