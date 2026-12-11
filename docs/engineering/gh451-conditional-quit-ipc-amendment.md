@@ -78,10 +78,29 @@ existing terminal protocol-error policy. Bind uses the single control
 slot before any effect. Lost or mismatched Bind stays unavailable; do
 not blindly rebind, reconnect or downgrade to forceful Quit. A late
 exact Bound may activate only after qualified control-slot proof.
-A selected but unbound role refuses even a zero-window conditional Quit.
+The current pinned KEL-96 draft #1603 AC-7 refuses selected-but-unbound
+Quit, including zero-window Quit. Its D-1 expressly forbids replay of the
+refused automatic last-window intent after Bind settles. Preserve that
+contract unless its owners adopt an exact amendment.
+
+Proposed explicit-call refinement for joint Q-1/Q-3 review: after Ready,
+while a single Bind is still in flight, preserve one pending explicit
+app.quit intent with the existing coordinator. Coalesce repeated explicit
+calls into that pending outcome. Do not begin a conditional transaction
+before qualified Bound and its control-release proof. On success, admit
+the intent only on the same eligible current role without a terminal winner.
+On failed, unavailable, mismatched or unresolved-at-deadline Bind, settle
+the pending caller under the approved refusal contract. Retirement also
+ends the pending intent. No automatic retry, fallback or successor delivery.
+The exact pending bound and error settlement remain owner decisions.
+This refinement is not adopted by #1603 AC-7. Until joint API/IPC/lifecycle
+approval of the corresponding amendment, the pinned refusal remains.
+The automatic last-window intent never waits for Bind or replays after it.
 Never use mutable env, package versions, process.versions, schema 8,
 Ready, Subscribe success alone or an unknown-tag probe to infer support.
-No new host event is required; preserve scoped QuitRequested exactly.
+Preserve scoped QuitRequested exactly. The broader GH563 delayed-repeat
+contract requires separate joint review before activation. This draft
+selects no new event or numeric allocation.
 
 ## Amendment text: one conditional payload family
 
@@ -225,9 +244,16 @@ preceding control replies have completed. Host ordering alone is not
 the no-late proof: the transport Worker must validate the exact
 correlated Consumed response using the generated decoder, account for
 all earlier frames (including abandoned original/status records), and
-publish an ordered quiescence watermark/receipt on its existing ring
-or ordered control path. Main drains/applies/discards records through
-that watermark before clearing the original and control reservations.
+publish the quiescence proof in the same existing ordered delivery stream
+as the covered reply records. Main must account for the entire covered
+sequence before clearing the original or control reservations. A separate
+control notification alone proves neither ordering nor completed drain.
+If the existing delivery owner cannot establish that proof, keep the
+reservations and the conditional feature unavailable. An unexpected record
+that contradicts a completed proof is a protocol failure, not a valid new
+reply. Never attribute it to another request or report success from it.
+The exact failure disposition remains subject to the existing protocol
+owner review.
 The Worker is the only owner of the pending map; main must not infer
 quiescence merely because its own Promise settled or disappeared.
 The existing ordinary abandoned-response and missing-waiter discard paths
@@ -247,17 +273,16 @@ explicit retry only after the original preparation is settled under merged draft
 Require the existing consumption/retirement proof, current live role and no terminal winner. Unknown rejects the queued request.
 Subsequent recovery needs new explicit intent.
 Only release an identity once both API receipt consumption and that
-ordered independent Host/Worker/main proof hold. Existing control
-FIFO and ring ordering must be demonstrated, not assumed across
-separate ports. This is the smallest explicit retirement barrier;
+ordered independent Host/Worker/main proof hold. The same ordered
+delivery sequence must cover the relevant original and control records.
+Do not infer completion from a separate control notification. This is the smallest explicit retirement barrier;
 do not add a parallel transport queue. No general public caller can
 mint quiescence proof.
 
 Retire a resolved Bind, Status or Consume control identity independently
 of original receipt consumption. Require its exact operation-valid terminal
 response to be processed or authoritatively discarded and its own ordered
-no-late proof through the existing Worker/main boundary, or definitive
-old-link retirement. This applies to Bound/Unavailable, Recorded/Indeterminate,
+no-late proof under the same delivery rule, or definitive old-link retirement. This applies to Bound/Unavailable, Recorded/Indeterminate,
 and Consumed/ConsumeUnconfirmed. Bound activates only after its independent
 control barrier. Otherwise Status would block the Consume that follows it.
 Control retirement alone never releases the original effect identity.
@@ -308,6 +333,9 @@ Unknown after retirement remains unknown (not noncommit). No replay.
    forged environment/package/schema claim, genuine selected graph:
    inspect actual frames, zero new conditional frames or close choreography
    before Bind; existing Ready order and legacy bytes unchanged.
+   Qualify the pinned selected-but-unbound refusal and no automatic replay.
+   If the explicit-call refinement is jointly adopted, qualify its bounded
+   pending outcome on successful and failed Bind without changing Ready.
    Extend `runtime-preload.test.ts`, `runtime-packed-startup.test.ts`,
    `ready-publication.test.ts`, launch-facts/bootstrap tests.
 3. Existing Rust `keld-ipc/tests/worker_link.rs`,
@@ -319,7 +347,8 @@ Unknown after retirement remains unknown (not noncommit). No replay.
    no alias and no release on timeout. An ordinary late reply does not resettle
    its abandoned waiter. An exact reserved reply reaches private custody once,
    including Accepted before EOF. Reject stale receipts. Require ordered Consumed
-   plus the Worker/ring proof. Test IPC027 unchanged.
+   plus the complete ordered delivery proof. Verify that release follows
+   accounting for every covered record. Test IPC027 unchanged.
 4. Extend existing Core authenticated fixture tests
    `app_session/tests/router_lifecycle.rs`,
    `worker_link_e2e.rs`, `guarded_router_and_quit.rs`,

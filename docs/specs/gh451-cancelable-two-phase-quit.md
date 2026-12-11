@@ -253,8 +253,16 @@ Retain the approved scoped D2 nonblocking Promise<void> interface. Its public no
 active attempt / authoritative terminal outcome are separate. Preserve existing before-quit veto/throw and same-Promise
 coalescing, including reentry while the real attempt remains active after the public Promise settles. Do not await native
 close/Save from a callback that must itself finish. Matched Veto resets eligibility. Already selected sweep requests finish.
+Under the proposed GH563 Q-1 contract, a delayed native menu repeat retains its original attempt disposition.
+It cannot initiate a fresh transaction after veto. A distinct eligible user request may start a fresh attempt.
+Joint owners must approve this distinction before enabling the broader menu path.
 After owner approval, the qualified conditional path replaces the baseline live-window `KELD-COMPAT-012` refusal with the GH531 sweep.
 The conditional path still requires Ready and the exact Q-3 binding. An unbound selected role does not start the sweep.
+Merged draft #1603 AC-7 retains unavailable Quit before Bound. Its automatic last-window intent never waits for Bind.
+Q-1 and Q-3 propose a separate refinement for an explicit call after Ready. If adopted, preserve one pending intent during in-flight Bind.
+Coalesce repeated explicit calls into that pending outcome. Only the current eligible bound role can admit it after qualified Bind settlement.
+Failed Bind or role retirement settles the caller without retry.
+The refinement requires a joint amendment to AC-7. Until adoption, retain the pinned refusal and no automatic replay.
 Keep the existing pre-Ready refusal and unselected or Legacy behavior unchanged. Preserve other typed refusals and the scoped
 single-window handoff. The selected multiwindow rule extends first qualified handoff, not all acknowledgements. Settle the public Promise once. Require the first authenticated current dispatched close sequence or a valid correlated CloseRequested/Merged. AlreadyClosing requires an already bound genuine sequence.
 A bare send is not settlement. Complete the entire selected newest-first sweep despite settlement or veto, retaining
@@ -340,6 +348,7 @@ Implement only the approved existing-owner transaction. Use that transaction for
 Implement conditional exact-generation retirement, failed-writer custody and independent receipt/control reclamation here, not in the native task.
 Preserve known terminal outcomes and unknown errors across retirement.
 Before wiring, verify API/facade convergence, held Commit/Cancel, failed FS writer controls, no successor replay and old-peer refusal.
+Qualify the pinned pre-Bound refusal. If owners adopt the explicit-call refinement, test its success and refusal outcomes separately.
 
 ### T-3: Wire qualified non-menu native Quit and OS reply custody
 - **Blocked by:** T-2, Q-3, Q-7, Q-8
@@ -406,6 +415,7 @@ No numerical product performance claim is made without a reproducible pinned wor
 
 ### Q-1: D2 settlement and exception contract
 Selected on the GH-451 side: first qualified handoff and exact private outcome and error custody. The selection includes confirmed-cancellation retry and the matrix in section 4.3. Joint API review must approve exact error mapping. Void migration stays separate.
+Approve or reject the proposed bounded explicit-call wait during Bind in section 4.3. Preserve the automatic last-window refusal.
 
 ### Q-2: Reversible active-quitting amendment
 Selected on the GH-451 side: generation-scoped reversible suppression before sweep, reset on matched veto, distinct from
@@ -415,6 +425,8 @@ terminal reserve. KEL-96 must adopt the corresponding owner amendment. The nativ
 Selected on the GH-451 side: one unresolved exact effect, ordered same-link Status and explicit receipt-consumption proof. The selection includes bounded fail-closed retention and API/facade convergence in section 4.3. IPC owners approve negotiation, single lifecycle
 allocation and exact confirmation/retirement mechanism. The linked IPC proposal describes the concrete candidate for review.
 No allocation or adoption is inferred. No fallback on unknown. Preserve existing legacy wire.
+Joint owners must approve any change to #1603 AC-7 for pending explicit Quit.
+Require proof of complete ordered delivery before reservation retirement. A separate notification does not prove drain.
 
 ### Q-4: Terminal/Create fence and late-created windows
 Selected on the GH-451 side: Host Prepare linearization, not JS callback-start emptiness. Permanent Create invalidation.
