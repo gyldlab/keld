@@ -337,24 +337,47 @@ fn registry_file_exists_and_is_unique_with_fixes() {
     }
 }
 
-/// A registry "fix" must not direct users to a command the shipped CLI
-/// reserves or imply that an unimplemented app-link bulk transport is usable.
-/// Emitted Display strings are checked separately by their owning crates.
-#[test]
-fn recovery_registry_marks_reserved_build_and_bulk_transports_unavailable() {
-    let text = fs::read_to_string(registry_path()).expect("read registry");
-    let entries = parse_registry(&text).expect("parse registry");
-
-    for entry in &entries {
+fn assert_platform_build_recovery_advice(entries: &[RegistryEntry]) {
+    // The current CLI owns verb availability. Build is no longer reserved,
+    // but the Windows image-recovery guidance must not offer it as a fix.
+    assert!(keld_cli::verb::ReservedVerb::parse("build").is_none());
+    assert!(
+        keld_cli::verb::LIVE_VERBS
+            .split(", ")
+            .any(|verb| verb == "build")
+    );
+    let mut build_limitations = BTreeSet::new();
+    for entry in entries {
         if entry.fix.contains("`keld build`") {
             assert!(
-                entry.fix.contains("reserved") && entry.fix.contains("KELD-CLI-045"),
-                "{} must identify the reserved build verb as unavailable, not a remedy: {}",
+                matches!(entry.code.as_str(), "KELD-UPDATE-019" | "KELD-PACK-007")
+                    && entry.fix.matches("`keld build`").count() == 1
+                    && entry.fix.contains(
+                        "The local macOS `keld build` command does not support Windows packaging or repair."
+                    ),
+                "{} must state the platform limit, not offer build as a Windows remedy: {}",
                 entry.code,
                 entry.fix
             );
+            build_limitations.insert(entry.code.as_str());
         }
     }
+    assert_eq!(
+        build_limitations,
+        BTreeSet::from(["KELD-PACK-007", "KELD-UPDATE-019"]),
+        "both Windows image-recovery entries must state the build limitation"
+    );
+}
+
+/// A recovery fix must not advertise the macOS-only build command as a
+/// Windows packaging or repair remedy, or imply an unimplemented bulk
+/// transport is usable. Emitted Display strings have separate owning tests.
+#[test]
+fn recovery_registry_limits_platform_build_and_bulk_transport_advice() {
+    let text = fs::read_to_string(registry_path()).expect("read registry");
+    let entries = parse_registry(&text).expect("parse registry");
+
+    assert_platform_build_recovery_advice(&entries);
 
     for code in ["KELD-UPDATE-019", "KELD-PACK-007", "KELD-PACK-011"] {
         let entry = entries

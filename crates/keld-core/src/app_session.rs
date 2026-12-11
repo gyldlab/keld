@@ -54,9 +54,9 @@ mod macos_installed;
 #[cfg(target_os = "macos")]
 mod macos_main_presentation;
 #[cfg(target_os = "macos")]
-mod native_terminal_cleanup;
-#[cfg(target_os = "macos")]
 mod macos_profile_selection;
+#[cfg(target_os = "macos")]
+mod native_terminal_cleanup;
 #[cfg(target_os = "macos")]
 pub use self::macos_installed::{MacLocalGuardianFacts, MacLocalIntegrityPins};
 #[cfg(all(test, target_os = "macos"))]
