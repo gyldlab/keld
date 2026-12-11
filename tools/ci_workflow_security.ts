@@ -417,6 +417,9 @@ function checkB3RustCacheWritePolicy(stepsByJob: Map<string, Mapping[]>): void {
   }
 }
 
+const reviewedMacosRouterInstallerIf =
+  "needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
+
 /** B3: the pinned setup-bun post hook must not save on PR or untrusted pushes. */
 function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
   const bunOwners = new Set([
@@ -442,9 +445,10 @@ function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
       fail(`B3 Bun cache setup must appear exactly once in ${jobName}.`);
     }
     const bunSetup = bunActions[0]!;
+    const isMacosRouter = jobName === "macos-router";
     exactKeys(
       bunSetup,
-      ["uses", "with"],
+      isMacosRouter ? ["uses", "if", "with"] : ["uses", "with"],
       "B3 Bun cache must be disabled outside protected-main pushes",
     );
     if (
@@ -1465,6 +1469,15 @@ export function checkWorkflowSecurity(source: string): void {
       }
       const action = actionRef(step.uses, label);
       const identity = actionName(action);
+      // These two installers may run only with their existing native consumer.
+      if (
+        jobName === "macos-router" &&
+        (identity === "oven-sh/setup-bun" ||
+          identity === "taiki-e/install-action") &&
+        step.if !== reviewedMacosRouterInstallerIf
+      ) {
+        fail(label + " must use the exact macOS router installer condition.");
+      }
       if (
         identity === "actions/checkout" ||
         identity.startsWith("actions/checkout/")
@@ -1515,9 +1528,12 @@ export function checkWorkflowSecurity(source: string): void {
                 : undefined;
         if (!tool)
           fail(`${label} taiki installer is not approved in jobs.${jobName}.`);
+        const isMacosRouter = jobName === "macos-router";
         exactKeys(
           step,
-          jobName === "check" ? ["uses", "if", "with"] : ["uses", "with"],
+          jobName === "check" || isMacosRouter
+            ? ["uses", "if", "with"]
+            : ["uses", "with"],
           `${label} reviewed taiki installer step`,
         );
         inputsMatch(
@@ -1936,7 +1952,7 @@ export function checkWorkflowSecurity(source: string): void {
     "macos-gui":
       "fb7871368f07953d545710b38ca7de93cb1b1aed38b8723d98893d431469109a",
     "macos-router":
-      "a37a1ae59ca55f6b0cb398f7ea2b4924c77807ebc6b112ad8b05112464e3d58d",
+      "670537cbad8d6a1fd675b9e6bddb02b919d00d4758c4437748473f9844526025",
     "workspace-contracts":
       "c5fe077760130c05d941cbc2424a55f1dd50f9bbbb8fc635e51313b18b8d1961",
   })) {
