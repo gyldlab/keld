@@ -376,7 +376,7 @@ implementation diff and required-check changes.
 ### E-1: Source reconciliation
 
 - **Run:** Compare audit baseline `7eef7049` with implementation pin using Git and the current GitHub source.
-- **Scope:** The router, input registry, local executor, aggregate gate, and main workflow.
+- **n:** The router, input registry, local executor, aggregate gate, and main workflow.
 - **Environment:** Read-only macOS repository and authenticated GitHub reads, 2026-12-05.
 - **Limits:** Those CI owners are unchanged. Source comparison does not qualify the new implementation or other operating systems.
 
@@ -386,7 +386,7 @@ current reachable base.
 ### E-2: GH1061 consolidation reconciliation
 
 - **Run:** Isolated `just ci-router-test` and `just hygiene` on the preserved seven-file proposal.
-- **Result:** Both local commands passed. The Rust hygiene suite passed 149 tests.
+- **n:** Both local commands passed. The Rust hygiene suite passed 149 tests.
 - **Environment:** macOS ARM64, base `6906db678d3088c7bc8082dc596c54fde089f230`, 2026-12-05.
 - **Limits:** Local contracts do not prove integrated hosted execution or runner time budgets.
 
