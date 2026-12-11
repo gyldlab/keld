@@ -2029,20 +2029,25 @@ fn source_replay(scenario: &str) -> (BootstrapStream, Role, keld_ipc::window::Wi
         subscribe,
         &encode(&LifecycleResponse::Subscribed).expect("Subscribed codec"),
     );
-    // LifecycleLink completes both native subscriptions before publishing Ready.
-    let (compat_subscribe, bytes) = read_call(&mut stream);
-    assert_eq!(compat_subscribe.channel, LIFECYCLE_CHANNEL);
-    assert_eq!(
-        decode::<LifecycleRequest>(&bytes).expect("compat Subscribe codec"),
-        LifecycleRequest::Subscribe {
-            channel: keld_ipc::channel_table::COMPAT_CONTROL.wire_id()
-        }
-    );
-    host_reply(
-        &mut stream,
-        compat_subscribe,
-        &encode(&LifecycleResponse::Subscribed).expect("compat Subscribed codec"),
-    );
+    // Match LifecycleLink's platform contract: all selected facades replay
+    // windows, but only macOS subscribes to the compatibility channel before
+    // Ready. Elsewhere the next call belongs to the existing window owner.
+    #[cfg(target_os = "macos")]
+    {
+        let (compat_subscribe, bytes) = read_call(&mut stream);
+        assert_eq!(compat_subscribe.channel, LIFECYCLE_CHANNEL);
+        assert_eq!(
+            decode::<LifecycleRequest>(&bytes).expect("compat Subscribe codec"),
+            LifecycleRequest::Subscribe {
+                channel: keld_ipc::channel_table::COMPAT_CONTROL.wire_id()
+            }
+        );
+        host_reply(
+            &mut stream,
+            compat_subscribe,
+            &encode(&LifecycleResponse::Subscribed).expect("compat Subscribed codec"),
+        );
+    }
     (stream, role, window)
 }
 

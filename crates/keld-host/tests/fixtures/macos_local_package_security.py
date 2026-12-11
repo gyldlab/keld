@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shlex
 import shutil
 import stat
@@ -284,13 +285,22 @@ EXPECTED_REFUSALS = {
 }
 
 
-def require_expected_refusal(kind: str, stderr: str) -> None:
+# Registered codes include both hyphen-separated and legacy compact forms.
+TYPED_DIAGNOSTIC = re.compile(r"^KELD-[A-Z][A-Z0-9-]*[0-9]{3}:")
+
+
+def require_expected_refusal(kind: str, stderr: str) -> str:
     code, *details = EXPECTED_REFUSALS[kind]
-    # All stage markers must appear with the expected typed error, not merely
-    # elsewhere in a log from an unrelated rejection.
-    matched = any(line.startswith(code) and all(detail in line for detail in details)
-                  for line in stderr.splitlines())
-    smoke.require(matched, f"{kind}: expected {code} {'; '.join(details)}: {stderr[-2000:]}")
+    # A case must have one unambiguous top-level terminal diagnostic. Nested
+    # cause codes remain part of that same line. A matching substring in a
+    # second, unrelated diagnostic or in another log line is not sufficient.
+    diagnostics = [line for line in stderr.splitlines() if TYPED_DIAGNOSTIC.match(line)]
+    smoke.require(len(diagnostics) == 1,
+                  f"{kind}: expected exactly one terminal diagnostic, got {len(diagnostics)}")
+    diagnostic = diagnostics[0]
+    smoke.require(diagnostic.startswith(code) and all(detail in diagnostic for detail in details),
+                  f"{kind}: terminal diagnostic did not match the case expectation {code}")
+    return diagnostic
 
 
 def refusal(evidence: smoke.Evidence, app: Path, kind: str, hostile_path: Path) -> dict[str, object]:
@@ -328,7 +338,7 @@ def refusal(evidence: smoke.Evidence, app: Path, kind: str, hostile_path: Path) 
             kind + "-launch", arguments, cwd=Path("/"), env=environment,
             stdin=pipe_read, timeout=15, expect_success=False)
         smoke.require(status != 0, f"{kind}: invalid bundle returned success")
-        require_expected_refusal(kind, stderr)
+        diagnostic = require_expected_refusal(kind, stderr)
         smoke.require("ipc-echo ok:" not in stdout + stderr, f"{kind}: application main ran")
         if pipe_read is not None:
             actual_flags = fcntl.fcntl(pipe_read, fcntl.F_GETFL)
@@ -338,7 +348,7 @@ def refusal(evidence: smoke.Evidence, app: Path, kind: str, hostile_path: Path) 
         observed = exact_census(app)
         smoke.require(not observed, f"{kind}: owned executable survived rejection: {observed}")
         return {"case": kind, "pass": True, "exit_code": status, "stderr": stderr,
-                "owned_processes_after": observed}
+                "matched_diagnostic": diagnostic, "owned_processes_after": observed}
     finally:
         for descriptor in (pipe_read, pipe_write):
             if descriptor is not None:
