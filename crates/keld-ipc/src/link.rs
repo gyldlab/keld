@@ -1466,23 +1466,43 @@ mod tests {
         let worker = thread::spawn(move || {
             set_test_read_entry_witness(Some(entry_tx));
             let result = read_frame(&mut reader);
+            let returned_at = Instant::now();
             set_test_read_entry_witness(None);
-            let _ = done_tx.send(result);
+            let _ = done_tx.send((returned_at, result));
         });
         // Observe the Rust read boundary before starting the shutdown clock.
         // This witnesses reader startup, not kernel entry or a blocked syscall.
-        entry_rx
+        let entered_at = entry_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("read_frame startup witness missing");
+        let shutdown_started = Instant::now();
         let shutdown = writer.shutdown_app_link();
+        let shutdown_returned = Instant::now();
         // Preserve the two-second result deadline after the API returns.
         let result = done_rx.recv_timeout(Duration::from_secs(2));
+        let wait_returned = Instant::now();
         // Close the sole peer owner before joining, including a failed/no-op
         // shutdown. Cleanup cannot replace the already-stored result timeout.
         drop(writer);
+        let peer_dropped = Instant::now();
         let joined = worker.join();
+        if result.is_err() {
+            let late_result = done_rx.try_recv();
+            eprintln!(
+                "ordinary shutdown timing: entry_to_shutdown={:?}, shutdown_duration={:?}, result_wait={:?}, peer_drop_after_wait={:?}, shutdown_ok={}, late_read_return={:?}",
+                shutdown_started.duration_since(entered_at),
+                shutdown_returned.duration_since(shutdown_started),
+                wait_returned.duration_since(shutdown_returned),
+                peer_dropped.duration_since(wait_returned),
+                shutdown.is_ok(),
+                late_result.as_ref().ok().map(
+                    |(returned_at, _)| returned_at.saturating_duration_since(shutdown_returned)
+                ),
+            );
+        }
         shutdown.expect("shutdown both directions");
-        let result = result.expect("shutdown reader result was not published within two seconds");
+        let (_, result) =
+            result.expect("shutdown reader result was not published within two seconds");
         joined.expect("reader thread panicked");
         let err = result.expect_err("shutdown is not a frame");
         assert!(
@@ -1496,6 +1516,49 @@ mod tests {
             "shutdown must surface as I/O close, got {err}"
         );
         assert!(err.to_string().contains("KELD-IPC-001"), "{err}");
+    }
+
+    #[test]
+    fn shutdown_app_link_retires_bounded_peer_reader_before_owner_drop() {
+        // Match the shipping reader's socket polling mode. Keep the peer
+        // owner alive until the actual EOF result, and leave the stop flag
+        // unset: local cancellation is not evidence of a remote close.
+        let (mut reader, writer) = connected_pair();
+        reader
+            .set_app_link_read_deadline(Some(crate::APP_LINK_READER_POLL))
+            .expect("shipping receive poll");
+        let (entry_tx, entry_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            set_test_read_entry_witness(Some(entry_tx));
+            let stop = AtomicBool::new(false);
+            let result = read_frame_interruptible(&mut reader, &stop);
+            set_test_read_entry_witness(None);
+            let _ = done_tx.send(result);
+        });
+        let entered = entry_rx.recv_timeout(Duration::from_secs(2));
+        let shutdown = writer.shutdown_app_link();
+        let result = done_rx.recv_timeout(Duration::from_secs(2));
+        // Preserve the observed result before cleanup. An EOF caused only
+        // by dropping the peer cannot satisfy either shutdown regression.
+        drop(writer);
+        let joined = worker.join();
+        entered.expect("bounded reader startup witness missing");
+        shutdown.expect("shutdown both directions");
+        let result = result.expect("bounded reader did not observe peer close within two seconds");
+        joined.expect("bounded reader thread panicked");
+        let error = result.expect_err("peer close is neither a frame nor a local stop");
+        assert!(
+            matches!(error, IpcError::Io(ref e) if matches!(
+                e.kind(),
+                ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::ConnectionAborted
+            )),
+            "bounded peer close must surface as I/O close, got {error}"
+        );
+        assert!(error.to_string().contains("KELD-IPC-001"), "{error}");
     }
 
     /// GH-528 (#636 follow-up): after the peer's half-close, this side's
