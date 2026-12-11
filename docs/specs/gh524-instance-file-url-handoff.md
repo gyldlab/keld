@@ -57,7 +57,7 @@ The duplicate-dispatch negative also remains required. Replaying the same admitt
 - **Expected RED:** The file callback is lost or arrives before its listener is registered.
 
 Run a separate URL negative with the same listener-order requirement through actual native-source admission.
-Check native file and URL overflow separately before Ready. Require whole-intent refusal at the approved queue bound.
+Check native file and URL overflow separately before Ready. Require whole-intent refusal at the approved admission bound.
 Preserve admitted records. The refused intent produces no callback or automatic retry. Record the refusal without raw paths.
 
 ### AC-3: Keep received paths outside the grant authority
@@ -70,9 +70,9 @@ Preserve admitted records. The refused intent produces no callback or automatic 
 - **At-risk precondition:** The handoff supplies a pathname with no permitted file-read capability.
 - **Expected RED:** The guard admits the unauthorized read.
 
-### AC-4: Refuse an oversized or full-queue handoff atomically
+### AC-4: Refuse an oversized or full-budget handoff atomically
 
-- **Given:** A handoff exceeds the approved budget or the queue is full.
+- **Given:** A handoff exceeds the approved record or byte budget. The budget includes queued and in-flight records.
 - **When:** The losing instance requests admission.
 - **Then:** Its lock verdict stays false, the primary emits no partial event, and the refusal is diagnosed.
 - **Negative control:** Account for only one payload field when checking the budget.
@@ -82,9 +82,13 @@ Preserve admitted records. The refused intent produces no callback or automatic 
 
 Also mutate prefix enqueue before full validation. The atomic-admission assertion must fail independently.
 
+Check retained-record accounting while delivery is pending. Require the same combined budget after a record leaves the queue.
+At either limit, refuse further admission without partial delivery.
+Check a distinct valid request after qualified delivery or disposal returns capacity. Require successful admission and delivery.
+
 ### AC-5: Retain bounded duplicate protection after long ingress activity
 
-- **Given:** One authenticated ingress has admitted and drained more than 64 sequential records.
+- **Given:** One authenticated ingress has admitted and completed delivery of more than 64 sequential records.
 - **When:** Its first record is replayed during the same ingress lifetime.
 - **Then:** Duplicate suppression prevents redispatch, and high-water bookkeeping stays within its approved bound.
 - **Negative control:** Forget old dispatched IDs without a retained watermark.
@@ -156,8 +160,14 @@ are refused before enqueue. No new transport is silently selected here.
 
 ### 4.2 Proposed bounds
 
-For review, cap queued records at 64 and aggregate encoded payload at 64 KiB per primary generation. Each record also remains subject to the existing transport/frame and codec limits. Admit all fields atomically before enqueue. These are proposed product limits,
-not measured safe capacities. Owner approval and pressure tests are required.
+For review, cap the combined admitted record count at 64 per primary generation.
+Cap their aggregate encoded payload at 64 KiB. Include queued records and records awaiting delivery or disposal.
+Account for all retained handoff storage within an approved bounded owner budget, including metadata and buffering overhead.
+Keep the existing transport, frame and codec limits. Admit all fields atomically under the same owner.
+Moving a record out of the queue does not return capacity.
+Return capacity only after the approved delivery or disposal disposition and release of its pending storage.
+Account for retained old-generation storage until disposal. Do not reset the owner budget while that storage remains.
+These are proposed product limits, not measured safe capacities. Owner approval and pressure tests are required.
 For review, refuse a native file or URL intent in full when admission would exceed either bound.
 Keep all previously admitted records. Do not enqueue a partial event or retry automatically.
 Record a bounded refusal diagnostic without raw payload. Q-1 and Q-3 govern the exact native refusal and user feedback contract.
@@ -190,8 +200,8 @@ The proposed joint contract orders cross-Host queue insertion, success acknowled
 existing lease owner. Authentication alone is not admission. Validate current holder/lease custody at the ordered admission cut.
 Release closes admission and retires the old ingress identity. Before completion, classify undelivered records as dropped or unknown.
 That rule includes records that left the queue but have no proven delivery. The existing owner must define the delivery point and
-order in-flight records against release. Already delivered records stay delivered without replay. The successor starts with its
-own queue and identity.
+order in-flight records against release. Keep their storage charged to the approved owner budget until actual disposal. Already delivered records stay delivered without replay. The successor starts with its
+own queue and identity. Retained old-owner storage cannot expand the approved budget.
 No old endpoint may insert a record or publish a new success acknowledgement after the release cut. An acknowledgement already
 published before the cut can arrive later due to transport delay. It identifies the old admitted record, not current custody or
 a delivery guarantee across release. If acknowledgement publication cannot complete before release, do not report success later.
@@ -226,6 +236,7 @@ budgets and lifecycle ordering. Record source-backed pending rows.
 - **Blocked by:** T-1, #453 T-2, Q-1, Q-4, Q-5
 
 - [ ] Add host admission and existing-link delivery with aggregate budgets, deduplication and retirement in one slice.
+- [ ] Qualify the combined queued and in-flight accounting throughout delivery and disposal.
 
 ### T-3: Implement ordered native inputs and release semantics
 
@@ -253,7 +264,10 @@ admission-before-release. Count old-endpoint insertions and success acknowledgem
 Distinguish delayed arrival of a pre-release acknowledgement from a new post-release acknowledgement.
 Hold a record after it leaves the queue but before its app delivery. Release the old lease while the record is held.
 Require the owner to record dropped or unknown and require zero callbacks from that record in the successor.
-Test file and URL admission at the approved full-queue boundary before Ready. Observe refusal and unchanged admitted records.
+Test file and URL admission at the approved budget boundary before Ready. Observe refusal and unchanged admitted records.
+Check record and byte limits independently while delivery is pending.
+Observe retained storage and admission capacity across delivery, disposal and generation retirement.
+Verify normal admission after the approved owner returns capacity.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
@@ -284,7 +298,7 @@ Draft PR publication is not that approval.
 
 ## 9. Perf impact
 
-Bound queue memory by both bytes and item count, including bookkeeping. Measure worst-case drain latency at the approved caps. No
+Bound all pending handoff storage by bytes and item count, including bookkeeping. Measure worst-case drain latency at the approved caps. No
 latency or durable-delivery claim is made.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
@@ -293,7 +307,9 @@ No numerical product performance claim is made without a reproducible pinned wor
 
 ### Q-1: Queue limits
 
-Approve the proposed 64-record/64-KiB limits or replace them with receipted bounds.
+Approve the proposed combined 64-record/64-KiB limits or replace them with receipted bounds.
+Approve accounting for queued, in-flight and retiring storage under the existing owner.
+Approve the retained-storage bound and the delivery or disposal witness that permits capacity return.
 Approve whole-intent refusal and no automatic retry for native file and URL overflow.
 Resolve native feedback with the Q-3 owner before implementation.
 
@@ -312,7 +328,7 @@ wrong-app/foreign-peer/stale-holder authentication and acknowledgement semantics
 
 ### Q-5: High-water retention
 
-Approve bounded ingress identity/high-water retention and pressure/replay behavior. 64 queued records does not bound
+Approve bounded ingress identity/high-water retention and pressure/replay behavior. The combined 64-record limit does not bound
 generation-long duplicate history by itself.
 
 ### Q-6: Lock state and reacquisition

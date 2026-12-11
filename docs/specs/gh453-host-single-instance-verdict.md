@@ -67,9 +67,10 @@ boundary and approves none of those changes.
   - **Expected RED:** The typed-error and fix-it assertion fails.
 
 ### AC-4: A safe shared ancestor is accepted without mutation
-- **Given:** The same-user Keld ancestor is stable, mode 0755, and has no group/other write grant.
+- **Given:** The same-user Keld ancestor is stable, mode 0755, and meets the approved effective-permission policy.
 - **When:** The host admits a new private service directory.
 - **Then:** The ancestor stays unchanged. Private directories stay 0700. The single-link lease stays 0600.
+  Each private entry meets the approved effective-permission policy.
 - **Negative control:**
   - **Single fault:** Require mode 0700 on every ancestor.
   - **At-risk precondition:** A valid same-user shared ancestor uses mode 0755.
@@ -77,12 +78,18 @@ boundary and approves none of those changes.
 
 ### AC-5: Unsafe namespace entries are refused before role spawn
 - **Given:** A symlink, replaced identity, multiply linked lease, or wrong private permission is present.
+  Incorrect or unverifiable ACL permissions count as private-permission defects.
 - **When:** The host checks namespace admission.
 - **Then:** Admission refuses before role spawn and preserves the existing path without chmod, unlink, or truncate.
 - **Negative control:**
   - **Single fault:** Follow a symlink during the admission walk.
   - **At-risk precondition:** A symlink appears in the checked namespace path.
   - **Expected RED:** The refusal or stable-identity assertion fails before Bun spawn.
+
+Check private-directory and lease permissions separately under the approved ACL policy.
+Include inherited ACLs and otherwise valid mode bits in the permission controls.
+Require refusal for unsafe or unverifiable permissions. Confirm that the original entries and their metadata remain unchanged.
+Retain the valid private-entry positive control from AC-4.
 
 ### AC-6: The kernel lock distinguishes contention from owner death
 - **Given:** A live holder owns a lease and later terminates normally or abruptly.
@@ -146,9 +153,13 @@ The elected Host holds the descriptor for the complete elected lifetime. Profile
 
 Preserve the public owner correction. Require same-user ownership of the shared ancestor.
 Check the ancestor's kind and identity for stability without following links.
-The shared ancestor must not be writable by group or others.
+The shared ancestor must not be writable by group or others under the approved effective-permission policy.
 
 Require mode `0700` for private `InstanceLocks/v1/application-id` components. Require mode `0600` for the lease.
+Require the approved same-user ownership and effective permissions on every private entry.
+The owning admission contract must account for ACLs, including inherited grants, on ACL-capable filesystems.
+Mode bits alone do not prove private custody. Refuse unsafe or unverifiable effective permissions.
+Preserve rejected entries and their metadata. Do not repair permissions as part of admission.
 The lease must have a single link and use close-on-exec.
 Perform the owning implementation's pre/post identity checks. Never unlink a held lease.
 A replacement inode creates a second election domain.
@@ -195,7 +206,7 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 
 ### T-2: Implement host lock admission with independent process controls
 - **Blocked by:** T-1, B-2
-- [ ] Implement stable lock admission and retained descriptor custody.
+- [ ] Implement stable lock admission and retained descriptor custody. Qualify the effective-permission requirements of section 4.2.
 - [ ] Run real two-process contention, holder-death and filesystem substitution negatives.
 
 ### T-3: Expose the synchronous host verdict through the owned facade
@@ -214,7 +225,8 @@ Every AC has a distinct observable and negative mutation in section 3. Map the r
 Preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
 
 Synchronize lock holders and contenders through process I/O, not sleeps. Record process lifetime, dev/inode identity and exact
-permission refusal. Reproduce the reported kernel fixture independently. A mocked bool or single-process test cannot establish
+permission refusal. Record the approved ACL-policy outcomes and entry preservation for AC-4 and AC-5.
+Reproduce the reported kernel fixture independently. A mocked bool or single-process test cannot establish
 election.
 
 Documentation validation covers immutable source readback, all ten sections, independent controls, proposal wording and file limits.
@@ -252,6 +264,7 @@ The historic schema-v1 wording alone does not approve the present schema.
 ### Q-2: Which owner holds the proposed instance lock?
 Confirm the proposed custody owner against the current boot references before T-2.
 During T-2, compare the resulting source and two-process fixture with the published private-lock decision.
+Confirm the effective-permission policy with the custody owner before T-2, including ACL evaluation and unverifiable permissions.
 
 ### Q-3: What must qualify on other platforms?
 Keep Windows/Linux and hostile same-user replacement outside the macOS acceptance claim until separately specified.
@@ -270,8 +283,8 @@ Until that extension qualifies, release/reacquire stay typed unsupported. A stal
 - **Status:** open
 - **Owner:** @0monish (GH-453 tracker), coordinating the no-flag Host and Core boot owners.
 - **Impact:** T-2 needs a pinned custody decision. The boot references do not prove stable custody, refusal or kernel release.
-- **Check:** Record the approved custody decision before T-2. T-2 later records the owning source and synchronized contention,
-  release and substitution results.
+- **Check:** Record the approved custody and effective-permission decisions before T-2.
+  T-2 records the owning source and permission, contention, release and substitution results.
 
 ### B-3: GH-524 release contract needs a separate joint amendment
 - **Status:** open
