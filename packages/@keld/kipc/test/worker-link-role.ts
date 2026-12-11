@@ -19,6 +19,7 @@ import {
   ECHO_CHANNEL,
   FrameKind,
   LIFECYCLE_CHANNEL,
+  MAX_FRAME_LEN,
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_LINK_CONTROL,
   WORKER_LINK_TEST_WORDS,
@@ -1126,6 +1127,31 @@ function stranded(throwing: boolean): () => Promise<void> {
 // Criterion 20: outbound frames reach the host in send order.
 async function outboundOrder(): Promise<void> {
   const { link, control } = await open({}, { holdMessagesUntilBlocking: true });
+  const oversized = new Uint8Array(MAX_FRAME_LEN + 1);
+  const diagnostic =
+    `KELD-IPC-004: frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). ` +
+    "Shrink the payload to fit one frame. App-link has no bulk transport.";
+  const sends = [
+    ["sendEvent", () => link.sendEvent(LIFECYCLE_CHANNEL, oversized)],
+    ["call", () => link.call(LIFECYCLE_CHANNEL, oversized, 1_000)],
+    [
+      "callBlocking",
+      () => link.callBlocking(LIFECYCLE_CHANNEL, oversized, 1_000),
+    ],
+  ] as const;
+  // The host still expects e1 as its first frame after HELLO.
+  for (const [name, send] of sends) {
+    let correctRefusal = false;
+    try {
+      await send();
+    } catch (error) {
+      correctRefusal =
+        isCallError(error) &&
+        error.code === "KELD-IPC-004" &&
+        error.message === diagnostic;
+    }
+    report(`oversized-${name}`, correctRefusal);
+  }
   const wBytes = word(control, WORKER_LINK_CONTROL.W_BYTES);
   const wRecs = word(control, WORKER_LINK_CONTROL.W_RECS);
   link.sendEvent(LIFECYCLE_CHANNEL, text("e1"));

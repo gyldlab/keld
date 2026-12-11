@@ -18,8 +18,23 @@ export const UNSUPPORTED_MEMBER_CODE = "KELD-COMPAT-013";
 /** The gyldlab/keld issue that owns a member's implementation, as `GH-<n>`. */
 export type TrackingIssue = `GH-${number}`;
 
+/** The canonical positive-decimal GitHub issue form accepted by the public error guard. */
+function isTrackingIssue(value: unknown): value is TrackingIssue {
+  return typeof value === "string" && /^GH-[1-9][0-9]*$/.test(value);
+}
+
 /** How the refused member is reached, which decides the sentence in the message. */
 export type UnsupportedKind = "method" | "promise" | "property" | "constructor";
+
+/** Runtime predicate for the closed `kind` field accepted by the public error guard. */
+function isUnsupportedKind(value: unknown): value is UnsupportedKind {
+  return (
+    value === "method" ||
+    value === "promise" ||
+    value === "property" ||
+    value === "constructor"
+  );
+}
 
 function describe(kind: UnsupportedKind, member: string): string {
   switch (kind) {
@@ -42,6 +57,11 @@ export class UnsupportedMemberError extends Error {
   readonly kind: UnsupportedKind;
 
   constructor(kind: UnsupportedKind, member: string, ticket: TrackingIssue) {
+    if (!isTrackingIssue(ticket)) {
+      throw new TypeError(
+        "Tracking issue must be a positive decimal GH issue ID",
+      );
+    }
     super(
       `${UNSUPPORTED_MEMBER_CODE}: ${describe(kind, member)} is not implemented by @keld/electron yet; it is tracked on gyldlab/keld#${ticket.slice(3)}. Follow that issue for the first supported release and guard or remove this call site until then: the binding exists so the module links, and a silent stub is forbidden.`,
     );
@@ -68,17 +88,11 @@ export function isUnsupportedMemberError(
   if (
     code !== UNSUPPORTED_MEMBER_CODE ||
     typeof member !== "string" ||
-    typeof ticket !== "string"
-  ) {
+    !isTrackingIssue(ticket)
+  )
     return false;
-  }
   const { kind } = value as Error & { kind?: unknown };
-  return (
-    kind === "method" ||
-    kind === "promise" ||
-    kind === "property" ||
-    kind === "constructor"
-  );
+  return isUnsupportedKind(kind);
 }
 
 /** Throws the refusal for a synchronous member, a property read or a constructor. */
@@ -140,9 +154,9 @@ export function writableProperty<T extends TrackingIssue>(
  * that never returns normally, and a property has no readable value.
  */
 export type UnsupportedSurface<T extends Record<string, UnsupportedMember>> = {
-  readonly [K in keyof T]: T[K]["kind"] extends "promise"
+  readonly [K in keyof T]: NonNullable<T[K]>["kind"] extends "promise"
     ? (...args: unknown[]) => Promise<never>
-    : T[K]["kind"] extends "method"
+    : NonNullable<T[K]>["kind"] extends "method"
       ? (...args: unknown[]) => never
       : never;
 };

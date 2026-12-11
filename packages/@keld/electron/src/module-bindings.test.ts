@@ -12,7 +12,7 @@
  * interface checks do not qualify native menu installation or interaction.
  *
  * The remaining cases hold the spec's other criteria
- * (`docs/specs/gh565-link-time-electron-bindings.md` §3): default-export parity, zero
+ * (`docs/specs/gh565-link-time-electron-bindings/contract.md` §3): default-export parity, zero
  * Host traffic while every member is touched (`fixtures/bindings_no_link.ts`), and the
  * typed `KELD-COMPAT-013` refusal of unimplemented members with their documented return
  * kind. GH-478's async dialogs and GH-564's sync Message reject invalid arity before Host traffic;
@@ -34,10 +34,9 @@ import { pathToFileURL } from "node:url";
 import * as electron from "./index";
 import {
   isUnsupportedMemberError,
-  UnsupportedMemberError,
-  UNSUPPORTED_MEMBER_CODE,
+  type TrackingIssue,
   type UnsupportedKind,
-} from "./unsupported.ts";
+} from "./index";
 
 /** The facade entry Electron code imports, as a specifier any directory can resolve. */
 const INDEX_URL = pathToFileURL(join(import.meta.dir, "index.ts")).href;
@@ -75,7 +74,12 @@ const IMPLEMENTED_DIALOG_MEMBERS = new Set([
   "showMessageBoxSync",
 ]);
 
-type MemberKind = "method" | "promise" | "property" | "writableProperty";
+const IS_MACOS = process.platform === "darwin";
+const IS_LINUX = process.platform === "linux";
+const IS_WINDOWS = process.platform === "win32";
+
+type MemberKind =
+  "method" | "promise" | "property" | "writableProperty" | "undefined";
 
 interface BindingOracle {
   /** Corpus operation prefix (`<prefix>.binding.named-import`). */
@@ -90,7 +94,6 @@ interface BindingOracle {
   readonly members: Readonly<
     Record<string, readonly [MemberKind, `GH-${number}`]>
   >;
-  /** Additional instance members when the main table lists a class's statics. */
   readonly prototypeMembers?: Readonly<
     Record<string, readonly [MemberKind, `GH-${number}`]>
   >;
@@ -110,9 +113,8 @@ const ORACLE: readonly BindingOracle[] = [
       buildFromTemplate: ["method", "GH-480"],
       setApplicationMenu: ["method", "GH-480"],
       getApplicationMenu: ["method", "GH-556"],
-      sendActionToFirstResponder: ["method", "GH-476"],
+      sendActionToFirstResponder: [IS_MACOS ? "method" : "undefined", "GH-476"],
     },
-    // GH480 M1: a locally constructed Menu exposes its authoritative item graph.
     prototypeMembers: { items: ["property", "GH-480"] },
   },
   {
@@ -128,8 +130,12 @@ const ORACLE: readonly BindingOracle[] = [
       openExternal: ["promise", "GH-479"],
       trashItem: ["promise", "GH-479"],
       beep: ["method", "GH-479"],
-      writeShortcutLink: ["method", "GH-482"],
-      readShortcutLink: ["method", "GH-482"],
+      ...(IS_WINDOWS
+        ? {
+            writeShortcutLink: ["method", "GH-482"] as const,
+            readShortcutLink: ["method", "GH-482"] as const,
+          }
+        : {}),
     },
   },
   {
@@ -176,10 +182,18 @@ const ORACLE: readonly BindingOracle[] = [
       getAllDisplays: ["method", "GH-481"],
       getDisplayNearestPoint: ["method", "GH-558"],
       getDisplayMatching: ["method", "GH-558"],
-      screenToDipPoint: ["method", "GH-558"],
-      dipToScreenPoint: ["method", "GH-558"],
-      screenToDipRect: ["method", "GH-558"],
-      dipToScreenRect: ["method", "GH-558"],
+      ...(!IS_MACOS
+        ? {
+            screenToDipPoint: ["method", "GH-558"] as const,
+            dipToScreenPoint: ["method", "GH-558"] as const,
+          }
+        : {}),
+      ...(IS_WINDOWS
+        ? {
+            screenToDipRect: ["method", "GH-558"] as const,
+            dipToScreenRect: ["method", "GH-558"] as const,
+          }
+        : {}),
       on: ["method", "GH-558"],
       once: ["method", "GH-558"],
       off: ["method", "GH-558"],
@@ -216,7 +230,7 @@ const ORACLE: readonly BindingOracle[] = [
       write: ["promise", "GH-559"],
       has: ["promise", "GH-476"],
       clear: ["method", "GH-476"],
-      selection: ["property", "GH-476"],
+      ...(IS_LINUX ? { selection: ["property", "GH-476"] as const } : {}),
     },
   },
   {
@@ -228,7 +242,9 @@ const ORACLE: readonly BindingOracle[] = [
     target: "own",
     members: {
       createEmpty: ["method", "GH-476"],
-      createThumbnailFromPath: ["promise", "GH-476"],
+      ...(!IS_LINUX
+        ? { createThumbnailFromPath: ["promise", "GH-476"] as const }
+        : {}),
       createFromPath: ["method", "GH-476"],
       createFromBitmap: ["method", "GH-476"],
       createFromBuffer: ["method", "GH-476"],
@@ -252,7 +268,9 @@ const ORACLE: readonly BindingOracle[] = [
       shouldUseInvertedColorScheme: ["property", "GH-558"],
       inForcedColorsMode: ["property", "GH-558"],
       prefersReducedTransparency: ["property", "GH-558"],
-      shouldDifferentiateWithoutColor: ["property", "GH-558"],
+      ...(IS_MACOS
+        ? { shouldDifferentiateWithoutColor: ["property", "GH-558"] as const }
+        : {}),
       on: ["method", "GH-558"],
       once: ["method", "GH-558"],
       off: ["method", "GH-558"],
@@ -333,7 +351,7 @@ function receiver(oracle: BindingOracle): object {
   const binding = member(electron, oracle.name);
   return oracle.target === "prototype"
     ? (Reflect.construct(binding as new (items: object) => object, [
-        {},
+        { "text/plain": "x" },
       ]) as object)
     : (binding as object);
 }
@@ -368,7 +386,7 @@ interface ExpectedRefusal {
 function expectRefusal(caught: unknown, expected: ExpectedRefusal): void {
   expect(isUnsupportedMemberError(caught)).toBe(true);
   if (!isUnsupportedMemberError(caught)) return;
-  expect(caught).toBeInstanceOf(UnsupportedMemberError);
+  expect(caught).toBeInstanceOf(electron.UnsupportedMemberError);
   expect(caught.name).toBe("UnsupportedMemberError");
   expect(caught.code).toBe("KELD-COMPAT-013");
   expect(caught.kind).toBe(expected.kind);
@@ -451,24 +469,6 @@ describe("link (electron-main-bindings-v1 cells)", () => {
 });
 
 describe("module evaluation and refusals open no app link", () => {
-  test("a deferred Host attempt after member promises settle is observed", () => {
-    const child = Bun.spawnSync({
-      cmd: [process.execPath, "./bindings_no_link.ts"],
-      cwd: fixtures,
-      env: {
-        ...process.env,
-        KELD_APP_LINK: `1#${"ab".repeat(32)}`,
-        KELD_GH565_DEFERRED_CONNECT_CONTROL: "1",
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: PROBE_KILL_MS,
-    });
-    expect(child.stderr.toString()).toBe("");
-    expect(child.exitCode).toBe(1);
-    expect(child.stdout.toString()).toContain("GH565_NO_LINK connect=1 ");
-  });
-
   test("touching every member of the nine bindings calls LifecycleLink.connect zero times", () => {
     let touched = 0;
     let threw = 0;
@@ -484,7 +484,11 @@ describe("module evaluation and refusals open no app link", () => {
           !(oracle.name === "dialog" && IMPLEMENTED_DIALOG_MEMBERS.has(name))
         )
           rejected += 1;
-        else threw += 1;
+        else if (kind !== "undefined") threw += 1;
+        if (kind === "writableProperty") {
+          touched += 1;
+          threw += 1;
+        }
       }
       if (oracle.construct) {
         touched += 1;
@@ -494,11 +498,7 @@ describe("module evaluation and refusals open no app link", () => {
     const child = Bun.spawnSync({
       cmd: [process.execPath, "./bindings_no_link.ts"],
       cwd: fixtures,
-      env: {
-        ...process.env,
-        KELD_APP_LINK: `1#${"ab".repeat(32)}`,
-        KELD_GH565_DEFERRED_CONNECT_CONTROL: "0",
-      },
+      env: { ...process.env, KELD_APP_LINK: `1#${"ab".repeat(32)}` },
       stdout: "pipe",
       stderr: "pipe",
       timeout: PROBE_KILL_MS,
@@ -508,6 +508,60 @@ describe("module evaluation and refusals open no app link", () => {
     expect(child.stdout.toString()).toBe(
       `GH565_NO_LINK connect=0 touched=${touched} threw=${threw} rejected=${rejected}\n`,
     );
+  });
+
+  test("negative control: a Host connection before facade import is observed", () => {
+    const child = Bun.spawnSync({
+      cmd: [process.execPath, "./bindings_no_link.ts"],
+      cwd: fixtures,
+      env: {
+        ...process.env,
+        KELD_APP_LINK: `1#${"ab".repeat(32)}`,
+        KELD_GH565_IMPORT_CONNECT_CONTROL: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: PROBE_KILL_MS,
+    });
+    expect(child.stderr.toString()).toBe("");
+    expect(child.exitCode).toBe(1);
+    expect(child.stdout.toString()).toContain("GH565_NO_LINK connect=1 ");
+  });
+
+  test("negative control: app.whenReady from a refusal path is observed", () => {
+    const child = Bun.spawnSync({
+      cmd: [process.execPath, "./bindings_no_link.ts"],
+      cwd: fixtures,
+      env: {
+        ...process.env,
+        KELD_APP_LINK: `1#${"ab".repeat(32)}`,
+        KELD_GH565_REFUSAL_CONNECT_CONTROL: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: PROBE_KILL_MS,
+    });
+    expect(child.stderr.toString()).toBe("");
+    expect(child.exitCode).toBe(1);
+    expect(child.stdout.toString()).toContain("GH565_NO_LINK connect=1 ");
+  });
+
+  test("negative control: a deferred Host connection is observed after member Promises settle", () => {
+    const child = Bun.spawnSync({
+      cmd: [process.execPath, "./bindings_no_link.ts"],
+      cwd: fixtures,
+      env: {
+        ...process.env,
+        KELD_APP_LINK: `1#${"ab".repeat(32)}`,
+        KELD_GH565_DEFERRED_CONNECT_CONTROL: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: PROBE_KILL_MS,
+    });
+    expect(child.stderr.toString()).toBe("");
+    expect(child.exitCode).toBe(1);
+    expect(child.stdout.toString()).toContain("GH565_NO_LINK connect=1 ");
   });
 });
 
@@ -594,6 +648,13 @@ describe("unimplemented members refuse and implemented dialogs validate arity", 
             expectRefusal(caught, { kind: "property", member: path, ticket });
           });
           break;
+        case "undefined":
+          test(`${path} stays an own undefined member on this platform`, () => {
+            const self = receiver(oracle);
+            expect(Object.prototype.hasOwnProperty.call(self, name)).toBe(true);
+            expect(Reflect.get(self, name)).toBeUndefined();
+          });
+          break;
         case "writableProperty":
           test(`reading and assigning ${path} both throw the typed refusal naming ${ticket}`, () => {
             const self = receiver(oracle);
@@ -658,6 +719,61 @@ describe("census: each binding exposes exactly the pinned page's members (spec �
   }
 });
 
+describe("native platform absences", () => {
+  test("Menu.sendActionToFirstResponder preserves its own static descriptor", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(
+      electron.Menu,
+      "sendActionToFirstResponder",
+    );
+    expect(descriptor).toEqual({
+      value: IS_MACOS ? expect.any(Function) : undefined,
+      writable: true,
+      configurable: true,
+      enumerable: false,
+    });
+    if (IS_MACOS) {
+      expect(() => Reflect.construct(Object, [], descriptor!.value)).toThrow(
+        TypeError,
+      );
+    }
+  });
+
+  test("members absent in upstream Electron have no own key and read as undefined", () => {
+    const omitted: Record<string, Record<string, readonly string[]>> = {
+      darwin: {
+        clipboard: ["selection"],
+        shell: ["writeShortcutLink", "readShortcutLink"],
+        screen: [
+          "screenToDipPoint",
+          "dipToScreenPoint",
+          "screenToDipRect",
+          "dipToScreenRect",
+        ],
+      },
+      linux: {
+        shell: ["writeShortcutLink", "readShortcutLink"],
+        screen: ["screenToDipRect", "dipToScreenRect"],
+        nativeImage: ["createThumbnailFromPath"],
+        nativeTheme: ["shouldDifferentiateWithoutColor"],
+      },
+      win32: {
+        clipboard: ["selection"],
+        nativeTheme: ["shouldDifferentiateWithoutColor"],
+      },
+    };
+    const absent = omitted[process.platform];
+    expect(absent).toBeDefined();
+    for (const [bindingName, members] of Object.entries(absent ?? {})) {
+      const binding = member(electron, bindingName) as object;
+      for (const name of members) {
+        expect(Object.prototype.hasOwnProperty.call(binding, name)).toBe(false);
+        expect(() => Reflect.get(binding, name)).not.toThrow();
+        expect(Reflect.get(binding, name)).toBeUndefined();
+      }
+    }
+  });
+});
+
 describe("constructors", () => {
   test("new Menu() throws the typed refusal naming GH-556", () => {
     const caught = thrownBy(() => new electron.Menu());
@@ -668,9 +784,7 @@ describe("constructors", () => {
     });
   });
 
-  test("new ClipboardItem({}) and a MIME-keyed record construct instances whose payload members refuse naming GH-559", async () => {
-    const empty = new electron.ClipboardItem({});
-    expect(empty).toBeInstanceOf(electron.ClipboardItem);
+  test("nonempty MIME-keyed ClipboardItem constructs; payload members still refuse naming GH-559", async () => {
     const item = new electron.ClipboardItem({
       "text/plain": "hello",
       "text/html": "<b>hello</b>",
@@ -689,38 +803,155 @@ describe("constructors", () => {
     });
   });
 
-  test("new ClipboardItem() without a MIME-keyed record is a TypeError, as Electron's argument check", () => {
+  test("ClipboardItem rejects missing, array, empty, inherited-only and symbol-only records", () => {
     const Loose = electron.ClipboardItem as unknown as new (
       ...args: unknown[]
     ) => unknown;
+    const inherited = Object.create({ "text/plain": "inherited" });
+    const symbolOnly = { [Symbol("text/plain")]: "x" };
+    const nonenumerable = Object.defineProperty({}, "text/plain", {
+      value: "x",
+    });
+    for (const invalid of [
+      undefined,
+      null,
+      "text/plain",
+      7,
+      [],
+      ["text/plain"],
+      {},
+      inherited,
+      symbolOnly,
+      nonenumerable,
+    ]) {
+      expect(() => new Loose(invalid)).toThrow(TypeError);
+    }
     expect(() => new Loose()).toThrow(TypeError);
-    expect(() => new Loose(null)).toThrow(TypeError);
-    expect(() => new Loose("text/plain")).toThrow(TypeError);
+  });
+
+  test("ClipboardItem snapshots enumerable payload getters once and propagates their errors", () => {
+    const Loose = electron.ClipboardItem as unknown as new (
+      ...args: unknown[]
+    ) => unknown;
+    let calls = 0;
+    const good = Object.defineProperty({}, "text/plain", {
+      enumerable: true,
+      get() {
+        calls += 1;
+        return "hello";
+      },
+    });
+    expect(new Loose(good)).toBeInstanceOf(electron.ClipboardItem);
+    expect(calls).toBe(1);
+    const sentinel = new Error("payload getter failed");
+    const bad = Object.defineProperty({}, "text/plain", {
+      enumerable: true,
+      get() {
+        throw sentinel;
+      },
+    });
+    expect(() => new Loose(bad)).toThrow(sentinel);
   });
 });
 
 describe("UnsupportedMemberError classification", () => {
+  test("UnsupportedMemberError rejects noncanonical issue IDs accepted by the broad template type", () => {
+    const invalidTickets: readonly TrackingIssue[] = [
+      "GH-0",
+      "GH-5.2",
+      "GH--1",
+    ];
+    for (const ticket of invalidTickets) {
+      expect(
+        () =>
+          new electron.UnsupportedMemberError(
+            "method",
+            "shell.openExternal",
+            ticket,
+          ),
+      ).toThrow(TypeError);
+    }
+    expect(
+      isUnsupportedMemberError(
+        new electron.UnsupportedMemberError(
+          "property",
+          "session.defaultSession",
+          "GH-553",
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  test("isUnsupportedMemberError rejects missing or invalid refusal kinds", () => {
+    const fields = {
+      code: electron.UNSUPPORTED_MEMBER_CODE,
+      member: "session.defaultSession",
+      ticket: "GH-553",
+    };
+
+    expect(
+      isUnsupportedMemberError(Object.assign(new Error("diagnostic"), fields)),
+    ).toBe(false);
+    expect(
+      isUnsupportedMemberError(
+        Object.assign(new Error("diagnostic"), fields, { kind: "invalid" }),
+      ),
+    ).toBe(false);
+    expect(
+      isUnsupportedMemberError(
+        Object.assign(new Error("diagnostic"), fields, {
+          kind: "property",
+          member: 7,
+        }),
+      ),
+    ).toBe(false);
+
+    for (const kind of [
+      "method",
+      "promise",
+      "property",
+      "constructor",
+    ] as const) {
+      expect(
+        isUnsupportedMemberError(
+          Object.assign(new Error("diagnostic"), fields, { kind }),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  test("isUnsupportedMemberError requires a canonical GH issue ticket", () => {
+    const fields = {
+      code: electron.UNSUPPORTED_MEMBER_CODE,
+      kind: "property",
+      member: "session.defaultSession",
+    };
+    for (const ticket of [
+      "not-an-issue",
+      "GH-",
+      "GH-0",
+      "GH-01",
+      "GH-5.2",
+      "GH-553\n",
+    ]) {
+      expect(
+        isUnsupportedMemberError(
+          Object.assign(new Error("diagnostic"), fields, { ticket }),
+        ),
+      ).toBe(false);
+    }
+    for (const ticket of ["GH-1", "GH-553"]) {
+      expect(
+        isUnsupportedMemberError(
+          Object.assign(new Error("diagnostic"), fields, { ticket }),
+        ),
+      ).toBe(true);
+    }
+  });
+
   test("isUnsupportedMemberError accepts only a KELD-COMPAT-013 refusal", () => {
     const refusal = thrownBy(() => electron.shell.beep());
     expect(isUnsupportedMemberError(refusal)).toBe(true);
-    const fields = {
-      code: UNSUPPORTED_MEMBER_CODE,
-      member: "shell.beep",
-      ticket: "GH-565",
-    };
-    expect(isUnsupportedMemberError(Object.assign(new Error(), fields))).toBe(
-      false,
-    );
-    expect(
-      isUnsupportedMemberError(
-        Object.assign(new Error(), fields, { kind: "unknown" }),
-      ),
-    ).toBe(false);
-    for (const kind of ["method", "promise", "property", "constructor"]) {
-      expect(
-        isUnsupportedMemberError(Object.assign(new Error(), fields, { kind })),
-      ).toBe(true);
-    }
     expect(
       isUnsupportedMemberError(new Error("KELD-COMPAT-013: not typed")),
     ).toBe(false);
@@ -730,8 +961,10 @@ describe("UnsupportedMemberError classification", () => {
       ),
     ).toBe(false);
     let kindReads = 0;
-    const otherError = Object.assign(new Error("other"), fields, {
+    const otherError = Object.assign(new Error("other"), {
       code: "KELD-COMPAT-012",
+      member: "shell.beep",
+      ticket: "GH-565",
     });
     Object.defineProperty(otherError, "kind", {
       get() {
@@ -742,6 +975,6 @@ describe("UnsupportedMemberError classification", () => {
     expect(isUnsupportedMemberError(otherError)).toBe(false);
     expect(kindReads).toBe(0);
     expect(isUnsupportedMemberError(undefined)).toBe(false);
-    expect(UNSUPPORTED_MEMBER_CODE).toBe("KELD-COMPAT-013");
+    expect(electron.UNSUPPORTED_MEMBER_CODE).toBe("KELD-COMPAT-013");
   });
 });

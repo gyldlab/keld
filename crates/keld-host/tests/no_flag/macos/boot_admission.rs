@@ -2,11 +2,11 @@ use crate::support::EVENT_DEADLINE;
 use crate::support::TITLE;
 use crate::support::admission::{NativeAbsenceWatcher, PolicyReadFault};
 use crate::support::control::wait_child_output;
-use crate::support::control::wait_child_output_observing;
+use crate::support::control::{ReapOnDrop, observe_owned_stopped_child};
 use crate::support::dev_cycle::ShippingLaunchCleanup;
 use crate::support::invalid_stage::{InvalidBoot, InvalidPolicy};
 use crate::support::native_window::native_windows;
-use crate::support::process::{await_process_state, process_exists, session_dirs_for};
+use crate::support::process::{SessionDirCensus, await_process_state, process_exists};
 use crate::support::product::ProductFixture;
 use std::fs;
 use std::io::Write;
@@ -161,6 +161,7 @@ fn invalid_dev_lease_contract_fails_before_app_resources() {
         ("stdin-v1", "requires the CLI-owned pipe reader"),
     ] {
         let stage = fixture.stage();
+        let sessions = SessionDirCensus::before_launch();
         let child = Command::new(stage.host())
             .env("KELD_DEV_LEASE", value)
             .stdin(Stdio::null())
@@ -176,7 +177,7 @@ fn invalid_dev_lease_contract_fails_before_app_resources() {
         assert!(stderr.contains(expected), "{stderr}");
         assert_eq!(native_windows(pid, TITLE), [] as [u32; 0]);
         assert!(
-            session_dirs_for(pid).is_empty(),
+            sessions.dirs_for(pid).is_empty(),
             "invalid lease created an app-link session"
         );
     }
@@ -294,24 +295,23 @@ pub(crate) fn assert_invalid_stage_is_resource_free(
     } else {
         command.env_remove("KELD_DEV_LEASE");
     }
-    // The suspended shell can panic during state/census setup. Install its
-    // kill-and-reap owner before any assertion or another process spawn.
-    let mut host_owner =
-        ShippingLaunchCleanup::new(command.spawn().expect("start suspended invalid host"));
+    let sessions = SessionDirCensus::before_launch();
+    let roots = sessions
+        .watcher_roots()
+        .expect("represent exact census roots in watcher arguments");
+    let mut child = ReapOnDrop(command.spawn().expect("start suspended invalid host"));
     // Retain the valid lease writer until the real host has exited. Legacy
     // callers still select the lease-less invalid-stage path above.
-    let child = host_owner.cli.as_mut().expect("suspended host owner");
-    let _dev_lease = child.stdin.take();
-    let host_pid = child.id();
+    let _dev_lease = child.0.stdin.take();
+    let host_pid = child.0.id();
     await_process_state(host_pid, 'T');
-    // The watcher is a second independent process: its owner must also be
-    // installed before the waiting callback can panic.
-    let mut native_owner = ShippingLaunchCleanup::new(watcher.spawn(host_pid));
+    let baseline = sessions
+        .watcher_baseline(host_pid)
+        .expect("prelaunch session baseline exceeds watcher argument budget");
+    let native = watcher.spawn(host_pid, &roots, baseline);
     let mut forbidden_control = false;
-    let output = wait_child_output_observing(
-        host_owner.cli.take().expect("retained suspended host"),
-        EVENT_DEADLINE,
-        || match listener.accept() {
+    let (output, native_output) =
+        observe_owned_stopped_child(child, native, EVENT_DEADLINE, || match listener.accept() {
             Ok((mut stream, _)) => {
                 forbidden_control = true;
                 stream
@@ -320,28 +320,20 @@ pub(crate) fn assert_invalid_stage_is_resource_free(
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(error) => panic!("inspect invalid-stage control: {error}"),
-        },
-    );
+        });
     assert!(!forbidden_control, "{case}: Bun entered before preflight");
     assert!(
         !output.status.success(),
         "{case}: invalid boot became success"
     );
-    let native_output = wait_child_output(
-        native_owner
-            .cli
-            .take()
-            .expect("retained native absence watcher"),
-        EVENT_DEADLINE,
-    );
-    assert!(
-        native_output.status.success(),
-        "{case}: watcher failed: {native_output:?}"
-    );
+    // Native samples can miss activity between observations. The host ledger
+    // covers its instrumented startup points, not every native resource:
+    // Guardian bootstrap attempts, completed guarded-primary registration,
+    // and initial renderer window creation attempts.
     let observations = String::from_utf8(native_output.stdout).expect("watcher output UTF-8");
     assert_eq!(
         observations, "READY\nDONE\n",
-        "{case}: transient resource: {observations}"
+        "{case}: resource observed by native sampler: {observations}"
     );
     let stderr = std::str::from_utf8(&output.stderr).expect("typed stderr UTF-8");
     assert!(stderr.contains(expected_code), "{case}: {stderr}");
@@ -361,7 +353,7 @@ pub(crate) fn assert_invalid_stage_is_resource_free(
         "{case}: Bun reached the control observer"
     );
     assert!(
-        session_dirs_for(host_pid).is_empty(),
+        sessions.dirs_for(host_pid).is_empty(),
         "{case}: app-link directory remains"
     );
     let _ = fs::remove_file(control_path);
