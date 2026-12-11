@@ -52,6 +52,10 @@ pub use self::launch_facts::{
 #[cfg(target_os = "macos")]
 mod macos_installed;
 #[cfg(target_os = "macos")]
+mod macos_main_presentation;
+#[cfg(target_os = "macos")]
+mod native_terminal_cleanup;
+#[cfg(target_os = "macos")]
 mod macos_profile_selection;
 #[cfg(target_os = "macos")]
 pub use self::macos_installed::{MacLocalGuardianFacts, MacLocalIntegrityPins};
@@ -2961,7 +2965,14 @@ fn run_app(
         .as_ref()
         .map(|session| menu_router::MenuMainOwner::new(main_thread, Arc::clone(session)));
     let presentation_router = router.handle();
-    let mut presentation_unproved = None;
+    // Transfer the actual presentation owners only after startup succeeds.
+    // No new sender or native handle is cloned by the aggregate.
+    let mut presentation = macos_main_presentation::MacMainPresentationOwners {
+        auth: presentation_owner,
+        dialog: dialog_presentation,
+        menu: menu_presentation,
+        first_failure: None,
+    };
     let mut retains_main_custody = false;
     let window_result = engine.run_app_until_quit_with_main_owner(
         window_commands_rx,
@@ -2969,59 +2980,14 @@ fn run_app(
         primary_view,
         ready_trigger,
         &mut |main_thread, anchor, dialog_parent, request_close, stopping| {
-            if let Err(error) = presentation_router.window_main_owner_stopping(stopping) {
-                let detail = error.to_string();
-                presentation_unproved.get_or_insert(error);
-                return Err(WvError::EventLoop(detail));
-            }
-            let stop_scope = presentation_router.prepare_auth_presentation_drive(stopping);
-            let (auth_drained, auth_deadline) =
-                match presentation_owner.drive(main_thread, &mut |_| anchor(), stop_scope) {
-                    keld_native::auth::AsMainProgress::Pending { next_deadline } => {
-                        (false, next_deadline)
-                    }
-                    keld_native::auth::AsMainProgress::Drained => (true, None),
-                    keld_native::auth::AsMainProgress::Unproved { fault, .. } => {
-                        presentation_unproved.get_or_insert_with(|| {
-                            app_detail("auth presentation custody", format!("{fault:?}"))
-                        });
-                        return Err(WvError::EventLoop(format!(
-                            "native presentation custody unproved: {fault:?}"
-                        )));
-                    }
-                };
-            let (dialog_drained, dialog_deadline) = if let Some(dialog) = &mut dialog_presentation {
-                dialog
-                    .drive(main_thread, dialog_parent, stopping)
-                    .map_err(|error| {
-                        let detail = error.to_string();
-                        presentation_unproved.get_or_insert(error);
-                        WvError::EventLoop(detail)
-                    })?
-            } else {
-                (true, None)
-            };
-            if let Some(menu) = &mut menu_presentation {
-                let menu_close: &mut keld_native::menu::macos::MenuCloseRequest<'_> =
-                    &mut |window| {
-                        request_close(window).map_err(|_| IpcError::Protocol {
-                            detail: "menu Close requires the current registry-owned focused window",
-                        })
-                    };
-                menu.drive(&presentation_router, menu_close, stopping)
-                    .map_err(|error| {
-                        let detail = error.to_string();
-                        presentation_unproved.get_or_insert(error);
-                        WvError::EventLoop(detail)
-                    })?;
-            }
-            Ok((
-                auth_drained && dialog_drained,
-                match (auth_deadline, dialog_deadline) {
-                    (Some(auth), Some(dialog)) => Some(auth.min(dialog)),
-                    (auth, dialog) => auth.or(dialog),
-                },
-            ))
+            presentation.drive(
+                &presentation_router,
+                main_thread,
+                anchor,
+                dialog_parent,
+                request_close,
+                stopping,
+            )
         },
         (&mut retains_main_custody, || {
             if ready_trigger == AppReadyTrigger::HostInitialized {
@@ -3029,6 +2995,17 @@ fn run_app(
             }
         }),
     );
+    // Restore the original local owners at the existing return boundary.
+    // Their original declaration scopes preserve the normal drop order.
+    let macos_main_presentation::MacMainPresentationOwners {
+        auth,
+        dialog,
+        menu,
+        first_failure: presentation_unproved,
+    } = presentation;
+    presentation_owner = auth;
+    dialog_presentation = dialog;
+    menu_presentation = menu;
     if retains_main_custody {
         // This is the owned fatal branch, not ordinary view-close intent.
         presentation_router.shutdown.stop_reader();
@@ -3066,36 +3043,15 @@ fn run_app(
     // receiver. Fatal custody above retains the sender and its real native owner.
     drop(dialog_presentation.take());
     finish_guarded_session(guard_snapshot, |_| {
-        drop(window_commands_tx);
-        let event_result = event_coordinator
-            .join()
-            .map_err(|_| app_detail("window event coordinator", "thread panicked"))
-            .and_then(std::convert::identity);
-        let router_result = router.shutdown();
-        let renderer_result = join_renderer_dispatch(renderer_dispatch);
-        let guardian_result = guardian_owner.shutdown();
-
-        match window_result {
-            Err(source @ WvError::Navigate(_)) => {
-                let primary = app_webview_error("initial navigation", &source);
-                Err(collapse_app_failures(
-                    &primary,
-                    [
-                        guardian_result,
-                        renderer_result,
-                        router_result,
-                        event_result,
-                    ],
-                ))
-            }
-            result => collapse_app_results([
-                result.map_err(|source| app_webview_error("macOS app window", &source)),
-                event_result,
-                router_result,
-                renderer_result,
-                guardian_result,
-            ]),
+        let cleanup = native_terminal_cleanup::CoreTailOwners {
+            window_commands: window_commands_tx,
+            coordinator: event_coordinator,
+            router,
+            renderer: renderer_dispatch,
+            guardian: guardian_owner,
         }
+        .run(window_result);
+        native_terminal_cleanup::fold_ordinary_results(cleanup)
     })
     .map_err(HostRunFailure::from)
 }
