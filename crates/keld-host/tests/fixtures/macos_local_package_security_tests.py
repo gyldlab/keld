@@ -160,5 +160,47 @@ class InstalledSelectionTests(unittest.TestCase):
             self.verify()
 
 
+class RefusalDiagnosticTests(unittest.TestCase):
+    """Pure diagnostic oracle regressions; never launch or mutate a package."""
+
+    def test_each_declared_expectation_requires_its_own_complete_line(self):
+        for case, (code, *details) in security.EXPECTED_REFUSALS.items():
+            with self.subTest(case=case):
+                diagnostic = code + " " + "; ".join(details)
+                self.assertEqual(
+                    security.require_expected_refusal(case, "ordinary setup log\n" + diagnostic),
+                    diagnostic,
+                )
+
+    def test_missing_wrong_and_split_diagnostics_are_refused(self):
+        with patch.dict(security.EXPECTED_REFUSALS,
+                        {"example": ("KELD-TEST-001:", "expected stage", "expected detail")}):
+            for stderr in ("ordinary setup log",
+                           "KELD-TEST-002: expected stage; expected detail",
+                           "KELD-TEST-001: expected stage\nexpected detail",
+                           "KELD-TEST-001: another stage; expected detail"):
+                with self.subTest(stderr=stderr):
+                    with self.assertRaises(RuntimeError):
+                        security.require_expected_refusal("example", stderr)
+
+    def test_duplicate_or_conflicting_top_level_diagnostics_are_refused(self):
+        with patch.dict(security.EXPECTED_REFUSALS,
+                        {"example": ("KELD-TEST-001:", "expected stage")}):
+            good = "KELD-TEST-001: expected stage"
+            for stderr in (good + "\n" + good,
+                           "KELD-TEST-002: other stage\n" + good,
+                           good + "\nKELD-TEST-002: other stage"):
+                with self.subTest(stderr=stderr):
+                    with self.assertRaisesRegex(RuntimeError, "exactly one terminal diagnostic"):
+                        security.require_expected_refusal("example", stderr)
+
+    def test_nested_cause_in_one_terminal_line_is_preserved(self):
+        diagnostic = "KELD-TEST-001: expected stage: KELD-TEST-002: nested detail"
+        with patch.dict(security.EXPECTED_REFUSALS,
+                        {"example": ("KELD-TEST-001:", "KELD-TEST-002:", "nested detail")}):
+            self.assertEqual(security.require_expected_refusal("example", diagnostic),
+                             diagnostic)
+
+
 if __name__ == "__main__":
     unittest.main()
