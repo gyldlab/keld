@@ -270,6 +270,10 @@ def verify_retained_entries(destination: Path, entries: list[dict], *, targets: 
         for name in artifacts:
             if native.digest(directory / name) != receipt["artifacts"][name]:
                 raise ValueError("retained artifact changed: " + str(directory / name))
+        # The runner saves and embeds the same canonical invocation record.
+        invocation_path = directory / "invocation.json"
+        if native.digest(invocation_path) != native.json_record_digest(receipt["invocation"]):
+            raise ValueError("retained artifact changed: " + str(invocation_path))
 
 
 def routed_packages(plan: dict, platform: str) -> list[str]:
