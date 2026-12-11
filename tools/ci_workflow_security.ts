@@ -19,6 +19,32 @@ export function checkWindowsMediaOracle(source: Uint8Array): void {
   }
 }
 
+const windowsJustExtractor = "tools/ci_windows_just_unzip.ps1";
+const windowsJustExtractorSha256 =
+  "dbf6f9b0c7b0d133fc3a4fed9d23b26027b8cce8d8322e4475a4e9bb6535e614";
+
+export function checkWindowsJustExtractor(source: Uint8Array): void {
+  const actual = createHash("sha256").update(source).digest("hex");
+  if (actual !== windowsJustExtractorSha256) {
+    fail(
+      "Windows just ZIP extractor changed without updating its reviewed SHA-256 owner.",
+    );
+  }
+}
+
+const windowsJustControls = "tools/ci_windows_just_unzip.test.ps1";
+const windowsJustControlsSha256 =
+  "cfb61a72fc34cb52b7e649575d6b46d83a08a31fa225b76b1a4e08a22bb2cf37";
+
+export function checkWindowsJustControls(source: Uint8Array): void {
+  const actual = createHash("sha256").update(source).digest("hex");
+  if (actual !== windowsJustControlsSha256) {
+    fail(
+      "Windows just ZIP regression controls changed without updating their reviewed SHA-256 owner.",
+    );
+  }
+}
+
 function mapping(value: unknown, label: string): Mapping {
   if (value === null || typeof value !== "object" || Array.isArray(value)
     || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
@@ -450,6 +476,42 @@ export function checkRustToolchainPins(source: string, toolchainToml: string): v
   }
 }
 
+function checkPinnedWindowsJust(steps: Mapping[]): void {
+  const label = "jobs.check pinned native tools";
+  const action = "taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721";
+  const installers = steps.filter(step => typeof step.uses === "string" && actionName(step.uses) === "taiki-e/install-action");
+  if (installers.length !== 2) fail(`${label} requires exactly two reviewed installer routes.`);
+  const windows = "matrix.os == 'windows-latest'";
+  const unix = "matrix.os != 'windows-latest'";
+  for (const [index, condition, tool] of [[0, unix, "nextest@0.9.149,just@1.58.0"], [1, windows, "nextest@0.9.149"]] as const) {
+    const step = installers[index]!;
+    exactKeys(step, ["uses", "if", "with"], label);
+    if (step.uses !== action || step.if !== condition) fail(`${label} must use the exact reviewed complementary routes.`);
+    inputsMatch(mapping(step.with, label), { tool, fallback: "none" }, label);
+  }
+  const verifyNextest = namedStep(steps, "Verify cargo-nextest 0.9.149");
+  exactKeys(verifyNextest, ["name", "shell", "run"], label);
+  if (verifyNextest.shell !== "bash" || verifyNextest.run !== "cargo nextest --version | grep -E '^cargo-nextest 0[.]9[.]149 [(]'") {
+    fail(`${label} must verify the pinned Nextest version.`);
+  }
+  const install = namedStep(steps, "Install pinned Windows just 1.58.0");
+  const verify = namedStep(steps, "Verify installed Windows just 1.58.0");
+  for (const [step, command] of [
+    [install, 'pwsh.exe -NoProfile -NonInteractive -File tools/ci_windows_just_unzip.ps1 -Mode Install -CargoBin "$(cygpath -w "$(dirname "$(type -P cargo)")")"'],
+    [verify, 'pwsh.exe -NoProfile -NonInteractive -File tools/ci_windows_just_unzip.ps1 -Mode Verify -InstalledPath "$(cygpath -w "$(type -P just)")" -CargoBin "$(cygpath -w "$(dirname "$(type -P cargo)")")"'],
+  ] as const) {
+    exactKeys(step, ["name", "if", "shell", "run"], label);
+    if (step.if !== windows || step.shell !== "bash" || step.run !== "set -euo pipefail\n" + command + "\n") {
+      fail(`${label} must execute the reviewed Windows ZIP command.`);
+    }
+  }
+  const ordered = [namedStep(steps, "Ensure cargo bin dir exists"), ...installers, verifyNextest, install, verify, namedStep(steps, "Worktree cache tool provenance test")];
+  const first = steps.indexOf(ordered[0]!);
+  if (ordered.some((step, index) => steps.indexOf(step) !== first + index)) {
+    fail(`${label} must preserve the adjacent installation, verification and consumer sequence.`);
+  }
+}
+
 /** Validate security effects over parsed workflow objects, never YAML line shapes. */
 export function checkWorkflowSecurity(source: string): void {
   if (Buffer.byteLength(source) > 1024 * 1024) fail("workflow exceeds the 1 MiB parsing budget.");
@@ -493,6 +555,9 @@ export function checkWorkflowSecurity(source: string): void {
   checkCodeqlJobs(jobs, stepsByJob);
   checkWebkitgtkAptCache(jobs, stepsByJob);
   checkCargoDenyJob(jobs, stepsByJob);
+  const nativeChecks = stepsByJob.get("check");
+  if (!nativeChecks) fail("the native check job must exist.");
+  checkPinnedWindowsJust(nativeChecks);
   const dependencies = stepsByJob.get("dependency-review");
   if (!dependencies) fail("CodeQL and dependency-review jobs must exist.");
   const changes = stepsByJob.get("changes");
@@ -532,6 +597,8 @@ if (import.meta.main) {
       checkPullRequestTargetWorkflow(readFileSync(resolve(workflowsDir, name), "utf8"), `.github/workflows/${name}`);
     }
     checkWindowsMediaOracle(readFileSync(resolve(root, windowsMediaOracle)));
+    checkWindowsJustExtractor(readFileSync(resolve(root, windowsJustExtractor)));
+    checkWindowsJustControls(readFileSync(resolve(root, windowsJustControls)));
     console.log("CI workflow security semantics ok");
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
