@@ -31,13 +31,14 @@ fn actual_default_deny_quit_body_is_verified_by_real_bun_before_kernel_exit() ->
     let owned = tempfile::Builder::new()
         .prefix("kel89-body-receipt-")
         .tempdir_in("/tmp")?;
+    let census = super::compile_native_window_census(owned.path());
     let mut receipt = QuitBodyReceipt::arm();
     let _ = run_case_with_body_receipt(
         owned.path(),
         repo,
         &cli,
         &host,
-        None,
+        Some(&census),
         &CASES[0],
         Some(&mut receipt),
     )?;
