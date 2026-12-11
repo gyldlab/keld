@@ -184,7 +184,7 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future implementation stays in the existing Core instance-lock/boot owner, GH452 facts and Electron app facade. Preserve profile
 leases, Strict defaults and shared ancestors. No lock-path cleanup or local worktree edits in this documentation batch.
 
-This specification owns GH-453. The grouped draft PR contains six specifications, three engineering notes and sixteen retained fixture/evidence files. No production runtime changes.
+This specification owns GH-453. The grouped draft PR contains six specifications, three engineering notes and seventeen fixture, evidence and regression-test files. No production runtime changes.
 Shared policies, architecture, generated schemas, code and unrelated work remain with their existing owners.
 
 ## 6. Tasks

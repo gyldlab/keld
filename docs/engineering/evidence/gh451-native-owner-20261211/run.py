@@ -11,6 +11,11 @@ root = pathlib.Path(__file__).resolve().parent
 app = root / "GH451Repro.app"
 exe = app / "Contents/MacOS/GH451Repro"
 sender = root / "sender"
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
 def hash_file(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 def call(mode, pid):
@@ -54,26 +59,33 @@ def run(case, output):
                 result["sender_results"].append(first)
                 if first["exit"] != 0 or first["stdout"] != "native_reply -128":
                     raise RuntimeError(f"expected native cancel reply: {first}")
-                assert wait_line(proc,log,"veto_window ") == f"veto_window {window}"
+                require(wait_line(proc,log,"veto_window ") == f"veto_window {window}", "veto window identity changed")
                 wait_line(proc,log,"veto_reply_returned")
                 time.sleep(.5)
                 after=call("census",proc.pid)
                 result["veto_census"]=after
-                assert proc.poll() is None and after["exit"]==0 and window in json.loads(after["stdout"])
-                assert not saved.exists(), "veto must preserve worker custody"
+                require(
+                    proc.poll() is None and after["exit"]==0 and window in json.loads(after["stdout"]),
+                    "veto did not preserve the process and observed window",
+                )
+                require(not saved.exists(), "veto must preserve worker custody")
             final=call("quit",proc.pid)
             result["sender_results"].append(final)
             result["exit_code"]=proc.wait(timeout=15)
             lines=log.read_text().splitlines()
             result["events"]=lines
-            assert final["exit"]==0 and final["stdout"]=="native_reply 0", final
-            assert result["exit_code"]==0
-            assert lines.count("native_request")==(2 if case=="veto" else 1)
-            assert lines.count("modal_service")==lines.count("native_request")
-            assert lines.count("reply_yes")==1
-            assert lines.index("owner_released") < lines.index("worker_joined") < lines.index("reply_yes")
-            assert saved.read_bytes()==b"fixture document saved\n"
-            assert not any(x in lines for x in ("wrong_mode","cleanup_failed","veto_window_missing","bad_ready"))
+            require(final["exit"]==0 and final["stdout"]=="native_reply 0", f"expected native success reply: {final}")
+            require(result["exit_code"]==0, f"fixture exit must be zero: {result['exit_code']}")
+            require(lines.count("native_request")==(2 if case=="veto" else 1), "unexpected native request count")
+            require(lines.count("modal_service")==lines.count("native_request"), "missing or extra modal service")
+            require(lines.count("reply_yes")==1, "expected one affirmative reply")
+            require(
+                all(event in lines for event in ("owner_released", "worker_joined", "reply_yes"))
+                and lines.index("owner_released") < lines.index("worker_joined") < lines.index("reply_yes"),
+                "cleanup must precede affirmative reply",
+            )
+            require(saved.read_bytes()==b"fixture document saved\n", "unexpected saved document bytes")
+            require(not any(x in lines for x in ("wrong_mode","cleanup_failed","veto_window_missing","bad_ready")), "fixture reported a failure event")
             result["saved_sha256"]=hash_file(saved)
             result["state"]="PASS"
     except Exception as e:

@@ -24,6 +24,11 @@ Multiple-window qualification and Windows/Linux native parity remain separate. N
 - FACT: #1603 merged its proposal, not joint adoption of the native mechanism. The draft's Legacy exclusion remains until approved scope changes.
 - FACT: #1581 release restriction covers renderer-declared non-registry native Quit. Keep that restriction until this actual path qualifies.
 - FACT: [Platform evidence](../engineering/gh451-native-owner-platform-evidence-20261211.md) records a reproduced deferred AppKit experiment. It does not qualify production.
+- FACT: [Ordinary lifecycle Quit](https://github.com/gyldlab/keld/blob/a696a41285f8f9dc106c949996daefc14344e3c2/crates/keld-core/src/app_session.rs#L7809-L7842) attempts the reply and ends managed windows before the remaining lifecycle retirement.
+- FACT: [Ordinary main cleanup](https://github.com/gyldlab/keld/blob/a696a41285f8f9dc106c949996daefc14344e3c2/crates/keld-wv/src/wkwebview/mod.rs#L1462-L1524) drains presentation, releases views, retires wake workers and records profile cleanup.
+- FACT: [Profile store cleanup](https://github.com/gyldlab/keld/blob/a696a41285f8f9dc106c949996daefc14344e3c2/crates/keld-wv/src/wkwebview/macos_profile.rs#L367-L394) retains package/profile locks until the engine drops after Core teardown.
+- FACT: [Ordinary Core return boundary](https://github.com/gyldlab/keld/blob/a696a41285f8f9dc106c949996daefc14344e3c2/crates/keld-core/src/app_session.rs#L3058-L3068) invokes the [movable owner tail](https://github.com/gyldlab/keld/blob/a696a41285f8f9dc106c949996daefc14344e3c2/crates/keld-core/src/app_session/native_terminal_cleanup.rs#L34-L61) after proved main custody release.
+These source observations describe ordinary shutdown, not a qualified deferred native transaction.
 
 ## 3. Acceptance criteria
 
@@ -63,7 +68,12 @@ Check a separate committed Exit as a distinct case. The vetoed native request mu
 ### AC-4: Actual cleanup precedes native reply
 - **Given:** The current request has committed through AC-3.
 - **When:** The real main owner retires remaining native and presentation resources after commitment.
-- **Then:** Actual WebView, profile and wake-worker outcomes precede the actual Core tail. The native owner replies affirmatively only after required ownership release and cleanup. Independent native acceptance and natural kernel exit follow.
+- **Then:** The main owner completes required presentation and view release, wake-worker retirement and profile-store cleanup.
+  Permit required managed-window end and other committed lifecycle work before or during that release.
+  Complete main-owner cleanup before the final movable Core owner joins.
+  Retain package/profile lock custody through the last dependent Core work. Observe the required release after that work.
+  The native owner replies affirmatively only after all approved pre-reply obligations complete.
+  Independent native acceptance and natural kernel exit follow.
 - **Negative control:**
   - **Single fault:** Report completed cleanup before an actual worker joins.
   - **At-risk precondition:** One real owned cleanup worker remains held.
@@ -130,11 +140,23 @@ If selected presentation and registry custody overlap, Q-1 and Q-2 must resolve 
 
 ### D-4: Actual Core tail and OS completion
 
-Use the existing single terminal coordinator. Move actual movable cleanup owners
-only after the main owner proves release. Preserve command, coordinator, router,
-renderer and Guardian retirement order. Keep the required Guard, profile and
-verified-origin custody through their last dependent work. Do not treat joining
-one worker or writing one frame as full cleanup. Observe every actual result.
+Use the existing single terminal coordinator. Distinguish the committed lifecycle tail from the final movable-owner tail.
+The former includes the app reply, managed-window end and link retirement. It can enable main-owner release.
+Do not wait for all main resources to release before their required lifecycle work can run.
+After proved presentation release and required main-owner cleanup, retire the final movable Core owners in their existing order.
+Preserve command, coordinator, router, renderer and Guardian retirement order.
+
+The ordinary WebView owner drops views, retires wake workers and cleans the profile store before that final tail.
+Profile-store cleanup is not package/profile lock release. Retain the profile locks through dependent Core teardown.
+Keep required Guard and verified-origin custody through their last dependent work.
+Then complete the remaining approved main-owner releases before affirmative reply.
+Q-2 must identify which custody must survive until natural process exit.
+Do not count process-exit-only release as a completed pre-reply obligation.
+Do not wait for natural exit before the native reply.
+
+Trace each release prerequisite through the actual owners before integrating the deferred path.
+Resolve any ordering cycle within the existing lifecycle owner. Keep the native path unavailable until Q-2 qualifies.
+Do not treat joining one worker or writing one frame as full cleanup. Observe every actual result.
 
 The retained native main owner services the actual modal loop while cleanup
 is pending. It issues one native result for the original deferred request.
@@ -164,6 +186,7 @@ production release or branch protection change. No duplicate lifecycle owner.
 ### T-1: Adopt the exact owner amendment
 - **Blocked by:** Q-1, Q-2, B-1
 - Reconcile #1432, #1603 and #1581. Record exact joint approval and updated scope.
+- Approve the actual main-release dependencies, final Core join order and retained profile-lock lifetime under Q-2.
 
 ### T-2: Integrate the actual native main owner
 - **Blocked by:** T-1
@@ -176,6 +199,9 @@ production release or branch protection change. No duplicate lifecycle owner.
 ### T-4: Qualify the integrated transaction
 - **Blocked by:** T-2, T-3
 - Use the real Host and application. Complete AC-1 through AC-5. Review the exact final diff independently.
+- Observe required lifecycle work, main release, final Core joins and remaining custody release.
+- Check that profile locks survive their last dependent operation. Require actual completion before native success.
+- Keep a required cleanup worker held as a separate negative control. Do not report native success while it remains held.
 
 ### T-5: Qualify and close GH-1472
 - **Blocked by:** T-4
@@ -217,6 +243,9 @@ Preserve old bytes. No numeric tag, wire version or boot schema is allocated her
 GH-443, GH-446, GH-531 and KEL-96 owners must approve exact custody and bounds.
 Distinguish precommit refusal from postcommit failure. E-1 supports the native
 mechanism, not product deadline selection or full resource custody.
+Approve an acyclic dependency order for committed lifecycle work and actual main-owner release.
+Separate store cleanup from lock custody and final Core joins.
+Identify every required pre-reply release and any custody that persists until natural exit.
 
 ### B-1: Joint contract adoption
 - **Status:** open
