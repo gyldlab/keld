@@ -61,50 +61,106 @@ def hosted_step_script(name):
     return "\n".join(lines) + "\n"
 
 
+def fixture_environment(root, local_names):
+    env = dict(os.environ)
+    for key in [*local_names, "KELD_TIA_FIXTURE_FAIL"]:
+        env.pop(key, None)
+    env.update({
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "CARGO_TARGET_DIR": str(root / "target"),
+        "CARGO_NET_OFFLINE": "true",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    })
+    return env
+
+
+def write_fixture_file(root, name, content):
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def fixture_command(root, env, *args):
+    return subprocess.run(args, cwd=root, env=env, text=True, encoding="utf-8",
+                          errors="replace", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          timeout=120)
+
+
 class NativeValidationFixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory(prefix="keld-tia-seed-")
+        cls.addClassCleanup(temp.cleanup)
+        cls.seed = Path(temp.name).resolve()
+        cls.local_names = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], cwd=cls.seed, text=True).splitlines()
+        env = fixture_environment(cls.seed, cls.local_names)
+        for name, content in (
+            ("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
+             'version = "0.1.0"\nedition = "2021"\n'),
+            ("src/lib.rs", RUST_SOURCE),
+            ("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(8 + 8, 16); }\n"),
+            (".config/nextest.toml", "[profile.ci]\nretries = 0\n"),
+            (".gitignore", "target/\n"),
+        ):
+            write_fixture_file(cls.seed, name, content)
+        for args in (
+            ("cargo", "generate-lockfile", "--offline"),
+            ("git", "init", "-q", "--template="),
+            ("git", "config", "maintenance.auto", "false"),
+            ("git", "config", "user.name", "native-fixture"),
+            ("git", "config", "user.email", "native-fixture@example.invalid"),
+            ("git", "config", "commit.gpgsign", "false"),
+            ("git", "add", "."),
+            ("git", "commit", "-qm", "fixture"),
+        ):
+            result = fixture_command(cls.seed, env, *args)
+            if result.returncode:
+                raise RuntimeError(result.stdout + result.stderr)
+        if (cls.seed / "target").exists():
+            raise RuntimeError("native fixture seed must not contain build outputs")
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="keld-tia-native-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        self.env = dict(os.environ)
-        local_names = subprocess.check_output(
-            ["git", "rev-parse", "--local-env-vars"], cwd=self.root, text=True).splitlines()
-        for key in [*local_names, "KELD_TIA_FIXTURE_FAIL"]:
-            self.env.pop(key, None)
-        self.env.update({
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "CARGO_TARGET_DIR": str(self.root / "target"),
-            "CARGO_NET_OFFLINE": "true",
-            "PYTHONDONTWRITEBYTECODE": "1",
-        })
-        self.write("Cargo.toml", '[package]\nname = "tia-native-fixture"\n'
-                   'version = "0.1.0"\nedition = "2021"\n')
-        self.write("src/lib.rs", RUST_SOURCE)
-        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(8 + 8, 16); }\n")
-        self.write(".config/nextest.toml", "[profile.ci]\nretries = 0\n")
-        self.write(".gitignore", "target/\n")
-        self.command("cargo", "generate-lockfile", "--offline")
-        self.command("git", "init", "-q", "--template=")
-        self.command("git", "config", "maintenance.auto", "false")
-        for key, value in (("user.name", "native-fixture"), ("user.email", "native-fixture@example.invalid"),
-                           ("commit.gpgsign", "false")):
-            self.command("git", "config", key, value)
-        self.command("git", "add", ".")
-        self.command("git", "commit", "-qm", "fixture")
+        # Copy only the pristine source and its private Git repository. Each
+        # scenario still prepares and executes its own native test binaries.
+        shutil.copytree(self.seed, self.root, dirs_exist_ok=True)
+        self.env = fixture_environment(self.root, self.local_names)
 
     def write(self, name, content):
-        path = self.root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8", newline="\n")
+        write_fixture_file(self.root, name, content)
 
     def command(self, *args, extra=None, check=True):
-        result = subprocess.run(args, cwd=self.root, env=self.env | (extra or {}),
-                                text=True, encoding="utf-8", errors="replace",
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        result = fixture_command(self.root, self.env | (extra or {}), *args)
         if check:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
+
+    def test_fixture_copies_keep_source_index_and_target_independent(self):
+        other = type(self)(self._testMethodName)
+        self.addCleanup(other.doCleanups)
+        other.setUp()
+        original = (self.root / "tests/basic.rs").read_bytes()
+        head = self.command("git", "rev-parse", "HEAD").stdout
+        self.assertEqual(other.command("git", "rev-parse", "HEAD").stdout, head)
+        self.assertEqual(other.command("git", "status", "--porcelain").stdout, "")
+        self.assertNotEqual(self.env["CARGO_TARGET_DIR"], other.env["CARGO_TARGET_DIR"])
+        self.assertFalse((self.root / "target").exists())
+        self.assertFalse((other.root / "target").exists())
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(3, 3); }\n")
+        self.write("target/fixture.txt", "private build output")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "independent fixture edit")
+        self.assertNotEqual(self.command("git", "rev-parse", "HEAD").stdout, head)
+        self.assertEqual(other.command("git", "rev-parse", "HEAD").stdout, head)
+        self.assertEqual(other.command("git", "status", "--porcelain").stdout, "")
+        self.assertEqual((other.root / "tests/basic.rs").read_bytes(), original)
+        self.assertEqual((self.seed / "tests/basic.rs").read_bytes(), original)
+        self.assertFalse((other.root / "target").exists())
+        self.assertFalse((self.seed / "target").exists())
 
     def guard_inventory_sha256(self, guards, excluded_paths):
         entries = {}
