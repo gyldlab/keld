@@ -139,17 +139,20 @@ impl ObservedChild {
             let stdout = self
                 .read_capture(CapturedStream::Stdout)
                 .map_err(|error| self.failure(error))?;
-            if String::from_utf8_lossy(&stdout)
-                .lines()
-                .any(|line| line == marker)
-            {
+            if contains_stdout_marker(&stdout, marker) {
                 return Ok(());
             }
             let status = self
                 .poll_child()
                 .map_err(|error| self.failure(format!("pid={pid} probe recorder exit: {error}")))?;
             if let Some(status) = status {
+                let exit_observed_at = Instant::now();
                 let output = self.output(status)?;
+                // The marker may have arrived between the first read and the exit poll.
+                if final_stdout_marker_observed(&output.stdout, marker, exit_observed_at, deadline)
+                {
+                    return Ok(());
+                }
                 return Err(self.failure(format!(
                     "pid={pid} exited before marker `{marker}`; {}",
                     output_diagnostics(&output)
@@ -340,6 +343,23 @@ fn accept_generated_main(
 
 fn wait_for_output(child: ObservedChild, timeout: Duration) -> Result<Output, String> {
     child.wait_for_output(timeout)
+}
+
+#[cfg(unix)]
+fn contains_stdout_marker(stdout: &[u8], marker: &str) -> bool {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .any(|line| line == marker)
+}
+
+#[cfg(unix)]
+fn final_stdout_marker_observed(
+    stdout: &[u8],
+    marker: &str,
+    exit_observed_at: Instant,
+    deadline: Instant,
+) -> bool {
+    exit_observed_at < deadline && contains_stdout_marker(stdout, marker)
 }
 
 fn output_diagnostics(output: &Output) -> String {
@@ -1351,6 +1371,35 @@ try {
         !stdout.contains("first=\"keld\":1") && !stdout.contains("second=\"keld\":1"),
         "must not print the hardcoded demo payload: {stdout}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn recorder_final_stdout_recovers_a_marker_only_for_an_on_time_exit() {
+    const MARKER: &str = "KELD669_STARTED";
+    let initial_stdout = b"recorder output\n";
+    let final_stdout = b"recorder output\nKELD669_STARTED\nrecorder complete\n";
+    let early = Instant::now();
+    let deadline = early + Duration::from_secs(1);
+    assert!(!contains_stdout_marker(initial_stdout, MARKER));
+    assert!(final_stdout_marker_observed(
+        final_stdout,
+        MARKER,
+        early,
+        deadline
+    ));
+    assert!(!final_stdout_marker_observed(
+        initial_stdout,
+        MARKER,
+        early,
+        deadline
+    ));
+    assert!(!final_stdout_marker_observed(
+        final_stdout,
+        MARKER,
+        deadline,
+        deadline
+    ));
 }
 
 /// Independent control: start is observable while completion is still gated.
