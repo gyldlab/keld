@@ -645,6 +645,15 @@ class QualificationFixtureIsolationTests(unittest.TestCase):
 
 
 class PureQualificationTests(unittest.TestCase):
+    def test_compiler_input_fields_require_objects(self):
+        for field, valid in (("reuse", {"admissible": False}), ("suites", {"ordinary": {}})):
+            self.assertEqual(qualify._compiler_input_mapping({field: valid}, field), valid)
+            invalid = [{}] + [{field: value} for value in (None, False, 1, "not an object", [])]
+            for record in invalid:
+                with self.subTest(field=field, record=record), self.assertRaisesRegex(
+                        ValueError, f"{field} must be an object"):
+                    qualify._compiler_input_mapping(record, field)
+
     def test_macos_gui_binary_exclusion_uses_native_darwin_platform_identity(self):
         config = "keld-ci:/tmp/reporting.toml"
         run = ["cargo", "nextest", "run", "--profile", "ci", "--tool-config-file", config,

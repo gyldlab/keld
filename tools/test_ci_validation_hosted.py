@@ -24,6 +24,15 @@ def fixture_plan(platforms=None, *, rust="true"):
 
 
 class HostedObservationTests(unittest.TestCase):
+    def test_job_attempt_identity_requires_positive_literal_integers(self):
+        job = {"run_id": 1, "run_attempt": 1, "head_sha": "a" * 40}
+        self.assertEqual(hosted._job_attempt_identity(job), (1, 1, "a" * 40))
+        for field in ("run_id", "run_attempt"):
+            for value in (True, False, 1.0, 0, -1, "1", None):
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(
+                        ValueError, "invalid hosted job run or attempt identity"):
+                    hosted._job_attempt_identity(dict(job, **{field: value}))
+
     def test_matching_plan_preserves_order_and_native_command_shapes(self):
         plan = fixture_plan()
         report = hosted.compare(plan, plan["preserved_router"])
@@ -94,6 +103,23 @@ class HostedObservationTests(unittest.TestCase):
             self.assertEqual(result["status"], "unavailable")
             self.assertIn("missing history", result["reason"])
             self.assertNotIn("ordinary_commands", result)
+
+    def test_live_route_decoder_recursion_is_unavailable(self):
+        plan = fixture_plan()
+        env = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": "b" * 40,
+               "KELD_TIA_BASE_SHA": "a" * 40, "KELD_TIA_SOURCE_SHA": "d" * 40}
+        env.update({"KELD_TIA_" + key.upper(): value
+                    for key, value in plan["preserved_router"].items()})
+        with (mock.patch.object(hosted.planner, "build_plan", return_value=plan),
+              mock.patch.object(hosted, "ordinary_route",
+                                side_effect=RecursionError("decoder limit")) as route):
+            result = hosted.observe(Path("."), env)
+        route.assert_called_once()
+        self.assertEqual(result, {
+            "schema": hosted.SCHEMA, "advisory_only": True, "execution_observed": False,
+            "result_reuse": "unsupported", "status": "unavailable",
+            "reason": "RecursionError: decoder limit",
+        })
 
     def test_partial_compiler_observation_keeps_positive_edges_and_reports_unavailable(self):
         plan = fixture_plan(["windows-latest"])
