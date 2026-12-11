@@ -31,7 +31,7 @@ pub(super) fn with_manifest(
     (DialogSession::new(verified, wake), receive, temp)
 }
 
-fn original(correlation: u32, nonce: u64) -> DialogOwner {
+pub(super) fn original(correlation: u32, nonce: u64) -> DialogOwner {
     DialogOwner {
         identity: PrimaryLinkIdentity::Fixture,
         attempt: 1,
@@ -170,13 +170,127 @@ fn primary_reader_routes_dialog_guard_denial_and_keeps_link_healthy() {
 fn retiring_fs_only_generation_without_a_dialog_must_not_enqueue_native_ui_wake() {
     let (session, native, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
     let identity = PrimaryLinkIdentity::Fixture;
-    session.retire(identity, 1);
+    session.retire(identity, 1).expect("retire original dialog");
     assert!(
         native.try_recv().is_err(),
         "no dialog was reserved, so no native work exists"
     );
     assert!(session.fully_drained());
     assert!(session.has_capacity());
+}
+
+#[test]
+fn retiring_the_same_dialog_twice_wakes_once_and_holds_capacity_until_completion() {
+    let (session, native, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+    let owner = original(7, 9);
+    session
+        .reserve(owner, options(), WebviewId(3))
+        .expect("reserve dialog");
+    assert!(matches!(
+        native.try_recv(),
+        Ok(AppWindowCommand::DialogWake)
+    ));
+    assert!(
+        session
+            .take_work()
+            .expect("native owner takes work")
+            .is_some()
+    );
+
+    session
+        .retire(owner.identity, owner.attempt)
+        .expect("retire original dialog");
+    session
+        .retire(owner.identity, owner.attempt)
+        .expect("retire original dialog");
+    assert!(matches!(
+        native.try_recv(),
+        Ok(AppWindowCommand::DialogWake)
+    ));
+    assert!(
+        matches!(native.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        "duplicate retirement emitted another native wake"
+    );
+    assert!(!session.has_capacity());
+    assert!(
+        session
+            .complete(owner.attempt, owner.nonce, DialogUiOutcome::Dismissed)
+            .expect("quiesced native callback")
+            .is_none()
+    );
+    assert!(session.has_capacity());
+    let successor = DialogOwner {
+        attempt: owner.attempt + 1,
+        ..original(8, 10)
+    };
+    session
+        .reserve(successor, options(), WebviewId(4))
+        .expect("healthy successor");
+}
+
+#[test]
+#[cfg(windows)]
+fn parent_retirement_preserves_an_earlier_caller_cancel() {
+    let (session, _ui, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+    let owner = original(7, 9);
+    session
+        .reserve(owner, options(), WebviewId(3))
+        .expect("reserve original");
+    let work = session
+        .take_work()
+        .expect("take work")
+        .expect("admitted original");
+    session
+        .parent_retiring(WebviewId(4))
+        .expect("unrelated parent retires");
+    assert!(
+        session
+            .may_present(owner)
+            .expect("original parent is still live")
+    );
+    assert_eq!(
+        session.cancel(owner.identity, owner.attempt, owner.nonce, CorrelationId(8)),
+        Ok(CancelDisposition::Requested)
+    );
+    session
+        .parent_retiring(work.parent)
+        .expect("original parent retires after Cancel");
+    session
+        .record_native_outcome(owner, DialogUiOutcome::Dismissed, None)
+        .expect("dismissal");
+    let terminal = session
+        .complete(owner.attempt, owner.nonce, DialogUiOutcome::Dismissed)
+        .expect("complete original");
+    assert!(matches!(terminal, Some((actual, Err(DialogFault::Cancelled))) if actual == owner));
+    assert!(session.has_capacity());
+}
+
+#[test]
+fn retirement_snapshot_only_reports_the_live_original_generation() {
+    let (session, _wake, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+    let owner = original(7, 9);
+    session
+        .reserve(owner, options(), WebviewId(3))
+        .expect("reserve the original dialog");
+
+    assert_eq!(
+        session.retirement_original_for(owner.identity, owner.attempt),
+        Ok(Some(CorrelationId(7)))
+    );
+    assert_eq!(
+        session.retirement_original_for(owner.identity, owner.attempt + 1),
+        Ok(None),
+        "a successor must not inherit the original correlation"
+    );
+
+    session
+        .retire(owner.identity, owner.attempt)
+        .expect("retire original dialog");
+    assert_eq!(
+        session.retirement_original_for(owner.identity, owner.attempt),
+        Ok(None),
+        "retirement removes the original from later snapshots"
+    );
 }
 
 #[test]
@@ -274,7 +388,9 @@ fn dialog_committed_native_result_wins_before_late_cancel_and_role_retirement() 
         session.cancel(first.identity, 1, 17, CorrelationId(99)),
         Ok(CancelDisposition::AlreadyCompleted),
     );
-    session.retire(first.identity, first.attempt);
+    session
+        .retire(first.identity, first.attempt)
+        .expect("retire original dialog");
     assert!(
         session
             .complete(1, 17, DialogUiOutcome::Dismissed)
@@ -304,6 +420,10 @@ fn native_click_is_terminal_before_event_coordinator_receives_it() {
             None,
         )
         .expect("UI callback wins at physical observation");
+    #[cfg(windows)]
+    session
+        .parent_retiring(WebviewId(3))
+        .expect("parent report follows committed selection");
     assert_eq!(
         session.cancel(
             first.identity,
@@ -480,7 +600,9 @@ fn deadline_arbitration_preserves_prior_cancel_and_retirement() {
         assert!(session.take_work().unwrap().is_some());
         let cutoff = Instant::now();
         if retired {
-            session.retire(owner.identity, owner.attempt);
+            session
+                .retire(owner.identity, owner.attempt)
+                .expect("retire original dialog");
         } else {
             session
                 .cancel(owner.identity, owner.attempt, owner.nonce, CorrelationId(2))
@@ -574,12 +696,16 @@ fn cancel_and_retirement_start_their_owned_cleanup_clocks() {
         Some(cancel_deadline)
     );
     let before_retire = Instant::now();
-    session.retire(owner.identity, owner.attempt);
+    session
+        .retire(owner.identity, owner.attempt)
+        .expect("retire original dialog");
     let retire_deadline = session.state.lock().unwrap().cleanup_deadline.unwrap();
     assert!(retire_deadline <= cancel_deadline);
     assert!(retire_deadline >= (before_retire + Duration::from_secs(5)).min(cancel_deadline));
     assert!(retire_deadline <= Instant::now() + Duration::from_secs(5));
-    session.retire(owner.identity, owner.attempt);
+    session
+        .retire(owner.identity, owner.attempt)
+        .expect("retire original dialog");
     assert_eq!(
         session.state.lock().unwrap().cleanup_deadline,
         Some(retire_deadline)

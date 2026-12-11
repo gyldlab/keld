@@ -212,6 +212,9 @@ impl DialogCustody {
         else {
             return false;
         };
+        if active.retired {
+            return false;
+        }
         active.retired = true;
         self.release_if_drained();
         true

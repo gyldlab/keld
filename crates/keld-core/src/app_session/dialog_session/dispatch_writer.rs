@@ -1,5 +1,4 @@
 //! Synchronous dialog replies use the existing writer without holding Core locks.
-use super::super::append_app_cleanup;
 use super::super::primary_writer::{RetainedWrite, WriteCompletion, WriterLink};
 use super::host_route::{DialogAdmission, reused_correlation};
 use super::{
@@ -10,11 +9,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 impl PrimaryRouterHandle {
-    pub(super) fn dispatch_dialog_writer(
+    pub(in crate::app_session) fn dispatch_dialog_writer(
         &self,
         caller: &PrimaryCallerContext,
         correlation: CorrelationId,
         payload: &[u8],
+        retirement: &mut Result<(), HostAppError>,
     ) -> Result<(), HostAppError> {
         #[cfg(test)]
         if !self.uses_primary_writer() {
@@ -49,8 +49,10 @@ impl PrimaryRouterHandle {
             Ok(())
         })?;
         if let Some(target) = collision {
-            let retirement = self.retire_exact_link_after_protocol_refusal(&target);
-            return Err(append_app_cleanup(reused_correlation(), [retirement]));
+            // The frame error follows normal stale-reader handling. This one
+            // terminal cleanup result belongs to the original reader's join.
+            *retirement = self.retire_exact_link_after_protocol_refusal(&target);
+            return Err(reused_correlation());
         }
         let Some(result) = result else {
             return Ok(());

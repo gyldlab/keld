@@ -335,12 +335,10 @@ impl DialogSession {
         {
             return Err(DialogFault::InvalidRequest);
         }
-        if state.custody.active_owner().is_some_and(|owner| {
-            owner.identity == identity
-                && owner.attempt == attempt
-                && owner.nonce == nonce
-                && owner.correlation == cancel_correlation
-        }) {
+        let matching = state.custody.active_owner().filter(|owner| {
+            owner.identity == identity && owner.attempt == attempt && owner.nonce == nonce
+        });
+        if matching.is_some_and(|owner| owner.correlation == cancel_correlation) {
             // The original CALL and Cancel must occupy different correlations;
             // an ACK for the same ID would leave the original abandoned forever.
             return Err(DialogFault::InvalidRequest);
@@ -348,12 +346,17 @@ impl DialogSession {
         let outcome = state.custody.cancel(identity, attempt, nonce);
         if outcome == CancelResult::Requested {
             state.tighten_cleanup(Instant::now() + Duration::from_secs(10));
-            #[cfg(windows)]
-            if target.is_some() {
-                // Raw publication held the caller fence through the Cancel ACK.
-                // Retain that order without waiting while holding the fence.
-                state.cancel_ack = Some(cancel_correlation);
-            }
+        }
+        #[cfg(windows)]
+        if target.is_some()
+            && matching.is_some_and(|owner| {
+                state.custody.original_pending_for(identity, attempt) == Some(owner.correlation)
+            })
+        {
+            // The raw publisher held the caller fence through either Cancel ACK.
+            // Only this still-unpublished original must wait; a completed nonce
+            // from an earlier request has no ordering claim on another dialog.
+            state.cancel_ack = Some(cancel_correlation);
         }
         drop(state);
         match outcome {
@@ -370,12 +373,20 @@ impl DialogSession {
 
     /// Role retirement tombstones the effect but retains the physical panel
     /// until the native UI owner observes physical completion and releases it.
-    pub(super) fn retire(&self, identity: PrimaryLinkIdentity, attempt: u32) {
+    pub(super) fn retire(
+        &self,
+        identity: PrimaryLinkIdentity,
+        attempt: u32,
+    ) -> Result<(), HostAppError> {
         // A guarded FS-only role and a dialog-capable role with no admitted
         // panel must retire without inserting a gratuitous UI command into
         // the shared Host queue. This also keeps existing FS/Ready teardown
         // ordering unchanged when the policy happens to include `dialog`.
-        let wake_needed = if let Ok(mut state) = self.state.lock() {
+        let wake_needed = {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| app_detail("native dialog retirement", "custody lock poisoned"))?;
             let wake = state.custody.retire(identity, attempt);
             if wake {
                 state.tighten_cleanup(Instant::now() + Duration::from_secs(5));
@@ -398,12 +409,16 @@ impl DialogSession {
                 }
             }
             wake
-        } else {
-            false
         };
         if wake_needed {
-            let _ = self.wake.send(AppWindowCommand::DialogWake);
+            self.wake.send(AppWindowCommand::DialogWake).map_err(|_| {
+                app_detail(
+                    "native dialog retirement",
+                    "UI owner unavailable after retiring the original dialog",
+                )
+            })?;
         }
+        Ok(())
     }
 
     /// Pending original correlation for the *current authenticated* generation.
@@ -414,11 +429,19 @@ impl DialogSession {
         identity: PrimaryLinkIdentity,
         attempt: u32,
     ) -> Option<super::CorrelationId> {
-        self.state
-            .lock()
-            .ok()?
-            .custody
-            .original_pending_for(identity, attempt)
+        self.retirement_original_for(identity, attempt)
+            .ok()
+            .flatten()
+    }
+
+    /// Retirement must distinguish an absent original from unavailable custody.
+    pub(super) fn retirement_original_for(
+        &self,
+        identity: PrimaryLinkIdentity,
+        attempt: u32,
+    ) -> Result<Option<super::CorrelationId>, ()> {
+        let state = self.state.lock().map_err(|_| ())?;
+        Ok(state.custody.original_pending_for(identity, attempt))
     }
 
     pub(super) fn has_capacity(&self) -> bool {

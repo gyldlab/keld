@@ -632,7 +632,11 @@ fn pump_message_or_handle(handles: Option<&[HANDLE]>, milliseconds: u32) -> Resu
 
 /// Enforces the original launch budget without resetting it between native steps.
 fn check_launch_deadline(deadline: Instant) -> Result<(), WvError> {
-    if Instant::now() >= deadline {
+    check_launch_deadline_at(deadline, Instant::now())
+}
+
+fn check_launch_deadline_at(deadline: Instant, observed: Instant) -> Result<(), WvError> {
+    if observed >= deadline {
         #[cfg(all(feature = "media-acceptance", test))]
         media_acceptance::observe_com_phase("launch-deadline-expired");
         return Err(profile_failure_with(
@@ -654,11 +658,32 @@ fn wait_for_launch_with_message_pump_until<T>(
     receiver: &Receiver<T>,
     deadline: Instant,
 ) -> Result<T, WvError> {
+    wait_for_launch_with_clock(receiver, deadline, Instant::now)
+}
+
+fn wait_for_launch_with_clock<T>(
+    receiver: &Receiver<T>,
+    deadline: Instant,
+    mut now: impl FnMut() -> Instant,
+) -> Result<T, WvError> {
     loop {
-        check_launch_deadline(deadline)?;
+        check_launch_deadline_at(deadline, now())?;
         match receiver.try_recv() {
-            Ok(value) => return Ok(value),
+            Ok(value) => {
+                let observed = now();
+                #[cfg(all(feature = "media-acceptance", test))]
+                let observed =
+                    media_acceptance::controller_received_observation(observed, deadline);
+                if let Err(error) = check_launch_deadline_at(deadline, observed) {
+                    // Drop on this STA before the existing unresolved-request
+                    // fallback, so unclaimed controller custody retires first.
+                    drop(value);
+                    return Err(error);
+                }
+                return Ok(value);
+            }
             Err(TryRecvError::Disconnected) => {
+                check_launch_deadline_at(deadline, now())?;
                 return Err(profile_failure(ProfileErrorKind::LifecycleUnproven));
             }
             Err(TryRecvError::Empty) => {}

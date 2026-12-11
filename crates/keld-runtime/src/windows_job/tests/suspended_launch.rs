@@ -3,12 +3,88 @@
 //! process/handle/unsafe lifecycle code and ignored subprocess helpers.
 
 use std::ffi::OsString;
+use std::os::windows::io::{AsHandle as _, AsRawHandle as _, BorrowedHandle};
 use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::FILETIME;
+use windows_sys::Win32::System::Threading::GetProcessTimes;
 
 use super::{
-    WindowsJobMembership, WindowsLaunchedProcess, WindowsProcessJob, WindowsSuspendedChild,
-    system32,
+    WindowsJobMembership, WindowsJobProcess, WindowsLaunchedProcess, WindowsProcessJob,
+    WindowsSuspendedChild, system32,
 };
+
+/// Independent native observation of a child process object held by this test.
+fn native_creation_time(handle: BorrowedHandle<'_>) -> u64 {
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: the test retains the child handle and all four outputs are writable.
+    let ok = unsafe {
+        GetProcessTimes(
+            handle.as_raw_handle().cast(),
+            &raw mut created,
+            &raw mut exited,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    };
+    assert_ne!(ok, 0, "native owned-child creation query");
+    (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
+}
+
+#[test]
+fn owned_process_birth_accessors_match_independent_native_handles() {
+    let mut launched =
+        WindowsLaunchedProcess::record(same_token_exit_command()).expect("record the host");
+    let mut job = WindowsProcessJob::create().expect("create attempt Job");
+    let membership = job.assign_child(launched.child()).expect("assign the host");
+    let host_birth = native_creation_time(launched.child().process_handle());
+    assert_ne!(host_birth, 0);
+    assert_eq!(membership.process_id(), launched.child().id());
+    assert_eq!(membership.creation_time(), host_birth);
+
+    let mut sentinel = Command::new(system32().join("cmd.exe"))
+        .args(["/d", "/c", "exit", "0"])
+        .spawn()
+        .expect("spawn separately owned sentinel fixture");
+    let wait = super::super::wait_handle_until(
+        sentinel.as_raw_handle().cast(),
+        Instant::now() + Duration::from_secs(10),
+        "sentinel fixture exit",
+    );
+    if let Err(error) = wait {
+        let kill = sentinel.kill();
+        let reap = super::super::wait_handle_until(
+            sentinel.as_raw_handle().cast(),
+            Instant::now() + Duration::from_secs(10),
+            "sentinel fixture emergency reap",
+        );
+        let status = sentinel.try_wait();
+        panic!(
+            "sentinel fixture wait: {error}; kill: {kill:?}; reap: {reap:?}; status: {status:?}"
+        );
+    }
+    let status = sentinel
+        .try_wait()
+        .expect("read signaled sentinel status")
+        .expect("signaled sentinel has exited");
+    assert!(status.success());
+    let sentinel_birth = native_creation_time(sentinel.as_handle());
+    let observed = WindowsJobProcess::from(&sentinel)
+        .creation_time()
+        .expect("read retained sentinel creation time");
+    assert_ne!(sentinel.id(), launched.child().id());
+    assert_ne!(sentinel_birth, 0);
+    assert_ne!(sentinel_birth ^ 1, 0, "mutant remains an available value");
+    assert_eq!(observed, sentinel_birth);
+
+    launched.resume(&membership).expect("resume the Host");
+    assert_eq!(launched.wait(10_000).expect("reap the Host"), 7);
+}
 
 /// A same-token `cmd.exe /d /c exit 7`, created suspended and not recorded.
 pub(super) fn same_token_exit_command() -> WindowsSuspendedChild {

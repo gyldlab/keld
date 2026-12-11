@@ -13,14 +13,32 @@ pub(in crate::app_session) struct WriterLink {
     stream: Mutex<BootstrapStream>,
     closer: BootstrapStream,
     caller: PrimaryCallerContext,
+    pub(super) owner: Option<std::sync::Weak<Shared>>,
     #[cfg(test)]
     write_deadline_observer:
         Mutex<Option<std::sync::mpsc::SyncSender<Option<std::time::Duration>>>>,
 }
+impl PrimaryWriter {
+    pub(in crate::app_session) fn bind_link(
+        &self,
+        stream: BootstrapStream,
+        caller: PrimaryCallerContext,
+    ) -> Result<Arc<WriterLink>, HostAppError> {
+        WriterLink::bind(stream, caller, Some(Arc::downgrade(&self.shared)))
+    }
+}
 impl WriterLink {
+    #[cfg(test)]
     pub(in crate::app_session) fn new(
         stream: BootstrapStream,
         caller: PrimaryCallerContext,
+    ) -> Result<Arc<Self>, HostAppError> {
+        Self::bind(stream, caller, None)
+    }
+    fn bind(
+        stream: BootstrapStream,
+        caller: PrimaryCallerContext,
+        owner: Option<std::sync::Weak<Shared>>,
     ) -> Result<Arc<Self>, HostAppError> {
         let closer = stream
             .try_clone()
@@ -29,6 +47,7 @@ impl WriterLink {
             stream: Mutex::new(stream),
             closer,
             caller,
+            owner,
             #[cfg(test)]
             write_deadline_observer: Mutex::new(None),
         }))
@@ -91,7 +110,10 @@ impl PrimaryWriterWorker {
                 // This outer scope outlives every packet/native call in run,
                 // including unwinding. Never-written cleanup must also happen
                 // when the worker panics, before a quiescence waiter can finish.
-                let _ended = WorkerEnded { shared: &shared };
+                let _ended = WorkerEnded {
+                    shared: &shared,
+                    router: &router,
+                };
                 run(&shared, &router)
             })
             .map_err(|source| app_io("primary writer worker", &source))?;
@@ -124,15 +146,22 @@ impl Drop for PrimaryWriterWorker {
 /// backing and a live native call cannot outlive this outer thread-scope guard.
 struct WorkerEnded<'a> {
     shared: &'a Shared,
+    router: &'a PrimaryRouterHandle,
 }
 impl Drop for WorkerEnded<'_> {
     fn drop(&mut self) {
-        let wake = self
-            .shared
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .worker_ended();
+        let (wake, retirement) = {
+            let mut state = self
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let wake = state.worker_ended();
+            (wake, state.retirement_wake())
+        };
+        if retirement {
+            self.router.guardian.wake_retirement();
+        }
         self.shared.changed.notify_all();
         self.shared.wake(wake);
     }
@@ -295,11 +324,16 @@ fn run(shared: &Arc<Shared>, router: &PrimaryRouterHandle) -> Result<(), HostApp
         } else {
             Ok(())
         };
-        let wake = shared
-            .state
-            .lock()
-            .map_err(|_| WriterRefusal::Poisoned.into_host_error("primary writer completion"))?
-            .complete_at(position, outcome, completed_at);
+        let (wake, retirement_wake) = {
+            let mut state = shared.state.lock().map_err(|_| {
+                WriterRefusal::Poisoned.into_host_error("primary writer completion")
+            })?;
+            let wake = state.complete_at(position, outcome, completed_at);
+            (wake, state.retirement_wake())
+        };
+        if retirement_wake {
+            router.guardian.wake_retirement();
+        }
         shared.changed.notify_all();
         shared.wake(wake);
         retirement?;

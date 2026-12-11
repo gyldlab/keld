@@ -36,12 +36,21 @@ pub(crate) fn retain_native_descendants(
     root: &mut Child,
     expected_birth: u64,
 ) -> (String, Vec<DescendantObservation>) {
+    retain_native_descendants_seeded(root, expected_birth, BTreeMap::new())
+}
+
+/// Seed a fresh census with duplicated handles to already validated process
+/// generations. The caller retains the originals across this operation.
+pub(crate) fn retain_native_descendants_seeded(
+    root: &mut Child,
+    expected_birth: u64,
+    mut handles: BTreeMap<u32, OwnedHandle>,
+) -> (String, Vec<DescendantObservation>) {
     let expected_root = ProcessGeneration {
         pid: root.id(),
         birth: expected_birth,
     };
     let deadline = Instant::now() + PRODUCT_DEADLINE;
-    let mut handles = BTreeMap::new();
     loop {
         let tree = process_tree_report(root.id());
         assert!(

@@ -26,7 +26,7 @@ use keld_runtime::RestartPolicy;
 #[cfg(windows)]
 use keld_runtime::windows_job::{
     WINDOWS_DEV_STAGE_CLEANUP_RELEASE_V1, WINDOWS_LAUNCH_GATE_ATTEMPT_JOB_V1,
-    WINDOWS_LAUNCH_GATE_ENV, WindowsProcessJob, release_host_start_v1,
+    WINDOWS_LAUNCH_GATE_ENV, WindowsJobProcess, WindowsProcessJob, release_host_start_v1,
 };
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
@@ -424,7 +424,7 @@ fn run_dev_host(project_root: &Path) -> Result<(), DevError> {
         ))
     })?;
     #[cfg(windows)]
-    let status = finish_windows_dev_host(
+    let completion = finish_windows_dev_host(
         host,
         lease_writer,
         stage,
@@ -441,36 +441,197 @@ fn run_dev_host(project_root: &Path) -> Result<(), DevError> {
     };
     #[cfg(target_os = "linux")]
     cleanup_linux_dev_stage(&stage_root)?;
+    #[cfg(windows)]
+    {
+        windows_dev_host_terminal_result(&completion, &stage_root)
+    }
+    #[cfg(not(windows))]
+    {
+        dev_host_terminal_result(status)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn dev_host_terminal_result(status: std::process::ExitStatus) -> Result<(), DevError> {
     if status.success() {
         Ok(())
     } else {
-        Err(DevError::Doctor(format!(
+        let message = format!(
             "KELD-CLI-048: staged no-flag host exited with {status}. \
              Fix the preceding host diagnostic, then re-run `keld dev`."
-        )))
+        );
+        Err(DevError::Doctor(message))
     }
 }
 
 #[cfg(windows)]
+fn windows_dev_host_terminal_result(
+    completion: &WindowsDevHostCompletion,
+    stage_root: &Path,
+) -> Result<(), DevError> {
+    dev_host_terminal_result(completion.status).map_err(|error| match error {
+        DevError::Doctor(message) => {
+            let original_len = message.len();
+            let message = append_windows_owner_terminal_diagnostic(
+                message,
+                stage_root,
+                completion.host_pid,
+                completion.sentinel_pid,
+                std::process::id(),
+            );
+            if message.len() == original_len {
+                DevError::Doctor(message)
+            } else {
+                DevError::Doctor(append_windows_owner_birth_diagnostic(
+                    message,
+                    completion.host_creation_filetime,
+                    completion.sentinel_birth,
+                ))
+            }
+        }
+        other => other,
+    })
+}
+
+// Local first-party diagnostic only. The caller receives this value only after
+// the unchanged normal cleanup and zero-Job checks return successfully.
+// Process facts and the generated stage name are first-party correlation hints,
+// not root-custody, independent observation or admission proof.
+#[cfg(windows)]
+struct WindowsDevHostCompletion {
+    status: std::process::ExitStatus,
+    host_pid: u32,
+    host_creation_filetime: u64,
+    sentinel_pid: u32,
+    sentinel_birth: WindowsDiagnosticBirth,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowsDiagnosticBirth {
+    Known(u64),
+    Zero,
+    QueryFailed,
+    NotQueried,
+}
+
+#[cfg(windows)]
+fn windows_sentinel_birth_if_failed<E>(
+    status: std::process::ExitStatus,
+    query: impl FnOnce() -> Result<u64, E>,
+) -> WindowsDiagnosticBirth {
+    if status.success() {
+        return WindowsDiagnosticBirth::NotQueried;
+    }
+    match query() {
+        Ok(0) => WindowsDiagnosticBirth::Zero,
+        Ok(value) => WindowsDiagnosticBirth::Known(value),
+        Err(_) => WindowsDiagnosticBirth::QueryFailed,
+    }
+}
+
+#[cfg(windows)]
+fn append_windows_owner_birth_diagnostic(
+    mut message: String,
+    host_creation_filetime: u64,
+    sentinel_birth: WindowsDiagnosticBirth,
+) -> String {
+    message.push_str(
+        "\nWindows owner process-instance correlation (not publication): host_creation_filetime=",
+    );
+    if host_creation_filetime == 0 {
+        message.push_str("unavailable-zero");
+    } else {
+        let _ = write!(message, "{host_creation_filetime}");
+    }
+    message.push_str("; sentinel_creation_filetime=");
+    match sentinel_birth {
+        WindowsDiagnosticBirth::Known(value) if value != 0 => {
+            let _ = write!(message, "{value}");
+        }
+        WindowsDiagnosticBirth::Known(_) | WindowsDiagnosticBirth::Zero => {
+            message.push_str("unavailable-zero");
+        }
+        WindowsDiagnosticBirth::QueryFailed => message.push_str("unavailable-query"),
+        WindowsDiagnosticBirth::NotQueried => message.push_str("unavailable-not-queried"),
+    }
+    message.push('.');
+    message
+}
+
+#[cfg(windows)]
+fn append_windows_owner_terminal_diagnostic(
+    mut message: String,
+    stage_root: &Path,
+    host_pid: u32,
+    sentinel_pid: u32,
+    launcher_pid: u32,
+) -> String {
+    // Only the producer's fixed lowercase-hex nonce is eligible. Do not include
+    // absolute paths, arbitrary argument strings, environment data or handles.
+    if let Some(nonce) = stage_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| {
+            name.len() == 32
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+    {
+        // String writes cannot fail. No new I/O, process access or runtime control.
+        let _ = write!(
+            message,
+            "\nWindows owner terminal diagnostic (correlation only): stage_nonce={nonce}; launcher_pid={launcher_pid}; host_pid={host_pid}; sentinel_pid={sentinel_pid}; sentinel_wait=success; attempt_job_empty=true."
+        );
+    }
+    message
+}
+
+#[cfg(windows)]
 fn finish_windows_dev_host(
+    host: std::process::Child,
+    lease_writer: std::process::ChildStdin,
+    stage: crate::boot::DevBootStage,
+    stage_root: &Path,
+    developer_host: &Path,
+    attempt_job: WindowsProcessJob,
+) -> Result<WindowsDevHostCompletion, DevError> {
+    finish_windows_dev_host_with_query(
+        host,
+        lease_writer,
+        stage,
+        stage_root,
+        developer_host,
+        attempt_job,
+        |child| WindowsJobProcess::from(child).creation_time(),
+    )
+}
+
+#[cfg(windows)]
+fn finish_windows_dev_host_with_query<E>(
     mut host: std::process::Child,
     mut lease_writer: std::process::ChildStdin,
     mut stage: crate::boot::DevBootStage,
     stage_root: &Path,
     developer_host: &Path,
     mut attempt_job: WindowsProcessJob,
-) -> Result<std::process::ExitStatus, DevError> {
-    if let Err(error) = attempt_job.assign_child(&host) {
-        drop(lease_writer);
-        drop(attempt_job);
-        let host_result = host.wait();
-        stage.release_launch_guards();
-        let cleanup_result = fs::remove_dir_all(stage_root);
-        return Err(DevError::Runtime(format!(
-            "KELD-CLI-049: Windows attempt Job admission failed before host startup: {error}; \
-             host exit={host_result:?}; stage cleanup={cleanup_result:?}. Fix the Windows Job constraint and retry."
-        )));
-    }
+    query: impl FnOnce(&std::process::Child) -> Result<u64, E>,
+) -> Result<WindowsDevHostCompletion, DevError> {
+    let membership = match attempt_job.assign_child(&host) {
+        Ok(membership) => membership,
+        Err(error) => {
+            drop(lease_writer);
+            drop(attempt_job);
+            let host_result = host.wait();
+            stage.release_launch_guards();
+            let cleanup_result = fs::remove_dir_all(stage_root);
+            return Err(DevError::Runtime(format!(
+                "KELD-CLI-049: Windows attempt Job admission failed before host startup: {error}; \
+                 host exit={host_result:?}; stage cleanup={cleanup_result:?}. Fix the Windows Job constraint and retry."
+            )));
+        }
+    };
     let cleanup_sentinel = match start_windows_stage_cleanup_sentinel(
         developer_host,
         stage_root,
@@ -511,6 +672,13 @@ fn finish_windows_dev_host(
     let status = host.wait()?;
     drop(lease_writer);
     drop(stage);
+    // Both facts refer to already-owned handles. They do not prove publication
+    // or independently establish the sentinel's role.
+    let host_pid = membership.process_id();
+    let host_creation_filetime = membership.creation_time();
+    let sentinel_pid = cleanup_sentinel.child.id();
+    let sentinel_birth =
+        windows_sentinel_birth_if_failed(status, || query(&cleanup_sentinel.child));
     cleanup_sentinel.wait(stage_root)?;
     if attempt_job.active_processes().map_err(|error| {
         DevError::Runtime(format!(
@@ -522,7 +690,13 @@ fn finish_windows_dev_host(
             "KELD-CLI-049: cleanup helper returned before the launcher observed zero attempt processes.",
         )));
     }
-    Ok(status)
+    Ok(WindowsDevHostCompletion {
+        status,
+        host_pid,
+        host_creation_filetime,
+        sentinel_pid,
+        sentinel_birth,
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -921,6 +1095,694 @@ mod tests {
     use std::fs;
     #[cfg(windows)]
     use std::time::Instant;
+
+    #[cfg(windows)]
+    #[test]
+    fn owner_process_birth_observation_respects_status_and_unavailability() {
+        use std::cell::Cell;
+        use std::os::windows::process::ExitStatusExt as _;
+
+        let calls = Cell::new(0);
+        let success = std::process::ExitStatus::from_raw(0);
+        let failed = std::process::ExitStatus::from_raw(1);
+        let skipped = windows_sentinel_birth_if_failed(success, || {
+            calls.set(calls.get() + 1);
+            Ok::<u64, ()>(44)
+        });
+        assert_eq!(skipped, WindowsDiagnosticBirth::NotQueried);
+        assert_eq!(calls.get(), 0, "success must not query the sentinel");
+        assert_eq!(
+            windows_sentinel_birth_if_failed(failed, || Ok::<u64, ()>(44)),
+            WindowsDiagnosticBirth::Known(44)
+        );
+        assert_eq!(
+            windows_sentinel_birth_if_failed(failed, || Ok::<u64, ()>(0)),
+            WindowsDiagnosticBirth::Zero
+        );
+        assert_eq!(
+            windows_sentinel_birth_if_failed(failed, || Err::<u64, _>(())),
+            WindowsDiagnosticBirth::QueryFailed
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn owner_process_birth_diagnostic_marks_unavailable_values() {
+        let base = String::from("KELD-CLI-048: original.");
+        assert_eq!(
+            append_windows_owner_birth_diagnostic(
+                base.clone(),
+                42,
+                WindowsDiagnosticBirth::Known(44)
+            ),
+            format!(
+                "{base}\nWindows owner process-instance correlation (not publication): host_creation_filetime=42; sentinel_creation_filetime=44."
+            )
+        );
+        assert_eq!(
+            append_windows_owner_birth_diagnostic(
+                base.clone(),
+                0,
+                WindowsDiagnosticBirth::QueryFailed
+            ),
+            format!(
+                "{base}\nWindows owner process-instance correlation (not publication): host_creation_filetime=unavailable-zero; sentinel_creation_filetime=unavailable-query."
+            )
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn owner_process_birth_query_failure_preserves_terminal_failure() {
+        use std::os::windows::process::ExitStatusExt as _;
+
+        let status = std::process::ExitStatus::from_raw(1);
+        let baseline = dev_host_terminal_result(status)
+            .expect_err("nonzero Host status remains failure")
+            .to_string();
+        let completion = WindowsDevHostCompletion {
+            status,
+            host_pid: 12,
+            host_creation_filetime: 42,
+            sentinel_pid: 13,
+            sentinel_birth: WindowsDiagnosticBirth::QueryFailed,
+        };
+        let root =
+            Path::new(r"D:\synthetic-private-project").join("0123456789abcdef0123456789abcdef");
+        let message = windows_dev_host_terminal_result(&completion, &root)
+            .expect_err("query failure cannot change the Host result")
+            .to_string();
+        assert!(message.starts_with(&baseline));
+        assert!(message.contains("sentinel_creation_filetime=unavailable-query"));
+    }
+
+    #[cfg(windows)]
+    fn owner_fixture_wait_child(
+        child: &mut std::process::Child,
+        timeout: Duration,
+    ) -> io::Result<std::process::ExitStatus> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    ErrorKind::TimedOut,
+                    "fixture child did not exit",
+                ));
+            }
+            thread::yield_now();
+        }
+    }
+
+    #[cfg(windows)]
+    #[derive(Debug)]
+    struct OwnerFixtureLeaseFailure {
+        detail: String,
+        reaped: bool,
+    }
+
+    #[cfg(windows)]
+    fn owner_fixture_take_lease(
+        child: &mut std::process::Child,
+    ) -> Result<std::process::ChildStdin, OwnerFixtureLeaseFailure> {
+        if let Some(lease) = child.stdin.take() {
+            return Ok(lease);
+        }
+        let prior = child.try_wait();
+        let kill = if matches!(prior, Ok(Some(_))) {
+            None
+        } else {
+            Some(child.kill())
+        };
+        let reap = owner_fixture_wait_child(child, Duration::from_secs(10));
+        Err(OwnerFixtureLeaseFailure {
+            reaped: reap.is_ok(),
+            detail: format!(
+                "fixture Host lease missing; prior={prior:?}; kill={kill:?}; reap={reap:?}"
+            ),
+        })
+    }
+
+    #[cfg(windows)]
+    fn owner_fixture_process_absent(pid: u32) {
+        use std::io::Write as _;
+
+        let script = format!(
+            "$null = [Console]::In.ReadLine(); try {{ Get-Process -Id {pid} -ErrorAction Stop | Out-Null; exit 1 }} catch {{ if ($_.FullyQualifiedErrorId -like 'NoProcessFoundForGivenId*') {{ exit 0 }}; exit 2 }}"
+        );
+        let mut job = WindowsProcessJob::create().expect("create process-check Job");
+        let mut child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .expect("start owned process-check child");
+        if let Err(error) = job.assign_child(&child) {
+            let kill = child.kill();
+            drop(job);
+            let reap = owner_fixture_wait_child(&mut child, Duration::from_secs(10));
+            panic!("process-check Job assignment: {error}; kill: {kill:?}; reap: {reap:?}");
+        }
+        let Some(mut input) = child.stdin.take() else {
+            let cleanup = job.terminate_and_wait(&child, Duration::from_secs(10));
+            let reap = owner_fixture_wait_child(&mut child, Duration::from_secs(10));
+            panic!("process-check stdin missing; cleanup: {cleanup:?}; reap: {reap:?}");
+        };
+        if let Err(error) = input.write_all(b"\n") {
+            drop(input);
+            let cleanup = job.terminate_and_wait(&child, Duration::from_secs(10));
+            let reap = owner_fixture_wait_child(&mut child, Duration::from_secs(10));
+            panic!("process-check release: {error}; cleanup: {cleanup:?}; reap: {reap:?}");
+        }
+        drop(input);
+        let status = match owner_fixture_wait_child(&mut child, Duration::from_secs(10)) {
+            Ok(status) => status,
+            Err(error) => {
+                let cleanup = job.terminate_and_wait(&child, Duration::from_secs(10));
+                let reap = owner_fixture_wait_child(&mut child, Duration::from_secs(10));
+                panic!("process-check wait: {error}; cleanup: {cleanup:?}; reap: {reap:?}");
+            }
+        };
+        assert_eq!(status.code(), Some(0), "fixture PID {pid}: {status:?}");
+    }
+
+    #[cfg(windows)]
+    fn owner_fixture_job_then_spawn<E>(
+        job: Result<WindowsProcessJob, E>,
+        spawn: impl FnOnce() -> std::process::Child,
+    ) -> Result<(WindowsProcessJob, std::process::Child), E> {
+        let job = job?;
+        Ok((job, spawn()))
+    }
+
+    #[cfg(windows)]
+    struct OwnerQueryFixture {
+        _root: tempfile::TempDir,
+        stage_root: PathBuf,
+        completion: WindowsDevHostCompletion,
+        host_pid: u32,
+        observed_sentinel_pid: u32,
+        queries: u32,
+    }
+
+    #[cfg(windows)]
+    fn prepare_owner_fixture_project(successful_host: bool) -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().expect("isolated owner-query fixture");
+        let project = crate::create::create_project(root.path(), "query-fixture")
+            .expect("create existing hello fixture");
+        let entry = project.join("src/main.ts");
+        if successful_host {
+            let source = fs::read_to_string(&entry).expect("read created hello entry");
+            assert_eq!(source.matches("await windowsClosed;").count(), 1);
+            fs::write(
+                &entry,
+                source.replacen(
+                    "await windowsClosed;",
+                    "void windowsClosed.catch(() => {});",
+                    1,
+                ),
+            )
+            .expect("request orderly Quit from the owned hello fixture");
+        } else {
+            fs::write(&entry, "process.exit(17);\n").expect("make the owned fixture exit nonzero");
+        }
+        (root, project)
+    }
+
+    #[cfg(windows)]
+    fn owner_fixture_host() -> PathBuf {
+        let host = std::env::current_exe()
+            .expect("test executable")
+            .parent()
+            .and_then(Path::parent)
+            .expect("target debug directory")
+            .join("keld-host.exe");
+        assert!(
+            host.is_file(),
+            "matching test Host is required: {}",
+            host.display()
+        );
+        host
+    }
+
+    #[cfg(windows)]
+    fn owner_fixture_host_command(stage: &crate::boot::DevBootStage, stdin: Stdio) -> Command {
+        let mut command = Command::new(stage.host());
+        command
+            .current_dir(stage.root())
+            .env("KELD_DEV_LEASE", "stdin-v1")
+            .env(WINDOWS_LAUNCH_GATE_ENV, WINDOWS_LAUNCH_GATE_ATTEMPT_JOB_V1)
+            .stdin(stdin)
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .creation_flags(CREATE_NEW_PROCESS_GROUP);
+        command
+    }
+
+    #[cfg(windows)]
+    fn check_owner_fixture_job_failure() {
+        use std::cell::Cell;
+
+        let (root, project) = prepare_owner_fixture_project(false);
+        doctor_or_err(&project).expect("ordinary fixture doctor");
+        let stage = crate::boot::stage_dev_boot(&project, &owner_fixture_host())
+            .expect("ordinary stage before injected Job failure");
+        let stage_root = stage.root().to_owned();
+        let spawn_calls = Cell::new(0);
+        let result = owner_fixture_job_then_spawn(
+            Err::<WindowsProcessJob, _>(io::Error::other("injected Job creation failure")),
+            || {
+                spawn_calls.set(spawn_calls.get() + 1);
+                panic!("a failed Job must not spawn the Host");
+            },
+        );
+        assert!(result.is_err(), "injected Job failure must propagate");
+        assert_eq!(spawn_calls.get(), 0, "Host spawn must not run");
+        assert!(stage_root.exists(), "the owned stage was created");
+        drop(stage);
+        let root_path = root.path().to_owned();
+        root.close()
+            .expect("remove owned fixture after Job failure");
+        assert!(!root_path.exists(), "fixture directory must be removed");
+    }
+
+    #[cfg(windows)]
+    fn check_owner_fixture_missing_lease() {
+        let (root, project) = prepare_owner_fixture_project(false);
+        doctor_or_err(&project).expect("ordinary fixture doctor");
+        let stage = crate::boot::stage_dev_boot(&project, &owner_fixture_host())
+            .expect("ordinary stage before missing-lease control");
+        let mut command = owner_fixture_host_command(&stage, Stdio::null());
+        let (job, mut child) = owner_fixture_job_then_spawn(WindowsProcessJob::create(), || {
+            command.spawn().expect("spawn owned missing-lease Host")
+        })
+        .expect("create Job before missing-lease Host");
+        let pid = child.id();
+        let failure =
+            owner_fixture_take_lease(&mut child).expect_err("null stdin must not supply a lease");
+        drop(job);
+        drop(stage);
+        if !failure.reaped {
+            let retained = root.keep();
+            panic!(
+                "{}; fixture retained at {}",
+                failure.detail,
+                retained.display()
+            );
+        }
+        owner_fixture_process_absent(pid);
+        let root_path = root.path().to_owned();
+        root.close().expect("remove reaped missing-lease fixture");
+        assert!(!root_path.exists(), "fixture directory must be removed");
+    }
+
+    #[cfg(windows)]
+    fn check_owner_fixture_assignment_failure() {
+        use std::cell::Cell;
+
+        let (root, project) = prepare_owner_fixture_project(false);
+        doctor_or_err(&project).expect("ordinary fixture doctor");
+        let developer_host = owner_fixture_host();
+        let stage = crate::boot::stage_dev_boot(&project, &developer_host)
+            .expect("ordinary stage before assignment failure");
+        let stage_root = stage.root().to_owned();
+        let mut command = owner_fixture_host_command(&stage, Stdio::piped());
+        let (mut job, mut child) =
+            owner_fixture_job_then_spawn(WindowsProcessJob::create(), || {
+                command
+                    .spawn()
+                    .expect("spawn owned assignment-failure Host")
+            })
+            .expect("create Job before assignment-failure Host");
+        let pid = child.id();
+        let lease = match owner_fixture_take_lease(&mut child) {
+            Ok(lease) => lease,
+            Err(failure) => {
+                drop(job);
+                drop(stage);
+                if !failure.reaped {
+                    let retained = root.keep();
+                    panic!(
+                        "{}; fixture retained at {}",
+                        failure.detail,
+                        retained.display()
+                    );
+                }
+                panic!("{}", failure.detail);
+            }
+        };
+        if let Err(error) = job.assign_child(&child) {
+            drop(lease);
+            let kill = child.kill();
+            drop(job);
+            let reap = owner_fixture_wait_child(&mut child, Duration::from_secs(10));
+            drop(stage);
+            if reap.is_err() {
+                let retained = root.keep();
+                panic!(
+                    "preassign {error}; kill={kill:?}; reap={reap:?}; retained {}",
+                    retained.display()
+                );
+            }
+            panic!("preassign {error}; kill={kill:?}; reap={reap:?}");
+        }
+        let (sent, received) = mpsc::sync_channel(1);
+        let worker_stage = stage_root.clone();
+        let worker = thread::spawn(move || {
+            let called = Cell::new(false);
+            let result = finish_windows_dev_host_with_query(
+                child,
+                lease,
+                stage,
+                &worker_stage,
+                &developer_host,
+                job,
+                |_| {
+                    called.set(true);
+                    Err::<u64, _>(io::Error::other("must not query on assignment failure"))
+                },
+            );
+            let _ = sent.send((result, called.get()));
+        });
+        let (result, called) = match received.recv_timeout(Duration::from_secs(30)) {
+            Ok(result) => result,
+            Err(error) => {
+                let retained = root.keep();
+                panic!(
+                    "assignment-failure Host PID {pid} not proven reaped: {error}; retained {}",
+                    retained.display()
+                );
+            }
+        };
+        worker.join().expect("join assignment-failure worker");
+        let error = match result {
+            Ok(_) => panic!("second Job assignment must fail"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("KELD-CLI-049"), "{error}");
+        assert!(!called, "sentinel query must not run on assignment failure");
+        if std::panic::catch_unwind(|| owner_fixture_process_absent(pid)).is_err() {
+            let retained = root.keep();
+            panic!(
+                "assignment-failure Host PID {pid} not proven absent; retained {}",
+                retained.display()
+            );
+        }
+        if stage_root.exists() {
+            let retained = root.keep();
+            panic!(
+                "assignment-failure stage remains; fixture retained at {}",
+                retained.display()
+            );
+        }
+        let root_path = root.path().to_owned();
+        root.close().expect("remove assignment-failure fixture");
+        assert!(!root_path.exists(), "fixture directory must be removed");
+    }
+
+    #[cfg(windows)]
+    fn execute_owner_query_fixture(
+        force_failure: bool,
+        successful_host: bool,
+    ) -> OwnerQueryFixture {
+        use std::cell::Cell;
+
+        let (root, project) = prepare_owner_fixture_project(successful_host);
+        doctor_or_err(&project).expect("ordinary fixture doctor");
+        let host = owner_fixture_host();
+        let stage = crate::boot::stage_dev_boot(&project, &host).expect("ordinary stage");
+        let stage_root = stage.root().to_owned();
+        let mut command = owner_fixture_host_command(&stage, Stdio::piped());
+        let (job, mut child) = owner_fixture_job_then_spawn(WindowsProcessJob::create(), || {
+            command.spawn().expect("spawn owned staged Host")
+        })
+        .expect("create attempt Job before Host spawn");
+        let host_pid = child.id();
+        let lease = match owner_fixture_take_lease(&mut child) {
+            Ok(lease) => lease,
+            Err(failure) => {
+                drop(job);
+                drop(stage);
+                if !failure.reaped {
+                    let retained = root.keep();
+                    panic!(
+                        "{}; fixture retained at {}",
+                        failure.detail,
+                        retained.display()
+                    );
+                }
+                panic!("{}", failure.detail);
+            }
+        };
+        let sentinel_pid = Cell::new(0);
+        let queries = Cell::new(0);
+        let completion = finish_windows_dev_host_with_query(
+            child,
+            lease,
+            stage,
+            &stage_root,
+            &host,
+            job,
+            |sentinel| {
+                queries.set(queries.get() + 1);
+                sentinel_pid.set(sentinel.id());
+                if force_failure {
+                    Err(io::Error::other("injected optional query failure"))
+                } else {
+                    WindowsJobProcess::from(sentinel)
+                        .creation_time()
+                        .map_err(io::Error::other)
+                }
+            },
+        )
+        .expect("normal sentinel and Job cleanup");
+        OwnerQueryFixture {
+            _root: root,
+            stage_root,
+            completion,
+            host_pid,
+            observed_sentinel_pid: sentinel_pid.get(),
+            queries: queries.get(),
+        }
+    }
+
+    #[cfg(windows)]
+    fn check_owner_query_fixture(
+        fixture: &OwnerQueryFixture,
+        force_failure: bool,
+        successful_host: bool,
+        inject_leftover: bool,
+    ) -> i32 {
+        let completion = &fixture.completion;
+        if successful_host {
+            assert!(
+                completion.status.success(),
+                "fixture Host must exit successfully"
+            );
+            assert_eq!(
+                fixture.queries, 0,
+                "successful Host must not query the sentinel"
+            );
+            assert_eq!(
+                completion.sentinel_birth,
+                WindowsDiagnosticBirth::NotQueried
+            );
+        } else {
+            assert!(
+                !completion.status.success(),
+                "fixture Host must exit nonzero"
+            );
+            assert_eq!(
+                fixture.queries, 1,
+                "failed Host queries the retained sentinel once"
+            );
+            if force_failure {
+                assert_eq!(
+                    completion.sentinel_birth,
+                    WindowsDiagnosticBirth::QueryFailed
+                );
+            } else {
+                assert!(
+                    matches!(completion.sentinel_birth, WindowsDiagnosticBirth::Known(v) if v != 0)
+                );
+            }
+            assert_eq!(completion.sentinel_pid, fixture.observed_sentinel_pid);
+            assert_ne!(fixture.observed_sentinel_pid, 0, "sentinel was observed");
+        }
+        assert_eq!(completion.host_pid, fixture.host_pid);
+        assert_ne!(completion.sentinel_pid, 0, "sentinel was created");
+        owner_fixture_process_absent(fixture.host_pid);
+        owner_fixture_process_absent(completion.sentinel_pid);
+        if inject_leftover {
+            fs::create_dir(&fixture.stage_root).expect("inject one leftover owned stage");
+        }
+        assert!(
+            !fixture.stage_root.exists(),
+            "normal cleanup must remove the stage root"
+        );
+        if successful_host {
+            assert!(windows_dev_host_terminal_result(completion, &fixture.stage_root).is_ok());
+        } else {
+            let original = dev_host_terminal_result(completion.status)
+                .expect_err("nonzero Host remains failure")
+                .to_string();
+            let actual = windows_dev_host_terminal_result(completion, &fixture.stage_root)
+                .expect_err("diagnostic cannot turn failure into success")
+                .to_string();
+            assert!(actual.starts_with(&original));
+            if force_failure {
+                assert!(actual.contains("sentinel_creation_filetime=unavailable-query"));
+            }
+        }
+        completion.status.code().expect("Windows Host exit code")
+    }
+
+    /// Operator fixture: the sibling Host is supplied by the isolated test target.
+    /// Run this test in a deadline-bounded subprocess; it is not B2 qualification.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an isolated target with a matching keld-host.exe"]
+    fn owner_query_failure_real_windows_cleanup() {
+        let run = |force_failure, successful_host, inject_leftover| {
+            let fixture = execute_owner_query_fixture(force_failure, successful_host);
+            check_owner_query_fixture(&fixture, force_failure, successful_host, inject_leftover)
+        };
+        let baseline = run(false, false, false);
+        let injected = run(true, false, false);
+        assert_eq!(
+            baseline, injected,
+            "query failure must not change Host exit status"
+        );
+        assert_eq!(
+            run(false, true, false),
+            0,
+            "orderly fixture exits successfully"
+        );
+        println!("KELD_TEST_OWNER_SUCCESS_QUERY_ZERO_CLEANUP_OK");
+        let failure = std::panic::catch_unwind(|| run(false, false, true))
+            .expect_err("a leftover owned stage must fail the cleanup oracle");
+        let detail = failure
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| failure.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or_default();
+        assert!(detail.contains("normal cleanup must remove the stage root"));
+        println!("KELD_TEST_OWNER_LEFTOVER_STAGE_REJECTED");
+        check_owner_fixture_job_failure();
+        println!("KELD_TEST_OWNER_JOB_FAILURE_NO_SPAWN");
+        check_owner_fixture_missing_lease();
+        println!("KELD_TEST_OWNER_MISSING_LEASE_REAPED");
+        check_owner_fixture_assignment_failure();
+        println!("KELD_TEST_OWNER_ASSIGNMENT_FAILURE_REAPED");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn owner_terminal_diagnostic_is_bounded_and_non_authoritative() {
+        let base = String::from("KELD-CLI-048: existing terminal diagnostic.");
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let root = Path::new(r"D:\synthetic-private-project").join(nonce);
+        let message = append_windows_owner_terminal_diagnostic(base.clone(), &root, 12, 13, 11);
+        assert!(message.starts_with(&base));
+        assert_eq!(
+            message,
+            format!(
+                "{base}\nWindows owner terminal diagnostic (correlation only): stage_nonce={nonce}; launcher_pid=11; host_pid=12; sentinel_pid=13; sentinel_wait=success; attempt_job_empty=true."
+            )
+        );
+        assert!(!message.contains("synthetic-private-project"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn owner_terminal_diagnostic_omits_invalid_stage_names() {
+        let base = String::from("KELD-CLI-048: existing terminal diagnostic.");
+        for leaf in [
+            "too-short",
+            "ABCDEF0123456789ABCDEF0123456789",
+            "0123456789abcdef0123456789abcdeg",
+            "0123456789abcdef0123456789abcde\n",
+            "",
+        ] {
+            let root = Path::new(r"D:\synthetic-private-project").join(leaf);
+            assert_eq!(
+                append_windows_owner_terminal_diagnostic(base.clone(), &root, 12, 13, 11),
+                base
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn owner_terminal_result_preserves_success() {
+        use std::os::windows::process::ExitStatusExt as _;
+
+        let completion = WindowsDevHostCompletion {
+            status: std::process::ExitStatus::from_raw(0),
+            host_pid: 12,
+            host_creation_filetime: 42,
+            sentinel_pid: 13,
+            sentinel_birth: WindowsDiagnosticBirth::NotQueried,
+        };
+        let root =
+            Path::new(r"D:\synthetic-private-project").join("0123456789abcdef0123456789abcdef");
+        assert!(windows_dev_host_terminal_result(&completion, &root).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn owner_terminal_result_preserves_failure_and_limits_suffix() {
+        use std::os::windows::process::ExitStatusExt as _;
+
+        let status = std::process::ExitStatus::from_raw(1);
+        let baseline = dev_host_terminal_result(status)
+            .expect_err("nonzero Host status must remain failure")
+            .to_string();
+        let completion = WindowsDevHostCompletion {
+            status,
+            host_pid: 12,
+            host_creation_filetime: 42,
+            sentinel_pid: 13,
+            sentinel_birth: WindowsDiagnosticBirth::QueryFailed,
+        };
+        let root = Path::new(r"D:\synthetic-private-project").join("invalid");
+        assert_eq!(
+            windows_dev_host_terminal_result(&completion, &root)
+                .expect_err("invalid nonce must preserve terminal failure")
+                .to_string(),
+            baseline
+        );
+        let completion = WindowsDevHostCompletion {
+            status,
+            host_pid: 12,
+            host_creation_filetime: 42,
+            sentinel_pid: 13,
+            sentinel_birth: WindowsDiagnosticBirth::Known(44),
+        };
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let root = Path::new(r"D:\synthetic-private-project").join(nonce);
+        let message = windows_dev_host_terminal_result(&completion, &root)
+            .expect_err("valid nonce does not change failure")
+            .to_string();
+        assert_eq!(
+            message,
+            append_windows_owner_birth_diagnostic(
+                append_windows_owner_terminal_diagnostic(
+                    baseline,
+                    &root,
+                    12,
+                    13,
+                    std::process::id()
+                ),
+                42,
+                WindowsDiagnosticBirth::Known(44),
+            )
+        );
+    }
 
     fn window_phase_failure() -> keld_core::HelloSessionError {
         keld_core::HelloSessionError::WindowPhase {

@@ -139,6 +139,7 @@ impl PrimaryRouterHandle {
         }
     }
 
+    #[cfg(any(not(windows), test))]
     pub(in super::super) fn dispatch_dialog(
         &self,
         caller: &PrimaryCallerContext,
@@ -147,7 +148,9 @@ impl PrimaryRouterHandle {
     ) -> Result<(), HostAppError> {
         #[cfg(windows)]
         {
-            self.dispatch_dialog_writer(caller, correlation, payload)
+            let mut retirement = Ok(());
+            let result = self.dispatch_dialog_writer(caller, correlation, payload, &mut retirement);
+            super::super::app_result_with_cleanup(result, retirement)
         }
         #[cfg(not(windows))]
         {

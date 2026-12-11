@@ -5,13 +5,13 @@ use std::path::Path;
 use std::rc::Rc;
 
 use keld_ipc::IpcError;
-use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+use windows::Win32::Foundation::{ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, HWND};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
-    FOS_NOTESTFILECREATE, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
-    FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem,
+    FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+    FOS_NOCHANGEDIR, FOS_NOTESTFILECREATE, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+    FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem,
     SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
 };
 use windows::core::{HRESULT, PCWSTR};
@@ -23,12 +23,34 @@ use super::super::{
 use super::file_timer::FileTimer;
 use super::{Cancellation, invalid, native, wide};
 
-#[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
 fn configure(
     dialog: &IFileDialog,
+    flags: FILEOPENDIALOGOPTIONS,
     filters: &[FileDialogFilter],
     hint: Option<&str>,
 ) -> Result<(), IpcError> {
+    // Directory selection still validates the supplied Windows options.
+    for extension in filters.iter().flat_map(|filter| &filter.extensions) {
+        if extension
+            .chars()
+            .any(|ch| matches!(ch, ';' | '?' | '<' | '>' | ':' | '"' | '|'))
+        {
+            return Err(invalid("unsupported Windows file filter extension"));
+        }
+    }
+    // IFileDialog::SetFileTypes returns E_UNEXPECTED when FOS_PICKFOLDERS
+    // is active. Folder hints apply in either mode.
+    if !flags.contains(FOS_PICKFOLDERS) {
+        set_file_types(dialog, filters)?;
+    }
+    if let Some(hint) = hint.filter(|value| !value.is_empty()) {
+        default_hint(dialog, hint)?;
+    }
+    Ok(())
+}
+
+#[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
+fn set_file_types(dialog: &IFileDialog, filters: &[FileDialogFilter]) -> Result<(), IpcError> {
     let fallback = [FileDialogFilter {
         name: "All Files (*.*)".into(),
         extensions: vec!["*".into()],
@@ -47,12 +69,6 @@ fn configure(
         .map(|filter| {
             let mut patterns = Vec::with_capacity(filter.extensions.len());
             for extension in &filter.extensions {
-                if extension
-                    .chars()
-                    .any(|ch| matches!(ch, ';' | '?' | '<' | '>' | ':' | '"' | '|'))
-                {
-                    return Err(invalid("unsupported Windows file filter extension"));
-                }
                 patterns.push(if extension == "*" {
                     "*.*".into()
                 } else {
@@ -97,9 +113,6 @@ fn configure(
             )?;
         }
     }
-    if let Some(hint) = hint.filter(|value| !value.is_empty()) {
-        default_hint(dialog, hint)?;
-    }
     Ok(())
 }
 
@@ -134,10 +147,17 @@ fn default_hint(dialog: &IFileDialog, hint: &str) -> Result<(), IpcError> {
         let folder = wide(folder)?;
         // SAFETY: NUL-terminated owned UTF-16; no bind context or raw ownership
         // adoption. The returned typed COM item owns its reference on this STA.
-        let item: IShellItem = native(
-            unsafe { SHCreateItemFromParsingName(&folder, None) },
-            "Windows default folder lookup failed",
-        )?;
+        let item: IShellItem = match unsafe { SHCreateItemFromParsingName(&folder, None) } {
+            Ok(item) => item,
+            // A remembered location may have been removed since the last
+            // dialog. Leave the initial location to the Shell in that case.
+            Err(error) if missing_default_folder(error.code()) => {
+                return Ok(());
+            }
+            Err(error) => {
+                return native::<()>(Err(error), "Windows default folder lookup failed");
+            }
+        };
         // SAFETY: both typed objects belong to this STA; setter retains its item.
         native(
             unsafe { dialog.SetFolder(&item) },
@@ -145,6 +165,10 @@ fn default_hint(dialog: &IFileDialog, hint: &str) -> Result<(), IpcError> {
         )?;
     }
     Ok(())
+}
+
+fn missing_default_folder(code: HRESULT) -> bool {
+    code == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0)
 }
 
 fn filename_hint(path: &Path, directory: bool) -> Result<Option<&str>, IpcError> {
@@ -244,7 +268,12 @@ pub(super) fn open(
         unsafe { dialog.SetOptions(flags) },
         "Windows Open option setup failed",
     )?;
-    configure(&dialog, &options.filters, options.default_path.as_deref())?;
+    configure(
+        &dialog,
+        flags,
+        &options.filters,
+        options.default_path.as_deref(),
+    )?;
     let selected = modal(parent, &dialog, cancel)?;
     if cancel.check() {
         return cancel.finish(None);
@@ -305,7 +334,12 @@ pub(super) fn save(
         unsafe { dialog.SetOptions(flags) },
         "Windows Save option setup failed",
     )?;
-    configure(&dialog, &options.filters, options.default_path.as_deref())?;
+    configure(
+        &dialog,
+        flags,
+        &options.filters,
+        options.default_path.as_deref(),
+    )?;
     let selected = modal(parent, &dialog, cancel)?;
     if cancel.check() {
         return cancel.finish(None);
@@ -329,7 +363,27 @@ pub(super) fn save(
 mod tests {
     use std::path::Path;
 
-    use super::filename_hint;
+    use super::{filename_hint, missing_default_folder};
+    use windows::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND,
+    };
+    use windows::core::HRESULT;
+
+    #[test]
+    fn missing_default_folder_fallback_is_narrow() {
+        assert!(missing_default_folder(HRESULT::from_win32(
+            ERROR_FILE_NOT_FOUND.0
+        )));
+        assert!(!missing_default_folder(HRESULT::from_win32(
+            ERROR_ACCESS_DENIED.0
+        )));
+        assert!(!missing_default_folder(HRESULT::from_win32(
+            ERROR_PATH_NOT_FOUND.0
+        )));
+        assert!(!missing_default_folder(HRESULT::from_win32(
+            ERROR_INVALID_PARAMETER.0
+        )));
+    }
 
     #[test]
     fn explicit_current_directory_save_hint_preserves_its_filename() {

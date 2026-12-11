@@ -81,6 +81,45 @@ fn a_queued_controller_is_closed_before_the_unresolved_deadline_fallback() {
 }
 
 #[test]
+fn controller_observed_at_deadline_retires_before_unresolved_fallback() {
+    let trace = Rc::new(Trace::default());
+    let (sender, receiver) = mpsc::channel();
+    assert!(
+        sender
+            .send(wrap_completion(
+                Ok::<(), &'static str>(()),
+                Some(FakeController(Rc::clone(&trace))),
+                retire_unclaimed,
+                || "missing pointer",
+            ))
+            .is_ok()
+    );
+    let deadline = Instant::now();
+    let before = deadline
+        .checked_sub(Duration::from_millis(1))
+        .expect("clock fixture range");
+    let mut observations = [before, deadline].into_iter();
+    let waited = crate::webview2::wait_for_launch_with_clock(&receiver, deadline, || {
+        observations.next().expect("unexpected clock observation")
+    });
+    let result = finish_wait(waited, receiver, || {
+        trace.events.borrow_mut().push("unresolved");
+    });
+    let Err(error) = result else {
+        panic!("controller observed at the deadline must be refused");
+    };
+    assert!(
+        error.to_string().contains("launch deadline expired"),
+        "{error}"
+    );
+    assert_eq!(trace.closes.get(), 1);
+    assert_eq!(
+        *trace.events.borrow(),
+        ["unidentified", "close", "interface-drop", "unresolved"]
+    );
+}
+
+#[test]
 fn a_late_callback_after_timeout_still_closes_its_controller_once() {
     let trace = Rc::new(Trace::default());
     let (sender, receiver) = mpsc::channel();

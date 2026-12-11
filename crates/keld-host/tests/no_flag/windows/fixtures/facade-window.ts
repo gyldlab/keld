@@ -505,6 +505,21 @@ try {
         ),
       );
       process.exit(86);
+    } else if (verb === "DIALOG_MESSAGE") {
+      const parent = item(first).win;
+      await new Promise<void>((resolve, reject) => {
+        control.write("DIALOG_BEGIN {}\n", (error) =>
+          error ? reject(error) : resolve(),
+        );
+      });
+      const response = dialog.showMessageBoxSync(parent, {
+        title: "Keld owned Host dialog",
+        message: "Owned ordinary Host Message",
+        buttons: ["Save", "Discard", "Cancel"],
+        cancelId: 2,
+        noLink: true,
+      });
+      report("DIALOG_RESULT", { response });
     } else if (verb === "QUIT") {
       await app.quit();
       report("QUIT_ACCEPTED");

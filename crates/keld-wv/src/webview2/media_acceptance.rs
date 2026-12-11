@@ -81,13 +81,28 @@ thread_local! {
 struct ControllerCustodyEvidence {
     active: bool,
     expire_after_call: Option<Instant>,
+    cutoff_next_received: bool,
+    cutoff_used: u32,
     calls: u32,
     returns: u32,
     callbacks: u32,
+    callback_thread: Option<std::thread::ThreadId>,
     completions: Vec<(i32, bool, u32)>,
     close_results: Vec<i32>,
     retained: Option<super::ICoreWebView2Controller>,
     browser_exits: Vec<(u32, bool)>,
+}
+
+pub(super) fn controller_received_observation(observed: Instant, deadline: Instant) -> Instant {
+    CONTROLLER_CUSTODY_EVIDENCE.with_borrow_mut(|facts| {
+        if facts.active && facts.cutoff_next_received && observed < deadline {
+            facts.cutoff_next_received = false;
+            facts.cutoff_used += 1;
+            deadline
+        } else {
+            observed
+        }
+    })
 }
 
 thread_local! {
@@ -127,6 +142,7 @@ pub(super) fn observe_controller_completion(
 ) {
     CONTROLLER_CUSTODY_EVIDENCE.with_borrow_mut(|facts| {
         if facts.active {
+            facts.callback_thread = Some(std::thread::current().id());
             // SAFETY: read-only current-thread identity; no handle is opened.
             let thread = unsafe { GetCurrentThreadId() };
             facts.completions.push((

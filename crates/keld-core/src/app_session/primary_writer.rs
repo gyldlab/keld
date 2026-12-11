@@ -20,7 +20,7 @@ pub(super) use failure::{
 };
 pub(super) use frame::ControlMessage;
 pub(in crate::app_session) use observation::DeferredPrimaryWrite;
-pub(super) use receipt::{WriteObservation, WriteReceipt};
+pub(super) use receipt::{RetirementWrites, WriteObservation, WriteReceipt};
 pub(super) use retained::RetainedWrite;
 pub(super) use router::admit_locked;
 pub(super) use worker::{PrimaryWriterWorker, WriterLink};
@@ -272,6 +272,13 @@ impl PrimaryWriter {
         }
     }
 
+    pub(super) fn acknowledge_retirement_wake(&self) {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .acknowledge_retirement();
+    }
     pub(super) fn close(&self) {
         let targets = {
             let mut state = self
@@ -312,6 +319,16 @@ impl PreparedFrame {
         reason = "Preserve the poisoned-lock match scope while returning the same charged frame."
     )]
     pub(super) fn try_send(mut self) -> Result<WriteReceipt, TrySendError<Self>> {
+        if self
+            .packet
+            .as_ref()
+            .and_then(|packet| packet.target.owner.as_ref())
+            .is_some_and(|owner| {
+                !std::ptr::eq(owner.as_ptr(), Arc::as_ptr(&self.reservation.shared))
+            })
+        {
+            return Err(TrySendError::Disconnected(self));
+        }
         let shared = Arc::clone(&self.reservation.shared);
         let mut state = match shared.state.lock() {
             Ok(state) => state,

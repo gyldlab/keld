@@ -6,6 +6,64 @@ use super::{
     release_channel, test_binding, wait_for_browser_exit, wait_for_launch_with_message_pump_until,
 };
 
+#[test]
+fn launch_result_observed_before_deadline_is_accepted() {
+    let deadline = std::time::Instant::now();
+    let before = deadline
+        .checked_sub(std::time::Duration::from_millis(1))
+        .expect("clock range");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    sender.send(7_u8).expect("queue result");
+    let value = super::super::wait_for_launch_with_clock(&receiver, deadline, || before)
+        .expect("pre-deadline result");
+    assert_eq!(value, 7);
+}
+
+#[test]
+fn late_callback_error_yields_original_typed_deadline() {
+    let deadline = std::time::Instant::now();
+    let before = deadline
+        .checked_sub(std::time::Duration::from_millis(1))
+        .expect("clock range");
+    let mut times = [before, deadline].into_iter();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    sender
+        .send(Err::<(), _>("callback error"))
+        .expect("queue result");
+    let error = super::super::wait_for_launch_with_clock(&receiver, deadline, || {
+        times.next().expect("unexpected clock observation")
+    })
+    .expect_err("late result must yield timeout");
+    let crate::WvError::ProfileSelection(error) = error else {
+        panic!("timeout must retain profile error type");
+    };
+    assert_eq!(error.context(), Some(super::super::LAUNCH_DEADLINE_EXPIRED));
+}
+
+#[test]
+fn disconnected_completion_uses_observation_deadline() {
+    let deadline = std::time::Instant::now();
+    let before = deadline
+        .checked_sub(std::time::Duration::from_millis(1))
+        .expect("clock range");
+    for (observed, is_timeout) in [(before, false), (deadline, true)] {
+        let (sender, receiver) = std::sync::mpsc::channel::<()>();
+        drop(sender);
+        let mut times = [before, observed].into_iter();
+        let error = super::super::wait_for_launch_with_clock(&receiver, deadline, || {
+            times.next().expect("unexpected clock observation")
+        })
+        .expect_err("disconnected completion must fail");
+        let crate::WvError::ProfileSelection(error) = error else {
+            panic!("expected typed profile failure");
+        };
+        assert_eq!(
+            error.context() == Some(super::super::LAUNCH_DEADLINE_EXPIRED),
+            is_timeout
+        );
+    }
+}
+
 /// The probe's pump driver wakes on the process handle: a signaled handle
 /// with an empty receiver and a zero grace fails at once, attributed to
 /// the probe site, instead of spinning or waiting for a message.

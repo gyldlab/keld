@@ -2,7 +2,7 @@
 //! Reuses the reviewed window observer and existing process handle primitives.
 
 use crate::PRODUCT_DEADLINE;
-use crate::support::process::lineage::retain_native_descendants;
+use crate::support::process::lineage::retain_native_descendants_seeded;
 use crate::support::process::process_times;
 use crate::support::window::{NativeWindowSnapshot, app_top_level_windows};
 use std::fs;
@@ -125,10 +125,28 @@ pub(crate) fn ephemeral_profile_dir(profile_root: &Path) -> PathBuf {
 }
 
 pub(crate) fn retained_descendants(root: &mut Child) -> Vec<(u32, OwnedHandle)> {
+    retained_descendants_seeded(root, &[])
+}
+
+pub(crate) fn retained_descendants_seeded(
+    root: &mut Child,
+    retained: &[(u32, OwnedHandle)],
+) -> Vec<(u32, OwnedHandle)> {
     // The guard has retained this original Child since spawn; its kernel handle,
     // not a fresh PID lookup, supplies the expected root generation.
     let birth = process_times(root.as_raw_handle().cast()).creation;
-    let (_, descendants) = retain_native_descendants(root, birth);
+    let seeds = retained
+        .iter()
+        .map(|(pid, handle)| {
+            (
+                *pid,
+                handle
+                    .try_clone()
+                    .expect("duplicate validated process handle"),
+            )
+        })
+        .collect();
+    let (_, descendants) = retain_native_descendants_seeded(root, birth, seeds);
     descendants
         .into_iter()
         .map(|child| (child.pid, child.handle))

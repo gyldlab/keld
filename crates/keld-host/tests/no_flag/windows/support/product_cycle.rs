@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{BufReader, Read as _, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::time::Instant;
@@ -10,7 +10,10 @@ use std::time::Instant;
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 
 use super::control::{accept_control_or_host_failure, parse_descendant_pid, read_control_line};
-use super::process::{open_process_for_wait, wait_for_process_signal};
+use super::process::{
+    PIPE_DRAIN_KILL_SWITCH, PipeText, open_process_for_wait, pipe_text_by, read_pipe_on_thread,
+    wait_for_process_signal,
+};
 use super::product::ProductFixture;
 use super::renderer::{spawn_renderer_beacon, try_expect_renderer_beacon};
 use crate::{
@@ -22,6 +25,78 @@ pub(crate) struct ProductEvidence {
     pub(crate) host_pid: u32,
     pub(crate) bun_pid: u32,
     pub(crate) app_link: String,
+}
+
+fn verify_owned_stage(fixture: &ProductFixture, stage: &keld_cli::boot::DevBootStage, label: &str) {
+    if std::env::var_os("KELD_TEST_OWNED_TMP_ROOT").is_none() {
+        return;
+    }
+    let fixture_root = fixture
+        .root
+        .path()
+        .canonicalize()
+        .expect("owned fixture root");
+    let stage_root = stage.root().canonicalize().expect("owned stage root");
+    assert!(
+        stage_root.starts_with(&fixture_root),
+        "stage escaped fixture root"
+    );
+    let staged_host = stage.host().canonicalize().expect("staged host");
+    assert!(
+        staged_host.starts_with(&stage_root),
+        "host escaped stage root"
+    );
+    assert!(
+        fs::read(&staged_host).expect("staged host bytes")
+            == fs::read(env!("CARGO_BIN_EXE_keld-host")).expect("built host bytes"),
+        "staged host must be the selected built image"
+    );
+    println!("KELD_HOST_OWNED_STAGE {label}");
+}
+
+fn verify_owned_profile(stdout: Option<&PipeText>, stderr: Option<&PipeText>, label: &str) {
+    let Some(expected) = std::env::var_os("KELD_TEST_OWNED_PROFILE_ROOT") else {
+        return;
+    };
+    let output = pipe_text_by(
+        stdout.expect("host stdout capture"),
+        Instant::now() + PIPE_DRAIN_KILL_SWITCH,
+    );
+    assert!(!output.contains("<pipe still open at its kill switch>"));
+    assert!(!output.contains("<pipe read failed:"));
+    let errors = pipe_text_by(
+        stderr.expect("host stderr capture"),
+        Instant::now() + PIPE_DRAIN_KILL_SWITCH,
+    );
+    assert!(!errors.contains("<pipe still open at its kill switch>"));
+    assert!(!errors.contains("<pipe read failed:"));
+    let expected = Path::new(&expected);
+    let selected = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("KELD_PROFILE_TEST_ROOT_SELECTED "))
+        .any(|path| Path::new(path) == expected);
+    let prepared = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("KELD_PROFILE_TEST_PREPARED "))
+        .any(|path| Path::new(path).starts_with(expected));
+    assert!(
+        selected && prepared,
+        "Host did not witness the owned profile root"
+    );
+    println!("KELD_HOST_OWNED_PROFILE {label}");
+}
+
+fn assert_control_closed(reader: &mut BufReader<TcpStream>) {
+    let mut trailing = String::new();
+    match reader.read_to_string(&mut trailing) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        Err(error) => panic!("control stream after Bun exit: {error}"),
+    }
+    assert!(
+        trailing.is_empty(),
+        "a renderer boot wrote a frame after Quit: {trailing}"
+    );
 }
 
 pub(crate) fn run_product_cycle(fixture: &ProductFixture, label: &str) -> ProductEvidence {
@@ -45,12 +120,17 @@ pub(crate) fn run_product_cycle(fixture: &ProductFixture, label: &str) -> Produc
         Path::new(env!("CARGO_BIN_EXE_keld-host")),
     )
     .expect("stage Windows product host");
+    verify_owned_stage(fixture, &stage, label);
     let mut child = dev_stage_command(stage.root(), stage.host())
         .env("KELD_T1B_CONTROL", control_port.to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("launch staged no-flag Windows host");
+    let stdout_capture = std::env::var_os("KELD_TEST_OWNED_PROFILE_ROOT")
+        .map(|_| read_pipe_on_thread(child.stdout.take().expect("captured host stdout")));
+    let stderr_capture = std::env::var_os("KELD_TEST_OWNED_PROFILE_ROOT")
+        .map(|_| read_pipe_on_thread(child.stderr.take().expect("captured host stderr")));
     let host_pid = child.id();
     let control = accept_control_or_host_failure(
         &control_listener,
@@ -86,7 +166,14 @@ pub(crate) fn run_product_cycle(fixture: &ProductFixture, label: &str) -> Produc
         startup_kill_switch(),
         "WebView2 renderer requested the exact beacon",
     ) {
-        fail_renderer_beacon_cycle(&mut child, host_pid, bun_pid, &beacon_error);
+        fail_renderer_beacon_cycle(
+            &mut child,
+            host_pid,
+            bun_pid,
+            &beacon_error,
+            stdout_capture.as_ref(),
+            stderr_capture.as_ref(),
+        );
     }
     assert_eq!(read_control_line(&mut reader), "READY");
     assert_eq!(read_control_line(&mut reader), "ECHO1");
@@ -110,18 +197,10 @@ pub(crate) fn run_product_cycle(fixture: &ProductFixture, label: &str) -> Produc
         WAIT_OBJECT_0,
         "Bun {bun_pid} survived orderly host exit"
     );
+    verify_owned_profile(stdout_capture.as_ref(), stderr_capture.as_ref(), label);
     // The fixture's frame loop reports any frame it does not own, a channel-5 frame
     // included, as an `ERROR` record: a renderer boot's stream ends here with none.
-    let mut trailing = String::new();
-    match reader.read_to_string(&mut trailing) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
-        Err(error) => panic!("control stream after Bun exit: {error}"),
-    }
-    assert!(
-        trailing.is_empty(),
-        "a renderer boot wrote a frame after Quit: {trailing}"
-    );
+    assert_control_closed(&mut reader);
 
     ProductEvidence {
         host_pid,
@@ -135,6 +214,8 @@ fn fail_renderer_beacon_cycle(
     host_pid: u32,
     bun_pid: u32,
     beacon_error: &str,
+    stdout_capture: Option<&PipeText>,
+    stderr_capture: Option<&PipeText>,
 ) -> ! {
     let host_status_before_cleanup = child
         .try_wait()
@@ -161,18 +242,26 @@ fn fail_renderer_beacon_cycle(
     } else {
         let mut stdout = String::new();
         let mut stderr = String::new();
-        child
-            .stdout
-            .take()
-            .expect("captured host stdout")
-            .read_to_string(&mut stdout)
-            .expect("read failed-cycle host stdout");
-        child
-            .stderr
-            .take()
-            .expect("captured host stderr")
-            .read_to_string(&mut stderr)
-            .expect("read failed-cycle host stderr");
+        if let Some(capture) = stdout_capture {
+            stdout = pipe_text_by(capture, Instant::now() + PIPE_DRAIN_KILL_SWITCH);
+        } else {
+            child
+                .stdout
+                .take()
+                .expect("captured host stdout")
+                .read_to_string(&mut stdout)
+                .expect("read failed-cycle host stdout");
+        }
+        if let Some(capture) = stderr_capture {
+            stderr = pipe_text_by(capture, Instant::now() + PIPE_DRAIN_KILL_SWITCH);
+        } else {
+            child
+                .stderr
+                .take()
+                .expect("captured host stderr")
+                .read_to_string(&mut stderr)
+                .expect("read failed-cycle host stderr");
+        }
         (stdout, stderr)
     };
     panic!(

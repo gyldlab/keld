@@ -723,7 +723,8 @@ fn revoked_before_router_attachment_preserves_pre_ready_error() {
     let deadline = Instant::now() + Duration::from_secs(5);
     let error = loop {
         match super::drain_direct_primary_role_events(&supervisor, None) {
-            Ok(()) => {
+            Ok(std::task::Poll::Pending) => panic!("no router exists to own pending retirement"),
+            Ok(std::task::Poll::Ready(())) => {
                 assert!(
                     Instant::now() < deadline,
                     "real child exit did not deliver a pre-attach revocation"

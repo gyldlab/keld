@@ -55,6 +55,184 @@ fn destroy(run: &mut FacadeRun, id: u64) -> (Value, Value, Value) {
     )
 }
 
+use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+};
+
+struct DialogButtons {
+    pid: u32,
+    visited: usize,
+    matched: usize,
+    first: Option<isize>,
+    expected: Vec<u16>,
+}
+unsafe extern "system" fn visit_dialog_button(hwnd: HWND, data: LPARAM) -> i32 {
+    // SAFETY: the caller keeps Buttons exclusively borrowed across the
+    // synchronous enumeration, and Windows supplies the child HWND.
+    let buttons = unsafe { &mut *(data as *mut DialogButtons) };
+    buttons.visited = buttons.visited.saturating_add(1);
+    let mut pid = 0;
+    let mut class = [0_u16; 32];
+    let mut label = [0_u16; 64];
+    // SAFETY: read-only queries use the observed HWND and live buffers.
+    let matched = unsafe {
+        GetWindowThreadProcessId(hwnd, &raw mut pid);
+        let c = GetClassNameW(hwnd, class.as_mut_ptr(), 32);
+        let n = GetWindowTextW(hwnd, label.as_mut_ptr(), 64);
+        pid == buttons.pid
+            && c > 0
+            && n > 0
+            && class.get(..usize::try_from(c).unwrap_or(0)) == Some(&[66, 117, 116, 116, 111, 110])
+            && label.get(..usize::try_from(n).unwrap_or(0)) == Some(buttons.expected.as_slice())
+            && IsWindowVisible(hwnd) != 0
+    };
+    if matched {
+        buttons.matched = buttons.matched.saturating_add(1);
+        buttons.first.get_or_insert(hwnd as isize);
+    }
+    1
+}
+
+/// Observe only the retained fixture Host's top-level windows and post one
+/// button click to its visible `TaskDialog` owned by the exact fixture parent.
+fn select_owned_dialog_button(pid: u32, parent: isize, expected: &str) -> isize {
+    use crate::PRODUCT_DEADLINE;
+    use std::time::Instant;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BM_CLICK, EnumChildWindows, GW_OWNER, GetClassNameW, GetWindow, GetWindowTextW,
+        GetWindowThreadProcessId, IsChild, IsWindow, IsWindowVisible, PostMessageW,
+    };
+
+    let deadline = Instant::now() + PRODUCT_DEADLINE;
+    loop {
+        let panels: Vec<_> = app_top_level_windows(pid)
+            .into_iter()
+            .filter(|window| {
+                window.visible
+                    && window.class == "#32770"
+                    // SAFETY: this observed window belongs to the retained Host;
+                    // GetWindow only reads its owner.
+                    && unsafe { GetWindow(window.hwnd as HWND, GW_OWNER) } == parent as HWND
+            })
+            .collect();
+        assert!(panels.len() <= 1, "multiple fixture-owned dialog panels");
+        if let Some(panel) = panels.first() {
+            let mut buttons = DialogButtons {
+                pid,
+                visited: 0,
+                matched: 0,
+                first: None,
+                expected: expected.encode_utf16().collect(),
+            };
+            // SAFETY: Buttons stays live across this synchronous enumeration of
+            // the panel observed in the retained Host.
+            unsafe {
+                EnumChildWindows(
+                    panel.hwnd as HWND,
+                    Some(visit_dialog_button),
+                    &raw mut buttons as LPARAM,
+                )
+            };
+            assert!(buttons.matched <= 1, "ambiguous owned dialog button");
+            if let Some(button) = buttons.first {
+                let mut observed_pid = 0_u32;
+                let mut panel_pid = 0_u32;
+                let mut title = [0_u16; 64];
+                let mut class = [0_u16; 32];
+                let mut label = [0_u16; 64];
+                // SAFETY: recheck and stimulate only the just-observed Host
+                // child of the exact fixture-owned dialog.
+                unsafe {
+                    assert!(buttons.visited > 0);
+                    assert_ne!(IsWindow(panel.hwnd as HWND), 0);
+                    assert_ne!(IsWindowVisible(panel.hwnd as HWND), 0);
+                    GetWindowThreadProcessId(panel.hwnd as HWND, &raw mut panel_pid);
+                    assert_eq!(panel_pid, pid);
+                    let title_len = GetWindowTextW(panel.hwnd as HWND, title.as_mut_ptr(), 64);
+                    assert!(title_len > 0);
+                    assert_eq!(
+                        String::from_utf16_lossy(
+                            &title[..usize::try_from(title_len).expect("positive title length")]
+                        ),
+                        "Keld owned Host dialog"
+                    );
+                    GetWindowThreadProcessId(button as HWND, &raw mut observed_pid);
+                    assert_eq!(observed_pid, pid);
+                    assert_eq!(GetWindow(panel.hwnd as HWND, GW_OWNER), parent as HWND);
+                    assert_ne!(IsChild(panel.hwnd as HWND, button as HWND), 0);
+                    assert_ne!(IsWindowVisible(button as HWND), 0);
+                    let class_len = GetClassNameW(button as HWND, class.as_mut_ptr(), 32);
+                    let label_len = GetWindowTextW(button as HWND, label.as_mut_ptr(), 64);
+                    assert!(class_len > 0 && label_len > 0);
+                    assert_eq!(
+                        String::from_utf16_lossy(
+                            &class[..usize::try_from(class_len).expect("positive class length")]
+                        ),
+                        "Button"
+                    );
+                    assert_eq!(
+                        String::from_utf16_lossy(
+                            &label[..usize::try_from(label_len).expect("positive label length")]
+                        ),
+                        expected
+                    );
+                    assert_ne!(PostMessageW(button as HWND, BM_CLICK, 0, 0), 0);
+                }
+                return panel.hwnd;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "owned dialog {expected} button not observed"
+        );
+        std::thread::park_timeout(Duration::from_millis(20));
+    }
+}
+
+#[test]
+#[ignore = "opens an owned Windows Host dialog; run serially with desktop custody"]
+fn windows_owned_facade_message_uses_the_live_host_dialog() {
+    use std::io::Write as _;
+
+    let fixture = FacadeFixture::dialog();
+    let (run, ready) = fixture.spawn(&[]);
+    assert_eq!(ready["ready"], true);
+    let (mut run, created) = baseline::create_or_retire_unsupported(run, &fixture);
+    let id = number(&created, "id");
+    let parent = capture(census(run.pid(), 1)[0], run.pid());
+    // Pin the live fixture process generations before this window is destroyed.
+    // Later census still opens every previously unseen PID strictly.
+    run.retain_descendants();
+    for (expected, label) in [(0, "Save"), (1, "Discard"), (2, "Cancel")] {
+        run.send(&format!("DIALOG_MESSAGE {id}"));
+        run.read("DIALOG_BEGIN");
+        println!(
+            "KELD_OWNED_HOST_DIALOG_READY pid={} parent={}",
+            run.pid(),
+            parent.hwnd
+        );
+        std::io::stdout()
+            .flush()
+            .expect("flush owned dialog target");
+        let panel = select_owned_dialog_button(run.pid(), parent.hwnd.cast_signed(), label);
+        let result = run.read("DIALOG_RESULT");
+        assert_eq!(result["response"], expected, "real {label} button result");
+        // SAFETY: the opaque HWND was observed on the retained test Host; a live
+        // or reused value conservatively fails this disappearance check.
+        assert_eq!(
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(panel as _) },
+            0
+        );
+        println!("KELD_OWNED_HOST_DIALOG_RESULT response={expected} panel_gone=true");
+    }
+    let _ = destroy(&mut run, id);
+    assert_retired(&parent);
+    let _trace = run.quit();
+    fixture.close();
+}
+
 #[test]
 fn windows_ready_zero_then_first_browser_window_has_a_native_controller() {
     let fixture = FacadeFixture::new();

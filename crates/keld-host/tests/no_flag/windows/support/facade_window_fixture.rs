@@ -11,7 +11,7 @@ mod native;
 mod release_observation;
 pub(crate) use native::{
     assert_retired, capture, census, ephemeral_profile_dir, pre_close_tree, retained_descendants,
-    same_tree,
+    retained_descendants_seeded, same_tree,
 };
 
 use crate::support::control::{
@@ -57,7 +57,21 @@ impl FacadeRun {
         );
         let stdout = read_pipe_on_thread(host.child_mut().stdout.take().expect("Host stdout"));
         let stderr = read_pipe_on_thread(host.child_mut().stderr.take().expect("Host stderr"));
-        let (reader, writer, bun_pid, link, ready) = generation(control, &mut host);
+        let generation = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            generation(control, &mut host)
+        }));
+        let (reader, writer, bun_pid, link, ready) = match generation {
+            Ok(value) => value,
+            Err(failure) => {
+                let deadline = Instant::now() + PIPE_DRAIN_KILL_SWITCH;
+                eprintln!(
+                    "KELD_HOST_DIALOG_CAPTURED_STARTUP\nstdout:\n{}\nstderr:\n{}",
+                    pipe_text_by(&stdout, deadline),
+                    pipe_text_by(&stderr, deadline)
+                );
+                std::panic::resume_unwind(failure);
+            }
+        };
         (
             Self {
                 host,
@@ -224,8 +238,12 @@ impl FacadeRun {
     /// Keep exact kernel process identities before the terminal. The normal exit
     /// assertions run before the guard's emergency cleanup can terminate anything.
     pub(crate) fn retain_descendants(&mut self) {
-        self.retained
-            .extend(retained_descendants(self.host.child_mut()));
+        let observed = retained_descendants_seeded(self.host.child_mut(), &self.retained);
+        for (pid, handle) in observed {
+            if !self.retained.iter().any(|(old, _)| *old == pid) {
+                self.retained.push((pid, handle));
+            }
+        }
         assert!(
             self.retained.iter().any(|(pid, _)| *pid == self.bun_pid),
             "live Bun missing from independent native census"

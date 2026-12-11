@@ -1,5 +1,6 @@
 //! Unique physical-write receipts and payload-free completion observations.
 
+use super::queue::RetirementInterest;
 use super::{
     Arc, Instant, POSITIONS, Position, PrimaryWriter, Shared, WriteCompletion, WriterLink,
     WriterRefusal,
@@ -20,6 +21,23 @@ pub(in crate::app_session) struct WriteObservation {
     pub(super) position: Position,
 }
 impl WriteObservation {
+    pub(in crate::app_session) fn arm_direct_retirement(&self) -> bool {
+        let mut state = match self.shared.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => {
+                let mut state = poisoned.into_inner();
+                state.arm_retirement(RetirementInterest::WorkerEnd);
+                self.shared.changed.notify_all();
+                return !state.worker_has_ended;
+            }
+        };
+        if state.pending(self.position) {
+            state.arm_retirement(RetirementInterest::Record(self.position));
+            return true;
+        }
+        false
+    }
+
     pub(in crate::app_session) fn same_record(&self, other: &Self) -> bool {
         self.position == other.position && Arc::ptr_eq(&self.shared, &other.shared)
     }
@@ -41,7 +59,14 @@ impl WriteObservation {
             Ok(state) => (state, false),
             Err(error) => (error.into_inner(), true),
         };
-        while state.pending(self.position) {
+        if poisoned {
+            self.shared.changed.notify_all();
+        }
+        while if poisoned {
+            !state.worker_has_ended
+        } else {
+            state.pending(self.position)
+        } {
             #[cfg(test)]
             if let Some(observed) = state.quiescence_wait_observer.take() {
                 let _ = observed.try_send(());
@@ -49,6 +74,9 @@ impl WriteObservation {
             state = match self.shared.changed.wait(state) {
                 Ok(state) => state,
                 Err(error) => {
+                    if !poisoned {
+                        self.shared.changed.notify_all();
+                    }
                     poisoned = true;
                     error.into_inner()
                 }
@@ -136,25 +164,101 @@ impl Drop for WriteReceipt {
     }
 }
 
-impl PrimaryWriter {
-    /// Snapshot only already admitted queued/writing positions for this exact
-    /// retained A link at the caller's final canonical revocation cut. Fixed
-    /// metadata only; waiting never drops another producer's unique receipt.
-    pub(in crate::app_session) fn snapshot_target_writes(
-        &self,
-        target: &Arc<WriterLink>,
-    ) -> Result<[Option<WriteObservation>; POSITIONS], WriterRefusal> {
-        let observed = self
-            .shared
-            .state
-            .lock()
-            .map_err(|_| WriterRefusal::Poisoned)?
-            .target_observations(target);
-        Ok(observed.map(|record| {
+/// Normal retirement follows exact packet serials. When a poisoned slot table
+/// cannot certify that census, only the sole worker's outer exit proves quiescence.
+pub(in crate::app_session) enum RetirementWrites {
+    Records([Option<WriteObservation>; POSITIONS]),
+    Worker(PrimaryWriter),
+}
+impl RetirementWrites {
+    pub(in crate::app_session) fn arm(&self) -> bool {
+        match self {
+            Self::Records(records) => records
+                .iter()
+                .flatten()
+                .any(WriteObservation::arm_direct_retirement),
+            Self::Worker(writer) => {
+                let mut state = writer
+                    .shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.arm_retirement(RetirementInterest::WorkerEnd);
+                !state.worker_has_ended
+            }
+        }
+    }
+    pub(in crate::app_session) fn wait_for_worker(&self) {
+        if let Self::Worker(writer) = self {
+            let mut state = writer
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while !state.worker_has_ended {
+                state = writer
+                    .shared
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+    }
+}
+impl WriterLink {
+    /// Real links retain the weak identity of the sole writer at installation.
+    /// A missing router handle cannot redirect the census to another writer.
+    pub(in crate::app_session) fn retirement_writes(
+        self: &Arc<Self>,
+        router_writer: Option<&PrimaryWriter>,
+    ) -> (RetirementWrites, Result<(), WriterRefusal>) {
+        let bound = self.owner.as_ref().and_then(std::sync::Weak::upgrade);
+        // Historical paired-stream fixtures construct links before a test writer
+        // exists. Every production link requires PrimaryWriter::bind_link.
+        #[cfg(test)]
+        let bound = if self.owner.is_none() {
+            router_writer.map(|writer| Arc::clone(&writer.shared))
+        } else {
+            bound
+        };
+        let Some(shared) = bound else {
+            // A real worker and charged receipts hold Shared strongly. Absence
+            // establishes quiescence only, never successful delivery.
+            return (
+                RetirementWrites::Records(std::array::from_fn(|_| None)),
+                Err(WriterRefusal::Disconnected),
+            );
+        };
+        let owner_matches =
+            router_writer.is_some_and(|writer| Arc::ptr_eq(&writer.shared, &shared));
+        let observed = match shared.state.lock() {
+            Ok(state) => state.target_observations(self),
+            Err(poisoned) => {
+                drop(poisoned.into_inner());
+                // A poisoned mutex does not by itself wake the idle drainer.
+                // The worker will fail closed when it next takes the slot lock.
+                shared.changed.notify_all();
+                return (
+                    RetirementWrites::Worker(PrimaryWriter {
+                        shared: Arc::clone(&shared),
+                    }),
+                    Err(WriterRefusal::Poisoned),
+                );
+            }
+        };
+        let observations = observed.map(|record| {
             record.map(|position| WriteObservation {
-                shared: Arc::clone(&self.shared),
+                shared: Arc::clone(&shared),
                 position,
             })
-        }))
+        });
+        (
+            RetirementWrites::Records(observations),
+            if owner_matches {
+                Ok(())
+            } else {
+                Err(WriterRefusal::Disconnected)
+            },
+        )
     }
 }
