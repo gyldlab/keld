@@ -243,7 +243,8 @@ async function captureCreateRequest(
         try {
           stopListener?.();
         } finally {
-          if (root !== undefined) rmSync(root, { recursive: true, force: true });
+          if (root !== undefined)
+            rmSync(root, { recursive: true, force: true });
         }
       }
     } catch (cleanupError) {
