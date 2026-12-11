@@ -1520,10 +1520,58 @@ mod tests {
 
     #[test]
     fn shutdown_app_link_retires_bounded_peer_reader_before_owner_drop() {
+        let (reader, writer) = connected_pair();
+        assert_bounded_peer_retirement(reader, writer);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_app_link_retires_connected_unix_peer_before_owner_drop() {
+        use std::os::unix::{
+            fs::DirBuilderExt,
+            net::{UnixListener, UnixStream},
+        };
+
+        struct TestAddress(std::path::PathBuf);
+        impl Drop for TestAddress {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0.join("peer"));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        // Exercise the same ordinary receiver on an accepted Unix stream,
+        // not merely socketpair(). The short address is private to this test.
+        let mut nonce = [0_u8; 16];
+        getrandom::fill(&mut nonce).expect("private test directory nonce");
+        let base = if cfg!(target_os = "macos") {
+            std::path::PathBuf::from("/private/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let root = base.join(format!(
+            "keld-ipc-close-{:032x}",
+            u128::from_ne_bytes(nonce)
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .expect("private test directory");
+        let address = TestAddress(root);
+        let path = address.0.join("peer");
+        let listener = UnixListener::bind(&path).expect("ordinary local listener");
+        let writer = UnixStream::connect(&path).expect("ordinary local connection");
+        let (reader, _) = listener.accept().expect("ordinary local accept");
+        drop(listener);
+        assert_bounded_peer_retirement(reader, writer);
+    }
+
+    fn assert_bounded_peer_retirement<S: Read + AppLinkDeadlines + Send + 'static>(
+        mut reader: S,
+        writer: S,
+    ) {
         // Match the shipping reader's socket polling mode. Keep the peer
         // owner alive until the actual EOF result, and leave the stop flag
         // unset: local cancellation is not evidence of a remote close.
-        let (mut reader, writer) = connected_pair();
         reader
             .set_app_link_read_deadline(Some(crate::APP_LINK_READER_POLL))
             .expect("shipping receive poll");
