@@ -87,6 +87,14 @@ fn resample_original_kernel_exit(stage: ExitPhase) -> bool {
     )
 }
 
+fn retain_original_kernel_sample(previous: ExitPhase, next: ExitPhase) -> ExitPhase {
+    // An empty retry cannot turn an interrupted read into a completed one.
+    match (previous, next) {
+        (ExitPhase::Interrupted, ExitPhase::NoEvent) => ExitPhase::Interrupted,
+        (_, next) => next,
+    }
+}
+
 fn safe_quit_http_label(stage: Option<u8>) -> &'static str {
     match stage {
         None => "not_sampled",
@@ -121,7 +129,8 @@ pub(super) fn wait_for_auth_cli_quit(
                 // An interrupted read is not a completed observation and may
                 // be retried during the next existing live callback.
                 if resample_original_kernel_exit(*stage) {
-                    *stage = sample_original_kernel_exit(witness);
+                    let next = sample_original_kernel_exit(witness);
+                    *stage = retain_original_kernel_sample(*stage, next);
                 }
             }
         })
@@ -172,7 +181,8 @@ pub(super) fn wait_for_auth_cli_quit(
 mod tests {
     use super::{
         ExitPhase, classify_original_kernel_read, cli_tail_contains_marker,
-        resample_original_kernel_exit, safe_quit_http_label, sample_original_kernel_exit,
+        resample_original_kernel_exit, retain_original_kernel_sample, safe_quit_http_label,
+        sample_original_kernel_exit,
     };
     use crate::support::PROCESS_DEADLINE;
     use crate::support::process::ProcessExitObserver;
@@ -217,6 +227,25 @@ mod tests {
         assert_eq!(observed.label(), "original_kernel_exit_observed");
         assert_eq!(unproved, ExitPhase::Unproved);
         assert_eq!(unproved.label(), "kernel_read_unproved");
+    }
+
+    #[test]
+    fn empty_retry_preserves_interruption_until_positive_evidence() {
+        let mut phase = ExitPhase::NotSampled;
+        for (next, expected) in [
+            (ExitPhase::NoEvent, ExitPhase::NoEvent),
+            (ExitPhase::Interrupted, ExitPhase::Interrupted),
+            (ExitPhase::NoEvent, ExitPhase::Interrupted),
+            (ExitPhase::NoEvent, ExitPhase::Interrupted),
+            (ExitPhase::Observed, ExitPhase::Observed),
+        ] {
+            phase = retain_original_kernel_sample(phase, next);
+            assert_eq!(phase, expected);
+        }
+        assert_eq!(
+            retain_original_kernel_sample(ExitPhase::Interrupted, ExitPhase::Unproved),
+            ExitPhase::Unproved
+        );
     }
 
     #[test]
