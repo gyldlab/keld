@@ -13,12 +13,16 @@ use std::time::Instant;
 // The owner already has a Quit deadline. Wait only until that same instant;
 // a buffered timely response is still valid when sampled after CLI exit.
 fn wait_for_quit_get_receipt(receipts: &mpsc::Receiver<Instant>, deadline: Instant) -> bool {
-    loop {
-        match receipts.try_recv() {
-            Ok(written_at) => return written_at <= deadline,
-            Err(mpsc::TryRecvError::Empty) if Instant::now() < deadline => thread::yield_now(),
-            Err(_) => return false,
+    match receipts.try_recv() {
+        Ok(written_at) => written_at <= deadline,
+        Err(mpsc::TryRecvError::Empty) => {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            !remaining.is_zero()
+                && receipts
+                    .recv_timeout(remaining)
+                    .is_ok_and(|written_at| written_at <= deadline)
         }
+        Err(mpsc::TryRecvError::Disconnected) => false,
     }
 }
 
@@ -34,6 +38,30 @@ fn quit_get_receipt_requires_a_timely_completed_write() {
     send.try_send(cutoff + Duration::from_millis(1))
         .expect("late in-memory receipt");
     assert!(!wait_for_quit_get_receipt(&receipts, cutoff));
+}
+
+#[test]
+fn quit_get_receipt_waits_for_a_rendezvous_or_the_original_deadline() {
+    use std::time::Duration;
+
+    let (send, receipts) = mpsc::sync_channel(0);
+    thread::scope(|scope| {
+        let cutoff = Instant::now() + EVENT_DEADLINE;
+        scope.spawn(move || send.send(Instant::now()).expect("timely receipt"));
+        let observed = wait_for_quit_get_receipt(&receipts, cutoff);
+        drop(receipts);
+        assert!(observed);
+    });
+
+    let (send, receipts) = mpsc::channel();
+    let cutoff = Instant::now() + Duration::from_millis(10);
+    assert!(!wait_for_quit_get_receipt(&receipts, cutoff));
+    assert!(Instant::now() >= cutoff);
+    drop(send);
+    assert!(!wait_for_quit_get_receipt(
+        &receipts,
+        Instant::now() + EVENT_DEADLINE,
+    ));
 }
 
 /// HTTP observes ordinary app/page data; the retained Quit stream owns no authority.

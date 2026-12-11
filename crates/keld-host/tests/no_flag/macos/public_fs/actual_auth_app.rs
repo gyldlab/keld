@@ -190,6 +190,22 @@ if (!nativeQuitReceipt.ok || await nativeQuitReceipt.text() !== "ack") throw new
     ))
 }
 
+fn with_auth_quit_reply_receipt(body: &str, port: u16, token: &str) -> SmokeResult<String> {
+    // Test-only ACK after the correlated public Quit reply, before
+    // this Bun fixture reaches its explicit exit call.
+    let anchor = "await app.quit();";
+    require(
+        body.matches(anchor).count() == 1,
+        "unique real post-quit Bun reply callsite",
+    )?;
+    let verified = format!(
+        r#"const nativeReplyReceipt = await fetch("http://127.0.0.1:{port}/keld-body-verified/{token}");
+if (!nativeReplyReceipt.ok || await nativeReplyReceipt.text() !== "ack") throw new Error("native correlated Quit reply receipt refused");
+"#
+    );
+    Ok(body.replacen(anchor, &format!("{anchor}\n{verified}"), 1))
+}
+
 struct Project {
     root: PathBuf,
     policy_digest: String,
@@ -223,21 +239,7 @@ impl Project {
             body = with_auth_quit_body_receipt(&body, receipt.port(), receipt.token())?;
         }
         if let Some(receipt) = post_reply_receipt {
-            // Test-only ACK after the correlated public Quit reply, before
-            // this Bun fixture reaches its explicit exit call.
-            let anchor = "await app.quit();";
-            require(
-                body.matches(anchor).count() == 1,
-                "unique real post-quit Bun reply callsite",
-            )?;
-            let verified = format!(
-                r#"const nativeReplyReceipt = await fetch("http://127.0.0.1:{}/keld-body-verified/{}");
-if (!nativeReplyReceipt.ok || await nativeReplyReceipt.text() !== "ack") throw new Error("native correlated Quit reply receipt refused");
-"#,
-                receipt.port(),
-                receipt.token(),
-            );
-            body = body.replacen(anchor, &format!("{anchor}\n{verified}"), 1);
+            body = with_auth_quit_reply_receipt(&body, receipt.port(), receipt.token())?;
         }
         require(
             !body.contains("WorkerLink") && !body.contains("invokeAuth"),
