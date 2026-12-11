@@ -812,12 +812,22 @@ expect_metadata_once "push classification"
 expect_exact_output "push Rust change selects the doctest lane" doctest true "$push_rust_result"
 expect_exact_output "push Rust change doctests its library package" doctest_packages keld-runtime "$push_rust_result"
 
-# Repeated changed paths exercise separate package-owner and reverse-closure
-# reads while retaining the same independently asserted package selection.
+# Repeated changed paths exercise separate package-owner reads while retaining
+# the same independently asserted package selection.
 : >"$metadata_calls"
 repeated_runtime_result="$(cd "$temp_dir" && printf '%s\0' crates/keld-runtime/src/lib.rs crates/keld-runtime/src/lib.rs | PATH="$temp_dir/fake-bin:$PATH" "$router" classify)"
 expect_metadata_once "repeated package-owner classification"
 expect_exact_output "repeated package owner retains its package set" packages keld-runtime "$repeated_runtime_result"
+
+# Two independent roots: IPC has transitive dependents while runtime has none.
+# The batched closure must retain the union, without adding the unrelated
+# literal-path package or inventing a GTK dependency.
+: >"$metadata_calls"
+mixed_roots_result="$(cd "$temp_dir" && printf '%s\0' crates/keld-ipc/src/lib.rs crates/keld-runtime/src/lib.rs crates/keld-ipc/src/lib.rs | PATH="$temp_dir/fake-bin:$PATH" "$router" classify)"
+expect_metadata_once "mixed package-owner classification"
+expect_exact_output "mixed package owners retain the transitive union" packages 'keld-core keld-host keld-ipc keld-runtime' "$mixed_roots_result"
+expect_exact_output "mixed package owners preserve the non-GTK union" nongtk_packages 'keld-core keld-host keld-ipc keld-runtime' "$mixed_roots_result"
+expect_exact_output "mixed package owners preserve library-only doctests" doctest_packages keld-runtime "$mixed_roots_result"
 
 # A valid named host and its known normal dependencies must remain visible.
 fixture_host_dirs="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" "$router" host-dirs)"
