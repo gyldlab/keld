@@ -70,7 +70,7 @@ Check a separate committed Exit as a distinct case. The vetoed native request mu
 - **When:** The real main owner retires remaining native and presentation resources after commitment.
 - **Then:** The main owner completes required presentation and view release, wake-worker retirement and profile-store cleanup.
   Permit required managed-window end and other committed lifecycle work before or during that release.
-  Complete main-owner cleanup before the final movable Core owner joins.
+  Complete those presentation, wake-worker and profile-store obligations before the final movable Core owner joins.
   Retain package/profile lock custody through the last dependent Core work. Observe the required release after that work.
   The native owner replies affirmatively only after all approved pre-reply obligations complete.
   Independent native acceptance and natural kernel exit follow.
@@ -143,7 +143,7 @@ If selected presentation and registry custody overlap, Q-1 and Q-2 must resolve 
 Use the existing single terminal coordinator. Distinguish the committed lifecycle tail from the final movable-owner tail.
 The former includes the app reply, managed-window end and link retirement. It can enable main-owner release.
 Do not wait for all main resources to release before their required lifecycle work can run.
-After proved presentation release and required main-owner cleanup, retire the final movable Core owners in their existing order.
+After proved presentation release, wake-worker retirement and profile-store cleanup, retire the final movable Core owners in their existing order.
 Preserve command, coordinator, router, renderer and Guardian retirement order.
 
 The ordinary WebView owner drops views, retires wake workers and cleans the profile store before that final tail.
