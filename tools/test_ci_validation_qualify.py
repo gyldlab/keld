@@ -22,19 +22,6 @@ def repository_git_environment_names(root):
 
 
 class QualificationTests(unittest.TestCase):
-    def test_macos_gui_binary_exclusion_uses_native_darwin_platform_identity(self):
-        config = "keld-ci:/tmp/reporting.toml"
-        run = ["cargo", "nextest", "run", "--profile", "ci", "--tool-config-file", config,
-               "-p", "keld-host", "-E", "!binary(=no_flag_macos)", "--no-tests=fail"]
-        invocation = {"run_command": run, "list_command": [
-            "cargo", "nextest", "list", "--profile", "ci", "--tool-config-file", config,
-            "-p", "keld-host", "-E", "!binary(=no_flag_macos)", "--message-format", "json"],
-            "allow_empty": False, "platform": {"os": "darwin"}}
-        self.assertTrue(qualify.selection(invocation)["omitted_binary"])
-        invocation["platform"] = {"os": "linux"}
-        with self.assertRaisesRegex(ValueError, "macOS GUI binary exclusion"):
-            qualify.selection(invocation)
-
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="keld-tia-qualification-")
         self.addCleanup(temporary.cleanup)
@@ -656,6 +643,20 @@ class QualificationFixtureIsolationTests(unittest.TestCase):
             self.assertFalse((caller / "caller.index").exists())
             self.assertEqual(list(worktree.iterdir()), [])
 
+
+class PureQualificationTests(unittest.TestCase):
+    def test_macos_gui_binary_exclusion_uses_native_darwin_platform_identity(self):
+        config = "keld-ci:/tmp/reporting.toml"
+        run = ["cargo", "nextest", "run", "--profile", "ci", "--tool-config-file", config,
+               "-p", "keld-host", "-E", "!binary(=no_flag_macos)", "--no-tests=fail"]
+        invocation = {"run_command": run, "list_command": [
+            "cargo", "nextest", "list", "--profile", "ci", "--tool-config-file", config,
+            "-p", "keld-host", "-E", "!binary(=no_flag_macos)", "--message-format", "json"],
+            "allow_empty": False, "platform": {"os": "darwin"}}
+        self.assertTrue(qualify.selection(invocation)["omitted_binary"])
+        invocation["platform"] = {"os": "linux"}
+        with self.assertRaisesRegex(ValueError, "macOS GUI binary exclusion"):
+            qualify.selection(invocation)
 
 if __name__ == "__main__":
     unittest.main()

@@ -184,13 +184,6 @@ class PlanTests(unittest.TestCase):
         self.assertEqual({u["package"] for u in fallback["units"]},
                          {"keld-consumer", "keld-owner", "keld-reader"})
 
-    def test_fixed_guard_inventory_has_stable_serialization(self):
-        tree = {"src": ("040000", "tree", "0" * 40),
-                "src/a": ("100644", "blob", "1" * 40),
-                "src/scratch": ("100644", "blob", "2" * 40)}
-        self.assertEqual(plan.guard_inventory_digest(tree, ["src"], ["src/scratch"]),
-                         "9061f32ff32a6e6ec92a441d494fdde957997a4629d17f9ea9abc1c978b8b935")
-
     def test_committed_registry_loader_reads_exact_revision(self):
         import ci_inputs
 
@@ -1013,6 +1006,58 @@ class PlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "guard inventory"):
             plan.validate_contract(bad)
 
+    def test_reviewed_reader_requires_full_inventory_and_active_required_cases(self):
+        unit = copy.deepcopy(self.contract["rust_test_inputs"]["reader_units"]["input_registry"]["units"][0])
+        self.assertEqual(plan._reader_target(unit)["required_test_cases"], unit["required_test_cases"])
+        missing = copy.deepcopy(unit)
+        del missing["target_inventory"]
+        with self.assertRaisesRegex(ValueError, "complete inventory"):
+            plan._reader_target(missing)
+        ignored = copy.deepcopy(unit)
+        ignored["target_ignored_test_cases"]["windows-latest"] = ["source_scan"]
+        with self.assertRaisesRegex(ValueError, "must be active"):
+            plan._reader_target(ignored)
+
+    def test_plan_is_deterministic_and_does_not_mutate_router(self):
+        head = self.edit_leaf()
+        before = copy.deepcopy(self.router)
+        first, second = self.build(head), self.build(head)
+        self.assertEqual(json.dumps(first, sort_keys=True), json.dumps(second, sort_keys=True))
+        self.assertEqual(self.router, before)
+
+
+class GitFixtureIsolationTests(unittest.TestCase):
+    def test_global_hook_and_local_environment_do_not_leak_into_planner_fixture(self):
+        with tempfile.TemporaryDirectory(prefix="keld-plan-caller-") as directory:
+            caller = Path(directory)
+            hooks = caller / "hooks"
+            hooks.mkdir()
+            hook = hooks / "pre-commit"
+            hook.write_bytes(b"#!/bin/sh\necho caller-hook-ran >&2\nexit 73\n")
+            hook.chmod(0o755)
+            config = caller / "global.gitconfig"
+            subprocess.check_call(["git", "config", "--file", str(config), "core.hooksPath",
+                                   str(hooks)], cwd=caller)
+            for local_overrides in ({}, {"GIT_INDEX_FILE": str(caller / "unused.index"),
+                                         "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
+                                         "GIT_CONFIG_VALUE_0": str(hooks)}):
+                with self.subTest(local_overrides=local_overrides), mock.patch.dict(os.environ, {
+                        "GIT_CONFIG_GLOBAL": str(config), **local_overrides}):
+                    result = unittest.TestResult()
+                    name = "test_whole_file_selects_owner_and_raw_reader_without_reverse_consumer"
+                    PlanTests(name).run(result)
+                    self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+                    self.assertEqual(result.testsRun, 1)
+
+
+class PurePlanTests(unittest.TestCase):
+    def test_fixed_guard_inventory_has_stable_serialization(self):
+        tree = {"src": ("040000", "tree", "0" * 40),
+                "src/a": ("100644", "blob", "1" * 40),
+                "src/scratch": ("100644", "blob", "2" * 40)}
+        self.assertEqual(plan.guard_inventory_digest(tree, ["src"], ["src/scratch"]),
+                         "9061f32ff32a6e6ec92a441d494fdde957997a4629d17f9ea9abc1c978b8b935")
+
     def test_macos_gui_acceptance_binary_cannot_become_a_narrowed_target(self):
         root = Path(".").resolve()
         source = "crates/keld-host/tests/no_flag_macos.rs"
@@ -1123,53 +1168,9 @@ class PlanTests(unittest.TestCase):
             "windows-latest": ["tests::owned", "tests::reader"],
         })
 
-    def test_reviewed_reader_requires_full_inventory_and_active_required_cases(self):
-        unit = copy.deepcopy(self.contract["rust_test_inputs"]["reader_units"]["input_registry"]["units"][0])
-        self.assertEqual(plan._reader_target(unit)["required_test_cases"], unit["required_test_cases"])
-        missing = copy.deepcopy(unit)
-        del missing["target_inventory"]
-        with self.assertRaisesRegex(ValueError, "complete inventory"):
-            plan._reader_target(missing)
-        ignored = copy.deepcopy(unit)
-        ignored["target_ignored_test_cases"]["windows-latest"] = ["source_scan"]
-        with self.assertRaisesRegex(ValueError, "must be active"):
-            plan._reader_target(ignored)
-
-    def test_plan_is_deterministic_and_does_not_mutate_router(self):
-        head = self.edit_leaf()
-        before = copy.deepcopy(self.router)
-        first, second = self.build(head), self.build(head)
-        self.assertEqual(json.dumps(first, sort_keys=True), json.dumps(second, sort_keys=True))
-        self.assertEqual(self.router, before)
-
     def test_duplicate_router_output_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             plan.parse_router("rust=true\nrust=false\n")
-
-
-class GitFixtureIsolationTests(unittest.TestCase):
-    def test_global_hook_and_local_environment_do_not_leak_into_planner_fixture(self):
-        with tempfile.TemporaryDirectory(prefix="keld-plan-caller-") as directory:
-            caller = Path(directory)
-            hooks = caller / "hooks"
-            hooks.mkdir()
-            hook = hooks / "pre-commit"
-            hook.write_bytes(b"#!/bin/sh\necho caller-hook-ran >&2\nexit 73\n")
-            hook.chmod(0o755)
-            config = caller / "global.gitconfig"
-            subprocess.check_call(["git", "config", "--file", str(config), "core.hooksPath",
-                                   str(hooks)], cwd=caller)
-            for local_overrides in ({}, {"GIT_INDEX_FILE": str(caller / "unused.index"),
-                                         "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
-                                         "GIT_CONFIG_VALUE_0": str(hooks)}):
-                with self.subTest(local_overrides=local_overrides), mock.patch.dict(os.environ, {
-                        "GIT_CONFIG_GLOBAL": str(config), **local_overrides}):
-                    result = unittest.TestResult()
-                    name = "test_whole_file_selects_owner_and_raw_reader_without_reverse_consumer"
-                    PlanTests(name).run(result)
-                    self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
-                    self.assertEqual(result.testsRun, 1)
-
 
 if __name__ == "__main__":
     unittest.main()
