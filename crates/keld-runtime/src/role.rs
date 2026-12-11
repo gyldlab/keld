@@ -1158,10 +1158,7 @@ struct UnixRolePeer {
 }
 
 #[cfg(unix)]
-fn verify_unix_role_peer(
-    stream: &BootstrapStream,
-    expected: UnixRolePeer,
-) -> std::io::Result<()> {
+fn verify_unix_role_peer(stream: &BootstrapStream, expected: UnixRolePeer) -> std::io::Result<()> {
     let peer_pid = unix_peer_process_id(stream)?;
     #[cfg(target_os = "linux")]
     let admitted = unix_peer_is_in_role(peer_pid, expected)?;
@@ -1178,11 +1175,9 @@ fn verify_unix_role_peer(
 
 #[cfg(target_os = "linux")]
 fn unix_peer_process_id(stream: &BootstrapStream) -> std::io::Result<u32> {
-    let credentials = nix::sys::socket::getsockopt(
-        stream,
-        nix::sys::socket::sockopt::PeerCredentials,
-    )
-    .map_err(std::io::Error::from)?;
+    let credentials =
+        nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials)
+            .map_err(std::io::Error::from)?;
     u32::try_from(credentials.pid()).map_err(|source| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -1243,22 +1238,66 @@ fn unix_peer_is_in_role(peer_pid: u32, expected: UnixRolePeer) -> bool {
 
 #[cfg(target_os = "linux")]
 fn linux_parent_pid(pid: u32) -> std::io::Result<Option<u32>> {
-    let status = match std::fs::read_to_string(format!("/proc/{pid}/status")) {
+    let status = match std::fs::read(format!("/proc/{pid}/status")) {
         Ok(status) => status,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(source),
     };
-    let parent = status
-        .lines()
-        .find_map(|line| line.strip_prefix("PPid:"))
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Linux peer status has no valid PPid",
-            )
-        })?;
-    Ok(Some(parent))
+    parse_linux_parent_pid(&status).map(Some)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_parent_pid(status: &[u8]) -> std::io::Result<u32> {
+    let invalid_parent = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Linux peer status has no valid PPid",
+        )
+    };
+    // Only the PPid field is interpreted; other fields, such as Name, can
+    // contain non-UTF-8 bytes.
+    let mut parents = status
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"PPid:"));
+    let parent = parents.next().ok_or_else(invalid_parent)?.trim_ascii();
+    if parents.next().is_some() || parent.is_empty() || !parent.iter().all(u8::is_ascii_digit) {
+        return Err(invalid_parent());
+    }
+
+    std::str::from_utf8(parent)
+        .ok()
+        .and_then(|text| text.parse::<u32>().ok())
+        .ok_or_else(invalid_parent)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_parent_pid_requires_one_ascii_decimal_field() {
+    for (status, expected) in [
+        (b"Name:\tworker\xff\nPPid:\t42\n".as_slice(), 42),
+        (b"PPid: 0\n".as_slice(), 0),
+        (b"PPid:\t4294967295".as_slice(), u32::MAX),
+    ] {
+        assert_eq!(parse_linux_parent_pid(status).unwrap(), expected);
+    }
+    for status in [
+        b"Name:\tworker\xff\n".as_slice(),
+        b"Name:\tPPid:42\n".as_slice(),
+        b"XPPid:42\n".as_slice(),
+        b" PPid:42\n".as_slice(),
+        b"PPid:\n".as_slice(),
+        b"PPid:+42\n".as_slice(),
+        b"PPid:-1\n".as_slice(),
+        b"PPid:4 2\n".as_slice(),
+        b"PPid:42\xff\n".as_slice(),
+        b"PPid:4294967296\n".as_slice(),
+        b"PPid:42\nPPid:42\n".as_slice(),
+    ] {
+        assert_eq!(
+            parse_linux_parent_pid(status).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData,
+        );
+    }
 }
 
 pub(crate) struct RoleGenerationLease {
