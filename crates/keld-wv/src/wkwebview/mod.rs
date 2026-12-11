@@ -371,6 +371,77 @@ struct MacAppTurnContext<'a, F> {
 }
 
 impl MacAppMainState {
+    // The live loop and the return tail release the same actual resources.
+    // A pending release keeps the remaining view and renderer bridge owners.
+    fn release_terminal_views(&mut self) -> Result<bool, WvError> {
+        destroy_renderer_bridges(&mut self.renderer_bridges);
+        let drained = managed_windows::release_all(
+            &mut self.views,
+            &mut self.renderer_bridges,
+            &self.events,
+        )?;
+        if drained {
+            self.views.clear();
+        }
+        Ok(drained)
+    }
+
+    // Called only at the existing ordinary loop-return boundary. Native Quit
+    // remains canceled; this method neither admits a request nor replies to
+    // AppKit. The same main-thread state owns every remaining native resource
+    // until the actual release succeeds or Core takes retained failure custody.
+    fn finish_after_loop<F>(&mut self, service: &mut F) -> bool
+    where
+        F: FnMut(
+            MainThreadMarker,
+            &mut dyn FnMut() -> Option<Retained<NSWindow>>,
+            &mut dyn FnMut(WebviewId) -> Option<Retained<NSWindow>>,
+            &mut dyn FnMut(&NSWindow) -> Result<(), WvError>,
+            bool,
+        ) -> Result<(bool, Option<Instant>), WvError>,
+    {
+        if self.resource_unproved {
+            return false;
+        }
+        let main_thread = self.main_thread;
+        if let Err(error) = crate::engine::drain_main_tail(
+            || {
+                drive_main_presentation(
+                    main_thread,
+                    self.anchor,
+                    &self.views,
+                    &self.events,
+                    service,
+                    true,
+                )
+            },
+            |deadline| macos_bridge::service_main_tail_before(main_thread, deadline),
+        ) {
+            self.main_owner_failure.get_or_insert(error);
+            self.resource_unproved = true;
+            return false;
+        }
+        match self.release_terminal_views() {
+            Ok(true) => true,
+            Ok(false) => {
+                // No physical release or stage cleanup without actual native
+                // quiescence. Preserve the original first failure.
+                self.main_owner_failure.get_or_insert_with(|| {
+                    WvError::EventLoop(String::from(
+                        "native resource shutdown pending after UI exit; retained custody",
+                    ))
+                });
+                self.resource_unproved = true;
+                false
+            }
+            Err(error) => {
+                self.main_owner_failure.get_or_insert(error);
+                self.resource_unproved = true;
+                false
+            }
+        }
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "preserves the existing UI event turn and its terminal ordering"
@@ -820,14 +891,8 @@ impl MacAppMainState {
             }
         }
         if self.terminal_requested && drained {
-            destroy_renderer_bridges(&mut self.renderer_bridges);
-            match managed_windows::release_all(
-                &mut self.views,
-                &mut self.renderer_bridges,
-                &self.events,
-            ) {
+            match self.release_terminal_views() {
                 Ok(true) => {
-                    self.views.clear();
                     *control_flow = ControlFlow::Exit;
                 }
                 Ok(false) => {
@@ -1389,55 +1454,25 @@ impl WkWebViewEngine {
                 main_owner.drive_turn(event, target, control_flow, &mut turn);
             })
         };
-        // Reconcile the actual owner's allocator and resources at the original
-        // loop-return boundary. No new native disposition is selected here.
+        // Reconcile the allocator at the existing loop-return boundary.
+        self.next_id = main_owner.next_id;
+        // Tao has returned and dropped its stored callback. Retire the
+        // native callback before the same actual main owner services its
+        // remaining presentation work. No new disposition is selected.
+        main_owner.main_owner_failure = main_owner
+            .main_owner_failure
+            .take()
+            .or_else(|| native_quit.failure());
+        drop(native_quit);
+        let drained = main_owner.finish_after_loop(service);
+        // Transfer the real remaining owners only after the shared drain cut.
         let MacAppMainState {
             events,
-            mut views,
-            mut renderer_bridges,
-            next_id,
-            main_owner_failure,
-            resource_unproved,
+            views,
+            renderer_bridges,
+            main_owner_failure: mut tail_failure,
             ..
         } = main_owner;
-        self.next_id = next_id;
-        // Tao drops its stored callback on every return, including external
-        // NSApp.run termination. The callback only borrowed these real owners.
-        let mut tail_failure = main_owner_failure.or_else(|| native_quit.failure());
-        // Retire the callback before native tail servicing can pump AppKit again.
-        // Late requests still cancel but cannot reach the ended UI loop.
-        drop(native_quit);
-        let mut drained = !resource_unproved;
-        if drained
-            && let Err(error) = crate::engine::drain_main_tail(
-                || drive_main_presentation(main_thread, anchor, &views, &events, service, true),
-                |deadline| macos_bridge::service_main_tail_before(main_thread, deadline),
-            )
-        {
-            tail_failure.get_or_insert(error);
-            drained = false;
-        }
-        if drained {
-            destroy_renderer_bridges(&mut renderer_bridges);
-            match managed_windows::release_all(&mut views, &mut renderer_bridges, &events) {
-                Ok(true) => views.clear(),
-                Ok(false) => {
-                    // Tao has exited unexpectedly before the resource worker
-                    // had finished. No physical release or stage cleanup is
-                    // permitted without a native turn to confirm quiescence.
-                    drained = false;
-                    tail_failure.get_or_insert_with(|| {
-                        WvError::EventLoop(String::from(
-                            "native resource shutdown pending after UI exit; retained custody",
-                        ))
-                    });
-                }
-                Err(error) => {
-                    drained = false;
-                    tail_failure.get_or_insert(error);
-                }
-            }
-        }
         if !drained {
             self.views = views;
             self.renderer_bridges = renderer_bridges;
