@@ -128,12 +128,37 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def json_record_chunks(value: dict):
+    """Yield the retained sorted, indented JSON record with a final LF."""
+    yield from json.JSONEncoder(sort_keys=True, indent=2, ensure_ascii=False).iterencode(value)
+    yield "\n"
+
+
+def json_record_digest(value: dict) -> str:
+    sha = hashlib.sha256()
+    for chunk in json_record_chunks(value):
+        sha.update(chunk.encode("utf-8"))
+    return sha.hexdigest()
+
+
 def write_json(path: Path, value: dict) -> None:
-    # Each invocation owns an exclusively created directory. Never overwrite a
-    # previous receipt or mistake a previous report for current completion.
-    with path.open("x", encoding="utf-8", newline="\n") as stream:
-        json.dump(value, stream, sort_keys=True, indent=2, ensure_ascii=False)
-        stream.write("\n")
+    # Publish only after the complete file closes; never replace existing output.
+    sibling = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                         dir=path.parent, prefix=".ci-json-", delete=False) as stream:
+            sibling = Path(stream.name)
+            stream.writelines(json_record_chunks(value))
+        if os.name == "nt":
+            # Windows os.rename refuses an existing destination.
+            os.rename(sibling, path)
+        else:
+            # A same-directory link publishes without replacing an existing file.
+            os.link(sibling, path)
+    finally:
+        if sibling is not None:
+            with suppress(OSError):
+                sibling.unlink()
 
 
 def announce_receipt(path: Path) -> None:

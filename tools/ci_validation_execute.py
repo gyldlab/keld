@@ -199,7 +199,23 @@ def completed_details(directory: Path, identity: dict, *, allow_empty: bool, omi
                       expected_test_cases=None, expected_ignored_test_cases=None,
                       expected_target_ignored_test_cases=None):
     """Independently verify retained raw reports and return normalized groups."""
-    receipt_bytes = (directory / "receipt.json").read_bytes()
+    return _completed_details_from_snapshot(
+        directory, identity, (directory / "receipt.json").read_bytes(),
+        allow_empty=allow_empty, omitted_binary=omitted_binary,
+        expected_test_cases=expected_test_cases, expected_ignored_test_cases=expected_ignored_test_cases,
+        expected_target_ignored_test_cases=expected_target_ignored_test_cases)
+
+
+def same_json_values(left, right) -> bool:
+    """Compare JSON values without conflating booleans, integers and floats."""
+    return (json.dumps(left, sort_keys=True, allow_nan=False)
+            == json.dumps(right, sort_keys=True, allow_nan=False))
+
+
+def _completed_details_from_snapshot(directory: Path, identity: dict, receipt_bytes: bytes, *,
+                                     allow_empty: bool, omitted_binary=None, expected_test_cases=None,
+                                     expected_ignored_test_cases=None,
+                                     expected_target_ignored_test_cases=None):
     receipt = outcomes._inventory_json(receipt_bytes)
     if (receipt["schema"] != native.SCHEMA or receipt["invocation"]["candidate"] != identity
             or type(receipt["native_exit_code"]) is not int or receipt["native_exit_code"] != 0
@@ -224,8 +240,7 @@ def completed_details(directory: Path, identity: dict, *, allow_empty: bool, omi
     raw, inspected, verified = outcomes.reconcile_details(
         inventory, snapshots["junit.xml"], 0, allow_empty=allow_empty)
     # Python equality conflates JSON booleans, integers and integral floats.
-    if (json.dumps(receipt["outcomes"], sort_keys=True, allow_nan=False)
-            != json.dumps(verified, sort_keys=True, allow_nan=False)):
+    if not same_json_values(receipt["outcomes"], verified):
         raise ValueError("receipt disagrees with its native reports")
     return receipt, _package_inventory(raw, inspected, omitted_binary, expected_test_cases,
                                         expected_ignored_test_cases,

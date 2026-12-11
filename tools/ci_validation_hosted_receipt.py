@@ -279,6 +279,10 @@ def finish(root, directory, environment):
         raise ValueError("begin-time tracked-file census differs from the final Git index")
     if native.candidate(root) != record["candidate"]:
         raise ValueError("hosted checkout changed while revalidating tracked-file census")
+    route_path = directory / "route.json"
+    route_sha256 = native.digest(route_path)
+    if native.json_record_digest(record) != route_sha256:
+        raise ValueError("hosted route record digest differs")
     rows = []
     package_records = []
     for package in record["packages"]:
@@ -288,17 +292,23 @@ def finish(root, directory, environment):
             dest, record["candidate"], allow_empty=True, omitted_binary=spec["omitted_binary"])
         if set(inventory) - {package}:
             raise ValueError("receipt differs from the existing package handoff")
-        package_value = envelope(
-            receipt, details["inventory"], outcomes._inventory_json(details["build_inputs"]))
-        check_package_observation(package, record, native.digest(directory / "route.json"),
+        compiler = outcomes._inventory_json(details["build_inputs"])
+        if native.json_record_digest(receipt) != details["receipt_sha256"]:
+            raise ValueError("hosted package receipt digest differs")
+        if native.json_record_digest(compiler) != receipt["artifacts"]["build-inputs.json"]:
+            raise ValueError("hosted compiler-input artifact digest differs")
+        package_value = envelope(receipt, details["inventory"], compiler)
+        check_package_observation(package, record, route_sha256,
                                   package_value, config=dest / "reporting.toml",
                                   inventory_document=details["inventory_document"])
         package_records.append((package, package_value))
         rows.append({"package": package, "receipt_sha256": details["receipt_sha256"],
                      "logged_record_sha256": hashlib.sha256(canonical_bytes(package_value)).hexdigest(),
                      "counts": receipt["outcomes"]["counts"]})
-    checked_route(root, directory, environment)
-    report = {**record, "package_receipts": rows, "route_sha256": native.digest(directory / "route.json")}
+    final_record, _ = checked_route(root, directory, environment)
+    if final_record != record or native.digest(route_path) != route_sha256:
+        raise ValueError("hosted route record changed during final verification")
+    report = {**record, "package_receipts": rows, "route_sha256": route_sha256}
     native.write_json(directory / "execution.json", report)
     # Publish package records only after every package has a verified receipt.
     # A failed complete phase cannot leave an apparently complete partial log.
@@ -363,8 +373,18 @@ def check_normalized_counts(inventory, result):
         raise ValueError("hosted normalized case counts differ")
 
 
+def require_normalized_arrays(record, groups):
+    for group in groups:
+        if not isinstance(record[group], list):
+            raise ValueError(f"hosted normalized {group} must be a JSON array")
+
+
 def check_normalized_dispositions(inventory, result):
     """Verify the normalized advisory case groups and return the unique suite census."""
+    require_normalized_arrays(inventory, ("selected", "ignored", "filtered", "undiscovered_suites"))
+    require_normalized_arrays(result, ("passed", "ignored", "filtered", "reported_skipped",
+                                       "undiscovered_suites"))
+
     def unique_ids(rows):
         identities = {(outcomes._identifier(entry["binary_id"], "hosted suite identity"),
                        outcomes._identifier(entry["test_name"], "hosted test name"))
@@ -559,8 +579,7 @@ def logged_execution(text):
         raise ValueError("hosted package record set differs from the completed job")
     route_record = {key: value for key, value in job.items()
                     if key not in ("package_receipts", "route_sha256")}
-    raw_route = json.dumps(route_record, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
-    if hashlib.sha256(raw_route.encode("utf-8")).hexdigest() != job["route_sha256"]:
+    if native.json_record_digest(route_record) != job["route_sha256"]:
         raise ValueError("hosted route record digest differs")
     packages = {}
     for row in job["package_receipts"]:
@@ -570,12 +589,10 @@ def logged_execution(text):
         compiler = value["build_inputs"]
         # The envelope digest alone does not bind the compiler observation to
         # the receipt. Reconstruct the bytes written by native.write_json.
-        raw_compiler = json.dumps(compiler, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
-        if hashlib.sha256(raw_compiler.encode("utf-8")).hexdigest() != receipt["artifacts"]["build-inputs.json"]:
+        if native.json_record_digest(compiler) != receipt["artifacts"]["build-inputs.json"]:
             raise ValueError("hosted compiler-input artifact digest differs")
-        raw_receipt = json.dumps(receipt, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
         if (hashlib.sha256(canonical_bytes(value)).hexdigest() != row["logged_record_sha256"]
-                or hashlib.sha256(raw_receipt.encode("utf-8")).hexdigest() != row["receipt_sha256"]
+                or native.json_record_digest(receipt) != row["receipt_sha256"]
                 or canonical_bytes(receipt["outcomes"]["counts"]) != canonical_bytes(row["counts"])):
             raise ValueError("hosted package receipt differs from completed job record")
         # The original raw XML is not published in logs. Reconcile the

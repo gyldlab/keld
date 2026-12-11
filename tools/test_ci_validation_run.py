@@ -169,6 +169,24 @@ def forbid_unbounded_reads(target):
 
 
 class EvidenceDigestTests(unittest.TestCase):
+    def test_json_writer_never_replaces_existing_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ordinary.json"
+            native_runner.write_json(path, {"status": "first"})
+            initial = path.read_bytes()
+            with self.assertRaises(FileExistsError):
+                native_runner.write_json(path, {"status": "second"})
+            self.assertEqual(path.read_bytes(), initial)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_json_writer_leaves_no_completion_on_serialization_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ordinary.json"
+            with self.assertRaises(TypeError):
+                native_runner.write_json(path, {"ordinary": object()})
+            self.assertFalse(path.exists())
+            self.assertEqual(list(path.parent.iterdir()), [])
+
     def test_untracked_regular_file_fingerprint_binds_posix_execute_bits(self):
         path = Path("ordinary.txt")
         content = bytes.fromhex("ab" * 32)
