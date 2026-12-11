@@ -68,33 +68,38 @@ fn initial_body_diagnostic_distinguishes_armed_from_unarmed() {
 }
 
 #[test]
-fn generated_auth_fixture_only_publishes_after_the_expected_synthetic_body() -> SmokeResult<()> {
-    // Test the exact body's generated verifier with a local stub, not a live
-    // auth request, listener, launcher, or an altered shipping fixture.
+fn generated_auth_fixture_checks_body_before_receipt_and_quit() -> SmokeResult<()> {
+    // Execute the real generated verifier and Quit call with local stubs.
     let rendered = with_auth_quit_body_receipt(AUTH_FIXTURE, 1, "fixture-only")?;
-    let verifier = rendered
+    let after_response = rendered
         .split_once("const quit = await fetch(observation + \"/quit\");\n")
         .expect("actual fixture response acquisition")
-        .1
-        .split_once(AUTH_QUIT_RECEIPT_ANCHOR)
-        .expect("end of the generated verification and receipt fragment")
-        .0;
+        .1;
+    let quit_call = "await app.quit();";
+    let (before_quit, _) = after_response
+        .split_once(quit_call)
+        .expect("actual fixture Quit callsite");
+    let through_quit = format!("{before_quit}{quit_call}");
     let script = format!(
         r#"
 const check = async (text, expected) => {{
   const quit = new Response(text);
-  let sent = 0;
+  const events = [];
   const fetch = async () => {{
-    sent++;
+    events.push("receipt");
     return new Response("ack");
   }};
+  const console = {{ error() {{}} }};
+  const smokeCase = "fixture-only";
+  const app = {{ async quit() {{ events.push("quit"); }} }};
   try {{
-    {verifier}
+    {through_quit}
     if (!expected) throw new Error("incorrect synthetic body was accepted");
   }} catch (error) {{
     if (expected || error.message !== "invalid ordinary fixture Quit command") throw error;
   }}
-  if (sent !== Number(expected)) throw new Error("incorrect synthetic receipt count");
+  const wanted = expected ? "receipt,quit" : "";
+  if (events.join(",") !== wanted) throw new Error("incorrect receipt or Quit sequence");
 }};
 await check("quit", true);
 await check("keep-open", false);
