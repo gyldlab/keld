@@ -63,22 +63,6 @@ try {
     "electron/common",
     "electron/utility",
   ];
-  // Explicit adopted public inventory; internal original IPC helpers stay separate.
-  const members = [
-    "app",
-    "BrowserWindow",
-    "ClipboardItem",
-    "Menu",
-    "MenuItem",
-    "ipcMain",
-    "clipboard",
-    "dialog",
-    "nativeImage",
-    "nativeTheme",
-    "screen",
-    "session",
-    "shell",
-  ].sort();
   const runtimeReceipts: unknown[] = [];
   const commands: unknown[] = [];
   let sequence = 0;
@@ -426,7 +410,7 @@ try {
     writeFileSync(
       entry,
       originalEntryText +
-        "\nconst gh502UnexpectedHelper = true; export { gh502UnexpectedHelper as isCallError };\n",
+        "\nconst gh502UnexpectedHelper = true; export { gh502UnexpectedHelper };\n",
     );
     for (const [name, runtime] of [
       ["bun", bun],

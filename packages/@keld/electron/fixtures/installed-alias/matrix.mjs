@@ -8,7 +8,7 @@ import { app as internalApi } from "@keld/api/internal/app";
 import * as link from "@keld/api/internal/link";
 import * as kipc from "@keld/kipc";
 
-const expected = [
+const expectedDefault = [
   "BrowserWindow",
   "ClipboardItem",
   "Menu",
@@ -23,6 +23,16 @@ const expected = [
   "session",
   "shell",
 ];
+// GH-565 named diagnostic and version helpers are not default members.
+const expectedNamed = [
+  ...expectedDefault,
+  "ELECTRON_VERSION_SHIM",
+  "UNSUPPORTED_MEMBER_CODE",
+  "UnsupportedMemberError",
+  "isCallError",
+  "isUnsupportedMemberError",
+].sort();
+const canonical = root[0][3];
 const app = root[0][1].app;
 const entry = realpathSync(fileURLToPath(root[0][5]));
 let observations = 0;
@@ -37,21 +47,41 @@ for (const [caller, rows] of [
     }
     assert.deepEqual(
       Object.keys(def).sort(),
-      expected,
+      expectedDefault,
       "public default member set",
     );
     assert.deepEqual(
       Object.keys(ns)
         .filter((key) => key !== "default")
         .sort(),
-      expected,
+      expectedNamed,
       "public namespace parity",
     );
+    for (const key of expectedNamed) {
+      assert.equal(ns[key], canonical[key], "named alias identity: " + key);
+      assert.equal(
+        required[key],
+        canonical[key],
+        "require alias identity: " + key,
+      );
+    }
+    for (const key of expectedDefault)
+      assert.equal(def[key], canonical[key], "default alias identity: " + key);
     assert.equal(realpathSync(fileURLToPath(url)), entry);
     assert.equal(realpathSync(requirePath), entry);
   }
 }
 assert.equal(publicApi, internalApi);
+assert.equal(
+  canonical.isCallError,
+  link.isCallError,
+  "canonical API error guard",
+);
+assert.equal(
+  canonical.isCallError,
+  kipc.isCallError,
+  "canonical transport error guard",
+);
 for (const key of [
   "FrameReader",
   "DrainSignal",
@@ -63,7 +93,8 @@ console.log(
   JSON.stringify({
     observations,
     entry,
-    members: expected,
+    members: expectedDefault,
+    namedMembers: expectedNamed,
     platform: process.platform,
     arch: process.arch,
     runtime: typeof Bun === "undefined" ? "node" : "bun",
