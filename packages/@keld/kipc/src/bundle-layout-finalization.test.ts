@@ -25,6 +25,7 @@ for (const mode of [
       ],
       { stdout: "pipe", stderr: "pipe" },
     );
+    let primary: { error: unknown } | undefined;
     try {
       const [status, stdout, stderr] = await withIoDeadline(
         Promise.all([
@@ -37,9 +38,32 @@ for (const mode of [
       expect(stderr).toBe("");
       expect(status).toBe(0);
       expect(stdout).toBe(`FINALIZATION_OK ${mode}\n`);
-    } finally {
-      child.kill();
-      await withIoDeadline(child.exited);
+    } catch (error) {
+      primary = { error };
     }
+
+    let stopFailed = false;
+    let exitWaitFailed = false;
+    try {
+      child.kill();
+    } catch {
+      stopFailed = true;
+    }
+    try {
+      await withIoDeadline(child.exited);
+    } catch {
+      exitWaitFailed = true;
+    }
+
+    if (stopFailed || exitWaitFailed) {
+      const cleanup = `Layout fixture cleanup failed (stop=${stopFailed}, exitWait=${exitWaitFailed}).`;
+      if (primary === undefined) throw new Error(cleanup);
+      try {
+        console.error(cleanup);
+      } finally {
+        throw primary.error;
+      }
+    }
+    if (primary !== undefined) throw primary.error;
   }, 15_000);
 }
