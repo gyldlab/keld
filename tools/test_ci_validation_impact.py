@@ -1,6 +1,7 @@
 """Positive-only dependency graph contracts."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -48,6 +49,12 @@ class ImpactTests(unittest.TestCase):
                     impact.bun_graph(root, {manifest})
 
     def test_report_passes_committed_files_not_ts_directories_to_scanner(self):
+        clean = {name: value for name, value in os.environ.items()
+                 if not name.upper().startswith("GIT_")}
+        clean.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        environment = mock.patch.dict(os.environ, clean, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             src = root / "packages/@keld/demo"

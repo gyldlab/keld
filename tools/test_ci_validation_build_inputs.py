@@ -544,6 +544,20 @@ class BuildInputTests(unittest.TestCase):
 
 
 class PureBuildInputTests(unittest.TestCase):
+    def test_checkout_location_overrides_are_refused_before_git(self):
+        for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"):
+            with (self.subTest(name=name), mock.patch.dict(os.environ, {name: "fixture"}, clear=True),
+                  mock.patch.object(subprocess, "check_output") as git):
+                with self.assertRaisesRegex(ValueError, "unset " + name):
+                    inputs.tracked_names(Path("."))
+                git.assert_not_called()
+
+    def test_checkout_census_allows_normal_git_configuration(self):
+        with (mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull}, clear=True),
+              mock.patch.object(subprocess, "check_output", return_value=b"src/input.rs\0") as git):
+            self.assertEqual(inputs.tracked_names(Path(".")), {"src/input.rs"})
+        git.assert_called_once_with(["git", "ls-files", "--cached", "-z"], cwd=Path("."))
+
     def test_unavailable_paths_must_be_sorted_relative_unique_and_match_count(self):
         direct = {"unavailable_tracked_count": 2, "tracked_inputs": {"src/readable.rs": "a" * 64}}
         self.assertEqual(inputs.unavailable_input_paths(direct), [])  # Legacy count-only evidence.

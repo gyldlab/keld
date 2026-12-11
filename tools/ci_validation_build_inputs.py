@@ -174,6 +174,11 @@ def has_link_component(root: Path, value: str) -> bool:
 
 
 def tracked_names(root: Path) -> set[str]:
+    locations = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY")
+    overrides = [name for name in locations if name in os.environ]
+    if overrides:
+        raise ValueError("CI validation requires the checkout's own Git location; unset "
+                         + ", ".join(overrides))
     data = subprocess.check_output(["git", "ls-files", "--cached", "-z"], cwd=root)
     return {item.decode("utf-8", "strict") for item in data.split(b"\0") if item}
 

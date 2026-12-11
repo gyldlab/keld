@@ -109,7 +109,7 @@ class NativeValidationFixture(unittest.TestCase):
             write_fixture_file(cls.seed, name, content)
         for args in (
             ("cargo", "generate-lockfile", "--offline"),
-            ("git", "init", "-q", "--template="),
+            ("git", "init", "-q", "--template=", "--object-format=sha1"),
             ("git", "config", "maintenance.auto", "false"),
             ("git", "config", "user.name", "native-fixture"),
             ("git", "config", "user.email", "native-fixture@example.invalid"),
@@ -142,6 +142,7 @@ class NativeValidationFixture(unittest.TestCase):
         return result
 
     def test_fixture_copies_keep_source_index_and_target_independent(self):
+        self.assertEqual(self.command("git", "rev-parse", "--show-object-format").stdout.strip(), "sha1")
         other = type(self)(self._testMethodName)
         self.addCleanup(other.doCleanups)
         other.setUp()

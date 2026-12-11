@@ -169,6 +169,20 @@ def forbid_unbounded_reads(target):
 
 
 class EvidenceDigestTests(unittest.TestCase):
+    def test_untracked_regular_file_fingerprint_binds_posix_execute_bits(self):
+        path = Path("ordinary.txt")
+        content = bytes.fromhex("ab" * 32)
+        with patch.object(native_runner, "digest", return_value=content.hex()):
+            plain = native_runner.regular_file_fingerprint(path, 0o644)
+            executable = native_runner.regular_file_fingerprint(path, 0o755)
+            self.assertEqual(plain, native_runner.regular_file_fingerprint(path, 0o444))
+        if os.name == "posix":
+            self.assertEqual(plain, b"file\0\0" + content)
+            self.assertEqual(executable, b"file\0" + bytes((0o111,)) + content)
+        else:
+            self.assertEqual(plain, b"file\0" + content)
+            self.assertEqual(executable, plain)
+
     def test_digest_streams_artifact_and_preserves_sha256(self):
         with tempfile.TemporaryDirectory(prefix="keld-evidence-digest-") as temporary:
             artifact = Path(temporary) / "archive.bin"

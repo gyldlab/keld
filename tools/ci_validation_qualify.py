@@ -213,6 +213,13 @@ def selection(invocation):
             "reviewed_target_inventory": reviewed, "omitted_binary": omitted_binary}
 
 
+def _compiler_input_mapping(compiler_inputs, field):
+    value = compiler_inputs.get(field)
+    if not isinstance(value, dict):
+        raise ValueError(f"compiler input observation {field} must be an object")
+    return value
+
+
 def observation(root: Path, directory: Path):
     receipt = read_json(directory / "receipt.json")
     invocation = receipt["invocation"]
@@ -266,11 +273,13 @@ def observation(root: Path, directory: Path):
     compiler_inputs = None
     if invocation.get("build_input_observation") is True:
         compiler_inputs = outcomes._inventory_json(details["build_inputs"])
+        reuse = _compiler_input_mapping(compiler_inputs, "reuse")
+        compiler_suites = _compiler_input_mapping(compiler_inputs, "suites")
         if (compiler_inputs.get("schema") != build_inputs.SCHEMA
-                or set(compiler_inputs["suites"]) != set(raw["rust-suites"])
-                or compiler_inputs.get("reuse", {}).get("admissible") is not False):
+                or set(compiler_suites) != set(raw["rust-suites"])
+                or reuse.get("admissible") is not False):
             raise ValueError("compiler input observations disagree with native suite membership")
-        for key, row in compiler_inputs["suites"].items():
+        for key, row in compiler_suites.items():
             if (row["package"], row["kind"], row["binary_name"]) != (
                     raw["rust-suites"][key]["package-name"], raw["rust-suites"][key]["kind"],
                     raw["rust-suites"][key]["binary-name"]):

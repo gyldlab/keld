@@ -70,7 +70,8 @@ def observe(root: Path, environment: dict) -> dict:
         expected = {key: environment["KELD_TIA_" + key.upper()] for key in ROUTE_KEYS}
         plan = planner.build_plan(root, **comparison)
         return compare(plan, expected)
-    except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+    except (KeyError, TypeError, ValueError, OSError, RecursionError,
+            subprocess.CalledProcessError) as error:
         # Missing history and unsupported candidate shapes do not supply a
         # successful observation. Do not replace the existing full fallback.
         return {
@@ -205,6 +206,14 @@ def receipt_observation(lines, run, plan, route, platform, commands):
             "absence_is_not_independence": True}
 
 
+def _job_attempt_identity(job):
+    run_id = job["run_id"]
+    attempt = job["run_attempt"]
+    if type(run_id) is not int or run_id <= 0 or type(attempt) is not int or attempt <= 0:
+        raise ValueError("invalid hosted job run or attempt identity")
+    return run_id, attempt, job["head_sha"]
+
+
 def observe_completed_pr(root: Path, evidence: Path) -> dict:
     """Compare a saved completed PR attempt with its actual clean merge checkout.
 
@@ -237,7 +246,7 @@ def observe_completed_pr(root: Path, evidence: Path) -> dict:
     ids = [job["id"] for job in jobs]
     if any(type(value) is not int or value <= 0 for value in ids) or len(ids) != len(set(ids)):
         raise ValueError("invalid or duplicate hosted job identity")
-    if any((job["run_id"], job["run_attempt"], job["head_sha"]) !=
+    if any(_job_attempt_identity(job) !=
            (run["id"], run["run_attempt"], run["head_sha"]) for job in jobs):
         raise ValueError("job metadata belongs to a different run, attempt or source head")
 

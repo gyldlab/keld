@@ -14,6 +14,7 @@ from pathlib import Path
 import platform
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -93,11 +94,12 @@ def candidate(root: Path) -> dict:
     for raw in sorted(name for name in untracked.split(b"\0") if name):
         path = root / os.fsdecode(raw)
         changes.update(len(raw).to_bytes(8, "big") + raw)
-        if path.is_symlink():
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
             contents = os.fsencode(os.readlink(path))
             changes.update(b"symlink\0" + hashlib.sha256(contents).digest())
-        elif path.is_file():
-            changes.update(b"file\0" + bytes.fromhex(digest(path)))
+        elif stat.S_ISREG(mode):
+            changes.update(regular_file_fingerprint(path, mode))
         else:
             raise ValueError("untracked source is not a regular file or symlink")
     ignored_reader_inputs = sorted(ci_inputs.ignored_reader_inputs(root))
@@ -113,6 +115,12 @@ def candidate(root: Path) -> dict:
         "dirty": bool(status or has_tracked_diff or untracked),
         "working_changes_sha256": changes.hexdigest(),
     }
+
+
+def regular_file_fingerprint(path: Path, mode: int) -> bytes:
+    # POSIX execute permissions can change behavior without changing the bytes.
+    executable = bytes((mode & 0o111,)) if os.name == "posix" else b""
+    return b"file\0" + executable + bytes.fromhex(digest(path))
 
 
 def digest(path: Path) -> str:
