@@ -85,11 +85,15 @@ returns and prohibits waiting for Bind. Preserve that contract unless its
 owners adopt an exact amendment.
 
 Proposed explicit-call refinement for joint Q-1/Q-3 review: after Ready,
-while a single Bind is still in flight, preserve one pending explicit
-app.quit intent with the existing coordinator. Coalesce repeated explicit
-calls into that pending outcome. Do not begin a conditional transaction
-before qualified Bound and its control-release proof. On success, admit
-the intent only on the same eligible current role without a terminal winner.
+while a single Bind is still in flight, run the existing D2 local preflight
+on the initiating explicit app.quit call. Emit before-quit synchronously.
+Veto or listener exception settles cancellation and leaves no pending intent.
+Nested and repeated calls share the same Promise while preflight or its
+pending intent remains active. Preserve one pending intent only after
+successful preflight. Do not emit before-quit again when Bind settles.
+Local preflight does not admit conditional Host work. Require completed
+preflight, qualified Bound and its control-release proof before admission.
+Admit only on the same eligible current role without a terminal winner.
 On failed, unavailable or mismatched Bind, settle the pending caller
 under the approved refusal contract. Retirement also ends the pending intent.
 The pending-intent deadline covers the entire wait for Bound, its qualified
@@ -99,7 +103,7 @@ caller once under the approved refusal contract and end that intent.
 Later Bind settlement or proof cannot admit or resettle the ended intent.
 This public settlement does not itself prove private control retirement.
 No automatic retry, fallback or successor delivery. The exact deadline,
-clock, admission ordering and settlement error remain joint owner decisions.
+clock, preflight/admission ordering and settlement error remain joint owner decisions.
 This refinement is not adopted by #1603 AC-7. Until joint API/IPC/lifecycle
 approval of the corresponding amendment, the pinned refusal remains.
 The automatic last-window intent never waits for Bind or replays after it.
@@ -343,6 +347,9 @@ Unknown after retirement remains unknown (not noncommit). No replay.
    Qualify the pinned selected-but-unbound refusal and no automatic replay.
    If the explicit-call refinement is jointly adopted, qualify its bounded
    pending outcome on successful and failed Bind without changing Ready.
+   Observe before-quit before the initiating call returns. Verify veto,
+   listener exception and repeated-call coalescing. A canceled preflight
+   leaves no pending intent. Successful admission emits no duplicate event.
    Separately observe expiry with no response and with Bound but no proof.
    Require one refusal settlement and no later admission of the ended intent.
    Observe a distinct eligible explicit request as the positive control.

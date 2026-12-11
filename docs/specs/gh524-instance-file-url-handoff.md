@@ -38,13 +38,17 @@ boundary and approves none of those changes.
 
 - **Given:** A losing declared instance during primary startup.
 - **When:** Its lock-request call admits a handoff.
-- **Then:** The primary emits one second-instance event after Ready only if all three delivery prerequisites remain current. Check the authenticated ingress, elected Host lease and app generation. The event contains the admitted argv, cwd and additionalData.
+- **Then:** The primary emits one second-instance event after Ready for the admitted record under the approved current-owner contract.
+  The admitted record, elected Host lease and app generation remain eligible. The event contains the admitted argv, cwd and additionalData.
+  Under the proposed Q-4 refinement, normal sender exit after confirmed admission alone does not discard that record.
 - **Negative control:** Flush the admitted queue before Ready.
 - **Single fault:** Remove the Ready barrier for one admitted record.
 - **At-risk precondition:** The primary admits a handoff but has not reached Ready.
 - **Expected RED:** The second-instance listener fires before Ready.
 
 The duplicate-dispatch negative also remains required. Replaying the same admitted record must not emit a second callback.
+Check normal sender completion after confirmed admission and before primary Ready. Require one event after Ready under Q-4.
+Check a distinct retirement case under AC-6. Do not promise delivery for an unconfirmed admission.
 
 ### AC-2: Deliver native file and URL inputs after listener registration
 
@@ -180,11 +184,17 @@ owner. Sanitize diagnostics so raw arguments or local paths are not logged by de
 
 ### 4.4 Delivery guarantee
 
-Exactly once applies only when the authenticated ingress, elected Host lease and app generation survive through delivery.
+Authenticate the sender at admission under the approved ingress contract.
+For delivery, require the admitted record and current elected Host lease and app generation to remain eligible.
+Deliver each eligible admitted record once under the approved delivery contract.
+Q-4 proposes retention of admitted data after normal sender completion following confirmed admission.
+This does not retain authority for new sender requests. Do not require the completed sender to stay alive for delivery.
+Unconfirmed admission, abnormal loss and owner retirement retain their approved refusal or dropped/unknown dispositions.
+Do not replay those outcomes automatically. Joint owner adoption is required before this refinement qualifies.
 Proposed bounded duplicate
 protocol: an ordered sequence and one high-water value per bounded live ingress identity, owned with that identity. A sequence at
 or below the watermark is a duplicate. Gaps/overflow follow the approved refusal policy. Reclaim a watermark only after that
-ingress identity can no longer authenticate, so old packets cannot become new. Approve the live-peer cap and sequence
+ingress identity can no longer authenticate, so old packets cannot become new. Retain admitted data independently of live sender authority under Q-4. Approve the live-peer cap and sequence
 width/retirement with the ingress owner. No unbounded ID set or eviction that admits old replay. Crash ambiguity stays
 dropped/unknown without automatic replay.
 
@@ -202,6 +212,7 @@ Release closes admission and retires the old ingress identity. Before completion
 That rule includes records that left the queue but have no proven delivery. The existing owner must define the delivery point and
 order in-flight records against release. Keep their storage charged to the approved owner budget until actual disposal. Already delivered records stay delivered without replay. The successor starts with its
 own queue and identity. Retained old-owner storage cannot expand the approved budget.
+Normal completion of a losing sender is not release of the elected Host lease. Apply the approved Q-4 record disposition.
 No old endpoint may insert a record or publish a new success acknowledgement after the release cut. An acknowledgement already
 published before the cut can arrive later due to transport delay. It identifies the old admitted record, not current custody or
 a delivery guarantee across release. If acknowledgement publication cannot complete before release, do not report success later.
@@ -230,6 +241,7 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 - [ ] Approve the inter-Host ingress/identity/acknowledgement/retirement composition, bounded ordered duplicate protocol, queue
 budgets and lifecycle ordering. Record source-backed pending rows.
 - [ ] Obtain the joint GH453/GH452/GH524 custody and release decisions under Q-3 and Q-6.
+- [ ] Approve the sender-completion and admitted-record lifetime contract under Q-4.
 
 ### T-2: Implement bounded host admission and delivery
 
@@ -268,6 +280,8 @@ Test file and URL admission at the approved budget boundary before Ready. Observ
 Check record and byte limits independently while delivery is pending.
 Observe retained storage and admission capacity across delivery, disposal and generation retirement.
 Verify normal admission after the approved owner returns capacity.
+Check confirmed admission followed by normal sender completion before Ready. Observe one event after Ready under Q-4.
+Keep the record within the existing budget until its approved disposition. Qualify unconfirmed admission separately.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
@@ -325,6 +339,9 @@ Approve native user-intent provenance, lifecycle schema and mirror release order
 
 Approve the missing losing-Host to elected-Host ingress using existing IPC primitives, including
 wrong-app/foreign-peer/stale-holder authentication and acknowledgement semantics.
+Approve the proposed lifetime of admitted data after normal sender completion.
+Distinguish admitted data from continuing sender authority. Retain the current-owner and bounded-storage requirements.
+Approve unconfirmed admission and retirement dispositions before implementation.
 
 ### Q-5: High-water retention
 
