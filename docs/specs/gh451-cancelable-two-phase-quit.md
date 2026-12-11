@@ -262,6 +262,10 @@ Merged draft #1603 AC-7 retains unavailable Quit before Bound. Its automatic las
 Q-1 and Q-3 propose a separate refinement for an explicit call after Ready. If adopted, preserve one pending intent during in-flight Bind.
 Coalesce repeated explicit calls into that pending outcome. Only the current eligible bound role can admit it after qualified Bind settlement.
 Failed Bind or role retirement settles the caller without retry.
+The proposed deadline covers Bound, its control-release proof and admission.
+If admission has not occurred before the deadline, settle the caller once under the approved refusal contract.
+Later proof cannot admit or resettle the ended intent. Public settlement does not prove control retirement.
+Joint owners must approve the deadline, clock, admission ordering and error.
 The refinement requires a joint amendment to AC-7. Until adoption, retain the pinned refusal and no automatic replay.
 Keep the existing pre-Ready refusal and unselected or Legacy behavior unchanged. Preserve other typed refusals and the scoped
 single-window handoff. The selected multiwindow rule extends first qualified handoff, not all acknowledgements. Settle the public Promise once. Require the first authenticated current dispatched close sequence or a valid correlated CloseRequested/Merged. AlreadyClosing requires an already bound genuine sequence.
@@ -349,6 +353,7 @@ Implement conditional exact-generation retirement, failed-writer custody and ind
 Preserve known terminal outcomes and unknown errors across retirement.
 Before wiring, verify API/facade convergence, held Commit/Cancel, failed FS writer controls, no successor replay and old-peer refusal.
 Qualify the pinned pre-Bound refusal. If owners adopt the explicit-call refinement, test its success and refusal outcomes separately.
+Check expiry with a missing Bound and with Bound awaiting proof. Observe no admission of the ended intent after later proof.
 
 ### T-3: Wire qualified non-menu native Quit and OS reply custody
 - **Blocked by:** T-2, Q-3, Q-7, Q-8

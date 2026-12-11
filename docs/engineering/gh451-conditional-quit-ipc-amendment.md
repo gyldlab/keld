@@ -90,10 +90,16 @@ app.quit intent with the existing coordinator. Coalesce repeated explicit
 calls into that pending outcome. Do not begin a conditional transaction
 before qualified Bound and its control-release proof. On success, admit
 the intent only on the same eligible current role without a terminal winner.
-On failed, unavailable, mismatched or unresolved-at-deadline Bind, settle
-the pending caller under the approved refusal contract. Retirement also
-ends the pending intent. No automatic retry, fallback or successor delivery.
-The exact pending bound and error settlement remain owner decisions.
+On failed, unavailable or mismatched Bind, settle the pending caller
+under the approved refusal contract. Retirement also ends the pending intent.
+The pending-intent deadline covers the entire wait for Bound, its qualified
+control-release proof and admission. A received Bound alone does not end
+that wait. If the intent is not admitted before the deadline, settle the
+caller once under the approved refusal contract and end that intent.
+Later Bind settlement or proof cannot admit or resettle the ended intent.
+This public settlement does not itself prove private control retirement.
+No automatic retry, fallback or successor delivery. The exact deadline,
+clock, admission ordering and settlement error remain joint owner decisions.
 This refinement is not adopted by #1603 AC-7. Until joint API/IPC/lifecycle
 approval of the corresponding amendment, the pinned refusal remains.
 The automatic last-window intent never waits for Bind or replays after it.
@@ -337,6 +343,9 @@ Unknown after retirement remains unknown (not noncommit). No replay.
    Qualify the pinned selected-but-unbound refusal and no automatic replay.
    If the explicit-call refinement is jointly adopted, qualify its bounded
    pending outcome on successful and failed Bind without changing Ready.
+   Separately observe expiry with no response and with Bound but no proof.
+   Require one refusal settlement and no later admission of the ended intent.
+   Observe a distinct eligible explicit request as the positive control.
    Extend `runtime-preload.test.ts`, `runtime-packed-startup.test.ts`,
    `ready-publication.test.ts`, launch-facts/bootstrap tests.
 3. Existing Rust `keld-ipc/tests/worker_link.rs`,
