@@ -109,6 +109,14 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
     observed = build_inputs._observe_validated(root, document, full)
     if any(row["status"] != "observed" for row in observed["suites"].values()):
         raise ValueError("fresh prepared binary bytes unavailable")
+    binaries_to_check = {Path(document["rust-suites"][key]["binary-path"]): row["binary_sha256"]
+                         for key, row in observed["suites"].items()}
+
+    def verify_prepared_binaries():
+        if any(path.is_symlink() or not path.is_file() or native.digest(path) != expected
+               for path, expected in binaries_to_check.items()):
+            raise ValueError("prepared binary changed during partition batch")
+
     native.write_json(dest / "build-inputs.json", observed)
     inventory_hash = hashlib.sha256(full_bytes).hexdigest()
     build_inputs_hash = native.digest(dest / "build-inputs.json")
@@ -150,6 +158,7 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
         unchanged()
         scheduling = ["--test-threads", "1", "--retries", "0", "--status-level", "pass"] if serial else []
         command = [*common, "run", *options, *scheduling, "--no-tests=fail"]
+        verify_prepared_binaries()
         ran_at = time.monotonic()
         result = native.run_native(command, cwd=root)
         seconds = time.monotonic() - ran_at
@@ -164,6 +173,7 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
         unchanged()
         artifacts = {"inventory.json": digest, "reporting.toml": config_hash,
                      "junit.xml": hashlib.sha256(junit).hexdigest()}
+        verify_prepared_binaries()
         native.write_json(directory / "receipt.json", {
             "schema": "keld.ci-validation-fresh-partition-slice/v1",
             "candidate": identity, "list_command": listed, "run_command": command,

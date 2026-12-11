@@ -23,6 +23,32 @@ export function checkWindowsMediaOracle(source: Uint8Array): void {
   }
 }
 
+const windowsJustExtractor = "tools/ci_windows_just_unzip.ps1";
+const windowsJustExtractorSha256 =
+  "dbf6f9b0c7b0d133fc3a4fed9d23b26027b8cce8d8322e4475a4e9bb6535e614";
+
+export function checkWindowsJustExtractor(source: Uint8Array): void {
+  const actual = createHash("sha256").update(source).digest("hex");
+  if (actual !== windowsJustExtractorSha256) {
+    fail(
+      "Windows just ZIP extractor changed without updating its reviewed SHA-256 owner.",
+    );
+  }
+}
+
+const windowsJustControls = "tools/ci_windows_just_unzip.test.ps1";
+const windowsJustControlsSha256 =
+  "cfb61a72fc34cb52b7e649575d6b46d83a08a31fa225b76b1a4e08a22bb2cf37";
+
+export function checkWindowsJustControls(source: Uint8Array): void {
+  const actual = createHash("sha256").update(source).digest("hex");
+  if (actual !== windowsJustControlsSha256) {
+    fail(
+      "Windows just ZIP regression controls changed without updating their reviewed SHA-256 owner.",
+    );
+  }
+}
+
 function mapping(value: unknown, label: string): Mapping {
   if (
     value === null ||
@@ -1314,7 +1340,7 @@ const reviewedWorkflowActionRefs = new Set([
   "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
   "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
   // The installed-package oracle needs Node 26 (GH-502) and the hosted runner
-  // ships Node 24. This SHA is the commit actions/setup-node v7.1.0 resolves to
+  // ships Node 24. This SHA is the commit actions/setup-node v7.2.0 resolves to
   // (verified against the tag), pinned the same way as setup-bun above.
   "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
   "taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721",
@@ -1477,7 +1503,11 @@ export function checkWorkflowSecurity(source: string): void {
         // Only the exact reviewed job-specific tool sets are admitted.
         const tool =
           jobName === "check"
-            ? "nextest@0.9.149,just@1.58.0"
+            ? step.if === "matrix.os == 'windows-latest'"
+              ? "nextest@0.9.149"
+              : step.if === "matrix.os != 'windows-latest'"
+                ? "nextest@0.9.149,just@1.58.0"
+                : undefined
             : jobName === "windows-media" || jobName === "macos-gui"
               ? "nextest@0.9.149"
               : jobName === "macos-router"
@@ -1487,7 +1517,7 @@ export function checkWorkflowSecurity(source: string): void {
           fail(`${label} taiki installer is not approved in jobs.${jobName}.`);
         exactKeys(
           step,
-          ["uses", "with"],
+          jobName === "check" ? ["uses", "if", "with"] : ["uses", "with"],
           `${label} reviewed taiki installer step`,
         );
         inputsMatch(
@@ -1555,13 +1585,26 @@ export function checkWorkflowSecurity(source: string): void {
         ? [index]
         : [],
     );
-    if (installers.length !== 1) {
+    const expectedInstallers = jobName === "check" ? 2 : 1;
+    if (installers.length !== expectedInstallers) {
       fail(
-        `jobs.${jobName} must contain exactly one reviewed taiki installer, never runner-default native tools.`,
+        `jobs.${jobName} must contain exactly ${expectedInstallers} reviewed taiki installer steps, never runner-default native tools.`,
       );
     }
+    if (jobName === "check") {
+      const routes = installers.map((index) => steps[index]!.if);
+      if (
+        routes[0] !== "matrix.os != 'windows-latest'" ||
+        routes[1] !== "matrix.os == 'windows-latest'" ||
+        installers[1] !== installers[0]! + 1
+      )
+        fail(
+          "native check installer routes must be complementary and adjacent.",
+        );
+    }
+    const lastInstaller = installers[installers.length - 1]!;
     for (const consumer of consumers) {
-      if (steps.indexOf(namedStep(steps, consumer)) <= installers[0]!) {
+      if (steps.indexOf(namedStep(steps, consumer)) <= lastInstaller) {
         fail(
           `jobs.${jobName} reviewed taiki installer must precede ${consumer}.`,
         );
@@ -1574,7 +1617,7 @@ export function checkWorkflowSecurity(source: string): void {
     );
     if (
       verifierIndices.length !== 1 ||
-      verifierIndices[0] !== installers[0]! + 1
+      verifierIndices[0] !== lastInstaller + 1
     ) {
       fail(
         `jobs.${jobName} must verify the pinned Nextest version immediately after installation.`,
@@ -1687,6 +1730,9 @@ export function checkWorkflowSecurity(source: string): void {
         'if [ "${{ matrix.os }}" = windows-latest ]; then',
         "  python_command=python",
         "fi",
+        "# Only this wrapper publishes receipt status, not its child commands.",
+        'readonly receipt_output="$GITHUB_OUTPUT"',
+        "unset GITHUB_OUTPUT",
         'KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"',
         "export KELD_TIA_HOSTED_INVOCATION",
         "for package in $packages; do",
@@ -1701,7 +1747,9 @@ export function checkWorkflowSecurity(source: string): void {
         "  fi",
         '  "$python_command" -B tools/ci_validation_hosted_receipt.py complete "$package"',
         "done",
-        '"$python_command" -B tools/ci_validation_hosted_receipt.py finish',
+        'if "$python_command" -B tools/ci_validation_hosted_receipt.py finish; then',
+        '  echo "receipt_ok=true" >> "$receipt_output"',
+        "fi",
         "",
       ].join("\n"),
     ],
@@ -1709,10 +1757,16 @@ export function checkWorkflowSecurity(source: string): void {
     const selected = namedStep(nativeSteps, name);
     exactKeys(
       selected,
-      ["name", "shell", "env", "run"],
+      name === "test"
+        ? ["name", "id", "shell", "env", "run"]
+        : ["name", "shell", "env", "run"],
       `jobs.check ${name} unskippable gate`,
     );
-    if (selected.shell !== "bash" || selected.run !== script) {
+    if (
+      selected.shell !== "bash" ||
+      selected.run !== script ||
+      (name === "test" && selected.id !== "native_tests")
+    ) {
       fail(
         `jobs.check ${name} must execute the exact reviewed native commands.`,
       );
@@ -2109,7 +2163,7 @@ export function checkWorkflowSecurity(source: string): void {
       "17c132fd49bd4b9039f17b9125275bf270bbf931fd54d7eb3709de9cc8a87249",
     // The exact native test loop now adds fresh discovery and reconciliation.
     // No package, platform, native status or separate lane is removed.
-    check: "b77ad617daaa2f9d191b0f8cb8e269e264db92b6fb0a66c04d20556e15781605",
+    check: "b7a026628a7b5ebadcfae0964f9db2a493f5c2ef25a27f1941157bb4de24612f",
     "codeql-rust":
       "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
     "codeql-javascript-typescript":
@@ -2165,6 +2219,10 @@ if (import.meta.main) {
       );
     }
     checkWindowsMediaOracle(readFileSync(resolve(root, windowsMediaOracle)));
+    checkWindowsJustExtractor(
+      readFileSync(resolve(root, windowsJustExtractor)),
+    );
+    checkWindowsJustControls(readFileSync(resolve(root, windowsJustControls)));
     console.log("CI workflow security semantics ok");
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

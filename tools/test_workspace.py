@@ -562,6 +562,26 @@ class WorkspaceTests(unittest.TestCase):
         result = json.loads(self.cli(*args, "--apply").stdout)
         self.assertEqual(result["status"], "already-registered")
 
+    def test_recovery_reads_file_contents_with_a_private_index(self):
+        actual = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index").stdout.strip())
+        original = actual.read_bytes()
+        tracked = self.root / ".gitignore"
+        contents = tracked.read_bytes()
+        with mock.patch.object(workspace, "git", wraps=workspace.git) as calls:
+            self.assertTrue(workspace.recovery_checkout_clean(self.root, os.environ))
+        cold_reads = [call.kwargs["env"]["GIT_INDEX_FILE"] for call in calls.call_args_list
+                      if "read-tree" in call.args or "status" in call.args]
+        self.assertEqual(len(cold_reads), 2)
+        self.assertEqual(cold_reads[0], cold_reads[1])
+        self.assertNotEqual(Path(cold_reads[0]), actual)
+        self.assertFalse(Path(cold_reads[0]).exists())
+        self.assertEqual(actual.read_bytes(), original)
+        self.assertEqual(tracked.read_bytes(), contents)
+        tracked.write_bytes(contents.upper())
+        self.assertFalse(workspace.recovery_checkout_clean(self.root, os.environ))
+        self.assertEqual(actual.read_bytes(), original)
+        self.assertEqual(tracked.read_bytes(), contents.upper())
+
     def test_recovery_clean_check_overrides_submodule_ignore_preference(self):
         child = self.root.parent / "submodule-input"
         child.mkdir()
@@ -576,7 +596,10 @@ class WorkspaceTests(unittest.TestCase):
         self.git("-c", "protocol.file.allow=always", "submodule", "add", str(child), "fixture")
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", "add fixture")
         self.git("config", "submodule.fixture.ignore", "all")
-        self.assertTrue(workspace.recovery_checkout_clean(self.root, os.environ))
+        with mock.patch.object(workspace, "git", wraps=workspace.git) as calls:
+            self.assertTrue(workspace.recovery_checkout_clean(self.root, os.environ))
+        self.assertEqual([call.args[0] for call in calls.call_args_list if "ls-files" in call.args],
+                         [self.root, self.root / "fixture"])
         (self.root / "fixture" / "README.md").write_text("edited locally\n", encoding="utf-8")
         self.assertFalse(workspace.recovery_checkout_clean(self.root, os.environ))
 

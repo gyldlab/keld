@@ -152,6 +152,13 @@ class BuildInputTests(unittest.TestCase):
                 direct, unavailable_tracked_paths=["C:/example.rs", "src/a.rs"])),
                 ["C:/example.rs", "src/a.rs"])
 
+    def test_multiline_dependency_rule_joins_every_continuation(self):
+        names = [f"src/part_{i}.rs" for i in range(64)]
+        continued = ("\\" + "\n").join(names)
+        self.assertEqual(inputs.dep_info_rule("target.d: " + continued), ("target.d", names, 0))
+        with self.assertRaisesRegex(ValueError, "incomplete dependency continuation"):
+            inputs.dep_info_rule("target.d: " + continued + "\\")
+
     def test_unavailable_paths_reject_non_mapping_tracked_inputs(self):
         valid = {"unavailable_tracked_count": 1,
                  "unavailable_tracked_paths": ["src/a.rs"],
@@ -341,7 +348,7 @@ class BuildInputTests(unittest.TestCase):
             (other / "same.txt").write_text("distinct bytes", encoding="utf-8")
             source = root / "lib.rs"
             source.write_text("pub const VALUE: &str = include_str!("
-                              + json.dumps(str(other / "same.txt")) + ");\n", encoding="utf-8")
+                              + json.dumps(str(other / "same.txt"), ensure_ascii=False) + ");\n", encoding="utf-8")
             dependency = root / "fixture.d"
             result = subprocess.run(
                 ["rustc", "--crate-name", "ordinary", "--crate-type", "lib",
@@ -377,7 +384,7 @@ class BuildInputTests(unittest.TestCase):
             self.assertTrue((alias / "same.txt").samefile(tracked))
             source = root / "lib.rs"
             source.write_text("pub const VALUE: &str = include_str!("
-                              + json.dumps(str(alias / "same.txt")) + ");\n", encoding="utf-8")
+                              + json.dumps(str(alias / "same.txt"), ensure_ascii=False) + ");\n", encoding="utf-8")
             dependency = root / "fixture.d"
             result = subprocess.run(
                 ["rustc", "--crate-name", "ordinary", "--crate-type", "lib",

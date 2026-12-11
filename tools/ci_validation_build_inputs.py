@@ -81,13 +81,18 @@ def dep_info_rule(text: str, *, literal_target: str | None = None) -> tuple[str,
     first = next((index for index, line in enumerate(lines) if line.strip(" ")), None)
     if first is None:
         raise ValueError("empty compiler dependency file")
-    rule = lines[first]
-    following = first + 1
-    while rule.endswith("\\"):
+    fragments = []
+    following = first
+    while True:
+        line = lines[following]
+        following += 1
+        if not line.endswith("\\"):
+            fragments.append(line)
+            break
         if following == len(lines):
             raise ValueError("incomplete dependency continuation")
-        rule = rule[:-1] + " " + lines[following]
-        following += 1
+        fragments.append(line[:-1])
+    rule = " ".join(fragments)
     # A Windows drive colon is not followed by whitespace. Rustc separates
     # its first target and prerequisite list with a colon followed by space.
     matches = list(re.finditer(r"(?<!\\):(?=\s|$)", rule))
@@ -338,6 +343,30 @@ def _observe_validated(root: Path, data: dict, inspected: dict, *,
                             "authenticated-origin"]}
 
 
+def validated_direct_inputs(row):
+    """Validate a suite independently, even when another receipt has no compiler observations."""
+    direct = row.get("direct_inputs")
+    if not isinstance(direct, dict):
+        raise ValueError("invalid compiler direct_inputs record")
+    tracked = direct.get("tracked_inputs")
+    # Count-only historical records still require actual digests.
+    if not isinstance(tracked, dict) or any(
+            not isinstance(path, str) or "\0" in path
+            or any(part in ("", ".", "..") for part in path.split("/"))
+            or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+            for path, digest in tracked.items()):
+        raise ValueError("invalid tracked compiler input mapping")
+    suite_status, direct_status = row.get("status"), direct.get("status")
+    if (suite_status not in ("observed", "unavailable")
+            or direct_status not in ("observed", "unavailable")
+            or (suite_status == "unavailable" and direct_status != "unavailable")
+            or (direct_status == "unavailable" and tracked)):
+        raise ValueError("compiler input observation status or mapping differs")
+    if direct_status == "observed" or "unavailable_tracked_paths" in direct:
+        unavailable_input_paths(direct)
+    return tracked
+
+
 def compare_direct_inputs(earlier: dict, later: dict, changed_paths: list[str]) -> dict:
     if earlier.get("schema") != SCHEMA or later.get("schema") != SCHEMA:
         raise ValueError("unsupported compiler input observation")
@@ -351,22 +380,8 @@ def compare_direct_inputs(earlier: dict, later: dict, changed_paths: list[str]) 
         for row in (a, b):
             if row is None:
                 continue
-            direct = row["direct_inputs"]
-            tracked = direct["tracked_inputs"]
-            # Count-only historical records still require actual digests.
-            if not isinstance(tracked, dict) or any(
-                    not isinstance(path, str) or "\0" in path
-                    or any(part in ("", ".", "..") for part in path.split("/"))
-                    or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
-                    for path, digest in tracked.items()):
-                raise ValueError("invalid tracked compiler input mapping")
-            suite_status, direct_status = row.get("status"), direct.get("status")
-            if (suite_status not in ("observed", "unavailable")
-                    or direct_status not in ("observed", "unavailable")
-                    or (suite_status == "unavailable" and direct_status != "unavailable")
-                    or (direct_status == "unavailable" and tracked)):
-                raise ValueError("compiler input observation status or mapping differs")
-            if direct_status == "observed":
+            tracked = validated_direct_inputs(row)
+            if row["direct_inputs"]["status"] == "observed":
                 inputs.update(tracked)
         if changed & inputs:
             matching_paths[key] = sorted(changed & inputs)

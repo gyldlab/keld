@@ -537,7 +537,7 @@ def _active_reader_outputs(selected: dict) -> list[str]:
 
 
 def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected: dict,
-                        candidate: dict, packages: dict, metadata: dict) -> dict:
+                        candidate: dict, packages: dict, metadata: dict, committed) -> dict:
     """Return reasons and target candidates; this does not change legacy router flags."""
     import ci_inputs
 
@@ -560,7 +560,7 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
     reader_outputs = _active_reader_outputs(selected)
     # A removed candidate family still cannot silently drop a base-reviewed obligation.
     if family_ids or authority in changed:
-        before, after = _tree(root, candidate["base_commit"]), _tree(root, candidate["tested_commit"])
+        before, after = committed.tree(candidate["base_commit"]), committed.tree(candidate["tested_commit"])
         changed_sources = set(changed) - {authority}
         removed_sources = {path for path in changed_sources
                            if _regular(before, path) and not _regular(after, path)}
@@ -575,8 +575,7 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
             # present in the candidate can still carry a target obligation.
             if changed_sources and _regular(before, authority):
                 try:
-                    base_extension = validate_contract(ci_inputs.load(
-                        root, revision=candidate["base_commit"]))
+                    base_extension = validate_contract(committed.registry(candidate["base_commit"]))
                 except ValueError:
                     if removed_sources:
                         raise
@@ -600,7 +599,7 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
                     # through a registry edit. Neither changes base authority.
                     base_revision = candidate["base_commit"]
                     base_selected = ci_inputs.classify(
-                        root, sorted(changed_sources), base=base_revision, revision=base_revision)
+                        root, sorted(changed_sources), base=base_revision, revision=base_revision, _committed=committed)
                     base_reader_outputs = _active_reader_outputs(base_selected)
                 for output in base_reader_outputs:
                     reader = base_extension["reader_units"].get(output)
@@ -630,7 +629,7 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
         failures.append("reader-source-drift")
     uncovered = [path for path in changed if path not in by_path]
     other = ci_inputs.classify(root, uncovered, base=candidate["base_commit"],
-                               revision=candidate["tested_commit"])
+                               revision=candidate["tested_commit"], _committed=committed)
     if any(active for key, active in other.items() if key.startswith("input_")):
         failures.append("uncovered-rust-or-shared-input")
     for family_id in sorted(family_ids):
@@ -809,9 +808,10 @@ def build_plan(root: Path, *, base: str, tested: str, event: str,
         root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z",
         base, tested, "--").split(b"\0") if path))
     registry_revision = candidate["tested_commit"]
-    contract = ci_inputs.load(root, revision=registry_revision)
-    selected = ci_inputs.classify(root, changed, base=base, revision=registry_revision)
-    precision = qualify_test_inputs(root, changed, contract, selected, candidate, packages, metadata)
+    committed = ci_inputs.CommittedInputs(root)
+    contract = committed.registry(registry_revision)
+    selected = ci_inputs.classify(root, changed, base=base, revision=registry_revision, _committed=committed)
+    precision = qualify_test_inputs(root, changed, contract, selected, candidate, packages, metadata, committed)
     router = derive_router(root, candidate) if _router is None else dict(_router)
     _require_consistent_fallback(router, selected, precision, packages, contract)
     fallback = legacy_units(router, packages)

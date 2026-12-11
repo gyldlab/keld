@@ -23,7 +23,7 @@ TARGET_INVENTORY_PROFILE = "ci"
 TARGET_INVENTORY_PLATFORMS = ("ubuntu-latest", "macos-latest", "windows-latest")
 
 
-def _object(pairs):
+def unique_json_members(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
@@ -45,7 +45,7 @@ def _inventory_json(data):
             data = data.decode("utf-8", "strict")
         if not isinstance(data, str):
             raise ValueError("inventory must be native JSON text, bytes or an object")
-        result = json.loads(data, object_pairs_hook=_object, parse_constant=_constant)
+        result = json.loads(data, object_pairs_hook=unique_json_members, parse_constant=_constant)
     except RecursionError as error:
         raise ValueError("inventory JSON nesting exceeds supported limit") from error
     if not isinstance(result, dict):

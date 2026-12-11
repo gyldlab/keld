@@ -422,10 +422,11 @@ def reviewed_case_refusal(contract, required, selected, ignored, filtered):
     if contract is not None:
         expected = set(contract["family_test_cases"])
         active = expected - set(contract["family_ignored_test_cases"])
+        target_ignored = set(contract["target_ignored_test_cases"])
         for reason, cases in (
             ("reviewed-active-test-became-ignored:", active & ignored),
-            ("newly-ignored-target-test:", ignored - set(contract["target_ignored_test_cases"])),
-            ("reviewed-target-test-case-missing:", expected - selected - ignored),
+            ("newly-ignored-target-test:", ignored - target_ignored),
+            ("reviewed-target-test-case-missing:", (expected | target_ignored) - selected - ignored),
         ):
             if cases:
                 return reason + ",".join(sorted(cases))

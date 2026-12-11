@@ -61,6 +61,21 @@ def hosted_directory(root, environment):
     return destination
 
 
+def selected_packages(lists, native_os):
+    for key in ("KELD_CI_PACKAGES", "KELD_CI_UBUNTU_PACKAGES"):
+        names = lists[key]
+        if (not isinstance(names, list)
+                or any(not isinstance(n, str) or not planner.IDENTIFIER.fullmatch(n) for n in names)
+                or len(names) != len(set(names))):
+            raise ValueError("invalid existing package handoff")
+    if not set(lists["KELD_CI_UBUNTU_PACKAGES"]).issubset(lists["KELD_CI_PACKAGES"]):
+        raise ValueError("Ubuntu handoff differs from the existing package universe")
+    names = lists["KELD_CI_UBUNTU_PACKAGES" if native_os == "ubuntu-latest" else "KELD_CI_PACKAGES"]
+    if not names:
+        raise ValueError("selected hosted job has no ordinary packages")
+    return names
+
+
 def route(root, environment):
     """Bind the existing selected package lists to this actual checkout."""
     native_os = executor.NATIVE_PLATFORMS.get(sys.platform)
@@ -69,17 +84,8 @@ def route(root, environment):
     identity = native.candidate(root)
     if identity["dirty"] or identity["commit"] != environment["GITHUB_SHA"]:
         raise ValueError("hosted evidence requires the clean actual event checkout")
-    lists = {}
-    for key in ("KELD_CI_PACKAGES", "KELD_CI_UBUNTU_PACKAGES"):
-        names = environment[key].split()
-        if len(names) != len(set(names)) or any(not planner.IDENTIFIER.fullmatch(n) for n in names):
-            raise ValueError("invalid existing package handoff")
-        lists[key] = names
-    if not set(lists["KELD_CI_UBUNTU_PACKAGES"]).issubset(lists["KELD_CI_PACKAGES"]):
-        raise ValueError("Ubuntu handoff differs from the existing package universe")
-    names = lists["KELD_CI_UBUNTU_PACKAGES" if native_os == "ubuntu-latest" else "KELD_CI_PACKAGES"]
-    if not names:
-        raise ValueError("selected hosted job has no ordinary packages")
+    lists = {key: environment[key].split() for key in ("KELD_CI_PACKAGES", "KELD_CI_UBUNTU_PACKAGES")}
+    names = selected_packages(lists, native_os)
     return {"schema": SCHEMA, "candidate": identity, "platform": native_os,
             "architecture": platform.machine(), "existing_route": lists,
             "packages": names, "origin": {key: environment.get(key) for key in ORIGIN_KEYS},
@@ -546,10 +552,8 @@ def logged_execution(text):
     names = job["packages"]
     if platform_name not in planner.PLATFORMS:
         raise ValueError("unsupported recorded native platform")
-    selected = job["existing_route"]["KELD_CI_UBUNTU_PACKAGES" if platform_name == "ubuntu-latest"
-                                     else "KELD_CI_PACKAGES"]
-    if (not names or len(names) != len(set(names))
-            or names != selected
+    selected = selected_packages(job["existing_route"], platform_name)
+    if (names != selected
             or [row["package"] for row in job["package_receipts"]] != names
             or set(records) != {("job", platform_name)} | {("package", name) for name in names}):
         raise ValueError("hosted package record set differs from the completed job")

@@ -22,7 +22,7 @@ class HostedReceiptTests(unittest.TestCase):
     def _logged_package_fixture(self, root, inventory, result, compiler, *,
                                 package="fixture", job_os="ubuntu-latest",
                                 invocation_os="linux", architecture="arm64",
-                                invocation_architecture=None, native_exit_code=0):
+                                invocation_architecture=None, native_exit_code=0, existing_route=None):
         """Write every digest afresh, including the enclosing job log record."""
         candidate = {"commit": "a" * 40, "committed_tree": "b" * 40, "dirty": False}
         route = {"schema": hosted.SCHEMA, "candidate": candidate, "packages": [package],
@@ -31,6 +31,8 @@ class HostedReceiptTests(unittest.TestCase):
                                     "KELD_CI_UBUNTU_PACKAGES": [package]},
                  "origin": {}, "required_check_authority": False,
                  "reuse": {"admissible": False}}
+        if existing_route is not None:
+            route["existing_route"] = existing_route
         hosted.native.write_json(root / "route.json", route)
         hosted.native.write_json(root / "build-inputs.json", compiler)
         route_digest = hosted.native.digest(root / "route.json")
@@ -320,7 +322,8 @@ class HostedReceiptTests(unittest.TestCase):
                 old = runner / name
                 old.mkdir()
                 (old / "route.json").write_text("old invocation", encoding="utf-8")
-            env = {"RUNNER_TEMP": str(runner), "KELD_TIA_HOSTED_INVOCATION": token}
+            inherited = "b" * 32
+            env = {"RUNNER_TEMP": str(runner), "KELD_TIA_HOSTED_INVOCATION": inherited}
             output, error = io.StringIO(), io.StringIO()
             with (mock.patch.object(hosted.Path, "cwd", return_value=root),
                   mock.patch.dict(os.environ, env, clear=True),
@@ -331,6 +334,7 @@ class HostedReceiptTests(unittest.TestCase):
                                     return_value="cargo-nextest 0.9.149 (fixture)"),
                   contextlib.redirect_stdout(output), contextlib.redirect_stderr(error)):
                 self.assertEqual(hosted.main(), 0)
+            self.assertFalse((runner / ("keld-tia-hosted-" + inherited)).exists())
             self.assertEqual(output.getvalue(), "")
             self.assertIn("continuing native coverage", error.getvalue())
 
@@ -673,6 +677,22 @@ class HostedReceiptTests(unittest.TestCase):
                 log = self._logged_package_fixture(Path(tmp), inventory, result, compiler)
                 with self.assertRaisesRegex(ValueError, reason):
                     hosted.logged_execution(log)
+        for full, ubuntu, reason in (
+            (["extra", "fixture"], ["fixture"], None),
+            (["extra"], ["fixture"], "package universe"),
+            (["fixture", "fixture"], ["fixture"], "package handoff"),
+            (["fixture", "not a package"], ["fixture"], "package handoff"),
+            (["fixture"], ["fixture", "fixture"], "package handoff"),
+        ):
+            with self.subTest(full=full, ubuntu=ubuntu), tempfile.TemporaryDirectory() as tmp:
+                log = self._logged_package_fixture(
+                    Path(tmp), inventory, result, baseline,
+                    existing_route={"KELD_CI_PACKAGES": full, "KELD_CI_UBUNTU_PACKAGES": ubuntu})
+                if reason is None:
+                    self.assertEqual(hosted.logged_execution(log)["job"]["packages"], ubuntu)
+                else:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        hosted.logged_execution(log)
         # A Windows producer's absolute reporting path is parsed portably,
         # without opening or resolving it on the reader's current OS.
         with tempfile.TemporaryDirectory() as tmp:
@@ -705,7 +725,7 @@ class HostedReceiptTests(unittest.TestCase):
                 ["git", "rev-parse", "--local-env-vars"], cwd=root, text=True).splitlines():
             os.environ.pop(key, None)
         os.environ.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
-        for args in (("init", "-q"), ("config", "maintenance.auto", "false"),
+        for args in (("init", "-q", "--template="), ("config", "maintenance.auto", "false"),
                      ("config", "user.name", "fixture"),
                      ("config", "user.email", "fixture@example.invalid"),
                      ("config", "commit.gpgsign", "false")):

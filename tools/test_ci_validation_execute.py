@@ -309,11 +309,14 @@ class ExecutionTests(unittest.TestCase):
                      precision={"eligible": True, "reasons": [], "units": units},
                      candidate={"tested_commit": identity["commit"],
                                 "tested_tree": identity["committed_tree"]})
-        observations = [first["inventory"], changed_second["inventory"]]
+        observations = [("alpha", 0, first["inventory"]), ("beta", 0, changed_second["inventory"])]
 
         def discover(command, *, cwd, stdout, stderr):
-            raw = observations.pop(0)
-            return subprocess.CompletedProcess(command, 0, json.dumps(raw).encode(), b"")
+            package, status, inventory = observations.pop(0)
+            self.assertEqual(command[command.index("--locked"):],
+                             ["--locked", "-p", package, "--lib", "--message-format", "json"])
+            return subprocess.CompletedProcess(command, status, json.dumps(inventory).encode() if inventory else b"",
+                                               b"reviewed target is unavailable" if status else b"")
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -352,16 +355,13 @@ class ExecutionTests(unittest.TestCase):
             root = Path(temporary)
             destination = root / "evidence"
             destination.mkdir()
-            observations = [
-                subprocess.CompletedProcess([], 0, json.dumps(changed_first).encode(), b""),
-                subprocess.CompletedProcess([], 101, b"", b"reviewed target is unavailable"),
-            ]
+            observations = [("alpha", 0, changed_first), ("beta", 101, None)]
             with (patch.object(execute.native, "candidate", return_value=identity),
                   patch.object(execute.native, "write_reporting_config"),
-                  patch.object(execute.native, "run_native", side_effect=observations) as discover):
+                  patch.object(execute.native, "run_native", side_effect=discover) as observed):
                 evidence, reason, hard = execute.preflight_reviewed_targets(
                     root, destination, identity, units, "windows-latest")
-            self.assertEqual(discover.call_count, 2)
+            self.assertEqual(observed.call_count, 2)
             self.assertEqual(len(evidence), 2)
             self.assertTrue(hard)
             self.assertEqual(reason, "target-inventory-discovery-unavailable:" + units[1]["id"])
@@ -1029,12 +1029,32 @@ class TargetInventoryPreflightTests(unittest.TestCase):
         self.assertTrue(hard_failure)
 
     def test_missing_reviewed_case_is_a_hard_refusal(self):
-        def remove(raw):
-            del raw["rust-suites"]["fixture-bin"]["testcases"]["gamma"]
-            raw["test-count"] -= 1
-        _, reason, hard_failure = self.run_preflight(remove)
-        self.assertEqual(reason, "reviewed-target-test-case-missing:gamma")
-        self.assertTrue(hard_failure)
+        for case in ("gamma", "other_ignored"):
+            def remove(raw):
+                del raw["rust-suites"]["fixture-bin"]["testcases"][case]
+                raw["test-count"] -= 1
+            with self.subTest(case=case):
+                _, reason, hard_failure = self.run_preflight(remove)
+                self.assertEqual(reason, "reviewed-target-test-case-missing:" + case)
+                self.assertTrue(hard_failure)
+
+    def test_preflight_allows_fallback_for_reactivated_nonfamily_case(self):
+        def activate(raw):
+            case = raw["rust-suites"]["fixture-bin"]["testcases"]["other_ignored"]
+            case.update(ignored=False, **{"filter-match": {"status": "matches"}})
+        _, reason, hard_failure = self.run_preflight(activate)
+        self.assertEqual(reason, "target-inventory-changed:rust-nextest/fixture/test/basic")
+        self.assertFalse(hard_failure)
+
+    def test_fallback_must_account_for_ignored_nonfamily_case(self):
+        unit = reviewed_unit("alpha")
+        unit["target_ignored_test_cases"]["windows-latest"] = ["outside_family"]
+        inventory = {"suites": {("alpha", "lib", "alpha")},
+                     "selected": {("alpha", "module::case")}, "ignored": set()}
+        with self.assertRaisesRegex(ValueError, "reviewed-target-test-case-missing:outside_family"):
+            execute.check_fallback_target(unit, "windows-latest", inventory)
+        inventory["selected"].add(("alpha", "outside_family"))
+        execute.check_fallback_target(unit, "windows-latest", inventory)
 
     def test_missing_empty_and_skipped_reviewed_targets_are_hard_refusals(self):
         def missing(raw):

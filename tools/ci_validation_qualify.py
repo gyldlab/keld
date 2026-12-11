@@ -7,7 +7,7 @@ target parity is necessary but insufficient for excluding other targets.
 
 import argparse
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import subprocess
 import sys
@@ -63,8 +63,9 @@ def selection(invocation):
         reporting = ["--profile", "ci", "--tool-config-file", run[offset + len(header)]]
         archive_path = archive["path"]
         archive_file = archive["command"][-1] if isinstance(archive["command"], list) else None
-        if (not isinstance(archive_file, str) or Path(archive_file).name != archive_path
-                or not Path(archive_file).is_absolute()):
+        path_type = PureWindowsPath if invocation["platform"]["os"] == "win32" else PurePosixPath
+        if (not isinstance(archive_file, str) or path_type(archive_file).name != archive_path
+                or not path_type(archive_file).is_absolute()):
             raise ValueError("native target archive path is not canonical")
         expected_archive = [*prefix, "cargo", "nextest", "archive", *reporting,
                             *build_selection, "--archive-file", archive_file]
@@ -73,7 +74,7 @@ def selection(invocation):
             if (invocation["archive_discovery_extraction"] != "archive-discovery"
                     or invocation.get("build_input_observation") is not True):
                 raise ValueError("unsupported archive discovery extraction")
-            discovery_archive_options = ["--extract-to", str(Path(archive_file).parent / "archive-discovery")]
+            discovery_archive_options = ["--extract-to", str(path_type(archive_file).parent / "archive-discovery")]
         expected_list = [*prefix, "cargo", "nextest", "list", *reporting,
                          "--archive-file", archive_file, *discovery_archive_options,
                          *run_filter, "--message-format", "json"]
@@ -275,11 +276,7 @@ def observation(root: Path, directory: Path):
                     raw["rust-suites"][key]["package-name"], raw["rust-suites"][key]["kind"],
                     raw["rust-suites"][key]["binary-name"]):
                 raise ValueError("compiler input suite identity disagrees")
-            direct = row.get("direct_inputs", {})
-            if not isinstance(direct, dict):
-                raise ValueError("invalid compiler direct_inputs record")
-            if direct.get("status") == "observed" or "unavailable_tracked_paths" in direct:
-                build_inputs.unavailable_input_paths(direct)
+            build_inputs.validated_direct_inputs(row)
     return {"receipt": receipt, "candidate": identity, "scope": scope, "context": context,
             "inventory": inventory[scope["package"]], "suites": raw["rust-suites"],
             "inventory_document": raw,
