@@ -76,6 +76,7 @@ def write_fixture_receipt(path, identity, package, *, archived=False):
                "invocation": invocation, "reuse": {"admissible": False}, "seconds": {},
                "artifacts": {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()},
                "outcomes": execute.outcomes.reconcile(files["inventory.json"], junit, 0)}
+    execute.native.write_json(path / "invocation.json", invocation)
     execute.native.write_json(path / "receipt.json", receipt)
 
 
@@ -560,11 +561,13 @@ class ExecutionTests(unittest.TestCase):
                              precision={"eligible": True, "reasons": [], "units": units})
             value["candidate"] = {"tested_commit": identity["commit"],
                                   "tested_tree": identity["committed_tree"]}
-            artifacts = [None, "receipt.json", "junit.xml"]
+            artifacts = [None, "receipt.json", "junit.xml", "invocation.json"]
             if targets:
                 artifacts.append("target-archive.tar.zst")
-            for artifact in artifacts:
-                with self.subTest(targets=targets, artifact=artifact), tempfile.TemporaryDirectory() as temporary:
+            cases = [(artifact, False) for artifact in artifacts] + [("invocation.json", True)]
+            for artifact, missing in cases:
+                with (self.subTest(targets=targets, artifact=artifact, missing=missing),
+                      tempfile.TemporaryDirectory() as temporary):
                     root = Path(temporary).resolve()
                     destination = root / "evidence"
                     destination.mkdir()
@@ -574,7 +577,11 @@ class ExecutionTests(unittest.TestCase):
                         path = options["output"]
                         write_fixture_receipt(path, identity, selection[2], archived=targets)
                         if outputs and artifact:
-                            (outputs[0] / artifact).write_bytes(b"changed after first reconciliation")
+                            retained = outputs[0] / artifact
+                            if missing:
+                                retained.unlink()
+                            else:
+                                retained.write_bytes(b"changed after first reconciliation")
                         outputs.append(path)
                         return 0
 
@@ -586,7 +593,10 @@ class ExecutionTests(unittest.TestCase):
                           patch.object(execute, "preflight_reviewed_targets", return_value=([], None, False)),
                           patch.object(execute.native, "run", side_effect=run)):
                         comparison = {"base": "c" * 40, "tested": identity["commit"], "event": "push"}
-                        if artifact:
+                        if missing:
+                            with self.assertRaisesRegex(FileNotFoundError, r"invocation\.json"):
+                                execute.execute(root, comparison, None, local_reviewed_targets=targets)
+                        elif artifact:
                             with self.assertRaisesRegex(ValueError, "retained.*changed"):
                                 execute.execute(root, comparison, None, local_reviewed_targets=targets)
                         else:

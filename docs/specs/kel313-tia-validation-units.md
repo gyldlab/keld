@@ -190,6 +190,9 @@ Linux GUI execution requires `--xvfb`. Direct `just test` retains its current fu
 An explicit output directory must be fresh. Put it outside the checkout, or choose a path inside the checkout that its
 `.gitignore` ignores and that is outside every reader root.
 Omitting it allocates a fresh directory under `target/ci-validation`.
+Use the default local output directory unless you need to save the receipt elsewhere.
+On POSIX, an external destination must support an atomic move that refuses replacement or hard links.
+If neither is available, receipt publication fails without overwriting an existing file or exposing a partial receipt.
 
 Candidate checks reject index hints that can conceal tracked changes.
 Unresolved or unavailable diagnostic owners cannot add requirements to a valid current fallback.

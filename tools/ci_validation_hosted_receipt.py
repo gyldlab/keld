@@ -9,6 +9,7 @@ Hosted log records are diagnostic evidence, not authenticated reuse inputs.
 import argparse
 import base64
 from collections import Counter
+import errno
 import hashlib
 import json
 import os
@@ -326,10 +327,17 @@ def finish(root, directory, environment):
 def _publish_completed_job(directory, platform, report, package_records):
     # Packages already passed serialization and size checks; check the job too.
     raw, total = _bounded_record(report)
-    native.write_json(directory / "execution.json", report)
+    path = directory / "execution.json"
+    # Refuse a known existing report before repeating any log records. The
+    # final no-replace write still handles a competing publication.
+    if os.path.lexists(path):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path)
     for package, value in package_records:
         emit("package", package, value)
     _emit_record("job", platform, raw, total)
+    # Each log chunk is flushed by _emit_record. Keep the completion marker
+    # absent if any package or job log write fails.
+    native.write_json(path, report)
 
 
 def decode_records(text):

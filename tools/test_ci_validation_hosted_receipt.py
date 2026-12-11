@@ -31,6 +31,53 @@ class HostedFormatTests(unittest.TestCase):
         write.assert_not_called()
         self.assertEqual(output.getvalue(), "")
 
+    def test_job_completion_requires_both_record_flushes(self):
+        class FailingOutput(io.StringIO):
+            def __init__(self, failed_flush):
+                super().__init__()
+                self.failed_flush = failed_flush
+                self.flush_count = 0
+
+            def flush(self):
+                self.flush_count += 1
+                if self.flush_count == self.failed_flush:
+                    raise OSError("fixture log flush failed")
+                super().flush()
+
+        for failed_flush in (1, 2):  # package, then job
+            with self.subTest(failed_flush=failed_flush), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory)
+                with (contextlib.redirect_stdout(FailingOutput(failed_flush)),
+                      self.assertRaisesRegex(OSError, "fixture log flush failed")):
+                    hosted._publish_completed_job(path, "windows-latest", {"x": "job"},
+                                                  [("sample", {"x": "package"})])
+                self.assertFalse((path / "execution.json").exists())
+
+    def test_job_completion_refuses_existing_report_before_logs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            report = path / "execution.json"
+            report.write_bytes(b"earlier evidence")
+            output = io.StringIO()
+            with (contextlib.redirect_stdout(output), self.assertRaises(FileExistsError)):
+                hosted._publish_completed_job(path, "windows-latest", {"x": "job"},
+                                              [("sample", {"x": "package"})])
+            self.assertEqual(report.read_bytes(), b"earlier evidence")
+            self.assertEqual(output.getvalue(), "")
+
+    def test_job_completion_retains_report_bytes_and_log_records(self):
+        job = {"x": "job"}
+        package = {"x": "package"}
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            with contextlib.redirect_stdout(output):
+                hosted._publish_completed_job(path, "windows-latest", job, [("sample", package)])
+            expected = (json.dumps(job, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode()
+            self.assertEqual((path / "execution.json").read_bytes(), expected)
+        self.assertEqual(hosted.decode_records(output.getvalue()),
+                         {("job", "windows-latest"): job, ("package", "sample"): package})
+
     def test_record_digest_matches_existing_utf8_lf_serialization(self):
         record = {"name": "café", "items": [1, {"status": "okay"}]}
         expected = (json.dumps(record, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
