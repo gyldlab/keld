@@ -2,11 +2,44 @@
 //! every registered target, and the owner census (gh532 AC10).
 
 use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Scratch directory reserved by this test process before writing any files.
+pub(super) struct TempDir(PathBuf);
+
+impl TempDir {
+    pub(super) fn new(prefix: &str) -> io::Result<Self> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir();
+        let pid = std::process::id();
+        loop {
+            let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = root.join(format!("{prefix}-{pid}-{nonce}"));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 use crate::corpus_admission::{admit_bun, admit_libtest};
 use crate::corpus_census::{
-    Sources, committed_corpus_dirs, fixture_census, load_test_sources, owner_census,
-    sha2_dependency_kinds,
+    Sources, committed_corpus_dirs, fixture_census, has_local_snapshots, load_test_sources,
+    owner_census, sha2_dependency_kinds, snapshot_store_census,
 };
 use crate::corpus_manifest::{
     Corpus, CorpusError, LIFECYCLE_V0, OWNER_PATH, REGISTRY, Registration, Runner, committed_runs,
@@ -76,6 +109,59 @@ fn every_committed_corpus_is_registered() {
     assert!(
         census_detail(&found, &same_dir)
             .contains("fixture dir fixtures/lifecycle-corpus is registered twice")
+    );
+}
+
+/// gh566 D5 A5: a page cited by several corpora at one pin is committed once, in the
+/// shared store that `Corpus::load` reads; a corpus directory holding its own
+/// `doc-snapshots/` is rejected, and every offender is named.
+#[test]
+fn doc_snapshots_live_in_one_store() {
+    let found = committed_corpus_dirs().unwrap_or_else(|error| panic!("{error}"));
+    snapshot_store_census(&found, &|dir| has_local_snapshots(&crate_root(), dir))
+        .unwrap_or_else(|error| panic!("{error}"));
+
+    let lifecycle = LIFECYCLE_V0.fixture_dir;
+    match snapshot_store_census(&found, &|dir| Ok(dir == lifecycle)) {
+        Err(CorpusError::CorpusLocalSnapshot { dirs }) => assert_eq!(dirs, [lifecycle]),
+        other => panic!("a corpus-local snapshot must be rejected: {other:?}"),
+    }
+    match snapshot_store_census(&found, &|_| Ok(true)) {
+        Err(CorpusError::CorpusLocalSnapshot { dirs }) => assert_eq!(dirs, found),
+        other => panic!("every corpus-local snapshot must be named: {other:?}"),
+    }
+    // A probe that cannot answer fails the census; it never counts as "no copy".
+    let unreadable = |dir: &str| -> Result<bool, CorpusError> {
+        Err(CorpusError::Io {
+            path: format!("{dir}/doc-snapshots"),
+            error: "permission denied".to_owned(),
+        })
+    };
+    match snapshot_store_census(&found, &unreadable) {
+        Err(CorpusError::Io { path, .. }) => {
+            assert_eq!(path, format!("{}/doc-snapshots", found[0]));
+        }
+        other => panic!("a failed probe must fail the census: {other:?}"),
+    }
+
+    // The filesystem probe itself, on a throwaway tree: a corpus directory with its own
+    // `doc-snapshots/` is found, one without it is not.
+    let root = TempDir::new("keld-compat-store").expect("own probe tree");
+    fs::create_dir_all(
+        root.path()
+            .join("fixtures/with-copy/doc-snapshots/c/docs/api"),
+    )
+    .expect("create probe tree");
+    fs::create_dir_all(root.path().join("fixtures/without-copy")).expect("create probe tree");
+    let with_copy = has_local_snapshots(root.path(), "fixtures/with-copy");
+    let without_copy = has_local_snapshots(root.path(), "fixtures/without-copy");
+    assert!(
+        matches!(with_copy, Ok(true)),
+        "a corpus-local doc-snapshots/ must be found: {with_copy:?}"
+    );
+    assert!(
+        matches!(without_copy, Ok(false)),
+        "a corpus without doc-snapshots/ must pass: {without_copy:?}"
     );
 }
 
