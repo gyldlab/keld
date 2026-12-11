@@ -158,124 +158,6 @@ class NativeValidationFixture(unittest.TestCase):
             listing.stdout, package=package, target={"kind": "test", "name": target_name},
             platform=platform, nextest_version="0.9.149")
 
-    def runner_inventory_fixture(self, *, ignored=False):
-        return {"rust-build-meta": {}, "test-count": 1, "rust-suites": {"fixture-lib": {
-            "binary-id": "fixture-lib", "binary-name": "fixture", "package-name": "fixture",
-            "kind": "lib", "status": "listed", "testcases": {
-                "module::case": {"kind": "test", "ignored": ignored,
-                                 "filter-match": ({"status": "mismatch", "reason": "ignored"}
-                                                  if ignored else {"status": "matches"})},
-            }}}}
-
-    def runner_target_contract(self, inventory, *, baseline_override=None):
-        target = {"kind": "lib", "name": "fixture"}
-        platform_name = {"linux": "ubuntu-latest", "darwin": "macos-latest",
-                         "win32": "windows-latest"}[sys.platform]
-        baseline = receipt_tools.target_inventory(
-            inventory, package="fixture", target=target,
-            platform=platform_name, nextest_version="0.9.149")
-        if baseline_override is not None:
-            baseline = baseline_override
-        return {"package": "fixture", "target": target, "platform": platform_name,
-                "baseline": baseline, "family_test_cases": ["module::case"],
-                "family_ignored_test_cases": [], "target_ignored_test_cases": []}
-
-    def test_runner_refuses_candidate_change_after_discovery_before_dispatch(self):
-        identity = {"commit": "a" * 40, "committed_tree": "b" * 40,
-                    "dirty": False, "working_changes_sha256": "c" * 64}
-        changed = dict(identity, working_changes_sha256="d" * 64)
-        inventory = self.runner_inventory_fixture()
-        contract = self.runner_target_contract(inventory)
-        destination = self.root.parent / (self.root.name + "-candidate-drift")
-
-        def archive_and_list(command, *, cwd, stdout=None):
-            if "archive" in command:
-                Path(command[command.index("--archive-file") + 1]).write_bytes(b"fixture archive")
-            elif "list" in command:
-                stdout.write(json.dumps(inventory).encode())
-            else:
-                self.fail("test process was dispatched despite candidate drift")
-            return subprocess.CompletedProcess(command, 0)
-
-        try:
-            with patch.object(native_runner, "candidate", side_effect=[identity, identity, changed]), \
-                    patch.object(native_runner, "capture", side_effect=[
-                        "cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
-                    patch.object(native_runner, "run_native", side_effect=archive_and_list) as run:
-                with self.assertRaisesRegex(ValueError, "changed after native discovery and before execution"):
-                    native_runner.run(
-                        self.root, ["--locked", "-p", "fixture", "--lib", "-E", "(test(=module::case))"],
-                        output=destination, expected_identity=identity,
-                        expected_target_inventory=contract)
-            self.assertEqual(run.call_count, 2)
-            self.assertTrue((destination / "failure.json").is_file())
-        finally:
-            shutil.rmtree(destination, ignore_errors=True)
-
-    def test_runner_refuses_target_inventory_drift_before_dispatch(self):
-        identity = {"commit": "a" * 40, "committed_tree": "b" * 40,
-                    "dirty": False, "working_changes_sha256": "c" * 64}
-        inventory = self.runner_inventory_fixture()
-        wrong = {"case_count": 2, "sha256": "f" * 64}
-        contract = self.runner_target_contract(inventory, baseline_override=wrong)
-        destination = self.root.parent / (self.root.name + "-inventory-drift")
-
-        def archive_and_list(command, *, cwd, stdout=None):
-            if "archive" in command:
-                Path(command[command.index("--archive-file") + 1]).write_bytes(b"fixture archive")
-            elif "list" in command:
-                stdout.write(json.dumps(inventory).encode())
-            else:
-                self.fail("test process was dispatched despite inventory drift")
-            return subprocess.CompletedProcess(command, 0)
-
-        try:
-            with patch.object(native_runner, "candidate", side_effect=[identity, identity, identity]), \
-                    patch.object(native_runner, "capture", side_effect=[
-                        "cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
-                    patch.object(native_runner, "run_native", side_effect=archive_and_list) as run:
-                with self.assertRaises(native_runner.TargetInventoryMismatch):
-                    native_runner.run(
-                        self.root, ["--locked", "-p", "fixture", "--lib", "-E", "(test(=module::case))"],
-                        output=destination, expected_identity=identity,
-                        expected_target_inventory=contract)
-            self.assertEqual(run.call_count, 2)
-            failure = json.loads((destination / "failure.json").read_text(encoding="utf-8"))
-            self.assertFalse(failure["execution_started"])
-            self.assertEqual(failure["phase"], "target-inventory-preflight")
-        finally:
-            shutil.rmtree(destination, ignore_errors=True)
-
-    def test_runner_hard_refuses_newly_ignored_family_case_before_dispatch(self):
-        identity = {"commit": "a" * 40, "committed_tree": "b" * 40,
-                    "dirty": False, "working_changes_sha256": "c" * 64}
-        inventory = self.runner_inventory_fixture(ignored=True)
-        contract = self.runner_target_contract(self.runner_inventory_fixture())
-        destination = self.root.parent / (self.root.name + "-newly-ignored")
-
-        def archive_and_list(command, *, cwd, stdout=None):
-            if "archive" in command:
-                Path(command[command.index("--archive-file") + 1]).write_bytes(b"fixture archive")
-            elif "list" in command:
-                stdout.write(json.dumps(inventory).encode())
-            else:
-                self.fail("test process was dispatched despite newly ignored case")
-            return subprocess.CompletedProcess(command, 0)
-
-        try:
-            with patch.object(native_runner, "candidate", return_value=identity), \
-                    patch.object(native_runner, "capture", side_effect=[
-                        "cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
-                    patch.object(native_runner, "run_native", side_effect=archive_and_list) as run:
-                with self.assertRaises(native_runner.TargetInventoryRefused):
-                    native_runner.run(
-                        self.root, ["--locked", "-p", "fixture", "--lib", "-E", "(test(=module::case))"],
-                        output=destination, expected_identity=identity,
-                        expected_target_inventory=contract)
-            self.assertEqual(run.call_count, 2)
-        finally:
-            shutil.rmtree(destination, ignore_errors=True)
-
     def test_real_full_and_slice_union(self):
         destination, result = self.invoke("full-\U0001f600", "-p", "tia-native-fixture", "--lib", "--serial",
                                           extra={"PYTHONIOENCODING": "ascii:strict"})
@@ -1053,21 +935,6 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
                 "KELD_TIA_CHECK_OS": '["ubuntu-latest","macos-latest","windows-latest"]',
                 "KELD_TIA_PACKAGES": package, "KELD_TIA_UBUNTU_PACKAGES": package}
 
-    def test_channel_table_reader_contract_requires_non_vacuity_case_on_all_platforms(self):
-        import ci_inputs
-
-        root = WRAPPER.parent.parent
-        contract = ci_inputs.load(root)
-        reader = contract["rust_test_inputs"]["reader_units"]["input_registry"]
-        unit = next(item for item in reader["units"]
-                    if item["target"] == {"kind": "test", "name": "channel_table_scan"})
-        required = "scanned_capability_names_are_read_from_keld_guard_exports"
-        self.assertEqual(reader["ownership"]["status"], "unresolved")
-        for platform in ("ubuntu-latest", "macos-latest", "windows-latest"):
-            with self.subTest(platform=platform):
-                self.assertIn(required, unit["required_test_cases"][platform])
-                self.assertEqual(len(unit["required_test_cases"][platform]), 9)
-
     def test_receipt_io_failure_keeps_native_packages_running_and_fails_finish(self):
         import ci_validation_hosted_receipt as hosted
 
@@ -1144,21 +1011,6 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
         self.assertEqual(native_failure.returncode, 100,
                          native_failure.stdout + native_failure.stderr)
         self.assertFalse((marker_dir / "later-package-ran").exists())
-
-    def test_prepare_native_discovery_failure_status_is_preserved_on_every_platform(self):
-        import ci_validation_hosted_receipt as hosted
-
-        with tempfile.TemporaryDirectory(prefix="hosted prepare native status ") as temporary:
-            root = Path(temporary)
-            directory = root / "runner-temp"
-            directory.mkdir()
-            with patch.object(hosted.Path, "cwd", return_value=root), \
-                    patch.object(hosted.sys, "argv",
-                                 ["ci_validation_hosted_receipt.py", "prepare", "sample"]), \
-                    patch.object(hosted, "hosted_directory", return_value=directory), \
-                    patch.object(hosted, "prepare", return_value=37) as prepare:
-                self.assertEqual(hosted.main(), 37)
-            prepare.assert_called_once()
 
     @unittest.skipIf(os.name == "nt", "POSIX fake cargo launcher for native discovery failure")
     def test_prepare_native_discovery_failure_preserves_status_and_stops_loop(self):
@@ -1473,6 +1325,146 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
         self.assertFalse((failed / "execution.json").exists())
         self.assertFalse((failed / "packages" / "ordinary-other" / "receipt.json").exists())
 
+
+class RunnerContractTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="keld-tia-runner-contract-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / "source"
+        self.root.mkdir()
+
+    def archive_and_list(self, inventory, reason):
+        def run(command, *, cwd, stdout=None):
+            if "archive" in command:
+                Path(command[command.index("--archive-file") + 1]).write_bytes(b"fixture archive")
+            elif "list" in command:
+                stdout.write(json.dumps(inventory).encode())
+            else:
+                self.fail("test process was dispatched despite " + reason)
+            return subprocess.CompletedProcess(command, 0)
+
+        return run
+
+    def runner_inventory_fixture(self, *, ignored=False):
+        return {"rust-build-meta": {}, "test-count": 1, "rust-suites": {"fixture-lib": {
+            "binary-id": "fixture-lib", "binary-name": "fixture", "package-name": "fixture",
+            "kind": "lib", "status": "listed", "testcases": {
+                "module::case": {"kind": "test", "ignored": ignored,
+                                 "filter-match": ({"status": "mismatch", "reason": "ignored"}
+                                                  if ignored else {"status": "matches"})},
+            }}}}
+
+    def runner_target_contract(self, inventory, *, baseline_override=None):
+        target = {"kind": "lib", "name": "fixture"}
+        platform_name = {"linux": "ubuntu-latest", "darwin": "macos-latest",
+                         "win32": "windows-latest"}[sys.platform]
+        baseline = receipt_tools.target_inventory(
+            inventory, package="fixture", target=target,
+            platform=platform_name, nextest_version="0.9.149")
+        if baseline_override is not None:
+            baseline = baseline_override
+        return {"package": "fixture", "target": target, "platform": platform_name,
+                "baseline": baseline, "family_test_cases": ["module::case"],
+                "family_ignored_test_cases": [], "target_ignored_test_cases": []}
+
+    def test_runner_refuses_candidate_change_after_discovery_before_dispatch(self):
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40,
+                    "dirty": False, "working_changes_sha256": "c" * 64}
+        changed = dict(identity, working_changes_sha256="d" * 64)
+        inventory = self.runner_inventory_fixture()
+        contract = self.runner_target_contract(inventory)
+        destination = self.root.parent / (self.root.name + "-candidate-drift")
+
+        try:
+            with patch.object(native_runner, "candidate", side_effect=[identity, identity, changed]), \
+                    patch.object(native_runner, "capture", side_effect=[
+                        "cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
+                    patch.object(native_runner, "run_native", side_effect=self.archive_and_list(inventory, "candidate drift")) as run:
+                with self.assertRaisesRegex(ValueError, "changed after native discovery and before execution"):
+                    native_runner.run(
+                        self.root, ["--locked", "-p", "fixture", "--lib", "-E", "(test(=module::case))"],
+                        output=destination, expected_identity=identity,
+                        expected_target_inventory=contract)
+            self.assertEqual(run.call_count, 2)
+            self.assertTrue((destination / "failure.json").is_file())
+        finally:
+            shutil.rmtree(destination, ignore_errors=True)
+
+    def test_runner_refuses_target_inventory_drift_before_dispatch(self):
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40,
+                    "dirty": False, "working_changes_sha256": "c" * 64}
+        inventory = self.runner_inventory_fixture()
+        wrong = {"case_count": 2, "sha256": "f" * 64}
+        contract = self.runner_target_contract(inventory, baseline_override=wrong)
+        destination = self.root.parent / (self.root.name + "-inventory-drift")
+
+        try:
+            with patch.object(native_runner, "candidate", side_effect=[identity, identity, identity]), \
+                    patch.object(native_runner, "capture", side_effect=[
+                        "cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
+                    patch.object(native_runner, "run_native", side_effect=self.archive_and_list(inventory, "inventory drift")) as run:
+                with self.assertRaises(native_runner.TargetInventoryMismatch):
+                    native_runner.run(
+                        self.root, ["--locked", "-p", "fixture", "--lib", "-E", "(test(=module::case))"],
+                        output=destination, expected_identity=identity,
+                        expected_target_inventory=contract)
+            self.assertEqual(run.call_count, 2)
+            failure = json.loads((destination / "failure.json").read_text(encoding="utf-8"))
+            self.assertFalse(failure["execution_started"])
+            self.assertEqual(failure["phase"], "target-inventory-preflight")
+        finally:
+            shutil.rmtree(destination, ignore_errors=True)
+
+    def test_runner_hard_refuses_newly_ignored_family_case_before_dispatch(self):
+        identity = {"commit": "a" * 40, "committed_tree": "b" * 40,
+                    "dirty": False, "working_changes_sha256": "c" * 64}
+        inventory = self.runner_inventory_fixture(ignored=True)
+        contract = self.runner_target_contract(self.runner_inventory_fixture())
+        destination = self.root.parent / (self.root.name + "-newly-ignored")
+
+        try:
+            with patch.object(native_runner, "candidate", return_value=identity), \
+                    patch.object(native_runner, "capture", side_effect=[
+                        "cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
+                    patch.object(native_runner, "run_native", side_effect=self.archive_and_list(inventory, "newly ignored case")) as run:
+                with self.assertRaises(native_runner.TargetInventoryRefused):
+                    native_runner.run(
+                        self.root, ["--locked", "-p", "fixture", "--lib", "-E", "(test(=module::case))"],
+                        output=destination, expected_identity=identity,
+                        expected_target_inventory=contract)
+            self.assertEqual(run.call_count, 2)
+        finally:
+            shutil.rmtree(destination, ignore_errors=True)
+
+    def test_channel_table_reader_contract_requires_non_vacuity_case_on_all_platforms(self):
+        import ci_inputs
+
+        root = WRAPPER.parent.parent
+        contract = ci_inputs.load(root)
+        reader = contract["rust_test_inputs"]["reader_units"]["input_registry"]
+        unit = next(item for item in reader["units"]
+                    if item["target"] == {"kind": "test", "name": "channel_table_scan"})
+        required = "scanned_capability_names_are_read_from_keld_guard_exports"
+        self.assertEqual(reader["ownership"]["status"], "unresolved")
+        for platform in ("ubuntu-latest", "macos-latest", "windows-latest"):
+            with self.subTest(platform=platform):
+                self.assertIn(required, unit["required_test_cases"][platform])
+                self.assertEqual(len(unit["required_test_cases"][platform]), 9)
+
+    def test_prepare_native_discovery_failure_status_is_preserved_on_every_platform(self):
+        import ci_validation_hosted_receipt as hosted
+
+        with tempfile.TemporaryDirectory(prefix="hosted prepare native status ") as temporary:
+            root = Path(temporary)
+            directory = root / "runner-temp"
+            directory.mkdir()
+            with patch.object(hosted.Path, "cwd", return_value=root), \
+                    patch.object(hosted.sys, "argv",
+                                 ["ci_validation_hosted_receipt.py", "prepare", "sample"]), \
+                    patch.object(hosted, "hosted_directory", return_value=directory), \
+                    patch.object(hosted, "prepare", return_value=37) as prepare:
+                self.assertEqual(hosted.main(), 37)
+            prepare.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()

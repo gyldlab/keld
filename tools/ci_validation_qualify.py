@@ -175,8 +175,7 @@ def selection(invocation):
                   "family_ignored_test_cases", "target_ignored_test_cases"}
         if not isinstance(reviewed, dict) or set(reviewed) != fields:
             raise ValueError("reviewed target inventory contract is malformed")
-        platform_label = {"linux": "ubuntu-latest", "darwin": "macos-latest",
-                          "win32": "windows-latest"}.get(invocation["platform"].get("os"))
+        platform_label = execution.NATIVE_PLATFORMS.get(invocation["platform"].get("os"))
         baseline = reviewed["baseline"]
         if (reviewed["package"] != package
                 or reviewed["platform"] != platform_label
@@ -242,7 +241,7 @@ def observation(root: Path, directory: Path):
         raise ValueError("separate macOS GUI observation is incomplete for package comparison; "
                          "ordinary retained reports verified; use complete native package evidence")
     raw = details["inventory_document"]
-    _, inspected = outcomes.inventory_details(raw)
+    inspected = details["inventory"]
     selected_names = {row["test_name"] for row in inspected["selected"]}
     ignored_names = {row["test_name"] for row in inspected["ignored"]}
     filtered_names = {row["test_name"] for row in inspected["filtered"]}

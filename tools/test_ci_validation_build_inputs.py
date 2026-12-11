@@ -132,43 +132,6 @@ class BuildInputTests(unittest.TestCase):
         self.assertEqual(comparison["observed_changed_path_matches"], {"fixture": ["src/sibling.rs"]})
         self.assertFalse(comparison["reuse"]["admissible"])
 
-    def test_unavailable_paths_must_be_sorted_relative_unique_and_match_count(self):
-        direct = {"unavailable_tracked_count": 2, "tracked_inputs": {"src/readable.rs": "a" * 64}}
-        self.assertEqual(inputs.unavailable_input_paths(direct), [])  # Legacy count-only evidence.
-        self.assertEqual(inputs.unavailable_input_paths(dict(
-            direct, unavailable_tracked_paths=["src/a.rs", "src/b.rs"])), ["src/a.rs", "src/b.rs"])
-        for paths in (None, ["src/a.rs"], ["src/b.rs", "src/a.rs"], ["src/a.rs", "src/a.rs"],
-                      ["/home/example.rs", "src/a.rs"],
-                      ["../example.rs", "src/a.rs"], ["src/a.rs", "src/readable.rs"]):
-            with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, "unavailable compiler input"):
-                inputs.unavailable_input_paths(dict(direct, unavailable_tracked_paths=paths))
-        # These are serialized Git-relative POSIX names, not native file opens;
-        # the same receipt must be readable on Windows as on POSIX.
-        self.assertEqual(inputs.unavailable_input_paths(dict(
-            direct, unavailable_tracked_paths=["C:/example.rs", "src/a.rs"])),
-            ["C:/example.rs", "src/a.rs"])
-        with mock.patch.object(inputs.os, "name", "nt"):
-            self.assertEqual(inputs.unavailable_input_paths(dict(
-                direct, unavailable_tracked_paths=["C:/example.rs", "src/a.rs"])),
-                ["C:/example.rs", "src/a.rs"])
-
-    def test_multiline_dependency_rule_joins_every_continuation(self):
-        names = [f"src/part_{i}.rs" for i in range(64)]
-        continued = ("\\" + "\n").join(names)
-        self.assertEqual(inputs.dep_info_rule("target.d: " + continued), ("target.d", names, 0))
-        with self.assertRaisesRegex(ValueError, "incomplete dependency continuation"):
-            inputs.dep_info_rule("target.d: " + continued + "\\")
-
-    def test_unavailable_paths_reject_non_mapping_tracked_inputs(self):
-        valid = {"unavailable_tracked_count": 1,
-                 "unavailable_tracked_paths": ["src/a.rs"],
-                 "tracked_inputs": {"src/readable.rs": "a" * 64}}
-        self.assertEqual(inputs.unavailable_input_paths(valid), ["src/a.rs"])
-        for malformed in (None, [], "src/readable.rs", 42, {"src/readable.rs": 1, 3: "bad"}):
-            with self.subTest(malformed=malformed), self.assertRaisesRegex(
-                    ValueError, "tracked compiler input mapping"):
-                inputs.unavailable_input_paths(dict(valid, tracked_inputs=malformed))
-
     @unittest.skipIf(os.name == "nt", "a POSIX Git-relative C: directory is not a Windows drive")
     def test_posix_drive_spelling_round_trips_unavailable_tracked_identity(self):
         directory = self.root / "C:"
@@ -579,6 +542,45 @@ class BuildInputTests(unittest.TestCase):
         self.assertEqual(observed["suites"]["fixture"]["direct_inputs"]["tracked_inputs"],
                          {"src/source file.rs": inputs.file_digest(self.source)})
 
+
+class PureBuildInputTests(unittest.TestCase):
+    def test_unavailable_paths_must_be_sorted_relative_unique_and_match_count(self):
+        direct = {"unavailable_tracked_count": 2, "tracked_inputs": {"src/readable.rs": "a" * 64}}
+        self.assertEqual(inputs.unavailable_input_paths(direct), [])  # Legacy count-only evidence.
+        self.assertEqual(inputs.unavailable_input_paths(dict(
+            direct, unavailable_tracked_paths=["src/a.rs", "src/b.rs"])), ["src/a.rs", "src/b.rs"])
+        for paths in (None, ["src/a.rs"], ["src/b.rs", "src/a.rs"], ["src/a.rs", "src/a.rs"],
+                      ["/home/example.rs", "src/a.rs"],
+                      ["../example.rs", "src/a.rs"], ["src/a.rs", "src/readable.rs"]):
+            with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, "unavailable compiler input"):
+                inputs.unavailable_input_paths(dict(direct, unavailable_tracked_paths=paths))
+        # These are serialized Git-relative POSIX names, not native file opens;
+        # the same receipt must be readable on Windows as on POSIX.
+        self.assertEqual(inputs.unavailable_input_paths(dict(
+            direct, unavailable_tracked_paths=["C:/example.rs", "src/a.rs"])),
+            ["C:/example.rs", "src/a.rs"])
+        with mock.patch.object(inputs.os, "name", "nt"):
+            self.assertEqual(inputs.unavailable_input_paths(dict(
+                direct, unavailable_tracked_paths=["C:/example.rs", "src/a.rs"])),
+                ["C:/example.rs", "src/a.rs"])
+
+    def test_multiline_dependency_rule_joins_every_continuation(self):
+        names = [f"src/part_{i}.rs" for i in range(64)]
+        continued = ("\\" + "\n").join(names)
+        self.assertEqual(inputs.dep_info_rule("target.d: " + continued), ("target.d", names, 0))
+        with self.assertRaisesRegex(ValueError, "incomplete dependency continuation"):
+            inputs.dep_info_rule("target.d: " + continued + "\\")
+
+    def test_unavailable_paths_reject_non_mapping_tracked_inputs(self):
+        valid = {"unavailable_tracked_count": 1,
+                 "unavailable_tracked_paths": ["src/a.rs"],
+                 "tracked_inputs": {"src/readable.rs": "a" * 64}}
+        self.assertEqual(inputs.unavailable_input_paths(valid), ["src/a.rs"])
+        for malformed in (None, [], "src/readable.rs", 42, {"src/readable.rs": 1, 3: "bad"}):
+            with self.subTest(malformed=malformed), self.assertRaisesRegex(
+                    ValueError, "tracked compiler input mapping"):
+                inputs.unavailable_input_paths(dict(valid, tracked_inputs=malformed))
+
     def test_rustc_make_word_subset(self):
         target, paths, count = inputs.dep_info_rule(
             "target/file\\ name.d: src/a.rs src/file\\ name.rs \\\n src/dollar$$.rs\n"
@@ -602,7 +604,6 @@ class BuildInputTests(unittest.TestCase):
             self.assertFalse(native.build_once_selection(selection))
         self.assertTrue(native.build_once_selection(["--locked", "--workspace"]))
         self.assertTrue(native.build_once_selection(["--locked", "-p", "fixture", "--lib"]))
-
 
 if __name__ == "__main__":
     unittest.main()
