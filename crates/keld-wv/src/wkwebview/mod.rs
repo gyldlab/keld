@@ -1219,6 +1219,10 @@ impl WkWebViewEngine {
     /// but keeps the event loop alive until the app sends Quit. The engine is
     /// borrowed so its profile owner and exclusive locks outlive Core's ordered
     /// app-link and child cleanup after this method returns.
+    /// Callers that own a main presentation service or must distinguish a
+    /// released owner from retained failure custody must use
+    /// [`Self::run_app_until_quit_with_main_owner`]. An error from this
+    /// convenience method is not a main-owner release receipt.
     ///
     /// # Errors
     ///
@@ -1252,10 +1256,13 @@ impl WkWebViewEngine {
     /// only the current live Wry-owned
     /// `NSWindow`; neither accepts a native pointer or creates a window. It
     /// returns (actual owner drained, next original absolute deadline), or an
-    /// owned-custody failure. `retains_main_custody` is set on that failed cut,
-    /// requiring the caller to retain this engine and the concrete service.
-    /// A pending
-    /// owner keeps its view and the main loop alive through terminal commands.
+    /// owned-custody failure. `retains_main_custody` remains true until
+    /// the actual presentation and native view release is proved. Setup
+    /// failures before entering the loop retain custody too. The caller
+    /// must retain this engine and the concrete service on that failed cut.
+    /// A pending owner keeps its view and the main loop alive through
+    /// terminal commands. A released main owner does not imply overall
+    /// session success.
     ///
     /// # Errors
     ///
@@ -1287,7 +1294,9 @@ impl WkWebViewEngine {
         ) -> Result<(bool, Option<Instant>), WvError>,
     {
         let (retains_main_custody, on_loop_entry) = startup;
-        *retains_main_custody = false;
+        // Core already owns its actual presentation service and may own a
+        // live view. Every early setup error precedes release evidence.
+        *retains_main_custody = true;
         let Some(main_thread) = MainThreadMarker::new() else {
             return Err(WvError::EventLoop(String::from(
                 "presentation requires the main thread",
@@ -1430,7 +1439,6 @@ impl WkWebViewEngine {
             }
         }
         if !drained {
-            *retains_main_custody = true;
             self.views = views;
             self.renderer_bridges = renderer_bridges;
         }
@@ -1450,6 +1458,10 @@ impl WkWebViewEngine {
                 ))
             }));
         }
+        // Only this cut follows a proved main presentation drain and
+        // actual native view release. Wake-worker and profile errors still
+        // determine the ordinary result independently of custody.
+        *retains_main_custody = false;
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         if let Some(probe) = self.media_prompt_probe.take() {
             probe.finish();
