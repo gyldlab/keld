@@ -139,7 +139,7 @@ impl ObservedChild {
             let stdout = self
                 .read_capture(CapturedStream::Stdout)
                 .map_err(|error| self.failure(error))?;
-            if contains_stdout_marker(&stdout, marker) {
+            if marker_before_deadline(&stdout, marker, Instant::now(), deadline) {
                 return Ok(());
             }
             let status = self
@@ -149,8 +149,7 @@ impl ObservedChild {
                 let exit_observed_at = Instant::now();
                 let output = self.output(status)?;
                 // The marker may have arrived between the first read and the exit poll.
-                if final_stdout_marker_observed(&output.stdout, marker, exit_observed_at, deadline)
-                {
+                if marker_before_deadline(&output.stdout, marker, exit_observed_at, deadline) {
                     return Ok(());
                 }
                 return Err(self.failure(format!(
@@ -353,13 +352,13 @@ fn contains_stdout_marker(stdout: &[u8], marker: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn final_stdout_marker_observed(
+fn marker_before_deadline(
     stdout: &[u8],
     marker: &str,
-    exit_observed_at: Instant,
+    observed_at: Instant,
     deadline: Instant,
 ) -> bool {
-    exit_observed_at < deadline && contains_stdout_marker(stdout, marker)
+    observed_at < deadline && contains_stdout_marker(stdout, marker)
 }
 
 fn output_diagnostics(output: &Output) -> String {
@@ -1375,29 +1374,35 @@ try {
 
 #[cfg(unix)]
 #[test]
-fn recorder_final_stdout_recovers_a_marker_only_for_an_on_time_exit() {
+fn recorder_stdout_marker_requires_an_observation_before_cutoff() {
     const MARKER: &str = "KELD669_STARTED";
     let initial_stdout = b"recorder output\n";
     let final_stdout = b"recorder output\nKELD669_STARTED\nrecorder complete\n";
     let early = Instant::now();
     let deadline = early + Duration::from_secs(1);
     assert!(!contains_stdout_marker(initial_stdout, MARKER));
-    assert!(final_stdout_marker_observed(
+    assert!(marker_before_deadline(
         final_stdout,
         MARKER,
         early,
         deadline
     ));
-    assert!(!final_stdout_marker_observed(
+    assert!(!marker_before_deadline(
         initial_stdout,
         MARKER,
         early,
         deadline
     ));
-    assert!(!final_stdout_marker_observed(
+    assert!(!marker_before_deadline(
         final_stdout,
         MARKER,
         deadline,
+        deadline
+    ));
+    assert!(!marker_before_deadline(
+        final_stdout,
+        MARKER,
+        deadline + Duration::from_nanos(1),
         deadline
     ));
 }
