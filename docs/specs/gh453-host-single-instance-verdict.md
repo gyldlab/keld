@@ -139,10 +139,14 @@ argv or a renderer string. The original Host holds the descriptor for the comple
 
 ### 4.2 Stable namespace
 
-Preserve the public owner correction: a shared ancestor is same-user owned, nofollow/kind/identity stable and not group/other
-writable; private InstanceLocks/v1/application-id components are 0700 and the lease is 0600, single-link and close-on-exec.
-Perform the owning implementation's pre/post identity checks. Never unlink a held lease: a replacement inode would create a second
-election domain.
+Preserve the public owner correction. Require same-user ownership of the shared ancestor.
+Check the ancestor's kind and identity for stability without following links.
+The shared ancestor must not be writable by group or others.
+
+Require mode `0700` for private `InstanceLocks/v1/application-id` components. Require mode `0600` for the lease.
+The lease must have a single link and use close-on-exec.
+Perform the owning implementation's pre/post identity checks. Never unlink a held lease.
+A replacement inode creates a second election domain.
 
 ### 4.3 Verdict delivery
 

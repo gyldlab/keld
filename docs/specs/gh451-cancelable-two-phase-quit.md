@@ -59,7 +59,8 @@ boundary; selected GH-451 semantics do not authorize joint contract, schema or p
 
 - **Given:** two clean windows
 - **When:** one quit cycle starts
-- **Then:** each receives its own GH531 close request; will-quit and quit follow actual terminal window receipts, and window-all-closed is suppressed only while quitting stays active.
+- **Then:** Each window receives its own GH531 close request. Both actual terminal window receipts precede `will-quit` and `quit`.
+  Suppress `window-all-closed` only while quitting stays active.
 - **Negative control:** Complete the app transaction from close-request issuance instead of destruction receipts.
   - **Single fault:** Complete the transaction from close-request issuance rather than physical destruction.
   - **At-risk precondition:** two clean windows; one quit cycle starts.
@@ -259,7 +260,10 @@ Retain the approved scoped D2 nonblocking Promise<void> interface. Its public no
 active attempt / authoritative terminal outcome are separate. Preserve existing before-quit veto/throw and same-Promise
 coalescing, including reentry while the real attempt remains active after the public Promise settles. Do not await native
 close/Save from a callback that must itself finish. Matched Veto resets eligibility; already selected sweep requests finish.
-Preserve existing typed refusals and single-window handoff. The selected multiwindow rule extends first qualified
+After owner approval, the qualified conditional path replaces the baseline live-window `KELD-COMPAT-012` refusal with the GH531 sweep.
+The conditional path still requires Ready and the exact Q-3 binding. An unbound selected role does not start the sweep.
+Keep the existing pre-Ready refusal and unselected or Legacy behavior unchanged. Preserve other typed refusals and the scoped
+single-window handoff. The selected multiwindow rule extends first qualified
 handoff, not all acknowledgements: settle the public Promise once at the first authenticated current dispatched close
 sequence or a valid correlated CloseRequested/Merged; AlreadyClosing requires an already bound genuine sequence.
 A bare send is not settlement. Complete the entire selected newest-first sweep despite settlement or veto, retaining
@@ -345,12 +349,12 @@ scoped D2 behavior until the joint contract is approved.
 ### T-2: Implement the facade-to-Host transaction and GH531 sweep
 - **Blocked by:** T-1, Q-1, Q-2, Q-3, Q-4, Q-5, Q-6
 
-- [ ] Implement one facade-to-host quit transaction together with the GH531 per-window sweep and zero-window will-quit branch;
-include every veto negative control. Include closed-listener replacement, Opening and same-turn zero-window Quit/Create controls
-against the current registry. Implement only the approved existing-owner transaction, retained-link/status reconciliation,
-shared terminal decision and FS drain. Implement conditional exact-generation retirement, failed-writer custody and independent
-receipt/control reclamation here, not in the native task. Preserve known terminal outcomes and unknown errors across retirement.
-Verify API/facade convergence, held Commit/Cancel and failed FS writer controls, no successor replay and old-peer refusal before wiring.
+- [ ] Implement one facade-to-host quit transaction. Include the GH531 per-window sweep, the zero-window `will-quit` branch and all veto negative controls.
+Test closed-listener replacement, Opening and same-turn zero-window Quit/Create against the current registry.
+Implement only the approved existing-owner transaction. Use that transaction for retained-link/status reconciliation, the shared terminal decision and the FS drain.
+Implement conditional exact-generation retirement, failed-writer custody and independent receipt/control reclamation here, not in the native task.
+Preserve known terminal outcomes and unknown errors across retirement.
+Before wiring, verify API/facade convergence, held Commit/Cancel, failed FS writer controls, no successor replay and old-peer refusal.
 
 ### T-3: Wire qualified non-menu native Quit and OS reply custody
 - **Blocked by:** T-2, Q-3, Q-7, Q-8
