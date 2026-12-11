@@ -1,0 +1,219 @@
+# Spec: Selected single-renderer macOS native termination
+
+- Status: draft
+- Tracker: GH-1404
+- Owner: GYLDLAB (GH-1404, GH-451, KEL-96, GH-446, GH-531 and IPC owners)
+- Updated: 2026-12-11
+- Pin: 027a8224316298bcc3d464da729ec65abf714f74
+
+## 1. Goal & non-goals
+
+Permit genuine native Quit for the selected, installed single-renderer application.
+Retain its existing window and application veto policy. Complete the real terminal
+cleanup before affirmative AppKit reply. Preserve ordinary close and unselected
+Legacy behavior. This amendment extends the shared GH-451 termination owner.
+
+Non-goals: a second terminal coordinator, new permissions, trust changes, new
+confirmation UX, updater or release signing, multiple-window qualification,
+Windows and Linux native parity, new dependency version, or acceptance waiver.
+
+## 2. Spec refs
+
+- FACT: KEL-96 `docs/specs/kel96-no-flag-host-boot.md:452@a7d9ce27078bf02df878cc2288d8d4764c3ee8e2` owns ordinary close, Quit reply and process retirement.
+- FACT: #1432 `docs/specs/gh451-cancelable-two-phase-quit.md@73628bc24d608e6f2783b7d0996d13de2d925e67` owns the proposed conditional transaction and #1432 Q-7 and #1432 Q-8. It remains draft.
+- FACT: #1432 `docs/engineering/gh451-conditional-quit-ipc-amendment.md@73628bc24d608e6f2783b7d0996d13de2d925e67` owns proposed selection, retained effects and the single lifecycle allocation. Do not independently allocate tags.
+- FACT: #1603 merged its proposal, not joint adoption of the native mechanism. The draft's Legacy exclusion remains until approved scope changes.
+- FACT: #1581 release restriction covers renderer-declared non-registry native Quit. Keep that restriction until this actual path qualifies.
+- FACT: [Platform evidence](../engineering/gh451-native-owner-platform-evidence-20261211.md) records the real deferred AppKit experiment. It does not qualify production.
+
+## 3. Acceptance criteria
+
+### AC-1: Selected native intent
+- **Given:** One selected renderer, its real Ready primary and a genuine native request.
+- **When:** The main owner admits the request.
+- **Then:** One deferred request reaches the existing application decision owner. The current window and authenticated reader own its identity. Ordinary titlebar close remains independent.
+- **Negative control:**
+  - **Single fault:** Replace an explicit native request identity with an ordinary close observation.
+  - **At-risk precondition:** A real ordinary close and a pending native intent overlap.
+  - **Expected RED:** The owner cannot demonstrate one matched decision for the native request.
+
+### AC-2: Veto preserves actual custody
+- **Given:** The selected application keeps its window open for a valid user veto.
+- **When:** The native request reaches the existing veto owner.
+- **Then:** That native request is refused once. The same live window and application survive. No terminal cleanup starts. A later independent request can be considered after exact disposition.
+- **Negative control:**
+  - **Single fault:** Discard the actual veto result at the native reply owner.
+  - **At-risk precondition:** The current document owner rejects the close.
+  - **Expected RED:** The refusal and same-window retention checks fail.
+
+### AC-3: One accepted application decision
+- **Given:** The selected application approves the same current native request.
+- **When:** The existing terminal coordinator accepts the decision.
+- **Then:** The existing owner resolves admitted work and commits one terminal cause. The application receives the correlated terminal reply before link and window teardown. An unrelated ordinary Quit does not prove native acceptance.
+- **Negative control:**
+  - **Single fault:** Treat a queued send as the completed application reply.
+  - **At-risk precondition:** The current application has not received its terminal reply.
+  - **Expected RED:** Independent peer-reply observation is missing.
+
+### AC-4: Actual cleanup precedes native reply
+- **Given:** The current request has committed through AC-3.
+- **When:** The real main owner retires the window and presentation resources.
+- **Then:** Actual WebView, profile and wake-worker outcomes precede the actual Core tail. The native owner replies affirmatively only after required ownership release and cleanup. Independent native acceptance and natural kernel exit follow.
+- **Negative control:**
+  - **Single fault:** Report completed cleanup before an actual worker joins.
+  - **At-risk precondition:** One real owned cleanup worker remains held.
+  - **Expected RED:** The required join observation is missing before native reply.
+
+### AC-5: Existing peer behavior
+- **Given:** An old or unselected application uses ordinary Legacy lifecycle.
+- **When:** It closes a window or sends ordinary Quit.
+- **Then:** Existing wire bytes, ordinary outcomes and refusal policy remain unchanged. No new selected-native messages are sent to it.
+- **Negative control:**
+  - **Single fault:** Treat ordinary Ready as selected native support.
+  - **At-risk precondition:** An unselected old role has reached Ready.
+  - **Expected RED:** The existing legacy-only lifecycle conformance fails.
+
+### AC-6: Actual installed qualification
+- **Given:** One independently reviewed local package from the final source and pinned inputs.
+- **When:** The original and renamed installations execute genuine native Quit.
+- **Then:** Both pass the existing canonical lifecycle oracle. The package refusal matrix uses that exact prior positive. No private platform fixture substitutes for either installed result.
+- **Negative control:**
+  - **Single fault:** Accept a prior ordinary-close-only result as native acceptance.
+  - **At-risk precondition:** Native cancellation occurred but ordinary shutdown succeeded.
+  - **Expected RED:** The canonical positive prerequisite rejects the record.
+
+## 4. Design
+
+### D-1: Existing owner, not dependency rewrite
+
+FACT: E-1 observed deferred native termination with locked Tao and Wry.
+Propose its main-owner direction for integration review. Keep the existing Tao
+class, delegate, normal event dispatch and Wry owner. Do not start a nested
+application loop. Do not call into Tao while its callback locks are held.
+
+### D-2: Scope and compatibility selection
+
+The proposed new scope is a selected, admitted local macOS single renderer.
+The validated boot and actual primary reader determine eligibility. The boot
+producer and application SDK/scaffold must explicitly implement one reviewed
+selection contract. An absent selection retains old behavior. A claimed feature
+is compatibility metadata, not permission. No new profile authority exists.
+
+Reuse GH-451 Q-3's one authenticated lifecycle owner and its selected contract.
+Extend that proposal for this renderer composition only after joint review.
+The native intent and decision require an explicit common request identity.
+Do not silently reinterpret the existing untagged LastWindowClosed or QuitRequested.
+Do not allocate another channel, change HELLO, or create a parallel terminal winner.
+The exact compatible payload and selection encoding remains Q-1.
+
+### D-3: Main-thread ownership and release
+
+Move the actual native session resources into a retained main owner before
+entering Tao. The existing event-loop callback drives that same owner. A
+separate supported main-run-loop service drives the deferred native transaction.
+Do not borrow the event-loop callback closure from the modal service.
+Retain actual presentation and window owners through their release. No borrowed
+native state may outlive its Rust owner. Do not move native handles to workers.
+
+The existing application decision and actual close owner determine disposition.
+The main owner keeps request custody until refusal or committed cleanup. Retire
+only the matched request. Do not use a later ordinary window notification as
+its decision. Preserve the approved existing app reply before terminal teardown.
+
+### D-4: Actual Core tail and OS completion
+
+Use the existing single terminal coordinator. Move actual movable cleanup owners
+only after the main owner proves release. Preserve command, coordinator, router,
+renderer and Guardian retirement order. Keep the required Guard, profile and
+verified-origin custody through their last dependent work. Do not treat joining
+one worker or writing one frame as full cleanup. Observe every actual result.
+
+The retained native main owner services the actual modal loop while cleanup
+is pending. It issues one native result for the original deferred request.
+A precommit veto leaves the existing live application intact. Postcommit
+failure is not rollback or success. The actual failure and deadline policy
+requires Q-2. Affirmative completion cannot rely on subsequent run_return.
+
+### D-5: Canonical app behavior
+
+Update the generated Hello adapter and the owning SDK contract together.
+A selected app explicitly handles native intent through its application owner.
+Ordinary last-window closure and ordinary Quit retain their approved contract.
+The existing generated transport remains the single link owner. The acceptance
+instrumentation only observes the canonical app's real lifecycle.
+
+## 5. Boundaries
+
+Implement in the existing Wv macOS main owner, Core terminal coordinator,
+IPC lifecycle schema, selected boot/SDK/scaffold and canonical acceptance tests.
+No Guard grant, package identity, recovery authority, trust store, signing policy,
+production release or branch protection change. No duplicate lifecycle owner.
+
+## 6. Tasks
+
+### T-1: Adopt the exact owner amendment
+- **Blocked by:** Q-1, Q-2, B-1
+- Reconcile #1432, #1603 and #1581. Record exact joint approval and updated scope.
+
+### T-2: Integrate the actual native main owner
+- **Blocked by:** T-1
+- Retain actual main resources and one modal request owner. Complete AC-1, AC-2 and AC-4.
+
+### T-3: Integrate the selected application decision
+- **Blocked by:** T-1
+- Extend the existing shared lifecycle, boot and application consumers. Complete AC-1, AC-2, AC-3 and AC-5.
+
+### T-4: Qualify the integrated transaction
+- **Blocked by:** T-2, T-3
+- Use the real Host and application. Complete AC-1 through AC-5. Review the exact final diff independently.
+
+### T-5: Qualify and close GH-1472
+- **Blocked by:** T-4
+- Complete both canonical installed positives. Run the existing package diagnostic qualification with their actual evidence. Resolve the review thread only after its real checks pass. Reconcile the current base and required review gates.
+
+## 7. Test plan & evidence
+
+### E-1: Actual platform mechanism
+- **Run:** Locked offline native example; independent native Quit and window observations.
+- **n:** Two passing V2 process runs, three native requests, two natural zero exits. One earlier failed V1 run retained.
+- **Environment:** macOS 26.7.3 arm64; Tao 0.35.3; Wry 0.56.1; disposable local bundle.
+- **Limits:** [Evidence receipt](../engineering/gh451-native-owner-platform-evidence-20261211.md). Not actual KELD Host, application link or installer acceptance.
+
+### E-2: Integrated acceptance
+- **Run:** Existing owner conformance and canonical installed smoke, followed by existing package qualification.
+- **n:** Both actual installed locations; exact veto/ordinary compatibility controls.
+- **Environment:** Final reviewed macOS arm64 tree and sealed artifact.
+- **Limits:** Not run. E-1 does not qualify E-2.
+
+## 8. Review gates triggered
+
+Native/unsafe ownership, public API, lifecycle, wire, boot compatibility, and
+real installed qualification. No dependency or permission change is proposed.
+Joint exact-content approval remains required. No approval is asserted here.
+
+## 9. Perf impact
+
+Unmeasured. Measure actual main service and cleanup latency in T-4. Do not add
+an unbounded queue or change existing deadline budgets without owner approval.
+
+## 10. Open questions, blockers & unknowns
+
+### Q-1: Selected renderer compatibility and native intent encoding
+Use one shared GH-451 lifecycle allocation and explicit native request decision.
+IPC, boot, SDK and lifecycle owners must approve the exact selected encoding.
+Preserve old bytes. No numeric tag, wire version or boot schema is allocated here.
+
+### Q-2: Main-owner failure and deadline policy
+GH-443, GH-446, GH-531 and KEL-96 owners must approve exact custody and bounds.
+Distinguish precommit refusal from postcommit failure. E-1 supports the native
+mechanism, not product deadline selection or full resource custody.
+
+### B-1: Joint contract adoption
+- **Status:** open
+- **Owner:** GYLDLAB lifecycle/native/IPC owners with GH-1404 and GH-451 maintainers.
+- **Impact:** Production native activation and final installed qualification remain blocked.
+- **Check:** Record exact joint approved amendment and applicable owner decisions. Do not infer approval from a merged draft or E-1.
+
+### U-1: Full actual owner transfer
+UNKNOWN: The real KELD main and Core resources are not yet transferred before
+native completion. Establish ownership and actual cleanup evidence in T-2/T-4.
