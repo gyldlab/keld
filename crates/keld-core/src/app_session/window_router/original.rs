@@ -59,10 +59,12 @@ impl PrimaryRouterHandle {
             }
         };
         let context = pending.context;
+        let (admission, role) = role.for_original_load(window, context);
         let sent = self.window_commands.send(AppWindowCommand::LoadOriginal {
             context,
             query: pending.query,
-            role: role.for_original_load(window, context),
+            admission,
+            role,
         });
         if sent.is_err() {
             session.registry.abandon_original_load(window, context);

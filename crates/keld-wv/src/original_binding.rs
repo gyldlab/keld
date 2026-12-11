@@ -8,6 +8,7 @@ use crate::renderer_contract::{CheckedNativeDocumentLease, NativeAttemptObservat
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OriginalCredentialSlot {
+    #[cfg(any(target_os = "macos", test))]
     Trusted,
     App,
 }
@@ -141,6 +142,7 @@ impl OriginalBinding {
     pub(crate) fn credential(&self, slot: OriginalCredentialSlot) -> Option<&str> {
         match slot {
             OriginalCredentialSlot::App => self.app_credential.as_deref(),
+            #[cfg(any(target_os = "macos", test))]
             OriginalCredentialSlot::Trusted => self.trusted_credential.as_deref(),
         }
     }

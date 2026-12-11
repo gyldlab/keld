@@ -1,21 +1,24 @@
 //! One bounded original renderer inbox and one retained active source.
 //! The detached owner can be prepared before the native loop is attached.
 
+mod outcomes;
 mod registration;
+mod routes;
+pub(super) use outcomes::RendererOutcomes;
+#[cfg(all(test, keld_core_native_renderer_main, windows, debug_assertions))]
+pub(in crate::app_session) mod native_acceptance;
 #[cfg(test)]
 mod tests;
 
 use super::{HostAppError, PrimaryRouterHandle, app_detail, app_io};
 use keld_wv::WvError;
-use keld_wv::renderer_bridge::{
-    RendererBridgeEndpoint, RendererBridgeOutcome, RendererBridgeRequest,
-};
+#[cfg(test)]
+use keld_wv::renderer_bridge::RendererBridgeOutcome;
+use keld_wv::renderer_bridge::{RendererBridgeEndpoint, RendererBridgeRequest};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-
-type Wake = dyn Fn() -> Result<(), WvError> + Send + Sync;
 
 pub(super) struct RendererDispatch {
     input: Arc<Mutex<RendererInput>>,
@@ -29,52 +32,6 @@ pub(super) struct RendererDispatch {
 struct RendererInput {
     requests: Receiver<RendererBridgeRequest>,
     active: Option<RendererBridgeRequest>,
-}
-
-pub(super) struct RendererOutcomes {
-    sender: Mutex<Option<SyncSender<RendererBridgeOutcome>>>,
-    wake: OnceLock<Box<Wake>>,
-}
-
-impl RendererOutcomes {
-    /// One capacity marker represents all actual releases before its next
-    /// dequeue. Full means the same exact UI owner already has a retry marker.
-    pub(super) fn capacity(&self) -> Result<(), HostAppError> {
-        let sent = {
-            let sender = self
-                .sender
-                .lock()
-                .map_err(|_| app_detail("renderer outcome", "outcome sender lock poisoned"))?;
-            sender
-                .as_ref()
-                .map(|sender| sender.try_send(RendererBridgeOutcome::ControlCapacity))
-        };
-        match sent {
-            Some(Ok(())) => self.wake(),
-            None | Some(Err(TrySendError::Full(_))) => Ok(()),
-            Some(Err(TrySendError::Disconnected(_))) => Err(app_detail(
-                "renderer outcome",
-                "original native receiver disconnected",
-            )),
-        }
-    }
-
-    fn wake(&self) -> Result<(), HostAppError> {
-        self.wake
-            .get()
-            .ok_or_else(|| app_detail("renderer outcome", "native wake is unattached"))?()
-        .map_err(|error| app_detail("renderer outcome wake", error.to_string()))
-    }
-
-    fn close(&self) -> Result<(), HostAppError> {
-        drop(
-            self.sender
-                .lock()
-                .map_err(|_| app_detail("renderer outcome", "outcome sender lock poisoned"))?
-                .take(),
-        );
-        self.wake()
-    }
 }
 
 impl RendererDispatch {
@@ -98,17 +55,15 @@ impl RendererDispatch {
 
     pub(super) fn prepare() -> (Self, RendererBridgeEndpoint) {
         let (requests, receiver) = mpsc::sync_channel(1);
-        let (outcomes, outcome_receiver) = mpsc::sync_channel(1);
+        let (sender, outcome_receiver) = mpsc::sync_channel(1);
+        let outcomes = Arc::new(RendererOutcomes::new(sender));
         (
             Self {
                 input: Arc::new(Mutex::new(RendererInput {
                     requests: receiver,
                     active: None,
                 })),
-                outcomes: Arc::new(RendererOutcomes {
-                    sender: Mutex::new(Some(outcomes)),
-                    wake: OnceLock::new(),
-                }),
+                outcomes: Arc::clone(&outcomes),
                 worker: None,
                 terminal: Arc::new(OnceLock::new()),
                 #[cfg(test)]
@@ -118,7 +73,8 @@ impl RendererDispatch {
                 requests,
                 outcome_receiver,
                 keld_ipc::channel_table::ECHO.wire_id(),
-            ),
+            )
+            .with_outcome_progress(outcomes),
         )
     }
 
@@ -139,6 +95,10 @@ impl RendererDispatch {
                 "native outcome wake is already attached",
             )
         })?;
+        self.outcomes
+            .progress
+            .set(router.primary_writer_owner()?.clone())
+            .map_err(|_| app_detail("renderer dispatch", "source progress is already attached"))?;
         compat.attach_renderer_outcomes(&self.outcomes)?;
         let input = Arc::clone(&self.input);
         let outcomes = Arc::clone(&self.outcomes);
@@ -156,7 +116,7 @@ impl RendererDispatch {
                     // guard is gone even when the original input remains.
                     let _ = terminal.set(result);
                     if failed {
-                        compat.wake_renderer_failure();
+                        compat.wake_renderer_progress();
                         #[cfg(test)]
                         if let Some(after_failure) = after_failure {
                             let _ = after_failure.recv();
@@ -178,11 +138,9 @@ impl RendererDispatch {
     /// A successful terminal observation means every producer disconnected,
     /// the actual inbox drained, and the sole outcome sender closed.
     /// On fault the source and the original failure remain in this owner.
+    #[cfg(test)]
     pub(super) fn poll_finished(&mut self) -> Result<bool, &HostAppError> {
-        if self
-            .worker
-            .as_ref()
-            .is_some_and(|worker| worker.is_finished())
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
             && let Some(worker) = self.worker.take()
             && worker.join().is_err()
         {
@@ -211,12 +169,11 @@ fn run(
     while let Ok(request) = input.requests.recv() {
         input.active = Some(request);
         outcomes.capacity()?; // the original receiver physically dequeued a record
-        let request = input
-            .active
-            .as_ref()
-            .ok_or_else(|| app_detail("renderer dispatch", "dequeued request is unavailable"))?;
-        router.observe_registered_renderer(request)?;
-        drop(input.active.take()); // only after disposition on this same source
+        router.dispatch_renderer_delivery(&mut input.active)?;
+        router.release_renderer_input(&mut input.active)?;
+        if let Some(compat) = router.renderer_compat_session()? {
+            compat.wake_renderer_progress();
+        }
     }
     drop(input);
     outcomes.close()

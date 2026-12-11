@@ -558,6 +558,15 @@ pub(crate) fn validate_primary_app_header_with_privileged_calls(
     privileged_calls: &[&'static ChannelEntry],
     header: FrameHeader,
 ) -> Result<ValidatedFrameHeader, IpcError> {
+    if header.channel == crate::channel_table::COMPAT_CONTROL.id()
+        && privileged_calls
+            .iter()
+            .any(|entry| entry.id() == crate::channel_table::COMPAT_CONTROL.id())
+    {
+        // Select the exact compatibility policy before the generic Ping shortcut.
+        // No other HostInternal entry is admitted by this explicit selection.
+        return validate_received_header(&ReceivePolicy::compat_call_receiver(), header);
+    }
     match header.kind {
         FrameKind::Reply | FrameKind::Err => {
             let Some(corr) = pending_echo_reply else {

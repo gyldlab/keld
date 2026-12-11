@@ -2,12 +2,15 @@
 
 use std::sync::{Arc, Mutex, Weak};
 
+use super::compat_router::native_control::CONTROL_RECORD_BYTES;
 use keld_ipc::window::WindowRef;
 use keld_runtime::primary::RoleOwner;
 use keld_wv::NativeNavigationContext;
 use keld_wv::renderer_bridge::{
-    NativeControlReservation, RendererControlOwner, RendererRoleFence, RendererRoleWitness,
+    NativeControlReservation, RendererBridgeOutcome, RendererControlOwner, RendererRoleFence,
+    RendererRoleWitness, RendererRouteRetirementFence, RouteRetirementPermit,
 };
+use keld_wv::renderer_contract::CheckedNativeDocumentLease;
 
 use super::window_router::WindowSession;
 use super::{
@@ -15,6 +18,7 @@ use super::{
     SessionShutdownState, with_primary_caller_locked,
 };
 
+#[derive(Clone)]
 pub(super) struct CanonicalRendererRoleScope {
     current: Weak<Mutex<Option<ActivePrimaryGeneration>>>,
     windows: Weak<Mutex<WindowSession>>,
@@ -27,12 +31,16 @@ impl CanonicalRendererRoleScope {
         self.witness(window, None)
     }
 
+    /// Capture both duties from the same caller and Window binding. The first
+    /// witness admits only this pending load; the second survives Started for
+    /// native startup posts, which still require their exact native document.
     pub(super) fn for_original_load(
         self,
         window: WindowRef,
         context: NativeNavigationContext,
-    ) -> RendererRoleWitness {
-        self.witness(window, Some(context))
+    ) -> (RendererRoleWitness, RendererRoleWitness) {
+        let role = self.clone().for_window(window);
+        (self.witness(window, Some(context)), role)
     }
 
     fn witness(
@@ -45,6 +53,7 @@ impl CanonicalRendererRoleScope {
             role: self,
             window,
             original_load,
+            route_document: None,
         });
         RendererRoleWitness::with_fence(stopped, owner.clone()).with_controls(owner)
     }
@@ -54,7 +63,15 @@ struct CanonicalRendererRoleFence {
     role: CanonicalRendererRoleScope,
     window: WindowRef,
     original_load: Option<NativeNavigationContext>,
+    route_document: Option<CheckedNativeDocumentLease>,
 }
+
+// Price the retained DTO plus its captured canonical owner before allocation.
+// Native preparation extends this SAME record for JSON and UTF-16 storage.
+pub(super) const ROUTE_CONTROL_ACCOUNTED_BYTES: usize = CONTROL_RECORD_BYTES
+    + 2 * std::mem::size_of::<RendererBridgeOutcome>()
+    + std::mem::size_of::<CanonicalRendererRoleFence>()
+    + 2 * std::mem::size_of::<usize>();
 
 impl RendererRoleFence for CanonicalRendererRoleFence {
     fn try_admit_native(&self, admit: &mut dyn FnMut() -> bool) -> bool {
@@ -63,6 +80,8 @@ impl RendererRoleFence for CanonicalRendererRoleFence {
         self.with_live_scope(|windows| {
             self.original_load.is_none_or(|context| {
                 windows.original_load_can_enter_native(&self.role.caller, self.window, context)
+            }) && self.route_document.as_ref().is_none_or(|document| {
+                windows.native_route_is_ready(&self.role.caller, self.window, document)
             }) && admit()
         })
         .unwrap_or(false)
@@ -152,5 +171,63 @@ impl PrimaryRouterHandle {
             shutdown: self.shutdown.clone(),
             caller: caller.clone(),
         })
+    }
+}
+
+impl CanonicalRendererRoleScope {
+    pub(super) fn for_route(
+        self,
+        window: WindowRef,
+        document: CheckedNativeDocumentLease,
+        retired: bool,
+    ) -> (RendererRoleWitness, Option<RouteRetirementPermit>) {
+        let stopped = Arc::clone(&self.caller.reader_stop);
+        let owner = Arc::new(CanonicalRendererRoleFence {
+            role: self,
+            window,
+            original_load: None,
+            route_document: Some(document),
+        });
+        let witness =
+            RendererRoleWitness::with_fence(stopped, owner.clone()).with_controls(owner.clone());
+        let retirement = retired.then(|| RouteRetirementPermit::from_owner(owner));
+        (witness, retirement)
+    }
+}
+
+impl RendererRouteRetirementFence for CanonicalRendererRoleFence {
+    fn try_reserve_route_unavailable(
+        &self,
+        document: &CheckedNativeDocumentLease,
+        encoded_bytes: usize,
+        accounted_bytes: usize,
+    ) -> Option<NativeControlReservation> {
+        self.with_physical_scope(|windows| {
+            self.route_document
+                .as_ref()
+                .filter(|captured| captured.same_binding(document))?;
+            if !windows.native_route_retirement_matches(&self.role.caller, self.window, document) {
+                return None;
+            }
+            windows
+                .compat()?
+                .reserve_native_control(self.window, encoded_bytes, accounted_bytes)
+        })
+        .flatten()
+    }
+
+    fn try_admit_route_unavailable(
+        &self,
+        document: &CheckedNativeDocumentLease,
+        admit: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        self.with_physical_scope(|windows| {
+            self.route_document
+                .as_ref()
+                .is_some_and(|captured| captured.same_binding(document))
+                && windows.native_route_retirement_matches(&self.role.caller, self.window, document)
+                && admit()
+        })
+        .unwrap_or(false)
     }
 }

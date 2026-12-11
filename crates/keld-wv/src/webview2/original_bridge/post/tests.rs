@@ -286,3 +286,102 @@ fn physical_quiescence_never_frees_an_in_call_post() {
     assert!(PostPhase::OutcomeUnknown.physically_quiescent(true));
     assert!(PostPhase::Returned.physically_quiescent(false));
 }
+
+#[test]
+fn preparation_unwind_keeps_original_charge_for_caller_owned_disposal() {
+    struct PanickingCharge(Arc<Observation>);
+    impl NativeControlCharge for PanickingCharge {
+        fn try_extend(&self, _encoded: usize, _accounted: usize) -> bool {
+            panic!("must not select replacement accounting");
+        }
+        fn try_extend_storage(&self, _encoded: usize, _additional: usize) -> bool {
+            panic!("modeled preparation/accounting unwind");
+        }
+    }
+    impl Drop for PanickingCharge {
+        fn drop(&mut self) {
+            self.0.dropped.store(true, Ordering::Release);
+        }
+    }
+    let (_, document) = lease();
+    let observation = Arc::new(Observation::default());
+    let charge = NativeControlReservation::from_owner(PanickingCharge(Arc::clone(&observation)));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        PreparedControl::prepare(
+            &HostRendererMessage::RouteState { ready: true },
+            EPOCH,
+            document,
+            current_authority(),
+            charge,
+        )
+    }));
+    let Ok(Err(refused)) = result else {
+        panic!("preparation must return its SAME charge after a recoverable unwind");
+    };
+    assert!(!observation.dropped.load(Ordering::Acquire));
+    drop(refused);
+    assert!(observation.dropped.load(Ordering::Acquire));
+}
+
+impl crate::renderer_bridge::NativeDataCharge for Charge {
+    fn try_extend_storage(&self, encoded: usize, additional: usize) -> bool {
+        NativeControlCharge::try_extend_storage(self, encoded, additional)
+    }
+}
+
+#[test]
+fn native_data_never_borrows_control_credit_or_frees_unknown_post_storage() {
+    let (_owner, document) = lease();
+    let observation = Arc::new(Observation::default());
+    observation.allow.store(true, Ordering::Release);
+    let data = NativeDataReservation::from_owner(Charge(Arc::clone(&observation)));
+    let role =
+        RendererRoleWitness::with_fence(Arc::new(AtomicBool::new(false)), Arc::new(NoAdmission));
+    let Err(refused) = PreparedData::prepare(
+        &HostRendererMessage::Bound { ready: false },
+        EPOCH,
+        document.clone(),
+        role.clone(),
+        data,
+    ) else {
+        panic!("DATA cannot pay for a CONTROL carrier");
+    };
+    assert!(observation.growth.lock().unwrap().is_empty());
+    assert!(!observation.dropped.load(Ordering::Acquire));
+
+    let mut prepared = PreparedData::prepare(
+        &HostRendererMessage::Event {
+            delivery: 9,
+            channel: "mainResp",
+            payload: &[0, 255],
+        },
+        EPOCH,
+        document,
+        role,
+        refused.charge,
+    )
+    .unwrap_or_else(|error| panic!("{}", error.detail));
+    let expected = r#"{"v":2,"document":"0123456789abcdef0123456789abcdef","kind":"event","delivery":9,"channel":"mainResp","payload":[0,255]}"#;
+    assert_eq!(
+        prepared.wide,
+        expected.encode_utf16().chain([0]).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        *observation.growth.lock().unwrap(),
+        [(expected.len(), expected.len() + 2 * (expected.len() + 1))]
+    );
+    let original = prepared.wide.as_ptr();
+    prepared.phase = PostPhase::OutcomeUnknown; // Pure custody control, no COM receipt.
+    let Err(mut retained) = prepared.into_charge() else {
+        panic!("unknown DATA post lost custody");
+    };
+    assert_eq!(retained.wide.as_ptr(), original);
+    assert!(!observation.dropped.load(Ordering::Acquire));
+    retained.phase = PostPhase::Returned; // Fixture cleanup only.
+    drop(
+        retained
+            .into_charge()
+            .unwrap_or_else(|_| panic!("fixture cleanup")),
+    );
+    assert!(observation.dropped.load(Ordering::Acquire));
+}

@@ -1,4 +1,58 @@
 //! Real bridge ownership tests; no `WebView2` controller or COM is created.
+
+#[test]
+fn terminal_owner_keeps_the_same_receiver_until_post_loop_retirement() {
+    let mut builder = EventLoopBuilder::<WindowsLoopEvent>::with_user_event();
+    builder.with_any_thread(true).with_dpi_aware(false);
+    let event_loop = builder.build();
+    let (commands, receiver) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let terminal_intent = Arc::new(AtomicBool::new(false));
+    let bridge = spawn_app_wake_bridge(
+        receiver,
+        event_loop.create_proxy(),
+        Arc::clone(&stop),
+        Arc::clone(&terminal_intent),
+        true,
+    )
+    .expect("actual terminal bridge owner");
+    commands
+        .send(AppWindowCommand::Quit)
+        .expect("actual terminal queue");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !bridge
+        .worker
+        .as_ref()
+        .expect("retained worker")
+        .is_finished()
+        && std::time::Instant::now() < deadline
+    {
+        thread::yield_now();
+    }
+    let finished = bridge
+        .worker
+        .as_ref()
+        .expect("retained worker")
+        .is_finished();
+    let retained = commands
+        .send(AppWindowCommand::DestroyWindow {
+            view: crate::WebviewId(9),
+        })
+        .is_ok();
+    drop(bridge);
+    let retired = commands.send(AppWindowCommand::Fatal).is_err();
+    assert!(
+        finished,
+        "the original worker must finish after posting terminal"
+    );
+    assert!(terminal_intent.load(Ordering::Acquire));
+    assert!(
+        retained,
+        "completed worker packet must retain the original receiver for Core teardown"
+    );
+    assert!(retired, "post-loop join must retire that same receiver");
+}
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -27,6 +81,7 @@ fn setup_error_retires_bridge_with_a_retained_silent_sender() {
             event_loop.create_proxy(),
             Arc::clone(&stop),
             Arc::new(AtomicBool::new(false)),
+            false,
         )?;
         // The real caller has fallible setup after spawn. An early return
         // must retire this exact worker, even while a caller retains Sender.
@@ -140,6 +195,7 @@ fn pre_stopped_bridge_retires_without_dispatching_queued_terminal() {
         event_loop.create_proxy(),
         Arc::clone(&stop),
         Arc::clone(&terminal_intent),
+        false,
     )
     .expect("start pre-stopped worker");
     drop(bridge);

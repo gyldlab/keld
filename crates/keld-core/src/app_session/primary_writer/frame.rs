@@ -12,6 +12,14 @@ use keld_ipc::{CallError, LifecycleEvent, LifecycleResponse};
 /// Closed classification; strings, paths, values, and consumer errors are absent.
 #[derive(Debug)]
 pub(in crate::app_session) enum ControlMessage {
+    /// Fixed release receipt; no consumer-authored diagnostic or DATA value.
+    CompatReleased {
+        correlation: CorrelationId,
+    },
+    CompatDocumentRetired {
+        webview: u32,
+        navigation: u32,
+    },
     Ping {
         channel: ChannelId,
         correlation: CorrelationId,
@@ -75,6 +83,7 @@ impl Reservation {
 
     /// A previously encoded inbound value is copied once into its charged writer
     /// allocation before admission. Enqueue and dequeue never clone that Box.
+    #[cfg(test)]
     pub(in crate::app_session) fn copy_value(
         self,
         target: Arc<WriterLink>,
@@ -194,16 +203,34 @@ impl Reservation {
 }
 
 impl ControlMessage {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep the complete closed control encoding dispatch in one prepaid reservation owner."
-    )]
     pub(in crate::app_session) fn encode(
         self,
         reservation: Reservation,
         target: Arc<WriterLink>,
     ) -> Result<PreparedFrame, HostAppError> {
         match self {
+            Self::CompatDocumentRetired {
+                webview,
+                navigation,
+            } => reservation.encode(
+                target,
+                FrameKind::Event,
+                keld_ipc::channel_table::COMPAT_CONTROL.id(),
+                CorrelationId(0),
+                &keld_ipc::compat_control::CompatControlEvent::DocumentRetired {
+                    webview,
+                    navigation,
+                },
+                keld_ipc::compat_control::COMPAT_DOCUMENT_RETIRED_FRAME_BYTES,
+            ),
+            Self::CompatReleased { correlation } => reservation.encode(
+                target,
+                FrameKind::Reply,
+                keld_ipc::channel_table::COMPAT_CONTROL.id(),
+                correlation,
+                &keld_ipc::compat_control::CompatControlResponse::Released,
+                CONTROL_BYTES,
+            ),
             Self::Ping {
                 channel,
                 correlation,

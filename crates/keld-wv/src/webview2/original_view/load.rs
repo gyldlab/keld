@@ -66,6 +66,7 @@ impl OriginalView {
         &mut self,
         context: NativeNavigationContext,
         query: &OriginalEntryQuery,
+        admission: &RendererRoleWitness,
         role: &RendererRoleWitness,
     ) -> Option<OriginalNavigationFact> {
         let refuse = |error| Some(OriginalNavigationFact::Refused { error });
@@ -73,6 +74,7 @@ impl OriginalView {
             return refuse(NativeNavigationRefusal::UnknownView);
         }
         if self.installed_view_status(Instant::now()) != InstallStatus::Ready
+            || !admission.same_role(role)
             || !role.is_live()
             || !role.has_native_view_scope()
             || self
@@ -134,7 +136,7 @@ impl OriginalView {
                 }
             }
         };
-        let admitted = role.try_admit_native(&mut enter);
+        let admitted = admission.try_admit_native(&mut enter);
         let Some(attempt) = accepted else {
             if let Some(prior) = refused_revocation {
                 if let (Some(previous_context), Some(observer)) = (prior.context, &self.observer) {

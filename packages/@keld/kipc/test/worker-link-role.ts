@@ -949,6 +949,147 @@ function workerFault(kind: "throw" | "exit" | "wedge"): () => Promise<void> {
 }
 
 // Criterion 10: a full ring fails closed with 026 and keeps what it retained.
+async function compatHalfRelease(recordsFirst: boolean): Promise<void> {
+  let actor: WorkerLink | undefined;
+  let first = true;
+  let complete!: () => void;
+  const completed = new Promise<void>((resolve) => {
+    complete = resolve;
+  });
+  const { link, control } = await open(
+    {
+      receive: { eventChannels: [COMPAT_CONTROL_CHANNEL], callReceivers: [] },
+      ringRecords: 8,
+    },
+    {
+      counterStart: 0xfffffff0,
+      reverseRingReleaseForTest: recordsFirst,
+      betweenRingReleaseStores: () => {
+        if (!first) return;
+        first = false;
+        expectThrow("compat-half", () =>
+          actor!.callBlocking(ECHO_CHANNEL, text("compat-half-next"), 30_000),
+        );
+        complete();
+      },
+    },
+  );
+  actor = link;
+  Atomics.store(control, WORKER_LINK_CONTROL.W_RECS, -1);
+  Atomics.store(control, WORKER_LINK_CONTROL.R_RECS, -1);
+  let delivered = 0;
+  link.onEvent(COMPAT_CONTROL_CHANNEL, () => {
+    delivered += 1;
+  });
+  report(
+    "compat-first",
+    decoder.decode(
+      link.callBlocking(ECHO_CHANNEL, text("compat-half-start"), 30_000),
+    ),
+  );
+  await completed;
+  report("compat-delivered", delivered);
+}
+
+async function compatWrongOperation(): Promise<void> {
+  const { link } = await open({
+    receive: { eventChannels: [COMPAT_CONTROL_CHANNEL], callReceivers: [] },
+  });
+  const request = encodeCompatControlRequest({
+    variant: "ReleaseConsumed",
+    webview: 1,
+    navigation: 2,
+    message: 3,
+    disposition: { variant: "Consumed" },
+  });
+  expectThrow("compat-operation", () =>
+    link.callBlocking(COMPAT_CONTROL_CHANNEL, request, 30_000),
+  );
+  await nextTask();
+}
+
+async function compatMalformedEvent(): Promise<void> {
+  const { link } = await open({
+    receive: { eventChannels: [COMPAT_CONTROL_CHANNEL], callReceivers: [] },
+  });
+  let delivered = 0;
+  link.onEvent(COMPAT_CONTROL_CHANNEL, () => {
+    delivered += 1;
+  });
+  expectThrow("compat-malformed", () =>
+    link.callBlocking(ECHO_CHANNEL, text("compat-malformed"), 30_000),
+  );
+  await nextTask();
+  report("compat-delivered", delivered);
+}
+
+async function compatOrdinaryMaximum(): Promise<void> {
+  const { link } = await open({
+    receive: {
+      eventChannels: [COMPAT_CONTROL_CHANNEL, WINDOW_CHANNEL],
+      callReceivers: [],
+    },
+    ringRecords: 8,
+    ringBytes: 32 * 1024 * 1024,
+  });
+  let delivered = 0;
+  link.onEvent(WINDOW_CHANNEL, (payload) => {
+    delivered += 1;
+    report("ordinary-bytes", payload.byteLength);
+    report("ordinary-first", payload[0]);
+    report("ordinary-last", payload[payload.length - 1]);
+  });
+  report(
+    "ordinary-reply",
+    decoder.decode(
+      link.callBlocking(ECHO_CHANNEL, text("compat-ordinary-max"), 30_000),
+    ),
+  );
+  await nextTask();
+  report("ordinary-delivered", delivered);
+}
+
+async function compatTwoData(): Promise<void> {
+  const { link } = await open({
+    receive: { eventChannels: [COMPAT_CONTROL_CHANNEL], callReceivers: [] },
+    ringRecords: 8,
+  });
+  let delivered = 0;
+  link.onEvent(COMPAT_CONTROL_CHANNEL, () => {
+    delivered += 1;
+  });
+  expectThrow("compat-credit", () =>
+    link.callBlocking(ECHO_CHANNEL, text("compat-two-data"), 30_000),
+  );
+  await nextTask();
+  report("compat-delivered", delivered);
+}
+
+async function compatControls(excess: boolean): Promise<void> {
+  const { link } = await open({
+    receive: { eventChannels: [COMPAT_CONTROL_CHANNEL], callReceivers: [] },
+    ringRecords: 8,
+  });
+  const variants: number[] = [];
+  link.onEvent(COMPAT_CONTROL_CHANNEL, (payload) => {
+    variants.push(payload[0]);
+  });
+  if (excess) {
+    expectThrow("compat-control", () =>
+      link.callBlocking(ECHO_CHANNEL, text("compat-controls"), 30_000),
+    );
+  } else {
+    report(
+      "compat-control-reply",
+      decoder.decode(
+        link.callBlocking(ECHO_CHANNEL, text("compat-mixed"), 30_000),
+      ),
+    );
+  }
+  await nextTask();
+  report("compat-variants", variants.join(","));
+}
+
 async function compatDecodeIntrinsicPoison(): Promise<void> {
   const { link } = await open({
     receive: { eventChannels: [COMPAT_CONTROL_CHANNEL], callReceivers: [] },
@@ -2406,6 +2547,14 @@ const SCENARIOS: Record<string, () => Promise<void>> = {
   "overflow-bytes": overflow("bytes"),
   "overflow-records": overflow("records"),
   "compat-intrinsic-poison": compatDecodeIntrinsicPoison,
+  "compat-two-data": compatTwoData,
+  "compat-half-bytes": () => compatHalfRelease(false),
+  "compat-half-records": () => compatHalfRelease(true),
+  "compat-wrong-operation": compatWrongOperation,
+  "compat-malformed": compatMalformedEvent,
+  "compat-ordinary-max": compatOrdinaryMaximum,
+  "compat-controls": () => compatControls(true),
+  "compat-mixed": () => compatControls(false),
   "outbound-intrinsic-poison": outboundIntrinsicPoison,
   "preloaded-clock-poison": preloadedClockPoison,
   "second-link": () => secondLink(true),

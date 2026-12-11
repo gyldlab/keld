@@ -8,9 +8,9 @@ use keld_wv::renderer_bridge::{NativeControlCharge, NativeControlReservation};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const CONTROL_RECORDS: usize = 4;
+pub(in crate::app_session) const CONTROL_RECORDS: usize = 4;
 const CONTROL_ACCOUNTED_BYTES: usize = 65_536;
-const CONTROL_RECORD_BYTES: usize = 1024;
+pub(in crate::app_session) const CONTROL_RECORD_BYTES: usize = 1024;
 
 struct ControlCharge {
     window: WindowRef,
@@ -29,6 +29,9 @@ impl ControlCharge {
 #[derive(Default)]
 pub(super) struct CompatLedger {
     controls: [Option<ControlCharge>; CONTROL_RECORDS],
+    pub(super) main_data: Option<super::data::MainDelivery>,
+    pub(super) renderer_data: Option<super::data::RendererDelivery>,
+    pub(super) preflight: Option<super::data::PreflightAdmission>,
 }
 
 impl CompatLedger {
@@ -108,7 +111,7 @@ impl Drop for NativeRelease {
         // servicing owner without taking that lock or refunding a writer slot.
         self.released.store(true, Ordering::Release);
         self.owner.backing_released.store(true, Ordering::Release);
-        let _ = self.owner.writer.completed_source_progress();
+        self.owner.note_native_capacity();
     }
 }
 
@@ -146,10 +149,18 @@ impl CompatSession {
     pub(in crate::app_session) fn native_storage_is_quiescent(&self, window: WindowRef) -> bool {
         self.ledger.lock().is_ok_and(|ledger| {
             ledger
-                .controls
-                .iter()
-                .flatten()
-                .all(|charge| charge.window != window || charge.is_released())
+                .main_data
+                .as_ref()
+                .is_none_or(|data| data.window != window || data.storage.released())
+                && ledger
+                    .renderer_data
+                    .as_ref()
+                    .is_none_or(|data| data.window != window || data.input_released)
+                && ledger
+                    .controls
+                    .iter()
+                    .flatten()
+                    .all(|charge| charge.window != window || charge.is_released())
         })
     }
 }

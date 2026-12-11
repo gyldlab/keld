@@ -1,0 +1,741 @@
+//! Bounded observation relays around the unchanged native and Core owners.
+use super::*;
+use keld_ipc::window::{WindowGeneration, WindowId, WindowRef};
+use serde_json::{Value, json};
+
+#[derive(Default)]
+struct RoundtripObservation {
+    preflight: Option<u32>,
+    accepted: bool,
+    send: Option<u32>,
+    send_result: bool,
+}
+
+pub(super) struct Controller {
+    handle: PrimaryRouterHandle,
+    caller: PrimaryCallerContext,
+    control: BufReader<TcpStream>,
+    preload: PathBuf,
+    uri: String,
+    commands: Sender<AppWindowCommand>,
+    ready: Receiver<()>,
+    requests: Receiver<RendererBridgeRequest>,
+    request_tx: Option<SyncSender<RendererBridgeRequest>>,
+    request_pending: Option<RendererBridgeRequest>,
+    outcomes: Receiver<RendererBridgeOutcome>,
+    outcome_tx: Option<SyncSender<RendererBridgeOutcome>>,
+    outcome_pending: Option<RendererBridgeOutcome>,
+    outcome_eof: bool,
+    facts: Receiver<NativeFact>,
+    source: Arc<RendererOutcomes>,
+    wake: RendererOutcomeWake,
+    early_listener: bool,
+    roundtrip: Option<RoundtripObservation>,
+    window: Option<WindowRef>,
+    committed: Option<CheckedNativeDocumentLease>,
+    registered: Option<CheckedNativeDocumentLease>,
+    held: Option<Receiver<()>>,
+    resume: Option<SyncSender<()>>,
+    writer_held: bool,
+    finished: bool,
+    allow_ready: bool,
+    ready_count: usize,
+    event_count: usize,
+    consumed_count: usize,
+    quiesced_count: usize,
+    event_release_count: usize,
+    allow_event_release: bool,
+    completed: bool,
+}
+
+impl Controller {
+    pub(super) fn new(
+        handle: PrimaryRouterHandle,
+        caller: PrimaryCallerContext,
+        control: BufReader<TcpStream>,
+        preload: PathBuf,
+        uri: String,
+        commands: Sender<AppWindowCommand>,
+        ready: Receiver<()>,
+        requests: Receiver<RendererBridgeRequest>,
+        request_tx: SyncSender<RendererBridgeRequest>,
+        outcomes: Receiver<RendererBridgeOutcome>,
+        outcome_tx: SyncSender<RendererBridgeOutcome>,
+        facts: Receiver<NativeFact>,
+        source: Arc<RendererOutcomes>,
+        wake: RendererOutcomeWake,
+        early_listener: bool,
+        roundtrip: bool,
+    ) -> Self {
+        Self {
+            handle,
+            caller,
+            control,
+            preload,
+            uri,
+            commands,
+            ready,
+            requests,
+            request_tx: Some(request_tx),
+            request_pending: None,
+            outcomes,
+            outcome_tx: Some(outcome_tx),
+            outcome_pending: None,
+            outcome_eof: false,
+            facts,
+            source,
+            wake,
+            early_listener,
+            roundtrip: roundtrip.then(RoundtripObservation::default),
+            window: None,
+            committed: None,
+            registered: None,
+            held: None,
+            resume: None,
+            writer_held: false,
+            finished: false,
+            allow_ready: false,
+            ready_count: 0,
+            event_count: 0,
+            consumed_count: 0,
+            quiesced_count: 0,
+            event_release_count: 0,
+            allow_event_release: roundtrip,
+            completed: false,
+        }
+    }
+
+    fn read_control(&mut self) -> String {
+        let mut line = String::new();
+        assert!(
+            self.control
+                .read_line(&mut line)
+                .expect("actual controlled Runtime reply")
+                > 0
+        );
+        line.trim_end().to_owned()
+    }
+
+    fn command(&mut self, command: &str) {
+        writeln!(self.control.get_mut(), "{command}").expect("actual controlled Runtime request");
+    }
+
+    fn subscribe(&mut self, name: &str) {
+        self.command(name);
+        assert_eq!(self.read_control(), format!("{name}-OK"));
+    }
+
+    fn window_reply(&mut self) -> Value {
+        let line = self.read_control();
+        serde_json::from_str(
+            line.strip_prefix("ROUTE_WINDOW ")
+                .expect("actual Window reply"),
+        )
+        .expect("canonical decoded Window response")
+    }
+
+    fn native_observation(&self) -> Option<(bool, bool)> {
+        let window = self.window?;
+        let document = self.committed.as_ref()?;
+        self.handle
+            .windows
+            .as_ref()
+            .expect("original Window owner")
+            .lock()
+            .expect("Registry observation")
+            .native_route_observation_for_test(&self.caller, window, document)
+    }
+
+    fn observe_fact(&mut self, context: NativeNavigationContext, fact: OriginalNavigationFact) {
+        if let OriginalNavigationFact::Committed { document, .. } = &fact {
+            assert!(self.committed.is_none(), "one actual fixture navigation");
+            let (held, resume) = self
+                .handle
+                .primary_writer_owner()
+                .expect("canonical writer")
+                .hold_next_dequeue_for_test();
+            self.held = Some(held);
+            self.resume = Some(resume);
+            self.committed = Some(document.clone());
+            println!(
+                "KELD_CORE_NATIVE_COMMITTED view={:?} generation={} current={}",
+                document.stamp().view(),
+                document.stamp().observed_generation(),
+                document.is_current(),
+            );
+        }
+        if matches!(fact, OriginalNavigationFact::Finished { .. }) {
+            self.finished = true;
+        }
+        self.handle
+            .capture_original_navigation_fact(context, fact)
+            .expect("same observed native fact enters its production owner");
+    }
+
+    fn inspect_outcome(&mut self, outcome: &RendererBridgeOutcome) {
+        match outcome {
+            RendererBridgeOutcome::ControlCapacity => {}
+            RendererBridgeOutcome::RouteState {
+                webview,
+                navigation,
+                ready,
+                role,
+                retirement,
+                control,
+            } => {
+                assert!(
+                    self.allow_ready,
+                    "ready route preceded the positive WINDOW commit receipt"
+                );
+                assert!(*ready, "first native route must be ready");
+                assert!(retirement.is_none());
+                assert!(
+                    control.is_some(),
+                    "the SAME DTO retains its paid CONTROL reservation"
+                );
+                let document = self.committed.as_ref().expect("actual native commit");
+                assert_eq!(*webview, document.stamp().view());
+                assert_eq!(
+                    *navigation,
+                    u64::from(document.stamp().observed_generation())
+                );
+                assert!(role.matches(&self.caller.reader_stop));
+                assert!(role.is_live());
+                assert_eq!(self.native_observation(), Some((true, true)));
+                self.ready_count += 1;
+                assert_eq!(
+                    self.ready_count, 1,
+                    "duplicate readiness for the same document"
+                );
+            }
+            RendererBridgeOutcome::Event {
+                webview,
+                navigation,
+                request,
+                document,
+                role,
+                storage,
+                channel,
+                ..
+            } => {
+                assert_eq!(self.ready_count, 1);
+                assert_ne!(*request, 0);
+                assert!(
+                    storage.is_some(),
+                    "actual event retains its same paid DATA storage"
+                );
+                assert_eq!(channel, "nativeProbe");
+                assert!(document.same_binding(self.committed.as_ref().unwrap()));
+                assert_eq!(*webview, document.stamp().view());
+                assert_eq!(
+                    *navigation,
+                    u64::from(document.stamp().observed_generation())
+                );
+                assert!(role.matches(&self.caller.reader_stop));
+                self.event_count += 1;
+                assert_eq!(self.event_count, 1);
+            }
+            RendererBridgeOutcome::EventReleased { .. } => {
+                assert!(
+                    self.allow_event_release,
+                    "native DATA release preceded its actual positive terminal writer receipt"
+                );
+                assert_eq!(self.event_count, 1);
+                assert_eq!(self.consumed_count, 1);
+                assert_eq!(self.quiesced_count, 1);
+                self.event_release_count += 1;
+                assert_eq!(self.event_release_count, 1);
+            }
+            RendererBridgeOutcome::Preflight {
+                webview,
+                navigation,
+                request,
+                accepted,
+                control,
+            } => {
+                let observed = self.roundtrip.as_mut().expect("only roundtrip preflight");
+                assert_eq!(observed.preflight, Some(*request));
+                assert!(!observed.accepted, "one exact preflight result");
+                assert!(*accepted, "actual Guard/role/route preflight accepted");
+                assert!(control.is_some(), "same paid preflight CONTROL owner");
+                let document = self.committed.as_ref().expect("actual committed document");
+                assert_eq!(*webview, document.stamp().view());
+                assert_eq!(
+                    *navigation,
+                    u64::from(document.stamp().observed_generation())
+                );
+                observed.accepted = true;
+            }
+            RendererBridgeOutcome::SendResult {
+                webview,
+                navigation,
+                request,
+                disposition,
+                control,
+            } => {
+                let observed = self.roundtrip.as_mut().expect("only roundtrip SendResult");
+                assert_eq!(observed.send, Some(*request));
+                assert!(!observed.send_result, "one exact SendResult");
+                assert_eq!(
+                    *disposition,
+                    keld_wv::wv_link::WvTerminalDisposition::Consumed
+                );
+                assert!(control.is_some(), "same paid SendResult CONTROL owner");
+                let document = self.committed.as_ref().expect("actual committed document");
+                assert_eq!(*webview, document.stamp().view());
+                assert_eq!(
+                    *navigation,
+                    u64::from(document.stamp().observed_generation())
+                );
+                observed.send_result = true;
+            }
+            _ => panic!("route/event fixture received an unrelated application outcome"),
+        }
+    }
+
+    /// Return capacity only after retaining the actual dequeued object. Every
+    /// retry puts that same value back; no reconstructed lease or reservation.
+    fn pump(&mut self) -> bool {
+        let mut progressed = false;
+        while let Ok((context, fact)) = self.facts.try_recv() {
+            self.observe_fact(context, fact);
+            progressed = true;
+        }
+        if self.request_pending.is_none() && self.request_tx.is_some() {
+            match self.requests.try_recv() {
+                Ok(request) => {
+                    match request.operation() {
+                        RendererBridgeOperation::Registered => {
+                            let document =
+                                request.document_lease().expect("actual registration lease");
+                            assert!(self.registered.is_none(), "one actual Registered notice");
+                            self.registered = Some(document.clone());
+                            println!(
+                                "KELD_CORE_NATIVE_REGISTERED view={:?} generation={} current={}",
+                                document.stamp().view(),
+                                document.stamp().observed_generation(),
+                                document.is_current(),
+                            );
+                        }
+                        RendererBridgeOperation::Consumed { disposition } => {
+                            let expected = if self.early_listener {
+                                keld_wv::wv_link::WvConsumerDisposition::Consumed
+                            } else {
+                                keld_wv::wv_link::WvConsumerDisposition::NoListener
+                            };
+                            assert_eq!(*disposition, expected);
+                            self.consumed_count += 1;
+                            assert_eq!(self.consumed_count, 1);
+                        }
+                        RendererBridgeOperation::EventQuiesced { completed } => {
+                            assert!(*completed, "actual native API returned success");
+                            self.quiesced_count += 1;
+                            assert_eq!(self.quiesced_count, 1);
+                        }
+                        RendererBridgeOperation::Preflight { .. }
+                        | RendererBridgeOperation::Send { .. } => {
+                            self.observe_roundtrip_input(&request);
+                        }
+                        RendererBridgeOperation::Retired => {
+                            assert!(!request.document_lease().unwrap().is_current());
+                        }
+                        _ => panic!("route/event fixture received an unrelated native request"),
+                    }
+                    self.request_pending = Some(request);
+                    progressed = true;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.request_tx.take(); // actual EOF, never a logical timeout
+                    progressed = true;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(request) = self.request_pending.take() {
+            match self
+                .request_tx
+                .as_ref()
+                .expect("live request relay")
+                .try_send(request)
+            {
+                Ok(()) => progressed = true,
+                Err(TrySendError::Full(request)) => self.request_pending = Some(request),
+                Err(TrySendError::Disconnected(_)) => {
+                    panic!("Core dispatcher ended before native EOF")
+                }
+            }
+        }
+        if self
+            .held
+            .as_ref()
+            .is_some_and(|held| held.try_recv().is_ok())
+        {
+            self.writer_held = true;
+            self.held = None;
+            progressed = true;
+        }
+        self.source
+            .flush()
+            .expect("actual retained Core source progress");
+        if self.outcome_pending.is_none() && !self.outcome_eof {
+            match self.outcomes.try_recv() {
+                Ok(outcome) => {
+                    self.outcome_pending = Some(outcome);
+                    self.source
+                        .outcome_dequeued()
+                        .expect("actual relay dequeue progress");
+                    let outcome = self.outcome_pending.take().expect("same retained outcome");
+                    self.inspect_outcome(&outcome);
+                    self.outcome_pending = Some(outcome);
+                    progressed = true;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.outcome_eof = true;
+                    self.outcome_tx.take();
+                    self.wake.notify().expect("actual native outcome EOF wake");
+                    progressed = true;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(outcome) = self.outcome_pending.take() {
+            match self
+                .outcome_tx
+                .as_ref()
+                .expect("live native outcome relay")
+                .try_send(outcome)
+            {
+                Ok(()) => {
+                    self.wake
+                        .notify()
+                        .expect("native wake follows original DTO transfer");
+                    progressed = true;
+                }
+                Err(TrySendError::Full(outcome)) => self.outcome_pending = Some(outcome),
+                Err(TrySendError::Disconnected(_)) => {
+                    panic!("native receiver ended before disposal")
+                }
+            }
+        }
+        progressed
+    }
+
+    fn wait_until(&mut self, phase: &str, done: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + BOUND;
+        loop {
+            self.pump();
+            if done(self) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                eprintln!(
+                    "KELD_CORE_NATIVE_WAIT_TIMEOUT phase={phase} committed={} registered={} writer_held={} observation={:?} routes={}",
+                    self.committed.is_some(),
+                    self.registered.is_some(),
+                    self.writer_held,
+                    self.native_observation(),
+                    self.ready_count,
+                );
+                panic!("bounded native acceptance expired: {phase}");
+            }
+            thread::yield_now();
+        }
+    }
+
+    fn observe_roundtrip_input(&mut self, request: &RendererBridgeRequest) {
+        assert_eq!(
+            self.ready_count, 1,
+            "no preflight or Send before paid route"
+        );
+        let observed = self
+            .roundtrip
+            .as_mut()
+            .expect("only roundtrip effectful input");
+        let document = self.committed.as_ref().expect("actual committed document");
+        assert!(request.document_lease().unwrap().same_binding(document));
+        assert!(
+            request
+                .role_witness()
+                .unwrap()
+                .matches(&self.caller.reader_stop)
+        );
+        assert_eq!(request.url(), Some(self.uri.as_str()));
+        assert_eq!(request.origin(), Some("file://"));
+        assert!(request.native_origin_tuple().is_none());
+        assert_ne!(request.request(), 0);
+        match request.operation() {
+            RendererBridgeOperation::Preflight { channel } => {
+                assert_eq!(channel, "nativeProbe");
+                assert!(observed.preflight.replace(request.request()).is_none());
+            }
+            RendererBridgeOperation::Send {
+                channel,
+                original_call,
+            } => {
+                assert_eq!(channel, "nativeProbe");
+                assert!(observed.accepted, "Send follows actual positive preflight");
+                assert_eq!(observed.preflight, Some(*original_call));
+                assert!(observed.send.replace(request.request()).is_none());
+                assert!(!request.payload().is_empty());
+            }
+            _ => panic!("roundtrip observer received a different operation"),
+        }
+    }
+
+    fn finish_roundtrip(&mut self) {
+        let compat = self
+            .handle
+            .renderer_compat_session()
+            .expect("same compatibility owner")
+            .expect("attached compatibility ledger");
+        let window = self.window.expect("actual Window pair");
+        self.wait_until(
+            "actual renderer Send and addressed original reply disposed",
+            |this| {
+                this.roundtrip
+                    .as_ref()
+                    .is_some_and(|observed| observed.send_result)
+                    && this.event_count == 1
+                    && this.consumed_count == 1
+                    && this.quiesced_count == 1
+                    && this.event_release_count == 1
+                    && compat.native_storage_is_quiescent(window)
+            },
+        );
+        self.command("ROUTE_ROUNDTRIP_REPORT");
+        let line = self.read_control();
+        let report: Value = serde_json::from_str(
+            line.strip_prefix("ROUTE_ROUNDTRIP ")
+                .expect("actual production-source consumer report"),
+        )
+        .expect("roundtrip report JSON");
+        let document = self.committed.as_ref().expect("same actual document");
+        let observed = self.roundtrip.as_ref().expect("roundtrip observation");
+        assert_eq!(report["webview"], document.stamp().view().0);
+        assert_eq!(report["navigation"], document.stamp().observed_generation());
+        assert_eq!(
+            report["message"],
+            observed.send.expect("actual Send correlation")
+        );
+        assert_eq!(report["url"], self.uri);
+        assert_eq!(report["origin"], "file://");
+        assert_eq!(report["window_id"], window.id.0);
+        assert_eq!(
+            report["window_incarnation"],
+            window.incarnation.0.to_string()
+        );
+        assert_eq!(report["consumer_count"], 1);
+        assert_eq!(report["release_count"], 1);
+        assert_eq!(report["reply_disposition"], "Consumed");
+        assert_eq!(report["pending_releases"], false);
+        println!(
+            "KELD_CORE_ROUNDTRIP_OBSERVED exact_native_input=true actual_main_consumer=true actual_addressed_reply=true actual_release_receipt=true"
+        );
+    }
+
+    pub(super) fn run(mut self) {
+        self.subscribe("SUBSCRIBE_WINDOW");
+        self.ready
+            .recv_timeout(BOUND)
+            .expect("actual selected desktop Ready");
+        let create = json!({
+            "variant": "CreateWithPreload", "width": 640, "height": 480,
+            "x": null, "y": null,
+            "preload_absolute": self.preload.to_str().expect("source-qualified preload"),
+            "additional_arguments": []
+        });
+        self.command(&format!("ROUTE_WINDOW {create}"));
+        let created = self.window_reply();
+        assert_eq!(created["variant"], "Created");
+        self.window = Some(WindowRef {
+            id: WindowId(
+                u32::try_from(created["window"]["id"].as_u64().expect("actual Window id"))
+                    .expect("u32 Window id"),
+            ),
+            incarnation: WindowGeneration(
+                created["window"]["incarnation"]
+                    .as_str()
+                    .expect("exact serialized incarnation")
+                    .parse()
+                    .expect("u64 incarnation"),
+            ),
+        });
+        self.subscribe("SUBSCRIBE_COMPAT");
+        let load = json!({
+            "variant": "LoadUrl", "window": created["window"], "uri": self.uri
+        });
+        self.command(&format!("ROUTE_WINDOW {load}"));
+        self.wait_until(
+            "physical commit and registration with held Window write",
+            |this| this.writer_held && this.native_observation() == Some((true, false)),
+        );
+        assert!(
+            self.committed
+                .as_ref()
+                .expect("actual committed lease")
+                .same_binding(self.registered.as_ref().expect("actual Registered lease"))
+        );
+        self.handle
+            .service_renderer_native_capacity()
+            .expect("real route source under held receipt");
+        while self.pump() {}
+        assert_eq!(
+            self.ready_count, 0,
+            "no route can escape before positive receipt"
+        );
+        println!(
+            "KELD_CORE_NATIVE_ROUTE_HELD actual_commit=true actual_registration=true positive_receipt=false routes=0"
+        );
+
+        if self.early_listener {
+            self.wait_until(
+                "actual early local listener retained before paid route",
+                |this| {
+                    let document = this.committed.as_ref().expect("actual committed document");
+                    keld_wv::webview2::original_local_call_observation_for_test()
+                        == Some((
+                            document.stamp().view().0,
+                            document.stamp().observed_generation(),
+                            1,
+                            false,
+                        ))
+                },
+            );
+            assert_eq!(
+                self.ready_count, 0,
+                "early local input cannot mint a paid route"
+            );
+            println!(
+                "KELD_CORE_EARLY_LISTENER_HELD actual_capture=true positive_receipt=false routes=0 function_finished=false"
+            );
+        }
+        self.allow_ready = true;
+        self.resume
+            .take()
+            .expect("actual held writer")
+            .send(())
+            .expect("resume same writer");
+        self.wait_until("actual native Finished", |this| this.finished);
+        assert_eq!(self.window_reply()["variant"], "Loaded");
+        let compat = self
+            .handle
+            .renderer_compat_session()
+            .expect("same compatibility owner")
+            .expect("attached compatibility ledger");
+        let window = self.window.expect("actual Window pair");
+        self.wait_until("one exact route and native storage disposal", |this| {
+            this.ready_count == 1 && compat.native_storage_is_quiescent(window)
+        });
+        if self.early_listener {
+            self.wait_until(
+                "same original listener Function finished after paid route",
+                |this| {
+                    let document = this.committed.as_ref().expect("same actual document");
+                    keld_wv::webview2::original_local_call_observation_for_test()
+                        == Some((
+                            document.stamp().view().0,
+                            document.stamp().observed_generation(),
+                            1,
+                            true,
+                        ))
+                },
+            );
+        }
+        self.subscribe("SUBSCRIBE_COMPAT");
+        self.handle
+            .service_renderer_native_capacity()
+            .expect("idempotent subscription source turn");
+        while self.pump() {}
+        assert_eq!(self.ready_count, 1);
+        println!(
+            "KELD_CORE_NATIVE_ROUTE_DISPOSED paid_routes=1 native_storage_quiescent=true duplicate_subscribe_no_route=true"
+        );
+
+        if self.roundtrip.is_some() {
+            self.finish_roundtrip();
+        } else {
+            let (held, resume) = self
+                .handle
+                .primary_writer_owner()
+                .expect("same original primary writer")
+                .hold_next_dequeue_for_test();
+            self.held = Some(held);
+            self.resume = Some(resume);
+            self.writer_held = false;
+            let document = self.committed.as_ref().expect("same actual native commit");
+            let delivery = json!({
+                "webview": document.stamp().view().0,
+                "navigation": document.stamp().observed_generation(),
+            });
+            self.command(&format!("ROUTE_DELIVER {delivery}"));
+            self.wait_until(
+                "actual native event/consumer with terminal write held",
+                |this| {
+                    this.writer_held
+                        && this.event_count == 1
+                        && this.quiesced_count == 1
+                        && this.consumed_count == 1
+                },
+            );
+            assert_eq!(self.event_release_count, 0);
+            assert!(
+                !compat.native_storage_is_quiescent(window),
+                "consumer/native completion cannot release the original DATA before terminal write"
+            );
+            println!(
+                "KELD_CORE_NATIVE_DATA_HELD event=1 actual_consumer=true actual_native_return=true terminal_written=false released=0"
+            );
+            self.allow_event_release = true;
+            self.resume
+                .take()
+                .expect("same held terminal writer")
+                .send(())
+                .expect("resume original terminal write");
+            self.wait_until(
+                "actual terminal write, EventReleased and DATA disposal",
+                |this| this.event_release_count == 1 && compat.native_storage_is_quiescent(window),
+            );
+            let reply = self.read_control();
+            let value: Value = serde_json::from_str(
+                reply
+                    .strip_prefix("ROUTE_DELIVER ")
+                    .expect("actual terminal reply reached original Runtime"),
+            )
+            .expect("canonical reply");
+            assert_eq!(value["variant"], "Deliver");
+            // The original route-only case keeps its NoListener oracle. The new
+            // mode must execute the actual original Function and page callback.
+            let expected = if self.early_listener {
+                "Consumed"
+            } else {
+                "NoListener"
+            };
+            assert_eq!(value["disposition"]["variant"], expected);
+            println!(
+                "KELD_CORE_NATIVE_DATA_DISPOSED terminal_receipt=true native_storage_quiescent=true"
+            );
+        }
+
+        // The actual WV terminal callback must fence Core before native Close.
+        // There is no fixture-side pre-Quit fence. This remains a host-owned
+        // cleanup command, not a complete application's public Quit proof.
+        self.commands
+            .send(AppWindowCommand::Quit)
+            .expect("host-owned fixture cleanup");
+        self.wait_until("actual request and outcome EOF", |this| {
+            this.request_tx.is_none() && this.outcome_eof && this.outcome_pending.is_none()
+        });
+        self.completed = true;
+    }
+}
+
+impl Drop for Controller {
+    fn drop(&mut self) {
+        if let Some(resume) = self.resume.take() {
+            let _ = resume.send(());
+        }
+        if !self.completed {
+            let _ = self.commands.send(AppWindowCommand::Fatal);
+        }
+    }
+}

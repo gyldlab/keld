@@ -1,0 +1,313 @@
+//! Process-main Windows proof of the existing Core/native route owners.
+//! The controlled role uses source codecs; no complete SDK/provider claim follows.
+use super::{RendererDispatch, RendererInput, RendererOutcomes};
+use crate::app_session::graph_contract::tests::prepared_original_route_source;
+use crate::app_session::tests::accepted_primary_identity_linux::AcceptedRole;
+use crate::app_session::{
+    AppReadyTrigger, AppWindowCommand, DirectPrimaryOwner, HostAppError, PrimaryCallerContext,
+    PrimaryRouter, PrimaryRouterHandle, SessionShutdownState, coordinate_window_events,
+};
+use keld_runtime::primary::PrimaryRoleConfig;
+use keld_runtime::windows_job::{WindowsPrimaryFamilies, install_host_death_job};
+use keld_wv::renderer_bridge::{
+    RendererBridgeEndpoint, RendererBridgeOperation, RendererBridgeOutcome, RendererBridgeRequest,
+    RendererOutcomeProgress,
+};
+use keld_wv::renderer_contract::CheckedNativeDocumentLease;
+use keld_wv::webview2::{RendererOutcomeWake, WebView2Engine, WindowsAppMainOwner};
+use keld_wv::{ApplicationNameForUserAgent, NativeNavigationContext, OriginalNavigationFact};
+use std::cell::Cell;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+mod controller;
+use controller::Controller;
+
+const BOUND: Duration = Duration::from_secs(35);
+type NativeFact = (NativeNavigationContext, OriginalNavigationFact);
+
+fn init_failed(error: &HostAppError) -> ! {
+    panic!("actual Windows Init failed: {error}");
+}
+
+pub(in crate::app_session) fn run_main() {
+    // This selector exists only in the opt-in process-main acceptance target.
+    let early_listener = match std::env::var_os("KELD_TEST_WINDOWS_CORE_EARLY_LISTENER") {
+        None => false,
+        Some(value) if value == "1" => true,
+        Some(_) => panic!("early-listener acceptance selector must be absent or 1"),
+    };
+    let roundtrip = match std::env::var_os("KELD_TEST_WINDOWS_CORE_ROUNDTRIP") {
+        None => false,
+        Some(value) if value == "1" => true,
+        Some(_) => panic!("roundtrip acceptance selector must be absent or 1"),
+    };
+    assert!(
+        !(early_listener && roundtrip),
+        "select one native fixture mode"
+    );
+    let refuse_terminal = match std::env::var_os("KELD_TEST_WINDOWS_CORE_TERMINAL_FENCE_REJECT") {
+        None => false,
+        Some(value) if value == "1" => true,
+        Some(_) => panic!("terminal-fence selector must be absent or 1"),
+    };
+    let host = install_host_death_job().expect("real process-lifetime Windows custody");
+    let families = WindowsPrimaryFamilies::new();
+    let (_stage, prepared, preload, guard) = prepared_original_route_source(
+        ApplicationNameForUserAgent::new(String::from("core-native-route/1.0"))
+            .expect("valid fixture application name"),
+        early_listener,
+        roundtrip,
+    );
+    let code_root = preload
+        .parent()
+        .expect("preload directory")
+        .parent()
+        .expect("retained copied source")
+        .join("client/assets")
+        .canonicalize()
+        .expect("real admitted code root");
+    let uri = keld_guard::AdmittedRootUrl::from_normalized_drive_path(&code_root)
+        .expect("actual retained source URL")
+        .url_for(
+            &keld_guard::RootRelativeComponents::from_graph_path("nested/editor.html")
+                .expect("selected original entry"),
+            None,
+        )
+        .expect("qualified original entry URL");
+    let (supervisor, recovery, bound, control) = AcceptedRole::start_gated_with_config(
+        PrimaryRoleConfig::primary("bun")
+            .arg("--define=__KELD_RUNTIME_PROCESS_FACTS__:true")
+            .arg("--define=__KELD_CORE_ROUTE_ACCEPTANCE__:true")
+            .arg(format!(
+                "--define=__KELD_CORE_ROUNDTRIP_ACCEPTANCE__:{roundtrip}"
+            ))
+            .require_runtime_process_facts()
+            .windows_primary_families(families.clone()),
+    );
+    let selected = prepared
+        .bind_runtime(&bound)
+        .expect("actual authenticated Runtime facts");
+    let (commands, command_rx) = mpsc::channel();
+    let shutdown = SessionShutdownState::new();
+    let mut owner =
+        DirectPrimaryOwner::start(supervisor, recovery, commands.clone(), shutdown.clone())
+            .expect("actual Runtime recovery and shutdown owner");
+    let router = PrimaryRouter::start_bound(
+        bound,
+        commands.clone(),
+        owner.handle(),
+        shutdown,
+        Some(&guard),
+        Some(true),
+        Some(Arc::new(selected)),
+    )
+    .expect("production original primary router");
+    let handle = router.handle();
+    owner
+        .attach_router(handle.clone())
+        .expect("actual primary owner/router attachment");
+    let caller = {
+        let current = handle.current.lock().expect("canonical current owner");
+        let active = current.as_ref().expect("authenticated primary");
+        PrimaryCallerContext {
+            identity: active.identity,
+            attempt: active.attempt,
+            reader_stop: Arc::clone(&active.reader_stop),
+        }
+    };
+
+    // Each relay has one bounded position and moves the SAME original value.
+    let (native_requests, request_rx) = mpsc::sync_channel(1);
+    let (request_tx, core_requests) = mpsc::sync_channel(1);
+    let (core_outcomes, outcome_rx) = mpsc::sync_channel(1);
+    let (outcome_tx, native_outcomes) = mpsc::sync_channel(1);
+    let outcomes = Arc::new(RendererOutcomes::new(core_outcomes));
+    let mut dispatch = RendererDispatch {
+        input: Arc::new(Mutex::new(RendererInput {
+            requests: core_requests,
+            active: None,
+        })),
+        outcomes: Arc::clone(&outcomes),
+        worker: None,
+        terminal: Arc::new(OnceLock::new()),
+        after_failure: None,
+    };
+    let terminal = dispatch.completion();
+    let endpoint = RendererBridgeEndpoint::new(
+        native_requests,
+        native_outcomes,
+        keld_ipc::channel_table::ECHO.wire_id(),
+    )
+    .with_outcome_progress(Arc::clone(&outcomes) as Arc<dyn RendererOutcomeProgress>);
+    let (facts, fact_rx) = mpsc::sync_channel::<NativeFact>(4);
+    let mut engine = WebView2Engine::new_dev_ephemeral().expect("real process-main Windows engine");
+    engine
+        .select_desktop_observation()
+        .expect("actual selected desktop owner");
+    let wake = engine
+        .attach_selected_renderer(endpoint, move |context, fact| {
+            facts
+                .try_send((context, fact))
+                .map_err(|error| keld_wv::WvError::EventLoop(format!("native fact relay: {error}")))
+        })
+        .expect("actual managed renderer endpoint");
+    let dispatch_wake = wake.clone();
+    dispatch
+        .start(handle.clone(), move || dispatch_wake.notify())
+        .expect("production renderer dispatch");
+
+    let (events, event_rx) = mpsc::channel();
+    let (ready, ready_rx) = mpsc::sync_channel(1);
+    let init = Arc::new(OnceLock::new());
+    let event_init = Arc::clone(&init);
+    let event_handle = handle.clone();
+    let event_commands = commands.clone();
+    let event_terminal = Arc::clone(&terminal);
+    let coordinator = thread::spawn(move || {
+        coordinate_window_events(
+            &event_rx,
+            &event_handle,
+            &event_commands,
+            AppReadyTrigger::HostInitialized,
+            |_| {
+                ready.try_send(()).expect("one actual selected Ready");
+                Ok(())
+            },
+            Some((&event_init, init_failed)),
+            Some(&event_terminal),
+        )
+    });
+    let terminal_handle = handle.clone();
+    let controller = Controller::new(
+        handle,
+        caller,
+        control,
+        preload,
+        uri,
+        commands.clone(),
+        ready_rx,
+        request_rx,
+        request_tx,
+        outcome_rx,
+        outcome_tx,
+        fact_rx,
+        outcomes,
+        wake,
+        early_listener || roundtrip,
+        roundtrip,
+    );
+    let controlled = thread::spawn(move || controller.run());
+    let terminal_calls = Cell::new(0_u32);
+    let release_entered = Cell::new(false);
+    let mut before_stop = || {
+        terminal_calls.set(terminal_calls.get() + 1);
+        if refuse_terminal {
+            return Err(keld_wv::WvError::EventLoop(String::from(
+                "test refused native terminal fence",
+            )));
+        }
+        terminal_handle
+            .window_main_owner_stopping(true)
+            .map_err(|error| keld_wv::WvError::EventLoop(error.to_string()))
+    };
+    let mut no_dialog = |_: &mut keld_wv::webview2::WindowsDialogParentResolver<'_>, _| Ok(());
+    let native = engine.run_app_until_quit_with_main_owner(
+        command_rx,
+        events.clone(),
+        AppReadyTrigger::HostInitialized,
+        || {
+            init.set(Instant::now() + keld_wv::INITIAL_MILESTONE_DEADLINE)
+                .expect("one actual UI entry clock");
+        },
+        |deadline| {
+            release_entered.set(true);
+            assert_eq!(
+                terminal_calls.get(),
+                1,
+                "actual Core fence precedes release witness"
+            );
+            assert!(
+                terminal_handle
+                    .shutdown
+                    .reader_stop
+                    .load(std::sync::atomic::Ordering::Acquire)
+            );
+            families.observe_non_family_exit(&host, deadline)
+        },
+        WindowsAppMainOwner::new(&mut before_stop, &mut no_dialog),
+    );
+    if refuse_terminal {
+        assert_eq!(terminal_calls.get(), 1, "one actual refused callback");
+        assert!(
+            !release_entered.get(),
+            "refusal cannot call the release witness"
+        );
+        assert!(
+            engine.retains_failed_build(),
+            "failed fence retains native run even before normal cleanup"
+        );
+        assert!(native.as_ref().err().is_some_and(|error| {
+            error
+                .to_string()
+                .contains("test refused native terminal fence")
+        }));
+        println!(
+            "KELD_CORE_TERMINAL_FENCE_RETAINED callback_calls=1 release_witness=false retained_owner=true"
+        );
+        std::io::stdout()
+            .flush()
+            .expect("refusal evidence before fatal process exit");
+        // The engine, actual controller, dispatch, router, Runtime and source
+        // owners remain on this stack. This is an intentional failed Host exit,
+        // never a cleanup receipt; process-lifetime Job custody ends descendants.
+        std::process::exit(73);
+    }
+    assert_eq!(
+        terminal_calls.get(),
+        1,
+        "actual native stop called Core fence once"
+    );
+    assert!(release_entered.get(), "normal run proved physical release");
+    let controller_result = controlled.join();
+    drop(engine);
+    drop(events);
+    let event_result = coordinator
+        .join()
+        .expect("actual Window event coordinator joined");
+    drop(terminal);
+    let router_result = router.shutdown();
+    let renderer_result = dispatch.finish_released();
+    let owner_result = owner.shutdown();
+    eprintln!(
+        "KELD_CORE_NATIVE_RESULTS native={native:?} events={event_result:?} router={router_result:?} renderer={renderer_result:?} owner={owner_result:?}"
+    );
+    controller_result.expect("actual native route controller");
+    native.expect("actual Windows UI release and non-family exit census");
+    event_result.expect("actual Window coordinator");
+    router_result.expect("actual reader/writer cleanup");
+    renderer_result.expect("actual request EOF and outcome cleanup");
+    owner_result.expect("actual Runtime supervisor cleanup");
+    println!(
+        "KELD_CORE_TERMINAL_FENCE_DONE callback_calls=1 actual_native_release=true all_owners_clean=true"
+    );
+    if roundtrip {
+        println!(
+            "KELD_CORE_ROUNDTRIP_DONE actual_preflight=true actual_renderer_send=true actual_main_consumer=true addressed_native_reply=true actual_ring_release=true all_owners_clean=true"
+        );
+    } else {
+        println!(
+            "KELD_CORE_NATIVE_ROUTE_DONE actual_commit=true actual_registration=true held_receipt_no_route=true exact_paid_route=true native_disposed=true actual_event_consumed=true held_terminal_no_release=true"
+        );
+    }
+    if early_listener {
+        println!(
+            "KELD_CORE_EARLY_LISTENER_DONE actual_early_capture=true actual_listener_consumer=true all_owners_clean=true"
+        );
+    }
+}

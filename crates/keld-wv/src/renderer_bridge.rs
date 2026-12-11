@@ -310,6 +310,32 @@ pub struct RendererBridgeRequest {
 
 #[cfg(windows)]
 impl RendererBridgeRequest {
+    /// Actual retained native request capacities before any Core wire copy.
+    /// Inline payload/channel/fact/token metadata is counted once in Self.
+    /// This observes storage only; it supplies no source, role or Guard grant.
+    #[must_use]
+    pub fn retained_storage_bytes(&self) -> Option<usize> {
+        let channel = match &self.operation {
+            RendererBridgeOperation::Preflight { channel }
+            | RendererBridgeOperation::Send { channel, .. } => channel.capacity(),
+            _ => 0,
+        };
+        let facts = match &self.native_facts {
+            Some(facts) => facts.retained_storage_bytes()?,
+            None => 0,
+        };
+        let signals = usize::from(self.send_input.is_some())
+            .checked_add(usize::from(self.numeric_result.is_some()))?;
+        let witnesses = crate::original_call::queue::storage::allocation_bytes()
+            .ok()?
+            .checked_mul(signals)?;
+        std::mem::size_of::<Self>()
+            .checked_add(self.payload.capacity())?
+            .checked_add(channel)?
+            .checked_add(facts)?
+            .checked_add(witnesses)
+    }
+
     /// Observe the exact fixed-only Host completion shape before moving its
     /// existing storage into the same Core DATA record. This grants no role,
     /// document, native completion, or retirement authority.
@@ -426,6 +452,9 @@ pub enum RendererBridgeOutcome {
         request: u32,
         /// Whether actual current-role/grant/capacity admission succeeded.
         accepted: bool,
+        /// Same Core CONTROL record retained through native result disposal.
+        #[cfg(windows)]
+        control: Option<NativeControlReservation>,
     },
     /// Canonical one-way send terminal disposition; never manufactures a page response.
     SendResult {
@@ -541,43 +570,40 @@ impl RendererBridgeOutcome {
             Self::ControlCapacity => None,
         }
     }
+}
 
-    #[must_use]
-    pub(crate) const fn request(&self) -> u32 {
-        match self {
-            Self::Reply { request, .. }
-            | Self::Error { request, .. }
-            | Self::Preflight { request, .. }
-            | Self::SendResult { request, .. }
-            | Self::Event { request, .. }
-            | Self::EventReleased { request, .. } => *request,
-            Self::RouteState { .. } | Self::ControlCapacity => 0,
-        }
-    }
-
-    #[must_use]
-    #[cfg(target_os = "macos")]
-    pub(crate) const fn navigation(&self) -> u64 {
-        match self {
-            Self::Reply { navigation, .. }
-            | Self::Error { navigation, .. }
-            | Self::Preflight { navigation, .. }
-            | Self::SendResult { navigation, .. }
-            | Self::Event { navigation, .. }
-            | Self::RouteState { navigation, .. }
-            | Self::EventReleased { navigation, .. } => *navigation,
-            Self::ControlCapacity => 0,
-        }
-    }
+/// Core's existing source-progress wake after an actual native outcome dequeue.
+/// Notification supplies no publication, release, registration or Ready authority.
+#[cfg(windows)]
+pub trait RendererOutcomeProgress: Send + Sync {
+    /// Notify only after the same outcome is retained by its native receiver.
+    ///
+    /// # Errors
+    /// Returns the existing progress owner's failure. The receiver must retain
+    /// the outcome and its original charge even when notification fails.
+    fn outcome_dequeued(&self) -> Result<(), crate::WvError>;
 }
 
 /// Core-facing bounded request sender plus UI-facing terminal outcomes.
 #[cfg(windows)]
-#[derive(Debug)]
 pub struct RendererBridgeEndpoint {
     pub(crate) requests: SyncSender<RendererBridgeRequest>,
     pub(crate) outcomes: Option<Receiver<RendererBridgeOutcome>>,
     pub(crate) admitted_channel: u16,
+    pub(crate) outcome_progress: Option<Arc<dyn RendererOutcomeProgress>>,
+}
+
+#[cfg(windows)]
+impl std::fmt::Debug for RendererBridgeEndpoint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RendererBridgeEndpoint")
+            .field("requests", &self.requests)
+            .field("outcomes", &self.outcomes)
+            .field("admitted_channel", &self.admitted_channel)
+            .field("outcome_progress", &self.outcome_progress.is_some())
+            .finish()
+    }
 }
 
 #[cfg(windows)]
@@ -590,6 +616,7 @@ impl RendererBridgeEndpoint {
             requests,
             outcomes: None,
             admitted_channel,
+            outcome_progress: None,
         }
     }
 
@@ -608,7 +635,15 @@ impl RendererBridgeEndpoint {
             requests,
             outcomes: Some(outcomes),
             admitted_channel,
+            outcome_progress: None,
         }
+    }
+    /// Attach the existing Core source-progress observer to this sole receiver.
+    /// Shared per-view endpoints carry neither the receiver nor this observer.
+    #[must_use]
+    pub fn with_outcome_progress(mut self, observer: Arc<dyn RendererOutcomeProgress>) -> Self {
+        self.outcome_progress = Some(observer);
+        self
     }
 }
 

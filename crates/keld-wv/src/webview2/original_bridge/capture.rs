@@ -20,14 +20,15 @@ impl Drop for CaptureTurn<'_> {
 
 /// One existing local-call input record. The actual captured strings and
 /// decoded body are disposed before the same record gives any credit back.
-struct CaptureCredit<'a> {
+pub(super) struct CaptureCredit<'a> {
     bridge: &'a OriginalBridge,
     bytes: Cell<usize>,
     metadata_floor: usize,
+    transferred: Cell<bool>,
 }
 
 impl CaptureCredit<'_> {
-    fn grow(&self, additional: usize) -> Result<(), WvError> {
+    pub(super) fn grow(&self, additional: usize) -> Result<(), WvError> {
         let total = self
             .bytes
             .get()
@@ -58,7 +59,32 @@ impl CaptureCredit<'_> {
         Ok(())
     }
 
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.bytes.get()
+    }
+
+    pub(super) fn retain_as_call(&self) {
+        self.transferred.set(true);
+    }
+
+    pub(super) fn merge_into(&self, target: &super::calls::CallCharge) -> Result<(), WvError> {
+        if self.transferred.get() {
+            return Err(failure("selected capture already transferred its record"));
+        }
+        let mut budget = self
+            .bridge
+            .budget
+            .try_borrow_mut()
+            .map_err(|_| failure("selected capture transfer account borrowed"))?;
+        target.absorb_paid_capture(&mut budget, self.bytes.get())?;
+        self.transferred.set(true);
+        Ok(())
+    }
+
     fn finish(self) -> Result<(), WvError> {
+        if self.transferred.get() {
+            return Ok(());
+        }
         self.bridge
             .budget
             .try_borrow_mut()
@@ -102,6 +128,7 @@ impl OriginalBridge {
         let _turn = CaptureTurn(self);
         let metadata_floor = std::mem::size_of::<CaptureCredit<'_>>()
             + std::mem::size_of::<AppWvLinkEnvelope>()
+            + super::calls::call_metadata_bytes()?
             + 1024;
         self.budget
             .try_borrow_mut()
@@ -111,6 +138,7 @@ impl OriginalBridge {
             bridge: self,
             bytes: Cell::new(metadata_floor),
             metadata_floor,
+            transferred: Cell::new(false),
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.capture_startup(args, &credit)
@@ -159,7 +187,91 @@ impl OriginalBridge {
                 failure("selected native message Source is outside its admitted entry")
             })?;
         }
-        drop(source);
+        let envelope = self.capture_envelope(args, credit)?;
+        let retained_facts = |lease: &crate::renderer_contract::CheckedNativeDocumentLease| {
+            let owned = crate::resource_source::NativeNavigationUrl::capture_bounded(
+                &source,
+                source.encode_utf16().count(),
+                &self.source.retained_credit_account(),
+            )
+            .map_err(|_| {
+                failure("selected native Source retention exhausted its source account")
+            })?;
+            NativeMessageFacts::from_windows_source_url(owned, &self.source, lease, &scratch)
+                .map_err(failure)
+        };
+        match envelope {
+            AppWvLinkEnvelope::Call(call) => {
+                let document = captured
+                    .as_ref()
+                    .ok_or_else(|| failure("original app call lacks its actual native document"))?;
+                let facts = retained_facts(document)?;
+                self.capture_app_call(call, document.clone(), facts, credit)?;
+            }
+            AppWvLinkEnvelope::Transport(WvLinkEnvelope::Send {
+                document,
+                message,
+                channel,
+                payload,
+            }) => {
+                let captured = captured
+                    .as_ref()
+                    .ok_or_else(|| failure("original Send lacks its actual native document"))?;
+                let facts = retained_facts(captured)?;
+                self.capture_original_send(
+                    super::calls::OriginalSendInput {
+                        credential: document,
+                        message,
+                        channel,
+                        payload,
+                    },
+                    captured.clone(),
+                    facts,
+                    credit,
+                )?;
+            }
+            AppWvLinkEnvelope::ReleaseCall { document, call } => {
+                let captured = captured
+                    .as_ref()
+                    .ok_or_else(|| failure("original release lacks its actual native document"))?;
+                self.capture_call_finished(captured, &document, call, true)?;
+            }
+            AppWvLinkEnvelope::CallFinished { document, call } => {
+                let captured = captured
+                    .as_ref()
+                    .ok_or_else(|| failure("original finish lacks its actual native document"))?;
+                self.capture_call_finished(captured, &document, call, false)?;
+            }
+            AppWvLinkEnvelope::Transport(WvLinkEnvelope::Bind) => self.wake(),
+            AppWvLinkEnvelope::Registered { document, .. } => {
+                let captured = captured.as_ref().ok_or_else(|| {
+                    failure("registration did not capture a qualified native document")
+                })?;
+                self.register_app(captured, &document)?;
+                self.wake();
+            }
+            AppWvLinkEnvelope::Transport(WvLinkEnvelope::Consumed {
+                document,
+                delivery,
+                disposition,
+            }) => {
+                self.observe_event_consumed(&document, delivery.get(), disposition)?;
+                self.wake();
+            }
+            AppWvLinkEnvelope::Transport(_) => {
+                return Err(failure(
+                    "selected input has no attached application call owner",
+                ));
+            }
+        }
+        Ok(())
+    }
+    #[allow(unsafe_code)] // Same actual callback WebMessageAsJson task-string owner.
+    fn capture_envelope(
+        &self,
+        args: &ICoreWebView2WebMessageReceivedEventArgs,
+        credit: &CaptureCredit<'_>,
+    ) -> Result<AppWvLinkEnvelope, WvError> {
         let remaining = self
             .budget
             .try_borrow()
@@ -218,25 +330,7 @@ impl OriginalBridge {
                 .checked_add(raw_capacity)
                 .ok_or_else(|| failure("selected disposed envelope count overflow"))?,
         )?;
-        match envelope {
-            AppWvLinkEnvelope::Transport(WvLinkEnvelope::Bind) => self.wake(),
-            AppWvLinkEnvelope::Registered {
-                document,
-                methods: _,
-            } => {
-                let captured = captured.as_ref().ok_or_else(|| {
-                    failure("registration did not capture a qualified native document")
-                })?;
-                self.register_app(captured, &document)?;
-                self.wake();
-            }
-            _ => {
-                return Err(failure(
-                    "selected startup accepts only binding and app registration",
-                ));
-            }
-        }
-        Ok(())
+        Ok(envelope)
     }
 }
 

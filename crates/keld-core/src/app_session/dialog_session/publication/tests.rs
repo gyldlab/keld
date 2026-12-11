@@ -16,6 +16,7 @@ use std::time::Duration;
 
 mod capacity;
 mod ordering;
+mod parent_preflight;
 
 fn fixture(
     run: impl FnOnce(

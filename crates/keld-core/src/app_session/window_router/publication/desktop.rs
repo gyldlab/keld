@@ -252,6 +252,17 @@ impl PrimaryRouterHandle {
         capture: Option<AppDesktopCapture>,
         facts: Option<AppDesktopFacts>,
     ) -> Result<(), HostAppError> {
+        let result = self.observe_selected_desktop_for_capture(capture.as_ref(), facts);
+        // Release the retained reader identity after all observation guards.
+        drop(capture);
+        result
+    }
+
+    fn observe_selected_desktop_for_capture(
+        &self,
+        capture: Option<&AppDesktopCapture>,
+        facts: Option<AppDesktopFacts>,
+    ) -> Result<(), HostAppError> {
         let qualified = facts.and_then(qualified_sample);
         let validated_at = Instant::now();
         let _transition = self.shutdown.transition_guard();
@@ -264,7 +275,6 @@ impl PrimaryRouterHandle {
                 && active.identity.is_primary()
                 && !active.reader_stop.load(Ordering::Acquire)
                 && capture
-                    .as_ref()
                     .is_none_or(|capture| capture.matches(active.attempt, &active.reader_stop))
         }) else {
             return Ok(());

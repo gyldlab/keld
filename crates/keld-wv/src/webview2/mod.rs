@@ -47,7 +47,12 @@
 mod activation_observer;
 mod browser_instance;
 mod dialog;
-pub use dialog::{WindowsDialogDriver, WindowsDialogParent, WindowsDialogParentResolver};
+pub use dialog::{
+    WindowsAppMainOwner, WindowsDialogDriver, WindowsDialogParent, WindowsDialogParentResolver,
+};
+
+mod app_stop;
+use app_stop::AppStopFence;
 mod managed_app;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 mod managed_test_control;
@@ -58,6 +63,8 @@ mod native_text;
 mod navigation_diagnostics;
 mod original_bootstrap;
 pub(crate) mod original_bridge;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+pub use original_bridge::original_local_call_observation_for_test;
 mod original_callbacks;
 mod original_load;
 mod original_navigation;
@@ -3473,8 +3480,8 @@ impl RendererOutcomeWake {
     }
 }
 
-/// One unresolved managed construction keeps its actual loop, map and release
-/// owner together through the Host's existing fatal-process disposition.
+/// Unproved construction or Core terminal custody keeps the actual loop, map
+/// and release owner together through the Host's fatal-process disposition.
 struct RetainedAppRun {
     _managed: Rc<RefCell<managed_app::ManagedWindows>>,
     _release: Rc<ProfileReleaseWait>,
@@ -3977,7 +3984,10 @@ impl WebView2Engine {
             ready_trigger,
             on_loop_entry,
             release_witness,
-            None,
+            WindowsAppMainOwner {
+                before_stop: None,
+                dialog: None,
+            },
         )
     }
 
@@ -4002,7 +4012,39 @@ impl WebView2Engine {
             ready_trigger,
             on_loop_entry,
             release_witness,
-            Some(drive),
+            WindowsAppMainOwner {
+                before_stop: None,
+                dialog: Some(drive),
+            },
+        )
+    }
+
+    /// Run a managed facade with Core's terminal fence and deferred dialog owner.
+    ///
+    /// The fence succeeds before any terminal controller Close or release arm.
+    /// Failure keeps the native run owned until the existing fatal Host exit.
+    /// Selected renderer endpoints require this owner; legacy renderer views do
+    /// not enter this facade-only cut.
+    ///
+    /// # Errors
+    /// Returns the ordinary loop errors, or a refused/unproved Core terminal
+    /// fence. The caller must retain this engine when `retains_failed_build()`.
+    pub fn run_app_until_quit_with_main_owner<E: fmt::Display>(
+        &mut self,
+        commands: Receiver<AppWindowCommand>,
+        events: Sender<AppWindowEvent>,
+        ready_trigger: AppReadyTrigger,
+        on_loop_entry: impl FnOnce(),
+        release_witness: impl FnOnce(Instant) -> Result<(), E>,
+        owner: WindowsAppMainOwner<'_, '_>,
+    ) -> Result<(), WvError> {
+        self.run_app_until_quit_inner(
+            commands,
+            events,
+            ready_trigger,
+            on_loop_entry,
+            release_witness,
+            owner,
         )
     }
 
@@ -4014,10 +4056,26 @@ impl WebView2Engine {
         ready_trigger: AppReadyTrigger,
         on_loop_entry: impl FnOnce(),
         release_witness: impl FnOnce(Instant) -> Result<(), E>,
-        mut dialog_drive: Option<&mut WindowsDialogDriver<'_>>,
+        owner: WindowsAppMainOwner<'_, '_>,
     ) -> Result<(), WvError> {
         self.require_startup_build_retired()?;
         let facade = ready_trigger == AppReadyTrigger::HostInitialized;
+        let WindowsAppMainOwner {
+            before_stop,
+            dialog: mut dialog_drive,
+        } = owner;
+        if before_stop.is_some() && (!facade || !self.views.is_empty()) {
+            return Err(WvError::EventLoop(String::from(
+                "Core terminal custody requires a managed facade without legacy views",
+            )));
+        }
+        if self.selected_renderer.is_some() && before_stop.is_none() {
+            return Err(WvError::EventLoop(String::from(
+                "selected renderer requires its Core terminal owner",
+            )));
+        }
+        let retain_terminal_commands = before_stop.is_some();
+        let mut stop_fence = AppStopFence::new(before_stop);
         if self.desktop_observation.is_some() && !facade {
             return Err(WvError::EventLoop(String::from(
                 "desktop observation requires the selected Windows facade boot",
@@ -4037,6 +4095,7 @@ impl WebView2Engine {
             proxy.clone(),
             Arc::clone(&stop_bridge),
             Arc::clone(&terminal_intent),
+            retain_terminal_commands,
         )?;
         let fatal = Arc::new(AtomicBool::new(false));
         let fatal_in_loop = Arc::clone(&fatal);
@@ -4120,6 +4179,7 @@ impl WebView2Engine {
         }
         let managed_in_loop = Rc::clone(&managed);
         let mut exiting_with_candidate = false;
+        let stop_fence_in_loop = &mut stop_fence;
         let code = event_loop.run_return(move |event, target, control_flow| {
             if exiting_with_candidate {
                 *control_flow = ControlFlow::Exit;
@@ -4162,23 +4222,39 @@ impl WebView2Engine {
             let mut managed = managed.borrow_mut();
             if !init_delivered {
                 fatal_in_loop.store(true, Ordering::Release);
-                stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                if !stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
+                    &release_in_loop, &fatal_in_loop, stop_fence_in_loop)
+                {
+                    exiting_with_candidate = true;
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
                 exit_requested = true;
             }
 
             // Failure-first release owner remains authoritative. A normal
             // receipt never conceals an abnormal receipt arriving behind it.
-            if poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
-                &release_in_loop, &fatal_in_loop)
+            match poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
+                &release_in_loop, &fatal_in_loop, stop_fence_in_loop)
             {
-                exit_requested = true;
+                Ok(true) => exit_requested = true,
+                Ok(false) => {},
+                Err(()) => {
+                    exiting_with_candidate = true;
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
             }
             if let Err(error) = managed.publish_retired() {
                 eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
-                stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                if !stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
+                    &release_in_loop, &fatal_in_loop, stop_fence_in_loop)
+                {
+                    exiting_with_candidate = true;
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
                 exit_requested = true;
             }
             // U7 consumes on a later callback through the real staging owner.
@@ -4186,10 +4262,16 @@ impl WebView2Engine {
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             managed.consume_deferred_destroyed();
             managed.expire(&release_in_loop, Instant::now());
-            if poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
-                &release_in_loop, &fatal_in_loop)
+            match poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
+                &release_in_loop, &fatal_in_loop, stop_fence_in_loop)
             {
-                exit_requested = true;
+                Ok(true) => exit_requested = true,
+                Ok(false) => {},
+                Err(()) => {
+                    exiting_with_candidate = true;
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
             }
             if managed.exit_ready(
                 exit_requested,
@@ -4207,8 +4289,13 @@ impl WebView2Engine {
                 )));
             let initial_renderer = crate::engine::initial_renderer_pending(facade, exit_requested);
             if navigation_failed.load(Ordering::Acquire) && initial_renderer {
-                stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                if !stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
+                    &release_in_loop, &fatal_in_loop, stop_fence_in_loop)
+                {
+                    exiting_with_candidate = true;
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
                 exit_requested = true;
             }
             *control_flow = ControlFlow::Wait;
@@ -4220,8 +4307,13 @@ impl WebView2Engine {
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .deadline_elapsed();
                     navigation_timed_out_in_loop.store(true, Ordering::Release);
-                    stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                        &release_in_loop, &fatal_in_loop);
+                    if !stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
+                        &release_in_loop, &fatal_in_loop, stop_fence_in_loop)
+                    {
+                        exiting_with_candidate = true;
+                        *control_flow = ControlFlow::Exit;
+                        return;
+                    }
                     exit_requested = true;
                 } else if !exit_requested {
                     *control_flow = ControlFlow::WaitUntil(navigation_deadline);
@@ -4247,8 +4339,13 @@ impl WebView2Engine {
                     if matches!(command, AppWindowCommand::Fatal) {
                         fatal_in_loop.store(true, Ordering::Release);
                     }
-                    stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                        &release_in_loop, &fatal_in_loop);
+                    if !stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
+                        &release_in_loop, &fatal_in_loop, stop_fence_in_loop)
+                    {
+                        exiting_with_candidate = true;
+                        *control_flow = ControlFlow::Exit;
+                        return;
+                    }
                     // Read the real barrier transition: dequeuing Quit alone
                     // cannot claim that its release barrier was armed.
                     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -4271,8 +4368,13 @@ impl WebView2Engine {
                             terminal_intent_in_loop.load(Ordering::Acquire))
                     } else {
                         refused_in_loop.store(true, Ordering::Release);
-                        stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                            &release_in_loop, &fatal_in_loop);
+                        if !stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
+                            &release_in_loop, &fatal_in_loop, stop_fence_in_loop)
+                        {
+                            exiting_with_candidate = true;
+                            *control_flow = ControlFlow::Exit;
+                            return;
+                        }
                         exit_requested = true;
                         Ok(())
                     }
@@ -4337,8 +4439,13 @@ impl WebView2Engine {
             if let Err(error) = operation {
                 eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
-                stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                if !stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
+                    &release_in_loop, &fatal_in_loop, stop_fence_in_loop)
+                {
+                    exiting_with_candidate = true;
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
                 exit_requested = true;
             }
             #[cfg(all(feature = "media-acceptance", test))]
@@ -4355,14 +4462,25 @@ impl WebView2Engine {
             {
                 eprintln!("KELD_WV_PAGE_READBACK_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
-                stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                if !stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
+                    &release_in_loop, &fatal_in_loop, stop_fence_in_loop)
+                {
+                    exiting_with_candidate = true;
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
                 exit_requested = true;
             }
-            if poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
-                &release_in_loop, &fatal_in_loop)
+            match poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
+                &release_in_loop, &fatal_in_loop, stop_fence_in_loop)
             {
-                exit_requested = true;
+                Ok(true) => exit_requested = true,
+                Ok(false) => {},
+                Err(()) => {
+                    exiting_with_candidate = true;
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
             }
             if managed.exit_ready(
                 exit_requested,
@@ -4396,8 +4514,13 @@ impl WebView2Engine {
             {
                 eprintln!("KELD_WV_DEFERRED_DESTROYED_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
-                stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                if !stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
+                    &release_in_loop, &fatal_in_loop, stop_fence_in_loop)
+                {
+                    exiting_with_candidate = true;
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
                 exit_requested = true;
             }
         });
@@ -4408,20 +4531,31 @@ impl WebView2Engine {
         eprintln!("KELD_ADOPTED_CLOSE_DIAG phase=app-bridge-retired");
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         t2_test_observation::loop_ended(release.armed_at.get().is_some());
-        if managed.borrow().retains_native_app_run() {
-            let detail = release.fault().map_or(
-                "the native app loop left selected custody without a retirement receipt",
-                |fault| fault.context(release.site),
-            );
+        if stop_fence.failed() || managed.borrow().retains_native_app_run() {
+            let error = if let Some(error) = stop_fence.take_failure() {
+                let detail = release.fault().map_or_else(
+                    || format!("Core terminal fence unproved; native custody retained: {error}"),
+                    |fault| {
+                        format!(
+                            "{}; Core terminal fence unproved: {error}",
+                            fault.context(release.site)
+                        )
+                    },
+                );
+                WvError::EventLoop(detail)
+            } else {
+                let detail = release.fault().map_or(
+                    "the native app loop left selected custody without a retirement receipt",
+                    |fault| fault.context(release.site),
+                );
+                profile_failure_with(ProfileErrorKind::LifecycleUnproven, detail)
+            };
             self.retained_app_run = Some(RetainedAppRun {
                 _release: release,
                 _managed: managed,
                 _event_loop: event_loop,
             });
-            return Err(profile_failure_with(
-                ProfileErrorKind::LifecycleUnproven,
-                detail,
-            ));
+            return Err(error);
         }
         drop(managed);
         if let Some(fault) = release.fault() {
@@ -4478,15 +4612,24 @@ fn stop_app_views(
     stop: Option<&PersistentStopTransition>,
     release: &ProfileReleaseWait,
     fatal: &AtomicBool,
-) {
-    if let Err(error) = managed.stop(|| {
-        commit_profile_stop(stop);
-        views.clear();
-    }) {
-        eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
+    fence: &mut AppStopFence<'_>,
+) -> bool {
+    // The Core callback uses only its transition locks and existing command
+    // senders. It never calls/pumps native code while this map is borrowed.
+    let admitted = fence.run(|| {
+        if let Err(error) = managed.stop(|| {
+            commit_profile_stop(stop);
+            views.clear();
+        }) {
+            eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
+            fatal.store(true, Ordering::Release);
+        }
+        release.arm();
+    });
+    if !admitted {
         fatal.store(true, Ordering::Release);
     }
-    release.arm();
+    admitted
 }
 
 /// The existing first-fault decision uses the same ordered stop owner as Quit
@@ -4498,10 +4641,13 @@ fn poll_app_receipts(
     stop: Option<&PersistentStopTransition>,
     release: &ProfileReleaseWait,
     fatal: &AtomicBool,
-) -> bool {
-    release.poll_host_receipts_with(|| {
-        stop_app_views(views, managed, stop, release, fatal);
-    })
+    fence: &mut AppStopFence<'_>,
+) -> Result<bool, ()> {
+    let mut admitted = true;
+    let terminal = release.poll_host_receipts_with(|| {
+        admitted = stop_app_views(views, managed, stop, release, fatal, fence);
+    });
+    if admitted { Ok(terminal) } else { Err(()) }
 }
 
 fn finish_app_run_flags(
@@ -4573,7 +4719,7 @@ fn finish_app_run(
 #[must_use]
 struct AppWakeBridge {
     stop: Arc<AtomicBool>,
-    worker: Option<thread::JoinHandle<()>>,
+    worker: Option<thread::JoinHandle<Option<Receiver<AppWindowCommand>>>>,
 }
 
 impl Drop for AppWakeBridge {
@@ -4589,6 +4735,7 @@ fn spawn_app_wake_bridge(
     proxy: EventLoopProxy<WindowsLoopEvent>,
     stop: Arc<AtomicBool>,
     terminal_intent: Arc<AtomicBool>,
+    retain_terminal_commands: bool,
 ) -> Result<AppWakeBridge, WvError> {
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     let observing = t2_test_observation::enabled();
@@ -4598,7 +4745,7 @@ fn spawn_app_wake_bridge(
         .spawn(move || {
             loop {
                 if worker_stop.load(Ordering::Acquire) {
-                    return;
+                    return None;
                 }
                 match commands.recv_timeout(Duration::from_millis(100)) {
                     Ok(command) => {
@@ -4614,16 +4761,24 @@ fn spawn_app_wake_bridge(
                         if posted {
                             t2_test_observation::bridge_posted(observing, command_name);
                         }
-                        if !posted || terminal {
-                            return;
+                        if !posted {
+                            return None;
+                        }
+                        if terminal {
+                            // The UI terminal fence still queues its original
+                            // teardown commands. Keep this exact receiver in
+                            // the completed worker packet until post-loop join.
+                            return retain_terminal_commands.then_some(commands);
                         }
                     }
-                    Err(RecvTimeoutError::Timeout) if worker_stop.load(Ordering::Acquire) => return,
+                    Err(RecvTimeoutError::Timeout) if worker_stop.load(Ordering::Acquire) => {
+                        return None;
+                    }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => {
                         terminal_intent.store(true, Ordering::Release);
                         let _ = proxy.send_event(WindowsLoopEvent::App(AppWindowCommand::Fatal));
-                        return;
+                        return None;
                     }
                 }
             }
@@ -4635,7 +4790,7 @@ fn spawn_app_wake_bridge(
     })
 }
 
-fn stop_app_wake_bridge(stop: &AtomicBool, bridge: thread::JoinHandle<()>) {
+fn stop_app_wake_bridge<T>(stop: &AtomicBool, bridge: thread::JoinHandle<T>) {
     stop.store(true, Ordering::Release);
     let _ = bridge.join();
 }

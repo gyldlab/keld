@@ -35,41 +35,26 @@ fn original_load_requires_exact_view_and_retains_q22_refusal_until_publication()
     let owner = WindowOwner::new(caller.identity, caller.attempt);
     let mut registry = WindowRegistry::new();
     assert!(registry.mark_ready());
-    let mut create = |view| {
-        let CreateOutcome::Build { build, window, .. } = registry
-            .create_original_for_caller(
-                &caller,
-                CorrelationId(view),
-                (640, 480),
-                (None, None),
-                OriginalWindowResources {
-                    source: Arc::clone(&source),
-                    preload: Arc::clone(&preload),
-                },
-            )
-            .expect("qualified original resources")
-        else {
-            panic!("distinct window expected")
-        };
-        let state = WindowState {
-            bounds: Rect {
-                x: 0,
-                y: 0,
-                width: 640,
-                height: 480,
-            },
-            focused: false,
-            maximized: false,
-            full_screen: false,
-        };
-        assert!(matches!(
-            registry.native_built(build, WebviewId(view), state),
-            BuildOutcome::Created { .. }
-        ));
-        window
-    };
-    let a = create(700);
-    let b = create(701);
+    let a = create_original_window(
+        &mut registry,
+        &caller,
+        OriginalWindowResources {
+            source: Arc::clone(&source),
+            preload: Arc::clone(&preload),
+        },
+        700,
+    )
+    .expect("first distinct original window");
+    let b = create_original_window(
+        &mut registry,
+        &caller,
+        OriginalWindowResources {
+            source: Arc::clone(&source),
+            preload: Arc::clone(&preload),
+        },
+        701,
+    )
+    .expect("second distinct original window");
     let correlation = CorrelationId(17);
     assert!(matches!(
         registry.prepare_original_load(&caller, correlation, a, &non_entry),
@@ -126,4 +111,42 @@ fn original_load_requires_exact_view_and_retains_q22_refusal_until_publication()
     registry.role_lost(owner, |_| {});
     assert!(!registry.has_pending_call(owner, correlation));
     assert!(!registry.original_load_can_enter_native(&caller, a, next.context));
+}
+
+fn create_original_window(
+    registry: &mut WindowRegistry,
+    caller: &PrimaryCallerContext,
+    resources: OriginalWindowResources,
+    view: u32,
+) -> Result<keld_ipc::window::WindowRef, Box<dyn std::error::Error>> {
+    let CreateOutcome::Build { build, window, .. } = registry
+        .create_original_for_caller(
+            caller,
+            CorrelationId(view),
+            (640, 480),
+            (None, None),
+            resources,
+        )
+        .map_err(|error| {
+            std::io::Error::other(format!("qualified original resources: {error:?}"))
+        })?
+    else {
+        return Err(std::io::Error::other("distinct window expected").into());
+    };
+    let snapshot = WindowState {
+        bounds: Rect {
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 480,
+        },
+        focused: false,
+        maximized: false,
+        full_screen: false,
+    };
+    assert!(matches!(
+        registry.native_built(build, WebviewId(view), snapshot),
+        BuildOutcome::Created { .. }
+    ));
+    Ok(window)
 }

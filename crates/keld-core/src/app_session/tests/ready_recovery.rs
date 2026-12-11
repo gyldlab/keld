@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "linux", windows))]
+use crate::app_session::PrimaryGenerationFailureEvidence;
+
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub(in crate::app_session) fn primary_test_stream_pair() -> (BootstrapStream, BootstrapStream) {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -115,7 +118,7 @@ fn failed_successor_ready_replay_requests_its_retired_attempt_restart() {
         error.error.to_string().contains("lifecycle event"),
         "{error:?}"
     );
-    assert_eq!(error.retired_after_failed_ready, Some(2));
+    assert_eq!(error.retired_after_failed_ready(), Some(2));
     assert!(handle.current.lock().expect("generation lock").is_none());
     let mut restarted = Vec::new();
     assert!(restart_failed_bound_generation(
@@ -172,7 +175,7 @@ fn failed_successor_ready_replay_cannot_restart_after_router_teardown() {
     let failure = handle
         .install_generation(2, g2_server)
         .expect_err("closed g2 replay");
-    assert_eq!(failure.retired_after_failed_ready, Some(2));
+    assert_eq!(failure.retired_after_failed_ready(), Some(2));
     let mut router = PrimaryRouter {
         #[cfg(windows)]
         primary_writer_worker: None,
@@ -217,7 +220,7 @@ fn failed_ready_restart_overlapping_router_teardown_has_only_serial_outcomes() {
     let failure = handle
         .install_generation(2, g2_server)
         .expect_err("closed g2 replay");
-    assert_eq!(failure.retired_after_failed_ready, Some(2));
+    assert_eq!(failure.retired_after_failed_ready(), Some(2));
 
     // The owner and UI teardown race for the same transition. The lock
     // makes this equivalent to one of two observable orders: either the
@@ -291,13 +294,11 @@ fn failed_bound_restart_rejects_unowned_or_terminal_transitions() {
         handle.last_revoked_attempt.store(1, Ordering::Release);
         handle.retire_generation(1).expect("retire g1");
         let mut failure = PrimaryGenerationFailure {
-            #[cfg(windows)]
-            writer_failure: None,
             error: app_detail("lifecycle event", "forced failed replay"),
-            retired_after_failed_ready: Some(2),
+            evidence: PrimaryGenerationFailureEvidence::RetiredReady(2),
         };
         match case {
-            "mismatch" => failure.retired_after_failed_ready = Some(1),
+            "mismatch" => failure.evidence = PrimaryGenerationFailureEvidence::RetiredReady(1),
             "stale" => handle.last_revoked_attempt.store(2, Ordering::Release),
             "pre-ready" => handle.window_ready.store(false, Ordering::Release),
             "unarmed" => handle.recovery_armed.store(false, Ordering::Release),
@@ -318,10 +319,10 @@ fn failed_bound_restart_rejects_unowned_or_terminal_transitions() {
                     pending_quit: None,
                 });
                 if case != "successor" {
-                    failure.retired_after_failed_ready = None;
+                    failure.evidence = PrimaryGenerationFailureEvidence::None;
                 }
             }
-            "ordinary" => failure.retired_after_failed_ready = None,
+            "ordinary" => failure.evidence = PrimaryGenerationFailureEvidence::None,
             _ => unreachable!(),
         }
         let mut restarted = Vec::new();
@@ -367,7 +368,7 @@ fn failed_close_write_cannot_mint_ready_replay_recovery() {
         "{error:?}"
     );
     assert!(handle.current.lock().expect("generation lock").is_none());
-    assert_eq!(error.retired_after_failed_ready, None);
+    assert_eq!(error.retired_after_failed_ready(), None);
 }
 
 #[test]

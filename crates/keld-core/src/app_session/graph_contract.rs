@@ -309,18 +309,29 @@ fn read_json(dir: &RetainedRoot, file: &str) -> Result<serde_json::Value, HostAp
     keld_guard::parse_unique_json(text).map_err(|source| graph_error("package/lock JSON", source))
 }
 
-fn installed_package_root(path: &str) -> Option<String> {
-    let stem = path.strip_suffix("/package.json")?;
-    let components: Vec<_> = stem.split('/').collect();
-    let index = components
-        .iter()
-        .rposition(|item| *item == "node_modules")?;
-    if index + 2 == components.len()
-        || (index + 3 == components.len() && components[index + 1].starts_with('@'))
-    {
-        return Some(stem.to_owned());
+// Share the graph namespace's native Windows comparison. Never fold the stored
+// path: retained file reads and package-lock keys still use its exact spelling.
+fn package_component_equal(left: &str, right: &str) -> Result<bool, HostAppError> {
+    keld_guard::windows_package_components_equal(left, right)
+        .map_err(|error| graph_error("Windows package component", error))
+}
+
+fn installed_package_root(path: &str) -> Result<Option<String>, HostAppError> {
+    let Some((stem, leaf)) = path.rsplit_once('/') else {
+        return Ok(None);
+    };
+    if !package_component_equal(leaf, "package.json")? {
+        return Ok(None);
     }
-    None
+    let components: Vec<_> = stem.split('/').collect();
+    for (index, component) in components.iter().enumerate().rev() {
+        if package_component_equal(component, "node_modules")? {
+            return Ok((index + 2 == components.len()
+                || (index + 3 == components.len() && components[index + 1].starts_with('@')))
+            .then(|| stem.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 /// Apply the existing bounded local-file spelling to only the fixed archive
@@ -575,14 +586,17 @@ fn validate_package_scopes(
     // Source-internal src/package.json is not a second installed package.
     let mut checked_configs = BTreeSet::new();
     for row in &doc.files {
-        if let Some(root) = installed_package_root(&row.path) {
+        if let Some(root) = installed_package_root(&row.path)? {
             let manifest = read_json(dir, &row.path)?;
             let name = manifest
                 .get("name")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| graph_error("installed package", format!("{root}: missing name")))?;
+            let leaf = root
+                .rsplit_once('/')
+                .map_or(root.as_str(), |(_, leaf)| leaf);
             if name == "electron"
-                || (root.ends_with("/electron") && root != "node_modules/electron")
+                || (package_component_equal(leaf, "electron")? && root != "node_modules/electron")
             {
                 return Err(graph_error("nested foreign electron", root));
             }
@@ -607,7 +621,11 @@ fn validate_package_scopes(
                 return Err(graph_error("unapproved package imports", root));
             }
         }
-        if row.path == "package.json" || row.path.ends_with("/package.json") {
+        let leaf = row
+            .path
+            .rsplit_once('/')
+            .map_or(row.path.as_str(), |(_, leaf)| leaf);
+        if package_component_equal(leaf, "package.json")? {
             let nested = read_json(dir, &row.path)?;
             if nested.get("imports").is_some() {
                 return Err(graph_error(
@@ -616,10 +634,8 @@ fn validate_package_scopes(
                 ));
             }
         }
-        if row.path.ends_with("/tsconfig.json")
-            || row.path == "tsconfig.json"
-            || row.path.ends_with("/jsconfig.json")
-            || row.path == "jsconfig.json"
+        if package_component_equal(leaf, "tsconfig.json")?
+            || package_component_equal(leaf, "jsconfig.json")?
         {
             validate_configuration(
                 dir,
@@ -629,10 +645,8 @@ fn validate_package_scopes(
                 &mut checked_configs,
             )?;
         }
-        if row.path.ends_with("/bunfig.toml")
-            || row.path.ends_with("/.bunfig.toml")
-            || row.path == "bunfig.toml"
-            || row.path == ".bunfig.toml"
+        if package_component_equal(leaf, "bunfig.toml")?
+            || package_component_equal(leaf, ".bunfig.toml")?
         {
             return Err(graph_error("unapproved bunfig remapping", &row.path));
         }
@@ -697,6 +711,28 @@ fn validate_updater_package(
     Ok(())
 }
 
+fn validate_package_scripts(package: &serde_json::Value) -> Result<(), HostAppError> {
+    if let Some(scripts) = package
+        .get("scripts")
+        .and_then(serde_json::Value::as_object)
+    {
+        for (script, command) in scripts {
+            let value = command.as_str().ok_or_else(|| {
+                graph_error("package scripts", format!("{script}: non-string script"))
+            })?;
+            if value.contains("electron-builder")
+                || value.split_whitespace().any(|arg| arg == "electron")
+            {
+                return Err(graph_error(
+                    "package scripts",
+                    format!("{script}: Electron binary not admitted"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_package_data(dir: &RetainedRoot, doc: &GraphDocument) -> Result<(), HostAppError> {
     let package = read_json(dir, "package.json")?;
     let lock = read_json(dir, "package-lock.json")?;
@@ -725,24 +761,7 @@ fn validate_package_data(dir: &RetainedRoot, doc: &GraphDocument) -> Result<(), 
             "second dev dependency could select real Electron",
         ));
     }
-    if let Some(scripts) = package
-        .get("scripts")
-        .and_then(serde_json::Value::as_object)
-    {
-        for (script, command) in scripts {
-            let value = command.as_str().ok_or_else(|| {
-                graph_error("package scripts", format!("{script}: non-string script"))
-            })?;
-            if value.contains("electron-builder")
-                || value.split_whitespace().any(|arg| arg == "electron")
-            {
-                return Err(graph_error(
-                    "package scripts",
-                    format!("{script}: Electron binary not admitted"),
-                ));
-            }
-        }
-    }
+    validate_package_scripts(&package)?;
     let packages = lock
         .get("packages")
         .and_then(serde_json::Value::as_object)
@@ -754,11 +773,19 @@ fn validate_package_data(dir: &RetainedRoot, doc: &GraphDocument) -> Result<(), 
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| graph_error("lock", "missing root dependencies"))?;
     for (path, metadata) in packages {
-        if path != "node_modules/electron"
-            && (path.ends_with("/node_modules/electron")
-                || (path.starts_with("node_modules/")
-                    && metadata.get("name").and_then(serde_json::Value::as_str)
-                        == Some("electron")))
+        if path.is_empty() || path == "node_modules/electron" {
+            continue;
+        }
+        let (parent, leaf) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+        let parent_leaf = parent.rsplit_once('/').map_or(parent, |(_, leaf)| leaf);
+        let first = path
+            .split_once('/')
+            .map_or(path.as_str(), |(first, _)| first);
+        if (!parent.is_empty()
+            && package_component_equal(parent_leaf, "node_modules")?
+            && package_component_equal(leaf, "electron")?)
+            || (package_component_equal(first, "node_modules")?
+                && metadata.get("name").and_then(serde_json::Value::as_str) == Some("electron"))
         {
             return Err(graph_error("nested foreign electron", path));
         }

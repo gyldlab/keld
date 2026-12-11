@@ -29,8 +29,13 @@ impl Fixture {
         let (writer, worker) = PrimaryWriterWorker::start(router.clone())?;
         router.primary_writer = Some(writer);
         let target = {
-            let mut current = router.current.lock().expect("current owner");
-            let active = current.as_mut().expect("original authenticated fixture");
+            let mut current = router
+                .current
+                .lock()
+                .map_err(|_| io::Error::other("current owner poisoned"))?;
+            let active = current
+                .as_mut()
+                .ok_or_else(|| io::Error::other("original authenticated fixture absent"))?;
             let caller = PrimaryCallerContext {
                 attempt: active.attempt,
                 identity: active.identity,
@@ -38,7 +43,7 @@ impl Fixture {
             };
             let stream = active
                 .take_legacy_test_writer()
-                .expect("original actual pipe");
+                .ok_or_else(|| io::Error::other("original actual pipe absent"))?;
             let target = WriterLink::new(stream, caller)?;
             active.writer_link = Some(Arc::clone(&target));
             target
@@ -76,9 +81,17 @@ impl Fixture {
         if let Some(target) = self.router.current_primary_writer_target()? {
             self.router.retire_generation(target.caller().attempt)?;
         }
-        let readers = std::mem::take(&mut *self.router.readers.lock().expect("reader custody"));
+        let readers = std::mem::take(
+            &mut *self
+                .router
+                .readers
+                .lock()
+                .map_err(|_| io::Error::other("reader custody poisoned"))?,
+        );
         for (_, reader) in readers {
-            reader.join().expect("reader joins after link retirement")?;
+            reader
+                .join()
+                .map_err(|_| io::Error::other("reader panicked after link retirement"))??;
         }
         self.worker.stop_and_join()?;
         Ok(())

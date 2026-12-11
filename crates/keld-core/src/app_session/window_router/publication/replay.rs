@@ -12,6 +12,23 @@ use std::sync::Arc;
 use std::time::Instant;
 
 impl PrimaryRouterHandle {
+    fn compat_window_subscription_current(
+        &self,
+        caller: &PrimaryCallerContext,
+    ) -> Result<bool, HostAppError> {
+        self.windows.as_ref().map_or(Ok(false), |windows| {
+            let session = windows
+                .lock()
+                .map_err(|_| app_detail("compat Subscribe", "Registry lock poisoned"))?;
+            Ok(session.compat.is_some()
+                && session.subscribed
+                    == Some(super::super::WindowOwner::new(
+                        caller.identity,
+                        caller.attempt,
+                    )))
+        })
+    }
+
     pub(in crate::app_session) fn subscribe_window_ordered(
         &self,
         caller: &PrimaryCallerContext,
@@ -20,12 +37,15 @@ impl PrimaryRouterHandle {
     ) -> Result<(), HostAppError> {
         self.primary_writer_owner()?;
         let deadline = Instant::now() + keld_ipc::APP_LINK_IO_DEADLINE;
+        let compat = channel == keld_ipc::channel_table::COMPAT_CONTROL.wire_id();
+        let selected_compat = compat && self.compat_window_subscription_current(caller)?;
         let refusal = window_subscribe_refusal(
             channel,
             caller.identity.is_primary(),
             self.windows.is_some(),
+            selected_compat,
         );
-        if refusal.is_none() && self.selected_desktop_enabled()? {
+        if !compat && refusal.is_none() && self.selected_desktop_enabled()? {
             let Some(target) = self.primary_writer_target(caller)? else {
                 return Ok(());
             };
@@ -86,14 +106,17 @@ impl PrimaryRouterHandle {
             let turn = turn
                 .as_ref()
                 .ok_or_else(|| app_detail("Window Subscribe", "accepted Registry disappeared"))?;
-            WindowEmitter {
+            let emitter = WindowEmitter {
                 router: self,
                 turn,
                 target: &target,
                 deadline,
+            };
+            if compat {
+                emitter.subscribe_compat(correlation)
+            } else {
+                emitter.replay(correlation, false).map(drop)
             }
-            .replay(correlation, false)
-            .map(drop)
         })();
         drop(turn);
         self.finish_call_publication(result)
@@ -101,6 +124,41 @@ impl PrimaryRouterHandle {
 }
 
 impl WindowEmitter<'_, '_> {
+    /// The existing lifecycle writer supplies the actual correlated receipt.
+    /// This completes only subscription; the route still requires the exact
+    /// current native commit and registration in the same Registry owner.
+    fn subscribe_compat(&self, correlation: CorrelationId) -> PublicationResult<()> {
+        let owner = self.owner();
+        let eligible = |session: &super::super::WindowSession| {
+            session.compat.is_some() && session.subscribed == Some(owner)
+        };
+        if self.control(
+            ControlMessage::LifecycleReply {
+                correlation,
+                response: LifecycleResponse::Subscribed,
+            },
+            eligible,
+            "compat Subscribe completion",
+        )? {
+            let changed = self
+                .with_registry("compat Subscribe commit", |session, _| {
+                    let changed = eligible(session) && session.compat_subscribed != Some(owner);
+                    if changed {
+                        session.compat_subscribed = Some(owner);
+                    }
+                    Ok(changed)
+                })?
+                .unwrap_or(false);
+            if changed {
+                self.router
+                    .primary_writer_owner()?
+                    .completed_source_progress()
+                    .map_err(|error| error.into_host_error("compat Subscribe progress"))?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn replay(
         &self,
         correlation: CorrelationId,
@@ -113,6 +171,7 @@ impl WindowEmitter<'_, '_> {
                 if replay {
                     session.registry.subscribe_successor(owner);
                     session.subscribed = None;
+                    session.compat_subscribed = None;
                 }
                 Ok(replay)
             })?
@@ -211,3 +270,6 @@ impl WindowEmitter<'_, '_> {
         Ok(false)
     }
 }
+
+#[cfg(test)]
+mod tests;

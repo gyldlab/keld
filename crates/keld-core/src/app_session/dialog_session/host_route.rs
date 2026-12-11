@@ -23,12 +23,12 @@ impl PrimaryRouterHandle {
     ) -> Result<WebviewId, DialogFault> {
         let windows = self.windows.as_ref().ok_or(DialogFault::Unsupported)?;
         let mut windows = windows.lock().map_err(|_| DialogFault::NativeFailure)?;
+        // A supplied parent that fails this pre-admission lookup was never
+        // accepted for this request. ParentRetired is reserved for a parent
+        // that disappears after the dialog has been admitted.
         windows
             .admitted_dialog_view(owner, parent)
-            .map_err(|reason| match reason {
-                WindowError::StaleWindow | WindowError::WrongOwner => DialogFault::ParentRetired,
-                _ => DialogFault::InvalidParent,
-            })
+            .map_err(|_: WindowError| DialogFault::InvalidParent)
     }
 
     fn admit_dialog_effect(
@@ -317,7 +317,7 @@ fn write_error(
     error: &CallError,
 ) -> Result<(), HostAppError> {
     #[cfg(windows)]
-    let writer = active.legacy_writer_mut()?;
+    let writer = ActivePrimaryGeneration::legacy_writer_mut(active)?;
     #[cfg(not(windows))]
     let writer = &mut active.writer;
     keld_ipc::write_call_error(
@@ -337,7 +337,7 @@ fn write_reply(
 ) -> Result<(), HostAppError> {
     let bytes = encode(reply).map_err(|source| app_ipc("dialog reply encode", &source))?;
     #[cfg(windows)]
-    let writer = active.legacy_writer_mut()?;
+    let writer = ActivePrimaryGeneration::legacy_writer_mut(active)?;
     #[cfg(not(windows))]
     let writer = &mut active.writer;
     write_frame(

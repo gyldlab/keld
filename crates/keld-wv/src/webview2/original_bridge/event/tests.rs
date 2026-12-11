@@ -187,7 +187,7 @@ fn failed_attachment_keeps_exact_original_outcome_and_storage_token() {
         payload,
         document,
         role,
-        storage: Some(storage),
+        storage,
     });
     assert!(NativeEvent::attach(&mut pending, view, &source.source_arc()).is_err());
     let Some(RendererBridgeOutcome::Event { payload, .. }) = &pending else {

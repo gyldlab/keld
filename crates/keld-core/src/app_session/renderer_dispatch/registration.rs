@@ -11,7 +11,7 @@ use std::sync::Arc;
 impl PrimaryRouterHandle {
     /// Return once the original registration is stored or its exact owner no
     /// longer qualifies. No page or Bun result follows an identity notice.
-    pub(super) fn observe_registered_renderer(
+    pub(in crate::app_session) fn observe_registered_renderer(
         &self,
         request: &RendererBridgeRequest,
     ) -> Result<(), HostAppError> {
@@ -79,6 +79,9 @@ impl PrimaryRouterHandle {
             windows
                 .note_native_registration(&caller, request.webview(), document)
                 .map_err(|error| app_detail("renderer registration provenance", error.to_string()))
-        })
+        })?;
+        self.primary_writer_owner()?
+            .completed_source_progress()
+            .map_err(|error| error.into_host_error("renderer registration progress"))
     }
 }

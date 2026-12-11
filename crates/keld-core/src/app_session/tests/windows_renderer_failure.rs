@@ -90,24 +90,7 @@ fn exercise_renderer_failure(disconnect_ui: bool) -> TestResult {
     // The UI has not consumed Fatal. Crash the actual child and observe its
     // independent control listener, which a successor connects before HELLO.
     writeln!(control.get_mut(), "CRASH")?;
-    listener.set_nonblocking(true)?;
-    let deadline = Instant::now() + DEADLINE;
-    loop {
-        match listener.accept() {
-            Ok(_) => panic!("accepted renderer failure allowed a Runtime successor to connect"),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Err(error) => return Err(error.into()),
-        }
-        if owner.handle.as_ref().is_some_and(JoinHandle::is_finished) {
-            break;
-        }
-        if Instant::now() >= deadline {
-            return Err(
-                io::Error::other("original Runtime did not reach its terminal outcome").into(),
-            );
-        }
-        thread::yield_now();
-    }
+    wait_for_runtime_end(&listener, &owner)?;
     owner.join()?;
     assert!(
         readers_stopped,
@@ -126,11 +109,39 @@ fn exercise_renderer_failure(disconnect_ui: bool) -> TestResult {
     } else {
         assert!(
             terminal
-                .expect_err("UI disconnection stays observable")
+                .err()
+                .ok_or_else(|| io::Error::other("UI disconnection was not observable"))?
                 .to_string()
                 .contains("window command owner ended")
         );
     }
     router.shutdown()?;
+    Ok(())
+}
+
+fn wait_for_runtime_end(listener: &TcpListener, owner: &DirectPrimaryOwner) -> TestResult {
+    listener.set_nonblocking(true)?;
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        match listener.accept() {
+            Ok(_) => {
+                return Err(io::Error::other(
+                    "accepted renderer failure allowed a Runtime successor to connect",
+                )
+                .into());
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error.into()),
+        }
+        if owner.handle.as_ref().is_some_and(JoinHandle::is_finished) {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err(
+                io::Error::other("original Runtime did not reach its terminal outcome").into(),
+            );
+        }
+        thread::yield_now();
+    }
     Ok(())
 }

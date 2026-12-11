@@ -199,6 +199,15 @@ impl OriginalView {
             .is_some_and(|bridge| bridge.observe_capacity(outcome)))
     }
 
+    pub(super) fn try_attach_renderer_outcome(
+        &self,
+        pending: &mut Option<RendererBridgeOutcome>,
+    ) -> Result<bool, WvError> {
+        self.renderer_bridge()?
+            .ok_or_else(|| failure("selected outcome has no retained bridge"))?
+            .try_attach_outcome(pending)
+    }
+
     /// Acknowledging script installation creates no renderer readiness or
     /// permission to issue the first selected navigation.
     pub(super) fn preload_status(&self, now: Instant) -> InstallStatus {

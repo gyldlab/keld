@@ -4,7 +4,7 @@ use crate::WvError;
 
 pub(crate) mod queue;
 
-const MAX_LOCAL_CALL_RECORDS: usize = 64;
+pub(crate) const MAX_LOCAL_CALL_RECORDS: usize = 64;
 const MAX_LOCAL_CALL_BYTES: usize = 524_288;
 
 #[derive(Default)]
@@ -13,17 +13,6 @@ pub(crate) struct LocalCallBudget {
     bytes: usize,
 }
 impl LocalCallBudget {
-    /// Reserve the one cold backing in this same byte counter without taking a
-    /// call record. `Default/is_empty` and ordinary reserve/release stay unchanged.
-    pub(crate) fn with_fixed_storage(bytes: usize) -> Result<Self, WvError> {
-        if bytes > MAX_LOCAL_CALL_BYTES {
-            return Err(bridge_error(
-                "original call fixed storage exceeds its existing byte limit",
-            ));
-        }
-        Ok(Self { records: 0, bytes })
-    }
-
     /// Cold retained allocation in this same byte account. No active record
     /// may use this operation, and it never takes or releases a call slot.
     pub(crate) fn reserve_fixed_storage(&mut self, bytes: usize) -> Result<(), WvError> {

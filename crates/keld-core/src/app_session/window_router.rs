@@ -16,6 +16,8 @@ mod native_outcome;
 #[cfg(windows)]
 mod publication;
 #[cfg(windows)]
+mod renderer_route;
+#[cfg(windows)]
 pub(super) use publication::DesktopStartup;
 #[cfg(windows)]
 mod publication_turn;
@@ -63,6 +65,8 @@ pub(super) struct WindowSession {
     // The one subscription owner is this live link, not the window instances.
     subscribed: Option<WindowOwner>,
     #[cfg(windows)]
+    compat_subscribed: Option<WindowOwner>,
+    #[cfg(windows)]
     publication: publication_turn::WindowPublicationState,
 }
 impl WindowSession {
@@ -78,8 +82,30 @@ impl WindowSession {
             compat: None,
             subscribed: None,
             #[cfg(windows)]
+            compat_subscribed: None,
+            #[cfg(windows)]
             publication: publication_turn::WindowPublicationState::default(),
         }
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn with_dialog_test_registry(registry: WindowRegistry, owner: WindowOwner) -> Self {
+        let mut session = Self::new(true);
+        session.registry = registry;
+        session.subscribed = Some(owner);
+        session
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn retire_dialog_test_parent(
+        &mut self,
+        owner: WindowOwner,
+        window: keld_ipc::window::WindowRef,
+        correlation: CorrelationId,
+    ) -> Result<(), WindowError> {
+        self.registry
+            .destroy(owner, window, correlation, |_| {})
+            .map(|_| ())
     }
 
     #[cfg(windows)]
@@ -173,7 +199,11 @@ impl WindowSession {
 
     #[cfg(windows)]
     pub(super) fn close_native_view_offers(&mut self, window: keld_ipc::window::WindowRef) -> bool {
-        self.registry.close_native_view_offers(window)
+        let closed = self.registry.close_native_view_offers(window);
+        if closed && let Some(compat) = &self.compat {
+            compat.cancel_closed_native_preflight(window);
+        }
+        closed
     }
     #[cfg(windows)]
     pub(super) fn note_native_registration(
@@ -224,6 +254,7 @@ fn window_subscribe_refusal(
     channel: u16,
     primary: bool,
     has_registry: bool,
+    has_selected_compat: bool,
 ) -> Option<SubscribeRefusal> {
     let entry = keld_ipc::channel_table::CHANNEL_TABLE
         .iter()
@@ -237,8 +268,10 @@ fn window_subscribe_refusal(
         )
     });
     refusal.or_else(|| {
-        (channel != keld_ipc::channel_table::WINDOW.wire_id() || !has_registry)
-            .then_some(SubscribeRefusal::NotSubscribable)
+        let admitted = (channel == keld_ipc::channel_table::WINDOW.wire_id() && has_registry)
+            || (channel == keld_ipc::channel_table::COMPAT_CONTROL.wire_id()
+                && has_selected_compat);
+        (!admitted).then_some(SubscribeRefusal::NotSubscribable)
     })
 }
 fn owner(active: &ActivePrimaryGeneration) -> WindowOwner {
@@ -263,7 +296,7 @@ fn write_payload(
     failed: &mut Option<u32>,
 ) -> Result<(), HostAppError> {
     #[cfg(windows)]
-    let stream = active.legacy_writer_mut()?;
+    let stream = ActivePrimaryGeneration::legacy_writer_mut(active)?;
     #[cfg(not(windows))]
     let stream = &mut active.writer;
     write_frame(stream, kind, 0, channel, correlation, payload).map_err(|source| {
@@ -342,14 +375,16 @@ fn event(
     let mut scratch = [0_u8; WINDOW_PAYLOAD_STORAGE_BYTES];
     let bytes = keld_ipc::codec::encode_into(&fact, &mut scratch)
         .map_err(|source| app_ipc("window fact encode", &source))?;
-    write_payload(
+    let result = write_payload(
         active,
         FrameKind::Event,
         keld_ipc::channel_table::WINDOW.id(),
         CorrelationId(0),
         bytes,
         failed,
-    )
+    );
+    drop(fact);
+    result
 }
 #[cfg(any(not(windows), test))]
 fn owned_event(
@@ -501,10 +536,18 @@ impl PrimaryRouterHandle {
                 session.subscribed = None;
             }
             #[cfg(windows)]
+            if session.compat_subscribed == Some(retired) {
+                session.compat_subscribed = None;
+            }
+            #[cfg(windows)]
             if let Some(desktop) = session.desktop.as_mut() {
                 desktop.retire(retired);
             }
             session.registry.role_lost(retired, report_abandoned);
+            #[cfg(windows)]
+            if let Some(compat) = session.compat() {
+                compat.wake_renderer_progress();
+            }
         }
         Ok(())
     }
@@ -567,6 +610,7 @@ impl PrimaryRouterHandle {
                     channel,
                     caller.identity.is_primary(),
                     self.windows.is_some(),
+                    false,
                 ) {
                     return lifecycle_reply(
                         active,
@@ -857,7 +901,7 @@ impl PrimaryRouterHandle {
     /// The existing WV main-owner service invokes this before terminal physical
     /// release. Some is facade-only (GH-446's no-legacy-anchor factory); the
     /// permanent None renderer path does not reinterpret an anchor close.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(super) fn window_main_owner_stopping(&self, stopping: bool) -> Result<(), HostAppError> {
         if !stopping || self.windows.is_none() {
             return Ok(());

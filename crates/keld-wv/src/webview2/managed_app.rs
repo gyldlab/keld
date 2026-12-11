@@ -148,6 +148,16 @@ impl ManagedWindows {
     /// Parked answers remain owned until independent native retirement.
     pub(super) fn stop(&mut self, after_views_closed: impl FnOnce()) -> Result<(), WvError> {
         let candidate_drained = self.builder.retire_candidate_on_ui();
+        self.custody.park_terminal_views(
+            self.views.iter().map(|(id, native)| {
+                (
+                    native.window.id(),
+                    native.window.hwnd(),
+                    crate::WebviewId(*id),
+                )
+            }),
+            Instant::now(),
+        )?;
         let events = &self.events;
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         let test_control = self.test_control.as_ref();
@@ -216,8 +226,15 @@ impl ManagedWindows {
             AppWindowCommand::LoadOriginal {
                 context,
                 query,
+                admission,
                 role,
-            } => self.load_original(context, &query, role, terminated || terminal_intent),
+            } => self.load_original(
+                context,
+                &query,
+                admission,
+                role,
+                terminated || terminal_intent,
+            ),
             AppWindowCommand::CreateWindow {
                 build,
                 width,
@@ -283,13 +300,7 @@ impl ManagedWindows {
                 Ok(())
             }
             AppWindowCommand::SetFullScreen { view, full_screen } if !terminated => {
-                if let Some(native) = self.views.get(&view.0) {
-                    native
-                        .window
-                        .set_fullscreen(full_screen.then_some(Fullscreen::Borderless(None)));
-                } else {
-                    eprintln!("KELD_WV_STALE_FULLSCREEN view={}", view.0);
-                }
+                self.set_full_screen(view, full_screen);
                 Ok(())
             }
             AppWindowCommand::DestroyWindow { .. }
@@ -302,6 +313,16 @@ impl ManagedWindows {
                 // Root's existing terminal owner performs Stopping and arming.
                 Ok(())
             }
+        }
+    }
+
+    fn set_full_screen(&self, view: crate::WebviewId, full_screen: bool) {
+        if let Some(native) = self.views.get(&view.0) {
+            native
+                .window
+                .set_fullscreen(full_screen.then_some(Fullscreen::Borderless(None)));
+        } else {
+            eprintln!("KELD_WV_STALE_FULLSCREEN view={}", view.0);
         }
     }
 

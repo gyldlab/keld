@@ -82,7 +82,7 @@ fn another_root_or_invalid_record_refuses_before_native_capture_and_election() {
             source: &source,
         };
         let result = prepare_selected(
-            selected,
+            &selected,
             || panic!("foreign or invalid selection reached native capture"),
             |_| panic!("election must stay out of refused startup"),
         );
@@ -135,7 +135,7 @@ fn eof_beats_provisional_command_and_releases_its_real_winner() {
     let (send, _receive) = mpsc::channel();
     let result = prepare_if_running(&shutdown, || {
         let prepared = prepare_selected(
-            SelectedLaunch {
+            &SelectedLaunch {
                 root: &root,
                 entry,
                 name: "Exact",
@@ -215,7 +215,7 @@ fn app_session_binds_only_the_boot_selected_prepared_graph() {
         selected.declaration.expect("actual boot declaration").id(),
         "con.example"
     );
-    assert!(std::ptr::eq(selected.source, &source));
+    assert!(std::ptr::eq(selected.source, &raw const source));
     assert!(
         validated
             .launch_selection(&other, &root, entry, "Exact")

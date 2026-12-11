@@ -246,6 +246,7 @@ fn fact(fixture: &mut Fixture, expected: WindowEvent) -> TestResult {
         )
     );
     assert_eq!(decode::<WindowEvent>(&bytes)?, expected);
+    drop(expected);
     Ok(())
 }
 fn verdict(

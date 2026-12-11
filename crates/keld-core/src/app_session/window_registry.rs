@@ -20,6 +20,8 @@ use super::PrimaryLinkIdentity;
 #[cfg(windows)]
 mod native_scope;
 #[cfg(windows)]
+pub(super) use native_scope::{NativeDeliveryRoute, NativeRouteChange};
+#[cfg(windows)]
 mod original_load;
 #[cfg(windows)]
 mod publication;
@@ -373,7 +375,7 @@ impl WindowRegistry {
                 && matches!(entry.phase, Phase::Open(_) | Phase::ClosePending(_, _))
         }) {
             #[cfg(windows)]
-            native_scope::adopt_original_binding(entry, &original)?;
+            native_scope::adopt_original_binding(entry, original.as_ref())?;
             entry.adoptable = false;
             return Ok(CreateOutcome::Adopted(entry.window));
         }

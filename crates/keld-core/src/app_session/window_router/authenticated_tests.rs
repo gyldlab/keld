@@ -40,7 +40,7 @@ struct RoleProcess {
 impl RoleProcess {
     fn start() -> TestResult<Self> {
         #[cfg(windows)]
-        let _host_custody = keld_runtime::windows_job::install_host_death_job()?;
+        let host_custody = keld_runtime::windows_job::install_host_death_job()?;
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let script = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/app_session/window_router/fixtures/authenticated_window_role.ts");
@@ -52,7 +52,7 @@ impl RoleProcess {
         )?;
         Ok(Self {
             #[cfg(windows)]
-            _host_custody,
+            _host_custody: host_custody,
             supervisor,
             recovery,
             listener,
@@ -241,7 +241,7 @@ fn publish_built_while_writer_is_reserved(
 ) -> TestResult {
     let target = handle
         .current_primary_writer_target()?
-        .expect("live writer link");
+        .ok_or_else(|| std::io::Error::other("live writer link absent"))?;
     let occupied = handle.reserve_primary_value(
         target.caller(),
         Instant::now() + keld_ipc::APP_LINK_IO_DEADLINE,
@@ -251,20 +251,25 @@ fn publish_built_while_writer_is_reserved(
     handle
         .primary_writer_owner()?
         .observe_next_capacity_wait_for_test(observed);
+    let windows = handle
+        .windows
+        .as_ref()
+        .ok_or_else(|| std::io::Error::other("window owner absent"))?;
     thread::scope(|scope| -> TestResult {
         let publisher = scope.spawn(move || handle.window_native_event(built));
         let waited = waits_for_capacity.recv_timeout(BOUND);
         let transition_available = handle.shutdown.transition.try_lock().is_ok();
         let current_available = handle.current.try_lock().is_ok();
-        let registry_available = handle
-            .windows
-            .as_ref()
-            .expect("window owner")
-            .try_lock()
-            .is_ok();
+        let registry_available = windows.try_lock().is_ok();
         drop(occupied);
-        publisher.join().expect("bounded Window publisher joined")?;
-        waited.expect("native Window fact waited for the actual VALUE position");
+        publisher
+            .join()
+            .map_err(|_| std::io::Error::other("bounded Window publisher panicked"))??;
+        waited.map_err(|error| {
+            std::io::Error::other(format!(
+                "native Window fact did not wait for the actual VALUE position: {error}"
+            ))
+        })?;
         assert!(
             transition_available && current_available && registry_available,
             "writer capacity must be awaited outside transition, current and Registry guards"

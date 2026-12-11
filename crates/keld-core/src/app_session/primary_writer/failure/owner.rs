@@ -156,7 +156,7 @@ impl PrimaryRouterHandle {
         restart: impl FnOnce(u32),
         deny: impl FnOnce(),
     ) -> Result<Option<FailureDisposition>, String> {
-        let Some(failure) = failure.writer_failure.as_ref() else {
+        let Some(failure) = failure.writer_failure() else {
             return Ok(None);
         };
         let (target, owner, kind) = failure.parts();
@@ -230,7 +230,6 @@ impl PrimaryRouterHandle {
     }
 
     pub(in crate::app_session) fn clear_primary_writer_failure_guarded_for_bind(
-        &self,
         transition: &mut SessionTransition,
     ) {
         transition.failed_writer = None;

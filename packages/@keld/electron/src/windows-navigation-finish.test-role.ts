@@ -51,6 +51,12 @@ const current = (fact: Finish): boolean => {
 mock.module("../../api/src/app.ts", () => ({
   app: { isReady: () => true, whenReady: async () => {} },
   flushAppliedLastWindowClosedAfterDestroy: () => {},
+  materializeOriginalCompatFacade: (id: number, incarnation: bigint) => {
+    assert.equal(snapshots.get(id)?.window.incarnation, incarnation);
+  },
+  sendCurrentWindowEvent: () => {
+    throw new Error("unexpected compat send in finish-only fixture");
+  },
   getDispatchedPendingWindowCloses: () => [],
   getWindowSnapshots: () => [...snapshots.values()],
   getWindowSnapshot: (ref: WindowRef) => {

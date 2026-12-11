@@ -805,6 +805,58 @@ describe("LifecycleLink over a platform app-link host, one role process per case
     expect(report.get("dead-code")).toBe("KELD-IPC-005");
   }, 30_000);
 
+  for (const retainedReady of [false, true])
+    test(`coalesced HELLO${retainedReady ? "+EVENT" : ""}+bad frame preserves open and terminal order`, async () => {
+      const host = await start("events");
+      const frames = [encodeFrame(FrameKind.Hello, 0, 0, TOKEN)];
+      if (retainedReady)
+        frames.push(
+          encodeFrame(FrameKind.Event, LIFECYCLE_CHANNEL, 0, Uint8Array.of(0)),
+        );
+      frames.push(
+        encodeFrame(FrameKind.Grant, LIFECYCLE_CHANNEL, 0, new Uint8Array()),
+      );
+      const bytes = new Uint8Array(
+        frames.reduce((length, frame) => length + frame.length, 0),
+      );
+      let offset = 0;
+      for (const frame of frames) {
+        bytes.set(frame, offset);
+        offset += frame.length;
+      }
+      // One host write supplies the authentic HELLO and following bad frame.
+      // No reported("connected") barrier may hide the early receive ordering.
+      await host.hello(bytes);
+      const report = await host.finish();
+      expect(report.get("connected")).toBe("true");
+      expect(report.get("ready")).toBe(retainedReady ? "true" : undefined);
+      expect(report.get("dead-code")).toBe("KELD-IPC-005");
+      const order = [...report.keys()];
+      expect(order.indexOf("connected")).toBeLessThan(order.indexOf("dead"));
+      if (retainedReady)
+        expect(order.indexOf("ready")).toBeLessThan(order.indexOf("dead"));
+    }, 30_000);
+
+  test("coalesced invalid HELLO+EVENT remains a startup refusal", async () => {
+    const host = await start("connect");
+    const hello = encodeFrame(FrameKind.Hello, 0, 0, new Uint8Array(32));
+    const ready = encodeFrame(
+      FrameKind.Event,
+      LIFECYCLE_CHANNEL,
+      0,
+      Uint8Array.of(0),
+    );
+    const bytes = new Uint8Array(hello.length + ready.length);
+    bytes.set(hello);
+    bytes.set(ready, hello.length);
+    await host.hello(bytes);
+    const report = await host.finish();
+    expect(report.get("connect-resolved")).toBe("false");
+    expect(report.get("connect-code")).toBe("KELD-IPC-007");
+    expect(report.get("ready")).toBeUndefined();
+    expect(report.get("dead")).toBeUndefined();
+  }, 30_000);
+
   test("a frame that stalls after its first byte ends the link with KELD-IPC-006", async () => {
     const host = await start("events");
     await host.hello();

@@ -6,6 +6,8 @@ import {
   ECHO_CHANNEL,
   LIFECYCLE_CHANNEL,
   DIALOG_CHANNEL,
+  WINDOW_CHANNEL,
+  COMPAT_CONTROL_CHANNEL,
   runtimeProcessFactsSelected,
 } from "../../../../../../packages/@keld/kipc/src/transport.ts";
 import {
@@ -19,6 +21,27 @@ import {
   decodeEchoResponse,
 } from "../../../../../keld-cli/templates/hello/src/kipc.ts";
 
+import {
+  encodeWindowRequest,
+  decodeWindowResponse,
+  type WindowRequest,
+} from "../../../../../../packages/@keld/api/src/window-codec.ts";
+
+import {
+  encodeCompatControlRequest,
+  decodeCompatControlResponse,
+} from "../../../../../../packages/@keld/kipc/src/compat-control.generated.ts";
+import { encodeEndpointArguments } from "../../../../../../packages/@keld/kipc/src/endpoint-value-codec.ts";
+
+declare const __KELD_CORE_ROUTE_ACCEPTANCE__: boolean;
+declare const __KELD_CORE_ROUNDTRIP_ACCEPTANCE__: boolean;
+const roundtripAcceptance =
+  typeof __KELD_CORE_ROUNDTRIP_ACCEPTANCE__ !== "undefined" &&
+  __KELD_CORE_ROUNDTRIP_ACCEPTANCE__;
+const routeAcceptance =
+  typeof __KELD_CORE_ROUTE_ACCEPTANCE__ !== "undefined" &&
+  __KELD_CORE_ROUTE_ACCEPTANCE__;
+
 const control = createConnection({
   host: "127.0.0.1",
   port: Number(process.argv[2]),
@@ -30,7 +53,12 @@ await new Promise<void>((resolve, reject) => {
 const lines = createInterface({ input: control });
 const link = await WorkerLink.open({
   link: process.env.KELD_APP_LINK!,
-  receive: { eventChannels: [LIFECYCLE_CHANNEL], callReceivers: [] },
+  receive: {
+    eventChannels: routeAcceptance
+      ? [LIFECYCLE_CHANNEL, WINDOW_CHANNEL, COMPAT_CONTROL_CHANNEL]
+      : [LIFECYCLE_CHANNEL],
+    callReceivers: [],
+  },
 });
 if (runtimeProcessFactsSelected) {
   decodeRuntimeInitialized(
@@ -41,10 +69,65 @@ if (runtimeProcessFactsSelected) {
     ),
   );
 }
+const roundtrip = roundtripAcceptance
+  ? (await import("./core_original_roundtrip_main.ts")).attachRoundtrip(link)
+  : undefined;
 control.write("BOUND\n");
 for await (const command of lines) {
   if (command === "CRASH") process.exit(17);
-  if (command === "ECHO") {
+  if (
+    routeAcceptance &&
+    (command === "SUBSCRIBE_WINDOW" || command === "SUBSCRIBE_COMPAT")
+  ) {
+    const channel =
+      command === "SUBSCRIBE_WINDOW" ? WINDOW_CHANNEL : COMPAT_CONTROL_CHANNEL;
+    const reply = await link.call(
+      LIFECYCLE_CHANNEL,
+      Uint8Array.of(1, channel),
+      5000,
+    );
+    if (reply.length !== 1 || reply[0] !== 1)
+      throw new Error("unexpected unit Subscribed receipt");
+    control.write(`${command}-OK\n`);
+  } else if (routeAcceptance && command.startsWith("ROUTE_WINDOW ")) {
+    const value = JSON.parse(command.slice("ROUTE_WINDOW ".length));
+    if (value.window)
+      value.window.incarnation = BigInt(value.window.incarnation);
+    if (value.variant === "LoadUrl") roundtrip?.expectUrl(value.uri);
+    const reply = decodeWindowResponse(
+      await link.call(
+        WINDOW_CHANNEL,
+        encodeWindowRequest(value as WindowRequest),
+        35000,
+      ),
+    );
+    if (reply.variant === "Created") roundtrip?.expectWindow(reply.window);
+    control.write(
+      `ROUTE_WINDOW ${JSON.stringify(reply, (_key, item) =>
+        typeof item === "bigint" ? item.toString() : item,
+      )}\n`,
+    );
+  } else if (routeAcceptance && command.startsWith("ROUTE_DELIVER ")) {
+    const value = JSON.parse(command.slice("ROUTE_DELIVER ".length));
+    const reply = decodeCompatControlResponse(
+      await link.call(
+        COMPAT_CONTROL_CHANNEL,
+        encodeCompatControlRequest({
+          variant: "DeliverToOriginalDocument",
+          webview: value.webview,
+          navigation: value.navigation,
+          topic: "nativeProbe",
+          payload: encodeEndpointArguments(["actual-native-event"]),
+        }),
+        35000,
+      ),
+    );
+    control.write("ROUTE_DELIVER " + JSON.stringify(reply) + "\n");
+  } else if (roundtrip && command === "ROUTE_ROUNDTRIP_REPORT") {
+    control.write(
+      "ROUTE_ROUNDTRIP " + JSON.stringify(await roundtrip.report()) + "\n",
+    );
+  } else if (command === "ECHO") {
     const response = decodeEchoResponse(
       await link.call(
         ECHO_CHANNEL,

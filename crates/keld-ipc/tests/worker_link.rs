@@ -2669,3 +2669,261 @@ fn source_earlier_reply_applied_survives_later_bad_fact_in_fenced_drain() {
         ],
     );
 }
+
+#[test]
+fn compat_two_data_cannot_occupy_the_same_role_share() {
+    let (mut stream, role) = start("compat-two-data");
+    long_reads(&stream);
+    let call = read_call_named(&mut stream, "compat-two-data");
+    // Independent literal from GH540 §4.7: valid RendererMessage(1,2,3,...).
+    let first = [
+        0, 1, 2, 3, 9, b'f', b'i', b'l', b'e', b':', b'/', b'/', b'/', b'a', 4, b'n', b'u', b'l',
+        b'l', 1, b'x', 3, 0, 1, 255,
+    ];
+    let mut second = first;
+    second[3] = 4;
+    let channel = keld_ipc::channel_table::COMPAT_CONTROL.id();
+    host_write(
+        &mut stream,
+        FrameKind::Event,
+        channel,
+        CorrelationId(0),
+        &first,
+    );
+    host_write(
+        &mut stream,
+        FrameKind::Event,
+        channel,
+        CorrelationId(0),
+        &second,
+    );
+    // Existing buggy Worker accepts both and resolves this call; a correct one
+    // retires before the reply can turn the over-credit admission into success.
+    let _ = write_frame(
+        &mut stream,
+        FrameKind::Reply,
+        0,
+        call.channel,
+        call.corr,
+        b"unexpected",
+    );
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("compat-credit-code", "KELD-IPC-026"),
+            ("compat-credit-returned", "false"),
+            ("compat-delivered", "1"),
+        ],
+    );
+}
+
+#[test]
+fn compat_data_and_four_retirements_share_one_fifo() {
+    let (mut stream, role) = start("compat-mixed");
+    long_reads(&stream);
+    let call = read_call_named(&mut stream, "compat-mixed");
+    let channel = keld_ipc::channel_table::COMPAT_CONTROL.id();
+    let data = [
+        0, 1, 2, 3, 9, b'f', b'i', b'l', b'e', b':', b'/', b'/', b'/', b'a', 4, b'n', b'u', b'l',
+        b'l', 1, b'x', 3, 0, 1, 255,
+    ];
+    host_write(
+        &mut stream,
+        FrameKind::Event,
+        channel,
+        CorrelationId(0),
+        &data,
+    );
+    for view in 1..=4 {
+        host_write(
+            &mut stream,
+            FrameKind::Event,
+            channel,
+            CorrelationId(0),
+            &[1, view, 1],
+        );
+    }
+    host_reply(&mut stream, call, b"ok");
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("compat-control-reply", "ok"),
+            ("compat-variants", "0,1,1,1,1"),
+        ],
+    );
+}
+
+#[test]
+fn compat_fifth_control_cannot_exceed_role_share() {
+    let (mut stream, role) = start("compat-controls");
+    long_reads(&stream);
+    let call = read_call_named(&mut stream, "compat-controls");
+    let channel = keld_ipc::channel_table::COMPAT_CONTROL.id();
+    for view in 1..=5 {
+        host_write(
+            &mut stream,
+            FrameKind::Event,
+            channel,
+            CorrelationId(0),
+            &[1, view, 1],
+        );
+    }
+    let _ = write_frame(
+        &mut stream,
+        FrameKind::Reply,
+        0,
+        call.channel,
+        call.corr,
+        b"unexpected",
+    );
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("compat-control-code", "KELD-IPC-026"),
+            ("compat-control-returned", "false"),
+            ("compat-variants", "1,1,1,1"),
+        ],
+    );
+}
+
+fn compat_half_release(scenario: &str) {
+    let (mut stream, role) = start(scenario);
+    long_reads(&stream);
+    let call = read_call_named(&mut stream, "compat-half-start");
+    let channel = keld_ipc::channel_table::COMPAT_CONTROL.id();
+    let data = [
+        0, 1, 2, 3, 9, b'f', b'i', b'l', b'e', b':', b'/', b'/', b'/', b'a', 4, b'n', b'u', b'l',
+        b'l', 1, b'x', 3, 0, 1, 255,
+    ];
+    host_write(
+        &mut stream,
+        FrameKind::Event,
+        channel,
+        CorrelationId(0),
+        &data,
+    );
+    host_reply(&mut stream, call, b"ok");
+    let next = read_call_named(&mut stream, "compat-half-next");
+    host_write(
+        &mut stream,
+        FrameKind::Event,
+        channel,
+        CorrelationId(0),
+        &data,
+    );
+    let _ = write_frame(
+        &mut stream,
+        FrameKind::Reply,
+        0,
+        next.channel,
+        next.corr,
+        b"unexpected",
+    );
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("compat-first", "ok"),
+            ("compat-half-code", "KELD-IPC-026"),
+            ("compat-half-returned", "false"),
+            ("compat-delivered", "1"),
+        ],
+    );
+}
+
+#[test]
+fn compat_byte_release_alone_cannot_return_physical_credit_across_wrap() {
+    compat_half_release("compat-half-bytes");
+}
+
+#[test]
+fn compat_record_release_alone_cannot_return_physical_credit_across_wrap() {
+    compat_half_release("compat-half-records");
+}
+
+#[test]
+fn compat_wrong_reply_operation_cannot_consume_the_pending_call() {
+    let (mut stream, role) = start("compat-wrong-operation");
+    long_reads(&stream);
+    let (call, request) = read_call(&mut stream);
+    assert_eq!(request, [2, 1, 2, 3, 0]);
+    host_reply(&mut stream, call, &[0, 0]); // Deliver::Consumed cannot answer ReleaseConsumed.
+    let _ = write_frame(
+        &mut stream,
+        FrameKind::Reply,
+        0,
+        call.channel,
+        call.corr,
+        &[1],
+    );
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("compat-operation-code", "KELD-IPC-022"),
+            ("compat-operation-returned", "false"),
+            ("compat-operation-cause-005", "true"),
+        ],
+    );
+}
+
+#[test]
+fn compat_malformed_event_never_reaches_a_raw_listener_without_an_applier() {
+    let (mut stream, role) = start("compat-malformed");
+    long_reads(&stream);
+    let call = read_call_named(&mut stream, "compat-malformed");
+    host_write(
+        &mut stream,
+        FrameKind::Event,
+        keld_ipc::channel_table::COMPAT_CONTROL.id(),
+        CorrelationId(0),
+        &[1, 0, 2],
+    );
+    let _ = write_frame(
+        &mut stream,
+        FrameKind::Reply,
+        0,
+        call.channel,
+        call.corr,
+        b"unexpected",
+    );
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("compat-malformed-code", "KELD-IPC-022"),
+            ("compat-malformed-returned", "false"),
+            ("compat-delivered", "0"),
+        ],
+    );
+}
+
+#[test]
+fn compat_selected_reader_preserves_an_ordinary_sixteen_mib_frame() {
+    let (mut stream, role) = start("compat-ordinary-max");
+    long_reads(&stream);
+    let call = read_call_named(&mut stream, "compat-ordinary-max");
+    let body = vec![0x5a; 16_777_216];
+    host_write(
+        &mut stream,
+        FrameKind::Event,
+        keld_ipc::channel_table::WINDOW.id(),
+        CorrelationId(0),
+        &body,
+    );
+    host_reply(&mut stream, call, b"ok");
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("ordinary-reply", "ok"),
+            ("ordinary-bytes", "16777216"),
+            ("ordinary-first", "90"),
+            ("ordinary-last", "90"),
+            ("ordinary-delivered", "1"),
+        ],
+    );
+}

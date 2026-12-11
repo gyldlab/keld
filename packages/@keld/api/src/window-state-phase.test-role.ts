@@ -197,38 +197,140 @@ if (mode === "native-primitives") {
   process.exit(0);
 }
 if (mode === "view-custody") {
+  const assert: typeof import("node:assert/strict") = (
+    await import("node:assert/strict")
+  ).default;
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { freshWin32AppLinkPipe } =
+    await import("../../kipc/test/app-link-host.ts");
+  const { openWorkerLinkForTest } =
+    await import("../../kipc/src/test-hooks.ts");
+  const {
+    DrainSignal,
+    FrameKind,
+    FrameReader,
+    HANDSHAKE_CHANNEL,
+    WriteQueue,
+    withIoDeadline,
+    WORKER_LINK_TEST_WORDS,
+  } = await import("@keld/kipc");
   const nativeUint8 = Uint8Array;
+  const nativeUint16 = Uint16Array;
   const nativeInt32 = Int32Array;
-  const sab = new SharedArrayBuffer(64 + 4096 + 65536);
-  globalThis.Uint8Array = new Proxy(nativeUint8, {
-    construct(target, args, newTarget) {
-      if (args[0] === sab) hits += 1;
-      return Reflect.construct(target, args, newTarget);
+  const root = mkdtempSync(join(tmpdir(), "keld-view-custody-"));
+  const endpoint =
+    process.platform === "win32"
+      ? freshWin32AppLinkPipe()
+      : join(root, "app.sock");
+  const reader = new FrameReader();
+  const drain = new DrainSignal();
+  let peer: Bun.Socket<undefined> | undefined;
+  let writer: InstanceType<typeof WriteQueue> | undefined;
+  const server = Bun.listen<undefined>({
+    unix: endpoint,
+    socket: {
+      binaryType: "uint8array",
+      open(socket) {
+        peer = socket;
+        writer = new WriteQueue(socket, drain);
+      },
+      data(_socket, data) {
+        reader.push(data);
+      },
+      drain() {
+        drain.fire();
+      },
+      close() {
+        reader.end(new Error("view-custody peer closed"));
+      },
+      error(_socket, error) {
+        reader.fail(error);
+      },
     },
   });
-  globalThis.Int32Array = new Proxy(nativeInt32, {
-    construct(target, args, newTarget) {
-      if (args[0] === sab) hits += 1;
-      return Reflect.construct(target, args, newTarget);
-    },
-  });
-  // Only the real constructor's view ownership is exercised. The inert worker
-  // supplies registration, and is never claimed as Worker/process acceptance.
-  const Constructor = WorkerLink as unknown as new (
-    ...args: unknown[]
-  ) => WorkerLink;
-  const owned = new Constructor(
-    sab,
-    { replyBytes: 4096, ringBytes: 65536, ringRecords: 2, table: undefined },
-    { on() {} },
-    undefined,
-    undefined,
+  const hello = (async () => {
+    const frame = await withIoDeadline(reader.readFrame());
+    assert.equal(frame.header.kind, FrameKind.Hello);
+    assert.deepEqual([...frame.payload], new Array(32).fill(0x72));
+    await writer!.writeFrame(
+      FrameKind.Hello,
+      0,
+      HANDSHAKE_CHANNEL,
+      0,
+      frame.payload,
+    );
+  })();
+  const words = new nativeInt32(
+    new SharedArrayBuffer(4 * WORKER_LINK_TEST_WORDS.LENGTH),
   );
-  globalThis.Uint8Array = nativeUint8;
-  globalThis.Int32Array = nativeInt32;
-  if (hits !== 0 || owned.stateFactCapacity !== 2)
-    throw new Error(`private shared views escaped: ${hits}`);
-  console.log(JSON.stringify({ mode, hits, variant: "Created" }));
+  let workerExited: () => void = () => {};
+  const exited = new Promise<void>((resolve) => {
+    workerExited = resolve;
+  });
+  let owned: WorkerLink | undefined;
+  process.env.KELD_KIPC_TEST_HOOKS = "1";
+  try {
+    // Production owns every shared-memory region and its alignment. Poison only
+    // after that allocation, before the real WorkerLink constructs its views.
+    const opened = await openWorkerLinkForTest(
+      {
+        link: endpoint + "#" + "72".repeat(32),
+        receive: { eventChannels: [], callReceivers: [] },
+        replyBytes: 4096,
+        ringBytes: 65536,
+        ringRecords: 2,
+      },
+      {
+        words,
+        beforeWorkerSpawn() {
+          globalThis.Uint8Array = new Proxy(nativeUint8, {
+            construct(target, args, newTarget) {
+              if (args[0] instanceof SharedArrayBuffer) hits += 1;
+              return Reflect.construct(target, args, newTarget);
+            },
+          });
+          globalThis.Uint16Array = new Proxy(nativeUint16, {
+            construct(target, args, newTarget) {
+              if (args[0] instanceof SharedArrayBuffer) hits += 1;
+              return Reflect.construct(target, args, newTarget);
+            },
+          });
+          globalThis.Int32Array = new Proxy(nativeInt32, {
+            construct(target, args, newTarget) {
+              if (args[0] instanceof SharedArrayBuffer) hits += 1;
+              return Reflect.construct(target, args, newTarget);
+            },
+          });
+        },
+        onWorkerExit() {
+          workerExited();
+        },
+      },
+    );
+    owned = opened.link;
+    await hello;
+    assert.equal(
+      hits,
+      0,
+      "private shared views escaped through application constructors",
+    );
+    assert.equal(owned.stateFactCapacity, 2);
+    console.log(JSON.stringify({ mode, hits, variant: "Created" }));
+  } finally {
+    globalThis.Uint8Array = nativeUint8;
+    globalThis.Uint16Array = nativeUint16;
+    globalThis.Int32Array = nativeInt32;
+    owned?.close();
+    try {
+      if (owned) await withIoDeadline(exited);
+    } finally {
+      peer?.end();
+      server.stop(true);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
   process.exit(0);
 }
 if (

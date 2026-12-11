@@ -15,6 +15,8 @@ import {
   isCurrentUnitPinchFinish,
   isWindowsOriginalUnitPinchSelected,
   onWindowFactApplied,
+  materializeOriginalCompatFacade,
+  sendCurrentWindowEvent,
 } from "@keld/api/internal/app";
 import type {
   Rect,
@@ -36,6 +38,7 @@ import {
   stateWeakMapGet,
   stateWeakMapSet,
 } from "@keld/kipc";
+import { encodeEndpointArguments } from "@keld/kipc/endpoint-value-codec";
 import { emitNativeAppEvent } from "./app.ts";
 import { UnsupportedMemberError } from "./unsupported.ts";
 
@@ -94,6 +97,7 @@ export interface WebContentsEventMap {
 
 /** Public content lifetime surface; the Host alone owns native release. */
 export interface WebContents {
+  send(channel: string, ...args: unknown[]): void;
   isDestroyed(): boolean;
   /** Acknowledge the unit pinch policy already observed for this Windows load. */
   setVisualZoomLevelLimits?(
@@ -254,6 +258,16 @@ class BrowserWindowWebContents extends EventEmitter {
     );
   }
 
+  send(channel: string, ...args: unknown[]): void {
+    if (this.#destroyed)
+      throw new Error("KELD-COMPAT-011: Object has been destroyed");
+    const payload = encodeEndpointArguments(args);
+    void sendCurrentWindowEvent(this.#windowRef(), channel, payload).catch(
+      (error: unknown) =>
+        reportNativeCallbackError("KELD webContents.send failed:", error),
+    );
+  }
+
   isDestroyed(): boolean {
     return this.#destroyed;
   }
@@ -318,9 +332,21 @@ function releaseContentsAfterHostDestroyed(
 
 /** Internal dialog parent extraction; deliberately absent from the package index. */
 export let readDialogParentRef: (candidate: unknown) => WindowRef;
+/** @internal Captured before user code; reads only this private registry. */
+export let captureOriginalContents: (
+  ref: Readonly<WindowRef>,
+) => WebContents | undefined;
 
 export class BrowserWindow extends EventEmitter {
   static {
+    captureOriginalContents = (ref) => {
+      const window = stateMapGet(windows, ref.id);
+      return window &&
+        window.#ref.incarnation === ref.incarnation &&
+        !window.#destroyed
+        ? window.#contents
+        : undefined;
+    };
     readDialogParentRef = (candidate: unknown): WindowRef => {
       if (
         (typeof candidate !== "object" && typeof candidate !== "function") ||
@@ -409,6 +435,10 @@ export class BrowserWindow extends EventEmitter {
           previous.#ref.incarnation === ref.incarnation &&
           !previous.isDestroyed()
         ) {
+          materializeOriginalCompatFacade(
+            previous.#ref.id,
+            previous.#ref.incarnation,
+          );
           previous.#publishCreation();
           return previous;
         }
@@ -440,6 +470,7 @@ export class BrowserWindow extends EventEmitter {
       this.#recovered = replayed !== undefined || adopted;
       stateMapSet(windows, ref.id, this);
       published = true;
+      materializeOriginalCompatFacade(ref.id, ref.incarnation);
       if (replayed === undefined) this.#publishCreation();
     } catch (error) {
       if (created && !published && !stateMapHas(windows, created.id)) {

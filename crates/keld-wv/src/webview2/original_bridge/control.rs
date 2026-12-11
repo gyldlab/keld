@@ -8,6 +8,61 @@ use crate::renderer_bridge::{NativeControlReservation, RendererRoleWitness};
 use crate::renderer_contract::CheckedNativeDocumentLease;
 use crate::wv_link::HostRendererMessage;
 
+/// One existing native position; startup and route controls cannot overlap.
+pub(super) enum NativeOperation {
+    Startup(StartupControl),
+    Route(super::route::RouteControl),
+    Event(Option<super::event::NativeEvent>),
+    Call(super::calls::CallPublication),
+    SendResult(super::calls::SendPublication),
+}
+
+impl NativeOperation {
+    pub(super) fn dispose_if_quiescent(&mut self) -> Action {
+        match self {
+            Self::Startup(control) => control.dispose_if_quiescent(),
+            Self::Route(control) => control.dispose_if_quiescent(),
+            Self::Call(call) => call.dispose_if_quiescent(),
+            Self::SendResult(result) => result.dispose_if_quiescent(),
+            Self::Event(_) => Action::Keep,
+        }
+    }
+
+    pub(super) fn retire(&mut self, bridge: &OriginalBridge) -> Result<Action, WvError> {
+        if matches!(self, Self::Event(_)) {
+            self.drive(bridge)
+        } else {
+            Ok(self.dispose_if_quiescent())
+        }
+    }
+
+    pub(super) fn drive(&mut self, bridge: &OriginalBridge) -> Result<Action, WvError> {
+        match self {
+            Self::Startup(control) => control.drive(bridge),
+            Self::Route(control) => control.drive(bridge),
+            Self::Call(call) => call.drive(bridge),
+            Self::SendResult(result) => result.drive(bridge),
+            Self::Event(slot) => {
+                let event = slot
+                    .as_mut()
+                    .ok_or_else(|| failure("current DATA lost its original body"))?;
+                event.drive(bridge)?;
+                let mut state = bridge
+                    .state
+                    .try_borrow_mut()
+                    .map_err(|_| failure("DATA parking met retained binding state"))?;
+                if state.pending_event.is_some() {
+                    return Err(failure("second native DATA cannot replace the original"));
+                }
+                // Move the same original body after the native turn. Its charge
+                // remains held, while subsequent CONTROL can use current.
+                state.pending_event = slot.take();
+                Ok(Action::Dispose)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum StartupKind {
     Bound(BoundEntry),
@@ -158,9 +213,10 @@ impl OriginalBridge {
             if self.retired.get() {
                 self.clear_closed_registrations();
                 if !self.current.is_empty() {
-                    self.current
-                        .drive(|control| Ok(control.dispose_if_quiescent()))?;
+                    self.current.drive(|control| control.retire(self))?;
                 }
+                self.flush_pending_event()?;
+                self.service_calls_on_ui()?;
                 return Ok(());
             }
             if self.faulted.get() {
@@ -168,9 +224,13 @@ impl OriginalBridge {
             }
             self.synchronize_commit()?;
             self.flush_registration()?;
+            self.flush_pending_event()?;
+            self.service_calls_on_ui()?;
             self.stage_control()?;
-            if !self.current.is_empty() {
-                self.current.drive(|control| control.drive(self))?;
+            self.stage_call_publication()?;
+            if !self.current.is_empty() && self.current.drive(|control| control.drive(self))? {
+                // Actual disposal opens the same position for a retained Host outcome.
+                self.wake();
             }
             Ok(())
         })();
@@ -243,7 +303,7 @@ impl OriginalBridge {
             prepared: None,
             charge: Some(charge),
         });
-        if !self.current.attach(&mut pending, |value| value) {
+        if !self.current.attach(&mut pending, NativeOperation::Startup) {
             return Err(failure("startup control position became occupied"));
         }
         Ok(())

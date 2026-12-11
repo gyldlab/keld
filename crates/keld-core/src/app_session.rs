@@ -168,7 +168,11 @@ use keld_ipc::{
 };
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 use keld_native::auth::AuthConfiguration;
-#[cfg(all(test, target_os = "macos", not(keld_core_native_renderer_main)))]
+#[cfg(all(
+    test,
+    target_os = "macos",
+    not(all(keld_core_native_renderer_main, target_os = "macos"))
+))]
 use keld_native::fs::FsResponse;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use keld_native::fs::{FS_CHANNEL, FsBroker, FsPrepareError, FsRequest};
@@ -732,7 +736,7 @@ impl FsDispatchSession {
     }
 
     #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn admit(self: &Arc<Self>) -> Result<Option<FsInFlight>, HostAppError> {
         self.admit_with_pending(None)
     }
@@ -889,7 +893,7 @@ impl FsDispatchSession {
     }
 
     #[cfg(test)]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn observe_next_drain_wait(&self, observer: SyncSender<()>) {
         *self
             .drain_wait_observer
@@ -901,7 +905,7 @@ impl FsDispatchSession {
     /// releases the generation lock and before its lease drops, until the
     /// test resumes it.
     #[cfg(test)]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn hold_next_terminal_write(&self, written: SyncSender<()>, resume: Receiver<()>) {
         *self
             .terminal_write_hold
@@ -1509,7 +1513,7 @@ struct RetainedWindowsSession {
     _engine: WebView2Engine,
     _started: Option<RetainedWindowsStartedSession>,
     _families: keld_runtime::windows_job::WindowsPrimaryFamilies,
-    _instance_lease: Option<keld_update::WindowsInstanceLeaseFile>,
+    instance_lease: Option<keld_update::WindowsInstanceLeaseFile>,
     installed_package: Option<Box<keld_update::ActivePackageSelection>>,
     guard: Option<GuardSnapshot>,
 }
@@ -2272,57 +2276,7 @@ pub fn run_guarded(
     }
     #[cfg(windows)]
     {
-        let ValidatedBootSelection {
-            schema,
-            app,
-            permissions_file,
-            permissions_digest,
-        } = boot;
-        let display_path = app.root.join(PERMISSIONS_FILE);
-        let verified = load_verified_manifest(permissions_file, display_path, permissions_digest)
-            .map_err(HostAppError::manifest)?;
-        let (profile, original_source) = match &app.mode {
-            WindowsBootMode::DevelopmentGraph(selection) => {
-                let (profile, policy) =
-                    profile_preflight::validate_windows_graph_preflight(schema, &verified)?;
-                let source = original_webapp::PreparedOriginalSource::prepare(
-                    Arc::clone(&selection.graph),
-                    policy,
-                    selection.application_name_for_user_agent.clone(),
-                )?;
-                (profile, Some(Arc::new(source)))
-            }
-            WindowsBootMode::DevStage | WindowsBootMode::Installed { .. } => (
-                profile_preflight::validate_profile(schema, &verified, false)?,
-                None,
-            ),
-        };
-        if matches!(&app.mode, WindowsBootMode::Installed { .. })
-            && profile == keld_guard::ProfileState::Legacy
-        {
-            return Err(HostAppError::new("KELD-CORE-034", "installed profile", "Legacy is unavailable for direct installed boot", "Use an explicitly declared development profile or a qualified installed Strict profile.").into());
-        }
-        profile_preflight::disclose_profile(profile, false)?;
-        let guard_snapshot = GuardSnapshot::prepare_uncontained(verified, profile)
-            .map_err(|source| HostAppError::fs_prepare(&source))?;
-        // The selected launch must have its entire verified provider and UI
-        // route before the public no-flag entry may dispatch it.
-        if matches!(&app.mode, WindowsBootMode::DevelopmentGraph(_)) {
-            return Err(windows_graph_view_error().into());
-        }
-        let mut retained = None;
-        let result = run_app_direct(
-            app,
-            Some(&guard_snapshot),
-            original_source,
-            pre_init_terminal,
-            host_death_job,
-            &mut retained,
-        );
-        if let Some(session) = retained.as_mut() {
-            session.guard = Some(guard_snapshot);
-        }
-        result.map_err(|error| HostRunFailure { error, retained })
+        run_guarded_windows(boot, pre_init_terminal, host_death_job)
     }
     #[cfg(target_os = "macos")]
     {
@@ -2365,6 +2319,65 @@ pub fn run_guarded(
             GuardSnapshot::prepare(verified).map_err(|source| HostAppError::fs_prepare(&source))?;
         run_app_direct(app, Some(&guard_snapshot)).map_err(HostRunFailure::from)
     }
+}
+
+#[cfg(windows)]
+fn run_guarded_windows(
+    boot: ValidatedBootSelection,
+    pre_init_terminal: fn(&HostAppError) -> !,
+    host_death_job: &keld_runtime::windows_job::WindowsHostDeathJob,
+) -> Result<(), HostRunFailure> {
+    let ValidatedBootSelection {
+        schema,
+        app,
+        permissions_file,
+        permissions_digest,
+    } = boot;
+    let display_path = app.root.join(PERMISSIONS_FILE);
+    let verified = load_verified_manifest(permissions_file, display_path, permissions_digest)
+        .map_err(HostAppError::manifest)?;
+    let (profile, original_source) = match &app.mode {
+        WindowsBootMode::DevelopmentGraph(selection) => {
+            let (profile, policy) =
+                profile_preflight::validate_windows_graph_preflight(schema, &verified)?;
+            let source = original_webapp::PreparedOriginalSource::prepare(
+                Arc::clone(&selection.graph),
+                policy,
+                selection.application_name_for_user_agent.clone(),
+            )?;
+            (profile, Some(Arc::new(source)))
+        }
+        WindowsBootMode::DevStage | WindowsBootMode::Installed { .. } => (
+            profile_preflight::validate_profile(schema, &verified, false)?,
+            None,
+        ),
+    };
+    if matches!(&app.mode, WindowsBootMode::Installed { .. })
+        && profile == keld_guard::ProfileState::Legacy
+    {
+        return Err(HostAppError::new("KELD-CORE-034", "installed profile", "Legacy is unavailable for direct installed boot", "Use an explicitly declared development profile or a qualified installed Strict profile.").into());
+    }
+    profile_preflight::disclose_profile(profile, false)?;
+    let guard_snapshot = GuardSnapshot::prepare_uncontained(verified, profile)
+        .map_err(|source| HostAppError::fs_prepare(&source))?;
+    // The selected launch must have its entire verified provider and UI
+    // route before the public no-flag entry may dispatch it.
+    if matches!(&app.mode, WindowsBootMode::DevelopmentGraph(_)) {
+        return Err(windows_graph_view_error().into());
+    }
+    let mut retained = None;
+    let result = run_app_direct(
+        app,
+        Some(&guard_snapshot),
+        original_source,
+        pre_init_terminal,
+        host_death_job,
+        &mut retained,
+    );
+    if let Some(session) = retained.as_mut() {
+        session.guard = Some(guard_snapshot);
+    }
+    result.map_err(|error| HostRunFailure { error, retained })
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -2610,26 +2623,26 @@ impl SessionShutdownState {
     }
 
     #[cfg(all(test, target_os = "macos"))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn claim_lifecycle_quit(&self) -> bool {
         self.claim(SESSION_LIFECYCLE_QUIT)
     }
 
     #[cfg(any(target_os = "linux", test))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn claim_cli_lease_lost(&self) -> bool {
         self.claim(SESSION_CLI_LEASE_LOST)
     }
 
     #[cfg(any(target_os = "linux", test))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn claim(&self, cause: u8) -> bool {
         let _transition = self.transition_guard();
         self.claim_guarded(cause)
     }
 
     #[cfg(any(target_os = "linux", windows, test))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn claim_guarded(&self, cause: u8) -> bool {
         self.reserve_guarded(cause) && self.accept_reserved_guarded(cause)
     }
@@ -3906,6 +3919,32 @@ fn run_app_direct(
     #[cfg(windows)] host_death_job: &keld_runtime::windows_job::WindowsHostDeathJob,
     #[cfg(windows)] retained: &mut Option<Box<RetainedWindowsSession>>,
 ) -> Result<(), HostAppError> {
+    let result = run_app_direct_with_source(
+        boot,
+        guard_snapshot,
+        #[cfg(windows)]
+        original_source.as_ref(),
+        #[cfg(windows)]
+        pre_init_terminal,
+        #[cfg(windows)]
+        host_death_job,
+        #[cfg(windows)]
+        retained,
+    );
+    #[cfg(windows)]
+    drop(original_source);
+    result
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn run_app_direct_with_source(
+    boot: AppBootSelection,
+    guard_snapshot: Option<&GuardSnapshot>,
+    #[cfg(windows)] original_source: Option<&Arc<original_webapp::PreparedOriginalSource>>,
+    #[cfg(windows)] pre_init_terminal: fn(&HostAppError) -> !,
+    #[cfg(windows)] host_death_job: &keld_runtime::windows_job::WindowsHostDeathJob,
+    #[cfg(windows)] retained: &mut Option<Box<RetainedWindowsSession>>,
+) -> Result<(), HostAppError> {
     let AppBootSelection {
         root,
         name,
@@ -3925,33 +3964,17 @@ fn run_app_direct(
         WindowsBootMode::Installed { identity, active } => (Some(identity), Some(active), None),
     };
     #[cfg(windows)]
-    let selected = match (development_graph.as_deref(), original_source.as_deref()) {
+    let selected = match (
+        development_graph.as_deref(),
+        original_source.map(Arc::as_ref),
+    ) {
         (Some(graph), Some(source)) if guard_snapshot.is_some() => {
             Some(graph.launch_selection(source, &root, &entry_path, &name)?)
         }
         (None, None) => None,
         _ => return Err(windows_graph_view_error()),
     };
-    let html = match initial_window {
-        ValidatedInitialWindow::Renderer(html) => {
-            Some(String::from_utf8(html).map_err(|source| {
-                HostAppError::new(
-                    "KELD-CORE-036",
-                    "renderer",
-                    source.to_string(),
-                    "Regenerate the stage with UTF-8 renderer HTML.",
-                )
-            })?)
-        }
-        ValidatedInitialWindow::None => {
-            #[cfg(windows)]
-            {
-                None
-            }
-            #[cfg(target_os = "linux")]
-            return Err(facade_boot_platform_error());
-        }
-    };
+    let html = initial_direct_html(initial_window)?;
     drop(entry_file);
     // Per-process state ends below; everything a session owns is created inside
     // `run_direct_app_session`. The first session takes the CLI dev-lease monitor,
@@ -3966,7 +3989,7 @@ fn run_app_direct(
     #[cfg(windows)]
     let (mut selected_config, mut instance_lease) = if let Some(selected) = selected {
         let Some(prepared) = windows_launch_facts::prepare_original(
-            selected,
+            &selected,
             windows_profile_mode,
             dev_lease.as_ref(),
             &shutdown,
@@ -3994,7 +4017,7 @@ fn run_app_direct(
         entry_path: &entry_path,
         html: html.as_deref(),
         #[cfg(windows)]
-        original_source: original_source.as_ref(),
+        original_source,
         #[cfg(windows)]
         windows_profile_mode,
         #[cfg(windows)]
@@ -4003,13 +4026,81 @@ fn run_app_direct(
         host_death_job,
         guard_snapshot,
     };
-    let mut session = (shutdown, dev_lease);
+    run_direct_sessions(
+        &inputs,
+        (shutdown, dev_lease),
+        #[cfg(windows)]
+        WindowsDirectSessionOwners {
+            selected_config: &mut selected_config,
+            installed_package: &mut installed_package,
+            instance_lease: &mut instance_lease,
+            retained,
+            original_graph: development_graph.is_some(),
+        },
+        #[cfg(all(debug_assertions, windows))]
+        &mut session_seam,
+    )
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn initial_direct_html(
+    initial_window: ValidatedInitialWindow,
+) -> Result<Option<String>, HostAppError> {
+    Ok(match initial_window {
+        ValidatedInitialWindow::Renderer(html) => {
+            Some(String::from_utf8(html).map_err(|source| {
+                HostAppError::new(
+                    "KELD-CORE-036",
+                    "renderer",
+                    source.to_string(),
+                    "Regenerate the stage with UTF-8 renderer HTML.",
+                )
+            })?)
+        }
+        ValidatedInitialWindow::None => {
+            #[cfg(windows)]
+            {
+                None
+            }
+            #[cfg(target_os = "linux")]
+            return Err(facade_boot_platform_error());
+        }
+    })
+}
+
+/// The loop borrows these existing owners; their outer declaration and disposal
+/// order remain at the direct-session entry.
+#[cfg(windows)]
+struct WindowsDirectSessionOwners<'a> {
+    selected_config: &'a mut Option<PrimaryRoleConfig>,
+    installed_package: &'a mut Option<Box<keld_update::ActivePackageSelection>>,
+    instance_lease: &'a mut Option<keld_update::WindowsInstanceLeaseFile>,
+    retained: &'a mut Option<Box<RetainedWindowsSession>>,
+    original_graph: bool,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn run_direct_sessions(
+    inputs: &DirectSessionInputs<'_>,
+    #[cfg(windows)] mut session: (SessionShutdownState, Option<WindowsDevLeaseMonitor>),
+    #[cfg(target_os = "linux")] mut session: (SessionShutdownState, Option<DevHostLease>),
+    #[cfg(windows)] owners: WindowsDirectSessionOwners<'_>,
+    #[cfg(all(debug_assertions, windows))] session_seam: &mut TestSessionSeam,
+) -> Result<(), HostAppError> {
+    #[cfg(windows)]
+    let WindowsDirectSessionOwners {
+        selected_config,
+        installed_package,
+        instance_lease,
+        retained,
+        original_graph,
+    } = owners;
     loop {
         let (shutdown, dev_lease) = session;
         #[cfg(all(debug_assertions, windows))]
         let handover_at_ready = session_seam.take_handover_at_ready();
         let result = run_direct_app_session(
-            &inputs,
+            inputs,
             &shutdown,
             dev_lease,
             #[cfg(windows)]
@@ -4022,7 +4113,7 @@ fn run_app_direct(
         #[cfg(windows)]
         if let Some(session) = retained.as_mut() {
             session.installed_package = installed_package.take();
-            session._instance_lease = instance_lease.take();
+            session.instance_lease = instance_lease.take();
         }
         #[cfg(all(debug_assertions, windows))]
         let another_requested = session_seam.take_request();
@@ -4038,7 +4129,7 @@ fn run_app_direct(
             DirectSessionNext::Exit => return result.map(|_| ()),
             DirectSessionNext::RunAnother => {
                 #[cfg(windows)]
-                if development_graph.is_some() {
+                if original_graph {
                     return Err(app_detail(
                         "Windows development graph startup",
                         "an admitted original development launch owns only one Host session",
@@ -4379,7 +4470,7 @@ fn run_direct_app_session(
                             _lease_errors: lease_errors,
                         }),
                         _families: primary_families.clone(),
-                        _instance_lease: None,
+                        instance_lease: None,
                         installed_package: None,
                         guard: None,
                     }));
@@ -4412,16 +4503,13 @@ fn run_direct_app_session(
             dialog_session::DialogMainOwner::new(Arc::clone(session), window_events_tx.clone())
         });
         #[cfg(windows)]
-        let window_result = engine.run_app_until_quit_with_dialog(
-            window_commands_rx,
-            window_events_tx.clone(),
-            ready_trigger,
-            || {
+        let window_result = {
+            let on_loop_entry = || {
                 if ready_trigger == AppReadyTrigger::HostInitialized {
                     let _ = init_deadline.set(Instant::now() + keld_wv::INITIAL_MILESTONE_DEADLINE);
                 }
-            },
-            |deadline| {
+            };
+            let observe_release = |deadline| {
                 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
                 if observe_t2_release {
                     eprintln!("KELD_T2_RELEASE_WITNESS entered");
@@ -4432,16 +4520,45 @@ fn run_direct_app_session(
                     eprintln!("KELD_T2_RELEASE_WITNESS completed={}", result.is_ok());
                 }
                 result
-            },
-            &mut |parent, terminal| {
-                if let Some(dialog) = &mut dialog_presentation {
-                    dialog
-                        .drive(parent, terminal)
-                        .map_err(|error| keld_wv::WvError::EventLoop(error.to_string()))?;
-                }
-                Ok(())
-            },
-        );
+            };
+            let mut drive_dialog =
+                |parent: &mut keld_wv::webview2::WindowsDialogParentResolver<'_>, terminal| {
+                    if let Some(dialog) = &mut dialog_presentation {
+                        dialog
+                            .drive(parent, terminal)
+                            .map_err(|error| keld_wv::WvError::EventLoop(error.to_string()))?;
+                    }
+                    Ok(())
+                };
+            if ready_trigger == AppReadyTrigger::HostInitialized {
+                let terminal_router = router.handle();
+                let mut before_stop = || {
+                    terminal_router
+                        .window_main_owner_stopping(true)
+                        .map_err(|error| WvError::EventLoop(error.to_string()))
+                };
+                engine.run_app_until_quit_with_main_owner(
+                    window_commands_rx,
+                    window_events_tx.clone(),
+                    ready_trigger,
+                    on_loop_entry,
+                    observe_release,
+                    keld_wv::webview2::WindowsAppMainOwner::new(
+                        &mut before_stop,
+                        &mut drive_dialog,
+                    ),
+                )
+            } else {
+                engine.run_app_until_quit_with_dialog(
+                    window_commands_rx,
+                    window_events_tx.clone(),
+                    ready_trigger,
+                    on_loop_entry,
+                    observe_release,
+                    &mut drive_dialog,
+                )
+            }
+        };
         #[cfg(windows)]
         if engine.retains_failed_build() {
             shutdown.stop_reader();
@@ -4466,7 +4583,7 @@ fn run_direct_app_session(
                     _lease_errors: lease_errors,
                 }),
                 _families: primary_families.clone(),
-                _instance_lease: None,
+                instance_lease: None,
                 installed_package: None,
                 guard: None,
             }));
@@ -4576,7 +4693,7 @@ fn run_direct_app_session(
                 _engine: engine,
                 _started: None,
                 _families: primary_families,
-                _instance_lease: None,
+                instance_lease: None,
                 installed_package: None,
                 guard: None,
             }));
@@ -5584,94 +5701,122 @@ fn coordinate_window_events(
     #[cfg(any(target_os = "macos", windows))] init_watch: InitTerminalWatch<'_>,
     #[cfg(windows)] renderer_terminal: Option<&OnceLock<Result<(), HostAppError>>>,
 ) -> Result<(), HostAppError> {
-    #[cfg(any(target_os = "macos", windows))]
-    let mut ready_signaled = false;
-    #[cfg(any(target_os = "macos", windows))]
-    let init_seen = std::cell::Cell::new(false);
-    #[cfg(any(target_os = "macos", windows))]
-    let mut accept_ready = |observed| {
-        accept_boot_ready_trigger(ready_trigger, observed, &mut ready_signaled)?;
-        if observed == AppReadyTrigger::HostInitialized {
-            init_seen.set(true);
-        }
-        Ok::<(), HostAppError>(())
+    let mut coordinator = WindowEventCoordinator {
+        router,
+        commands,
+        on_ready: &mut on_ready,
+        #[cfg(any(target_os = "macos", windows))]
+        ready_trigger,
+        #[cfg(any(target_os = "macos", windows))]
+        ready_signaled: false,
+        #[cfg(any(target_os = "macos", windows))]
+        init_seen: std::cell::Cell::new(false),
+        #[cfg(any(target_os = "macos", windows))]
+        init_watch,
+        #[cfg(windows)]
+        selected_desktop: router.selected_desktop_enabled()?,
+        #[cfg(windows)]
+        desktop_before_init: std::cell::Cell::new(false),
+        #[cfg(windows)]
+        selected_ready_published: false,
+        #[cfg(windows)]
+        renderer_terminal,
     };
+    coordinator.run(events)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+struct WindowEventCoordinator<'a, F> {
+    router: &'a PrimaryRouterHandle,
+    commands: &'a Sender<AppWindowCommand>,
+    on_ready: &'a mut F,
+    #[cfg(any(target_os = "macos", windows))]
+    ready_trigger: AppReadyTrigger,
+    #[cfg(any(target_os = "macos", windows))]
+    ready_signaled: bool,
+    #[cfg(any(target_os = "macos", windows))]
+    init_seen: std::cell::Cell<bool>,
+    #[cfg(any(target_os = "macos", windows))]
+    init_watch: InitTerminalWatch<'a>,
     #[cfg(windows)]
-    let selected_desktop = router.selected_desktop_enabled()?;
+    selected_desktop: bool,
     #[cfg(windows)]
-    let desktop_before_init = std::cell::Cell::new(false);
+    desktop_before_init: std::cell::Cell<bool>,
     #[cfg(windows)]
-    let mut selected_ready_published = false;
-    let mut process_event = |event| {
+    selected_ready_published: bool,
+    #[cfg(windows)]
+    renderer_terminal: Option<&'a OnceLock<Result<(), HostAppError>>>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl<F> WindowEventCoordinator<'_, F>
+where
+    F: FnMut(&PrimaryRouterHandle) -> Result<(), HostAppError>,
+{
+    #[cfg(any(target_os = "macos", windows))]
+    fn accept_ready(&mut self, observed: AppReadyTrigger) -> Result<(), HostAppError> {
+        accept_boot_ready_trigger(self.ready_trigger, observed, &mut self.ready_signaled)?;
+        if observed == AppReadyTrigger::HostInitialized {
+            self.init_seen.set(true);
+        }
+        Ok(())
+    }
+
+    fn process_event(&mut self, event: AppWindowEvent) -> Result<(), HostAppError> {
         let result = match event {
             AppWindowEvent::NavigationReady => {
                 #[cfg(target_os = "macos")]
                 {
-                    accept_ready(AppReadyTrigger::NavigationReady)
-                        .and_then(|()| router.signal_ready())
-                        .and_then(|()| on_ready(router))
+                    self.accept_ready(AppReadyTrigger::NavigationReady)
+                        .and_then(|()| self.router.signal_ready())
+                        .and_then(|()| (self.on_ready)(self.router))
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    if router.windows.is_none() {
-                        router.signal_ready().and_then(|()| on_ready(router))
+                    if self.router.windows.is_none() {
+                        self.router
+                            .signal_ready()
+                            .and_then(|()| (self.on_ready)(self.router))
                     } else {
                         Ok(())
                     }
                 }
             }
             #[cfg(any(target_os = "macos", windows))]
-            AppWindowEvent::HostInitialized { observed_at } => {
-                accept_ready(AppReadyTrigger::HostInitialized).and_then(|()| {
-                    #[cfg(windows)]
-                    if selected_desktop {
-                        let entered = init_watch
-                            .and_then(|(clock, _)| clock.get())
-                            .and_then(|deadline| {
-                                deadline.checked_sub(keld_wv::INITIAL_MILESTONE_DEADLINE)
-                            })
-                            .ok_or_else(|| {
-                                app_detail("selected desktop Init", "actual UI entry is absent")
-                            })?;
-                        return router.mark_selected_desktop_initialized(entered, observed_at);
-                    }
-                    let _ = observed_at;
-                    router.signal_ready().and_then(|()| on_ready(router))
-                })
-            }
+            AppWindowEvent::HostInitialized { observed_at } => self.host_initialized(observed_at),
             #[cfg(windows)]
             AppWindowEvent::DesktopObserved { facts } => {
-                desktop_before_init.set(true);
-                router.observe_selected_desktop(None, facts)
+                self.desktop_before_init.set(true);
+                self.router.observe_selected_desktop(None, facts)
             }
             #[cfg(windows)]
             AppWindowEvent::WindowsDesktopObserved { capture, facts } => {
-                router.observe_selected_desktop(Some(capture), facts)
+                self.router.observe_selected_desktop(Some(capture), facts)
             }
             #[cfg(any(target_os = "macos", windows))]
             AppWindowEvent::DialogFinished {
                 attempt,
                 nonce,
                 outcome,
-            } => router.dialog_native_finished(attempt, nonce, outcome),
-            AppWindowEvent::LastWindowClosed if router.windows.is_none() => {
-                router.signal_last_window_closed().map(drop)
+            } => self.router.dialog_native_finished(attempt, nonce, outcome),
+            AppWindowEvent::LastWindowClosed if self.router.windows.is_none() => {
+                self.router.signal_last_window_closed().map(drop)
             }
             // Registry windows own their count; never emit a legacy count.
             AppWindowEvent::LastWindowClosed => Ok(()),
             #[cfg(windows)]
             AppWindowEvent::HostWriterProgress => {
-                let acknowledgment = router.acknowledge_primary_writer_progress();
-                if let Some(Err(error)) = renderer_terminal.and_then(OnceLock::get) {
-                    let terminal = stop_failed_renderer_dispatch(router, commands);
+                let acknowledgment = self.router.acknowledge_primary_writer_progress();
+                if let Some(Err(error)) = self.renderer_terminal.and_then(OnceLock::get) {
+                    let terminal = stop_failed_renderer_dispatch(self.router, self.commands);
                     return Err(collapse_app_failures(error, [acknowledgment, terminal]));
                 }
-                let progress =
-                    acknowledgment.and_then(|()| router.service_primary_writer_continuations());
+                let progress = acknowledgment
+                    .and_then(|()| self.router.service_primary_writer_continuations());
                 match progress {
-                    Ok(()) if renderer_terminal.is_some() => {
+                    Ok(()) if self.renderer_terminal.is_some() => {
                         use window_router::NativePublicationDisposition;
-                        match router.service_original_navigation() {
+                        match self.router.service_original_navigation() {
                             Ok(NativePublicationDisposition::Handled) => Ok(()),
                             Ok(NativePublicationDisposition::FatalQueued(error)) => {
                                 return Err(error);
@@ -5683,32 +5828,64 @@ fn coordinate_window_events(
                 }
             }
             #[cfg(all(windows, test))]
-            event if !router.uses_primary_writer() => router.window_native_event(event),
+            event if !self.router.uses_primary_writer() => self.router.window_native_event(event),
             #[cfg(not(windows))]
-            event => router.window_native_event(event),
+            event => self.router.window_native_event(event),
             #[cfg(windows)]
             event => {
                 use window_router::NativePublicationDisposition;
-                match router.window_native_event_ordered(event) {
+                match self.router.window_native_event_ordered(event) {
                     Ok(NativePublicationDisposition::Handled) => Ok(()),
                     Ok(NativePublicationDisposition::FatalQueued(error)) => return Err(error),
                     Err(error) => Err(error),
                 }
             }
         };
+        self.finish_event(result)
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn host_initialized(&mut self, observed_at: Instant) -> Result<(), HostAppError> {
+        self.accept_ready(AppReadyTrigger::HostInitialized)
+            .and_then(|()| {
+                #[cfg(windows)]
+                if self.selected_desktop {
+                    let entered = self
+                        .init_watch
+                        .and_then(|(clock, _)| clock.get())
+                        .and_then(|deadline| {
+                            deadline.checked_sub(keld_wv::INITIAL_MILESTONE_DEADLINE)
+                        })
+                        .ok_or_else(|| {
+                            app_detail("selected desktop Init", "actual UI entry is absent")
+                        })?;
+                    return self
+                        .router
+                        .mark_selected_desktop_initialized(entered, observed_at);
+                }
+                let _ = observed_at;
+                self.router
+                    .signal_ready()
+                    .and_then(|()| (self.on_ready)(self.router))
+            })
+    }
+
+    fn finish_event(&mut self, result: Result<(), HostAppError>) -> Result<(), HostAppError> {
         #[cfg(windows)]
-        let result = if selected_desktop && result.is_ok() {
+        let result = if self.selected_desktop && result.is_ok() {
             use window_router::DesktopStartup;
-            match router.service_selected_desktop() {
+            match self.router.service_selected_desktop() {
                 Ok(DesktopStartup::Waiting) => Ok(()),
                 Ok(DesktopStartup::FatalQueued(error)) => return Err(error),
-                Ok(DesktopStartup::Ready { target, deadline }) => router
+                Ok(DesktopStartup::Ready { target, deadline }) => self
+                    .router
                     .signal_ready_with_writer_for(&target, deadline)
                     .and_then(|()| {
-                        if !selected_ready_published && router.window_ready.load(Ordering::Acquire)
+                        if !self.selected_ready_published
+                            && self.router.window_ready.load(Ordering::Acquire)
                         {
-                            selected_ready_published = true;
-                            on_ready(router)?;
+                            self.selected_ready_published = true;
+                            (self.on_ready)(self.router)?;
                         }
                         Ok(())
                     }),
@@ -5718,95 +5895,123 @@ fn coordinate_window_events(
             result
         };
         if let Err(error) = result {
-            let _ = commands.send(AppWindowCommand::Fatal);
+            let _ = self.commands.send(AppWindowCommand::Fatal);
             Err(error)
         } else {
             Ok(())
         }
-    };
-    // A Windows renderer boot has no Init watch and keeps its blocking receive.
+    }
+
     #[cfg(windows)]
-    if ready_trigger != AppReadyTrigger::HostInitialized {
-        while let Ok(event) = events.recv() {
-            process_event(event)?;
-        }
-        return router.finish_window_facts();
-    }
-    #[cfg(any(target_os = "macos", windows))]
-    loop {
-        if router.shutdown.reader_stop.load(Ordering::Acquire) && router.windows.is_none() {
-            break;
-        }
-        let until_init = init_watch
-            .filter(|_| ready_trigger == AppReadyTrigger::HostInitialized && !init_seen.get());
-        #[cfg(windows)]
-        if selected_desktop {
-            let observe_entry = || {
-                let now = Instant::now();
-                let entry = init_watch
-                    .and_then(|(clock, _)| clock.get())
-                    .and_then(|deadline| deadline.checked_sub(keld_wv::INITIAL_MILESTONE_DEADLINE));
-                (now, entry)
-            };
-            let (now, entered) = observe_entry();
-            if let Some((target, correlation, error)) =
-                router.selected_desktop_startup_deadline(entered, now)?
-            {
-                if !init_seen.get()
-                    && let Some((_, terminal)) = until_init
-                {
-                    if router.claim_desktop_ui_entry_timeout(&target, correlation, observe_entry)? {
-                        terminate_stalled_ui(router, terminal, error);
-                    }
-                } else {
-                    match stop_failed_desktop_subscription(router, &target, commands) {
-                        Ok(true) => return Err(error),
-                        Ok(false) => {}
-                        Err(cleanup) => return Err(append_app_cleanup(error, [Err(cleanup)])),
-                    }
-                }
-            }
-        }
-        #[cfg(windows)]
-        let allow_desktop = selected_desktop && !init_seen.get() && !desktop_before_init.get();
-        #[cfg(not(windows))]
-        let allow_desktop = false;
-        let event = match if allow_desktop {
-            receive_initial_milestone_with_desktop(events, until_init.map(|(clock, _)| clock), true)
-        } else {
-            receive_initial_milestone(events, until_init.map(|(clock, _)| clock))
-        } {
-            InitialMilestoneReceive::Event(event) => {
-                if router.shutdown.reader_stop.load(Ordering::Acquire) && router.windows.is_none() {
-                    break;
-                }
-                event
-            }
-            InitialMilestoneReceive::Expired => {
-                if let Some((_, terminal)) = until_init {
-                    terminate_stalled_init(router, terminal);
-                }
-                return Err(app_detail(
-                    "initial UI milestone",
-                    "expired first-Init observation without an armed deadline",
-                ));
-            }
-            InitialMilestoneReceive::Again => continue,
-            InitialMilestoneReceive::Disconnected if until_init.is_some() => {
-                return Err(app_detail(
-                    "initial UI milestone",
-                    "window-module event source ended before the first Init turn",
-                ));
-            }
-            InitialMilestoneReceive::Disconnected => break,
+    fn check_selected_desktop_deadline(
+        &self,
+        until_init: InitTerminalWatch<'_>,
+    ) -> Result<(), HostAppError> {
+        let observe_entry = || {
+            let now = Instant::now();
+            let entry = self
+                .init_watch
+                .and_then(|(clock, _)| clock.get())
+                .and_then(|deadline| deadline.checked_sub(keld_wv::INITIAL_MILESTONE_DEADLINE));
+            (now, entry)
         };
-        process_event(event)?;
+        let (now, entered) = observe_entry();
+        if let Some((target, correlation, error)) = self
+            .router
+            .selected_desktop_startup_deadline(entered, now)?
+        {
+            if !self.init_seen.get()
+                && let Some((_, terminal)) = until_init
+            {
+                if self.router.claim_desktop_ui_entry_timeout(
+                    &target,
+                    correlation,
+                    observe_entry,
+                )? {
+                    terminate_stalled_ui(self.router, terminal, &error);
+                }
+            } else {
+                match stop_failed_desktop_subscription(self.router, &target, self.commands) {
+                    Ok(true) => return Err(error),
+                    Ok(false) => {}
+                    Err(cleanup) => return Err(append_app_cleanup(error, [Err(cleanup)])),
+                }
+            }
+        }
+        Ok(())
     }
-    #[cfg(target_os = "linux")]
-    while let Ok(event) = events.recv() {
-        process_event(event)?;
+
+    fn run(&mut self, events: &Receiver<AppWindowEvent>) -> Result<(), HostAppError> {
+        // A Windows renderer boot has no Init watch and keeps its blocking receive.
+        #[cfg(windows)]
+        if self.ready_trigger != AppReadyTrigger::HostInitialized {
+            while let Ok(event) = events.recv() {
+                self.process_event(event)?;
+            }
+            return self.router.finish_window_facts();
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        loop {
+            if self.router.shutdown.reader_stop.load(Ordering::Acquire)
+                && self.router.windows.is_none()
+            {
+                break;
+            }
+            let until_init = self.init_watch.filter(|_| {
+                self.ready_trigger == AppReadyTrigger::HostInitialized && !self.init_seen.get()
+            });
+            #[cfg(windows)]
+            if self.selected_desktop {
+                self.check_selected_desktop_deadline(until_init)?;
+            }
+            #[cfg(windows)]
+            let allow_desktop =
+                self.selected_desktop && !self.init_seen.get() && !self.desktop_before_init.get();
+            #[cfg(not(windows))]
+            let allow_desktop = false;
+            let event = match if allow_desktop {
+                receive_initial_milestone_with_desktop(
+                    events,
+                    until_init.map(|(clock, _)| clock),
+                    true,
+                )
+            } else {
+                receive_initial_milestone(events, until_init.map(|(clock, _)| clock))
+            } {
+                InitialMilestoneReceive::Event(event) => {
+                    if self.router.shutdown.reader_stop.load(Ordering::Acquire)
+                        && self.router.windows.is_none()
+                    {
+                        break;
+                    }
+                    event
+                }
+                InitialMilestoneReceive::Expired => {
+                    if let Some((_, terminal)) = until_init {
+                        terminate_stalled_init(self.router, terminal);
+                    }
+                    return Err(app_detail(
+                        "initial UI milestone",
+                        "expired first-Init observation without an armed deadline",
+                    ));
+                }
+                InitialMilestoneReceive::Again => continue,
+                InitialMilestoneReceive::Disconnected if until_init.is_some() => {
+                    return Err(app_detail(
+                        "initial UI milestone",
+                        "window-module event source ended before the first Init turn",
+                    ));
+                }
+                InitialMilestoneReceive::Disconnected => break,
+            };
+            self.process_event(event)?;
+        }
+        #[cfg(target_os = "linux")]
+        while let Ok(event) = events.recv() {
+            self.process_event(event)?;
+        }
+        self.router.finish_window_facts()
     }
-    router.finish_window_facts()
 }
 
 /// The UI loop cannot deliver Fatal before its initial Tao turn. Its blocked
@@ -5818,14 +6023,14 @@ fn terminate_stalled_init(router: &PrimaryRouterHandle, terminal: fn(&HostAppErr
         "initial UI milestone",
         "the UI loop did not deliver its first turn within 15 s",
     );
-    terminate_stalled_ui(router, terminal, error)
+    terminate_stalled_ui(router, terminal, &error)
 }
 
 #[cfg(any(target_os = "macos", windows))]
 fn terminate_stalled_ui(
     router: &PrimaryRouterHandle,
     terminal: fn(&HostAppError) -> !,
-    error: HostAppError,
+    error: &HostAppError,
 ) -> ! {
     router.guardian.deny_recovery();
     router.shutdown.reader_stop.store(true, Ordering::Release);
@@ -5846,7 +6051,7 @@ fn terminate_stalled_ui(
     if let Err(cleanup) = router.guardian.shutdown_and_wait() {
         eprintln!("{error}; pre-Init guardian cleanup unproved: {cleanup}");
     }
-    terminal(&error)
+    terminal(error)
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -6799,7 +7004,7 @@ fn restart_failed_bound_generation(
     let owned = current
         .as_ref()
         .is_some_and(|active| active.attempt == attempt)
-        || (failure.retired_after_failed_ready == Some(attempt) && current.is_none());
+        || (failure.retired_after_failed_ready() == Some(attempt) && current.is_none());
     drop(current);
     if owned {
         // The runtime revalidates this attempt before stopping/restarting a
@@ -7122,10 +7327,38 @@ fn receive_direct_owner_reply_until(
 #[derive(Debug)]
 struct PrimaryGenerationFailure {
     error: HostAppError,
-    #[cfg(windows)]
-    writer_failure: Option<primary_writer::PrimaryWriterFailure>,
     #[cfg(any(target_os = "linux", windows))]
-    retired_after_failed_ready: Option<u32>,
+    evidence: PrimaryGenerationFailureEvidence,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Debug)]
+enum PrimaryGenerationFailureEvidence {
+    None,
+    #[cfg(windows)]
+    Writer(primary_writer::PrimaryWriterFailure),
+    RetiredReady(u32),
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl PrimaryGenerationFailure {
+    #[cfg(windows)]
+    fn writer_failure(&self) -> Option<&primary_writer::PrimaryWriterFailure> {
+        match &self.evidence {
+            PrimaryGenerationFailureEvidence::Writer(failure) => Some(failure),
+            PrimaryGenerationFailureEvidence::None
+            | PrimaryGenerationFailureEvidence::RetiredReady(_) => None,
+        }
+    }
+
+    fn retired_after_failed_ready(&self) -> Option<u32> {
+        match &self.evidence {
+            PrimaryGenerationFailureEvidence::RetiredReady(attempt) => Some(*attempt),
+            #[cfg(windows)]
+            PrimaryGenerationFailureEvidence::Writer(_) => None,
+            PrimaryGenerationFailureEvidence::None => None,
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -7133,10 +7366,8 @@ impl From<HostAppError> for PrimaryGenerationFailure {
     fn from(error: HostAppError) -> Self {
         Self {
             error,
-            #[cfg(windows)]
-            writer_failure: None,
             #[cfg(any(target_os = "linux", windows))]
-            retired_after_failed_ready: None,
+            evidence: PrimaryGenerationFailureEvidence::None,
         }
     }
 }
@@ -7366,14 +7597,17 @@ impl ActivePrimaryGeneration {
         }
     }
 
-    fn legacy_writer_mut(&mut self) -> Result<&mut BootstrapStream, HostAppError> {
+    fn legacy_writer_mut(
+        #[cfg(any(not(windows), test))] active: &mut Self,
+        #[cfg(all(windows, not(test)))] _active: &mut Self,
+    ) -> Result<&mut BootstrapStream, HostAppError> {
         #[cfg(not(windows))]
         {
-            Ok(&mut self.writer)
+            Ok(&mut active.writer)
         }
         #[cfg(all(windows, test))]
         {
-            self.writer.as_mut().ok_or_else(|| {
+            active.writer.as_mut().ok_or_else(|| {
                 app_detail(
                     "legacy primary write",
                     "the authenticated primary uses the physical writer",
@@ -7619,7 +7853,7 @@ impl PrimaryRouterHandle {
             .store(correlation.0, Ordering::Release);
 
         if let Err(source) = write_frame(
-            active.legacy_writer_mut()?,
+            ActivePrimaryGeneration::legacy_writer_mut(active)?,
             FrameKind::Call,
             0,
             ECHO_CHANNEL,
@@ -7755,6 +7989,29 @@ impl PrimaryRouterHandle {
     }
 
     fn privileged_calls(&self) -> &'static [&'static keld_ipc::channel_table::ChannelEntry] {
+        #[cfg(windows)]
+        if self.windows.as_ref().is_some_and(|windows| {
+            windows
+                .lock()
+                .is_ok_and(|windows| windows.compat().is_some())
+        }) {
+            return match (self.fs.is_some(), self.dialog.is_some()) {
+                (true, true) => &[
+                    &keld_ipc::channel_table::FS,
+                    &keld_ipc::channel_table::DIALOG,
+                    &keld_ipc::channel_table::COMPAT_CONTROL,
+                ],
+                (true, false) => &[
+                    &keld_ipc::channel_table::FS,
+                    &keld_ipc::channel_table::COMPAT_CONTROL,
+                ],
+                (false, true) => &[
+                    &keld_ipc::channel_table::DIALOG,
+                    &keld_ipc::channel_table::COMPAT_CONTROL,
+                ],
+                (false, false) => &[&keld_ipc::channel_table::COMPAT_CONTROL],
+            };
+        }
         #[cfg(target_os = "macos")]
         if self.auth.is_some() {
             return match (self.fs.is_some(), self.dialog.is_some()) {
@@ -7913,7 +8170,7 @@ impl PrimaryRouterHandle {
         };
         #[cfg(not(target_os = "macos"))]
         let auth_pending = std::iter::empty();
-        let Ok(writer) = active.legacy_writer_mut() else {
+        let Ok(writer) = ActivePrimaryGeneration::legacy_writer_mut(active) else {
             return;
         };
         write_best_effort_answers(
@@ -8013,7 +8270,7 @@ impl PrimaryRouterHandle {
             let Some(active) = current.as_mut().filter(|active| active.attempt == attempt) else {
                 return QuitDrainEnd::GenerationGone;
             };
-            let Ok(writer) = active.legacy_writer_mut() else {
+            let Ok(writer) = ActivePrimaryGeneration::legacy_writer_mut(active) else {
                 return QuitDrainEnd::GenerationGone;
             };
             if !write_best_effort_answers(writer, [(header.channel(), header.corr())], &error) {
@@ -8024,7 +8281,7 @@ impl PrimaryRouterHandle {
 
     /// Test hook: reports how the next post-Quit drain ended.
     #[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn observe_next_quit_drain_end(&self, end: SyncSender<QuitDrainEnd>) {
         self.quit_drain_hooks
             .lock()
@@ -8049,7 +8306,7 @@ impl PrimaryRouterHandle {
     /// the test resumes it, then gives it an idle deadline that has already
     /// passed, as a host stall longer than its idle backstop would.
     #[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn stall_next_quit_drain(&self, stalled: SyncSender<()>, resume: Receiver<()>) {
         self.quit_drain_hooks
             .lock()
@@ -8085,7 +8342,7 @@ impl PrimaryRouterHandle {
     }
 
     #[cfg(all(test, target_os = "macos"))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn begin_fs_call(
         &self,
         attempt: u32,
@@ -8159,7 +8416,7 @@ impl PrimaryRouterHandle {
         if active.attempt != attempt {
             return Ok(None);
         }
-        let Err(primary) = write(active.legacy_writer_mut()?) else {
+        let Err(primary) = write(ActivePrimaryGeneration::legacy_writer_mut(active)?) else {
             #[cfg(test)]
             {
                 drop(current);
@@ -8254,7 +8511,7 @@ impl PrimaryRouterHandle {
         };
         let attempt = active.attempt;
         if let Err(source) = write_frame(
-            active.legacy_writer_mut()?,
+            ActivePrimaryGeneration::legacy_writer_mut(active)?,
             FrameKind::Event,
             0,
             LIFECYCLE_CHANNEL,
@@ -8269,12 +8526,12 @@ impl PrimaryRouterHandle {
                 "failed lifecycle event link close",
             );
             return Err(PrimaryGenerationFailure {
-                #[cfg(windows)]
-                writer_failure: None,
                 #[cfg(any(target_os = "linux", windows))]
-                retired_after_failed_ready: (retirement.is_ok()
-                    && matches!(event, LifecycleEvent::Ready))
-                .then_some(attempt),
+                evidence: if retirement.is_ok() && matches!(event, LifecycleEvent::Ready) {
+                    PrimaryGenerationFailureEvidence::RetiredReady(attempt)
+                } else {
+                    PrimaryGenerationFailureEvidence::None
+                },
                 error: append_app_cleanup(primary, [retirement]),
             });
         }
@@ -8489,7 +8746,7 @@ impl PrimaryRouterHandle {
         })?;
         active.pending_quit = None;
         write_frame(
-            active.legacy_writer_mut()?,
+            ActivePrimaryGeneration::legacy_writer_mut(active)?,
             FrameKind::Reply,
             0,
             LIFECYCLE_CHANNEL,
@@ -8683,7 +8940,7 @@ impl PrimaryRouterHandle {
     // Paired-stream regressions and historical non-macOS composition wait on
     // their calling thread. The macOS guardian actor never uses this adapter.
     #[cfg(any(test, not(target_os = "macos")))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn install_generation_with_identity(
         &self,
         attempt: u32,
@@ -8784,7 +9041,7 @@ impl PrimaryRouterHandle {
         self.install_prepared_generation_with_identity(attempt, stream, identity)
     }
 
-    #[cfg(all(test, not(keld_core_native_renderer_main)))]
+    #[cfg(all(test, not(all(keld_core_native_renderer_main, target_os = "macos"))))]
     fn install_generation(
         &self,
         attempt: u32,
@@ -8870,7 +9127,7 @@ impl PrimaryRouterHandle {
             }
             reader_stop = self.shutdown.register_generation_reader();
             #[cfg(windows)]
-            self.clear_primary_writer_failure_guarded_for_bind(&mut transition);
+            Self::clear_primary_writer_failure_guarded_for_bind(&mut transition);
             #[cfg(all(windows, test))]
             let legacy_writer;
             #[cfg(windows)]
@@ -9201,7 +9458,7 @@ impl FsWorker {
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl PrimaryRouter {
     #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn start(
         stream: BootstrapStream,
         window_commands: Sender<AppWindowCommand>,
@@ -9212,7 +9469,7 @@ impl PrimaryRouter {
     }
 
     #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-    #[cfg(not(keld_core_native_renderer_main))]
+    #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
     fn start_with_fs(
         stream: BootstrapStream,
         window_commands: Sender<AppWindowCommand>,
@@ -9337,7 +9594,7 @@ impl PrimaryRouter {
 
     #[cfg(feature = "fs-acceptance-observer")]
     keld_native::keld_native_fs_observer_items! {
-    #[cfg(all(test, target_os = "macos", not(keld_core_native_renderer_main)))]
+    #[cfg(all(test, target_os = "macos", not(all(keld_core_native_renderer_main, target_os = "macos"))))]
     fn start_bound_with_fs_test_gate(
         bound: BoundPrimaryGeneration,
         window_commands: Sender<AppWindowCommand>,
@@ -9584,7 +9841,7 @@ impl PrimaryRouter {
 }
 
 #[cfg(all(test, target_os = "macos"))]
-#[cfg(not(keld_core_native_renderer_main))]
+#[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
 fn prepare_fs_work(
     handle: &PrimaryRouterHandle,
     attempt: u32,
@@ -9840,6 +10097,16 @@ fn read_primary_frames(
             |entry, corr| {
                 #[cfg(not(target_os = "macos"))]
                 let _ = corr; // Auth correlation admission is macOS-only.
+                #[cfg(windows)]
+                if entry.id() == keld_ipc::channel_table::COMPAT_CONTROL.id() {
+                    return if handle.compat_call_subscribed(caller) {
+                        // Subtype classification stays in the one bounded decoder:
+                        // ReleaseConsumed must remain admitted while DATA is full.
+                        GuardedCallAdmission::Admit
+                    } else {
+                        GuardedCallAdmission::RejectSession
+                    };
+                }
                 if entry.id() == FS_CHANNEL {
                     return if handle.has_outstanding_fs_call(attempt) {
                         GuardedCallAdmission::RejectSession
@@ -9966,6 +10233,13 @@ fn read_primary_frames(
             continue;
         }
         match (header.kind(), header.channel()) {
+            #[cfg(windows)]
+            (FrameKind::Call, channel)
+                if channel == keld_ipc::channel_table::COMPAT_CONTROL.id()
+                    && handle.shutdown.is_running() =>
+            {
+                handle.dispatch_compat(caller, header.corr(), payload)?;
+            }
             #[cfg(target_os = "macos")]
             (FrameKind::Reply, ECHO_CHANNEL) => {
                 handle.finish_pending_echo(
@@ -10127,7 +10401,7 @@ fn read_primary_frames(
                     return Ok(());
                 }
                 write_frame(
-                    active.legacy_writer_mut()?,
+                    ActivePrimaryGeneration::legacy_writer_mut(active)?,
                     FrameKind::Ping,
                     0,
                     header.channel(),
@@ -10256,7 +10530,7 @@ fn with_primary_caller_writer(
         let active = current.as_mut().ok_or_else(|| {
             app_detail("primary caller", "validated current generation disappeared")
         })?;
-        write(active.legacy_writer_mut()?)
+        write(ActivePrimaryGeneration::legacy_writer_mut(active)?)
     })
 }
 
@@ -10431,6 +10705,11 @@ pub(crate) fn native_renderer_main_thread_entry() {
     native_renderer_main_entry::run_main();
 }
 
-#[cfg(not(keld_core_native_renderer_main))]
+#[cfg(all(test, keld_core_native_renderer_main, windows, debug_assertions))]
+pub(crate) fn native_renderer_main_thread_entry() {
+    renderer_dispatch::native_acceptance::run_main();
+}
+
+#[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
 #[cfg(test)]
 mod tests;

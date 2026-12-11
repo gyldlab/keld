@@ -78,7 +78,8 @@ impl PrimaryRouterHandle {
 
     fn settle_completed_primary_sources(&self) -> Result<(), WriterRefusal> {
         let dialog = self.settle_dialog_primary_receipt();
-        if matches!(dialog, Ok(true)) {
+        let renderer = self.settle_renderer_primary_receipt();
+        if matches!(dialog, Ok(true)) || matches!(renderer, Ok(true)) {
             // Both source guards ended. A current UI marker may already have
             // been acknowledged before this same-thread capacity wait began.
             self.primary_writer
@@ -87,6 +88,7 @@ impl PrimaryRouterHandle {
                 .completed_source_progress()?;
         }
         dialog?;
+        renderer?;
         Ok(())
     }
 }

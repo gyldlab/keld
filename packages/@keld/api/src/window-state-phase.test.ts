@@ -70,12 +70,11 @@ test("staged canonical preload precedes an early application dependency", async 
     realpathSync,
     readFileSync,
     writeFileSync,
-    copyFileSync,
     rmSync,
     readdirSync,
   } = await import("node:fs");
   const { tmpdir } = await import("node:os");
-  const { resolve } = await import("node:path");
+  const { basename, resolve } = await import("node:path");
   const repo = resolve(import.meta.dir, "../../../..");
   // A Windows TEMP path can use an 8.3 alias while module imports use the long
   // path. Canonicalize once so preload, entry and cwd name the same module owner.
@@ -83,7 +82,7 @@ test("staged canonical preload precedes an early application dependency", async 
     mkdtempSync(join(tmpdir(), "keld-state-phase-")),
   );
   async function run(args: string[]) {
-    const child = Bun.spawn([process.execPath, ...args], {
+    const child = Bun.spawn([process.execPath, "--no-install", ...args], {
       cwd: stage,
       stdout: "pipe",
       stderr: "pipe",
@@ -140,18 +139,40 @@ console.log("PASS staged same canonical capture");
       join(stage, "main.ts"),
     ]);
     expect(bundled).toEqual({ exit: 0, stdout: "", stderr: "" });
-    copyFileSync(
-      join(repo, "packages/@keld/kipc/src/transport.ts"),
-      join(stage, "kipc-transport.ts"),
+    // Stage the actual package export graph, keeping every codec on this
+    // stage's one transport instead of assuming a fixed list of subpaths.
+    const kipcRoot = join(repo, "packages/@keld/kipc");
+    const kipcManifest = JSON.parse(
+      readFileSync(join(kipcRoot, "package.json"), "utf8"),
+    ) as { exports: Record<string, string> };
+    const sidecars = Object.entries(kipcManifest.exports).map(
+      ([subpath, source]) => ({
+        specifier:
+          subpath === "." ? "@keld/kipc" : "@keld/kipc" + subpath.slice(1),
+        source: join(kipcRoot, source),
+        file: "kipc-" + basename(source),
+      }),
     );
-    // Keep the generated metadata codec on this stage's one transport.
-    writeFileSync(
-      join(stage, "kipc-runtime-process.ts"),
-      readFileSync(
-        join(repo, "packages/@keld/kipc/src/runtime-process.generated.ts"),
-        "utf8",
-      ).replaceAll('"@keld/kipc"', '"./kipc-transport.ts"'),
-    );
+    function rewriteKipcImports(text: string): string {
+      for (const sidecar of sidecars) {
+        text = text
+          .replaceAll(
+            JSON.stringify(sidecar.specifier),
+            JSON.stringify("./" + sidecar.file),
+          )
+          .replaceAll(
+            JSON.stringify("./" + basename(sidecar.source)),
+            JSON.stringify("./" + sidecar.file),
+          );
+      }
+      return text;
+    }
+    for (const sidecar of sidecars) {
+      writeFileSync(
+        join(stage, sidecar.file),
+        rewriteKipcImports(readFileSync(sidecar.source, "utf8")),
+      );
+    }
     // run() fixes cwd to stage; use the same portable module specifier as the
     // staged imports instead of a platform-specific absolute filesystem path.
     const preload = await run([
@@ -177,12 +198,7 @@ console.log("PASS staged same canonical capture");
       if (!file.endsWith(".ts") || file.includes("test")) continue;
       writeFileSync(
         join(stage, file),
-        readFileSync(join(apiRoot, file), "utf8")
-          .replaceAll(
-            '"@keld/kipc/runtime-process-facts"',
-            '"./kipc-runtime-process.ts"',
-          )
-          .replaceAll('"@keld/kipc"', '"./kipc-transport.ts"'),
+        rewriteKipcImports(readFileSync(join(apiRoot, file), "utf8")),
       );
       direct = direct.replaceAll(
         JSON.stringify(join(apiRoot, file)),

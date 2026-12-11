@@ -51,7 +51,11 @@ fn coordinator_closes_pre_entry_timeout_while_native_holds_subscribe_progress()
             .pending
             .as_mut()
             .expect("authenticated Subscribe record")
-            .clock = DesktopSubscribeClock::new(Instant::now() - Duration::from_secs(10));
+            .clock = DesktopSubscribeClock::new(
+            Instant::now()
+                .checked_sub(Duration::from_secs(10))
+                .expect("Subscribe expiry fits Instant"),
+        );
     }
 
     // The actual Subscribe progress has reached the native command queue. A
@@ -72,7 +76,10 @@ fn coordinator_closes_pre_entry_timeout_while_native_holds_subscribe_progress()
             &commands,
             AppReadyTrigger::HostInitialized,
             |_| panic!("unentered selected UI cannot publish Ready"),
-            Some((&entry, terminal_fixture)),
+            Some((&entry, |error| {
+                assert!(error.to_string().contains("10 s"), "{error}");
+                std::panic::panic_any(error.code())
+            })),
             None,
         )
     });
@@ -116,11 +123,6 @@ fn coordinator_closes_pre_entry_timeout_while_native_holds_subscribe_progress()
     Ok(())
 }
 
-fn terminal_fixture(error: &HostAppError) -> ! {
-    assert!(error.to_string().contains("10 s"), "{error}");
-    std::panic::panic_any(error.code())
-}
-
 #[test]
 fn cli_eof_reservation_wins_before_its_reader_stop_is_visible() {
     let shutdown = SessionShutdownState::new();
@@ -143,7 +145,10 @@ fn cli_eof_reservation_wins_before_its_reader_stop_is_visible() {
 fn copied_entry_timeout_rechecks_the_fresh_entry_and_observed_eof() -> Result<(), TestError> {
     let fixture = DesktopFixture::new()?;
     fixture.subscribe(41)?;
-    let expired = fixture.pending_deadline() - Duration::from_secs(20);
+    let expired = fixture
+        .pending_deadline()?
+        .checked_sub(Duration::from_secs(20))
+        .expect("entry cutoff fits Instant");
     let (original, correlation, _) = fixture
         .router
         .selected_desktop_startup_deadline(None, expired)?
@@ -152,7 +157,14 @@ fn copied_entry_timeout_rechecks_the_fresh_entry_and_observed_eof() -> Result<()
         !fixture
             .router
             .claim_desktop_ui_entry_timeout(&original, correlation, || {
-                (expired, Some(expired - Duration::from_millis(1)))
+                (
+                    expired,
+                    Some(
+                        expired
+                            .checked_sub(Duration::from_millis(1))
+                            .expect("observed entry fits Instant"),
+                    ),
+                )
             })?
     );
     assert!(!fixture.caller.reader_stop.load(Ordering::Acquire));
@@ -173,7 +185,10 @@ fn copied_entry_timeout_rechecks_the_fresh_entry_and_observed_eof() -> Result<()
 fn copied_entry_timeout_cannot_stop_a_replacement_or_duplicate_terminal() -> Result<(), TestError> {
     let fixture = DesktopFixture::new()?;
     fixture.subscribe(41)?;
-    let expired = fixture.pending_deadline() - Duration::from_secs(20);
+    let expired = fixture
+        .pending_deadline()?
+        .checked_sub(Duration::from_secs(20))
+        .expect("entry cutoff fits Instant");
     let (original, correlation, _) = fixture
         .router
         .selected_desktop_startup_deadline(None, expired)?
@@ -200,7 +215,10 @@ fn copied_entry_timeout_cannot_stop_a_replacement_or_duplicate_terminal() -> Res
         CorrelationId(42),
         keld_ipc::channel_table::WINDOW.wire_id(),
     )?;
-    let next_expiry = fixture.pending_deadline() - Duration::from_secs(20);
+    let next_expiry = fixture
+        .pending_deadline()?
+        .checked_sub(Duration::from_secs(20))
+        .expect("entry cutoff fits Instant");
     assert!(fixture.router.claim_desktop_ui_entry_timeout(
         &successor,
         CorrelationId(42),
