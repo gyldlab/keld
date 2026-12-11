@@ -180,7 +180,12 @@ describe("window-all-closed Electron default quit", () => {
   // The lifecycle corpus binds this exact test title to one passing case.
   // Execute both distinct fresh-process oracles within that registered case.
   test("LastWindowClosed default-quits with zero listeners, after last removeListener, and not while a listener remains", async () => {
+    // Leave cleanup headroom inside Bun's 15-second test timeout.
+    const deadline = performance.now() + 14_000;
     for (const scenario of ["immediate", "after-remove"] as const) {
+      if (performance.now() >= deadline) {
+        throw new Error("window-all-closed fixture budget elapsed before launch");
+      }
       child = Bun.spawn({
         cmd: ["bun", "./window_all_closed_default.ts", scenario],
         cwd: fixtures,
@@ -188,7 +193,14 @@ describe("window-all-closed Electron default quit", () => {
         stderr: "pipe",
         env: { ...process.env, KELD_APP_LINK: `1#${"ab".repeat(32)}` },
       });
-      const { stdout, stderr, code } = await waitChildOrKill(child, 8_000);
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0) {
+        throw new Error("window-all-closed fixture budget elapsed during launch");
+      }
+      const { stdout, stderr, code } = await waitChildOrKill(
+        child,
+        Math.min(8_000, remaining),
+      );
       expect(stderr).toBe("");
       expect(code).toBe(0);
       if (scenario === "immediate") {
