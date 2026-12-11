@@ -682,6 +682,24 @@ fn verify_auth_product_quit_cleanup(
     Ok(exits)
 }
 
+fn spawn_auth_cli(
+    cli: &Path,
+    project: &Path,
+    stdout: fs::File,
+    stderr: fs::File,
+) -> std::io::Result<std::process::Child> {
+    Command::new(cli)
+        .arg("dev")
+        .current_dir(project)
+        .env_remove("KELD_APP_LINK")
+        .env_remove("KELD_DEV_LEASE")
+        .env_remove("KELD_INTERNAL_MACOS_GUARDIAN_REGISTRATION")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .spawn()
+}
+
 fn run_case_with_body_receipt(
     parent: &Path,
     repo: &Path,
@@ -711,16 +729,7 @@ fn run_case_with_body_receipt(
         &project.root,
         &json!({"status":"starting-cli", "case":case.name}),
     )?;
-    let cli_child = Command::new(cli)
-        .arg("dev")
-        .current_dir(&project.root)
-        .env_remove("KELD_APP_LINK")
-        .env_remove("KELD_DEV_LEASE")
-        .env_remove("KELD_INTERNAL_MACOS_GUARDIAN_REGISTRATION")
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .spawn()?;
+    let cli_child = spawn_auth_cli(cli, &project.root, stdout, stderr)?;
     let cli_pid = cli_child.id();
     let mut cleanup = ShippingLaunchCleanup::new(cli_child);
     write_launch_status(
