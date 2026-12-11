@@ -23,10 +23,10 @@ def group(selected, filtered=(), ignored=("later",)):
 
 class PartitionTests(unittest.TestCase):
     def test_disjoint_complete_projection(self):
-        full = group(("a", "b", "c"))
-        seen = batch.validate_partition(full, group(("a",), ("b", "c")), set())
-        seen |= batch.validate_partition(full, group(("b", "c"), ("a",)), seen)
-        self.assertEqual(seen, batch.identities(full["selected"]))
+        full = group(("firstCase", "b", "c"))
+        seen = batch.validate_partition(full, group(("firstCase",), ("b", "c")), set())
+        seen |= batch.validate_partition(full, group(("b", "c"), ("firstCase",)), seen)
+        self.assertEqual(seen, {("fixture", "firstCase"), ("fixture", "b"), ("fixture", "c")})
 
     def test_incomplete_or_empty_slice_is_not_a_completed_projection(self):
         full = group(("a", "b", "c"))
@@ -86,12 +86,17 @@ class PartitionTests(unittest.TestCase):
             return {"rust-build-meta": {}, "test-count": 2,
                     "rust-suites": {"fixture": {**binary, "status": "listed", "testcases": cases}}}
 
-        for mutation in ("unchanged", "malformed", "missing"):
+        for mutation in ("unchanged", "malformed", "missing", "binary-before-run", "binary-during-run"):
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary) / "checkout"
                 root.mkdir()
                 dest = Path(temporary) / "batch"
                 ran = []
+                executable = root / "fixture-binary"
+                executable.write_bytes(b"first build")
+                binary["binary-path"] = str(executable)
+                observed = {"suites": {"fixture": {"status": "observed",
+                                                    "binary_sha256": batch.native.digest(executable)}}}
 
                 def fake_native(command, *, cwd, stdout=None):
                     self.assertEqual(cwd, root.resolve())
@@ -104,11 +109,15 @@ class PartitionTests(unittest.TestCase):
                         if "--partition" in command:
                             names = ("a",) if command[-3] == "slice:1/2" else ("b",)
                         stdout.write(json.dumps(inventory(names)).encode("utf-8"))
+                        if names == ("b",) and mutation == "binary-before-run":
+                            executable.write_bytes(b"later build")
                     else:
                         self.assertEqual(command[2], "run")
                         shard = command[command.index("--partition") + 1]
                         ran.append(shard)
                         index, name = (1, "a") if shard == "slice:1/2" else (2, "b")
+                        if index == 1 and mutation == "binary-during-run":
+                            executable.write_bytes(b"later build")
                         report = dest / f"slice-{index}" / "junit.xml"
                         report.write_text(
                             '<testsuites tests="1" failures="0" errors="0">'
@@ -129,15 +138,19 @@ class PartitionTests(unittest.TestCase):
                         patch.object(batch.native, "capture",
                                      side_effect=["cargo-nextest 0.9.149 (fixture)", "rustc fixture"]), \
                         patch.object(batch.build_inputs, "_observe_validated",
-                                     return_value={"suites": {"fixture": {"status": "observed"}}}), \
+                                     return_value=observed), \
                         patch.object(batch.native, "run_native", side_effect=fake_native):
                     if mutation == "unchanged":
                         self.assertEqual(batch.run(root, ["--locked", "-p", "fixture"], 2, dest), 0)
+                    elif mutation.startswith("binary-"):
+                        with self.assertRaisesRegex(ValueError, "prepared binary changed"):
+                            batch.run(root, ["--locked", "-p", "fixture"], 2, dest)
                     else:
                         with self.assertRaises((ValueError, OSError)):
                             batch.run(root, ["--locked", "-p", "fixture"], 2, dest)
-                self.assertEqual(ran, ["slice:1/2", "slice:2/2"])
-                self.assertEqual(len(list(dest.glob("slice-*/receipt.json"))), 2)
+                expected_runs = {"binary-before-run": [], "binary-during-run": ["slice:1/2"]}
+                self.assertEqual(ran, expected_runs.get(mutation, ["slice:1/2", "slice:2/2"]))
+                self.assertEqual(len(list(dest.glob("slice-*/receipt.json"))), 0 if mutation in expected_runs else 2)
                 self.assertEqual((dest / "execution.json").exists(), mutation == "unchanged")
                 if mutation == "unchanged":
                     report = json.loads((dest / "execution.json").read_text(encoding="utf-8"))

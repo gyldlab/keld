@@ -118,7 +118,12 @@ def bun_graph(root, tracked):
             for candidate in candidates:
                 edges.append({"consumer": source, "input": candidate, "kind": entry["kind"],
                               "relation": "literal-relative-candidate"})
-        for candidate in filename_mentions(source, (root / source).read_text(encoding="utf-8"), paths):
+        try:
+            source_text = (root / source).read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            unresolved.append({"source": source, "reason": "filename-mentions-unavailable"})
+            continue
+        for candidate in filename_mentions(source, source_text, paths):
             edges.append({"consumer": source, "input": candidate, "kind": "text-mention",
                           "relation": "literal-filename-mention"})
     return {"version": result["version"], "source_count": len(paths), "edges": edges,
@@ -209,7 +214,7 @@ def report(root, scenarios, logs):
     identity = native.candidate(root)
     if identity["dirty"]:
         raise ValueError("impact report requires a clean checkout")
-    tracked = set(planner._tree(root, identity["commit"]))
+    tracked = ci_inputs.tree_paths(root, identity["commit"])
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"],
         cwd=root))

@@ -455,8 +455,9 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
             invocation["tracked_paths_sha256"] = hashlib.sha256(tracked_record).hexdigest()
     if preparation is not None:
         invocation["preparation"] = preparation
+    invocation_path = destination / "invocation.json"
     if not target_archive_mode:
-        write_json(destination / "invocation.json", invocation)
+        write_json(invocation_path, invocation)
     planning_seconds = time.monotonic() - started
     preparation_seconds = None
     preparation_hashes = {}
@@ -478,8 +479,9 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
             raise ValueError("native target archive was not created as a regular file")
         archive_hash = digest(archive_path)
         invocation["target_archive"]["sha256"] = archive_hash
-        write_json(destination / "invocation.json", invocation)
+        write_json(invocation_path, invocation)
         archive_seconds = time.monotonic() - archive_started
+    invocation_hash = digest(invocation_path)
     if preparation is not None:
         prepared_at = time.monotonic()
         for name, command, path in (
@@ -611,6 +613,8 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
                 raise ValueError("observed native binary or direct compiler inputs changed during execution")
         if any(digest(path) != preparation_hashes[path.name] for path in preparation_paths):
             raise ValueError("fresh preparation metadata changed during execution")
+        if digest(invocation_path) != invocation_hash:
+            raise ValueError("retained invocation changed during execution")
     except (ValueError, OSError) as error:
         try:
             write_json(destination / "failure.json", {

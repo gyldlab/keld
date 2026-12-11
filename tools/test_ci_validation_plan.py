@@ -184,6 +184,13 @@ class PlanTests(unittest.TestCase):
         self.assertEqual({u["package"] for u in fallback["units"]},
                          {"keld-consumer", "keld-owner", "keld-reader"})
 
+    def test_fixed_guard_inventory_has_stable_serialization(self):
+        tree = {"src": ("040000", "tree", "0" * 40),
+                "src/a": ("100644", "blob", "1" * 40),
+                "src/scratch": ("100644", "blob", "2" * 40)}
+        self.assertEqual(plan.guard_inventory_digest(tree, ["src"], ["src/scratch"]),
+                         "9061f32ff32a6e6ec92a441d494fdde957997a4629d17f9ea9abc1c978b8b935")
+
     def test_committed_registry_loader_reads_exact_revision(self):
         import ci_inputs
 
@@ -199,12 +206,13 @@ class PlanTests(unittest.TestCase):
         import ci_inputs
 
         tested = self.edit_leaf()
-        with mock.patch.object(ci_inputs, "load", wraps=ci_inputs.load) as load:
+        with (mock.patch.object(ci_inputs, "load", wraps=ci_inputs.load) as load,
+              mock.patch.object(plan, "_tree", wraps=plan._tree) as tree):
             result = self.build(tested)
         self.assertEqual(result["candidate"]["tested_commit"], tested)
         self.assertEqual(result["result_reuse"], "unsupported")
-        self.assertGreaterEqual(load.call_count, 2)
-        self.assertTrue(all(call.kwargs.get("revision") == tested for call in load.call_args_list))
+        self.assertEqual([call.kwargs["revision"] for call in load.call_args_list], [tested])
+        self.assertCountEqual([call.args[1] for call in tree.call_args_list], [self.base, tested])
 
     def test_changed_ownership_contract_cannot_supply_new_precision(self):
         self.edit_leaf()

@@ -102,7 +102,9 @@ def block_if_selected(phase):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     ready = Path(scenario["ready_path"])
     release = Path(scenario["release_path"])
-    ready.write_text(str(os.getpid()), encoding="utf-8")
+    pending = ready.with_suffix(".tmp")
+    pending.write_text(str(os.getpid()), encoding="utf-8")
+    pending.replace(ready)
     deadline = time.monotonic() + 20
     while not release.exists() and time.monotonic() < deadline:
         time.sleep(0.02)
@@ -596,7 +598,9 @@ ready, release, finished = map(Path, sys.argv[1:])
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 grandchild = os.fork()
 if grandchild:
-    ready.write_text(str(os.getpid()))
+    pending = ready.with_suffix(".tmp")
+    pending.write_text(str(os.getpid()), encoding="utf-8")
+    pending.replace(ready)
 deadline = time.monotonic() + 30
 while not release.exists() and time.monotonic() < deadline:
     time.sleep(.02)
@@ -959,13 +963,15 @@ if not grandchild:
         self.assertEqual((failure["phase"], failure["native_exit_code"], failure["execution_started"]), ("outcomes", 0, True))
 
     def test_changed_native_observation_is_not_completed(self):
-        for name in ("inventory.json", "reporting.toml"):
+        for name, diagnostic in (("inventory.json", "inventory or reporting configuration changed"),
+                                 ("reporting.toml", "inventory or reporting configuration changed"),
+                                 ("invocation.json", "retained invocation changed")):
             with self.subTest(report=name):
                 result, output, calls = self.invoke(scenario={"rewrite_report": name})
                 self.assert_no_success(result, output)
                 self.assertEqual(self.phases(calls), ["--version", "list", "run"])
                 failure = json.loads((output / "failure.json").read_text(encoding="utf-8"))
-                self.assertIn("inventory or reporting configuration changed", failure["reason"])
+                self.assertIn(diagnostic, failure["reason"])
                 self.assertEqual(failure["native_exit_code"], 0)
 
     def test_unexpected_report_never_becomes_a_success_receipt(self):

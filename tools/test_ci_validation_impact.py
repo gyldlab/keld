@@ -47,6 +47,55 @@ class ImpactTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "differs from the package-manager pins"):
                     impact.bun_graph(root, {manifest})
 
+    def test_report_passes_committed_files_not_ts_directories_to_scanner(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            src = root / "packages/@keld/demo"
+            (src / "fixtures.ts").mkdir(parents=True)
+            (src / "fixtures.ts/README.md").write_text("fixture", encoding="utf-8")
+            (src / "entry.ts").write_text("export {};", encoding="utf-8")
+            subprocess.run(["git", "init", "-q", "--template="], cwd=root, check=True)
+            subprocess.run(["git", "config", "maintenance.auto", "false"], cwd=root, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@invalid",
+                            "-c", "commit.gpgSign=false", "commit", "-qm", "fixture"], cwd=root, check=True)
+            check_output = subprocess.check_output
+
+            def observe(argv, **kwargs):
+                if argv[:2] == ["cargo", "metadata"]:
+                    return json.dumps({"workspace_root": str(root), "workspace_members": [],
+                                       "packages": []}).encode()
+                return check_output(argv, **kwargs)
+
+            with mock.patch.object(subprocess, "check_output", side_effect=observe), \
+                    mock.patch.object(impact, "bun_graph", return_value={}) as scan, \
+                    mock.patch.object(impact.ci_inputs, "load", return_value={}):
+                impact.report(root, {}, [])
+            self.assertEqual(scan.call_args.args[1],
+                             {"packages/@keld/demo/fixtures.ts/README.md", "packages/@keld/demo/entry.ts"})
+
+    def test_missing_mention_read_keeps_imports_and_other_sources(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base = "packages/@keld/demo/"
+            unreadable, helper = base + "main.ts", base + "helper.ts"
+            manifest = base + "package.json"
+            (root / base).mkdir(parents=True)
+            (root / manifest).write_text('{"packageManager":"bun@1.4.4"}', encoding="utf-8")
+            (root / helper).write_text('startRole("main.ts")', encoding="utf-8")
+            rows = {unreadable: {"status": "observed",
+                                 "imports": [{"path": "./helper.ts", "kind": "import-statement"}]},
+                    helper: {"status": "observed", "imports": []}}
+            with mock.patch.object(subprocess, "check_output", return_value=json.dumps(
+                    {"version": "1.4.4", "rows": rows}).encode()):
+                graph = impact.bun_graph(root, {manifest, unreadable, helper})
+            self.assertEqual(graph["unresolved"],
+                             [{"source": unreadable, "reason": "filename-mentions-unavailable"}])
+            self.assertIn({"consumer": unreadable, "input": helper, "kind": "import-statement",
+                           "relation": "literal-relative-candidate"}, graph["edges"])
+            self.assertIn({"consumer": helper, "input": unreadable, "kind": "text-mention",
+                           "relation": "literal-filename-mention"}, graph["edges"])
+
     @unittest.skipUnless(shutil.which("bun"), "real Bun scanner requires Bun")
     def test_bun_scanner_contains_files_at_filesystem_root(self):
         scanner = Path(impact.__file__).with_name("ci_validation_bun_inputs.ts").resolve()

@@ -378,6 +378,16 @@ class InputContractTests(unittest.TestCase):
         self.contract["consumers"][1]["documentation_inputs"] = ["docs/input.md"]
         self.contract["rust_package_documentation_inputs"] = {"keld-reader": ["docs/input.md"]}
 
+    def test_duplicate_nested_registry_member_is_rejected_by_both_load_modes(self):
+        self.assertEqual(ci_inputs.load(self.root), ci_inputs.load(self.root, revision=self.base))
+        raw = json.dumps(self.contract).replace('"patterns":', '"patterns": [], "patterns":', 1)
+        self.write("tools/ci-inputs.json", raw)
+        self.git("add", "tools/ci-inputs.json")
+        self.git("commit", "-qm", "ambiguous schema fixture")
+        for revision in (None, self.git("rev-parse", "HEAD").strip()):
+            with self.subTest(revision=revision), self.assertRaisesRegex(ValueError, "duplicate JSON member 'patterns'"):
+                ci_inputs.load(self.root, revision=revision)
+
     def test_missing_or_malformed_contract_fails_before_selection(self):
         for text in ("invalid", '{}', '[]', 'null', '42', '{"schema":"wrong","consumers":[]}'):
             self.write("tools/ci-inputs.json", text)

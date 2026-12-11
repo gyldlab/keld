@@ -50,6 +50,17 @@ mod tests {
 """
 
 
+def hosted_step_script(name):
+    workflow = (WRAPPER.parent.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    block = workflow.split(f"      - name: {name}\n", 1)[1].split("        run: |\n", 1)[1]
+    lines = []
+    for line in block.splitlines():
+        if not line.startswith("          "):
+            break
+        lines.append(line[10:])
+    return "\n".join(lines) + "\n"
+
+
 class NativeValidationFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="keld-tia-native-")
@@ -74,7 +85,7 @@ class NativeValidationFixture(unittest.TestCase):
         self.write(".config/nextest.toml", "[profile.ci]\nretries = 0\n")
         self.write(".gitignore", "target/\n")
         self.command("cargo", "generate-lockfile", "--offline")
-        self.command("git", "init", "-q")
+        self.command("git", "init", "-q", "--template=")
         self.command("git", "config", "maintenance.auto", "false")
         for key, value in (("user.name", "native-fixture"), ("user.email", "native-fixture@example.invalid"),
                            ("commit.gpgsign", "false")):
@@ -293,8 +304,15 @@ class NativeValidationFixture(unittest.TestCase):
         full_path, _ = self.invoke("batch-full", "-p", "tia-native-fixture")
         full = self.receipt(full_path)
         dest = self.root / "target" / "batch"
-        self.command(sys.executable, "-B", str(tool), "-p", "tia-native-fixture",
-                     "--slices", "3", "--output", str(dest))
+        import ci_validation_partitions as batch
+        with patch.dict(os.environ, self.env, clear=True), patch.object(
+                subprocess, "Popen", wraps=subprocess.Popen) as launches:
+            self.assertEqual(batch.run(self.root, ["--locked", "-p", "tia-native-fixture"], 3, dest), 0)
+        cargo = [call.args[0] for call in launches.call_args_list
+                 if call.args and call.args[0][:1] == ["cargo"]]
+        self.assertEqual(sum(cmd[1:2] == ["metadata"] for cmd in cargo), 1)
+        self.assertEqual(sum(cmd[1:3] == ["nextest", "list"] and "binaries-only" in cmd
+                             for cmd in cargo), 1)
         report = json.loads((dest / "execution.json").read_text(encoding="utf-8"))
         self.assertEqual(report["counts"], {"passed": 7, "ignored": 1})
         self.assertEqual(report["preparation"],
@@ -413,23 +431,29 @@ class NativeValidationFixture(unittest.TestCase):
                     for pattern in forbidden:
                         self.assertFalse(list(output.glob(pattern)), pattern)
                 finally:
-                    # Release the isolated fixture even if the negative control fails.
-                    release.touch()
-                    if wrapper.poll() is None:
-                        wrapper.terminate()
-                        try:
-                            wrapper.wait(timeout=15)
-                        except subprocess.TimeoutExpired:
-                            wrapper.kill()
-                            wrapper.wait()
-                    if native_pid is not None:
-                        deadline = time.monotonic() + 15
-                        while time.monotonic() < deadline:
+                    primary = sys.exc_info()[1]
+                    try:
+                        release.touch()
+                    except OSError as error:
+                        if primary is None:
+                            raise
+                        primary.add_note(f"Could not release fixture: {error}")
+                    finally:
+                        if wrapper.poll() is None:
+                            wrapper.terminate()
                             try:
-                                os.kill(native_pid, 0)
-                            except ProcessLookupError:
-                                break
-                            time.sleep(0.02)
+                                wrapper.wait(timeout=15)
+                            except subprocess.TimeoutExpired:
+                                wrapper.kill()
+                                wrapper.wait(timeout=15)
+                        if native_pid is not None:
+                            deadline = time.monotonic() + 15
+                            while time.monotonic() < deadline:
+                                try:
+                                    os.kill(native_pid, 0)
+                                except ProcessLookupError:
+                                    break
+                                time.sleep(0.02)
 
     @unittest.skipUnless(sys.platform == "darwin", "real macOS Nextest direct SIGTERM")
     def test_real_nextest_direct_sigterm_reaps_child_and_normal_control(self):
@@ -1047,17 +1071,9 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
     def test_receipt_io_failure_keeps_native_packages_running_and_fails_finish(self):
         import ci_validation_hosted_receipt as hosted
 
-        source = WRAPPER.parent.parent / ".github/workflows/ci.yml"
-        start = source.read_text(encoding="utf-8").split("      - name: test\n", 1)[1]
-        block = start.split("        run: |\n", 1)[1]
-        lines = []
-        for line in block.splitlines():
-            if not line.startswith("          "):
-                break
-            lines.append(line[10:])
         platform_name = {"linux": "ubuntu-latest", "darwin": "macos-latest",
                          "win32": "windows-latest"}[sys.platform]
-        script = "\n".join(lines).replace("${{ matrix.os }}", platform_name) + "\n"
+        script = hosted_step_script("test").replace("${{ matrix.os }}", platform_name)
         for name in ("ci_validation_hosted_receipt.py", "ci_validation_execute.py",
                      "ci_validation_run.py", "ci_validation_receipt.py",
                      "ci_validation_build_inputs.py", "ci_validation_plan.py", "ci_inputs.py"):
@@ -1097,6 +1113,7 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
                "KELD_CI_UBUNTU_PACKAGES": "tia-native-fixture later-fixture",
                "GITHUB_REPOSITORY": "fixture/ordinary", "GITHUB_RUN_ID": "1",
                "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "check",
+               "GITHUB_OUTPUT": (self.root / "target" / "step-output").as_posix(),
                "RUNNER_TEMP": str(missing_runner_temp),
                "KELD_TIA_MARKER_DIR": str(marker_dir)}
         bash = shutil.which("bash", path=self.env["PATH"])
@@ -1106,7 +1123,13 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
 
         result = self.command(bash, "--noprofile", "--norc", "-eo", "pipefail",
                               str(script_path), extra=env, check=False)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        # A receipt failure alone leaves the independent steps runnable. The
+        # actual final workflow gate, not the package loop, must reject it.
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(Path(env["GITHUB_OUTPUT"]).exists())
+        gate = hosted_step_script("Require native receipt after independent checks")
+        gate_result = self.command(bash, "-c", gate, extra={"KELD_TIA_RECEIPT_OK": ""}, check=False)
+        self.assertNotEqual(gate_result.returncode, 0)
         self.assertTrue((marker_dir / "first-package-ran").is_file())
         self.assertTrue((marker_dir / "later-package-ran").is_file())
         self.assertFalse(missing_runner_temp.exists())
@@ -1141,17 +1164,9 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
     def test_prepare_native_discovery_failure_preserves_status_and_stops_loop(self):
         import ci_validation_hosted_receipt as hosted
 
-        source = WRAPPER.parent.parent / ".github/workflows/ci.yml"
-        start = source.read_text(encoding="utf-8").split("      - name: test\n", 1)[1]
-        block = start.split("        run: |\n", 1)[1]
-        lines = []
-        for line in block.splitlines():
-            if not line.startswith("          "):
-                break
-            lines.append(line[10:])
         platform_name = {"linux": "ubuntu-latest", "darwin": "macos-latest",
                          "win32": "windows-latest"}[sys.platform]
-        script = "\n".join(lines).replace("${{ matrix.os }}", platform_name) + "\n"
+        script = hosted_step_script("test").replace("${{ matrix.os }}", platform_name)
         for name in ("ci_validation_hosted_receipt.py", "ci_validation_execute.py",
                      "ci_validation_run.py", "ci_validation_receipt.py",
                      "ci_validation_build_inputs.py", "ci_validation_plan.py", "ci_inputs.py"):
@@ -1196,6 +1211,7 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
                "KELD_CI_UBUNTU_PACKAGES": "tia-native-fixture later-fixture",
                "GITHUB_REPOSITORY": "fixture/ordinary", "GITHUB_RUN_ID": "1",
                "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "check",
+               "GITHUB_OUTPUT": (self.root / "target" / "step-output").as_posix(),
                "RUNNER_TEMP": str(runner_temp)}
         bash = shutil.which("bash", path=self.env["PATH"])
         self.assertIsNotNone(bash)
@@ -1219,17 +1235,9 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
 
         # Exercise the actual checked-in shell block, not a Python recreation
         # of the command loop. The fixture has no product/security side effects.
-        source = WRAPPER.parent.parent / ".github/workflows/ci.yml"
-        start = source.read_text(encoding="utf-8").split("      - name: test\n", 1)[1]
-        block = start.split("        run: |\n", 1)[1]
-        lines = []
-        for line in block.splitlines():
-            if not line.startswith("          "):
-                break
-            lines.append(line[10:])
         platform_name = {"linux": "ubuntu-latest", "darwin": "macos-latest",
                          "win32": "windows-latest"}[sys.platform]
-        script = "\n".join(lines).replace("${{ matrix.os }}", platform_name) + "\n"
+        script = hosted_step_script("test").replace("${{ matrix.os }}", platform_name)
         self.assertIn("cargo nextest run", script)
         for name in ("ci_validation_hosted_receipt.py", "ci_validation_execute.py",
                      "ci_validation_run.py", "ci_validation_receipt.py",
@@ -1249,6 +1257,7 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
                "KELD_CI_UBUNTU_PACKAGES": "tia-native-fixture empty-fixture",
                "GITHUB_REPOSITORY": "fixture/ordinary", "GITHUB_RUN_ID": "1",
                "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "check",
+               "GITHUB_OUTPUT": (self.root / "target" / "step-output").as_posix(),
                "RUNNER_TEMP": str(self.root / "target")}
         # Use the same fail-fast Bash invocation GitHub Actions specifies.
         bash = shutil.which("bash", path=self.env["PATH"])
@@ -1258,6 +1267,14 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
         script_path.write_text(script, encoding="utf-8", newline="\n")
         result = self.command(bash, "--noprofile", "--norc", "-eo", "pipefail",
                               str(script_path), extra=env)
+        recorded = Path(env["GITHUB_OUTPUT"]).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(recorded, ["receipt_ok=true"])
+        gate = hosted_step_script("Require native receipt after independent checks")
+        self.command(bash, "-c", gate, extra={"KELD_TIA_RECEIPT_OK": recorded[0].removeprefix("receipt_ok=")})
+        for wrong in ("", "false", "TRUE"):
+            with self.subTest(receipt_ok=wrong):
+                self.assertNotEqual(self.command(bash, "-c", gate, extra={"KELD_TIA_RECEIPT_OK": wrong},
+                                                 check=False).returncode, 0)
         decoded = hosted.logged_execution(result.stdout)
         self.assertEqual(decoded["job"]["candidate"]["commit"], head)
         self.assertEqual(decoded["job"]["packages"], ["tia-native-fixture", "empty-fixture"])

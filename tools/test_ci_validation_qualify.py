@@ -114,7 +114,7 @@ class QualificationTests(unittest.TestCase):
         index = args.index("-E") if "-E" in args else len(args)
         destination = directory / "target-archive.tar.zst"
         destination.write_bytes(b"ordinary local archive contract fixture")
-        archive = ["--archive-file", str(destination)]
+        archive = ["--archive-file", "/recorded/" + destination.name]
         digest = native.digest(destination)
         invocation["target_archive"] = {
             "path": destination.name, "selection": args, "sha256": digest,
@@ -285,7 +285,7 @@ class QualificationTests(unittest.TestCase):
         invocation = qualify.read_json(directory / "receipt.json")["invocation"]
         reporting = invocation["run_command"][3:7]
         selection = ["--locked", "-p", "fixture", "--lib"]
-        archive = str(directory / "target-archive.tar.zst")
+        archive = "/recorded/target-archive.tar.zst"
         invocation["target_archive"] = {
             "path": "target-archive.tar.zst", "selection": selection,
             "command": ["cargo", "nextest", "archive", *reporting,
@@ -301,6 +301,23 @@ class QualificationTests(unittest.TestCase):
         self.assertTrue(result["serial"])
         self.assertEqual(result["package"], "fixture")
         self.assertEqual(result["target"], {"kind": "lib", "name": "*"})
+
+    def test_archive_comparison_uses_recorded_windows_paths(self):
+        directory = self.bundle("windows-archive", lib=True, platform="win32")
+        receipt = qualify.read_json(directory / "receipt.json")
+        self.archive_fixture(directory, receipt)
+        invocation = receipt["invocation"]
+        archive = r"C:\prior-run\target-archive.tar.zst"
+        for command in (invocation["target_archive"]["command"], invocation["list_command"],
+                        invocation["run_command"]):
+            command[command.index("--archive-file") + 1] = archive
+        invocation["list_command"][-2:-2] = ["--extract-to", r"C:\prior-run\archive-discovery"]
+        invocation["archive_discovery_extraction"] = "archive-discovery"
+        invocation["build_input_observation"] = True
+        self.assertEqual(qualify.selection(invocation)["package"], "fixture")
+        invocation["platform"]["os"] = "linux"
+        with self.assertRaisesRegex(ValueError, "archive path is not canonical"):
+            qualify.selection(invocation)
 
     def test_whole_owned_target_requires_exact_native_case_identity(self):
         full = self.bundle("full")
@@ -484,6 +501,14 @@ class QualificationTests(unittest.TestCase):
 
         # Historical count-only records remain usable as partial advisory
         # evidence, but a file name alone is not an observed digest.
+        # A valid opposite receipt without compiler observations must not mask a bad row.
+        plain = self.bundle("plain", lib=True)
+        attach(target, {"README.md": "bad digest"})
+        for earlier, later in ((plain, target), (target, plain)):
+            with self.assertRaisesRegex(ValueError, "invalid tracked compiler input mapping"):
+                qualify.input_comparison(self.root, earlier, later)
+        attach(target, {"README.md": changed_hash})
+        self.assertNotIn("compiler_input_comparison", qualify.input_comparison(self.root, plain, target))
         attach(first, {"README.md": original_hash})
         for malformed in (["README.md"], "README.md", {"README.md": "not-a-hash"},
                           {"README.md": True}, {"README.md": None},
@@ -553,7 +578,9 @@ class QualificationTests(unittest.TestCase):
         inventory = qualify.read_json(directory / "inventory.json")
         compiler = {"schema": qualify.build_inputs.SCHEMA, "reuse": {"admissible": False},
                     "suites": {key: {"package": suite["package-name"],
-                                      "kind": suite["kind"], "binary_name": suite["binary-name"]}
+                                      "kind": suite["kind"], "binary_name": suite["binary-name"],
+                                      "status": "unavailable",
+                                      "direct_inputs": {"status": "unavailable", "tracked_inputs": {}}}
                                for key, suite in inventory["rust-suites"].items()}}
         native.write_json(directory / "build-inputs.json", compiler)
         value["invocation"]["build_input_observation"] = True

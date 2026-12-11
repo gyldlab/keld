@@ -18,6 +18,7 @@ import subprocess
 import sys
 
 import ci_validation_plan
+from ci_validation_receipt import unique_json_members
 
 SCHEMA = "keld.ci-inputs/v2"
 RETIRED_DIGEST_KEYS = ("sha256", "membership_sha256")
@@ -72,18 +73,37 @@ def require_observable_index(root: Path) -> None:
             raise ValueError("candidate index uses assume-unchanged or skip-worktree flags")
 
 
-def load(root: Path, *, revision: str | None = None) -> dict:
+class CommittedInputs:
+    """Immutable Git inputs for one plan; never cache live checkout observations."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self._trees = {}
+        self._registries = {}
+
+    def tree(self, revision: str) -> dict:
+        if revision not in self._trees:
+            self._trees[revision] = ci_validation_plan._tree(self.root, revision)
+        return self._trees[revision]
+
+    def registry(self, revision: str) -> dict:
+        if revision not in self._registries:
+            self._registries[revision] = load(self.root, revision=revision, _committed=self)
+        return self._registries[revision]
+
+
+def load(root: Path, *, revision: str | None = None, _committed: CommittedInputs | None = None) -> dict:
     """Load the ordinary contract, or its exact committed revision for planning."""
     path = "tools/ci-inputs.json"
     if revision is None:
         raw = (root / path).read_text(encoding="utf-8")
     else:
         revision = ci_validation_plan._revision(root, revision)
-        tree = ci_validation_plan._tree(root, revision)
+        tree = _committed.tree(revision) if _committed is not None else ci_validation_plan._tree(root, revision)
         if not ci_validation_plan._regular(tree, path):
             raise ValueError("committed consumer input contract must be a regular file")
         raw = ci_validation_plan._git(root, "cat-file", "blob", tree[path][2]).decode("utf-8")
-    data = json.loads(raw)
+    data = json.loads(raw, object_pairs_hook=unique_json_members)
     if isinstance(data, dict) and data.get("schema") == "keld.ci-inputs/v1":
         raise ValueError(
             "CI-INPUTS-V1-RETIRED: schema v1 recorded reader digests, which v2 retired (GH-1275). Fix: set "
@@ -132,7 +152,7 @@ def documentation_only(changed: list[str], other: list[str], documentation: list
 
 
 def membership_changed(root: Path, changed: list[str], patterns: list[str], base: str | None,
-                       census: list[str]) -> bool:
+                       census: list[str], committed: CommittedInputs | None = None) -> bool:
     """A changed path under the census patterns that the comparison base did not track.
 
     With a base revision (the router's range and worktree modes) the base tree is the
@@ -147,6 +167,10 @@ def membership_changed(root: Path, changed: list[str], patterns: list[str], base
     if not candidates:
         return False
     if base:
+        if committed is not None:
+            tree = committed.tree(base)
+            # tree_paths excludes directory nodes but includes Git links.
+            return any(path not in tree or tree[path][1] == "tree" for path in candidates)
         before = tree_paths(root, base)
         return any(path not in before for path in candidates)
     try:
@@ -170,7 +194,8 @@ def changed_reader_sets(contract: dict, changed: list[str]) -> list[str]:
 
 
 def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_only=False,
-             base: str | None = None, revision: str | None = None) -> dict[str, bool]:
+             base: str | None = None, revision: str | None = None,
+             _committed: CommittedInputs | None = None) -> dict[str, bool]:
     selected = {"local_" + gate: True for gate in MANDATORY}
     selected.update({"input_rust": False, "input_ts": False, "input_all": False,
                      "input_router": False, "local_default": True})
@@ -178,10 +203,13 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
     # only widen a selection, never turn on narrowing.
     narrowing: dict[str, bool] = {}
     try:
-        contract = load(root) if revision is None else load(root, revision=revision)
+        if revision is not None and _committed is not None:
+            contract = _committed.registry(revision)
+        else:
+            contract = load(root) if revision is None else load(root, revision=revision)
         census = files(root)
         rust_census = contract.get("rust_source_census")
-        if rust_census and membership_changed(root, changed, rust_census["patterns"], base, census):
+        if rust_census and membership_changed(root, changed, rust_census["patterns"], base, census, _committed):
             # A new crate source can be a new cross-tree reader with no edge
             # registered yet. Its package or platform exclusions are not proven.
             selected["input_all"] = True

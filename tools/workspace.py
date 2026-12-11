@@ -390,16 +390,39 @@ def recovery_checkout_clean(path, env):
     require(not any(tag == b"S" or tag.islower() for tag in tags),
             "Cannot verify checkout cleanliness: its index uses assume-unchanged or skip-worktree. "
             "Preserve it and reconcile its index with the owning session.")
-    # Match the native candidate observer's strict stat/cache settings.
-    # Recovery is read-only here; do not change repository configuration.
-    symlink_options = recovery_symlink_options(path, env, any(entry[2:].startswith(b"120000 ") for entry in entries))
-    return not git(path, "-c", "core.trustctime=true", "-c", "core.checkStat=default",
-                   "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
-                   "-c", "core.ignoreStat=false",
-                   "-c", "core.filemode=" + ("false" if os.name == "nt" else "true"),
-                   *symlink_options,
-                   "status", "--porcelain", "-z", "--untracked-files=normal",
-                   "--ignore-submodules=none", env=env).stdout
+    # Compare the real index with HEAD, then read the working files through a
+    # private index with no cached stat data. Never refresh the owner's index.
+    staged = git(path, "diff-index", "--cached", "--quiet", "--no-ext-diff", "HEAD", "--", check=False, env=env)
+    require(staged.returncode in (0, 1), "Cannot verify the staged checkout. Preserve it for manual inspection.")
+    if staged.returncode == 1:
+        return False
+    options = ("-c", "core.trustctime=true", "-c", "core.checkStat=default",
+               "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.ignoreStat=false",
+               "-c", "core.filemode=" + ("false" if os.name == "nt" else "true"),
+               "-c", "core.splitIndex=false", "-c", "core.sparseCheckout=false", "-c", "core.hooksPath=" + os.devnull,
+               *recovery_symlink_options(path, env, any(entry[2:].startswith(b"120000 ") for entry in entries)))
+    with tempfile.TemporaryDirectory(prefix="keld-recovery-index-") as private:
+        observed = dict(env, GIT_INDEX_FILE=str(Path(private) / "index"), GIT_OPTIONAL_LOCKS="0")
+        git(path, *options, "read-tree", "HEAD", env=observed)
+        if git(path, *options, "status", "--porcelain", "-z", "--untracked-files=normal",
+               "--ignore-submodules=none", env=observed).stdout:
+            return False
+    for entry in entries:
+        if not entry[2:].startswith(b"160000 "):
+            continue
+        _, name = entry.split(b"\t", 1)
+        child = safe_path(path / os.fsdecode(name))
+        if not os.path.lexists(child / ".git"):
+            # Git leaves uninitialized submodules empty. Do not call a nonempty
+            # directory a clean child without an index that can be checked.
+            if child.exists() and (not child.is_dir() or any(child.iterdir())):
+                return False
+            continue
+        safe_path(child / ".git")
+        actual_root = os.fsdecode(git(child, "rev-parse", "--show-toplevel", env=env).stdout.rstrip(b"\r\n"))
+        if not same(actual_root, child) or not recovery_checkout_clean(child, env):
+            return False
+    return True
 
 
 def recover(ctx, name, session, expected_head, record_sha256, apply=False):

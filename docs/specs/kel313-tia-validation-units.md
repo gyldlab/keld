@@ -187,7 +187,8 @@ Use `--locked` to require an up-to-date lockfile in discovery and execution.
 Use `--serial` to preserve the existing one-thread, zero-retry native execution and pass-status output.
 Neither option changes required CI selection.
 Linux GUI execution requires `--xvfb`. Direct `just test` retains its current full scope.
-An explicit output directory must be fresh and either ignored by a checkout `.gitignore` or outside the checkout.
+An explicit output directory must be fresh. Put it outside the checkout, or choose a path inside the checkout that its
+`.gitignore` ignores and that is outside every reader root.
 Omitting it allocates a fresh directory under `target/ci-validation`.
 
 Candidate checks reject index hints that can conceal tracked changes.
@@ -281,7 +282,8 @@ and both distinct ignored cases remain separate. This qualifies receipt handling
 ci-validation-execute --hosted-ordinary` executes the existing ordinary hosted command layout fresh on the native platform. The explicit existing
 `KELD_TIA_*` route values must match the recomputed candidate plan exactly. The observer and executor use one ordinary command specification. On
 macOS, the existing separate host GUI binary remains undiscovered and uncompleted in the ordinary receipt; it is never reported as a passing
-case. The mandatory hosted `check` job always retains the complete existing package route and its fresh receipts on every native platform. It
+case. The mandatory hosted `check` job retains the complete existing package route on every native platform. Native failures keep their original
+status. Passing native tests are necessary but not sufficient: the job also requires fresh, reconciled receipts. It
 does not dispatch reviewed target units or let a target plan replace required package execution. The reviewed target executor is a local
 developer path only; it grants no required-check authority.
 
@@ -319,12 +321,15 @@ samples. The explicit local package-plan executor accepts the same evidence opti
 hosted-ordinary execution; Linux packages needing Xvfb keep their existing native compilation commands. The aggregate identifies the actual
 preparation mode for each fresh receipt. The opt-in hosted observer compares the candidate plan with the existing ordinary Rust route and
 describes the existing command vectors. Its `--evidence-dir` mode reads a completed PR attempt's saved API metadata and ordinary job logs from
-the actual clean merge checkout. It compares logged checkout and package identities, native platform membership and summary counts. These logs
+the actual clean merge checkout. Supply job logs in `gh run view --log` format: job name, tab, step name, tab, timestamp, space, message.
+The checkout step must record the commit after `git log -1 --format=%H`. Raw timestamp-only logs do not establish a checkout here.
+It compares logged checkout and package identities, native platform membership and summary counts. These logs
 are not exact native case receipts or authenticated reuse evidence. The report distinguishes matching, different and unavailable observations. No
 workflow condition or required result consumes the report. The ordinary hosted `test` step now retains its literal native package loop and adds
 fresh discovery, an isolated Nextest JUnit reporting configuration, per-package reconciliation, and final ordered job receipt coverage. The
 pinned Python installer and exact revised step inventory are required by the existing workflow validator; no prior gate or package/OS condition
-is removed. The native process still controls failure, including exit 100. Evidence is exclusively allocated beneath the runner temporary
+is removed. A failing native process still fails immediately, including exit 100. If receipt allocation or reconciliation fails, no successful job receipt
+is available; independent native checks still run after a receipt-finalization failure, and the job remains failed. Evidence is exclusively allocated beneath the runner temporary
 directory, not the Cargo build cache. A zero-case package retains an explicit receipt. The ordinary macOS lane still excludes only its already
 separated GUI binary. Normalized, digest-bound package and job receipts are emitted in bounded log records without raw test stdout/stderr. The
 observer can reconcile those records to the observed merge checkout, attempt, route, native command and positive compiler-input edges. Historical
