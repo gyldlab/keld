@@ -530,7 +530,7 @@ function checkGH502NodeOracle(
     fail(`${label} must run its complete reviewed three-platform matrix.`);
   }
   const reviewedBunTestStepsSha256 =
-    "a2bd372debbfd1a0349bf49939acc108b8c25b1bd179386b40ed662da4254eeb";
+    "b3207f65b10a5b4bfca745e980984c8b8025d38bbe9c2da6ad6014c29fab21d8";
   const bunSteps = stepsByJob.get("bun-test");
   if (
     !bunSteps ||

@@ -503,9 +503,10 @@ class ExecutorTests(SelectionTests):
         result, observed = self.run_production_typescript()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(observed, [
-            "kipc:install --frozen-lockfile", "kipc:run typecheck", "kipc:test",
-            "api:install --frozen-lockfile", "api:run typecheck", "api:test",
-            "electron:install --frozen-lockfile", "electron:run typecheck", "electron:test",
+            "kipc:install --frozen-lockfile", "api:install --frozen-lockfile", "electron:install --frozen-lockfile",
+            "kipc:run typecheck", "kipc:test",
+            "api:run typecheck", "api:test",
+            "electron:run typecheck", "electron:test",
         ])
 
     def test_typescript_recipe_stops_at_api_typecheck_or_test_failure(self):
@@ -513,8 +514,10 @@ class ExecutorTests(SelectionTests):
             with self.subTest(failure=failure):
                 result, observed = self.run_production_typescript(failure)
                 self.assertEqual(result.returncode, 37, result.stderr)
-                expected = ["kipc:install --frozen-lockfile", "kipc:run typecheck", "kipc:test",
-                            "api:install --frozen-lockfile", "api:run typecheck"]
+                expected = [
+                    "kipc:install --frozen-lockfile", "api:install --frozen-lockfile",
+                    "electron:install --frozen-lockfile", "kipc:run typecheck", "kipc:test", "api:run typecheck",
+                ]
                 if failure == "test":
                     expected.append("api:test")
                 self.assertEqual(observed, expected)
