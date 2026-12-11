@@ -221,7 +221,8 @@ def _compiler_input_mapping(compiler_inputs, field):
 
 
 def observation(root: Path, directory: Path):
-    receipt = read_json(directory / "receipt.json")
+    receipt_bytes = (directory / "receipt.json").read_bytes()
+    receipt = outcomes._inventory_json(receipt_bytes)
     invocation = receipt["invocation"]
     identity = invocation["candidate"]
     if identity["dirty"] is not False:
@@ -233,14 +234,14 @@ def observation(root: Path, directory: Path):
     scope = selection(invocation)
     omitted = ("keld-host", "no_flag_macos") if scope["omitted_binary"] else None
     reviewed = scope["reviewed_target_inventory"]
-    verified, inventory, details = execution.completed_details(
-        directory, identity, allow_empty=scope["allow_empty"], omitted_binary=omitted,
+    verified, inventory, details = execution._completed_details_from_snapshot(
+        directory, identity, receipt_bytes, allow_empty=scope["allow_empty"], omitted_binary=omitted,
         expected_test_cases=scope["test_cases"],
         expected_ignored_test_cases=(reviewed["family_ignored_test_cases"]
                                      if reviewed is not None and scope["test_cases"] is not None else None),
         expected_target_ignored_test_cases=(reviewed["target_ignored_test_cases"]
                                             if reviewed is not None and scope["test_cases"] is not None else None))
-    if receipt != verified or set(inventory) != {scope["package"]}:
+    if set(inventory) != {scope["package"]}:
         raise ValueError("package evidence differs from the invocation")
     # An intact hosted-ordinary observation still lacks its separate GUI run.
     # Verify the retained reports, but do not qualify an incomplete package.
@@ -285,7 +286,7 @@ def observation(root: Path, directory: Path):
                     raw["rust-suites"][key]["binary-name"]):
                 raise ValueError("compiler input suite identity disagrees")
             build_inputs.validated_direct_inputs(row)
-    return {"receipt": receipt, "candidate": identity, "scope": scope, "context": context,
+    return {"receipt": verified, "candidate": identity, "scope": scope, "context": context,
             "inventory": inventory[scope["package"]], "suites": raw["rust-suites"],
             "inventory_document": raw,
             "compiler_inputs": compiler_inputs}

@@ -100,8 +100,8 @@ def observe(root: Path, comparison: dict, output: Path | None, *, xvfb: bool = F
         ownership = observed_owner_check(
             plan["changed_paths"], units, details["inventory_document"],
             receipts._inventory_json(details["build_inputs"]))
-        native.write_json(destination / "ownership-observation.json", ownership)
         if ownership["status"] != "no-positive-contradiction":
+            native.write_json(destination / "ownership-observation.json", ownership)
             raise ValueError("fresh full observation contradicts or cannot check target ownership")
         status, entries = run_targets(root, destination, identity, units, platform,
                                       xvfb_for=lambda package: xvfb, baseline=inventory,
@@ -139,11 +139,17 @@ def observe(root: Path, comparison: dict, output: Path | None, *, xvfb: bool = F
         "experiment_seconds": time.monotonic() - started,
         "reuse": {"admissible": False, "reason": "fresh advisory comparison, not admission"},
     }
-    if ownership is not None:
-        report["ownership_observation"] = ownership
-    native.write_json(destination / "observation.json", report)
+    publish_observation(destination, report, ownership)
     print(json.dumps({"advisory_only": True, "counts": report["counts"]}, sort_keys=True))
     return 0
+
+
+def publish_observation(destination: Path, report: dict, ownership=None) -> None:
+    if ownership is not None:
+        # Publish the standalone success record after the comparison is verified.
+        native.write_json(destination / "ownership-observation.json", ownership)
+        report = {**report, "ownership_observation": ownership}
+    native.write_json(destination / "observation.json", report)
 
 
 def main() -> int:

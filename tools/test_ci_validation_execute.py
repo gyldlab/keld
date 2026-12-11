@@ -79,6 +79,24 @@ def write_fixture_receipt(path, identity, package, *, archived=False):
     execute.native.write_json(path / "receipt.json", receipt)
 
 
+class JsonValueTests(unittest.TestCase):
+    def test_json_numeric_types_are_not_equivalent(self):
+        self.assertTrue(execute.same_json_values({"count": 2}, {"count": 2}))
+        self.assertFalse(execute.same_json_values({"count": 2}, {"count": 2.0}))
+        self.assertFalse(execute.same_json_values({"count": 1}, {"count": True}))
+
+    def test_completed_details_reads_the_input_snapshot_once(self):
+        raw = b'{"status":"ordinary"}'
+        directory = Path("ordinary")
+        receipt_path = directory / "receipt.json"
+        with (patch.object(Path, "read_bytes", autospec=True, return_value=raw) as read,
+              patch.object(execute, "_completed_details_from_snapshot", return_value="verified") as verify):
+            self.assertEqual(execute.completed_details(directory, {}, allow_empty=True), "verified")
+        read.assert_called_once_with(receipt_path)
+        self.assertEqual(verify.call_args.args, (directory, {}, raw))
+        self.assertTrue(verify.call_args.kwargs["allow_empty"])
+
+
 class ExecutionTests(unittest.TestCase):
     def test_completed_details_reconciles_the_verified_report_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:

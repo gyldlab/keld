@@ -18,6 +18,23 @@ from unittest import mock
 import ci_validation_hosted_receipt as hosted
 
 
+class HostedFormatTests(unittest.TestCase):
+    def test_record_digest_matches_existing_utf8_lf_serialization(self):
+        record = {"name": "café", "items": [1, {"status": "okay"}]}
+        expected = (json.dumps(record, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ordinary.json"
+            hosted.native.write_json(path, record)
+            self.assertEqual(path.read_bytes(), expected)
+            self.assertEqual(hosted.native.json_record_digest(record), hashlib.sha256(expected).hexdigest())
+
+    def test_record_array_type_check_allows_empty_and_populated_lists(self):
+        hosted.require_normalized_arrays({"items": [], "pending": [1]}, ("items", "pending"))
+        for value in ({}, "", 0, None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "must be a JSON array"):
+                hosted.require_normalized_arrays({"items": value}, ("items",))
+
+
 class HostedReceiptTests(unittest.TestCase):
     def _logged_package_fixture(self, root, inventory, result, compiler, *,
                                 package="fixture", job_os="ubuntu-latest",

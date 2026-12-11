@@ -18,6 +18,19 @@ def unit(package, platforms):
 
 
 class ObservationTests(unittest.TestCase):
+    def test_published_ownership_reports_agree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory)
+            report = {"advisory_only": True}
+            ownership = {"status": "no-positive-contradiction"}
+            observe.publish_observation(destination, report, ownership)
+            standalone = json.loads((destination / "ownership-observation.json").read_bytes())
+            published = json.loads((destination / "observation.json").read_bytes())
+            self.assertEqual(standalone, ownership)
+            self.assertEqual(published["ownership_observation"], standalone)
+            self.assertEqual(report, {"advisory_only": True})
+
+
     def test_package_plan_selects_existing_platform_units(self):
         plan = {"schema": planner.SCHEMA, "mode": "packages", "router_source": "existing-router",
                 "result_reuse": "unsupported", "units": [
