@@ -208,7 +208,7 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future implementation spans existing Core instance/native intent admission, app lifecycle delivery and facade. Do not add a grant
 shortcut, new IPC transport, arbitrary URL launcher or protocol-registration implementation.
 
-This specification owns GH-524. The grouped draft PR contains six specifications, three engineering notes and sixteen retained fixture/evidence files. No production runtime changes.
+This specification owns GH-524. The grouped draft PR contains six specifications, three engineering notes and seventeen fixture, evidence and regression-test files. No production runtime changes.
 Shared policies, architecture, generated schemas, code and unrelated work remain with their existing owners.
 
 ## 6. Tasks

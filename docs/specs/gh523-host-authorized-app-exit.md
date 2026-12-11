@@ -187,7 +187,7 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future implementation spans Electron app, the existing authenticated API/lifecycle contract, Core supervisor and keld dev status
 propagation. Do not change crash retry budgets, updater semantics or unrelated CLI errors.
 
-This specification owns GH-523. The grouped draft PR contains six specifications, three engineering notes and sixteen retained fixture/evidence files. No production runtime changes.
+This specification owns GH-523. The grouped draft PR contains six specifications, three engineering notes and seventeen fixture, evidence and regression-test files. No production runtime changes.
 Shared policies, architecture, generated schemas, code and unrelated work remain with their existing owners.
 
 ## 6. Tasks

@@ -332,7 +332,7 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future implementation spans the Electron app facade, Core lifecycle coordinator and existing macOS native quit adapter. Do not
 rewrite GH531, invent another transport, alter deadlines or edit scoped unpublished work.
 
-This specification owns GH-451. The grouped draft PR contains six specifications, three engineering notes and sixteen retained fixture/evidence files. No production runtime changes.
+This specification owns GH-451. The grouped draft PR contains six specifications, three engineering notes and seventeen fixture, evidence and regression-test files. No production runtime changes.
 Shared policies, architecture, generated schemas and unrelated work remain with their existing owners.
 
 ## 6. Tasks
@@ -450,6 +450,8 @@ No bypass or second cleanup tail.
 Selected principles: no false precommit success and no postcommit rollback. The exact bounded failure dispositions,
 custodian, clock and deadline still require native/lifecycle owner evidence. Do not invent them. GH-1404 B-2, GH-1404 B-3,
 G0–G12 and applicable release/provenance gates remain separate.
+Apply the proposed [GH-1404 D-4 cleanup order](gh1404-macos-native-termination-amendment.md#d-4-actual-core-tail-and-os-completion).
+Distinguish committed lifecycle work from final Core joins. Retain profile locks through their dependent work.
 
 ### Q-8: Qualified native mechanism
 Current Cancel is the scoped safe baseline. Delayed AppKit reply remains unapproved for production.

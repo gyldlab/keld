@@ -152,7 +152,7 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future changes stay in the existing native menu producer, generated lifecycle payload/receiver and facade adapter. Do not own the
 app quit state, registry close state or other menu roles.
 
-This specification owns GH-563. The grouped draft PR contains six specifications, three engineering notes and sixteen retained fixture/evidence files. No production runtime changes.
+This specification owns GH-563. The grouped draft PR contains six specifications, three engineering notes and seventeen fixture, evidence and regression-test files. No production runtime changes.
 Shared policies, architecture, generated schemas, code and unrelated work remain with their existing owners.
 
 ## 6. Tasks
