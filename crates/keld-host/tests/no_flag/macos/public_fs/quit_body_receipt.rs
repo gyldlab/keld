@@ -1,5 +1,7 @@
 //! One-use, test-owned real TCP witness after Bun consumes a Response body.
-//! Pair it with the independent /quit GET receipt to prove HTTP provenance.
+//! Pair it with the integrated observer's independent HTTP /quit receipt,
+//! which does not attest to the method. The dedicated test server below
+//! checks GET separately.
 //!
 //! The listener is armed before Host spawn. The parent polls it only while the
 //! real Host Child is live; it is not a Host stderr marker, protocol reply or
@@ -541,7 +543,7 @@ mod native_bun_reply_tests {
         );
         assert!(
             !shipping_guard_accepts(&evidence),
-            "missing real HTTP GET must fail the shipping composed evidence assertion"
+            "without the dedicated server's GET receipt, the composed check must fail"
         );
     }
 }

@@ -49,8 +49,8 @@ fn public_app_explicit_empty_policy_denies_without_effect() {
     run_launch(&fixture, 0, Exercise::PublicAppComponent);
 }
 
-/// An opt-in second selector witnesses actual Bun HTTP body consumption before
-/// Quit under explicit-empty policy. The original default selector stays intact.
+/// This separate test explicitly arms the Bun HTTP body receipt before Quit
+/// under explicit-empty policy. The original component test stays unchanged.
 #[test]
 fn public_app_explicit_empty_policy_verifies_actual_quit_body_before_exit() {
     let fixture = PublicFsProject::new(Policy::Empty);

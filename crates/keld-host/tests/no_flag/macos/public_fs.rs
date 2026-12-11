@@ -219,8 +219,9 @@ fn run_launch_with_quit_body_receipt(
 }
 
 fn assert_public_quit_body_evidence(observer: &Observation, receipt: Option<&QuitBodyReceipt>) {
-    // Both independently owned receipts must hold; Bun's ACK alone can be
-    // minted by a constructed Response without any observer /quit GET.
+    // Both independently owned receipts must hold. The integrated observer
+    // records an HTTP /quit request and reply, not its method. Bun's ACK
+    // alone can come from a constructed Response without that exchange.
     if let Some(receipt) = receipt {
         receipt.assert_verified();
         assert_eq!(
