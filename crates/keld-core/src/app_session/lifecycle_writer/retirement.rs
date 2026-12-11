@@ -4,13 +4,14 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
+use std::task::Poll;
 use std::time::Instant;
 
 use super::exact_target;
 use super::tail::AcceptedTail;
 use crate::app_session::primary_writer::{
-    self, ControlMessage, PreparedFrame, Reservation, WriteCompletion, WriteObservation,
-    WriteReceipt, WriterLink,
+    self, ControlMessage, PreparedFrame, Reservation, RetirementWrites, WriteCompletion,
+    WriteObservation, WriteReceipt, WriterLink,
 };
 use crate::app_session::{
     ActivePrimaryGeneration, CorrelationId, FS_CHANNEL, FsDispatchSession, FsTerminalWrite,
@@ -22,25 +23,28 @@ use crate::app_session::{
 /// accepted tail. This carries no independent permission; every cut rechecks it.
 enum RetirementScope<'a> {
     Live(&'a Arc<WriterLink>),
+    Direct(&'a Arc<WriterLink>),
     Tail(&'a AcceptedTail),
 }
 impl RetirementScope<'_> {
     fn target(&self) -> &Arc<WriterLink> {
         match self {
-            Self::Live(target) => target,
+            Self::Live(target) | Self::Direct(target) => target,
             Self::Tail(tail) => &tail.target,
         }
     }
     fn owns_record(&self, router: &PrimaryRouterHandle, active: &ActivePrimaryGeneration) -> bool {
         match self {
-            Self::Live(target) => router.shutdown.is_running() && exact_target(active, target),
+            Self::Live(target) | Self::Direct(target) => {
+                router.shutdown.is_running() && exact_target(active, target)
+            }
             Self::Tail(tail) => tail.matches(router, active),
         }
     }
     fn matches(&self, router: &PrimaryRouterHandle, active: &ActivePrimaryGeneration) -> bool {
         self.owns_record(router, active)
             && match self {
-                Self::Live(_) => !active.reader_stop.load(Ordering::Acquire),
+                Self::Live(_) | Self::Direct(_) => !active.reader_stop.load(Ordering::Acquire),
                 Self::Tail(_) => true,
             }
     }
@@ -50,7 +54,7 @@ impl RetirementScope<'_> {
         deadline: Instant,
     ) -> Result<Reservation, HostAppError> {
         match self {
-            Self::Live(target) => router.reserve_primary_retirement_control(
+            Self::Live(target) | Self::Direct(target) => router.reserve_primary_retirement_control(
                 target.caller(),
                 deadline,
                 "fixed primary retirement reservation",
@@ -79,10 +83,10 @@ struct PreparedRetirement {
     fixed: [Option<PreparedFrame>; 3],
 }
 
-struct RetirementDrain {
+pub(in crate::app_session) struct RetirementDrain {
     link: RetiredPrimaryLink,
     receipts: [Option<WriteReceipt>; 3],
-    writes: [Option<WriteObservation>; 5],
+    writes: RetirementWrites,
     fs: Option<(Arc<FsDispatchSession>, PendingFsCall)>,
 }
 
@@ -91,19 +95,34 @@ impl PrimaryRouterHandle {
         &self,
         attempt: u32,
     ) -> Result<(), HostAppError> {
+        self.await_retirement(self.start_generation_retirement(attempt, false)?)
+    }
+
+    pub(in crate::app_session) fn start_direct_retirement(
+        &self,
+        attempt: u32,
+    ) -> Result<Poll<()>, HostAppError> {
+        self.start_generation_retirement(attempt, true)
+    }
+
+    fn start_generation_retirement(
+        &self,
+        attempt: u32,
+        direct: bool,
+    ) -> Result<Poll<()>, HostAppError> {
         // Numeric Revoked belongs only to the trusted generation owner here.
         // Every unlocked preparation/wait keeps this exact captured A link.
         let target = {
             let _transition = self.shutdown.transition_guard();
             if !self.shutdown.is_running() {
-                return Ok(());
+                return Ok(Poll::Ready(()));
             }
             let current = self
                 .current
                 .lock()
                 .map_err(|_| app_detail("primary retirement capture", "current lock poisoned"))?;
             let Some(active) = current.as_ref().filter(|active| active.attempt == attempt) else {
-                return Ok(());
+                return Ok(Poll::Ready(()));
             };
             active.writer_link.as_ref().map(Arc::clone).ok_or_else(|| {
                 app_detail(
@@ -112,7 +131,11 @@ impl PrimaryRouterHandle {
                 )
             })?
         };
-        self.retire_exact_link_with_writer(RetirementScope::Live(&target))
+        self.retire_exact_link_with_writer(if direct {
+            RetirementScope::Direct(&target)
+        } else {
+            RetirementScope::Live(&target)
+        })
     }
 
     /// The caller has stopped this exact reader under the original role fence.
@@ -121,14 +144,14 @@ impl PrimaryRouterHandle {
         &self,
         target: &Arc<WriterLink>,
     ) -> Result<(), HostAppError> {
-        self.retire_scope_without_terminals(&RetirementScope::Live(target))
+        self.await_retirement(self.retire_scope_without_terminals(&RetirementScope::Live(target))?)
     }
 
     pub(super) fn retire_accepted_tail_with_writer(
         &self,
         tail: &AcceptedTail,
     ) -> Result<(), HostAppError> {
-        self.retire_exact_link_with_writer(RetirementScope::Tail(tail))
+        self.await_retirement(self.retire_exact_link_with_writer(RetirementScope::Tail(tail))?)
     }
 
     #[expect(
@@ -138,11 +161,13 @@ impl PrimaryRouterHandle {
     fn retire_exact_link_with_writer(
         &self,
         scope: RetirementScope<'_>,
-    ) -> Result<(), HostAppError> {
+    ) -> Result<Poll<()>, HostAppError> {
         let deadline = Instant::now() + HOST_ANSWER_BUDGET;
         self.prepare_and_cut_retirement(&scope, deadline)
             .map_err(|primary| {
-                let cleanup = self.retire_scope_without_terminals(&scope);
+                // Synchronous sources have already finished. A direct source keeps
+                // its drain in the transition for the owner exit or router join.
+                let cleanup = self.retire_scope_without_terminals(&scope).map(|_| ());
                 append_app_cleanup(primary, [cleanup])
             })
     }
@@ -151,7 +176,7 @@ impl PrimaryRouterHandle {
         &self,
         scope: &RetirementScope<'_>,
         deadline: Instant,
-    ) -> Result<(), HostAppError> {
+    ) -> Result<Poll<()>, HostAppError> {
         loop {
             if Instant::now() >= deadline {
                 return Err(app_detail(
@@ -165,8 +190,8 @@ impl PrimaryRouterHandle {
             let prepared = self.prepare_retirement(snapshot, deadline, scope)?;
             #[cfg(test)]
             self.hold_retirement_prepared_for_test()?;
-            if let Some(drain) = self.cut_retirement(prepared, scope)? {
-                return finish_retirement(drain);
+            if let Some(cut) = self.cut_retirement(prepared, scope)? {
+                return cut.finish_source();
             }
             // Only never-admitted metadata changed; no effect is retried and
             // the original absolute budget remains unchanged.
@@ -180,7 +205,7 @@ impl PrimaryRouterHandle {
     fn retire_scope_without_terminals(
         &self,
         scope: &RetirementScope<'_>,
-    ) -> Result<(), HostAppError> {
+    ) -> Result<Poll<()>, HostAppError> {
         let drain = {
             let mut transition = self.shutdown.transition_guard();
             let mut current = self
@@ -191,32 +216,37 @@ impl PrimaryRouterHandle {
                 .as_ref()
                 .is_none_or(|active| !scope.owns_record(self, active))
             {
-                return Ok(());
+                return Ok(Poll::Ready(()));
             }
-            let writes = self
-                .primary_writer_owner()?
-                .snapshot_target_writes(scope.target())
-                .map_err(|error| error.into_host_error("primary retirement cleanup drain"))?;
+            let (writes, snapshot) = scope
+                .target()
+                .retirement_writes(self.primary_writer.as_ref());
             self.retire_pending_ready_locked(&mut transition, scope.target().caller());
             let link = self
                 .revoke_current_generation_locked(
                     &mut current,
                     scope.target().caller().attempt,
                     "application call retired without a fresh terminal publication",
+                    None,
                 )?
                 .ok_or_else(|| {
                     app_detail("primary retirement cleanup", "exact original disappeared")
                 })?;
-            RetirementDrain {
-                link,
-                receipts: [None, None, None],
-                writes,
-                fs: None,
-            }
+            RetirementCut::publish(
+                RetirementDrain {
+                    link,
+                    receipts: [None, None, None],
+                    writes,
+                    fs: None,
+                },
+                scope,
+                &mut transition,
+                snapshot.map_err(|error| error.into_host_error("primary retirement cleanup drain")),
+            )
         };
         // Canonical revocation and its current/transition guards have ended.
         // This is not retirement completion: the same admitted writes still drain below.
-        finish_retirement(drain)
+        drain.finish_source()
     }
 
     #[cfg(test)]
@@ -264,7 +294,10 @@ impl PrimaryRouterHandle {
             dialog: self
                 .dialog
                 .as_ref()
-                .and_then(|dialog| dialog.pending_original_for(active.identity, active.attempt)),
+                .map_or(Ok(None), |dialog| {
+                    dialog.retirement_original_for(active.identity, active.attempt)
+                })
+                .map_err(|()| app_detail("dialog retirement snapshot", "custody lock poisoned"))?,
         })
     }
 
@@ -335,7 +368,7 @@ impl PrimaryRouterHandle {
         &self,
         prepared: PreparedRetirement,
         scope: &RetirementScope<'_>,
-    ) -> Result<Option<RetirementDrain>, HostAppError> {
+    ) -> Result<Option<RetirementCut>, HostAppError> {
         let PreparedRetirement {
             snapshot,
             mut fixed,
@@ -357,47 +390,54 @@ impl PrimaryRouterHandle {
         }
         let mut receipts = [None, None, None];
         let mut fs_terminal = None;
-        if let (Some(frame), Some(pending), Some(fs)) =
-            (fixed[0].take(), snapshot.pending.fs, snapshot.fs.as_ref())
-        {
-            let mut native = fs.state.lock().map_err(|_| {
-                app_detail("filesystem retirement admission", "native state poisoned")
-            })?;
-            if native.pending_call == Some(pending) && native.terminal_write.is_none() {
-                let receipt = primary_writer::admit_locked(active, frame)?;
-                native.pending_call = None;
-                native.terminal_write = Some(FsTerminalWrite {
-                    pending,
-                    completion: receipt.observation(),
-                });
-                receipts[0] = Some(receipt);
-                fs_terminal = Some((Arc::clone(fs), pending));
-            }
-        }
-        if let Some(frame) = fixed[1].take() {
-            let receipt = primary_writer::admit_locked(active, frame)?;
-            active.pending_quit = None;
-            receipts[1] = Some(receipt);
-        }
-        if let Some(frame) = fixed[2].take() {
-            let receipt = primary_writer::admit_locked(active, frame)?;
-            if let Some(dialog) = &self.dialog {
-                dialog.retire(active.identity, active.attempt);
-            }
-            receipts[2] = Some(receipt);
-        }
-        // Include every earlier A frame too. These bounded references cannot
-        // deliver bytes, retarget a frame, or release another owner's receipt.
-        let writes = self
-            .primary_writer_owner()?
-            .snapshot_target_writes(&snapshot.target)
-            .map_err(|error| error.into_host_error("primary retirement drain snapshot"))?;
+        let mut dialog_retirement = None;
+        // The fence prevents any other A admission. Capture previous writes
+        // before admitting fixed terminals, which retain their own receipts.
+        let (writes, captured) = snapshot
+            .target
+            .retirement_writes(self.primary_writer.as_ref());
+        let admission = captured
+            .map_err(|error| error.into_host_error("primary retirement drain snapshot"))
+            .and_then(|()| {
+                if let (Some(frame), Some(pending), Some(fs)) =
+                    (fixed[0].take(), snapshot.pending.fs, snapshot.fs.as_ref())
+                {
+                    let mut native = fs.state.lock().map_err(|_| {
+                        app_detail("filesystem retirement admission", "native state poisoned")
+                    })?;
+                    if native.pending_call == Some(pending) && native.terminal_write.is_none() {
+                        let receipt = primary_writer::admit_locked(active, frame)?;
+                        native.pending_call = None;
+                        native.terminal_write = Some(FsTerminalWrite {
+                            pending,
+                            completion: receipt.observation(),
+                        });
+                        receipts[0] = Some(receipt);
+                        fs_terminal = Some((Arc::clone(fs), pending));
+                    }
+                }
+                if let Some(frame) = fixed[1].take() {
+                    let receipt = primary_writer::admit_locked(active, frame)?;
+                    active.pending_quit = None;
+                    receipts[1] = Some(receipt);
+                }
+                if let Some(frame) = fixed[2].take() {
+                    receipts[2] = Some(primary_writer::admit_locked(active, frame)?);
+                    // Commit the exact dialog tombstone at its original admission
+                    // cut. Canonical revocation consumes its cleanup result once.
+                    dialog_retirement = Some(self.retire_generation_dialog(active));
+                }
+                Ok(())
+            });
+        // Even on a later refusal, retire A with every earlier accepted receipt
+        // and its source cleanup key still owned by this same cut.
         self.retire_pending_ready_locked(&mut transition, snapshot.target.caller());
         let link = self
             .revoke_current_generation_locked(
                 &mut current,
                 snapshot.target.caller().attempt,
                 "application call retired with the primary generation",
+                dialog_retirement,
             )?
             .ok_or_else(|| {
                 app_detail(
@@ -405,12 +445,131 @@ impl PrimaryRouterHandle {
                     "the fenced original generation disappeared",
                 )
             })?;
-        Ok(Some(RetirementDrain {
-            link,
-            receipts,
-            writes,
-            fs: fs_terminal,
-        }))
+        Ok(Some(RetirementCut::publish(
+            RetirementDrain {
+                link,
+                receipts,
+                writes,
+                fs: fs_terminal,
+            },
+            scope,
+            &mut transition,
+            admission,
+        )))
+    }
+}
+
+// The direct owner is the sole installer of a successor. Its event loop defers
+// installation until it finishes this source, or router shutdown takes custody.
+struct RetirementCut {
+    source: Option<RetirementDrain>,
+    admission: Result<(), HostAppError>,
+}
+
+impl RetirementCut {
+    fn publish(
+        drain: RetirementDrain,
+        scope: &RetirementScope<'_>,
+        transition: &mut crate::app_session::SessionTransition,
+        admission: Result<(), HostAppError>,
+    ) -> Self {
+        if matches!(scope, RetirementScope::Direct(_)) && transition.direct_retirement.is_none() {
+            transition.direct_retirement = Some(drain);
+            Self {
+                source: None,
+                admission,
+            }
+        } else {
+            Self {
+                source: Some(drain),
+                admission,
+            }
+        }
+    }
+
+    fn finish_source(self) -> Result<Poll<()>, HostAppError> {
+        let finished = match self.source {
+            None => Ok(Poll::Pending),
+            Some(drain) => drain.finish().map(Poll::Ready),
+        };
+        match self.admission {
+            Ok(()) => finished,
+            Err(primary) => Err(append_app_cleanup(primary, [finished.map(|_| ())])),
+        }
+    }
+}
+
+impl PrimaryRouterHandle {
+    fn await_retirement(&self, state: Poll<()>) -> Result<(), HostAppError> {
+        if state.is_pending() {
+            self.join_direct_retirement()?;
+        }
+        Ok(())
+    }
+
+    /// Shutdown and owner exit both join an admitted source. Whichever owns
+    /// the drain returns its error; session teardown joins both owner results.
+    pub(in crate::app_session) fn join_direct_retirement(&self) -> Result<(), HostAppError> {
+        self.drive_direct_retirement(true).map(|_| ())
+    }
+
+    pub(in crate::app_session) fn service_direct_retirement(
+        &self,
+    ) -> Result<Poll<()>, HostAppError> {
+        self.drive_direct_retirement(false)
+    }
+
+    fn drive_direct_retirement(&self, joining: bool) -> Result<Poll<()>, HostAppError> {
+        let mut transition = self.shutdown.transition_guard();
+        while transition.finishing_direct_retirement {
+            if !joining {
+                return Ok(Poll::Pending);
+            }
+            #[cfg(test)]
+            if let Some(observer) = self
+                .quit_drain_hooks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retirement_join
+                .take()
+            {
+                let _ = observer.try_send(());
+            }
+            transition = self
+                .shutdown
+                .changed
+                .wait(transition)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        let Some(drain) = &transition.direct_retirement else {
+            return Ok(Poll::Ready(()));
+        };
+        if !joining
+            && (drain.writes.arm()
+                || drain
+                    .receipts
+                    .iter()
+                    .flatten()
+                    .any(|receipt| receipt.observation().arm_direct_retirement()))
+        {
+            return Ok(Poll::Pending);
+        }
+        let drain = transition.direct_retirement.take();
+        transition.finishing_direct_retirement = true;
+        drop(transition);
+        let _closing = FinishingRetirement(&self.shutdown);
+        drain
+            .map_or(Ok(()), RetirementDrain::finish)
+            .map(Poll::Ready)
+    }
+}
+
+/// Release the join only after the original pipe close, including during unwind.
+struct FinishingRetirement<'a>(&'a crate::app_session::SessionShutdownState);
+impl Drop for FinishingRetirement<'_> {
+    fn drop(&mut self) {
+        self.0.transition_guard().finishing_direct_retirement = false;
+        self.0.changed.notify_all();
     }
 }
 
@@ -461,44 +620,52 @@ pub(super) fn finish_terminal_receipt(
     }
 }
 
-fn finish_retirement(drain: RetirementDrain) -> Result<(), HostAppError> {
-    let RetirementDrain {
-        link,
-        receipts,
-        writes,
-        fs,
-    } = drain;
-    let mut outcomes: [Result<(), HostAppError>; 3] = std::array::from_fn(|_| Ok(()));
-    for (index, receipt) in receipts.into_iter().enumerate() {
-        if let Some(receipt) = receipt {
-            let observation = receipt.observation();
-            let completion = finish_terminal_receipt(receipt, "primary retirement terminal");
-            let quiesced = completion.is_ok();
-            // These GH527 terminal answers are best effort even if the peer ended.
-            outcomes[index] = completion.map(|_| ());
-            if index == 0
-                && quiesced
-                && let Some((fs, pending)) = &fs
-            {
-                let previous = std::mem::replace(&mut outcomes[index], Ok(()));
-                outcomes[index] =
-                    collapse_app_results([previous, clear_fs_terminal(fs, *pending, &observation)]);
+impl RetirementDrain {
+    pub(in crate::app_session) fn finish(self) -> Result<(), HostAppError> {
+        let RetirementDrain {
+            link,
+            receipts,
+            writes,
+            fs,
+        } = self;
+        writes.wait_for_worker();
+        let mut outcomes: [Result<(), HostAppError>; 3] = std::array::from_fn(|_| Ok(()));
+        for (index, receipt) in receipts.into_iter().enumerate() {
+            if let Some(receipt) = receipt {
+                let observation = receipt.observation();
+                let completion = finish_terminal_receipt(receipt, "primary retirement terminal");
+                // The physical wait has completed even if reading the result failed.
+                // These GH527 terminal answers are best effort even if the peer ended.
+                outcomes[index] = completion.map(|_| ());
+                if index == 0
+                    && let Some((fs, pending)) = &fs
+                {
+                    let previous = std::mem::replace(&mut outcomes[index], Ok(()));
+                    outcomes[index] = collapse_app_results([
+                        previous,
+                        clear_fs_terminal(fs, *pending, &observation),
+                    ]);
+                }
             }
         }
+        let written = collapse_app_results(outcomes);
+        let previous = match writes {
+            RetirementWrites::Worker(_) => Ok(()),
+            RetirementWrites::Records(records) => {
+                collapse_app_results(records.into_iter().flatten().map(|write| {
+                    write
+                        .wait_quiesced_result()
+                        .map_err(|error| error.into_host_error("original primary write drain"))
+                        .and_then(|outcome| {
+                            outcome.map_or(Ok(()), |outcome| {
+                                outcome.into_result("original primary write drain")
+                            })
+                        })
+                }))
+            }
+        };
+        // Closing this retained handle never performs a current/successor lookup.
+        let closed = link.close("retired primary generation link close");
+        collapse_app_results([written, previous, closed])
     }
-    let written = collapse_app_results(outcomes.into_iter().chain(
-        writes.into_iter().flatten().map(|write| {
-            write
-                .wait_quiesced_result()
-                .map_err(|error| error.into_host_error("original primary write drain"))
-                .and_then(|outcome| {
-                    outcome.map_or(Ok(()), |outcome| {
-                        outcome.into_result("original primary write drain")
-                    })
-                })
-        }),
-    ));
-    // Closing this retained handle never performs a current/successor lookup.
-    let closed = link.close("retired primary generation link close");
-    collapse_app_results([written, closed])
 }

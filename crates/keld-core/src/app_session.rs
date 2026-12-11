@@ -321,6 +321,10 @@ struct SessionTransition {
     failed_writer: Option<primary_writer::RetiredWriterFailure>,
     #[cfg(windows)]
     pending_ready: Option<lifecycle_writer::PendingReady>,
+    #[cfg(windows)]
+    direct_retirement: Option<lifecycle_writer::RetirementDrain>,
+    #[cfg(windows)]
+    finishing_direct_retirement: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -2326,6 +2330,28 @@ pub fn run_guarded(
     }
 }
 
+// Select the manifest contract using only the already validated boot mode.
+#[cfg(windows)]
+fn load_windows_boot_manifest(
+    mode: &WindowsBootMode,
+    file: File,
+    display_path: PathBuf,
+    digest: [u8; 32],
+) -> Result<VerifiedManifest, keld_guard::ManifestError> {
+    match mode {
+        WindowsBootMode::DevelopmentGraph(_) => {
+            keld_guard::verified_manifest::load_selected_windows_legacy_manifest(
+                file,
+                display_path,
+                digest,
+            )
+        }
+        WindowsBootMode::DevStage | WindowsBootMode::Installed { .. } => {
+            load_verified_manifest(file, display_path, digest)
+        }
+    }
+}
+
 #[cfg(windows)]
 fn run_guarded_windows(
     boot: ValidatedBootSelection,
@@ -2339,8 +2365,13 @@ fn run_guarded_windows(
         permissions_digest,
     } = boot;
     let display_path = app.root.join(PERMISSIONS_FILE);
-    let verified = load_verified_manifest(permissions_file, display_path, permissions_digest)
-        .map_err(HostAppError::manifest)?;
+    let verified = load_windows_boot_manifest(
+        &app.mode,
+        permissions_file,
+        display_path,
+        permissions_digest,
+    )
+    .map_err(HostAppError::manifest)?;
     let (profile, original_source) = match &app.mode {
         WindowsBootMode::DevelopmentGraph(selection) => {
             let (profile, policy) =
@@ -6634,6 +6665,8 @@ impl Clone for DirectPrimaryOwnerHandle {
 
 #[cfg(any(target_os = "linux", windows))]
 enum DirectPrimaryOwnerCommand {
+    #[cfg(windows)]
+    RetirementProgress,
     // Boxed like the macOS guardian's command: the handle dwarfs every other
     // variant (`clippy::large_enum_variant`), and attachment is cold.
     AttachRouter(
@@ -6693,38 +6726,44 @@ impl DirectPrimaryOwner {
                 let mut router: Option<PrimaryRouterHandle> = None;
                 #[cfg(windows)]
                 let mut initial_failure = primary_reader_failure::PendingInitialReadFailure::default();
-                loop {
+                #[cfg(windows)]
+                let mut held_bound = None;
+                let outcome = (|| loop {
                     #[cfg(windows)]
                     initial_failure.expire();
                     // These are separate channels, so preserve the generation
                     // owner's causal order explicitly at the fan-in: revoke
                     // authority before installing a queued successor stream.
-                    if let Err(error) =
-                        drain_direct_primary_role_events(&supervisor, router.as_ref())
-                    {
-                        return Err(terminate_direct_primary_owner(
-                            error,
-                            &recovery,
-                            &supervisor,
-                            &window_commands,
-                            &shutdown,
-                        ));
-                    }
-                    while let Some(bound) = supervisor.try_recv_bound_generation() {
+                    let role_events = drain_direct_primary_role_events(&supervisor, router.as_ref())
+                        .map_err(|error| terminate_direct_primary_owner(
+                            error, &recovery, &supervisor, &window_commands, &shutdown,
+                        ))?;
+                    loop {
+                        #[cfg(windows)]
+                        let bound = held_bound.take().or_else(|| supervisor.try_recv_bound_generation());
+                        #[cfg(not(windows))]
+                        let bound = supervisor.try_recv_bound_generation();
+                        let Some(bound) = bound else { break };
                         // Bound is sent only after its predecessor's Revoked
                         // event, but the two messages use independent channels.
                         // Re-drain after receiving Bound so a scheduler gap
                         // between the outer drains cannot invert that edge.
-                        if let Err(error) =
-                            drain_direct_primary_role_events(&supervisor, router.as_ref())
-                        {
-                            return Err(terminate_direct_primary_owner(
-                                error,
-                                &recovery,
-                                &supervisor,
-                                &window_commands,
-                                &shutdown,
-                            ));
+                        match drain_direct_primary_role_events(&supervisor, router.as_ref()) {
+                            #[cfg(windows)]
+                            Ok(std::task::Poll::Pending) => {
+                                #[cfg(test)]
+                                if let Some(router) = router.as_ref()
+                                    && let Some(held) = router.quit_drain_hooks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retirement_bound.take()
+                                {
+                                    let _ = held.try_send(bound.attempt());
+                                }
+                                held_bound = Some(bound);
+                                break;
+                            }
+                            Ok(_) => {}
+                            Err(error) => return Err(terminate_direct_primary_owner(
+                                error, &recovery, &supervisor, &window_commands, &shutdown,
+                            )),
                         }
                         let Some(router) = router.as_ref() else {
                             let error = app_detail(
@@ -6776,7 +6815,12 @@ impl DirectPrimaryOwner {
                             ));
                         }
                     }
-                    if let Some(outcome) = supervisor.try_wait_for_outcome() {
+                    // A terminal Runtime outcome follows the ordinary Revoked source.
+                    // A preparation/cleanup fault still takes its immediate Fatal path.
+                    let may_publish_outcome = role_events.is_ready();
+                    #[cfg(windows)]
+                    let may_publish_outcome = may_publish_outcome && held_bound.is_none();
+                    if may_publish_outcome && let Some(outcome) = supervisor.try_wait_for_outcome() {
                         let session_running = shutdown.is_running();
                         #[cfg(windows)]
                         let session_running = session_running
@@ -6809,6 +6853,12 @@ impl DirectPrimaryOwner {
                         return result;
                     }
                     match command_rx.recv_timeout(DIRECT_PRIMARY_OWNER_POLL) {
+                        #[cfg(windows)]
+                        Ok(DirectPrimaryOwnerCommand::RetirementProgress) => {
+                            if let Some(writer) = router.as_ref().and_then(|r| r.primary_writer.as_ref()) {
+                                writer.acknowledge_retirement_wake();
+                            }
+                        }
                         Ok(DirectPrimaryOwnerCommand::AttachRouter(attached, reply)) => {
                             let result = if router.is_some() {
                                 Err(String::from("primary router was already attached"))
@@ -6885,6 +6935,8 @@ impl DirectPrimaryOwner {
                         }
                         Ok(DirectPrimaryOwnerCommand::Shutdown(reply)) => {
                             let _ = recovery.deny();
+                            #[cfg(windows)]
+                            let drain = router.as_ref().map_or(Ok(()), PrimaryRouterHandle::join_direct_retirement);
                             supervisor.shutdown();
                             let result = match supervisor.wait_for_outcome() {
                                 keld_runtime::SupervisorOutcome::Stopped => Ok(()),
@@ -6897,9 +6949,13 @@ impl DirectPrimaryOwner {
                                 forward_direct_primary_output(&supervisor)
                                     .map_err(|error| error.to_string())
                             });
+                            // This reply acknowledges the supervisor shutdown. The
+                            // owner join carries the retired source's result exactly once.
                             let _ = reply.send(result.clone());
-                            return result
-                                .map_err(|detail| app_detail("primary shutdown", detail));
+                            let result = result.map_err(|detail| app_detail("primary shutdown", detail));
+                            #[cfg(windows)]
+                            let result = app_result_with_cleanup(result, drain);
+                            return result;
                         }
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => {
@@ -6915,7 +6971,13 @@ impl DirectPrimaryOwner {
                             return result.and_then(|()| forward_direct_primary_output(&supervisor));
                         }
                     }
-                }
+                })();
+                #[cfg(windows)]
+                let outcome = app_result_with_cleanup(
+                    outcome,
+                    router.as_ref().map_or(Ok(()), PrimaryRouterHandle::join_direct_retirement),
+                );
+                outcome
             })
             .map_err(|source| app_io("direct primary owner", &source))?;
         Ok(Self {
@@ -6973,6 +7035,17 @@ impl DirectPrimaryOwner {
                 .join()
                 .map_err(|_| app_detail("direct primary owner", "thread panicked"))?
         })
+    }
+}
+
+#[cfg(windows)]
+fn app_result_with_cleanup(
+    owner: Result<(), HostAppError>,
+    drain: Result<(), HostAppError>,
+) -> Result<(), HostAppError> {
+    match owner {
+        Ok(()) => drain,
+        Err(primary) => Err(append_app_cleanup(primary, [drain])),
     }
 }
 
@@ -7156,7 +7229,13 @@ fn forward_direct_primary_output(supervisor: &PrimaryRoleSupervisor) -> Result<(
 fn drain_direct_primary_role_events(
     supervisor: &PrimaryRoleSupervisor,
     router: Option<&PrimaryRouterHandle>,
-) -> Result<(), HostAppError> {
+) -> Result<std::task::Poll<()>, HostAppError> {
+    #[cfg(windows)]
+    if let Some(router) = router
+        && router.service_direct_retirement()?.is_pending()
+    {
+        return Ok(std::task::Poll::Pending);
+    }
     while let Some(event) = supervisor.try_recv_event() {
         let Some(router) = router else {
             if matches!(event, PrimaryRoleEvent::Revoked { .. }) {
@@ -7167,9 +7246,21 @@ fn drain_direct_primary_role_events(
             }
             continue;
         };
+        #[cfg(windows)]
+        if let PrimaryRoleEvent::Revoked { attempt, .. } = &event
+            && router.uses_primary_writer()
+        {
+            router.record_revoked_event(*attempt)?;
+            if router.start_direct_retirement(*attempt)?.is_pending()
+                && router.service_direct_retirement()?.is_pending()
+            {
+                return Ok(std::task::Poll::Pending);
+            }
+            continue;
+        }
         router.apply_generation_update(PrimaryOwnerUpdate::Role(event))?;
     }
-    Ok(())
+    Ok(std::task::Poll::Ready(()))
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -7218,6 +7309,14 @@ impl Drop for DirectPrimaryOwner {
 
 #[cfg(any(target_os = "linux", windows))]
 impl DirectPrimaryOwnerHandle {
+    #[cfg(windows)]
+    fn wake_retirement(&self) {
+        // If the owner exited, the terminal router still owns the same drain.
+        let _ = self
+            .command_tx
+            .send(DirectPrimaryOwnerCommand::RetirementProgress);
+    }
+
     fn deny_recovery(&self) {
         let _ = self
             .command_tx
@@ -7469,6 +7568,10 @@ struct QuitDrainTestHooks {
     quit_ready_wait: Option<SyncSender<()>>,
     #[cfg(windows)]
     retirement_prepared: Option<(SyncSender<()>, Receiver<()>)>,
+    #[cfg(windows)]
+    retirement_bound: Option<SyncSender<u32>>,
+    #[cfg(windows)]
+    retirement_join: Option<SyncSender<()>>,
     // Only the macOS CLI-publication fixture reads this slot.
     #[cfg(target_os = "macos")]
     cli_acceptance: Option<(SyncSender<()>, Receiver<()>)>,
@@ -8067,8 +8170,24 @@ impl PrimaryRouterHandle {
         pending_detail: &'static str,
         link_phase: &'static str,
     ) -> Result<(), HostAppError> {
-        self.revoke_current_generation_locked(current, attempt, pending_detail)?
-            .map_or(Ok(()), |retired| retired.close(link_phase))
+        self.revoke_current_generation_locked(
+            current,
+            attempt,
+            pending_detail,
+            #[cfg(windows)]
+            None,
+        )?
+        .map_or(Ok(()), |retired| retired.close(link_phase))
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn retire_generation_dialog(
+        &self,
+        active: &ActivePrimaryGeneration,
+    ) -> Result<(), HostAppError> {
+        self.dialog.as_ref().map_or(Ok(()), |dialog| {
+            dialog.retire(active.identity, active.attempt)
+        })
     }
 
     fn revoke_current_generation_locked(
@@ -8076,6 +8195,7 @@ impl PrimaryRouterHandle {
         current: &mut Option<ActivePrimaryGeneration>,
         attempt: u32,
         pending_detail: &'static str,
+        #[cfg(windows)] admitted_dialog_retirement: Option<Result<(), HostAppError>>,
     ) -> Result<Option<RetiredPrimaryLink>, HostAppError> {
         if current
             .as_ref()
@@ -8094,10 +8214,11 @@ impl PrimaryRouterHandle {
         if let Some(writer) = &self.primary_writer {
             writer.role_retired();
         }
-        #[cfg(any(target_os = "macos", windows))]
-        if let Some(dialog) = &self.dialog {
-            dialog.retire(active.identity, active.attempt);
-        }
+        #[cfg(windows)]
+        let dialog_retirement =
+            admitted_dialog_retirement.unwrap_or_else(|| self.retire_generation_dialog(&active));
+        #[cfg(target_os = "macos")]
+        let dialog_retirement = self.retire_generation_dialog(&active);
         let window_retirement = self.retire_window_owner(window_registry::WindowOwner::new(
             active.identity,
             active.attempt,
@@ -8114,6 +8235,8 @@ impl PrimaryRouterHandle {
         #[cfg(not(target_os = "macos"))]
         let auth_retirement = Ok(());
         let cleanup = collapse_app_results([
+            #[cfg(any(target_os = "macos", windows))]
+            dialog_retirement,
             window_retirement,
             auth_retirement,
             self.fail_pending_echo_for_attempt(attempt, pending_detail),
@@ -8719,18 +8842,15 @@ impl PrimaryRouterHandle {
                 )),
             ]);
         };
-        // Quit removes this generation outside retire_current_generation_locked,
-        // so it must retire any live dialog custody here as well; otherwise a
-        // pending native panel is never tombstoned and can block final drain.
         #[cfg(any(target_os = "macos", windows))]
-        if let Some(dialog) = &self.dialog {
-            dialog.retire(active.identity, active.attempt);
-        }
+        let dialog_retirement = self.retire_generation_dialog(active);
         let window_retirement = self.retire_window_owner(window_registry::WindowOwner::new(
             active.identity,
             active.attempt,
         ));
         let link_close = collapse_app_results([
+            #[cfg(any(target_os = "macos", windows))]
+            dialog_retirement,
             window_retirement,
             finish_link_shutdown(active.shutdown_app_link(), "lifecycle Quit link close"),
         ]);
@@ -8870,13 +8990,9 @@ impl PrimaryRouterHandle {
         #[cfg(not(target_os = "macos"))]
         let auth_retirement = Ok(());
         let link = current_guard.as_mut().map_or(Ok(()), |active| {
-            // This forced tail removes the generation directly, so retire the
-            // dialog custody that retire_current_generation_locked would own.
-            #[cfg(any(target_os = "macos", windows))]
-            if let Some(dialog) = &self.dialog {
-                dialog.retire(active.identity, active.attempt);
-            }
             collapse_app_results([
+                #[cfg(any(target_os = "macos", windows))]
+                self.retire_generation_dialog(active),
                 self.retire_window_owner(window_registry::WindowOwner::new(
                     active.identity,
                     active.attempt,
@@ -8889,21 +9005,25 @@ impl PrimaryRouterHandle {
         collapse_app_results([pending, auth_retirement, link, self.finish_tail(tail_phase)])
     }
 
+    fn record_revoked_event(&self, attempt: u32) -> Result<(), HostAppError> {
+        self.last_revoked_attempt
+            .fetch_max(attempt, Ordering::AcqRel);
+        if !self.window_ready.load(Ordering::Acquire) {
+            return Err(app_detail(
+                PRIMARY_PRE_READY_PHASE,
+                "Bun terminated before the initial window became ready",
+            ));
+        }
+        Ok(())
+    }
+
     fn apply_generation_update(
         &self,
         update: PrimaryOwnerUpdate,
     ) -> Result<(), PrimaryGenerationFailure> {
         match update {
             PrimaryOwnerUpdate::Role(PrimaryRoleEvent::Revoked { attempt, .. }) => {
-                self.last_revoked_attempt
-                    .fetch_max(attempt, Ordering::AcqRel);
-                if !self.window_ready.load(Ordering::Acquire) {
-                    return Err(app_detail(
-                        PRIMARY_PRE_READY_PHASE,
-                        "Bun terminated before the initial window became ready",
-                    )
-                    .into());
-                }
+                self.record_revoked_event(attempt)?;
                 self.retire_generation(attempt).map_err(Into::into)
             }
             PrimaryOwnerUpdate::Role(_) => Ok(()),
@@ -9150,7 +9270,7 @@ impl PrimaryRouterHandle {
                 {
                     legacy_writer = None;
                 }
-                Some(primary_writer::WriterLink::new(
+                Some(self.primary_writer_owner()?.bind_link(
                     writer_stream,
                     PrimaryCallerContext {
                         attempt,
@@ -9234,11 +9354,22 @@ impl PrimaryRouterHandle {
         let reader = thread::Builder::new()
             .name(format!("keld-core-primary-router-{attempt}"))
             .spawn(move || {
-                let mut result = read_primary_frames(&mut stream, &handle, &caller);
                 #[cfg(windows)]
-                if handle.uses_primary_writer() {
-                    return handle.finish_primary_reader_result(&caller, result);
-                }
+                let mut retirement = Ok(());
+                let result = read_primary_frames_for_owner(
+                    &mut stream,
+                    &handle,
+                    &caller,
+                    #[cfg(windows)]
+                    &mut retirement,
+                );
+                #[cfg(windows)]
+                let result = if handle.uses_primary_writer() {
+                    return handle.finish_primary_reader_result(&caller, result, retirement);
+                } else {
+                    app_result_with_cleanup(result, retirement)
+                };
+                let mut result = result;
                 if result.is_err()
                     && let Err(cleanup) = handle.fail_pending_echo_for_attempt(
                         attempt,
@@ -9796,14 +9927,10 @@ impl PrimaryRouter {
                     .fail_any_pending_echo("application call retired by router shutdown"),
             ]);
             if let Some(active) = current.take() {
-                // Router shutdown takes the generation outside the shared
-                // retirement owner; tombstone dialog custody before dropping it.
-                #[cfg(any(target_os = "macos", windows))]
-                if let Some(dialog) = &self.handle.dialog {
-                    dialog.retire(active.identity, active.attempt);
-                }
                 pending = collapse_app_results([
                     pending,
+                    #[cfg(any(target_os = "macos", windows))]
+                    self.handle.retire_generation_dialog(&active),
                     self.handle
                         .retire_window_owner(window_registry::WindowOwner::new(
                             active.identity,
@@ -9830,6 +9957,8 @@ impl PrimaryRouter {
         };
         let mut results = vec![fs_quiesce, pending];
         #[cfg(windows)]
+        results.push(self.handle.join_direct_retirement());
+        #[cfg(windows)]
         if let Some(worker) = &mut self.primary_writer_worker {
             results.push(worker.stop_and_join());
         }
@@ -9837,7 +9966,8 @@ impl PrimaryRouter {
             results.push(
                 reader
                     .join()
-                    .map_err(|_| app_detail("primary session reader", "thread panicked"))?,
+                    .map_err(|_| app_detail("primary session reader", "thread panicked"))
+                    .and_then(std::convert::identity),
             );
         }
         if let Some(fs) = fs {
@@ -10086,11 +10216,33 @@ impl Drop for PrimaryRouter {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-#[allow(clippy::too_many_lines)] // one reader owns the complete echo/lifecycle frame dispatch
+#[cfg(test)]
 fn read_primary_frames(
     reader: &mut BootstrapStream,
     handle: &PrimaryRouterHandle,
     caller: &PrimaryCallerContext,
+) -> Result<(), HostAppError> {
+    #[cfg(windows)]
+    let mut retirement = Ok(());
+    let result = read_primary_frames_for_owner(
+        reader,
+        handle,
+        caller,
+        #[cfg(windows)]
+        &mut retirement,
+    );
+    #[cfg(windows)]
+    let result = app_result_with_cleanup(result, retirement);
+    result
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[allow(clippy::too_many_lines)] // one reader owns the complete echo/lifecycle frame dispatch
+fn read_primary_frames_for_owner(
+    reader: &mut BootstrapStream,
+    handle: &PrimaryRouterHandle,
+    caller: &PrimaryCallerContext,
+    #[cfg(windows)] retirement: &mut Result<(), HostAppError>,
 ) -> Result<(), HostAppError> {
     let attempt = caller.attempt;
     let reader_stop = &caller.reader_stop;
@@ -10363,6 +10515,9 @@ fn read_primary_frames(
                 if channel == keld_ipc::channel_table::DIALOG.id()
                     && handle.shutdown.is_running() =>
             {
+                #[cfg(windows)]
+                handle.dispatch_dialog_writer(caller, header.corr(), &payload, retirement)?;
+                #[cfg(target_os = "macos")]
                 handle.dispatch_dialog(caller, header.corr(), &payload)?;
             }
             (FrameKind::Call, channel) if channel == keld_ipc::channel_table::WINDOW.id() => {

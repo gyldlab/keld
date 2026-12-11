@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, CreateWindowExW, DestroyWindow, EnumChildWindows, EnumThreadWindows, GW_OWNER,
     GetClassNameW, GetDlgItem, GetWindow, GetWindowTextW, IDCANCEL, IDOK, IsWindow,
-    IsWindowVisible, KillTimer, SendMessageW, SetTimer, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    IsWindowVisible, KillTimer, SendMessageW, SetTimer, WINDOW_EX_STYLE, WS_CHILD, WS_DISABLED,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{BOOL, w};
 
@@ -80,9 +81,35 @@ enum Action {
     Cancel,
     UserCancel,
     Select,
+    SelectReady,
     Message { response: i32, initial: bool },
     MessageUntoggled { response: i32 },
     DestroyParent,
+}
+
+#[allow(unsafe_code)] // Read-only queries on the fixture's same-STA child.
+fn selection_button_ready(button: HWND) -> bool {
+    let mut class = [0_u16; 32];
+    let mut label = [0_u16; 128];
+    // SAFETY: the handle is borrowed from the fixture-owned parent on its
+    // creating STA. Both buffers are bounded, writable and remain local.
+    let (class_len, label_len, visible, enabled) = unsafe {
+        (
+            GetClassNameW(button, &mut class),
+            GetWindowTextW(button, &mut label),
+            IsWindowVisible(button).as_bool(),
+            IsWindowEnabled(button).as_bool(),
+        )
+    };
+    let Ok(class_len) = usize::try_from(class_len) else {
+        return false;
+    };
+    class_len > 0
+        && class_len <= class.len()
+        && String::from_utf16_lossy(&class[..class_len]) == "Button"
+        && label_len > 0
+        && visible
+        && enabled
 }
 
 struct Probe {
@@ -340,10 +367,11 @@ unsafe extern "system" fn window(hwnd: HWND, _: LPARAM) -> BOOL {
         if state.seen.get() != Some(hwnd) || state.acted.get() {
             return;
         }
-        if state
-            .visible_at
-            .get()
-            .is_none_or(|at| at.elapsed() < Duration::from_millis(400))
+        if !matches!(state.action, Action::SelectReady)
+            && state
+                .visible_at
+                .get()
+                .is_none_or(|at| at.elapsed() < Duration::from_millis(400))
         {
             return;
         }
@@ -358,7 +386,7 @@ unsafe extern "system" fn window(hwnd: HWND, _: LPARAM) -> BOOL {
                 unsafe { DestroyWindow(state.parent) }.expect("destroy current parent");
                 state.parent_owner.set(None);
             }
-            Action::Select | Action::UserCancel => {
+            Action::Select | Action::SelectReady | Action::UserCancel => {
                 let id = if matches!(state.action, Action::UserCancel) {
                     IDCANCEL.0
                 } else {
@@ -367,6 +395,20 @@ unsafe extern "system" fn window(hwnd: HWND, _: LPARAM) -> BOOL {
                 // SAFETY: resolve and click an actual control in our own panel;
                 // Cancel exercises the OS result, without setting Host cancellation.
                 if let Ok(button) = unsafe { GetDlgItem(Some(hwnd), id) } {
+                    if matches!(state.action, Action::SelectReady)
+                        && !selection_button_ready(button)
+                    {
+                        return;
+                    }
+                    // SAFETY: recheck the same fixture-owned panel and child
+                    // on its creating STA after all readiness queries return.
+                    if matches!(state.action, Action::SelectReady)
+                        && (state.parent_owner.get() != Some(state.parent)
+                            || unsafe { GetWindow(hwnd, GW_OWNER) }.ok() != Some(state.parent)
+                            || unsafe { GetDlgItem(Some(hwnd), id) }.ok() != Some(button))
+                    {
+                        return;
+                    }
                     state.acted.set(true);
                     unsafe { SendMessageW(button, BM_CLICK, None, None) };
                 }
@@ -590,6 +632,320 @@ fn run(
         observe.0.started.elapsed().as_millis()
     );
     result
+}
+
+/// The first predicate check admits real Shell setup. The second is the first
+/// check inside `file::modal`, before the timer and `IFileDialog::Show`.
+fn confirm_file_configuration(parent: &Parent, options: WindowsDialogOptions<'_>) {
+    let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&checks);
+    let result = show(
+        parent.hwnd().0 as isize,
+        options,
+        Arc::new(move || seen.fetch_add(1, Ordering::SeqCst) != 0),
+    )
+    .expect("file picker must finish configuration before pre-Show cancellation");
+    assert_eq!(result, None, "no selection before Show");
+    assert_eq!(
+        checks.load(Ordering::SeqCst),
+        2,
+        "both normal setup checkpoints"
+    );
+}
+
+#[test]
+#[ignore = "uses one visible fixture-owned Windows STA parent; no picker is shown"]
+fn folder_and_file_pickers_reach_the_pre_show_checkpoint() {
+    use keld_native::dialog::{FileDialogFilter, OpenProperty};
+    let parent = Parent::new();
+    let directory = std::env::temp_dir()
+        .to_str()
+        .expect("fixture directory is Unicode")
+        .to_owned();
+    let filters = vec![
+        FileDialogFilter {
+            name: "All files".into(),
+            extensions: vec!["*".into()],
+        },
+        FileDialogFilter {
+            name: "Diagrams".into(),
+            extensions: vec!["drawio".into(), "xml".into()],
+        },
+    ];
+    for (properties, groups) in [
+        (vec![OpenProperty::OpenDirectory], vec![]),
+        (
+            vec![
+                OpenProperty::OpenFile,
+                OpenProperty::OpenDirectory,
+                OpenProperty::MultiSelections,
+            ],
+            filters.clone(),
+        ),
+        (vec![OpenProperty::OpenFile], vec![]),
+        (vec![OpenProperty::OpenFile], filters.clone()),
+    ] {
+        confirm_file_configuration(
+            &parent,
+            WindowsDialogOptions::Open(&OpenDialogOptions {
+                default_path: Some(directory.clone()),
+                filters: groups,
+                properties,
+            }),
+        );
+    }
+    confirm_file_configuration(
+        &parent,
+        WindowsDialogOptions::Save(&SaveDialogOptions {
+            default_path: Some(directory),
+            filters,
+            security_scoped_bookmarks: false,
+        }),
+    );
+}
+
+#[test]
+#[ignore = "uses one visible fixture-owned Windows STA parent; no picker is shown"]
+fn missing_default_folder_uses_shell_default() {
+    let parent = Parent::new();
+    let missing = std::env::temp_dir().join(format!(
+        "keld-missing-default-folder-{}",
+        std::process::id()
+    ));
+    assert!(!missing.exists(), "fixture folder must not already exist");
+    let hint = missing.join("diagram.drawio");
+    let hint = hint.to_str().expect("fixture path is Unicode").to_owned();
+    confirm_file_configuration(
+        &parent,
+        WindowsDialogOptions::Open(&OpenDialogOptions {
+            default_path: Some(hint.clone()),
+            filters: vec![],
+            properties: vec![],
+        }),
+    );
+    confirm_file_configuration(
+        &parent,
+        WindowsDialogOptions::Save(&SaveDialogOptions {
+            default_path: Some(hint),
+            filters: vec![],
+            security_scoped_bookmarks: false,
+        }),
+    );
+    let directory_hint = format!("{}\\", missing.display());
+    confirm_file_configuration(
+        &parent,
+        WindowsDialogOptions::Open(&OpenDialogOptions {
+            default_path: Some(directory_hint),
+            filters: vec![],
+            properties: vec![keld_native::dialog::OpenProperty::OpenDirectory],
+        }),
+    );
+    let nested_hint = missing.join("nested").join("diagram.drawio");
+    confirm_file_configuration(
+        &parent,
+        WindowsDialogOptions::Open(&OpenDialogOptions {
+            default_path: Some(
+                nested_hint
+                    .to_str()
+                    .expect("fixture path is Unicode")
+                    .to_owned(),
+            ),
+            filters: vec![],
+            properties: vec![],
+        }),
+    );
+}
+
+#[test]
+#[ignore = "uses visible fixture-owned Windows controls"]
+#[allow(unsafe_code)] // Only fixture-owned same-STA parent and child windows.
+fn owned_selection_readiness_rejects_disabled_button() {
+    let parent = Parent::new();
+    // SAFETY: both child buttons are created on this test's STA under its
+    // retained parent and are destroyed when that owned parent is dropped.
+    let disabled = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("Button"),
+            w!("OK"),
+            WS_CHILD | WS_VISIBLE | WS_DISABLED,
+            0,
+            0,
+            80,
+            30,
+            Some(parent.hwnd()),
+            None,
+            None,
+            None,
+        )
+        .expect("create disabled owned button")
+    };
+    // SAFETY: as above, with enabled state for the positive control.
+    let enabled = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("Button"),
+            w!("OK"),
+            WS_CHILD | WS_VISIBLE,
+            0,
+            40,
+            80,
+            30,
+            Some(parent.hwnd()),
+            None,
+            None,
+            None,
+        )
+        .expect("create enabled owned button")
+    };
+    assert!(!selection_button_ready(disabled));
+    assert!(selection_button_ready(enabled));
+}
+
+// Own only a newly created fixture directory and its two known entries.
+// A failed assertion must not leave these entries behind or mask its panic.
+struct PickerFixture {
+    base: std::path::PathBuf,
+    active: bool,
+}
+
+impl PickerFixture {
+    fn new(base: std::path::PathBuf) -> std::io::Result<Self> {
+        std::fs::create_dir(&base)?;
+        Ok(Self { base, active: true })
+    }
+
+    fn cleanup(&mut self) -> std::io::Result<()> {
+        fn absent_ok(result: std::io::Result<()>) -> std::io::Result<()> {
+            match result {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        }
+        if !std::mem::take(&mut self.active) {
+            return Ok(());
+        }
+        // Attempt each exact entry even after an earlier error. Do not delete
+        // unexpected output, traverse directories, or retry into a reused path.
+        let selected = absent_ok(std::fs::remove_file(self.base.join("open-sentinel.txt")));
+        let folder = absent_ok(std::fs::remove_dir(self.base.join("folder")));
+        let base = absent_ok(std::fs::remove_dir(&self.base));
+        selected.and(folder).and(base)
+    }
+
+    fn close(mut self) -> std::io::Result<()> {
+        self.cleanup()
+    }
+}
+
+impl Drop for PickerFixture {
+    fn drop(&mut self) {
+        if let Err(error) = self.cleanup() {
+            // Never panic while unwinding. A retained unexpected entry or OS
+            // cleanup error remains diagnostic evidence at this exact path.
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "picker fixture cleanup failed at {}: {error}",
+                self.base.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn picker_fixture_retires_on_unwind_and_partial_setup() {
+    for (name, create_folder) in [("partial", false), ("complete", true)] {
+        let base =
+            std::env::temp_dir().join(format!("keld-picker-cleanup-{name}-{}", std::process::id()));
+        let result = std::panic::catch_unwind(|| {
+            let fixture = PickerFixture::new(base.clone()).expect("fresh fixture");
+            std::fs::write(fixture.base.join("open-sentinel.txt"), b"unchanged")
+                .expect("owned file");
+            if create_folder {
+                std::fs::create_dir(fixture.base.join("folder")).expect("owned folder");
+            }
+            // A second owner cannot claim an existing directory.
+            assert!(PickerFixture::new(base.clone()).is_err());
+            std::panic::resume_unwind(Box::new("picker failure sentinel"));
+        });
+        let failure = result.expect_err("the original failure must survive cleanup");
+        assert_eq!(
+            failure.downcast_ref::<&str>(),
+            Some(&"picker failure sentinel")
+        );
+        assert!(!base.exists(), "owned directory must be retired on unwind");
+    }
+}
+
+#[test]
+#[ignore = "opens owned Windows native pickers; run serially with desktop custody"]
+fn owned_file_save_and_folder_selection() {
+    let parent = Parent::new();
+    let base = std::env::temp_dir().join(format!("keld-picker-select-{}", std::process::id()));
+    assert!(base.is_absolute(), "fixture path must be absolute");
+    assert!(base.starts_with(r"D:\"), "fixture must remain on D:");
+    let fixture = PickerFixture::new(base.clone()).expect("create fresh owned fixture directory");
+    let selected = base.join("open-sentinel.txt");
+    let saved = base.join("save-target.txt");
+    let folder = base.join("folder");
+    std::fs::write(&selected, b"unchanged").expect("create owned file");
+    std::fs::create_dir(&folder).expect("create owned folder");
+    let open = OpenDialogOptions {
+        default_path: Some(selected.to_string_lossy().into_owned()),
+        filters: vec![],
+        properties: vec![],
+    };
+    let save = SaveDialogOptions {
+        default_path: Some(saved.to_string_lossy().into_owned()),
+        filters: vec![],
+        security_scoped_bookmarks: false,
+    };
+    let directory = OpenDialogOptions {
+        default_path: Some(folder.to_string_lossy().into_owned()),
+        filters: vec![],
+        properties: vec![keld_native::dialog::OpenProperty::OpenDirectory],
+    };
+    assert_eq!(
+        run(
+            &parent,
+            WindowsDialogOptions::Open(&open),
+            Action::SelectReady
+        ),
+        Some(DialogReplyV1::Open {
+            canceled: false,
+            file_paths: vec![selected.to_string_lossy().into_owned()],
+        })
+    );
+    assert_eq!(
+        run(
+            &parent,
+            WindowsDialogOptions::Save(&save),
+            Action::SelectReady
+        ),
+        Some(DialogReplyV1::Save {
+            canceled: false,
+            file_path: saved.to_string_lossy().into_owned(),
+        })
+    );
+    assert_eq!(
+        run(
+            &parent,
+            WindowsDialogOptions::Open(&directory),
+            Action::SelectReady
+        ),
+        Some(DialogReplyV1::Open {
+            canceled: false,
+            file_paths: vec![folder.to_string_lossy().into_owned()],
+        })
+    );
+    assert!(!saved.exists(), "Save must not create the target file");
+    assert_eq!(
+        std::fs::read(&selected).expect("read owned file"),
+        b"unchanged"
+    );
+    assert!(folder.is_dir(), "selected folder must remain present");
+    fixture.close().expect("remove owned fixture directory");
+    assert!(!base.exists(), "fixture directory must be removed");
 }
 
 #[test]

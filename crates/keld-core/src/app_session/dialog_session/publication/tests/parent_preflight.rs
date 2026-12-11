@@ -133,6 +133,39 @@ fn supplied_invalid_parent_is_refused_before_dialog_admission() {
     });
 }
 
+fn admit_parent_message(
+    router: &PrimaryRouterHandle,
+    caller: &PrimaryCallerContext,
+    native: &Receiver<AppWindowCommand>,
+    correlation: CorrelationId,
+) -> (PrimaryRouterHandle, WindowRef) {
+    let owner = WindowOwner::new(caller.identity, caller.attempt);
+    let mut registry = WindowRegistry::new();
+    assert!(registry.mark_ready());
+    let parent = add_window(&mut registry, owner, 7);
+    let mut checked = router.clone();
+    checked.windows = Some(Arc::new(Mutex::new(
+        WindowSession::with_dialog_test_registry(registry, owner),
+    )));
+    let request = DialogRequestV1::Message {
+        nonce: 1,
+        parent: Some(parent),
+        options: super::super::super::tests::options(),
+    };
+    checked
+        .dispatch_dialog(
+            caller,
+            correlation,
+            &encode(&request).expect("valid Message"),
+        )
+        .expect("dialog admission");
+    assert!(matches!(
+        native.recv_timeout(Duration::from_secs(2)),
+        Ok(AppWindowCommand::DialogWake)
+    ));
+    (checked, parent)
+}
+
 #[test]
 fn admitted_parent_retired_before_publication_still_reports_parent_retired() {
     fixture_observed(|router, peer, _writer, _progress, native, _guardian| {
@@ -142,37 +175,17 @@ fn admitted_parent_retired_before_publication_still_reports_parent_retired() {
             .expect("live link");
         let caller = target.caller();
         let owner = WindowOwner::new(caller.identity, caller.attempt);
-        let mut registry = WindowRegistry::new();
-        assert!(registry.mark_ready());
-        let parent = add_window(&mut registry, owner, 7);
-        let windows = Arc::new(Mutex::new(WindowSession::with_dialog_test_registry(
-            registry, owner,
-        )));
-        let mut checked = router.clone();
-        checked.windows = Some(Arc::clone(&windows));
         let correlation = CorrelationId(111);
-        let request = DialogRequestV1::Message {
-            nonce: 1,
-            parent: Some(parent),
-            options: super::super::super::tests::options(),
-        };
-        checked
-            .dispatch_dialog(
-                caller,
-                correlation,
-                &encode(&request).expect("valid Message"),
-            )
-            .expect("dialog admission");
-        assert!(matches!(
-            native.recv_timeout(Duration::from_secs(2)),
-            Ok(AppWindowCommand::DialogWake)
-        ));
+        let (checked, parent) = admit_parent_message(router, caller, native, correlation);
         let dialog = checked.dialog.as_ref().expect("dialog owner");
         let work = dialog
             .take_work()
             .expect("pending work")
             .expect("one admitted original");
-        windows
+        checked
+            .windows
+            .as_ref()
+            .expect("window session")
             .lock()
             .expect("registry")
             .retire_dialog_test_parent(owner, parent, CorrelationId(112))
@@ -200,5 +213,79 @@ fn admitted_parent_retired_before_publication_still_reports_parent_retired() {
             decode::<CallError>(&bytes).expect("typed error").code,
             "KELD-NATIVE-012"
         );
+    });
+}
+
+#[test]
+fn admitted_dialog_keeps_native_parent_loss_as_its_original_terminal() {
+    use keld_native::dialog::CancelDisposition;
+    fixture_observed(|router, peer, writer, notifications, native, _guardian| {
+        let target = router
+            .current_primary_writer_target()
+            .expect("capture")
+            .expect("live link");
+        let caller = target.caller();
+        let correlation = CorrelationId(113);
+        let (checked, parent) = admit_parent_message(router, caller, native, correlation);
+        let dialog = checked.dialog.as_ref().expect("dialog owner");
+        let work = dialog
+            .take_work()
+            .expect("take admitted work")
+            .expect("queued dialog");
+        // Exercise the same Core transition as the Windows UI owner discovering
+        // that the managed view is gone. Registry revalidation remains independent.
+        dialog
+            .parent_retiring(work.parent)
+            .expect("retire the managed parent");
+        let outcome = DialogUiOutcome::Dismissed;
+        dialog
+            .record_native_outcome(work.owner, outcome, None)
+            .expect("record dismissed work");
+        let attempt = work.owner.attempt;
+        let nonce = work.owner.nonce;
+        assert_eq!(
+            checked.dialog_parent_view(WindowOwner::new(caller.identity, caller.attempt), parent),
+            Ok(WebviewId(7))
+        );
+        assert!(!dialog.has_capacity(), "original still awaits its event");
+        let cancel = CorrelationId(114);
+        checked
+            .dispatch_dialog(
+                caller,
+                cancel,
+                &encode(&DialogRequestV1::Cancel { nonce }).expect("valid Cancel"),
+            )
+            .expect("late Cancel reply");
+        let (ack, bytes) = keld_ipc::link::read_frame(peer).expect("independent ACK");
+        let disposition = decode::<DialogReplyV1>(&bytes).expect("Cancel reply");
+        checked
+            .dialog_native_finished(attempt, nonce, outcome)
+            .expect("publish original terminal");
+        let (header, bytes) = keld_ipc::link::read_frame(peer).expect("original pipe terminal");
+        assert_eq!(
+            (header.kind, header.channel, header.corr),
+            (
+                FrameKind::Err,
+                keld_ipc::channel_table::DIALOG.id(),
+                correlation
+            )
+        );
+        assert_eq!(
+            decode::<CallError>(&bytes).expect("typed terminal").code,
+            "KELD-NATIVE-012",
+            "native parent loss belongs to the original call"
+        );
+        assert_eq!((ack.kind, ack.corr), (FrameKind::Reply, cancel));
+        assert_eq!(
+            disposition,
+            DialogReplyV1::Cancel {
+                disposition: CancelDisposition::AlreadyCompleted
+            }
+        );
+        progress(notifications, writer);
+        checked
+            .service_dialog_writer_progress()
+            .expect("settle original write");
+        assert!(dialog.has_capacity());
     });
 }

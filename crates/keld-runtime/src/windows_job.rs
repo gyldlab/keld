@@ -1206,14 +1206,14 @@ use claimant_identity::{
     process_signaled,
 };
 
-/// One live process that an attempt Job admits as its direct host, borrowed
-/// from the owner that retains it.
+/// One process handle borrowed from the owner that retains its child.
 ///
 /// Two owners lend one: a [`Child`] that a launcher spawned, and a
 /// [`WindowsSuspendedChild`] that a suspended launch created, such as the
-/// `PerUserDirect` candidate, which is assigned before its one resume (KEL-53
-/// §5). Only those two conversions construct it, so no other handle reaches a
-/// Job call.
+/// `PerUserDirect` candidate (KEL-53 §5). Only those two conversions construct
+/// it. This wrapper alone proves neither Job membership nor authorization. A
+/// caller of [`WindowsProcessJob::assign_child`] must still provide its direct
+/// host, and the Job owner alone creates the membership proof.
 #[derive(Debug, Clone, Copy)]
 pub struct WindowsJobProcess<'a> {
     process: std::os::windows::io::BorrowedHandle<'a>,
@@ -1242,6 +1242,19 @@ impl WindowsJobProcess<'_> {
     fn raw(self) -> HANDLE {
         self.process.as_raw_handle().cast()
     }
+
+    /// Reads the borrowed child's creation time in Windows FILETIME units.
+    ///
+    /// The observation is correlation data, not membership or authorization.
+    /// FILETIME is not a monotonic publication event. The owner retains the
+    /// child handle throughout the query.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if Windows cannot read the creation time.
+    pub fn creation_time(self) -> Result<u64, WindowsHostJobError> {
+        process_creation_time(self.raw(), "owned child creation-time observation")
+    }
 }
 
 /// Proof that [`WindowsProcessJob::assign_child`] assigned one process to an
@@ -1254,6 +1267,25 @@ impl WindowsJobProcess<'_> {
 pub struct WindowsJobMembership {
     process_id: u32,
     creation_time: u64,
+}
+
+impl WindowsJobMembership {
+    /// The process ID captured by the Job owner for this membership proof.
+    ///
+    /// The ID can be reused after process exit. It is not authentication.
+    #[must_use]
+    pub const fn process_id(&self) -> u32 {
+        self.process_id
+    }
+
+    /// The process creation time captured by the Job owner, in FILETIME units.
+    ///
+    /// This is correlation data, not a monotonic publication event or an
+    /// independent authentication of a currently running process.
+    #[must_use]
+    pub const fn creation_time(&self) -> u64 {
+        self.creation_time
+    }
 }
 
 impl WindowsProcessJob {

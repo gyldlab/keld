@@ -76,6 +76,14 @@ fn fixture_observed(
 }
 
 fn settle(router: &PrimaryRouterHandle) -> DialogOwner {
+    settle_save(router, CorrelationId(77), 9)
+}
+
+fn settle_save(
+    router: &PrimaryRouterHandle,
+    correlation: CorrelationId,
+    nonce: u64,
+) -> DialogOwner {
     let target = router
         .current_primary_writer_target()
         .expect("capture")
@@ -84,8 +92,8 @@ fn settle(router: &PrimaryRouterHandle) -> DialogOwner {
     let owner = DialogOwner {
         identity: caller.identity,
         attempt: caller.attempt,
-        correlation: CorrelationId(77),
-        nonce: 9,
+        correlation,
+        nonce,
         parent: None,
     };
     let dialog = router.dialog.as_ref().expect("same source owner");
@@ -371,7 +379,9 @@ fn same_numeric_successor_cannot_authorize_a_captured_dialog_result() {
             dialog.pending_original_for(owner.identity, owner.attempt),
             Some(owner.correlation)
         );
-        dialog.retire(owner.identity, owner.attempt);
+        dialog
+            .retire(owner.identity, owner.attempt)
+            .expect("retire original dialog");
         assert!(dialog.fully_drained());
         router
             .submit_primary_control(

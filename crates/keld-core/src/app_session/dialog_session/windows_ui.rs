@@ -9,8 +9,8 @@ use keld_native::dialog::windows::{WindowsDialogError, WindowsDialogOptions};
 use keld_wv::webview2::WindowsDialogParentResolver;
 
 use super::{
-    AppWindowEvent, DialogFault, DialogOwner, DialogReplyV1, DialogSession, DialogUiOutcome,
-    DialogWorkOptions, HostAppError, WebviewId, app_detail,
+    AppWindowEvent, DialogFault, DialogOwner, DialogReplyV1, DialogSession, DialogState,
+    DialogUiOutcome, DialogWorkOptions, HostAppError, WebviewId, app_detail,
 };
 
 pub(crate) struct DialogMainOwner {
@@ -137,9 +137,7 @@ impl DialogSession {
         if state.parent == Some(parent)
             && let Some(owner) = state.custody.active_owner()
         {
-            state
-                .custody
-                .cancel(owner.identity, owner.attempt, owner.nonce);
+            state.commit_native_fault(owner, DialogFault::ParentRetired);
         }
         Ok(())
     }
@@ -153,9 +151,67 @@ impl DialogSession {
             .state
             .lock()
             .map_err(|_| app_detail("Windows dialog fault", "custody lock poisoned"))?;
-        if state.custody.active_owner() == Some(owner) {
-            state.native_fault = Some(fault);
-        }
+        state.commit_native_fault(owner, fault);
         Ok(())
+    }
+}
+
+impl DialogState {
+    /// Bind the reason only when this observation wins the original terminal.
+    /// The native owner still reports its separate physical completion.
+    fn commit_native_fault(&mut self, owner: DialogOwner, fault: DialogFault) {
+        if self.custody.commit_native_failure(owner) {
+            self.native_fault = Some(fault);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_session::CorrelationId;
+    use crate::app_session::dialog_session::{
+        CancelDisposition,
+        tests::{options, original, with_manifest},
+    };
+
+    #[test]
+    fn first_observed_native_reason_survives_a_later_parent_report() {
+        for parent_first in [false, true] {
+            let (session, _ui, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+            let owner = original(7, 9);
+            let view = WebviewId(3);
+            session.reserve(owner, options(), view).expect("reserve");
+            session
+                .take_work()
+                .expect("take admitted original")
+                .expect("one dialog");
+            if parent_first {
+                session.parent_retiring(view).expect("parent loss wins");
+            }
+            // Exercise two recorded Core reasons without entering a native API.
+            session
+                .record_native_fault(owner, DialogFault::Unsupported)
+                .expect("record native status");
+            session.parent_retiring(view).expect("later parent report");
+            assert_eq!(
+                session.cancel(owner.identity, owner.attempt, owner.nonce, CorrelationId(8)),
+                Ok(CancelDisposition::AlreadyCompleted)
+            );
+            session
+                .record_native_outcome(owner, DialogUiOutcome::Failed, None)
+                .expect("record terminal");
+            let terminal = session
+                .complete(owner.attempt, owner.nonce, DialogUiOutcome::Failed)
+                .expect("complete original");
+            let expected = if parent_first {
+                DialogFault::ParentRetired
+            } else {
+                DialogFault::Unsupported
+            };
+            assert!(
+                matches!(terminal, Some((actual,Err(reason))) if actual == owner && reason == expected)
+            );
+        }
     }
 }

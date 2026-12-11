@@ -4,6 +4,8 @@ mod admission;
 #[cfg(all(windows, keld_core_native_renderer_main))]
 #[path = "tests/numeric_source.rs"]
 mod numeric_source;
+#[cfg(windows)]
+mod selected_manifest_loader;
 #[cfg(all(windows, keld_core_native_renderer_main))]
 pub(in crate::app_session) use numeric_source::prepared_numeric_route_source;
 #[cfg(all(windows, keld_core_native_renderer_main))]

@@ -12,6 +12,21 @@ use crate::wv_link::AppPageCall;
 use std::num::NonZeroU64;
 use std::sync::{Arc, atomic::AtomicBool, mpsc::sync_channel};
 
+// Owns the retained response's physical-disposal observation for this scenario.
+struct RetainedResponse(Arc<AtomicBool>);
+
+impl crate::renderer_bridge::NativeDataCharge for RetainedResponse {
+    fn try_extend_storage(&self, _encoded: usize, _additional: usize) -> bool {
+        true
+    }
+}
+
+impl Drop for RetainedResponse {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 fn document() -> (
     Fixture,
     NativeDocumentOwner,
@@ -393,4 +408,116 @@ fn unanswered_preflight_decision_requires_actual_abort_disposal() {
     );
     assert!(entry.input_disposed());
     assert!(!entry.holds_preflight());
+}
+
+#[test]
+fn nested_preflight_waits_for_own_response_backing_and_receipt_disposal() {
+    use crate::original_event::PendingOriginalEvent;
+    use crate::renderer_bridge::{NativeDataReservation, RendererBridgeOutcome};
+    use crate::webview2::original_bridge::{event::NativeEvent, state::State};
+    use std::sync::atomic::Ordering;
+
+    let (fixture, owner, document, role) = document();
+    let generation = u64::from(document.stamp().observed_generation());
+    let dropped = Arc::new(AtomicBool::new(false));
+    let mut outcome = Some(RendererBridgeOutcome::Event {
+        webview: document.stamp().view(),
+        navigation: generation,
+        request: 9,
+        channel: String::from("mainResp"),
+        payload: vec![1, 2, 3],
+        document: document.clone(),
+        role: role.clone(),
+        storage: Some(NativeDataReservation::from_owner(RetainedResponse(
+            Arc::clone(&dropped),
+        ))),
+    });
+    let event = NativeEvent::attach(&mut outcome, document.stamp().view(), &fixture.source_arc())
+        .expect("same original DATA")
+        .expect("retained response");
+    assert!(outcome.is_none());
+    let receipt = PendingOriginalEvent::begin_windows(
+        &owner,
+        9,
+        document.clone(),
+        "0123456789abcdef0123456789abcdef".to_owned(),
+        role.clone(),
+    )
+    .expect("same response receipt");
+    let mut state = State {
+        calls: LocalCalls {
+            entries: vec![
+                call(&document, &role, 2, true),
+                call(&document, &role, 3, false),
+            ],
+            ..LocalCalls::default()
+        },
+        pending_event: Some(event),
+        event_receipt: Some(receipt),
+        ..State::default()
+    };
+    let (sender, receiver) = sync_channel(1);
+
+    state
+        .offer_next_preflight_after_response(&sender)
+        .expect("hold response");
+    assert!(
+        receiver.try_recv().is_err(),
+        "nested preflight escaped retained mainResp"
+    );
+    assert!(!dropped.load(Ordering::Acquire));
+    assert!(state.calls.entries[0].preflight.is_some());
+    assert!(
+        state.calls.entries[1].publication_ready(),
+        "local listener remains eligible"
+    );
+
+    // Removing just the receipt is not physical disposal. The actual charge
+    // remains held by NativeEvent and the same request is still queued.
+    let receipt = state.event_receipt.take().unwrap();
+    state
+        .offer_next_preflight_after_response(&sender)
+        .expect("hold backing");
+    assert!(receiver.try_recv().is_err());
+    assert!(!dropped.load(Ordering::Acquire));
+
+    // Exercise the opposite partial state as a fault control. These explicit
+    // drops model the existing flush's disposal cut; no COM or Core terminal
+    // is fabricated by this test.
+    state.event_receipt = Some(receipt);
+    drop(state.pending_event.take());
+    assert!(dropped.load(Ordering::Acquire));
+    state
+        .offer_next_preflight_after_response(&sender)
+        .expect("hold receipt");
+    assert!(receiver.try_recv().is_err());
+    drop(state.event_receipt.take());
+
+    // Existing bounded endpoint still retains the original request on Full.
+    let occupied = request_for_lease(
+        document.clone(),
+        0,
+        RendererBridgeOperation::Registered,
+        Vec::new(),
+    );
+    sender.try_send(occupied).expect("fill endpoint");
+    state
+        .offer_next_preflight_after_response(&sender)
+        .expect("full retains request");
+    assert!(state.calls.entries[0].preflight.is_some());
+    drop(receiver.recv().expect("release occupied endpoint"));
+    state
+        .offer_next_preflight_after_response(&sender)
+        .expect("actual local disposal permits handoff");
+    let next = receiver.try_recv().expect("exact same next preflight");
+    assert_eq!(next.request, 2);
+    assert_eq!(next.navigation, generation);
+    assert!(matches!(
+        next.operation,
+        RendererBridgeOperation::Preflight { .. }
+    ));
+    state
+        .offer_next_preflight_after_response(&sender)
+        .expect("no duplicate");
+    assert!(receiver.try_recv().is_err());
 }

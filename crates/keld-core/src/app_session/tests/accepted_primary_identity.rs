@@ -56,7 +56,9 @@ impl AcceptedRole {
         Self::start_with_config(config)
     }
 
-    fn controlled_config(config: PrimaryRoleConfig) -> (TcpListener, PrimaryRoleConfig) {
+    pub(in crate::app_session) fn controlled_config(
+        config: PrimaryRoleConfig,
+    ) -> (TcpListener, PrimaryRoleConfig) {
         let script = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/app_session/tests/fixtures/accepted_primary_identity_role.ts");
         Self::controlled_config_for_script(config, &script)
@@ -149,10 +151,18 @@ impl AcceptedRole {
         Self::bind_control(&self.supervisor, &self.listener)
     }
 
-    fn bind_control(
+    pub(in crate::app_session) fn bind_control(
         supervisor: &PrimaryRoleSupervisor,
         listener: &TcpListener,
     ) -> (BoundPrimaryGeneration, BufReader<TcpStream>) {
+        let mut control = Self::accept_control(listener);
+        let bound = supervisor
+            .recv_bound_generation(BOUND)
+            .expect("actual HELLO accepted Bound");
+        assert_eq!(read_control(&mut control), "BOUND");
+        (bound, control)
+    }
+    pub(in crate::app_session) fn accept_control(listener: &TcpListener) -> BufReader<TcpStream> {
         let deadline = Instant::now() + BOUND;
         let stream = loop {
             assert!(Instant::now() < deadline, "actual child control absent");
@@ -171,12 +181,7 @@ impl AcceptedRole {
         stream
             .set_write_timeout(Some(BOUND))
             .expect("bounded control write");
-        let bound = supervisor
-            .recv_bound_generation(BOUND)
-            .expect("actual HELLO accepted Bound");
-        let mut control = BufReader::new(stream);
-        assert_eq!(read_control(&mut control), "BOUND");
-        (bound, control)
+        BufReader::new(stream)
     }
 }
 
@@ -188,7 +193,7 @@ impl Drop for AcceptedRole {
     }
 }
 
-fn read_control(control: &mut BufReader<TcpStream>) -> String {
+pub(in crate::app_session) fn read_control(control: &mut BufReader<TcpStream>) -> String {
     let mut line = String::new();
     assert!(
         std::io::BufRead::read_line(control, &mut line).expect("actual controlled role reply") > 0

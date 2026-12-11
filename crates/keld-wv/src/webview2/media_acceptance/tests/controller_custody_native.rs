@@ -23,6 +23,7 @@ enum Mode {
     Healthy,
     LateSuccess,
     ParentCancelled,
+    ReceivedAtCutoff,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -30,8 +31,10 @@ struct Facts {
     calls: u32,
     returns: u32,
     callbacks: u32,
+    callback_thread: Option<std::thread::ThreadId>,
     completions: Vec<(i32, bool, u32)>,
     closes: Vec<i32>,
+    cutoff_used: u32,
 }
 
 fn facts() -> Facts {
@@ -39,8 +42,10 @@ fn facts() -> Facts {
         calls: e.calls,
         returns: e.returns,
         callbacks: e.callbacks,
+        callback_thread: e.callback_thread,
         completions: e.completions.clone(),
         closes: e.close_results.clone(),
+        cutoff_used: e.cutoff_used,
     })
 }
 
@@ -123,9 +128,18 @@ impl Drop for ObservationScope {
     clippy::too_many_lines,
     reason = "Keep native acquisition, frozen observations and cleanup order in one auditable case."
 )]
-fn case(mode: Mode) -> Result<Result<(), WvError>, WvError> {
-    let root = profile_fixture_root("native-controller-custody");
-    std::fs::create_dir_all(&root).map_err(failure)?;
+fn case(mode: Mode, retain_root: bool) -> Result<Result<(), WvError>, WvError> {
+    let proposed = profile_fixture_root("native-controller-custody");
+    let parent = proposed
+        .parent()
+        .ok_or_else(|| failure("fixture root has no parent"))?;
+    std::fs::create_dir_all(parent).map_err(failure)?;
+    let root = parent.canonicalize().map_err(failure)?.join(
+        proposed
+            .file_name()
+            .ok_or_else(|| failure("fixture root has no name"))?,
+    );
+    std::fs::create_dir(&root).map_err(failure)?;
     println!("KELD_CUSTODY_ROOT mode={mode:?} {}", root.display());
     let deadline = Instant::now() + FIXTURE_DEADLINE;
     CONTROLLER_CUSTODY_EVIDENCE.with_borrow_mut(|e| {
@@ -189,13 +203,15 @@ fn case(mode: Mode) -> Result<Result<(), WvError>, WvError> {
         }
         // Observe only the target after the healthy anchor completed.
         let request_deadline = match mode {
-            Mode::Healthy => deadline,
+            Mode::Healthy | Mode::ReceivedAtCutoff => deadline,
             _ => Instant::now() + Duration::from_millis(200),
         };
         CONTROLLER_CUSTODY_EVIDENCE.with_borrow_mut(|e| {
             *e = ControllerCustodyEvidence {
                 active: true,
-                expire_after_call: (!matches!(mode, Mode::Healthy)).then_some(request_deadline),
+                expire_after_call: matches!(mode, Mode::LateSuccess | Mode::ParentCancelled)
+                    .then_some(request_deadline),
+                cutoff_next_received: matches!(mode, Mode::ReceivedAtCutoff),
                 ..ControllerCustodyEvidence::default()
             };
         });
@@ -230,6 +246,48 @@ fn case(mode: Mode) -> Result<Result<(), WvError>, WvError> {
             close(&adopted)?;
             target_closed_hresult = Some(visible_hresult(&adopted));
             target_was_adopted = Some(adopted);
+        } else if matches!(mode, Mode::ReceivedAtCutoff) {
+            let completed = facts();
+            if !matches!(&result, Err(backend::ControllerCreationError::Pump(error))
+                if error.to_string().contains(backend::LAUNCH_DEADLINE_EXPIRED))
+                || completed.calls != 1
+                || completed.returns != 1
+                || completed.callbacks != 1
+                || completed.callback_thread != Some(std::thread::current().id())
+                || !matches!(completed.completions.as_slice(), [(0, true, _)])
+                || completed.closes != [0]
+                || completed.cutoff_used != 1
+                || release.fault() != Some(backend::ProfileReleaseFault::UnidentifiedController)
+            {
+                return Err(failure(format!(
+                    "ineligible received-at-cutoff case: {completed:?}"
+                )));
+            }
+            let controller = retained()
+                .ok_or_else(|| failure("real callback lost its retained controller witness"))?;
+            target_closed_hresult = Some(visible_hresult(&controller));
+            let zero_release = backend::wait_for_browser_exit(&release);
+            let refused = matches!(
+                zero_release,
+                Err(WvError::ProfileSelection(error))
+                    if error.kind() == crate::ProfileErrorKind::LifecycleUnproven
+                        && error.context() == Some(
+                            backend::ProfileReleaseFault::UnidentifiedController
+                                .context(backend::ReleaseSite::Host)
+                        )
+            );
+            println!(
+                "KELD_CUSTODY_CUTOFF_REFUSAL refused={refused} observed_bit={} fault={:?}",
+                release.observed.get(),
+                release.fault()
+            );
+            if !refused
+                || release.fault() != Some(backend::ProfileReleaseFault::UnidentifiedController)
+            {
+                return Err(failure(
+                    "unidentified controller did not retain its release fault",
+                ));
+            }
         } else {
             let expired_wait = matches!(
                 &result,
@@ -271,7 +329,7 @@ fn case(mode: Mode) -> Result<Result<(), WvError>, WvError> {
             let expected = match mode {
                 Mode::LateSuccess => (0, true, thread),
                 Mode::ParentCancelled => (E_ABORT.0, false, thread),
-                Mode::Healthy => unreachable!(),
+                Mode::Healthy | Mode::ReceivedAtCutoff => unreachable!(),
             };
             if completed.callbacks != 1 || completed.completions != [expected] {
                 return Err(failure(format!(
@@ -357,7 +415,11 @@ fn case(mode: Mode) -> Result<Result<(), WvError>, WvError> {
             root.display()
         )));
     }
-    std::fs::remove_dir_all(&root).map_err(failure)?;
+    if retain_root {
+        println!("KELD_CUSTODY_RETAINED_ROOT {}", root.display());
+    } else {
+        std::fs::remove_dir_all(&root).map_err(failure)?;
+    }
     let anchor_closed_hresult = cleanup?;
     // Cleanup eligibility is independent of an earlier semantic RED. Preserve
     // that verdict only after callbacks and the native Close control stayed valid.
@@ -384,12 +446,22 @@ fn case(mode: Mode) -> Result<Result<(), WvError>, WvError> {
 }
 
 #[test]
+#[ignore = "real Windows controller with controlled post-receive clock observation"]
+fn windows_received_controller_at_cutoff_is_retired_before_fallback() -> Result<(), WvError> {
+    run_with_watchdog(FIXTURE_DEADLINE, || {
+        let verdict = case(Mode::ReceivedAtCutoff, true)?;
+        case(Mode::Healthy, true)??;
+        verdict
+    })
+}
+
+#[test]
 #[ignore = "real Windows accepted controller request completed after its wait is abandoned"]
 fn windows_late_controller_completion_closes_once_without_zero_controller_credit()
 -> Result<(), WvError> {
     run_with_watchdog(FIXTURE_DEADLINE, || {
-        let verdict = case(Mode::LateSuccess)?;
-        case(Mode::Healthy)??;
+        let verdict = case(Mode::LateSuccess, false)?;
+        case(Mode::Healthy, false)??;
         verdict
     })
 }
@@ -399,8 +471,8 @@ fn windows_late_controller_completion_closes_once_without_zero_controller_credit
 fn windows_parent_destroy_finishes_cancelled_null_completion_without_zero_credit()
 -> Result<(), WvError> {
     run_with_watchdog(FIXTURE_DEADLINE, || {
-        let verdict = case(Mode::ParentCancelled)?;
-        case(Mode::Healthy)??;
+        let verdict = case(Mode::ParentCancelled, false)?;
+        case(Mode::Healthy, false)??;
         verdict
     })
 }

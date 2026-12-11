@@ -41,13 +41,91 @@ pub(crate) struct FacadeFixture {
     control: TcpListener,
 }
 
+fn qualify_dialog_stage(
+    project: &ProductFixture,
+    repo: &Path,
+    stage: &keld_cli::boot::DevBootStage,
+    descriptor: &Value,
+    dialog_policy: &[u8],
+) {
+    use std::io::Write as _;
+
+    let owned_temp = PathBuf::from(
+        std::env::var_os("KELD_TEST_OWNED_TMP_ROOT")
+            .expect("owned test root required for dialog fixture"),
+    )
+    .canonicalize()
+    .expect("canonical owned test root");
+    let project_root = project
+        .root
+        .path()
+        .canonicalize()
+        .expect("owned project root");
+    let stage_root = stage.root().canonicalize().expect("owned stage root");
+    assert!(project_root.starts_with(&owned_temp));
+    assert!(stage_root.starts_with(&project_root));
+    let policy = fs::read(stage.root().join("keld.permissions.jsonc"))
+        .expect("read actual staged dialog policy");
+    assert_eq!(policy, dialog_policy);
+    assert_eq!(
+        descriptor["permissions"]["content_sha256"],
+        "sha256:d895a06d1b12dacdac27e25f611dc10f8be8164f4f534b333dad14b4f4b22407"
+    );
+    assert_eq!(
+        fs::read(stage.host()).expect("staged Host image"),
+        fs::read(env!("CARGO_BIN_EXE_keld-host")).expect("selected built Host image")
+    );
+    assert_eq!(
+        fs::read(stage.root().join("src/kipc-transport.ts")).expect("actual staged transport"),
+        fs::read(repo.join("packages/@keld/kipc/src/transport.ts"))
+            .expect("selected canonical transport")
+    );
+    assert_eq!(
+        fs::read(stage.root().join("src/main.ts")).expect("actual staged role"),
+        fs::read(project.project.join("src/main.ts")).expect("bundled source role")
+    );
+    let evidence = owned_temp.join("host-dialog-stage-evidence");
+    fs::create_dir(&evidence).expect("fresh owned stage evidence directory");
+    for (source, name) in [
+        ("keld.permissions.jsonc", "policy.jsonc"),
+        ("keld.boot.json", "boot.json"),
+        ("src/main.ts", "role.js"),
+        ("src/kipc-transport.ts", "transport.ts"),
+    ] {
+        let bytes = fs::read(stage.root().join(source)).expect("read exact staged bytes");
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(evidence.join(name))
+            .expect("new owned stage evidence file");
+        output.write_all(&bytes).expect("retain exact staged bytes");
+    }
+    println!("KELD_OWNED_HOST_DIALOG_STAGE_VERIFIED");
+}
+
 impl FacadeFixture {
     pub(crate) fn new() -> Self {
         Self::with_last_window_action(LastWindowAction::Hold)
     }
 
     pub(crate) fn with_last_window_action(action: LastWindowAction) -> Self {
+        Self::with_dialog_capability(action, false)
+    }
+
+    pub(crate) fn dialog() -> Self {
+        Self::with_dialog_capability(LastWindowAction::Hold, true)
+    }
+
+    fn with_dialog_capability(action: LastWindowAction, dialog: bool) -> Self {
         let project = ProductFixture::schema_two();
+        let dialog_policy = b"{\"profile\":\"legacy\",\"app\":{\"system\":[\"dialog\"]}}\n";
+        if dialog {
+            fs::write(
+                project.project.join("keld.permissions.jsonc"),
+                dialog_policy,
+            )
+            .expect("declare the fixture's normal dialog capability");
+        }
         let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(Path::parent)
@@ -57,7 +135,7 @@ impl FacadeFixture {
                 .expect("absolute canonical package import")
         };
         let source = format!(
-            "import {{ app, BrowserWindow }} from {};\n\
+            "import {{ app, BrowserWindow, dialog }} from {};\n\
              import {{ app as hostApp, getWindowSnapshots, getDispatchedPendingWindowCloses, invokeWindow, invokeWindowBlocking, onWindowFactApplied }} from {};\nconst lastWindowAction: string = {};\nconst closeHoldRoot: string = {};\nconst closeHoldDeadlineMs = {};\n{}",
             import("packages/@keld/electron/src/index.ts"),
             import("packages/@keld/api/src/app.ts"),
@@ -83,8 +161,11 @@ impl FacadeFixture {
             &fs::read(stage.root().join("keld.boot.json")).expect("staged descriptor"),
         )
         .expect("schema-two descriptor");
-        assert_eq!(descriptor["schema"], 2);
+        assert_eq!(descriptor["schema"], if dialog { 4 } else { 2 });
         assert!(descriptor.get("renderer").is_none());
+        if dialog {
+            qualify_dialog_stage(&project, repo, &stage, &descriptor, dialog_policy);
+        }
         let profiles = ProfileTestRoot::new();
         // An absent debug profile-root feature fails this prerequisite, never
         // silently redirects the cleanup checks into the user's profile store.

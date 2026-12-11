@@ -51,6 +51,14 @@ impl Slot {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RetirementInterest {
+    Idle,
+    Record(Position),
+    WorkerEnd,
+    WakePending,
+}
+
 pub(super) struct State {
     pub(super) slots: [Slot; POSITIONS],
     queue: [Option<usize>; POSITIONS],
@@ -58,6 +66,8 @@ pub(super) struct State {
     len: usize,
     pub(super) closed: bool,
     interest: u8,
+    retirement_interest: RetirementInterest,
+    pub(super) worker_has_ended: bool,
     pub(super) wake_pending: bool,
     #[cfg(test)]
     next_send_failure: Option<WriterRefusal>,
@@ -79,6 +89,8 @@ impl State {
             len: 0,
             closed: false,
             interest: 0,
+            retirement_interest: RetirementInterest::Idle,
+            worker_has_ended: false,
             wake_pending: false,
             #[cfg(test)]
             next_send_failure: None,
@@ -290,6 +302,30 @@ impl State {
         self.progress()
     }
 
+    pub(super) fn arm_retirement(&mut self, interest: RetirementInterest) {
+        // The direct owner rechecks its source after acknowledging the one
+        // outstanding marker. Never enqueue a second marker in that interval.
+        if !matches!(self.retirement_interest, RetirementInterest::WakePending) {
+            self.retirement_interest = interest;
+        }
+    }
+
+    pub(super) fn acknowledge_retirement(&mut self) {
+        self.retirement_interest = RetirementInterest::Idle;
+    }
+
+    pub(super) fn retirement_wake(&mut self) -> bool {
+        let ready = match self.retirement_interest {
+            RetirementInterest::Record(position) => !self.pending(position),
+            RetirementInterest::WorkerEnd => self.worker_has_ended,
+            RetirementInterest::Idle | RetirementInterest::WakePending => false,
+        };
+        if ready {
+            self.retirement_interest = RetirementInterest::WakePending;
+        }
+        ready
+    }
+
     pub(super) fn acknowledge_progress(&mut self) -> bool {
         self.wake_pending = false;
         self.progress()
@@ -311,6 +347,9 @@ impl State {
                 }
             }
         }
+        // Only the physical worker's outer guard reaches this point, after
+        // native I/O returned and all never-written queued packets were retired.
+        self.worker_has_ended = true;
         self.progress()
     }
 

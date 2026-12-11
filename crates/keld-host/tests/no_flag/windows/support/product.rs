@@ -236,6 +236,23 @@ pub(crate) struct ProductFixture {
 impl ProductFixture {
     pub(crate) fn new() -> Self {
         let root = tempfile::tempdir().expect("product fixture root");
+        if let Some(expected) = std::env::var_os("KELD_TEST_OWNED_TMP_ROOT") {
+            use std::os::windows::fs::MetadataExt as _;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            let checked = (|| -> std::io::Result<bool> {
+                let metadata = fs::symlink_metadata(root.path())?;
+                let actual = root.path().canonicalize()?;
+                let expected = std::path::PathBuf::from(expected).canonicalize()?;
+                Ok(metadata.is_dir()
+                    && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                    && actual.parent() == Some(expected.as_path()))
+            })();
+            if !matches!(checked, Ok(true)) {
+                let retained = root.keep();
+                panic!("unverified fixture root retained: {}", retained.display());
+            }
+            println!("KELD_HOST_OWNED_FIXTURE_ROOT {}", root.path().display());
+        }
         let project = root.path().join("project");
         fs::create_dir_all(project.join("src")).expect("product project src");
         fs::write(

@@ -29,7 +29,7 @@ const QUERY: &str = "launch=fixture%2Fcase&second=+";
 const PAGE: &[u8] =
     br#"<!doctype html><html data-entry="entry-89b475"><title>W3 resource proof</title>
 <script src="selected.js" defer></script></html>"#;
-const SCRIPT: &[u8] = br#"
+const SCRIPT: &[u8] = br"
 const probe = document.createElement('script');
 const report = result => chrome.webview.postMessage([
   document.documentElement.dataset.entry, 'asset-ac7143', location.search, result,
@@ -39,7 +39,7 @@ probe.addEventListener('load', () => report('load'), { once: true });
 probe.addEventListener('error', () => report('error'), { once: true });
 probe.src = 'unlisted.js';
 document.head.append(probe);
-"#;
+";
 
 #[test]
 #[ignore = "real Windows desktop and x64 WebView2 runtime qualified for Q22(a,b)"]
@@ -97,76 +97,16 @@ fn serve_selected_graph(engine: &mut WebView2Engine) -> Result<(), WvError> {
         Rc::clone(&session),
         id,
     );
-    let observed = (|| {
-        resource.install_on_ui()?;
-        let outcome = Rc::new(Cell::new(None));
-        let completion = Rc::clone(&outcome);
-        callbacks
-            .install_on_ui(
-                Rc::new(move |_, fact| match fact {
-                    OriginalNavigationFact::Finished { .. } => completion.set(Some(true)),
-                    OriginalNavigationFact::Failed { .. } => completion.set(Some(false)),
-                    _ => {}
-                }),
-                None,
-            )
-            .map_err(failure)?;
-        let (message_tx, message_rx) = mpsc::channel();
-        let expected_url = format!("{}?{QUERY}", fixture.url(ENTRY));
-        let source_owner = Rc::clone(&navigation);
-        observe_request(
-            &native.webview,
-            "guarded",
-            &expected_url,
-            message_tx,
-            move |url| {
-                let scratch = crate::webview2::original_callbacks::callback_credit(&source_owner)
-                    .map_err(failure)?;
-                let (source, lease) = {
-                    let owner = source_owner.try_borrow().map_err(failure)?;
-                    (
-                        Arc::clone(owner.source()),
-                        owner.current_document().ok_or_else(|| {
-                            failure("message preceded the native document commit")
-                        })?,
-                    )
-                };
-                crate::renderer_bridge::NativeMessageFacts::check_windows_source_url(
-                    url, &source, &lease, &scratch,
-                )
-                .map_err(failure)
-            },
-        )?;
-
-        let query = OriginalEntryQuery::from_optional_query(Some(QUERY)).map_err(failure)?;
-        let (qualified, call) = PreparedNativeLoad::prepare(&resource, &query)
-            .map_err(failure)?
-            .into_parts();
-        let context = NativeNavigationContext::new(NonZeroU64::MIN, id);
-        let role = RendererRoleWitness::new(Arc::new(AtomicBool::new(false)));
-        navigation
-            .borrow_mut()
-            .begin_host_load(qualified, context, role, Instant::now())
-            .map_err(failure)?;
-        if !matches!(call.invoke(), LoadDispatch::Returned(Ok(()))) {
-            return Err(failure("selected native load did not return success"));
-        }
-        let mut message = None;
-        drive(&session, || {
-            if outcome.get() == Some(false) {
-                return Err(failure("selected native navigation failed"));
-            }
-            if message.is_none() {
-                match message_rx.try_recv() {
-                    Ok(result) => message = Some(result?),
-                    Err(mpsc::TryRecvError::Empty) => {}
-                    Err(error) => return Err(failure(error)),
-                }
-            }
-            Ok(outcome.get() == Some(true) && message.is_some())
-        })?;
-        message.ok_or_else(|| failure("selected page sent no observation"))
-    })();
+    let observed = ResourceObservation {
+        fixture: &fixture,
+        id,
+        native,
+        session: &session,
+        navigation: &navigation,
+        resource: &resource,
+        callbacks: &callbacks,
+    }
+    .run();
 
     // Always retire the same resource and callback owners before evaluating the
     // page oracle, including when installation, navigation, or readback failed.
@@ -203,6 +143,98 @@ fn serve_selected_graph(engine: &mut WebView2Engine) -> Result<(), WvError> {
     }
     println!("KELD_W3_RESOURCE_SELECTED_AND_DRAINED {message}");
     Ok(())
+}
+
+struct ResourceObservation<'a> {
+    fixture: &'a Fixture,
+    id: crate::WebviewId,
+    native: &'a crate::webview2::View,
+    session: &'a Rc<ResourceSession>,
+    navigation: &'a Rc<RefCell<OriginalNavigation>>,
+    resource: &'a Rc<ResourceView>,
+    callbacks: &'a NavigationCallbacks,
+}
+
+impl ResourceObservation<'_> {
+    fn run(self) -> Result<String, WvError> {
+        let Self {
+            fixture,
+            id,
+            native,
+            session,
+            navigation,
+            resource,
+            callbacks,
+        } = self;
+        resource.install_on_ui()?;
+        let outcome = Rc::new(Cell::new(None));
+        let completion = Rc::clone(&outcome);
+        callbacks
+            .install_on_ui(
+                Rc::new(move |_, fact| match fact {
+                    OriginalNavigationFact::Finished { .. } => completion.set(Some(true)),
+                    OriginalNavigationFact::Failed { .. } => completion.set(Some(false)),
+                    _ => {}
+                }),
+                None,
+            )
+            .map_err(failure)?;
+        let (message_tx, message_rx) = mpsc::channel();
+        let expected_url = format!("{}?{QUERY}", fixture.url(ENTRY));
+        let source_owner = Rc::clone(navigation);
+        observe_request(
+            &native.webview,
+            "guarded",
+            &expected_url,
+            message_tx,
+            move |url| {
+                let scratch = crate::webview2::original_callbacks::callback_credit(&source_owner)
+                    .map_err(failure)?;
+                let (source, lease) = {
+                    let owner = source_owner.try_borrow().map_err(failure)?;
+                    (
+                        Arc::clone(owner.source()),
+                        owner.current_document().ok_or_else(|| {
+                            failure("message preceded the native document commit")
+                        })?,
+                    )
+                };
+                crate::renderer_bridge::NativeMessageFacts::check_windows_source_url(
+                    url, &source, &lease, &scratch,
+                )
+                .map_err(failure)
+            },
+        )?;
+
+        let query = OriginalEntryQuery::from_optional_query(Some(QUERY)).map_err(failure)?;
+        let (qualified, call) = PreparedNativeLoad::prepare(resource, &query)
+            .map_err(failure)?
+            .into_parts();
+        let context = NativeNavigationContext::new(NonZeroU64::MIN, id);
+        let role = RendererRoleWitness::new(Arc::new(AtomicBool::new(false)));
+        navigation
+            .borrow_mut()
+            .begin_host_load(qualified, context, role, Instant::now())
+            .map_err(failure)?;
+        if !matches!(call.invoke(), LoadDispatch::Returned(Ok(()))) {
+            return Err(failure("selected native load did not return success"));
+        }
+        let mut message = None;
+        drive(session, || {
+            if outcome.get() == Some(false) {
+                return Err(failure("selected native navigation failed"));
+            }
+            if message.is_none() {
+                match message_rx.try_recv() {
+                    Ok(result) => message = Some(result?),
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(error) => return Err(failure(error)),
+                }
+            }
+            Ok(outcome.get() == Some(true) && message.is_some())
+        })?;
+        message.ok_or_else(|| failure("selected page sent no observation"))
+    }
 }
 
 fn drive(

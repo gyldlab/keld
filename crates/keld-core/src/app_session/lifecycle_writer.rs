@@ -445,4 +445,5 @@ impl PrimaryRouterHandle {
 mod quit;
 mod replay;
 mod retirement;
+pub(super) use retirement::RetirementDrain;
 mod tail;

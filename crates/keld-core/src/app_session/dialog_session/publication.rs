@@ -187,8 +187,11 @@ impl PrimaryRouterHandle {
         })?;
         drop(source);
         if disconnected {
-            self.retire_generation_after_write_failure(target.caller())?;
-            return Err(WriterRefusal::Disconnected.into_host_error("dialog result writer owner"));
+            let retirement = self.retire_generation_after_write_failure(target.caller());
+            return Err(super::super::append_app_cleanup(
+                WriterRefusal::Disconnected.into_host_error("dialog result writer owner"),
+                [retirement],
+            ));
         }
         self.finish_dialog_primary_receipt(dialog)
     }

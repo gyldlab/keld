@@ -52,6 +52,22 @@ impl LocalCalls {
     }
 }
 
+impl super::super::state::State {
+    /// A callback may queue another local request before its own main-to-renderer
+    /// DATA record has returned and physically released its backing.
+    /// Keep this same view's next effectful preflight in `LocalCalls` until both
+    /// owners are absent. Completion, aborts, and local calls remain independent.
+    pub(in crate::webview2::original_bridge) fn offer_next_preflight_after_response(
+        &mut self,
+        sender: &SyncSender<RendererBridgeRequest>,
+    ) -> Result<(), WvError> {
+        if self.pending_event.is_some() || self.event_receipt.is_some() {
+            return Ok(());
+        }
+        self.calls.offer_next_preflight(sender)
+    }
+}
+
 impl PendingCall {
     pub(super) fn service_preflight_abort(
         &mut self,
@@ -117,7 +133,7 @@ impl OriginalBridge {
                     entry.document.is_current() && state.binding.role_current(&entry.role)
                 });
             if route_ready {
-                state.calls.offer_next_preflight(&self.endpoint.requests)?;
+                state.offer_next_preflight_after_response(&self.endpoint.requests)?;
             }
         }
 

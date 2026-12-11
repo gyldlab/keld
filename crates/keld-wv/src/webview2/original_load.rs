@@ -30,7 +30,12 @@ use crate::resource_intake::ORIGINAL_WEBAPP_LIMITS;
 // winq22-current-runtime-20261119-240ec7 / keld-w3-q22-32020-19f864345374bcdb4922b996c05b9558
 // receipt.json SHA-256 0a063e18ac070efea3296deb609b389cfadf747602eae1ae9e471fa18f3a5481.
 // This receipt does not cover reload (Q22c).
-const Q22_AB_WINDOWS_X64: &str = "157.0.4341.60";
+// Local developer successor only: exact x64 runtime 158.0.4370.45.
+// Original archived Q22(a,b) fixture and same-view COM companion native receipts:
+// 0480ead351f74e5a726925ef1d024bd767919f0a33523a982c7a0e3077fd9b4f
+// 0b7a6292eb3ade0799acc0adce99ec62ade7397c190dc409e00e891975352fe7
+// Both native header surfaces and negative controls observed; no Q22(c).
+const Q22_AB_WINDOWS_X64: &str = "158.0.4370.45";
 
 fn require_q22_ab(observed: Option<&str>) -> Result<(), NativeNavigationRefusal> {
     if cfg!(target_arch = "x86_64") && observed == Some(Q22_AB_WINDOWS_X64) {
