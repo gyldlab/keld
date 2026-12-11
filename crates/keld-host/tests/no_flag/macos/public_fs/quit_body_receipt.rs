@@ -238,9 +238,9 @@ mod native_bun_reply_tests {
     use super::QuitBodyReceipt;
     use crate::public_fs::{Observation, assert_public_quit_body_evidence};
     use crate::support::EVENT_DEADLINE;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::io::{ErrorKind, Read as _, Write as _};
     use std::net::TcpListener;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::process::{Child, Command, Stdio};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -368,10 +368,9 @@ mod native_bun_reply_tests {
     fn shipping_guard_accepts(evidence: &NativeProbe) -> bool {
         let mut observer = Observation::bind();
         observer.stop_and_join();
-        observer.quit_progress.store(
-            if evidence.actual_get { 2 } else { 0 },
-            Ordering::Release,
-        );
+        observer
+            .quit_progress
+            .store(if evidence.actual_get { 2 } else { 0 }, Ordering::Release);
         let mut receipt = QuitBodyReceipt::arm();
         receipt.observed = evidence.native_receipt;
         catch_unwind(AssertUnwindSafe(|| {
@@ -501,7 +500,10 @@ mod native_bun_reply_tests {
             evidence.actual_get,
             "server must observe actual HTTP /quit GET"
         );
-        assert!(shipping_guard_accepts(&evidence), "real HTTP and native Bun receipt must pass the shipping guard");
+        assert!(
+            shipping_guard_accepts(&evidence),
+            "real HTTP and native Bun receipt must pass the shipping guard"
+        );
     }
 
     #[test]
@@ -516,7 +518,10 @@ mod native_bun_reply_tests {
             "wrong HTTP body must never publish a native receipt"
         );
         assert!(evidence.actual_get, "wrong-body case still uses real GET");
-        assert!(!shipping_guard_accepts(&evidence), "missing native Bun receipt must fail the shipping guard");
+        assert!(
+            !shipping_guard_accepts(&evidence),
+            "missing native Bun receipt must fail the shipping guard"
+        );
     }
 
     #[test]
