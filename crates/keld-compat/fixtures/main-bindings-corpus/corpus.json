@@ -1,7 +1,7 @@
 {
   "schema": "keld.compat.corpus/v1",
   "corpus_id": "electron-main-bindings-v1",
-  "scope": "@keld/electron link-time named bindings of the Electron 44.4.5 main-process modules draw.io imports (Menu, shell, dialog, session, screen, ClipboardItem, clipboard, nativeImage, nativeTheme; ipcMain is the GH-466 registration slice's, PR #1365): the ESM binding links and evaluates in a Bun child with no Host traffic; member behaviour, product compatibility and native acceptance are not scored here",
+  "scope": "@keld/electron link-time named bindings of the Electron 44.4.5 main-process modules draw.io imports (Menu, shell, dialog, session, screen, ClipboardItem, clipboard, nativeImage, nativeTheme): these nine scored ESM bindings link and evaluates in a Bun child with no Host traffic; the full composed import and MenuItem identities are checked separately; member behaviour, product compatibility and native acceptance are not scored here",
   "panel": "showcase",
   "kind": "activation",
   "artifact_digest": "manifest_bytes",
@@ -42,7 +42,7 @@
       ],
       "test_path": "packages/@keld/electron/src/module-bindings.test.ts",
       "test_name": "menu.binding.named-import: a Bun child importing { Menu } by name from the facade links and evaluates to a function, and the default export carries the same binding",
-      "negative_control": "Removing the `Menu` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'Menu' not found` SyntaxError or the default-export parity check; the deliberately unexported `MenuItem` control in the same file proves the oracle detects a missing export. Every member of the binding is a typed KELD-COMPAT-013 refusal, so no member behaviour is scored by this cell."
+      "negative_control": "Removing the `Menu` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'Menu' not found` SyntaxError or the default-export parity check; the deliberately absent sentinel export in the same file proves the oracle detects a missing export. Supported and refusing members retain their own implementation and conformance tests; no member behaviour is scored by this cell."
     },
     {
       "operation_id": "shell.binding.named-import",
@@ -60,7 +60,7 @@
       ],
       "test_path": "packages/@keld/electron/src/module-bindings.test.ts",
       "test_name": "shell.binding.named-import: a Bun child importing { shell } by name from the facade links and evaluates to an object, and the default export carries the same binding",
-      "negative_control": "Removing the `shell` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'shell' not found` SyntaxError or the default-export parity check; the deliberately unexported `MenuItem` control in the same file proves the oracle detects a missing export. Every member of the binding is a typed KELD-COMPAT-013 refusal, so no member behaviour is scored by this cell."
+      "negative_control": "Removing the `shell` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'shell' not found` SyntaxError or the default-export parity check; the deliberately absent sentinel export in the same file proves the oracle detects a missing export. Supported and refusing members retain their own implementation and conformance tests; no member behaviour is scored by this cell."
     },
     {
       "operation_id": "dialog.binding.named-import",
@@ -78,7 +78,7 @@
       ],
       "test_path": "packages/@keld/electron/src/module-bindings.test.ts",
       "test_name": "dialog.binding.named-import: a Bun child importing { dialog } by name from the facade links and evaluates to an object, and the default export carries the same binding",
-      "negative_control": "Removing the `dialog` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'dialog' not found` SyntaxError or the default-export parity check; the deliberately unexported `MenuItem` control in the same file proves the oracle detects a missing export. Every member of the binding is a typed KELD-COMPAT-013 refusal, so no member behaviour is scored by this cell."
+      "negative_control": "Removing the `dialog` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'dialog' not found` SyntaxError or the default-export parity check; the deliberately absent sentinel export in the same file proves the oracle detects a missing export. Supported and refusing members retain their own implementation and conformance tests; no member behaviour is scored by this cell."
     },
     {
       "operation_id": "session.binding.named-import",
@@ -96,7 +96,7 @@
       ],
       "test_path": "packages/@keld/electron/src/module-bindings.test.ts",
       "test_name": "session.binding.named-import: a Bun child importing { session } by name from the facade links and evaluates to an object, and the default export carries the same binding",
-      "negative_control": "Removing the `session` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'session' not found` SyntaxError or the default-export parity check; the deliberately unexported `MenuItem` control in the same file proves the oracle detects a missing export. Every member of the binding is a typed KELD-COMPAT-013 refusal, so no member behaviour is scored by this cell."
+      "negative_control": "Removing the `session` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'session' not found` SyntaxError or the default-export parity check; the deliberately absent sentinel export in the same file proves the oracle detects a missing export. Supported and refusing members retain their own implementation and conformance tests; no member behaviour is scored by this cell."
     },
     {
       "operation_id": "screen.binding.named-import",
@@ -114,7 +114,7 @@
       ],
       "test_path": "packages/@keld/electron/src/module-bindings.test.ts",
       "test_name": "screen.binding.named-import: a Bun child importing { screen } by name from the facade links and evaluates to an object, and the default export carries the same binding",
-      "negative_control": "Removing the `screen` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'screen' not found` SyntaxError or the default-export parity check; the deliberately unexported `MenuItem` control in the same file proves the oracle detects a missing export. Every member of the binding is a typed KELD-COMPAT-013 refusal, so no member behaviour is scored by this cell."
+      "negative_control": "Removing the `screen` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'screen' not found` SyntaxError or the default-export parity check; the deliberately absent sentinel export in the same file proves the oracle detects a missing export. Supported and refusing members retain their own implementation and conformance tests; no member behaviour is scored by this cell."
     },
     {
       "operation_id": "clipboard-item.binding.named-import",
@@ -132,7 +132,7 @@
       ],
       "test_path": "packages/@keld/electron/src/module-bindings.test.ts",
       "test_name": "clipboard-item.binding.named-import: a Bun child importing { ClipboardItem } by name from the facade links and evaluates to a function, and the default export carries the same binding",
-      "negative_control": "Removing the `ClipboardItem` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'ClipboardItem' not found` SyntaxError or the default-export parity check; the deliberately unexported `MenuItem` control in the same file proves the oracle detects a missing export. Every member of the binding is a typed KELD-COMPAT-013 refusal, so no member behaviour is scored by this cell."
+      "negative_control": "Removing the `ClipboardItem` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'ClipboardItem' not found` SyntaxError or the default-export parity check; the deliberately absent sentinel export in the same file proves the oracle detects a missing export. Supported and refusing members retain their own implementation and conformance tests; no member behaviour is scored by this cell."
     },
     {
       "operation_id": "clipboard.binding.named-import",
@@ -150,7 +150,7 @@
       ],
       "test_path": "packages/@keld/electron/src/module-bindings.test.ts",
       "test_name": "clipboard.binding.named-import: a Bun child importing { clipboard } by name from the facade links and evaluates to an object, and the default export carries the same binding",
-      "negative_control": "Removing the `clipboard` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'clipboard' not found` SyntaxError or the default-export parity check; the deliberately unexported `MenuItem` control in the same file proves the oracle detects a missing export. Every member of the binding is a typed KELD-COMPAT-013 refusal, so no member behaviour is scored by this cell."
+      "negative_control": "Removing the `clipboard` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'clipboard' not found` SyntaxError or the default-export parity check; the deliberately absent sentinel export in the same file proves the oracle detects a missing export. Supported and refusing members retain their own implementation and conformance tests; no member behaviour is scored by this cell."
     },
     {
       "operation_id": "native-image.binding.named-import",
@@ -168,7 +168,7 @@
       ],
       "test_path": "packages/@keld/electron/src/module-bindings.test.ts",
       "test_name": "native-image.binding.named-import: a Bun child importing { nativeImage } by name from the facade links and evaluates to an object, and the default export carries the same binding",
-      "negative_control": "Removing the `nativeImage` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'nativeImage' not found` SyntaxError or the default-export parity check; the deliberately unexported `MenuItem` control in the same file proves the oracle detects a missing export. Every member of the binding is a typed KELD-COMPAT-013 refusal, so no member behaviour is scored by this cell."
+      "negative_control": "Removing the `nativeImage` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'nativeImage' not found` SyntaxError or the default-export parity check; the deliberately absent sentinel export in the same file proves the oracle detects a missing export. Supported and refusing members retain their own implementation and conformance tests; no member behaviour is scored by this cell."
     },
     {
       "operation_id": "native-theme.binding.named-import",
@@ -186,7 +186,7 @@
       ],
       "test_path": "packages/@keld/electron/src/module-bindings.test.ts",
       "test_name": "native-theme.binding.named-import: a Bun child importing { nativeTheme } by name from the facade links and evaluates to an object, and the default export carries the same binding",
-      "negative_control": "Removing the `nativeTheme` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'nativeTheme' not found` SyntaxError or the default-export parity check; the deliberately unexported `MenuItem` control in the same file proves the oracle detects a missing export. Every member of the binding is a typed KELD-COMPAT-013 refusal, so no member behaviour is scored by this cell."
+      "negative_control": "Removing the `nativeTheme` export from packages/@keld/electron/src/index.ts (named or default) fails this case with Bun's `Export named 'nativeTheme' not found` SyntaxError or the default-export parity check; the deliberately absent sentinel export in the same file proves the oracle detects a missing export. Supported and refusing members retain their own implementation and conformance tests; no member behaviour is scored by this cell."
     }
   ]
 }
