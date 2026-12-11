@@ -72,8 +72,8 @@ Non-goals:
 
 - **Given:** The owners identify an eligible existing cold scheduling opportunity and measure its cadence on the supported Windows system.
 - **When:** The reporter observes one admitted attempt.
-- **Then:** Observation starts at validated attempt admission. It uses one qualified monotonic clock domain and measured cadence.
-  It adds no timer or poll loop. It adds no catch-up, retry, or product deadline.
+- **Then:** The evidence window starts at validated attempt admission. Observation uses one qualified monotonic clock domain and measured cadence.
+  The first sample uses the first eligible measured scheduling opportunity within that window. It coincides with admission only if the owner proves the opportunity is eligible then. Observation adds no timer, poll loop, catch-up, retry, or product deadline.
   The attempt owner binds the validated admission start and original cutoff to that clock domain and epoch.
   All three stages compare timestamps in that domain.
   A different clock requires an owner-approved, bounded, measured mapping.
