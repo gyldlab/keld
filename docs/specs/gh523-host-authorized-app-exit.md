@@ -222,8 +222,8 @@ Preserve pending-fail/unknown status until the actual implementing commit passes
 
 Use a parent process that records actual child exit status and role-generation events. Tests must distinguish a real host exit
 from a mock response or forced harness kill. Assert cleanup order without arbitrary sleep and keep a normal crash-recovery
-positive control. Use explicit barriers to order Exit admission against Quit Commit, then check one terminal decision,
-receipt when available, observed event when deliverable, and actual process status in both orders. Check invalid Exit separately.
+positive control. Use explicit barriers to order Exit admission against Quit Commit. Check both orders separately.
+Observe one terminal decision, receipt when available, event when deliverable, and actual process status. Check invalid Exit separately.
 A rejected invalid Exit leaves the reversible Quit unchanged. Check the postcommit, pre-delivery link-loss case of AC-1.
 Hold actual admitted FS Reply/Err and lease obligations during Draining, including the queued and independently eligible Exit
 cases. Preserve the prior failure until its exact custody is known. Do not infer success from a mock reservation.

@@ -10,8 +10,8 @@ Publication: grouped future implementation pack (documentation only, do not merg
 
 ## 1. Goal & non-goals
 
-Provide synchronous requestSingleInstanceLock and hasSingleInstanceLock from a host-held cooperative lock and an immutable initial
-election fact, while still launching the losing Bun role for version/help/export paths. Current lease state after release is a
+Provide synchronous requestSingleInstanceLock and hasSingleInstanceLock from a host-held cooperative lock and an immutable initial election fact.
+Still launch the losing Bun role for version/help/export paths. Current lease state after release is a
 separate host-owned fact.
 
 Non-goals: GH524 owns second-instance delivery, additionalData transport and releaseSingleInstanceLock. Protocol registration,

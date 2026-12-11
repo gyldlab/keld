@@ -10,8 +10,7 @@ Publication: grouped future implementation pack (#517). Documentation only, do n
 
 ## 1. Goal & non-goals
 
-Deliver bounded second-instance and native open-file/open-url inputs through the existing app lifecycle while treating all
-supplied paths, arguments and data as untrusted.
+Deliver bounded second-instance and native open-file/open-url inputs through the existing app lifecycle. Treat all supplied paths, arguments and data as untrusted.
 
 Non-goals: GH453 owns acquisition and verdict. Association registration and packaged URL/document declarations remain separate.
 This draft does not promise durable exactly-once delivery across a host crash.
