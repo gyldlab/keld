@@ -1,20 +1,20 @@
 # Spec: Cancelable two-phase application quit
 - Status: draft
 - Tracker: GH-451
-- Owner: @0monish (delegated design choices recorded; joint approval pending)
-- Updated: 2026-11-26
+- Owner: @0monish (delegated design choices recorded, joint approval pending)
+- Updated: 2026-12-11
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
-Original tracking note: GH-451 (#517); joint implementation admission remains pending.
-Publication: grouped future implementation pack; docs only, do not merge.
+Original tracking note: GH-451 (#517). Joint implementation admission remains pending.
+Publication: grouped future implementation pack (documentation only, do not merge).
 The 26 November technical council selected the conditional Host-owned design. The user delegated GH-451 design decisions
-to the council; the agent-authored decision record selects the GH-451-side semantics below. It is not a substitute for
+to the council. The agent-authored decision record selects the GH-451-side semantics below. It is not a substitute for
 independent human approval, joint owner amendments, actual runtime implementation or native acceptance.
 
 ## 1. Goal & non-goals
 
 Define the full macOS quit transaction: synchronous before-quit intent, per-window veto, will-quit veto and one host-owned
-terminal exit. A dirty document must survive every vetoing route.
+terminal exit. A veto preserves a dirty document unless a separate authorized terminal operation has committed.
 
 Non-goals: Updater quitAndInstall, app.exit, renderer beforeunload parity, Windows shutdown and Linux qualification remain
 separate. GH563 owns the menu adapter.
@@ -29,18 +29,18 @@ separate. GH563 owns the menu adapter.
 - [Electron browser state machine](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/browser.cc).
 - [Observed quit/veto sequence](https://github.com/gyldlab/keld/issues/451#issuecomment-6381751800).
 - [Scoped D2 decision, preserved](https://github.com/gyldlab/keld/issues/451#issuecomment-6561125711).
-- [W7 terminal review candidate](https://github.com/gyldlab/keld/blob/eb7a18b42ef7e8213a280ec9c76015bf78a0964f/docs/engineering/gh451-terminal-commit-review-w7.md).
-- [GH-523 draft AC-7 and shared terminal owner](https://github.com/gyldlab/keld/blob/eb7a18b42ef7e8213a280ec9c76015bf78a0964f/docs/specs/gh523-host-authorized-app-exit.md#L98-L126).
+- [W7 historical terminal review candidate, corrected in this tree](../engineering/gh451-terminal-commit-review-w7.md). This spec takes precedence.
+- [GH-523 draft AC-7 and shared terminal owner](gh523-host-authorized-app-exit.md#ac-7-exit-and-quit-commit-only-one-terminal-decision).
 - [User-delegated GH-451 design selection](https://github.com/gyldlab/keld/issues/451#issuecomment-7182471840).
-- [KEL-96 conditional lifecycle amendment draft #1603](https://github.com/gyldlab/keld/blob/86df4dac4de98b71d8dd4367f66957b8f83d0931/docs/specs/kel96-gh451-quit-order-amendment.md).
-- [Exact IPC negotiation and receipt-consumption proposal](https://github.com/gyldlab/keld/blob/1955bb7edcc5f16902825ef94f1a6d80da01e743/docs/engineering/gh451-conditional-quit-ipc-amendment.md).
+- [KEL-96 conditional lifecycle amendment, merged draft #1603](https://github.com/gyldlab/keld/blob/57a2c9c6fac401a29ec50eefba82eef21530334f/docs/specs/kel96-gh451-quit-order-amendment.md). Merging that draft did not adopt its contract.
+- [Current IPC negotiation and receipt-consumption proposal](../engineering/gh451-conditional-quit-ipc-amendment.md). Joint adoption remains pending.
 
 Verified baseline: Current main app.quit returns a Promise and refuses live windows with KELD-COMPAT-012. It does not implement
-this full transaction. The public D2 comment approves a narrower local preflight; it is not proof of full native, multiwindow or
+this full transaction. The public D2 comment approves a narrower local preflight. It is not proof of full native, multiwindow or
 Dock behavior.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
-boundary; selected GH-451 semantics do not authorize joint contract, schema or permission changes.
+boundary. Selected GH-451 semantics do not authorize joint contract, schema or permission changes.
 
 ## 3. Acceptance criteria
 
@@ -50,9 +50,9 @@ boundary; selected GH-451 semantics do not authorize joint contract, schema or p
 - **When:** quit is requested
 - **Then:** it runs once and the canceled Quit issues no window close or terminal Host action. A separately committed
   authorized terminal operation is governed by the shared winner contract, not by this veto.
-- **Negative control:** Remove the before-quit veto branch; assert the first native-close counter becomes nonzero.
+- **Negative control:** Remove the before-quit veto branch. Assert the first native-close counter becomes nonzero.
   - **Single fault:** Remove the before-quit veto branch.
-  - **At-risk precondition:** a before-quit listener that vetoes; quit is requested.
+  - **At-risk precondition:** A before-quit listener vetoes. Quit is requested.
   - **Expected RED:** The first native-close counter becomes nonzero despite the veto.
 
 ### AC-2: Two clean windows and physical close receipts
@@ -63,7 +63,7 @@ boundary; selected GH-451 semantics do not authorize joint contract, schema or p
   Suppress `window-all-closed` only while quitting stays active.
 - **Negative control:** Complete the app transaction from close-request issuance instead of destruction receipts.
   - **Single fault:** Complete the transaction from close-request issuance rather than physical destruction.
-  - **At-risk precondition:** two clean windows; one quit cycle starts.
+  - **At-risk precondition:** Two clean windows exist. One quit cycle starts.
   - **Expected RED:** Will-quit or quit precedes authenticated physical Destroyed receipts.
 
 ### AC-3: Veto does not stop remaining close requests
@@ -71,35 +71,34 @@ boundary; selected GH-451 semantics do not authorize joint contract, schema or p
 - **Given:** a veto from either window in the two-window oracle fixture
 - **When:** the sweep runs
 - **Then:** the other window still receives its request and active quitting resets. A later explicit last-window destruction emits window-all-closed.
-- **Negative control:** Stop the sweep at the first veto, or retain active quitting after that veto; each mutation has a separate assertion.
+- **Negative control:** Stop the sweep at the first veto, or retain active quitting after that veto. Each mutation has a separate assertion.
   - **Single fault:** Stop the sweep at the first veto.
-  - **At-risk precondition:** a veto from either window in the two-window oracle fixture; the sweep runs.
-  - **Expected RED:** The other window lacks its close request; separately retained Quitting also fails reset.
+  - **At-risk precondition:** Either window in the two-window oracle fixture vetoes. The sweep runs.
+  - **Expected RED:** The other window lacks its close request. Separately retained Quitting also fails reset.
 
 ### AC-4: Asynchronous Save and second Quit
 
 - **Given:** draw.io's veto, asynchronous save and destroy sequence
 - **When:** the final window closes
 - **Then:** window-all-closed can trigger a second app.quit and a second before-quit, followed by will-quit and quit.
-- **Negative control:** Use remembered application intent as the suppression flag; the second before-quit must disappear and fail.
+- **Negative control:** Use remembered application intent as the suppression flag. The second before-quit must disappear and fail.
   - **Single fault:** Use remembered application intent as the suppression flag.
-  - **At-risk precondition:** draw.io's veto, asynchronous save and destroy sequence; the final window closes.
+  - **At-risk precondition:** The draw.io sequence includes veto, asynchronous save and destruction. The final window closes.
   - **Expected RED:** The second before-quit is missing following the final window destruction.
 
 ### AC-5: Will-quit veto and fresh retry
 
 - **Given:** zero windows, a will-quit veto, and no independently committed terminal operation
-- **When:** the current live owner confirms exact cancellation or noncommit and the receipt/no-late barrier completes
+- **When:** the current live owner confirms noncommit and settlement of the original preparation. The receipt/no-late barrier completes
 - **Then:** a fresh explicit retry may start on that same eligible role. Before-quit and will-quit re-run without invented close
   events. Local veto settlement alone does not authorize another effect. A held, unknown or failed cancellation cannot release
-  the queued retry. An actual failed writer retires that generation; no successor replay or forceful fallback.
+  the queued retry. An actual failed writer retires that generation. No successor replay or forceful fallback.
 - **Negative control:** Leave the application permanently in Quitting after a will-quit veto.
   - **Single fault:** Leave the application permanently in Quitting after a will-quit veto.
-  - **At-risk precondition:** zero windows and a will-quit veto; exact cancellation and receipt release are confirmed.
+  - **At-risk precondition:** Zero windows and a will-quit veto. Exact cancellation, original preparation settlement and receipt release are confirmed.
   - **Expected RED:** The host terminates or a later explicit attempt lacks before-quit and will-quit.
 
-Hold the Cancel reply and its independent no-late witness separately. Local public cancellation may fulfill, but a queued retry
-cannot emit a new before-quit or Prepare until both owner proofs permit it. Inject actual writer failure; reject the queued retry.
+Hold the Cancel reply and its independent no-late witness separately. Local public cancellation may fulfill. Both owner proofs must permit retry before it emits a new before-quit or Prepare. Inject actual writer failure. Reject the queued retry.
 
 ### AC-6: Native Dock Quit uses the veto owner
 
@@ -108,7 +107,7 @@ cannot emit a new before-quit or Prepare until both owner proofs permit it. Inje
 - **Then:** it reaches the same veto owner and never directly terminates the host.
 - **Negative control:** Allow the native terminate callback to bypass the authenticated quit-intent path.
   - **Single fault:** Allow the native terminate callback to bypass the authenticated quit-intent path.
-  - **At-risk precondition:** Dock or another non-menu OS quit source and a dirty window; quit is requested.
+  - **At-risk precondition:** A dirty window exists. Dock or another non-menu OS source requests Quit.
   - **Expected RED:** The dirty window loses its veto or Host terminates directly.
 
 ### AC-7: Nested synchronous Quit coalesces
@@ -118,25 +117,24 @@ cannot emit a new before-quit or Prepare until both owner proofs permit it. Inje
 - **Then:** it coalesces with that active attempt and the caller does not park waiting for native close/save work.
 - **Negative control:** Await host shutdown on the calling JS stack or create a second overlapping sweep.
   - **Single fault:** Await host shutdown on the calling JavaScript stack.
-  - **At-risk precondition:** a nested quit during a current synchronous callback; it re-enters the facade.
+  - **At-risk precondition:** A nested Quit re-enters the facade during a current synchronous callback.
   - **Expected RED:** The caller blocks on native close/save or overlapping sweeps begin.
 
 ### AC-8: Replacement window and Opening gate
 
 - **Given:** a closed listener creates a replacement window or a create reservation is still Opening
 - **When:** the original sweep has received all destruction receipts
-- **Then:** Host admission to WillQuit linearizes at the authenticated Prepare cut after physical release and an authoritative
-  empty registry (including Opening and Closing). A later admitted Create permanently invalidates that token and prevents its
+- **Then:** Host admission to WillQuit linearizes at the authenticated Prepare cut. Require physical release and an authoritative empty registry (including Opening and Closing). A later admitted Create permanently invalidates that token and prevents its
   Commit, even if the Create fails before delivery. Suppress the callback if invalidation is already observed. Neither a
   Prepared nor a Status reply proves registry emptiness at a later JS callback start.
-- **Negative control:** Treat an exhausted sweep snapshot as an empty current registry; the replacement-window survival counter must fail.
+- **Negative control:** Treat an exhausted sweep snapshot as an empty current registry. The replacement-window survival counter must fail.
   - **Single fault:** Treat an exhausted sweep snapshot as the current empty registry.
-  - **At-risk precondition:** a closed listener creates a replacement window or a create reservation is still Opening; the original sweep has received all destruction receipts.
+  - **At-risk precondition:** A closed listener creates a replacement window or a create reservation is still Opening. The original sweep has received all destruction receipts.
   - **Expected RED:** Prepare is granted against a nonempty registry, or the invalidated token commits.
 
-Hold the Prepare reply and, separately, a recovered Prepared Status reply; admit Create before JS dispatch. Check that known
+Hold the Prepare reply and, separately, a recovered Prepared Status reply. Admit Create before JS dispatch. Check that known
 invalidation suppresses the callback, and that an unobserved intervening Create still prevents Commit. The proposed Host cut
-semantics require explicit approval; if callback-start emptiness is required instead, obtain a separate proven coordination
+semantics require explicit approval. If callback-start emptiness is required instead, obtain a separate proven coordination
 mechanism before implementation. No stale reply grants terminal authority.
 
 ### AC-9: Zero-window terminal/Create serialization
@@ -144,9 +142,9 @@ mechanism before implementation. No stale reply grants terminal authority.
 - **Given:** a zero-window app.quit immediately followed by BrowserWindow creation
 - **When:** the existing host owner serializes admission
 - **Then:** an accepted Create prevents premature terminal quit, or a committed terminal fence rejects Create before a native window exists.
-- **Negative control:** Use a stale zero-window snapshot and admit Create after terminal commitment; assert that no orphan native window can survive.
+- **Negative control:** Use a stale zero-window snapshot and admit Create after terminal commitment. Assert that no orphan native window can survive.
   - **Single fault:** Use a stale zero-window snapshot and admit Create after terminal commitment.
-  - **At-risk precondition:** a zero-window app.quit immediately followed by BrowserWindow creation; the existing host owner serializes admission.
+  - **At-risk precondition:** A zero-window app.quit is immediately followed by BrowserWindow creation. The existing host owner serializes admission.
   - **Expected RED:** An orphan native window survives after terminal commit.
 
 ### AC-10: Reversible preparation, exact retirement and one terminal winner
@@ -154,7 +152,7 @@ mechanism before implementation. No stale reply grants terminal authority.
 - **Given:** a qualified Prepared attempt races a newly admitted Create, CreateWithPreload, or authorized GH-523 Exit.
 - **When:** the existing lifecycle/registry owner orders admission and terminal commitment.
 - **Then:** Create invalidates the old token even if the build fails and the registry returns to zero. Exit committing first
-  fixes its cause/code and invalidates Quit; Quit committing first fixes its cause/code. The losing operation cannot claim a
+  fixes its cause/code and invalidates Quit. Quit committing first fixes its cause/code. The losing operation cannot claim a
   successful receipt, or report a live-link Retained if an independent terminal winner has committed. No second tail runs.
 - **Negative control:**
   - **Single fault:** Permit an invalidated token to reserve terminal shutdown after a transient admitted Create.
@@ -167,20 +165,20 @@ Exercise both Exit/Quit admission orders, including invalid Exit and exact winni
 
 - **Given:** a qualified conditional operation receives Retained, confirmed Cancel, or loses an acknowledgement.
 - **When:** the same current link observes a response or obtains an ordered exact-attempt Status result.
-- **Then:** proven nonexecution or cancellation permits a fresh attempt on that link only while no terminal winner exists.
-  Prepared authorization is valid at its ordered Host cut, not a later callback-time census; consume it at most once subject to
+- **Then:** Proven noncommit permits a fresh attempt only after settlement of the original preparation. The link must remain eligible without a terminal winner. Nonexecution of a new refused call alone does not establish settlement.
+  Prepared authorization is valid at its ordered Host cut, not a later callback-time census. Consume it at most once subject to
   observed invalidation and the final Commit recheck. Known Commit acceptance fences once. Both facade and API converge on the
-  same disposition. Indeterminate stays blocked; generation retirement is not proof of noncommit.
+  same disposition. Indeterminate stays blocked. Generation retirement is not proof of noncommit.
 - **Negative control:**
   - **Single fault:** allow a fresh terminal effect before an ambiguous prior operation has an authoritative disposition.
   - **At-risk precondition:** the original operation may have committed although the reply was lost.
   - **Expected RED:** a second effect, wrong-token continuation, duplicate fence or premature success occurs.
 
 Test separate lost Prepare, Cancel and Commit acknowledgements, mismatch, retirement, stale Prepared and correlation reuse.
-Hold the original or recovered Prepared reply across Create or competing Exit; no stale success may admit Commit. Distinguish
+Hold the original or recovered Prepared reply across Create or competing Exit. No stale success may admit Commit. Distinguish
 proven cancellation from a losing attempt after a committed winner, and unknown effect from actual nonexecution.
-The real allocator must prevent reuse before write. An old/unselected peer sees no new conditional choreography or frames;
-the existing separately approved legacy path and bytes are unchanged.
+The real allocator must prevent reuse before write. An old/unselected peer sees no new conditional choreography or frames.
+The existing separately approved legacy path and bytes are unchanged.
 
 ### AC-12: Reversible FS drain and one terminal reservation
 
@@ -202,16 +200,15 @@ failure. The isolated shared-winner model does not exercise this real I/O or Exi
 
 - **Given:** a qualified native Quit strategy and a real signed disposable original with held cleanup work.
 - **When:** the OS requests Quit, including while a native event callback is active.
-- **Then:** veto or precommit refusal keeps the app alive when no independent terminal operation commits; the canceled Quit
+- **Then:** veto or precommit refusal keeps the app alive when no independent terminal operation commits. The canceled Quit
   never claims the other winner. Success is not reported before the required pre-reply obligations
-  complete. If delayed reply is selected, the live Host sends one matching main-thread reply, then its own natural kernel exit
-  is observed independently. No successful exit is inferred from a reservation or a model.
+  complete. If delayed reply is selected, the live Host sends one matching main-thread reply. Observe its natural kernel exit independently afterward. No successful exit is inferred from a reservation or a model.
 - **Negative control:**
   - **Single fault:** publish successful native reply before an owned cleanup worker has finished.
   - **At-risk precondition:** the worker is held by the test and terminal reservation has committed.
   - **Expected RED:** the native success observation precedes the cleanup obligation.
 
-Exercise nonresponsive precommit and failed postcommit cleanup separately; both require approved bounded non-success behavior.
+Exercise nonresponsive precommit and failed postcommit cleanup separately. Both require approved bounded non-success behavior.
 
 ## 4. Design
 
@@ -219,39 +216,35 @@ Exercise nonresponsive precommit and failed postcommit cleanup separately; both 
 
 Proposed phases are Idle, BeforeQuit, Closing, Prepared, WillQuit, Draining and Terminal. GH531 remains the sole window-close
 owner. Before-quit veto has no Host close effect. Before the selected sweep, establish one reversible generation-bound active
-quitting/suppression owner; this is not terminal reservation. Veto resets active quitting immediately while already selected
-entries still receive their requests. Facade owns public event suppression; Host retains actual GH531 release and
-LastWindowClosed facts. Bind each close to the existing exact GH531 window, document, generation and close sequence,
-including a Merged result from an earlier close; no older attempt's terminal authority transfers. An exhausted snapshot,
+quitting/suppression owner. This is not terminal reservation. Veto resets active quitting immediately while already selected
+entries still receive their requests. Facade owns public event suppression. Host retains actual GH531 release and
+LastWindowClosed facts. Bind each close to the exact existing GH531 window, document, generation and close sequence. Include a Merged result from an earlier close. No older attempt's terminal authority transfers. An exhausted snapshot,
 CloseRequested, user-facing closed or Allow is not physical Destroyed. Use the existing bounded receipt owner.
 
-Under the existing ordered lifecycle/registry cut, only authenticated current-role preparation after physical release and
-authoritative empty census including Opening/Closing can authorize will-quit. Admission linearizes at Prepare; the reply
+Only authenticated preparation by the current role can authorize will-quit under the existing ordered lifecycle/registry cut. Require physical release and an authoritative empty census including Opening/Closing. Admission linearizes at Prepare. The reply
 does not establish a later JS callback-time census. Prepare is reversible and mints one bounded attempt token. An admitted
 Create, CreateWithPreload or adoption invalidates it at admission even if the build later fails. This includes the interval between
-the original/recovered Prepared reply's Host cut and callback dispatch. Suppress a callback on observed invalidation; the
+the original/recovered Prepared reply's Host cut and callback dispatch. Suppress a callback on observed invalidation. The
 final Commit check must reject the token regardless of delivery timing. Will-quit veto or throw cancels the exact token.
-For Commit, pause further reader admission reversibly, keep Running until admitted FS
-terminal replies and leases settle without holding their required locks, then recheck the exact token, current role, registry
-and drain under the existing serialization. Reserve once and enter the existing post-reservation tail once. Never run the full
+For Commit, pause further reader admission reversibly. Keep Running until admitted FS terminal replies and leases settle. Do not hold their required locks. Then recheck the exact token, current role, registry and drain under the existing serialization. Reserve once and enter the existing post-reservation tail once. Never run the full
 legacy Quit again after reservation. Refused/Retained and unknown terminal effects are distinct.
 
 GH-523 AC-7 and KEL-96 must share this single terminal decision. An independently validated authorized Exit committing first
-invalidates the reversible Quit and fixes cause/code; Quit winning first fixes its own cause/code. The losing operation cannot
+invalidates the reversible Quit and fixes cause/code. Quit winning first fixes its own cause/code. The losing operation cannot
 overwrite the winner, repeat terminal cleanup or claim its receipt. A competing committed terminal is a distinct disposition
-from Retained/nonexecution on a live link; if the losing caller cannot obtain authoritative status, its effect stays unknown.
+from Retained/nonexecution on a live link. If the losing caller cannot obtain authoritative status, its effect stays unknown.
 Both terminal paths must respect outstanding FS terminal replies/leases and one reader/cleanup owner. A same-reader Exit
 queued during Draining is not yet admitted. An independently eligible contender must satisfy the same outstanding drain
-obligations before the first successful final locked reservation. A failed drain is non-success/unknown; resume only on
-proved noncommit and settled obligations, otherwise retain exact failure custody under the existing owner;
-no early reserve or dropped reply is allowed to manufacture success. Joint owners must approve that ordering in GH-523 and
+obligations before the first successful final locked reservation. A failed drain is non-success/unknown. Resume only on
+proved noncommit and settled obligations, otherwise retain exact failure custody under the existing owner.
+No early reserve or dropped reply is allowed to manufacture success. Joint owners must approve that ordering in GH-523 and
 KEL-96. This adds no Exit API or unilateral policy change to GH-451.
 Do not add a second lifecycle/registry owner, terminal timeout or permission grant.
 
 ### 4.2 Source and ordering
 
 Facade intent emits before-quit synchronously, then uses the existing authenticated Main link. Host/OS intent enters that same
-coordinator. Do not infer full parity from a JS-only state model. The pinned two-window oracle observes W2 then W1; capture
+coordinator. Do not infer full parity from a JS-only state model. The pinned two-window oracle observes W2 then W1. Capture
 creation order and native receipts so a future backend can reproduce or explicitly record a divergence.
 
 ### 4.3 Return contract and recovery
@@ -259,27 +252,25 @@ creation order and native receipts so a future backend can reproduce or explicit
 Retain the approved scoped D2 nonblocking Promise<void> interface. Its public nonterminal handoff settlement and the private
 active attempt / authoritative terminal outcome are separate. Preserve existing before-quit veto/throw and same-Promise
 coalescing, including reentry while the real attempt remains active after the public Promise settles. Do not await native
-close/Save from a callback that must itself finish. Matched Veto resets eligibility; already selected sweep requests finish.
+close/Save from a callback that must itself finish. Matched Veto resets eligibility. Already selected sweep requests finish.
 After owner approval, the qualified conditional path replaces the baseline live-window `KELD-COMPAT-012` refusal with the GH531 sweep.
 The conditional path still requires Ready and the exact Q-3 binding. An unbound selected role does not start the sweep.
 Keep the existing pre-Ready refusal and unselected or Legacy behavior unchanged. Preserve other typed refusals and the scoped
-single-window handoff. The selected multiwindow rule extends first qualified
-handoff, not all acknowledgements: settle the public Promise once at the first authenticated current dispatched close
-sequence or a valid correlated CloseRequested/Merged; AlreadyClosing requires an already bound genuine sequence.
+single-window handoff. The selected multiwindow rule extends first qualified handoff, not all acknowledgements. Settle the public Promise once. Require the first authenticated current dispatched close sequence or a valid correlated CloseRequested/Merged. AlreadyClosing requires an already bound genuine sequence.
 A bare send is not settlement. Complete the entire selected newest-first sweep despite settlement or veto, retaining
-each exact private receipt. Two council reviewers selected this rule; one preferred all ACKs. Test a held other ACK
+each exact private receipt. Two council reviewers selected this rule. One preferred all ACKs. Test a held other ACK
 while a callback needs the public Promise, and late error custody. No void migration is selected.
 
 Before-quit veto/throw fulfills scoped cancellation with no Host effect by this attempt. A typed error before public
-settlement rejects once; after settlement report the original cause through the existing attempt error owner without
+settlement rejects once. After settlement report the original cause through the existing attempt error owner without
 resettling or clearing a successor. Existing scoped close-handoff failure retirement stays unchanged. Conditional
 unknown retains the original private reconciliation authority instead of blindly retiring the link.
 Zero-window success requires known Commit Accepted and local admission/fence completion, not Prepared. Retained or
-refusal follows the applicable typed error contract. Known acceptance survives local failure; reject if pending,
+refusal follows the applicable typed error contract. Known acceptance survives local failure. Reject if pending,
 otherwise report a late error. Will-quit veto/throw fulfills local cancellation if pending but private Cancel/Status
-must establish nonexecution or confirmed cancellation before another effect. One subsequent explicit retry may queue
-with its own Promise; coalesce further retry intents and launch fresh before-quit only on the same qualified current
-link after proven noncommit and no competing terminal. Unknown/retirement/winner rejects that queued request.
+must establish settlement of the original preparation before another effect. Nonexecution of a new refused call alone is insufficient.
+Keep the original preparation in custody until settlement under merged draft #1603 B-3. One subsequent explicit retry may queue
+with its own Promise. Coalesce further retry intents. Launch fresh before-quit only on the same qualified current link. Require proven noncommit, settlement of the original preparation and no competing terminal. Unknown/retirement/winner rejects that queued request.
 
 Negotiate conditional support through the existing trusted link owner before starting new conditional choreography.
 Do not infer support from Ready, package version or a successful legacy Quit. Preserve existing legacy wire and behavior.
@@ -287,47 +278,41 @@ Typed Retained or confirmed Cancel keeps the same live link only when no indepen
 Commit Accepted proves one irreversible reservation, not clean
 exit or public quit event. A known commitment remains known even if subsequent local fencing or cleanup fails.
 
-For an ambiguous reply, the existing allocator and Host owner retain the original operation/identity, current authenticated
-link, role, attempt and token when known. Ordered read-only Status on the same link uses a distinct correlation; it returns
+For an ambiguous reply, the existing allocator and Host owner retain the original operation and identity. Retain the current authenticated link, role, attempt and token when known. Ordered read-only Status on the same link uses a distinct correlation. It returns
 the exact authoritative disposition, including invalidated rather than stale Prepared. Do not reuse an unresolved identity,
-start a fresh effect, reconnect, replay or downgrade to forceful Quit. The API and facade must converge on the same original
-attempt: continue Prepared authorized at the ordered cut at most once, with observed-invalidation and final Commit checks;
-settle confirmed Cancel/Retained without repeating callbacks, or fence a known Accepted once. A competing committed winner
-is not this attempt's acceptance or Retained. Missing/mismatched/retired/indeterminate status remains unknown. Retirement
-revokes the old role's authority but never proves noncommit, erases a known committed cause, or permits replay on a successor.
+start a fresh effect, reconnect, replay or downgrade to forceful Quit. The API and facade must converge on the same original attempt. Continue Prepared authorized at the ordered cut at most once. Keep the observed-invalidation and final Commit checks.
+Settle confirmed Cancel/Retained without repeating callbacks, or fence a known Accepted once. A competing committed winner
+is not this attempt's acceptance or Retained. Missing/mismatched/retired/indeterminate status remains unknown. Retirement revokes the old role's authority. It never proves noncommit, erases a known committed cause or permits replay on a successor.
 Keep unknown custody fenced until an authoritative outcome or an approved terminal/retirement disposition establishes what
 may proceed, without assuming nonexecution.
-Use a bounded existing-owner record: at most one active conditional attempt and one unresolved original effect on
-the current authenticated link. Reserve its allocator identity before send, including against ordinary calls.
-Serialize Status with a distinct correlation. Select explicit exact receipt-consumption confirmation for reclamation;
-release only after ordered proof that the original cannot execute again and late delivery cannot alias. Missing or
+Use a bounded existing-owner record. The current authenticated link admits at most one active conditional attempt and one unresolved original effect. Reserve its allocator identity before send, including against ordinary calls.
+Serialize Status with a distinct correlation. Select explicit exact receipt-consumption confirmation for reclamation.
+Release only after ordered proof that the original cannot execute again and late delivery cannot alias. Missing or
 ambiguous confirmation retains the record and fences new conditional effects at capacity. Do not evict by time or
 pressure. Preserve a known committed winner separately in the lifecycle owner, including after link retirement.
-The IPC owners must choose and approve the exact schema, confirmation and retirement mechanism; no tags or deadlines
+The IPC owners must choose and approve the exact schema, confirmation and retirement mechanism. No tags or deadlines
 are allocated here.
 
 ### 4.4 Native terminal boundary
 
-Only the ordered Host terminal owner may end the process. Current native cancellation remains the safe scoped behavior;
-it is not proof of successful OS Quit. The council selects delayed AppKit reply only as an experiment candidate under GH443.
+Only the ordered Host terminal owner may end the process. Current native cancellation remains the safe scoped behavior.
+It is not proof of successful OS Quit. The council selects delayed AppKit reply only as an experiment candidate under GH443.
 Reject immediate termination on initial OS intent. A delayed strategy must prove real callback progress in and outside native
 modal dispatch. Veto/precommit refusal denies that native request and keeps the app alive absent a separately committed
-terminal winner. A live main-thread owner sends one
-correlated success reply only after the required actual window release, terminal commitment and pre-reply cleanup obligations
-are proven. Observe the Host's own kernel exit independently after that reply; requiring its own exit before reply is circular.
+terminal winner. The live main-thread owner sends one correlated success reply only after proof of all required obligations. These include actual window release, terminal commitment and pre-reply cleanup. Observe the Host's own kernel exit independently after that reply. Requiring its own exit before reply is circular.
 A postcommit failure cannot roll back the committed cause or promise restored windows. The native/cleanup owners must approve
 bounded precommit nonprogress and postcommit failure dispositions. No deadline or native strategy is enabled by this draft.
 
 ### 4.5 Contract integration
 
 A host-to-app quit-intent payload must reuse the existing lifecycle schema and its single allocation ledger. Preserve the scoped
-GH563 QuitRequested decision; do not independently allocate another tag. KEL-96 pre-Quitting and suppression wording must be
+GH563 QuitRequested decision. Do not independently allocate another tag. KEL-96 pre-Quitting and suppression wording must be
 amended by its owner before implementation approval. No architecture changes are approved by this draft.
 
 ### 4.6 Evidence and implementation admission
 
 Use the cited immutable source and re-read live owner claims before implementation. A public issue receipt is reported evidence,
-not a test run performed by this drafting session. Reuse current owners and generated contracts; approval of this draft must not
+not a test run performed by this drafting session. Reuse current owners and generated contracts. Approval of this draft must not
 silently approve an upstream draft dependency. Keep each unavailable native or policy prerequisite visible.
 
 ## 5. Boundaries
@@ -335,7 +320,7 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future implementation spans the Electron app facade, Core lifecycle coordinator and existing macOS native quit adapter. Do not
 rewrite GH531, invent another transport, alter deadlines or edit scoped unpublished work.
 
-This specification owns GH-451. The grouped PR adds six specifications and three engineering notes, with no runtime changes.
+This specification owns GH-451. The grouped draft PR contains six specifications, three engineering notes and sixteen retained fixture/evidence files. No production runtime changes.
 Shared policies, architecture, generated schemas and unrelated work remain with their existing owners.
 
 ## 6. Tasks
@@ -343,7 +328,7 @@ Shared policies, architecture, generated schemas and unrelated work remain with 
 ### T-1: Record pending conformance and veto-reset fixtures
 - **Blocked by:** none
 
-- [ ] Record pending conformance cells and literal phase/order fixtures, including the veto-reset and second-quit oracle; preserve
+- [ ] Record pending conformance cells and literal phase/order fixtures, including the veto-reset and second-quit oracle. Preserve
 scoped D2 behavior until the joint contract is approved.
 
 ### T-2: Implement the facade-to-Host transaction and GH531 sweep
@@ -365,44 +350,44 @@ Reuse the conditional role-retirement contract from T-2. Reject bypasses and sta
 ### T-4: Run real macOS original-app conformance
 - **Blocked by:** T-2, T-3
 
-- [ ] Run real macOS clean/dirty/two-window/zero-window fixtures and original draw.io save/cancel/retry; move only this issue's
+- [ ] Run real macOS clean/dirty/two-window/zero-window fixtures and original draw.io save/cancel/retry. Move only this issue's
 evidenced cells to pass.
 
 ## 7. Test plan & evidence
 
-Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-451;
-preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
+Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-451.
+Preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
 
 Use a fake authenticated link for deterministic sequencing, then real macOS process/window receipts. A model cannot establish Dock
-delivery or natural process exit. Observe native window identity, role generation and terminal cause separately; drive
+delivery or natural process exit. Observe native window identity, role generation and terminal cause separately. Drive
 acknowledgements rather than sleeping.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Full runtime, native and original-app acceptance tests are planned, not executed. GitHub CI status
-belongs to the exact published head; a documentation-only green run does not prove platform behavior.
+belongs to the exact published head. A documentation-only green run does not prove platform behavior.
 The original documentation-only session was restricted to GitHub. The later isolated model and specification-check evidence
-is identified separately; no full runtime or native acceptance is claimed from these documentation checks.
+is identified separately. No full runtime or native acceptance is claimed from these documentation checks.
 
-### E-1: Historical documentation-only review; native acceptance not run
+### E-1: Historical documentation-only review (no native acceptance)
 - **Run:** The original GitHub-only drafting session reported source readback and documentation checks, not an executed native-app test.
 - **n:** 0 native or installed-app acceptance runs.
-- **Environment:** GitHub-only spec publication at source baseline 0eb3ce203187f35c5276a4237189c906a5220d5a; no real macOS original app exercised.
+- **Environment:** GitHub-only spec publication at source baseline 0eb3ce203187f35c5276a4237189c906a5220d5a. No real macOS original app was exercised.
 - **Limits:** Documentation checks do not establish GH-451 runtime, veto, Dock, terminal/cleanup or signed draw.io conformance.
 
 ### E-2: Technical council and local nonshipping evidence
-- **Run:** independent six-lane technical review of the combined local draft and its owning contracts; standalone Rust projections
+- **Run:** independent six-lane technical review of the combined local draft and its owning contracts. Standalone Rust projections
   and Bun scripted model tests were reported in the issue handoff. These are not authenticated/native acceptance.
-- **n:** 22/22 current Rust projection/model tests (including four shared-decision additions); earlier combined 66/66 Bun tests.
-- **Environment:** isolated macOS prototype `24187ab15e6294493bf8790e35092d214b109ee8`; prior combined `9bfb73eff`.
+- **n:** 22/22 current Rust projection/model tests (including four shared-decision additions). Earlier combined 66/66 Bun tests.
+- **Environment:** isolated macOS prototype `24187ab15e6294493bf8790e35092d214b109ee8`. Prior combined `9bfb73eff`.
 - **Limits:** no real new wire, OS Quit, physical cleanup, process exit, public API migration or owner approval. The four
-  shared-decision model additions use simulated reservation outcomes and already validated input; they do not prove malformed
+  shared-decision model additions use simulated reservation outcomes and already validated input. They do not prove malformed
   Exit-code validation, actual owed FS reply/lease settlement, winner-overwrite mutation, cleanup or parent process status.
   Council approved
   architecture direction, requested contract revision and withheld production/native approval.
 
 ## 8. Review gates triggered
 
-Public API and wire protocol; lifecycle/KEL-96 owner amendment. Unsafe review only if the selected native adapter adds a
+Public API and wire protocol. Lifecycle/KEL-96 owner amendment. Unsafe review only if the selected native adapter adds a
 sanctioned FFI call.
 
 Status remains draft. The agent-authored user-delegated record selects GH-451-side design semantics, not joint owner
@@ -413,28 +398,26 @@ or release. Isolated test candidates may verify the selected semantics without c
 ## 9. Perf impact
 
 One bounded snapshot of existing registry IDs per active quit. Measure UI dispatch latency and retained entries during a vetoed
-sweep; no latency or startup improvement is claimed.
+sweep. No latency or startup improvement is claimed.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
 ## 10. Open questions, blockers & unknowns
 
 ### Q-1: D2 settlement and exception contract
-Selected on the GH-451 side: first qualified handoff, exact private outcome and error custody, confirmed-cancellation retry
-and the matrix in section 4.3. Joint API review must approve exact error mapping; void migration stays separate.
+Selected on the GH-451 side: first qualified handoff and exact private outcome and error custody. The selection includes confirmed-cancellation retry and the matrix in section 4.3. Joint API review must approve exact error mapping. Void migration stays separate.
 
 ### Q-2: Reversible active-quitting amendment
 Selected on the GH-451 side: generation-scoped reversible suppression before sweep, reset on matched veto, distinct from
 terminal reserve. KEL-96 must adopt the corresponding owner amendment. The native mechanism is a separate later gate.
 
 ### Q-3: Lifecycle payload and role-loss disposition
-Selected on the GH-451 side: one unresolved exact effect, ordered same-link Status, explicit receipt-consumption proof,
-bounded fail-closed retention and API/facade convergence in section 4.3. IPC owners approve negotiation, single lifecycle
-allocation and exact confirmation/retirement mechanism. The linked IPC proposal describes the concrete candidate for review;
-no allocation or adoption is inferred. No fallback on unknown; preserve existing legacy wire.
+Selected on the GH-451 side: one unresolved exact effect, ordered same-link Status and explicit receipt-consumption proof. The selection includes bounded fail-closed retention and API/facade convergence in section 4.3. IPC owners approve negotiation, single lifecycle
+allocation and exact confirmation/retirement mechanism. The linked IPC proposal describes the concrete candidate for review.
+No allocation or adoption is inferred. No fallback on unknown. Preserve existing legacy wire.
 
 ### Q-4: Terminal/Create fence and late-created windows
-Selected on the GH-451 side: Host Prepare linearization, not JS callback-start emptiness; permanent Create invalidation.
+Selected on the GH-451 side: Host Prepare linearization, not JS callback-start emptiness. Permanent Create invalidation.
 Joint GH531 review must approve exact merged sequences and physical Destroyed integration against the pinned oracle.
 No stale snapshot or prior attempt authorizes terminal admission.
 
@@ -443,13 +426,12 @@ Selected on the GH-451 side: first eligible committed terminal fixes immutable c
 Joint GH-523/KEL-96 owners must adopt the corresponding decision. No unrelated Exit implementation is authorized here.
 
 ### Q-6: Running-state FS drain
-Selected on the GH-451 side: reversible running-state pause and owed reply/lease drain for either terminal contender,
-then final serialized recheck and one reserve. Joint lifecycle/FS/Exit owners must adopt and qualify failure custody;
-no bypass or second cleanup tail.
+Selected on the GH-451 side: reversible running-state pause and owed reply/lease drain for either terminal contender. Then require the final serialized recheck and one reserve. Joint lifecycle/FS/Exit owners must adopt and qualify failure custody.
+No bypass or second cleanup tail.
 
 ### Q-7: Native cleanup failure and resource qualification
 Selected principles: no false precommit success and no postcommit rollback. The exact bounded failure dispositions,
-custodian, clock and deadline still require native/lifecycle owner evidence; do not invent them. GH-1404 B-2, GH-1404 B-3,
+custodian, clock and deadline still require native/lifecycle owner evidence. Do not invent them. GH-1404 B-2, GH-1404 B-3,
 G0–G12 and applicable release/provenance gates remain separate.
 
 ### Q-8: Qualified native mechanism

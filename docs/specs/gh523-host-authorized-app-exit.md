@@ -1,12 +1,12 @@
 # Spec: Host-authorized application exit and shell status
 - Status: draft
 - Tracker: GH-523
-- Owner: @0monish (draft owner; approval pending)
-- Updated: 2026-11-26
+- Owner: @0monish (draft owner, approval pending)
+- Updated: 2026-12-11
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 The original draft was dated 2026-11-06. GH-523 is the tracker of record under #517.
-Publication: grouped future implementation pack; docs only, do not merge.
+Publication: grouped future implementation pack (documentation only, do not merge).
 
 ## 1. Goal & non-goals
 
@@ -36,7 +36,7 @@ source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854d
 
 Historical baseline at the pinned source: the app facade does not expose `app.exit`. Electron's pinned source skips cancelable quit callbacks,
 destroys windows after loop readiness and has an earlier direct-exit branch. Current Keld CLI status behavior must be read in the
-implementation task; the issue's older baseline is not proof of today's CLI.
+implementation task. The issue's older baseline is not proof of today's CLI.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
@@ -44,17 +44,19 @@ boundary and approves none of those changes.
 ## 3. Acceptance criteria
 
 ### AC-1: An admitted ready-app exit is terminal and non-vetoable
-- **Given:** A ready app has live windows and an authenticated Main link that can receive `quit`.
+- **Given:** A ready app has live windows and an authenticated Main link that can receive `quit` at admission.
 - **When:** The host admits `app.exit(7)`.
-- **Then:** No `before-quit` or `will-quit` fires. The host destroys the windows. The current app receives `quit` with code 7.
-  The host exits with code 7 and does not start a successor role.
+- **Then:** No `before-quit` or `will-quit` fires. The host destroys the windows.
+  If the current app link can receive the event at delivery time, the app receives `quit` with code 7.
+  The host exits with code 7 and does not start a successor role, even after postcommit link loss.
 - **Negative control:**
   - **Single fault:** Implement the app call using Bun `process.exit`.
   - **At-risk precondition:** The host supervisor would otherwise recover unexpected Bun role death.
   - **Expected RED:** A recovery generation appears, violating the terminal no-successor assertion.
 
-Also check the loss of the current app link after commitment and before delivery. Require the same exit status and no successor.
-Do not count delivery of `quit` without an observation.
+Check the live-link case and observe actual receipt of `quit(7)`.
+Separately check link loss after commitment and before delivery. Require exit status 7 and no successor.
+Do not require or claim an event receipt when delivery is unavailable. Do not count unobserved delivery as success.
 
 ### AC-2: The parent shell receives the chosen host code
 - **Given:** A parent process launches the application under `keld dev`.
@@ -77,7 +79,7 @@ Do not count delivery of `quit` without an observation.
 ### AC-4: A stale or unauthenticated role cannot exit the host
 - **Given:** A role's identity is stale or its request is unauthenticated.
 - **When:** That role requests application exit.
-- **Then:** No terminal decision commits. If the link is live, the host returns a typed refusal to the stale or unauthenticated caller without granting exit authority.
+- **Then:** No terminal decision commits. If the link is live, the host returns a typed refusal to the stale or unauthenticated caller. The refusal grants no exit authority.
 - **Negative control:**
   - **Single fault:** Authorize exit using caller-supplied role identity.
   - **At-risk precondition:** A stale or forged role supplies a privileged identity.
@@ -105,23 +107,22 @@ Do not count delivery of `quit` without an observation.
 
 - **Given:** An authenticated Exit(7) races a reversible GH-451 Quit preparation or its terminal Commit.
 - **When:** The existing Host owner orders eligible irreversible reservations after owed FS obligations settle.
-- **Then:** Exit committing first invalidates the preparation and fixes Exit(7); Quit committing first retains its cause and code.
-  The loser cannot change the winner, claim live-link Retained after commitment, issue a second successful receipt, emit a
-  second quit event or repeat cleanup. Unknown disposition is not evidence that the original can be replayed.
+- **Then:** Exit committing first invalidates the preparation and fixes Exit(7). Quit committing first retains its cause and code.
+  The loser cannot change the winner or claim live-link Retained after commitment. It cannot issue a second successful receipt, emit a second quit event or repeat cleanup. Unknown disposition is not evidence that the original can be replayed.
 - **Negative control:**
   - **Single fault:** Allow Exit to overwrite a committed Quit code.
   - **At-risk precondition:** Quit committed before authenticated Exit(7) reached terminal admission.
   - **Expected RED:** The terminal receipt or actual process status changes from the Quit winner to 7.
 
-Run the reverse admission order independently. Mutate acceptance of an invalidated Quit token after Exit wins; require RED if
+Run the reverse admission order independently. Mutate acceptance of an invalidated Quit token after Exit wins. Require RED if
 that Commit succeeds or repeats terminal cleanup.
 
 ### AC-8: Competing terminal requests preserve admitted filesystem obligations
 - **Given:** An existing authenticated FS call owes its terminal Reply/Err and lease settlement during GH-451 Draining.
 - **When:** A validated Exit contends with conditional Quit for the shared terminal decision.
-- **Then:** A same-reader queued Exit is not admitted during the reversible pause; any independently eligible contender honors
+- **Then:** A same-reader queued Exit is not admitted during the reversible pause. Any independently eligible contender honors
   the same running-state drain. Required replies and leases settle before one final serialized reservation. An indeterminate
-  drain or transport failure remains non-success under the existing owner; no dropped reply creates a successful receipt.
+  drain or transport failure remains non-success under the existing owner. No dropped reply creates a successful receipt.
 - **Negative control:**
   - **Single fault:** Allow the competing Exit to reserve terminal state before an owed FS terminal reply/lease settles.
   - **At-risk precondition:** The admitted FS worker requires the running-state writer path during Quit Draining.
@@ -138,31 +139,30 @@ and validated code before teardown can kill a child. Supervisor recovery consume
 Ordinary crashes retain their existing classification.
 
 GH-451 Prepare is reversible and does not own the terminal latch. Use one ordered Host admission boundary for Exit and the
-GH-451 Commit. A validated, authorized Exit reserving first invalidates the active Quit preparation in that same decision;
-subsequent Commit/Cancel for that token cannot change the winner. If Quit commits first, later Exit receives a typed
+GH-451 Commit. A validated, authorized Exit reserving first invalidates the active Quit preparation in that same decision.
+Subsequent Commit/Cancel for that token cannot change the winner. If Quit commits first, later Exit receives a typed
 already-terminal refusal while a response path remains available. A losing operation must not imply a live retained link.
 Do not invent a second successful terminal receipt.
 Duplicate requests for the winning decision may report that same outcome, never a new code or terminal action. The committed
 cause and code remain authoritative for native cleanup, supervisor classification and the actual process status. This proposed
-cross-feature ordering requires joint GH-451/GH-523 and KEL-96 owner approval; it is not a current runtime contract.
+cross-feature ordering requires joint GH-451/GH-523 and KEL-96 owner approval. It is not a current runtime contract.
 
 Respect the existing reversible reader-pause and FS drain contract from GH-451. A queued same-reader Exit is not yet admitted.
 An independently eligible Exit must share the running-state owed terminal Reply/Err and lease obligations before reservation.
 Do not hold required transition/registry/writer locks over drain. Recheck admission and reserve once at the existing final cut.
-A failed/indeterminate drain is non-success; resume only with proven noncommit and settled obligations, otherwise preserve
+A failed/indeterminate drain is non-success. Resume only with proven noncommit and settled obligations, otherwise preserve
 custody under the existing lifecycle owner. Joint lifecycle/FS owners must approve the exact failure disposition. The GH-451
 selection records this shared requirement, not approval of the independent Exit API, code range or CLI migration.
 
 ### 4.2 API proposal
 
 Proposed signature is exit(exitCode: number = 0): void with an integer accepted by the host's signed exit-code contract. POSIX
-shell truncation and Windows behavior need explicit conformance rows; code 7 is the portable acceptance fixture. Reject
+shell truncation and Windows behavior need explicit conformance rows. Code 7 is the portable acceptance fixture. Reject
 nonfinite/fractional/out-of-range input instead of allowing accidental coercion.
 
 ### 4.3 Ordering and failure
 
-After readiness: terminal latch, non-vetoable native destruction, quit event if the current app link can receive it, ordered host
-cleanup, process status. Link loss cannot cancel an already committed intentional exit. Before readiness the host uses the
+After readiness, latch the terminal decision and perform non-vetoable native destruction. Deliver the quit event if the current app link can receive it. Then complete ordered host cleanup and report process status. Link loss cannot cancel an already committed intentional exit. Before readiness the host uses the
 approved early branch. If delivery outcome is unknown, do not replay exit into a successor generation.
 
 ### 4.4 Wire and CLI migration
@@ -173,13 +173,13 @@ as that amendment. No process.exit shim is an acceptable adapter.
 
 ### 4.5 Runtime boundary
 
-Host owns OS window destruction and process-family cleanup; Bun only expresses intent. Retirement invalidates callback/response
+Host owns OS window destruction and process-family cleanup. Bun only expresses intent. Retirement invalidates callback/response
 custody. No filesystem, URL or window permission is created by exit, and no second supervisor is introduced.
 
 ### 4.6 Evidence and implementation admission
 
 Use the cited immutable source and re-read live owner claims before implementation. A public issue receipt is reported evidence,
-not a test run performed by this drafting session. Reuse current owners and generated contracts; approval of this draft must not
+not a test run performed by this drafting session. Reuse current owners and generated contracts. Approval of this draft must not
 silently approve an upstream draft dependency. Keep each unavailable native or policy prerequisite visible.
 
 ## 5. Boundaries
@@ -187,8 +187,8 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future implementation spans Electron app, the existing authenticated API/lifecycle contract, Core supervisor and keld dev status
 propagation. Do not change crash retry budgets, updater semantics or unrelated CLI errors.
 
-This publication changes only `docs/specs/gh523-host-authorized-app-exit.md` and grouped-PR/issue metadata. Shared policies,
-architecture, generated schemas, code and unrelated work remain with their existing owners.
+This specification owns GH-523. The grouped draft PR contains six specifications, three engineering notes and sixteen retained fixture/evidence files. No production runtime changes.
+Shared policies, architecture, generated schemas, code and unrelated work remain with their existing owners.
 
 ## 6. Tasks
 
@@ -201,7 +201,8 @@ architecture, generated schemas, code and unrelated work remain with their exist
 - **Blocked by:** T-1
 - [ ] Implement validated host exit admission and one atomic terminal latch.
 - [ ] Test duplicate requests, stale identities and terminal-vs-crash classification.
-- [ ] Test both GH-451 Commit/Exit reservation orders with a reversible preparation and one terminal receipt, event and status.
+- [ ] Test both GH-451 Commit/Exit reservation orders with a reversible preparation. Observe one terminal decision and its status.
+- [ ] Observe one receipt and event when the current link permits delivery. Check committed exit after link loss separately.
 - [ ] Test the real owed FS reply/lease barrier and failure disposition before either contender can reserve.
 
 ### T-3: Connect native exit paths and parent status propagation
@@ -216,15 +217,16 @@ architecture, generated schemas, code and unrelated work remain with their exist
 
 ## 7. Test plan & evidence
 
-Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-523;
-preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
+Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-523.
+Preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
 
 Use a parent process that records actual child exit status and role-generation events. Tests must distinguish a real host exit
 from a mock response or forced harness kill. Assert cleanup order without arbitrary sleep and keep a normal crash-recovery
 positive control. Use explicit barriers to order Exit admission against Quit Commit, then check one terminal decision,
-receipt, event and actual process status in both orders; also verify rejected invalid Exit leaves the reversible Quit unchanged.
+receipt when available, observed event when deliverable, and actual process status in both orders. Check invalid Exit separately.
+A rejected invalid Exit leaves the reversible Quit unchanged. Check the postcommit, pre-delivery link-loss case of AC-1.
 Hold actual admitted FS Reply/Err and lease obligations during Draining, including the queued and independently eligible Exit
-cases. Preserve the prior failure until its exact custody is known; do not infer success from a mock reservation.
+cases. Preserve the prior failure until its exact custody is known. Do not infer success from a mock reservation.
 
 Documentation validation covers immutable source readback, all ten sections, independent controls, proposal wording and file limits.
 Runtime, native and original-app tests remain planned, without new execution evidence from this specification migration.
@@ -239,7 +241,7 @@ Documentation checks in the migration cannot qualify any OS behavior.
 
 ## 8. Review gates triggered
 
-Public API, wire protocol and lifecycle/CLI owner approval; architecture amendment required before implementation.
+Public API, wire protocol and lifecycle/CLI owner approval. Architecture amendment required before implementation.
 Joint GH-451/GH-523/KEL-96/FS approval must cover the shared terminal winner, receipt, drain and status rule in section 4.1.
 The user-delegated GH-451 choice does not approve the remaining GH-523 API, code range, wire or CLI contracts.
 
@@ -248,8 +250,8 @@ Draft PR publication is not that approval.
 
 ## 9. Perf impact
 
-Terminal-only path; no intended steady-state/startup cost. Bound any final event/cleanup wait by the existing ordered terminal
-policy; do not introduce a new independent timeout.
+Terminal-only path. No intended steady-state/startup cost. Bound any final event/cleanup wait by the existing ordered terminal
+policy. Do not introduce a new independent timeout.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
@@ -268,8 +270,7 @@ Use the existing lifecycle family. Allocate one generated schema entry and appro
 - **Status:** open
 - **Owner:** @0monish (GH-523 draft owner), coordinating KEL-75 and KEL-96 lifecycle owners.
 - **Impact:** T-1 cannot authorize new exit semantics or relabel unexpected role death without a named owner decision.
-- **Check:** Read the approved, pinned supervisor and KEL-96 intentional-exit amendment, with both early and ready cases,
-  including the shared owed-FS-reply and lease drain before reservation and exact losing-attempt custody.
+- **Check:** Read the approved, pinned supervisor and KEL-96 intentional-exit amendment for both early and ready cases. Check the shared owed-FS-reply and lease drain before reservation. Check exact losing-attempt custody.
 
 ### B-2: Code range, generated schema and CLI status mapping require approval
 - **Status:** open

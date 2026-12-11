@@ -1,12 +1,12 @@
 # Spec: Host-owned single-instance verdict
 - Status: draft
 - Tracker: GH-453
-- Owner: @0monish (draft owner; approval pending)
-- Updated: 2026-11-21
+- Owner: @0monish (draft owner, approval pending)
+- Updated: 2026-12-11
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 The original draft was dated 2026-11-06. GH-453 is the tracker of record under #517.
-Publication: grouped future implementation pack; docs only, do not merge.
+Publication: grouped future implementation pack (documentation only, do not merge).
 
 ## 1. Goal & non-goals
 
@@ -157,26 +157,26 @@ A replacement inode creates a second election domain.
 
 Capture the initial election verdict once before Bun spawn and deliver it through GH452. Before any release, request/query can
 synchronously read that initial state. GH524's future release requires an explicit joint extension for host-confirmed current
-lease state; hasSingleInstanceLock must never report the original true verdict after confirmed release. Reacquisition cannot be
+lease state. `hasSingleInstanceLock` must never report the original true verdict after confirmed release. Reacquisition cannot be
 inferred from the captured initial verdict. Contention is false, while permission/type/identity failures are typed startup errors.
 The losing host still starts the selected app.
 
 ### 4.4 Trust limitation
 
 This is cooperative same-user instance election, not protection against a hostile same-user process that can replace its
-namespace. Keep that limitation explicit; do not promote election to a filesystem grant or imply Strict-profile isolation. Lock
+namespace. Keep that limitation explicit. Do not promote election to a filesystem grant or imply Strict-profile isolation. Lock
 custody must not leak through child inheritance.
 
 ### 4.5 Schema and migration
 
-The compiled boot-schema owner must allocate the declaration against the current schema; the old issue's schema-v1 wording is
+The compiled boot-schema owner must allocate the declaration against the current schema. The old issue's schema-v1 wording is
 historical. No-flag boot must not parse keld.config.ts. Migrate declaration generation and session facts with their existing
-owners; the compatibility facade remains permanent. additionalData is only validated/stored until GH524 admits delivery.
+owners. The compatibility facade remains permanent. The `additionalData` value is only validated/stored until GH524 admits delivery.
 
 ### 4.6 Evidence and implementation admission
 
 Use the cited immutable source and re-read live owner claims before implementation. A public issue receipt is reported evidence,
-not a test run performed by this drafting session. Reuse current owners and generated contracts; approval of this draft must not
+not a test run performed by this drafting session. Reuse current owners and generated contracts. Approval of this draft must not
 silently approve an upstream draft dependency. Keep each unavailable native or policy prerequisite visible.
 
 ## 5. Boundaries
@@ -184,8 +184,8 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future implementation stays in the existing Core instance-lock/boot owner, GH452 facts and Electron app facade. Preserve profile
 leases, Strict defaults and shared ancestors. No lock-path cleanup or local worktree edits in this documentation batch.
 
-This publication changes only `docs/specs/gh453-host-single-instance-verdict.md` and grouped-PR/issue metadata. Shared policies,
-architecture, generated schemas, code and unrelated work remain with their existing owners.
+This specification owns GH-453. The grouped draft PR contains six specifications, three engineering notes and sixteen retained fixture/evidence files. No production runtime changes.
+Shared policies, architecture, generated schemas, code and unrelated work remain with their existing owners.
 
 ## 6. Tasks
 
@@ -206,15 +206,15 @@ architecture, generated schemas, code and unrelated work remain with their exist
 ### T-4: Qualify the selected original application on macOS
 - **Blocked by:** T-3
 - [ ] Exercise original-app version, help, export and GUI loser behavior.
-- [ ] Qualify macOS; record Windows and Linux as unverified.
+- [ ] Qualify macOS. Record Windows and Linux as unverified.
 
 ## 7. Test plan & evidence
 
-Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-453;
-preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
+Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-453.
+Preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
 
 Synchronize lock holders and contenders through process I/O, not sleeps. Record process lifetime, dev/inode identity and exact
-permission refusal. Reproduce the reported kernel fixture independently; a mocked bool or single-process test cannot establish
+permission refusal. Reproduce the reported kernel fixture independently. A mocked bool or single-process test cannot establish
 election.
 
 Documentation validation covers immutable source readback, all ten sections, independent controls, proposal wording and file limits.
@@ -230,7 +230,7 @@ Documentation checks in the migration cannot qualify any OS behavior.
 
 ## 8. Review gates triggered
 
-Public API and wire/compiled-schema owner review. Permission-boundary review for namespace admission; no new capability is
+Public API and wire/compiled-schema owner review. Permission-boundary review for namespace admission. No new capability is
 granted.
 
 Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
@@ -238,7 +238,7 @@ Draft PR publication is not that approval.
 
 ## 9. Perf impact
 
-One nonblocking kernel acquisition per host admission and synchronous reads thereafter. Measure only under a pinned fixture; no
+One nonblocking kernel acquisition per host admission and synchronous reads thereafter. Measure only under a pinned fixture. No
 startup improvement or hostile-process safety claim.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
@@ -276,7 +276,7 @@ Until that extension qualifies, release/reacquire stay typed unsupported. A stal
 ### B-3: GH-524 release contract needs a separate joint amendment
 - **Status:** open
 - **Owner:** @0monish (GH-524 and GH-453 contract coordination).
-- **Impact:** Post-release `hasSingleInstanceLock()` and reacquisition remain unsupported; initial verdict alone cannot answer them.
+- **Impact:** Post-release `hasSingleInstanceLock()` and reacquisition remain unsupported. Initial verdict alone cannot answer them.
 - **Check:** Read the jointly approved GH-524/current-state contract and its native negative controls.
 
 ### U-1: Windows/Linux election and hostile same-user replacement remain outside this proof

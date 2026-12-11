@@ -243,9 +243,9 @@ D2 public first qualified close handoff may already fulfill independently
 of private receipt consumption. Pending typed error rejects once;
 later error is reported through exact attempt custody. Will-veto local
 settlement does not authorize a new effect. Launch the single queued
-explicit retry only after proved Cancel/nonexecution, consumed/no-late
-barrier, current live role and no terminal winner. Unknown rejects the
-queued request; subsequent recovery needs new explicit intent.
+explicit retry only after the original preparation is settled under merged draft #1603 B-3. Proof that a new call did not execute does not settle the earlier preparation.
+Require the existing consumption/retirement proof, current live role and no terminal winner. Unknown rejects the queued request.
+Subsequent recovery needs new explicit intent.
 Only release an identity once both API receipt consumption and that
 ordered independent Host/Worker/main proof hold. Existing control
 FIFO and ring ordering must be demonstrated, not assumed across
