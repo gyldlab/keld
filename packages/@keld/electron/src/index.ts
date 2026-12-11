@@ -104,7 +104,7 @@ export type {
   WebContentsEventMap,
   WebPreferences,
 } from "./browser-window.ts";
-export { isCallError, type KeldCallError } from "./link.ts";
+export { isCallError, type KeldCallError } from "@keld/api/internal/link";
 export { ELECTRON_VERSION_SHIM } from "./process-facts.ts";
 export {
   UNSUPPORTED_MEMBER_CODE,
