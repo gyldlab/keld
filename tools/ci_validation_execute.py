@@ -235,10 +235,11 @@ def _completed_details_from_snapshot(directory: Path, identity: dict, receipt_by
         if receipt["artifacts"][name] != digest:
             raise ValueError("fresh native report changed: " + name)
     inventory = snapshots["inventory.json"]
-    if invocation.get("preparation") is not None:
-        native.check_prepared_inventory(snapshots["binaries.json"], inventory)
     raw, inspected, verified = outcomes.reconcile_details(
         inventory, snapshots["junit.xml"], 0, allow_empty=allow_empty)
+    if invocation.get("preparation") is not None:
+        prepared = outcomes._inventory_json(snapshots["binaries.json"])
+        native.check_prepared_inventory(prepared, raw)
     # Python equality conflates JSON booleans, integers and integral floats.
     if not same_json_values(receipt["outcomes"], verified):
         raise ValueError("receipt disagrees with its native reports")

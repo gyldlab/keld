@@ -72,14 +72,19 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
           "--list-type", "binaries-only", "--message-format", "json"], binaries),
     ]
     prepared_at = time.monotonic()
+    preparation_hashes = {}
     for command, path in preparation:
         with path.open("xb") as stream:
             result = native.run_native(command, cwd=root, stdout=stream)
         if result.returncode:
             return native.preserve_native_failure(dest, path.stem, result.returncode)
+        if path == metadata:
+            preparation_hashes[metadata.name] = native.digest(metadata)
+    if native.digest(metadata) != preparation_hashes[metadata.name]:
+        raise ValueError("fresh Cargo metadata changed during binary preparation")
     prepared_bytes = binaries.read_bytes()
-    preparation_hashes = {metadata.name: native.digest(metadata),
-                          binaries.name: hashlib.sha256(prepared_bytes).hexdigest()}
+    preparation_hashes[binaries.name] = hashlib.sha256(prepared_bytes).hexdigest()
+    prepared = outcomes._inventory_json(prepared_bytes)
     preparation_seconds = time.monotonic() - prepared_at
     prepared_args = ["--profile", "ci", *metadata_args, "--binaries-metadata", str(binaries)]
 
@@ -95,15 +100,16 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
         if result.returncode:
             return result.returncode, command, None
         raw = path.read_bytes()
-        native.check_prepared_inventory(prepared_bytes, raw)
-        return 0, command, raw
+        listed, normalized = outcomes.inventory_details(raw)
+        native.check_prepared_inventory(prepared, listed)
+        return 0, command, (raw, listed, normalized)
 
     unchanged()
     full_path = dest / "full-inventory.json"
-    status, full_command, full_bytes = list_cases(prepared_args, full_path)
+    status, full_command, full_snapshot = list_cases(prepared_args, full_path)
     if status:
         return native.preserve_native_failure(dest, "full-discovery", status)
-    document, full = outcomes.inventory_details(full_bytes)
+    full_bytes, document, full = full_snapshot
     if full["filtered"] or full["undiscovered_suites"] or not full["selected"]:
         raise ValueError("fresh partition batch requires a complete nonempty ordinary inventory")
     observed = build_inputs._observe_validated(root, document, full)
@@ -132,10 +138,10 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
         options = [*prepared_args, "--tool-config-file", "keld-ci:" + str(config),
                    "--partition", f"slice:{index}/{slices}"]
         inventory = directory / "inventory.json"
-        status, command, raw = list_cases(options, inventory)
+        status, command, snapshot = list_cases(options, inventory)
         if status:
             return native.preserve_native_failure(directory, "discovery", status)
-        part = outcomes.inspect_inventory(raw)
+        raw, _, part = snapshot
         seen.update(validate_partition(full, part, seen))
         if native.digest(config) != config_hash:
             raise ValueError("slice configuration changed during discovery")
@@ -159,6 +165,8 @@ def run(root: Path, selection: list[str], slices: int, output: Path | None,
         scheduling = ["--test-threads", "1", "--retries", "0", "--status-level", "pass"] if serial else []
         command = [*common, "run", *options, *scheduling, "--no-tests=fail"]
         verify_prepared_binaries()
+        if native.digest(directory / "reporting.toml") != config_hash:
+            raise ValueError("slice reporting configuration changed before execution")
         ran_at = time.monotonic()
         result = native.run_native(command, cwd=root)
         seconds = time.monotonic() - ran_at

@@ -38,6 +38,58 @@ Path(phase + '.done').touch()
 '''
 
 
+class WaitErrorTests(unittest.TestCase):
+    def run_failed_wait(self, child):
+        with (
+            mock.patch.object(Path, "open") as open_log,
+            mock.patch.object(runner.subprocess, "Popen", return_value=child),
+            mock.patch.object(runner, "wait_for_child", side_effect=OSError("phase wait failed")),
+            mock.patch.object(runner.os, "killpg", create=True) as kill_group,
+        ):
+            row = runner.run_phase(Path("root"), Path("logs"), "kipc", "test",
+                                   runner.TEST, ("bun",), runner.StopRequest())
+        self.assertEqual(row["exit"], 1)
+        kill_group.assert_not_called()
+        self.assertEqual([call[0] for call in child.mock_calls], ["__enter__", "kill", "wait"])
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with(timeout=3)
+        return open_log.return_value.__enter__.return_value.write.call_args.args[0]
+
+    def test_wait_error_reaps_only_the_owned_child_with_a_timeout(self):
+        child = mock.MagicMock(returncode=None)
+        child.__enter__.return_value = child
+        log = self.run_failed_wait(child)
+        self.assertEqual(log, b"Could not execute command: phase wait failed\n")
+
+    def test_wait_error_stays_primary_when_child_cleanup_fails(self):
+        child = mock.MagicMock(returncode=None)
+        child.__enter__.return_value = child
+        child.kill.side_effect = OSError("stop failed")
+        child.wait.side_effect = subprocess.TimeoutExpired("bun", 3)
+        log = self.run_failed_wait(child)
+        self.assertEqual(log.splitlines()[0], b"Could not execute command: phase wait failed")
+        self.assertIn(b"Could not stop child after wait failure: stop failed", log)
+        self.assertIn(b"Could not reap child after wait failure:", log)
+
+
+    def test_other_wait_errors_keep_normal_popen_context_cleanup(self):
+        child = mock.MagicMock()
+        child.__enter__.return_value = child
+        error = RuntimeError("unexpected wait failure")
+        with (
+            mock.patch.object(Path, "open"),
+            mock.patch.object(runner.subprocess, "Popen", return_value=child),
+            mock.patch.object(runner, "wait_for_child", side_effect=error),
+            self.assertRaises(RuntimeError) as caught,
+        ):
+            runner.run_phase(Path("root"), Path("logs"), "kipc", "test",
+                             runner.TEST, ("bun",), runner.StopRequest())
+        self.assertIs(caught.exception, error)
+        child.__exit__.assert_called_once()
+        self.assertEqual(child.__exit__.call_args.args[-3:-1], (RuntimeError, error))
+        child.kill.assert_not_called()
+
+
 class FullRunTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

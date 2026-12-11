@@ -259,7 +259,7 @@ class HostedObservationTests(unittest.TestCase):
             self.assertEqual(stderr.getvalue(), "")
 
     def test_completed_pr_archive_comparison_and_checkout_mismatch(self):
-        plan = fixture_plan(["windows-latest"])
+        plan = fixture_plan(["windows-latest", "macos-latest"])
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             run = {"id": 10, "run_attempt": 1, "event": "pull_request",
@@ -269,6 +269,8 @@ class HostedObservationTests(unittest.TestCase):
             jobs = [
                 {"id": 1, "name": "change router", "status": "completed", "conclusion": "success"},
                 {"id": 2, "name": "clippy + test (windows-latest)", "status": "completed",
+                 "conclusion": "success", "steps": [{"name": "test", "conclusion": "success"}]},
+                {"id": 3, "name": "clippy + test (macos-latest)", "status": "completed",
                  "conclusion": "success", "steps": [{"name": "test", "conclusion": "success"}]},
             ]
             for job in jobs:
@@ -282,10 +284,15 @@ class HostedObservationTests(unittest.TestCase):
                 "job\tUNKNOWN STEP\t2026-12-05T12:00:00Z " + line for line in lines), encoding="utf-8")
             path = root / "job-2.log"
             path.write_text(self.ordinary_log(), encoding="utf-8")
-            with mock.patch.object(hosted.planner, "build_plan", return_value=plan) as build:
+            (root / "job-3.log").write_text(self.ordinary_log(), encoding="utf-8")
+            with (mock.patch.object(hosted.planner, "build_plan", return_value=plan) as build,
+                  mock.patch.object(hosted.planner, "_git", return_value=b"name: CI\n") as git):
                 report = hosted.observe_completed_pr(root, root)
                 build.assert_called_once_with(root, base="a" * 40, tested="b" * 40,
                                               event="pull_request", source_head="d" * 40)
+                git.assert_called_once_with(root, "show", "b" * 40 + ":.github/workflows/ci.yml")
+                self.assertEqual(set(report["observed_native_jobs"]),
+                                 {"windows-latest", "macos-latest"})
                 self.assertEqual(report["status"], "matched")
                 self.assertFalse(report["execution_receipt"])
                 self.assertEqual(report["observed_native_jobs"]["windows-latest"]["reported_passed"], 3)

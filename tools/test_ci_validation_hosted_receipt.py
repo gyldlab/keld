@@ -19,6 +19,18 @@ import ci_validation_hosted_receipt as hosted
 
 
 class HostedFormatTests(unittest.TestCase):
+    def test_job_record_preflight_precedes_completion_write_and_logs(self):
+        output = io.StringIO()
+        with (mock.patch.object(hosted, "LOG_CHUNK_SIZE", 4),
+              mock.patch.object(hosted, "LOG_MAX_CHUNKS", 3),
+              mock.patch.object(hosted.native, "write_json") as write,
+              contextlib.redirect_stdout(output)):
+            with self.assertRaisesRegex(ValueError, "exceeds bounds"):
+                hosted._publish_completed_job(Path("output"), "windows-latest", {"x": "ab"},
+                                              [("sample", {"x": "a"})])
+        write.assert_not_called()
+        self.assertEqual(output.getvalue(), "")
+
     def test_record_digest_matches_existing_utf8_lf_serialization(self):
         record = {"name": "café", "items": [1, {"status": "okay"}]}
         expected = (json.dumps(record, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode("utf-8")

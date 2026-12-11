@@ -241,13 +241,28 @@ def observation(root: Path, directory: Path):
                                      if reviewed is not None and scope["test_cases"] is not None else None),
         expected_target_ignored_test_cases=(reviewed["target_ignored_test_cases"]
                                             if reviewed is not None and scope["test_cases"] is not None else None))
-    if set(inventory) != {scope["package"]}:
+    package, target = scope["package"], scope["target"]
+    if set(inventory) == {package}:
+        package_inventory = inventory[package]
+    elif (not inventory and scope["allow_empty"] and target["kind"] == "all"
+          and omitted is None and reviewed is None and scope["test_cases"] is None
+          and not scope["required_test_cases"]):
+        # No native suite names the package here; the validated command supplies
+        # the label for this advisory, explicitly empty whole-package comparison.
+        package_inventory = {"suites": set(), "selected": set(), "ignored": set()}
+    else:
         raise ValueError("package evidence differs from the invocation")
     # An intact hosted-ordinary observation still lacks its separate GUI run.
     # Verify the retained reports, but do not qualify an incomplete package.
     if omitted is not None:
         raise ValueError("separate macOS GUI observation is incomplete for package comparison; "
                          "ordinary retained reports verified; use complete native package evidence")
+    if reviewed is None and target["kind"] != "all":
+        suites = package_inventory["suites"]
+        if len(suites) != 1 or not all(
+                kind == target["kind"] and (target["name"] == "*" or name == target["name"])
+                for _, kind, name in suites):
+            raise ValueError("native suite identity differs from specific-target invocation")
     raw = details["inventory_document"]
     inspected = details["inventory"]
     selected_names = {row["test_name"] for row in inspected["selected"]}
@@ -287,7 +302,7 @@ def observation(root: Path, directory: Path):
                 raise ValueError("compiler input suite identity disagrees")
             build_inputs.validated_direct_inputs(row)
     return {"receipt": verified, "candidate": identity, "scope": scope, "context": context,
-            "inventory": inventory[scope["package"]], "suites": raw["rust-suites"],
+            "inventory": package_inventory, "suites": raw["rust-suites"],
             "inventory_document": raw,
             "compiler_inputs": compiler_inputs}
 

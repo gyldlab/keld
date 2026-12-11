@@ -199,8 +199,10 @@ def prepare(root, directory, environment, package):
                       build_inputs._observe_validated(root, raw, inspected, tracked=tracked))
     checked_route(root, directory, environment)
     native.write_json(dest / "prepared.json", {
-        "artifacts": {name: native.digest(dest / name) for name in (
-            "invocation.json", "inventory.json", "reporting.toml", "build-inputs.json")},
+        "artifacts": {
+            **{name: native.digest(dest / name) for name in (
+                "invocation.json", "reporting.toml", "build-inputs.json")},
+            "inventory.json": hashlib.sha256(inventory).hexdigest()},
         "discovery_seconds": elapsed, "prepared_at": time.monotonic()})
     # The shell passes this one quoted argument to the literal Nextest command.
     emit_shell_value("keld-ci:" + config.as_posix())
@@ -212,18 +214,26 @@ def canonical_bytes(value):
                       allow_nan=False).encode("ascii")
 
 
-def emit(kind, package, value):
-    """Retain a bounded machine-readable record in ordinary hosted logs."""
+def _bounded_record(value):
     raw = canonical_bytes(value)
     encoded_size = 4 * ((len(raw) + 2) // 3)
     total = (encoded_size + LOG_CHUNK_SIZE - 1) // LOG_CHUNK_SIZE
     if total > LOG_MAX_CHUNKS:
         raise ValueError("hosted evidence log record exceeds bounds")
+    return raw, total
+
+
+def _emit_record(kind, package, raw, total):
     digest = hashlib.sha256(raw).hexdigest()
     encoded = base64.b64encode(raw).decode("ascii")
     for index, start in enumerate(range(0, len(encoded), LOG_CHUNK_SIZE), 1):
         chunk = encoded[start:start + LOG_CHUNK_SIZE]
         print(f"{LOG_PREFIX} {kind} {package} {index}/{total} {digest} {chunk}", flush=True)
+
+
+def emit(kind, package, value):
+    """Retain a bounded machine-readable record in ordinary hosted logs."""
+    _emit_record(kind, package, *_bounded_record(value))
 
 
 def envelope(receipt, inventory, build_inputs):
@@ -301,20 +311,25 @@ def finish(root, directory, environment):
         check_package_observation(package, record, route_sha256,
                                   package_value, config=dest / "reporting.toml",
                                   inventory_document=details["inventory_document"])
+        logged_digest = hashlib.sha256(_bounded_record(package_value)[0]).hexdigest()
         package_records.append((package, package_value))
         rows.append({"package": package, "receipt_sha256": details["receipt_sha256"],
-                     "logged_record_sha256": hashlib.sha256(canonical_bytes(package_value)).hexdigest(),
+                     "logged_record_sha256": logged_digest,
                      "counts": receipt["outcomes"]["counts"]})
     final_record, _ = checked_route(root, directory, environment)
     if final_record != record or native.digest(route_path) != route_sha256:
         raise ValueError("hosted route record changed during final verification")
     report = {**record, "package_receipts": rows, "route_sha256": route_sha256}
+    _publish_completed_job(directory, record["platform"], report, package_records)
+
+
+def _publish_completed_job(directory, platform, report, package_records):
+    # Packages already passed serialization and size checks; check the job too.
+    raw, total = _bounded_record(report)
     native.write_json(directory / "execution.json", report)
-    # Publish package records only after every package has a verified receipt.
-    # A failed complete phase cannot leave an apparently complete partial log.
     for package, value in package_records:
         emit("package", package, value)
-    emit("job", record["platform"], report)
+    _emit_record("job", platform, raw, total)
 
 
 def decode_records(text):

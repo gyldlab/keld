@@ -10,6 +10,7 @@ the direct-child stop pending native tree cleanup qualification.
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -131,23 +132,51 @@ def wait_for_child(child, stop, *, owned_group=False):
             continue
 
 
+def cleanup_failed_wait(child):
+    """Bound cleanup to the exact child when its normal wait failed."""
+    failures = []
+    # Do not retry a numeric group signal after an uncertain observation.
+    try:
+        child.kill()
+    except OSError as error:
+        failures.append(f"Could not stop child after wait failure: {error}")
+    try:
+        child.wait(timeout=3)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        failures.append(f"Could not reap child after wait failure: {error}")
+    return failures
+
+
 def run_phase(root, output, package, phase, arguments, command, stop):
     log = output / f"{package}-{phase}.log"
     argv = [*command, *arguments]
     started = time.monotonic()
     with log.open("xb") as stream:
+        child = None
         try:
             if stop.signum is not None:
                 exit_code = 128 + stop.signum
                 stream.write(b"Stopped before command launch.\n")
             else:
                 owned_group = os.name == "posix"
-                with subprocess.Popen(argv, cwd=root / "packages/@keld" / package,
-                                      stdout=stream, stderr=subprocess.STDOUT,
-                                      start_new_session=owned_group) as child:
-                    exit_code = wait_for_child(child, stop, owned_group=owned_group)
+                with ExitStack() as process:
+                    child = process.enter_context(subprocess.Popen(
+                        argv, cwd=root / "packages/@keld" / package,
+                        stdout=stream, stderr=subprocess.STDOUT,
+                        start_new_session=owned_group,
+                    ))
+                    try:
+                        exit_code = wait_for_child(child, stop, owned_group=owned_group)
+                    except OSError:
+                        # Popen owns no pipes here. Skip its unbounded wait
+                        # only for this error; the owned child is cleaned below.
+                        process.pop_all()
+                        raise
         except OSError as error:
-            stream.write(f"Could not execute command: {error}\n".encode("utf-8"))
+            failures = [f"Could not execute command: {error}"]
+            if child is not None and child.returncode is None:
+                failures.extend(cleanup_failed_wait(child))
+            stream.write(("\n".join(failures) + "\n").encode("utf-8"))
             exit_code = 1
     return {"phase": phase, "command": argv, "exit": exit_code,
             "seconds": time.monotonic() - started, "log": log.name}

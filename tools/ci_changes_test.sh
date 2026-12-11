@@ -906,6 +906,30 @@ METADATA_FIXTURE
     echo "ok: $metadata_fault metadata fails before any selection"
 done
 
+# A catalog with matching package/member IDs can still be missing the shipping
+# Host that exists in the checkout. Exercise that specific check in both entrypoints.
+missing_host_fault='(.packages[] | select(.name == "keld-host") | .id) as $host_id
+    | del(.packages[] | select(.id == $host_id))
+    | .workspace_members |= map(select(. != $host_id))'
+printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' \
+    "\"$temp_dir/fake-bin/cargo\" \"\$@\" | \"$real_jq\" '$missing_host_fault'" >"$failed_metadata_dir/cargo"
+chmod +x "$failed_metadata_dir/cargo"
+for router_mode in host-dirs github; do
+    missing_host_error="$failed_metadata_dir/$router_mode-required-host-error"
+    missing_host_output="$failed_metadata_dir/$router_mode-required-host-output"
+    if missing_host_result="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$missing_host_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" "$router_mode" 2>"$missing_host_error")"; then
+        echo "FAIL: $router_mode accepted a catalog missing the required Host" >&2
+        exit 1
+    fi
+    if [[ -n "$missing_host_result" || -e "$missing_host_output" ]] || \
+        ! grep -Fq 'cargo metadata must contain the shipping host package exactly once' "$missing_host_error"; then
+        echo "FAIL: $router_mode did not reject the missing Host before output" >&2
+        cat "$missing_host_error" >&2
+        exit 1
+    fi
+    echo "ok: $router_mode rejects a consistent catalog missing the required Host before output"
+done
+
 # Fail closed: a library-target read that fails must stop the router before it
 # publishes, even though github mode clears errexit inside its substitution.
 # Artifacts stay under the fixture's git-ignored target/ so later local-mode

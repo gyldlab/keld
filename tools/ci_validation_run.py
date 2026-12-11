@@ -142,23 +142,7 @@ def json_record_digest(value: dict) -> str:
 
 
 def write_json(path: Path, value: dict) -> None:
-    # Publish only after the complete file closes; never replace existing output.
-    sibling = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
-                                         dir=path.parent, prefix=".ci-json-", delete=False) as stream:
-            sibling = Path(stream.name)
-            stream.writelines(json_record_chunks(value))
-        if os.name == "nt":
-            # Windows os.rename refuses an existing destination.
-            os.rename(sibling, path)
-        else:
-            # A same-directory link publishes without replacing an existing file.
-            os.link(sibling, path)
-    finally:
-        if sibling is not None:
-            with suppress(OSError):
-                sibling.unlink()
+    ci_validation_receipt.write_text_no_replace(path, json_record_chunks(value))
 
 
 def announce_receipt(path: Path) -> None:
@@ -524,8 +508,10 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
                 result = run_native(command, cwd=root, stdout=stream)
             if result.returncode:
                 return preserve_native_failure(destination, name, result.returncode)
+            preparation_hashes[path.name] = digest(path)
+        if digest(metadata_path) != preparation_hashes[metadata_path.name]:
+            raise ValueError("fresh Cargo metadata changed during binary preparation")
         preparation_seconds = time.monotonic() - prepared_at
-        preparation_hashes = {path.name: digest(path) for path in preparation_paths}
         if candidate(root) != identity:
             raise ValueError("candidate changed during fresh build preparation")
     listed_at = time.monotonic()
@@ -592,7 +578,8 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         if not run_filter and filtered_names:
             raise TargetInventoryRefused("whole-target archive discovery unexpectedly filtered cases")
     if preparation is not None:
-        check_prepared_inventory(binaries_path.read_bytes(), inventory)
+        prepared = ci_validation_receipt._inventory_json(binaries_path.read_bytes())
+        check_prepared_inventory(prepared, raw_inventory)
     build_inputs = None
     build_inputs_hash = None
     if record_build_inputs:
@@ -620,6 +607,8 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         raise ValueError("checkout identity changed after native discovery and before execution")
     if archive_path is not None and digest(archive_path) != archive_hash:
         raise ValueError("native target archive changed before execution")
+    if digest(config) != config_hash:
+        raise ValueError("native reporting configuration changed before execution")
     ran_at = time.monotonic()
     executed = run_native(run_command, cwd=root)
     execution_seconds = time.monotonic() - ran_at
@@ -702,16 +691,17 @@ def build_once_selection(selection: list[str]) -> bool:
         and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", tail[1]) is not None)
 
 
-def check_prepared_inventory(binaries: bytes, inventory: bytes) -> None:
-    """Require the exact freshly compiled binary membership and native context."""
-    prepared = json.loads(binaries)
-    listed = json.loads(inventory)
+def check_prepared_inventory(prepared: dict, listed: dict) -> None:
+    """Compare strictly decoded binary metadata with a validated inventory."""
     fields = ("binary-id", "binary-name", "binary-path", "package-id", "kind", "build-platform")
-    expected = prepared["rust-binaries"]
+    expected = prepared.get("rust-binaries")
     actual = listed["rust-suites"]
-    if (prepared["rust-build-meta"] != listed["rust-build-meta"] or set(expected) != set(actual)
-            or any(tuple(expected[key][field] for field in fields) !=
-                   tuple(actual[key][field] for field in fields) for key in expected)):
+    if (prepared.get("rust-build-meta") != listed["rust-build-meta"]
+            or not isinstance(expected, dict) or set(expected) != set(actual)
+            or any(not isinstance(row, dict)
+                   or any(field not in row or field not in actual[key]
+                          or row[field] != actual[key][field] for field in fields)
+                   for key, row in expected.items())):
         raise ValueError("freshly prepared binaries disagree with native inventory")
 
 
