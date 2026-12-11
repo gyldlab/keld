@@ -479,8 +479,7 @@ def preflight_reviewed_targets(root: Path, destination: Path, identity: dict,
         path.mkdir()
         reporting = path / "reporting.toml"
         native.write_reporting_config(reporting, path / "junit.xml")
-        selection = ([] if hosted_platform is not None else ["--locked"]) + ["-p", package]
-        selection += ["--lib"] if target["kind"] == "lib" else ["--test", target["name"]]
+        selection = _target_selection(unit, hosted_platform=hosted_platform)
         command = ["cargo", "nextest", "list", "--profile", "ci",
                    "--tool-config-file", "keld-ci:" + reporting.as_posix(),
                    *selection, "--message-format", "json"]
@@ -678,8 +677,6 @@ def execute(root: Path, comparison: dict, output: Path | None, *,
             record_build_inputs: bool = False, build_once: bool = False,
             local_reviewed_targets: bool = False) -> int:
     started = time.monotonic()
-    target_preflight = []
-    target_fallback_reason = None
     root = root.resolve()
     if build_once and hosted_ordinary:
         raise ValueError("build-once is not qualified for the existing hosted ordinary layout")

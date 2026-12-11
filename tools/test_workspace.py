@@ -308,10 +308,14 @@ class WorkspaceTests(unittest.TestCase):
         os.utime(marker, (old, old))
         self.git("update-index", "--refresh", cwd=checkout)
         before = marker.stat()
-        time.sleep(1.1)  # Distinct ctime even on second-resolution filesystems.
         modified = b"x" * len(original_bytes)
         marker.write_bytes(modified)
         os.utime(marker, ns=(before.st_atime_ns, before.st_mtime_ns))
+        # Observe a distinct change-time second even on coarse filesystems.
+        deadline = time.monotonic() + 5
+        while marker.stat().st_ctime_ns // 1_000_000_000 <= before.st_ctime_ns // 1_000_000_000:
+            self.assertLess(time.monotonic(), deadline, "fixture change time did not advance")
+            os.utime(marker, ns=(before.st_atime_ns, before.st_mtime_ns))
         env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
         ordinary = subprocess.check_output(["git", "-C", str(checkout), "status", "--porcelain"], env=env)
         self.assertEqual(ordinary, b"")

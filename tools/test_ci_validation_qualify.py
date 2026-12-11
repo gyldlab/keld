@@ -595,9 +595,12 @@ class QualificationTests(unittest.TestCase):
                 reads[artifact] += 1
             return original_open(artifact, *args, **kwargs)
 
-        with mock.patch.object(Path, "open", count_open):
+        with mock.patch.object(Path, "open", count_open), \
+                mock.patch.object(outcomes, "inventory_details",
+                                  wraps=outcomes.inventory_details) as normalize:
             observed = qualify.observation(self.root, directory)
         self.assertEqual(reads, dict.fromkeys(reads, 1))
+        normalize.assert_called_once()
         self.assertEqual(observed["suites"], inventory["rust-suites"])
         self.assertEqual(observed["compiler_inputs"], compiler)
 
