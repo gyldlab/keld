@@ -70,9 +70,10 @@ authority, process ownership, permissions, wire bytes, or performance claims.
   GTK-free subset. The workflow consumes that output directly rather than recomputing
   package selection. A workflow/router edit retains its explicit GTK-free subset so
   only the GUI-smoke job owns live `apt-get`; unknown and lockfile inputs remain
-  fail-safe GTK lanes. MSRV runs on macOS so rustc-version checking never waits on Azure
-  Ubuntu mirrors. Linux GUI smoke remains the job that apts when the host graphical
-  contract is affected.
+  fail-safe GTK lanes. Preserve the native macOS MSRV check without apt.
+  [KEL-313](kel313-tia-validation-units.md) E-2 adds MSRV to the existing Ubuntu Rust
+  job and reuses its dependency setup. The integrated route requires review and hosted
+  CI. Linux GUI smoke retains its apt step when the host graphical contract is affected.
 - Build graph, workflow, router and unknown inputs fail safe to all affected lanes.
   `gitleaks` is unconditional because secret ownership includes every changed file.
 - A missing comparison commit enables all conditional lanes. If Cargo metadata or `jq`
