@@ -157,11 +157,11 @@ production release or branch protection change. No duplicate lifecycle owner.
 
 ### T-2: Integrate the actual native main owner
 - **Blocked by:** T-1
-- Retain actual main resources and one modal request owner. Complete AC-1, AC-2 and AC-4.
+- Deliver the main-owner components for AC-1, AC-2 and AC-4: retain actual main resources and one modal request owner. T-4 qualifies the integrated criteria.
 
 ### T-3: Integrate the selected application decision
 - **Blocked by:** T-1
-- Extend the existing shared lifecycle, boot and application consumers. Complete AC-1, AC-2, AC-3 and AC-5.
+- Deliver the application-decision components for AC-1, AC-2, AC-3 and AC-5: extend the existing shared lifecycle, boot and application consumers. T-4 qualifies the integrated criteria.
 
 ### T-4: Qualify the integrated transaction
 - **Blocked by:** T-2, T-3
