@@ -2,11 +2,11 @@
 - Status: draft
 - Tracker: GH-524
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-26
+- Updated: 2026-12-11
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
-Publication: grouped future implementation pack (#517); docs only, do not merge.
+Publication: grouped future implementation pack (#517). Documentation only, do not merge.
 
 ## 1. Goal & non-goals
 
@@ -27,7 +27,7 @@ This draft does not promise durable exactly-once delivery across a host crash.
 - [Handoff owner issue](https://github.com/gyldlab/keld/issues/524).
 
 Verified baseline: The public issue requests after-ready second-instance delivery and pre-ready file/URL queueing. The current
-facade uses a shared app event owner; this draft extends that owner rather than making a new event bus. Historical 16 MiB
+facade uses a shared app event owner. This draft extends that owner rather than making a new event bus. Historical 16 MiB
 transport wording must be reconciled with the current encoded envelope and aggregate queue budget.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
@@ -39,8 +39,7 @@ boundary and approves none of those changes.
 
 - **Given:** A losing declared instance during primary startup.
 - **When:** Its lock-request call admits a handoff.
-- **Then:** The primary emits one second-instance event after Ready if the authenticated ingress, elected Host lease and app
-  generation are still current at delivery. The event contains the admitted argv, cwd and additionalData.
+- **Then:** The primary emits one second-instance event after Ready only if all three delivery prerequisites remain current. Check the authenticated ingress, elected Host lease and app generation. The event contains the admitted argv, cwd and additionalData.
 - **Negative control:** Flush the admitted queue before Ready.
 - **Single fault:** Remove the Ready barrier for one admitted record.
 - **At-risk precondition:** The primary admits a handoff but has not reached Ready.
@@ -137,13 +136,13 @@ A qualified sender must still enqueue through that same ingress in an independen
 - **When:** The existing lock/ingress owner orders admission, success acknowledgement and release.
 - **Then:** Admission first may insert the whole record and publish one success acknowledgement before release.
   Release first refuses admission with no old-endpoint insertion or success acknowledgement, even if authentication began earlier.
-  Release retires undispatched records from the old lease as dropped/unknown; it does not replay them to the next holder.
+  Release retires undispatched records from the old lease as dropped/unknown. It does not replay them to the next holder.
 - **Negative control:**
   - **Single fault:** Use the earlier authentication result without rechecking lease custody at admission.
   - **At-risk precondition:** Authentication succeeded, then release completed before queue admission.
   - **Expected RED:** An old-endpoint record is inserted or a new success acknowledgement is published after release.
 
-Run the admission-first control with actual delivery before release; separately test admitted but undispatched records at release.
+Run the admission-first control with actual delivery before release. Separately test admitted but undispatched records at release.
 A mutation that publishes a new success acknowledgement after release must independently fail.
 
 ## 4. Design
@@ -151,21 +150,18 @@ A mutation that publishes a new success acknowledgement after release must indep
 ### 4.1 One admitted queue owner
 
 Host owns OS input capture and bounded queue admission. Reuse the primary's existing app-link/event applier only for elected Host
-to its own Bun delivery. It is not a losing-Host to elected-Host service. Main has no qualified instance ingress. Before
-implementation, the single-instance/IPC owners must approve an exact composition using existing primitives: lock-bound endpoint
-custody, app/peer/holder identity, bounded admission acknowledgement and retirement. Wrong-app/stale-holder/foreign-peer inputs
+to its own Bun delivery. It is not a losing-Host to elected-Host service. Main has no qualified instance ingress. Before implementation, the single-instance/IPC owners must approve the exact composition using existing primitives. Cover lock-bound endpoint custody, app/peer/holder identity, bounded admission acknowledgement and retirement. Wrong-app/stale-holder/foreign-peer inputs
 are refused before enqueue. No new transport is silently selected here.
 
 ### 4.2 Proposed bounds
 
-For review, cap queued records at 64 and aggregate encoded payload at 64 KiB per primary generation, with each record also subject
-to the existing transport/frame and codec limits. Admit all fields atomically before enqueue. These are proposed product limits,
-not measured safe capacities; owner approval and pressure tests are required.
+For review, cap queued records at 64 and aggregate encoded payload at 64 KiB per primary generation. Each record also remains subject to the existing transport/frame and codec limits. Admit all fields atomically before enqueue. These are proposed product limits,
+not measured safe capacities. Owner approval and pressure tests are required.
 
 ### 4.3 Trust and grant lifetime
 
-argv, cwd, URLs and additionalData remain data. A verified native user-intent source may request the existing one-shot grant flow;
-merely receiving a pathname never mints a grant. Identity, scope, expiry and consumption are determined by the existing guard
+argv, cwd, URLs and additionalData remain data. A verified native user-intent source may request the existing one-shot grant flow.
+Merely receiving a pathname never mints a grant. Identity, scope, expiry and consumption are determined by the existing guard
 owner. Sanitize diagnostics so raw arguments or local paths are not logged by default.
 
 ### 4.4 Delivery guarantee
@@ -173,34 +169,34 @@ owner. Sanitize diagnostics so raw arguments or local paths are not logged by de
 Exactly once applies only when the authenticated ingress, elected Host lease and app generation survive through delivery.
 Proposed bounded duplicate
 protocol: an ordered sequence and one high-water value per bounded live ingress identity, owned with that identity. A sequence at
-or below the watermark is a duplicate; gaps/overflow follow the approved refusal policy. Reclaim a watermark only after that
+or below the watermark is a duplicate. Gaps/overflow follow the approved refusal policy. Reclaim a watermark only after that
 ingress identity can no longer authenticate, so old packets cannot become new. Approve the live-peer cap and sequence
-width/retirement with the ingress owner; no unbounded ID set or eviction that admits old replay. Crash ambiguity stays
+width/retirement with the ingress owner. No unbounded ID set or eviction that admits old replay. Crash ambiguity stays
 dropped/unknown without automatic replay.
 
 ### 4.5 Release and schema
 
 Release is an authenticated operation on existing Host lock custody, never pathname unlink. It requires a joint GH453/GH452
 amendment separating immutable initial election from current lease state. Electron's release/query behavior is synchronous:
-preserve it through an approved existing transport/state barrier, or keep release unsupported until qualified; never return
+preserve it through an approved existing transport/state barrier, or keep release unsupported until qualified. Never return
 completion while still reporting stale custody. Define reacquisition after release explicitly. Extend only the owning generated
 schema, and preserve the losing instance's false verdict even when handoff admission fails.
 
 The proposed joint contract orders cross-Host queue insertion, success acknowledgement publication and release under the same
-existing lease owner. Authentication alone is not admission; validate current holder/lease custody at the ordered admission cut.
+existing lease owner. Authentication alone is not admission. Validate current holder/lease custody at the ordered admission cut.
 Release closes admission and retires the old ingress identity. Before completion, classify undelivered records as dropped or unknown.
 That rule includes records that left the queue but have no proven delivery. The existing owner must define the delivery point and
 order in-flight records against release. Already delivered records stay delivered without replay. The successor starts with its
 own queue and identity.
 No old endpoint may insert a record or publish a new success acknowledgement after the release cut. An acknowledgement already
-published before the cut can arrive later due to transport delay; it identifies the old admitted record, not current custody or
-a delivery guarantee across release. If acknowledgement publication cannot complete before release, do not report success later;
-use the approved refusal or unknown disposition. The GH453/GH452/GH524 owners must approve this ordering before implementation.
+published before the cut can arrive later due to transport delay. It identifies the old admitted record, not current custody or
+a delivery guarantee across release. If acknowledgement publication cannot complete before release, do not report success later.
+Use the approved refusal or unknown disposition. The GH453/GH452/GH524 owners must approve this ordering before implementation.
 
 ### 4.6 Evidence and implementation admission
 
 Use the cited immutable source and re-read live owner claims before implementation. A public issue receipt is reported evidence,
-not a test run performed by this drafting session. Reuse current owners and generated contracts; approval of this draft must not
+not a test run performed by this drafting session. Reuse current owners and generated contracts. Approval of this draft must not
 silently approve an upstream draft dependency. Keep each unavailable native or policy prerequisite visible.
 
 ## 5. Boundaries
@@ -208,8 +204,8 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future implementation spans existing Core instance/native intent admission, app lifecycle delivery and facade. Do not add a grant
 shortcut, new IPC transport, arbitrary URL launcher or protocol-registration implementation.
 
-This publication changes only `docs/specs/gh524-instance-file-url-handoff.md` and grouped-PR/issue metadata. Shared policies,
-architecture, generated schemas, code and unrelated work remain with their existing owners.
+This specification owns GH-524. The grouped draft PR contains six specifications, three engineering notes and sixteen retained fixture/evidence files. No production runtime changes.
+Shared policies, architecture, generated schemas, code and unrelated work remain with their existing owners.
 
 ## 6. Tasks
 
@@ -218,20 +214,20 @@ architecture, generated schemas, code and unrelated work remain with their exist
 - **Blocked by:** none
 
 - [ ] Approve the inter-Host ingress/identity/acknowledgement/retirement composition, bounded ordered duplicate protocol, queue
-budgets and lifecycle ordering; record source-backed pending rows.
+budgets and lifecycle ordering. Record source-backed pending rows.
+- [ ] Obtain the joint GH453/GH452/GH524 custody and release decisions under Q-3 and Q-6.
 
 ### T-2: Implement bounded host admission and delivery
 
-- **Blocked by:** T-1
+- **Blocked by:** T-1, #453 T-2, Q-4, Q-5
 
 - [ ] Add host admission and existing-link delivery with aggregate budgets, deduplication and retirement in one slice.
 
 ### T-3: Implement ordered native inputs and release semantics
 
-- **Blocked by:** T-1, T-2
+- **Blocked by:** T-1, T-2, #453 B-3, Q-3, Q-6
 
-- [ ] Wire will-finish-launching/Ready ordering for both native file and URL sources, and the jointly approved synchronous
-release/current-state/reacquisition contract into existing app/facts owners.
+- [ ] Wire will-finish-launching/Ready ordering for both native file and URL sources. Wire the jointly approved synchronous release/current-state/reacquisition contract into existing app/facts owners.
 - [ ] Order the qualified ingress admission/acknowledgement cut and lease release, including retirement of undispatched records.
 
 ### T-4: Qualify native and hostile-input acceptance
@@ -243,47 +239,47 @@ negatives.
 
 ## 7. Test plan & evidence
 
-Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-524;
-preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
+Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-524.
+Preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
 
 Drive explicit barriers for primary boot, listener registration and contender admission. Record host admission ID and role
-generation without logging raw sensitive payload. Native intent provenance requires an actual OS-source fixture; injecting a
+generation without logging raw sensitive payload. Native intent provenance requires an actual OS-source fixture. Injecting a
 facade event proves only the consumer. Use explicit barriers for authentication-before-release/admission-after-release and
-admission-before-release; count old-endpoint insertions and success acknowledgement publications across the release cut.
+admission-before-release. Count old-endpoint insertions and success acknowledgement publications across the release cut.
 Distinguish delayed arrival of a pre-release acknowledgement from a new post-release acknowledgement.
 Hold a record after it leaves the queue but before its app delivery. Release the old lease while the record is held.
 Require the owner to record dropped or unknown and require zero callbacks from that record in the successor.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
-belongs to the exact published head; a documentation-only green run does not prove platform behavior.
+belongs to the exact published head. A documentation-only green run does not prove platform behavior.
 The user restricted this session to GitHub. Local `just ci`, native execution, hooks and machine session closeout were not run.
-Official upstream GitHub sources were used within that source restriction; no Context7 or external-machine evidence is claimed.
+Official upstream GitHub sources were used within that source restriction. No Context7 or external-machine evidence is claimed.
 
 ### E-1: Source baseline inspection
 
 - **Run:** `git show 0eb3ce203187f35c5276a4237189c906a5220d5a:packages/@keld/electron/src/app.ts` and inspect app event ownership.
 - **n:** 1 pinned source revision.
-- **Environment:** Git repository with source pin `0eb3ce203187f35c5276a4237189c906a5220d5a`; documentation review only.
+- **Environment:** Git repository with source pin `0eb3ce203187f35c5276a4237189c906a5220d5a`. Documentation review only.
 - **Limits:** Source inspection does not qualify native input, inter-Host ingress, grant isolation or exact-once behavior.
 
 ### E-2: Planned GH-524 runtime and OS acceptance
 
-- **Run:** Not executed; run the separate AC-1 through AC-9 positive and negative fixtures during implementation.
+- **Run:** Not executed. Run the separate AC-1 through AC-9 positive and negative fixtures during implementation.
 - **n:** 0 native acceptance runs.
 - **Environment:** Exact implementing revision and qualified native host/device must be recorded at execution.
 - **Limits:** No acceptance result is claimed for second-instance, file/URL ordering, release, replay or authenticated ingress.
 
 ## 8. Review gates triggered
 
-Permission model, wire protocol and public API; GH453/GH446 owner alignment.
+Permission model, wire protocol and public API. GH453/GH446 owner alignment.
 
 Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
 Draft PR publication is not that approval.
 
 ## 9. Perf impact
 
-Bound queue memory by both bytes and item count, including bookkeeping. Measure worst-case drain latency at the approved caps; no
+Bound queue memory by both bytes and item count, including bookkeeping. Measure worst-case drain latency at the approved caps. No
 latency or durable-delivery claim is made.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
@@ -309,7 +305,7 @@ wrong-app/foreign-peer/stale-holder authentication and acknowledgement semantics
 
 ### Q-5: High-water retention
 
-Approve bounded ingress identity/high-water retention and pressure/replay behavior; 64 queued records does not bound
+Approve bounded ingress identity/high-water retention and pressure/replay behavior. 64 queued records does not bound
 generation-long duplicate history by itself.
 
 ### Q-6: Lock state and reacquisition

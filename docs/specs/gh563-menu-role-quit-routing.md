@@ -2,11 +2,11 @@
 - Status: draft
 - Tracker: GH-563
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-21
+- Updated: 2026-12-11
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
-Publication: grouped future implementation pack (#517); docs only, do not merge.
+Publication: grouped future implementation pack (#517). Documentation only, do not merge.
 
 ## 1. Goal & non-goals
 
@@ -54,20 +54,24 @@ boundary and approves none of those changes.
 
 - **Given:** An unsaved window can veto its normal close request.
 - **When:** The user selects Quit from the native menu.
-- **Then:** Its close listener can veto, and both the native window and the app remain alive.
+- **Then:** Its close listener can veto. The vetoed request does not destroy that window or commit terminal cleanup.
+  The window and app survive if no separate terminal operation has committed.
+  A separately committed terminal winner retains its cause and cleanup under GH-451 and GH-523.
 - **Negative control:** Destroy the window without the GH531 close handshake.
 - **Single fault:** Bypass the GH531 close handshake for this menu intent.
-- **At-risk precondition:** The unsaved window is still alive when the menu Quit enters GH451.
+- **At-risk precondition:** The unsaved window is alive when menu Quit enters GH451. No separate terminal operation has committed.
 - **Expected RED:** The native window disappears despite the dirty-window veto.
+
+Check a separate committed Exit in a distinct case. Attribute cleanup and process status only to the terminal winner.
 
 ### AC-3: Give Cmd+Q the same veto behavior
 
 - **Given:** The same unsaved-window fixture has the installed native role-Quit item.
 - **When:** The user presses Cmd+Q.
-- **Then:** The key equivalent dispatches the installed role-Quit item and preserves the same veto.
+- **Then:** The key equivalent dispatches the installed role-Quit item. Apply the AC-2 veto and separate-winner conditions unchanged.
 - **Negative control:** Let the key equivalent bypass the role adapter.
 - **Single fault:** Route the Cmd+Q key callback directly to native termination.
-- **At-risk precondition:** The installed menu and active dirty window admit a real key-equivalent activation.
+- **At-risk precondition:** The installed menu and active dirty window admit a real key-equivalent activation. No separate terminal operation has committed.
 - **Expected RED:** Cmd+Q terminates or closes the window even though the menu-click veto succeeds.
 
 ### AC-4: Refuse stale menu activations
@@ -115,7 +119,7 @@ The adapter owns validation and routing only. GH451 owns coalescing, exceptions,
 
 The published local decision appends unit QuitRequested as tag 2 while preserving Ready 0 and LastWindowClosed 1. That is a scoped
 owner record, not proof that current main contains the payload. Before implementation, reconcile the current generated schema and
-any concurrent amendments; never independently reuse a numeric tag.
+any concurrent amendments. Never independently reuse a numeric tag.
 
 ### 4.3 Runtime and retirement
 
@@ -125,14 +129,13 @@ permission is needed.
 
 ### 4.4 Migration and cell ownership
 
-Keep the documented three-stage cell transition: absent surface, real unsupported diagnostic after menu support, then pass only
-after GH563's real menu/key-equivalent veto acceptance. Existing scoped original-app approval remains valid within its limits.
+Keep the documented three-stage cell transition. Start with an absent surface. Use the real unsupported diagnostic after menu support. Mark pass only after GH563's real menu/key-equivalent veto acceptance. Existing scoped original-app approval remains valid within its limits.
 Full GH451 behavior must be approved separately before this broader cell can pass.
 
 ### 4.5 Evidence and implementation admission
 
 Use the cited immutable source and re-read live owner claims before implementation. A public issue receipt is reported evidence,
-not a test run performed by this drafting session. Reuse current owners and generated contracts; approval of this draft must not
+not a test run performed by this drafting session. Reuse current owners and generated contracts. Approval of this draft must not
 silently approve an upstream draft dependency. Keep each unavailable native or policy prerequisite visible.
 
 ## 5. Boundaries
@@ -140,8 +143,8 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future changes stay in the existing native menu producer, generated lifecycle payload/receiver and facade adapter. Do not own the
 app quit state, registry close state or other menu roles.
 
-This publication changes only `docs/specs/gh563-menu-role-quit-routing.md` and grouped-PR/issue metadata. Shared policies,
-architecture, generated schemas, code and unrelated work remain with their existing owners.
+This specification owns GH-563. The grouped draft PR contains six specifications, three engineering notes and sixteen retained fixture/evidence files. No production runtime changes.
+Shared policies, architecture, generated schemas, code and unrelated work remain with their existing owners.
 
 ## 6. Tasks
 
@@ -149,11 +152,12 @@ architecture, generated schemas, code and unrelated work remain with their exist
 
 - **Blocked by:** none
 
-- [ ] Reconcile the current menu/lifecycle schemas with the preserved scoped decision and add pending stage-transition fixtures.
+- [ ] Reconcile the current menu/lifecycle schemas with the preserved scoped decision. Add pending stage-transition fixtures.
+- [ ] Obtain the approved GH451 contract and exact joint owner decisions required by Q-1.
 
 ### T-2: Connect validated menu intent to GH451
 
-- **Blocked by:** T-1
+- **Blocked by:** T-1, Q-1, #451 T-2
 
 - [ ] Wire the validated native role intent into GH451 using existing transport and retirement checks.
 
@@ -172,35 +176,36 @@ case.
 
 ## 7. Test plan & evidence
 
-Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-563;
-preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
+Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-563.
+Preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
 
 A facade call or synthetic JS event does not prove AppKit menu routing. Capture actual menu/key-equivalent source, before-quit,
-close/veto, native window survival and process state. Keep Dock acceptance separate under GH451.
+close/veto, native window survival and process state. Check the separate terminal winner in AC-2 and AC-3.
+Keep Dock acceptance separate under GH451.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
-belongs to the exact published head; a documentation-only green run does not prove platform behavior.
+belongs to the exact published head. A documentation-only green run does not prove platform behavior.
 The user restricted this session to GitHub. Local `just ci`, native execution, hooks and machine session closeout were not run.
-Official upstream GitHub sources were used within that source restriction; no Context7 or external-machine evidence is claimed.
+Official upstream GitHub sources were used within that source restriction. No Context7 or external-machine evidence is claimed.
 
 ### E-1: Pinned GH480 menu source inspection
 
 - **Run:** `git show 83ded4df3c2355d69bf88d6f4202749febd40eb1:docs/specs/gh480-guarded-macos-application-menu.md` and inspect role-Quit scope.
 - **n:** 1 pinned source revision.
-- **Environment:** Git repository with GH480 pin `83ded4df3c2355d69bf88d6f4202749febd40eb1`; documentation review only.
-- **Limits:** The source documents role ownership; it does not prove Cmd+Q, AppKit routing, veto or natural exit.
+- **Environment:** Git repository with GH480 pin `83ded4df3c2355d69bf88d6f4202749febd40eb1`. Documentation review only.
+- **Limits:** The source documents role ownership. It does not prove Cmd+Q, AppKit routing, veto or natural exit.
 
 ### E-2: Planned GH-563 native menu acceptance
 
-- **Run:** Not executed; run distinct AC-1 through AC-6 menu, key-equivalent, veto and retirement fixtures.
+- **Run:** Not executed. Run distinct AC-1 through AC-6 menu, key-equivalent, veto and retirement fixtures.
 - **n:** 0 native acceptance runs.
 - **Environment:** Qualified installed macOS menu, real owner and implementing commit must be recorded at execution.
 - **Limits:** Scoped D2 and GH480 evidence cannot pass the full role-Quit cell.
 
 ## 8. Review gates triggered
 
-Adapter alone introduces no new boundary. Any changed lifecycle payload invokes its existing wire/public-API gate; full GH451
+Adapter alone introduces no new boundary. Any changed lifecycle payload invokes its existing wire/public-API gate. Full GH451
 approval remains prerequisite.
 
 Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
@@ -208,7 +213,7 @@ Draft PR publication is not that approval.
 
 ## 9. Perf impact
 
-One existing lifecycle event per admitted intent; existing bounded coalescing handles repeats. No new queue, timer or startup work
+One existing lifecycle event per admitted intent. Existing bounded coalescing handles repeats. No new queue, timer or startup work
 is proposed.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.

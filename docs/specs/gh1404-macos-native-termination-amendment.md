@@ -147,7 +147,7 @@ Affirmative completion cannot rely on subsequent run_return.
 
 ### D-5: Canonical app behavior
 
-Update the generated Hello adapter and the owning SDK contract together.
+Reconcile the generated Hello adapter and owning SDK contract under Q-1. Do not change the existing HELLO wire contract.
 A selected app explicitly handles native intent through its application owner.
 Ordinary last-window closure and ordinary Quit retain their approved contract.
 The existing generated transport remains the single link owner. The acceptance
@@ -187,7 +187,7 @@ production release or branch protection change. No duplicate lifecycle owner.
 ### E-1: Actual platform mechanism
 - **Run:** Replacement native fixture with locked release libraries. Independent native Quit and window observations.
 - **n:** Two passing replacement process runs, three native requests, two natural zero exits. Historical V1 and V2 artifacts are unavailable.
-- **Environment:** macOS 26.7.3 arm64; Tao 0.35.3; Wry 0.56.1; disposable local bundle.
+- **Environment:** macOS 26.7.3 arm64, Tao 0.35.3, Wry 0.56.1, disposable local bundle.
 - **Limits:** [Evidence receipt](../engineering/gh451-native-owner-platform-evidence-20261211.md). Not actual KELD Host, application link or installer acceptance. The replacement saves fixed bytes before affirmative reply, not between veto and retry.
 
 ### E-2: Integrated acceptance

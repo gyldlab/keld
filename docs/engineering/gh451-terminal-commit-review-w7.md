@@ -1,10 +1,10 @@
 # GH-451 conditional terminal/Create gate — review-only decision candidate
 
-Status: **draft, unapproved, local review only**. This appendix is a proposed amendment to the published GH-451 spec, not an additional approved source of truth.
+Status: **historical review candidate, unapproved**. This appendix records the earlier local proposal. The [current GH-451 draft](../specs/gh451-cancelable-two-phase-quit.md) takes precedence. Its AC and Q numbering governs current review. No historical proposal or task in this appendix authorizes implementation.
 Owner decision: GH-451 / KEL-96 lifecycle and GH-531 registry owners, GH-443 macOS termination owner, KIPC/API public-contract reviewers.
 Publication anchor: PR #1432 at `04f65fcfd3cf82fdf1fbf68cee27ab937b4949de`, **published AC1–AC9 only**.
 Runtime comparison: DRAFT PR #1581 at `46b47a8596e49640e789d40bb6ce38544b20692a`.
-The separate spec owner's uncommitted AC10–AC14/T3a is a review input, **not adopted or approved** here. This file assigns no new canonical AC number and changes no production policy.
+At that historical checkpoint, the separate spec owner's uncommitted AC10–AC14/T3a was a review input, **not adopted or approved** here. This file assigns no new canonical AC number and changes no production policy.
 
 ## 1. Goal & non-goals
 
@@ -157,7 +157,7 @@ No public wire enum allocation, new unsafe native call, transport close-order ch
 
 ## 5. Boundaries
 
-This is a **candidate amendment to the existing #1432 GH-451 document only**. Its distinct local review path avoids overwriting the owner-writable unpublished AC10–AC14. It does not replace those drafts, approve their proposed cleanup deadline or merged-close disposition, or create a second normative spec. On owner acceptance, cherry-pick the
+At the original checkpoint, this was a **candidate amendment to the #1432 GH-451 document only**. Its distinct local review path avoided overwriting the then-unpublished owner draft. The following incorporation map is historical, not a current task list. It does not replace those drafts, approve their proposed cleanup deadline or merged-close disposition, or create a second normative spec. On owner acceptance, cherry-pick the
 relevant semantics into the canonical spec with one reconciled numbering/ownership review; then retire this review appendix.
 
 B-1/PR #1407 approved Pack/Core specification text remains byte-identical. The B-2 original app, B-3 signed provenance, G0–G12 installed runtime proof, generic minimal-app Quit, Apple publisher/notarization and security reviews remain NO-GO until independent, exact-source receipts.
@@ -237,4 +237,4 @@ pretending a blocked callback can release its own token. Prove this separately f
 
 **Q8 — FS drain/one reserve (blocking):** Approve reversible reader dispatch pause while `is_running` remains true; prove no alternate FS admission after drain. Recheck token, role, registry and FS under original lock order; reserve only once, share the post-reserve tail. Test FS Reply/Err plus Create/CreateWithPreload race. Do not reuse the full `lifecycle_quit` after reserve.
 
-Owner-ready admission is **NO-GO until Q1–Q8 are answered and independently reviewed**. This local candidate is neither approval nor a request to merge PR #1432 or #1581.
+The historical owner-ready disposition was **NO-GO**. Consult the current GH-451 draft for the remaining decisions and their current IDs. This candidate grants no approval and does not request a merge of #1432 or #1581.
