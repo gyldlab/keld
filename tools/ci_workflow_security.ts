@@ -25,7 +25,7 @@ export function checkWindowsMediaOracle(source: Uint8Array): void {
 
 const windowsJustExtractor = "tools/ci_windows_just_unzip.ps1";
 const windowsJustExtractorSha256 =
-  "87273da01e9a8b92638f4a84b7dff29e23f98fda7612baf0bb491f74bbf30281";
+  "dbf6f9b0c7b0d133fc3a4fed9d23b26027b8cce8d8322e4475a4e9bb6535e614";
 
 export function checkWindowsJustExtractor(source: Uint8Array): void {
   const actual = createHash("sha256").update(source).digest("hex");

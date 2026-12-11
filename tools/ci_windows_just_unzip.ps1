@@ -75,6 +75,10 @@ if ($Mode -ceq 'Extract') {
     $expected = Join-Path $directory.FullName 'just.exe'
     # Reuse only a verified existing executable. When installing, stage in the
     # same directory so publication is a rename, not a cross-volume copy.
+    # A hard stop can leave one stage (up to $ExeSize bytes) in Cargo bin per
+    # attempt. Later installs neither reuse nor sweep it. The runner owner
+    # can reclaim abandoned stages as part of runner teardown.
+    $disposition = 'reused'
     if (-not (Test-Path -LiteralPath $expected)) {
         $staged = Join-Path $directory.FullName ('.keld-just-' + [Guid]::NewGuid().ToString('N') + '.tmp')
         $output = [IO.File]::Open($staged,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
@@ -83,6 +87,7 @@ if ($Mode -ceq 'Extract') {
             $null = Read-PinnedRegular $staged $ExeSize $ExeSha
             # Never replace a destination that appeared during staging.
             [IO.File]::Move($staged,$expected,$false)
+            $disposition = 'published'
         } catch {
             $failure = $_
             # This attempt exclusively created the staging file. Do not touch the destination.
@@ -92,7 +97,7 @@ if ($Mode -ceq 'Extract') {
         }
     }
     $null = Read-PinnedRegular $expected $ExeSize $ExeSha
-    Write-Output "KELD_JUST_ZIP: installed pinned Windows executable"
+    Write-Output "KELD_JUST_ZIP: disposition=$disposition executable_sha256=$ExeSha"
 } elseif ($Mode -ceq 'Verify') {
     Require ($IsWindows -and [bool]$InstalledPath -and [bool]$CargoBin) 'Windows installed verification only'
     $expected = Join-Path $CargoBin 'just.exe'

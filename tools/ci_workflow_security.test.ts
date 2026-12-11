@@ -3637,6 +3637,119 @@ test("Windows just ZIP regression controls match their reviewed bytes", () => {
   ).toThrow("reviewed SHA-256 owner");
 });
 
+test("Windows just ZIP install reports its verified disposition", () => {
+  const source = readFileSync(
+    join(import.meta.dir, "ci_windows_just_unzip.ps1"),
+    "utf8",
+  );
+  const install = source
+    .split("} elseif ($Mode -ceq 'Install') {")[1]
+    ?.split("} elseif ($Mode -ceq 'Verify') {")[0];
+  if (install === undefined)
+    throw new Error("Expected Windows ZIP Install mode");
+  const steps = [
+    "$disposition = 'reused'",
+    "if (-not (Test-Path -LiteralPath $expected)) {",
+    "[IO.FileMode]::CreateNew",
+    "$output.Flush($true)",
+    "$null = Read-PinnedRegular $staged $ExeSize $ExeSha",
+    "[IO.File]::Move($staged,$expected,$false)",
+    "$disposition = 'published'",
+    "$null = Read-PinnedRegular $expected $ExeSize $ExeSha",
+    'Write-Output "KELD_JUST_ZIP: disposition=$disposition executable_sha256=$ExeSha"',
+  ];
+  let previous = -1;
+  for (const step of steps) {
+    const position = install.indexOf(step);
+    expect(position, step).toBeGreaterThan(previous);
+    previous = position;
+  }
+  expect(install.match(/KELD_JUST_ZIP: disposition=/g)).toHaveLength(1);
+});
+
+const zipContractIsHosted =
+  process.platform !== "win32" && process.env.GITHUB_ACTIONS === "true";
+const zipContractPwsh = process.platform === "win32" ? null : Bun.which("pwsh");
+const zipPublicationSourceTest =
+  zipContractIsHosted || zipContractPwsh ? test : test.skip;
+
+// Required on hosted non-Windows CI. Parse the shipped extractor without
+// executing it. This asserts the source contract, not a filesystem receipt.
+zipPublicationSourceTest(
+  "Windows ZIP publication has one exclusive output boundary",
+  () => {
+    if (!zipContractPwsh) {
+      throw new Error("Hosted ZIP publication source contract requires pwsh");
+    }
+    const contract = String.raw`
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if ($IsWindows) { throw 'ZIP publication source contract requires non-Windows PowerShell' }
+
+function Require-Contract([bool]$Condition, [string]$Reason) {
+    if (-not $Condition) { throw "ZIP publication source contract: $Reason" }
+}
+
+$tokens = $null
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile($env:KELD_ZIP_CONTRACT_SOURCE, [ref]$tokens, [ref]$errors)
+Require-Contract ($errors.Count -eq 0) 'production installer does not parse'
+$extract = @($ast.EndBlock.Statements | Where-Object {
+    $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Extract-PinnedJust'
+})
+Require-Contract ($extract.Count -eq 1) 'expected one production extractor'
+$route = @($ast.EndBlock.Statements | Where-Object {
+    $_ -is [Management.Automation.Language.IfStatementAst]
+} | ForEach-Object { $_.Clauses } | Where-Object { $_.Item1.Extent.Text -ceq '$Mode -ceq ''Extract''' })
+Require-Contract ($route.Count -eq 1) 'expected one Extract mode branch'
+$dispatch = @($route[0].Item2.FindAll({
+    param($node) $node -is [Management.Automation.Language.CommandAst]
+}, $true) | ForEach-Object { $_.GetCommandName() })
+Require-Contract (($dispatch -join '|') -ceq 'Require|Extract-PinnedJust') 'Extract mode must call the checked production function'
+$commands = @($extract[0].Body.FindAll({
+    param($node) $node -is [Management.Automation.Language.CommandAst]
+}, $true) | ForEach-Object { $_.GetCommandName() })
+Require-Contract (($commands -join '|') -ceq 'Read-PinnedRegular|Join-Path|Get-Location|Where-Object|Require|Require|Require|Join-Path|Get-Location|Write-Output') 'unexpected command or publication fallback'
+$calls = @($extract[0].Body.FindAll({
+    param($node) $node -is [Management.Automation.Language.InvokeMemberExpressionAst]
+}, $true))
+$members = @($calls | ForEach-Object { $_.Member.Extent.Text })
+Require-Contract (($members -join '|') -ceq 'new|new|Open|new|ReadExactly|ReadByte|Dispose|ToLowerInvariant|ToHexString|HashData|Open|Write|Flush|Dispose|Dispose|Dispose') 'unexpected member call or publication fallback'
+$open = $calls[10]
+Require-Contract ($open.Static -and $open.Expression.Extent.Text -ceq '[IO.File]' -and $open.Arguments.Count -eq 4) 'write boundary is not the reviewed file API'
+Require-Contract ($open.Parent.Parent -is [Management.Automation.Language.AssignmentStatementAst] -and $open.Parent.Parent.Left.Extent.Text -ceq '$output') 'exclusive handle must bind the output writer'
+$writer = @($calls[11..13] | ForEach-Object { $_.Expression.Extent.Text })
+Require-Contract (($writer -join '|') -ceq '$output|$output|$output') 'write, flush and disposal must use the same handle'
+$gate = @($open.Arguments | ForEach-Object { $_.Extent.Text })
+Require-Contract (($gate -join '|') -ceq '(Join-Path (Get-Location).ProviderPath ''just.exe'')|[IO.FileMode]::CreateNew|[IO.FileAccess]::Write|[IO.FileShare]::None') 'expected one fixed output with exclusive no-replace creation'
+Write-Output 'PASS Windows ZIP publication source contract'
+`;
+    const result = Bun.spawnSync(
+      [
+        zipContractPwsh,
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        contract,
+      ],
+      {
+        env: {
+          ...process.env,
+          KELD_ZIP_CONTRACT_SOURCE: join(
+            import.meta.dir,
+            "ci_windows_just_unzip.ps1",
+          ),
+        },
+      },
+    );
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(result.stdout.toString().trim()).toBe(
+      "PASS Windows ZIP publication source contract",
+    );
+  },
+);
+
 test("Windows Nextest action and Unix combined action have exact complementary routes", () => {
   for (const mutation of [
     "condition",
