@@ -28,18 +28,62 @@ READER = "crates/reader/tests/source_scan.rs"
 
 
 class PlanTests(unittest.TestCase):
+    fixture_seed = None
+
+    @staticmethod
+    def fixture_environment():
+        clean = {name: value for name, value in os.environ.items()
+                 if not name.upper().startswith("GIT_")}
+        clean.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        return clean
+
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory(prefix="keld-plan-seed-")
+        cls.addClassCleanup(temporary.cleanup)
+        seed = cls()
+        seed.root = Path(temporary.name).resolve()
+        with mock.patch.dict(os.environ, cls.fixture_environment(), clear=True):
+            seed.prepare_repository()
+        cls.fixture_seed = seed
+        cls.addClassCleanup(setattr, cls, "fixture_seed", None)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="keld-plan-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         # Isolate all Git subprocesses, including those in the planner,
         # from calling hooks, configuration and repository-local variables.
-        clean = {name: value for name, value in os.environ.items()
-                 if not name.upper().startswith("GIT_")}
-        clean.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
-        environment = mock.patch.dict(os.environ, clean, clear=True)
+        environment = mock.patch.dict(os.environ, self.fixture_environment(), clear=True)
         environment.start()
         self.addCleanup(environment.stop)
+        seed = self.fixture_seed
+        if seed is None:
+            # Direct TestCase.run() callers still exercise real initialization.
+            self.prepare_repository()
+        else:
+            shutil.copytree(seed.root, self.root, dirs_exist_ok=True)
+            self.contract = copy.deepcopy(seed.contract)
+            self.base = seed.base
+        self.metadata = {"workspace_root": str(self.root), "workspace_members": [],
+                         "packages": [], "resolve": {"nodes": []}}
+        for name, kind, target, source in [
+            ("keld-owner", "lib", "keld_owner", GUARD),
+            ("keld-reader", "test", "source_scan", READER),
+            ("keld-consumer", "lib", "keld_consumer", "crates/consumer/src/lib.rs"),
+        ]:
+            self.metadata["workspace_members"].append(name)
+            self.metadata["packages"].append({"name": name, "id": name,
+                "manifest_path": str(self.root / "crates" / name.removeprefix("keld-") / "Cargo.toml"),
+                "targets": [{"name": target, "kind": [kind], "src_path": str(self.root / source), "test": True}]})
+            self.metadata["resolve"]["nodes"].append({"id": name, "deps": []})
+        self.router = {"rust": "true", "check_os": json.dumps(list(plan.PLATFORMS)),
+                       "packages": "keld-consumer keld-owner keld-reader",
+                       "ubuntu_packages": "keld-consumer keld-owner keld-reader",
+                       "gui": "true", "msrv": "true", "codeql_rust": "true",
+                       "local_contract": "v1", "local_default": "true"}
+
+    def prepare_repository(self):
         self.git("init", "-q", "--object-format=sha1")
         self.git("config", "maintenance.auto", "false")
         self.git("config", "commit.gpgsign", "false")
@@ -107,23 +151,25 @@ class PlanTests(unittest.TestCase):
         }
         self.write_contract()
         self.base = self.commit("base")
-        self.metadata = {"workspace_root": str(self.root), "workspace_members": [],
-                         "packages": [], "resolve": {"nodes": []}}
-        for name, kind, target, source in [
-            ("keld-owner", "lib", "keld_owner", GUARD),
-            ("keld-reader", "test", "source_scan", READER),
-            ("keld-consumer", "lib", "keld_consumer", "crates/consumer/src/lib.rs"),
-        ]:
-            self.metadata["workspace_members"].append(name)
-            self.metadata["packages"].append({"name": name, "id": name,
-                "manifest_path": str(self.root / "crates" / name.removeprefix("keld-") / "Cargo.toml"),
-                "targets": [{"name": target, "kind": [kind], "src_path": str(self.root / source), "test": True}]})
-            self.metadata["resolve"]["nodes"].append({"id": name, "deps": []})
-        self.router = {"rust": "true", "check_os": json.dumps(list(plan.PLATFORMS)),
-                       "packages": "keld-consumer keld-owner keld-reader",
-                       "ubuntu_packages": "keld-consumer keld-owner keld-reader",
-                       "gui": "true", "msrv": "true", "codeql_rust": "true",
-                       "local_contract": "v1", "local_default": "true"}
+
+    def test_fixture_copies_keep_git_and_contract_state_independent(self):
+        other = type(self)(self._testMethodName)
+        self.addCleanup(other.doCleanups)
+        other.setUp()
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(other.git("status", "--porcelain"), "")
+        self.assertEqual(self.base, other.base)
+        self.assertNotEqual(self.metadata["workspace_root"], other.metadata["workspace_root"])
+        original = copy.deepcopy(other.contract)
+        self.contract["known_inputs"].append("independent.txt")
+        self.write_contract()
+        self.write("README.md", "Independent fixture edit.\n")
+        self.assertNotEqual(self.commit("private edit"), self.base)
+        self.assertEqual(other.git("rev-parse", "HEAD"), other.base)
+        self.assertEqual(other.git("status", "--porcelain"), "")
+        self.assertEqual(other.contract, original)
+        self.assertEqual(self.fixture_seed.contract, original)
+        self.assertEqual(self.fixture_seed.git("rev-parse", "HEAD"), other.base)
 
     @staticmethod
     def unit(package, kind, name, platforms):
@@ -1045,7 +1091,9 @@ class GitFixtureIsolationTests(unittest.TestCase):
                         "GIT_CONFIG_GLOBAL": str(config), **local_overrides}):
                     result = unittest.TestResult()
                     name = "test_whole_file_selects_owner_and_raw_reader_without_reverse_consumer"
-                    PlanTests(name).run(result)
+                    fixture = PlanTests(name)
+                    fixture.fixture_seed = None
+                    fixture.run(result)
                     self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
                     self.assertEqual(result.testsRun, 1)
 

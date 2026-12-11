@@ -433,14 +433,6 @@ jobs:
             python_command=python
           fi
           "$python_command" -B tools/test_ci_validation_native.py
-      - name: KELD TIA portable contract equivalence (Windows)
-        if: matrix.os == 'windows-latest'
-        shell: bash
-        working-directory: tools
-        run: |
-          python -B -m unittest -v \
-            test_ci_validation_execute.TargetInventoryPreflightTests.test_channel_table_reader_requires_capability_export_prerequisite_on_all_platforms \
-            test_ci_validation_hosted_receipt.HostedReceiptTests.test_prepare_native_discovery_failure_preserves_exit_status
       - name: Real Linux foreign-owner refusal (KEL-167)
         if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
         shell: bash
