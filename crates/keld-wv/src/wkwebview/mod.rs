@@ -330,6 +330,597 @@ enum WkUserEvent {
     },
 }
 
+/// The actual main-thread application state. Tao delivers events to this
+/// owner; it does not own the state in its callback. The existing loop-return
+/// path consumes the state once. This refactor does not grant native Quit
+/// authority or change the approved application lifecycle.
+struct MacAppMainState {
+    main_thread: MainThreadMarker,
+    anchor: Option<WebviewId>,
+    ready_trigger: AppReadyTrigger,
+    events: Sender<AppWindowEvent>,
+    views: BTreeMap<u32, View>,
+    renderer_bridges: BTreeMap<u32, MacRendererBridge>,
+    next_id: u32,
+    terminal_requested: bool,
+    closing: Vec<u32>,
+    main_owner_failure: Option<WvError>,
+    resource_unproved: bool,
+    host_init_emitted: bool,
+}
+
+/// Borrowed service dependencies for one actual event turn. Native resources
+/// remain with their existing owners. No Tao callback or window pointer moves
+/// to another thread.
+struct MacAppTurnContext<'a, F> {
+    native_quit: &'a macos_termination::NativeQuitBridge,
+    startup: &'a Arc<Mutex<StartupTrace>>,
+    navigation_timed_out: &'a AtomicBool,
+    navigation_deadline: Instant,
+    terminal_intent: &'a AtomicBool,
+    fatal: &'a AtomicBool,
+    profile: &'a MacProfileOwner,
+    selected_resource: Option<&'a Arc<AdmittedWebAppSource>>,
+    media_seed_allow: bool,
+    renderer_endpoint: Option<&'a (std::sync::mpsc::SyncSender<RendererBridgeRequest>, u16)>,
+    resource_wake: &'a EventLoopProxy<WkUserEvent>,
+    service: &'a mut F,
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    lifecycle_probe:
+        &'a Option<std::rc::Rc<std::cell::RefCell<s1_resource_lifecycle::LifecycleProbe>>>,
+}
+
+impl MacAppMainState {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "preserves the existing UI event turn and its terminal ordering"
+    )]
+    fn drive_turn<F>(
+        &mut self,
+        event: Event<'_, WkUserEvent>,
+        target: &tao::event_loop::EventLoopWindowTarget<WkUserEvent>,
+        control_flow: &mut ControlFlow,
+        context: &mut MacAppTurnContext<'_, F>,
+    ) where
+        F: FnMut(
+            MainThreadMarker,
+            &mut dyn FnMut() -> Option<Retained<NSWindow>>,
+            &mut dyn FnMut(WebviewId) -> Option<Retained<NSWindow>>,
+            &mut dyn FnMut(&NSWindow) -> Result<(), WvError>,
+            bool,
+        ) -> Result<(bool, Option<Instant>), WvError>,
+    {
+        let main_thread = self.main_thread;
+        let anchor = self.anchor;
+        let ready_trigger = self.ready_trigger;
+        let native_quit = context.native_quit;
+        let startup_in_loop = context.startup;
+        let navigation_timed_out_in_loop = context.navigation_timed_out;
+        let navigation_deadline = context.navigation_deadline;
+        let terminal_intent_in_loop = context.terminal_intent;
+        let fatal_in_loop = context.fatal;
+        let profile = context.profile;
+        let selected_resource = context.selected_resource;
+        let media_seed_allow = context.media_seed_allow;
+        let renderer_endpoint = context.renderer_endpoint;
+        let resource_wake = context.resource_wake;
+        let service = &mut *context.service;
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let lifecycle_probe = context.lifecycle_probe;
+        if let Some(error) = native_quit.failure() {
+            self.main_owner_failure.get_or_insert(error);
+            fatal_in_loop.store(true, Ordering::Release);
+            self.terminal_requested = true;
+            destroy_renderer_bridges(&mut self.renderer_bridges);
+        }
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        if let Some(probe) = lifecycle_probe.as_ref()
+            && let Err(error) = probe.borrow_mut().before_event(&event, &self.views)
+        {
+            self.main_owner_failure.get_or_insert(error);
+            self.resource_unproved = true;
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
+        // Completion must remain consumable after Quit closes app dispatch.
+        // The view routes the nudge; only its exact custody cell can accept it.
+        let reader_completion_turn =
+            if let Event::UserEvent(WkUserEvent::ReaderTerminated(completion)) = &event {
+                if let Some(resource) = self
+                    .views
+                    .get(&completion.view.0)
+                    .and_then(|view| view.resource.as_ref())
+                {
+                    resource.handler.observe_reader_termination(completion);
+                }
+                true
+            } else {
+                false
+            };
+        // Native WebKit evaluation completions may retire the independent
+        // renderer owner AFTER the resource reader has joined. Revisit the
+        // existing pending releases on their actual completion nudge.
+        let retirement_progress_turn = reader_completion_turn
+            || matches!(
+                &event,
+                Event::UserEvent(WkUserEvent::RendererCustody | WkUserEvent::Renderer(_))
+            );
+        // The existing bridge accepts terminal intent before its proxy event.
+        // One terminal state closes renderer dispatch and Native main admission.
+        if terminal_intent_in_loop.load(Ordering::Acquire) {
+            self.terminal_requested = true;
+            destroy_renderer_bridges(&mut self.renderer_bridges);
+        }
+        if ready_trigger == AppReadyTrigger::HostInitialized
+            && !self.terminal_requested
+            && first_host_init_turn(&event, &mut self.host_init_emitted)
+        {
+            // The first-Init native timestamp must cover the full S1
+            // desktop observation. Taking it before capture would let a
+            // slow native sample falsely pass the existing 15s watchdog.
+            // Core can still be descheduled after the UI completed the
+            // capture, so record completion on the native owner before
+            // enqueuing DesktopObserved then HostInitialized.
+            // GH481 S1: first native screen and appearance sample happens
+            // at the genuine Init, before HostInitialized may publish raw
+            // Ready. No hidden window is allocated to obtain these facts.
+            let facts = match managed_windows::capture_desktop() {
+                Ok(facts) => Some(facts),
+                Err(error) => {
+                    eprintln!("KELD-CORE-049: first native desktop capture failed: {error}");
+                    None
+                }
+            };
+            let observed_at = Instant::now();
+            if self
+                .events
+                .send(AppWindowEvent::DesktopObserved { facts })
+                .is_err()
+                || self
+                    .events
+                    .send(AppWindowEvent::HostInitialized { observed_at })
+                    .is_err()
+            {
+                fatal_in_loop.store(true, Ordering::Release);
+                self.terminal_requested = true;
+                destroy_renderer_bridges(&mut self.renderer_bridges);
+            }
+        }
+        let terminal = is_terminal_app_event(&event) || self.terminal_requested;
+        let live_navigation = self.views.iter().any(|(id, view)| {
+            crate::engine::initial_renderer_pending(
+                view.registry_managed,
+                self.closing.contains(id),
+            )
+        });
+        if crate::navigation_deadline_expired(
+            navigation_finished(startup_in_loop),
+            live_navigation,
+            terminal,
+            Instant::now(),
+            navigation_deadline,
+        ) {
+            navigation_timed_out_in_loop.store(true, Ordering::Release);
+            self.terminal_requested = true;
+            destroy_renderer_bridges(&mut self.renderer_bridges);
+        }
+        if !self.terminal_requested || is_terminal_app_event(&event) {
+            match event {
+                Event::LoopDestroyed => {
+                    if !self.terminal_requested {
+                        fatal_in_loop.store(true, Ordering::Release);
+                    }
+                    self.terminal_requested = true;
+                    destroy_renderer_bridges(&mut self.renderer_bridges);
+                }
+                Event::UserEvent(WkUserEvent::App(AppWindowCommand::Quit)) => {
+                    self.terminal_requested = true;
+                    destroy_renderer_bridges(&mut self.renderer_bridges);
+                }
+                Event::UserEvent(WkUserEvent::App(AppWindowCommand::Fatal)) => {
+                    fatal_in_loop.store(true, Ordering::Release);
+                    self.terminal_requested = true;
+                    destroy_renderer_bridges(&mut self.renderer_bridges);
+                }
+                Event::UserEvent(WkUserEvent::App(command)) => {
+                    // Debug+feature-gated real-main-thread hostile fixture:
+                    // a test-controlled maximization request instead calls
+                    // AppKit's genuine `NSWindow.close()` (NOT Tao's
+                    // cancelable `performClose:` / AX red-button path).
+                    // Default/shipping builds compile out this injection,
+                    // and only the dedicated test host opts into it.
+                    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+                    let test_external_close =
+                        if let AppWindowCommand::SetMaximized { view, .. } = command {
+                            if std::env::var_os("KELD_T1B_UNEXPECTED_NATIVE_CLOSE").is_some() {
+                                if let Some(window) = self
+                                    .views
+                                    .get(&view.0)
+                                    .filter(|view| view.registry_managed)
+                                    .and_then(|view| view.webview.webview().window())
+                                {
+                                    window.close();
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                    #[cfg(not(all(feature = "profile-test-hooks", debug_assertions)))]
+                    let test_external_close = false;
+                    let native = managed_windows::NativeBuild {
+                        target,
+                        profile,
+                        startup: startup_in_loop,
+                        media_seed_allow,
+                        renderer_endpoint,
+                        resource_source: selected_resource,
+                        resource_wake: resource_wake.clone(),
+                        resource_events: Some(self.events.clone()),
+                    };
+                    if !test_external_close
+                        && let Err(error) = managed_windows::command(
+                            command,
+                            &native,
+                            &mut self.next_id,
+                            &mut self.views,
+                            &mut self.renderer_bridges,
+                            &self.events,
+                        )
+                    {
+                        self.main_owner_failure.get_or_insert(error);
+                        fatal_in_loop.store(true, Ordering::Release);
+                        self.terminal_requested = true;
+                    }
+                }
+                Event::UserEvent(
+                    WkUserEvent::RendererCustody
+                    | WkUserEvent::Renderer(RendererBridgeOutcome::ControlCapacity),
+                ) => {
+                    let mut failure = None;
+                    for (id, bridge) in &self.renderer_bridges {
+                        if let Some(view) = self.views.get(id) {
+                            if let Err(error) =
+                                bridge.service_original_calls(&view.webview.webview())
+                            {
+                                failure = Some(error);
+                                break;
+                            }
+                        } else {
+                            bridge.flush_controls();
+                        }
+                    }
+                    if let Some(error) = failure {
+                        self.main_owner_failure.get_or_insert(error);
+                        fatal_in_loop.store(true, Ordering::Release);
+                        self.terminal_requested = true;
+                        destroy_renderer_bridges(&mut self.renderer_bridges);
+                    }
+                }
+                Event::UserEvent(WkUserEvent::Renderer(outcome)) => {
+                    // Untargeted capacity notices have their own service
+                    // branch above. Preserve end-of-turn retirement checks
+                    // even if a future outcome has no specific view.
+                    let delivered = outcome.webview().and_then(|id| {
+                        self.renderer_bridges
+                            .get(&id.0)
+                            .zip(self.views.get(&id.0))
+                            .map(|(bridge, view)| {
+                                let native = view.webview.webview();
+                                bridge.deliver(&native, outcome)
+                            })
+                    });
+                    if delivered.is_some_and(|result| result.is_err()) {
+                        fatal_in_loop.store(true, Ordering::Release);
+                        self.terminal_requested = true;
+                        destroy_renderer_bridges(&mut self.renderer_bridges);
+                    }
+                }
+                Event::UserEvent(WkUserEvent::Resource(completion)) => {
+                    if let Some(resource) = self
+                        .views
+                        .get(&completion.view.0)
+                        .and_then(|view| view.resource.as_ref())
+                    {
+                        resource.handler.deliver(completion);
+                    }
+                    // A missing/destroyed view drops the owned charged
+                    // result; its RAII token releases only after payload
+                    // and worker completion actually leave the queue.
+                }
+                Event::WindowEvent {
+                    window_id,
+                    event: WindowEvent::CloseRequested,
+                    ..
+                } => {
+                    let requested: Vec<u32> = self
+                        .views
+                        .iter()
+                        .filter_map(|(id, view)| (view.window.id() == window_id).then_some(*id))
+                        .collect();
+                    let mut legacy_closed = false;
+                    for id in requested {
+                        if self
+                            .views
+                            .get(&id)
+                            .is_some_and(|view| view.registry_managed)
+                        {
+                            // Core owns the sole T1 teardown decision. A
+                            // late build may already have a DestroyWindow
+                            // queued after role retirement; dropping here
+                            // as well would race that legitimate command.
+                            let close = managed_windows::send(
+                                &self.events,
+                                AppWindowEvent::WindowCloseRequested {
+                                    view: WebviewId(id),
+                                },
+                            );
+                            if let Err(error) = close {
+                                self.main_owner_failure.get_or_insert(error);
+                                fatal_in_loop.store(true, Ordering::Release);
+                                self.terminal_requested = true;
+                            }
+                            continue;
+                        }
+                        legacy_closed = true;
+                        if let Some(bridge) = self.renderer_bridges.remove(&id) {
+                            bridge.destroy();
+                        }
+                        if anchor.is_some_and(|view| view.0 == id) {
+                            if !self.closing.contains(&id) {
+                                self.closing.push(id);
+                            }
+                        } else {
+                            self.views.remove(&id);
+                        }
+                    }
+                    if legacy_closed && self.views.is_empty() {
+                        let _ = self.events.send(AppWindowEvent::LastWindowClosed);
+                    }
+                }
+                Event::UserEvent(WkUserEvent::NativeQuitRequested) => {
+                    match native_quit.request_renderer_close(
+                        ready_trigger,
+                        navigation_finished(startup_in_loop),
+                        &self.views,
+                        &self.closing,
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) => eprintln!(
+                            "KELD-WV-004: native Quit retained; this window composition has no admitted renderer close route"
+                        ),
+                        Err(error) => {
+                            self.main_owner_failure.get_or_insert(error);
+                            fatal_in_loop.store(true, Ordering::Release);
+                            self.terminal_requested = true;
+                        }
+                    }
+                }
+                Event::WindowEvent {
+                    window_id,
+                    event: WindowEvent::Destroyed,
+                    ..
+                } => {
+                    // Tao 0.35.3 can report `windowWillClose:` as Destroyed
+                    // after an out-of-band NSWindow.close(), *without* a
+                    // preceding cancelable CloseRequested. Ordinary Keld
+                    // DestroyWindow removes the owned view from `views`
+                    // BEFORE its NSWindow drops, so that path is not here.
+                    // An observed Destroyed while this registry-managed
+                    // view is still present means physical release has
+                    // bypassed Core's close veto and T11 tombstone order.
+                    // No caller or renderer may fabricate a successful
+                    // Released reply or keep a ghost BrowserWindow alive.
+                    if let Some((id, _)) = self
+                        .views
+                        .iter()
+                        .find(|(_, view)| view.registry_managed && view.window.id() == window_id)
+                    {
+                        self.main_owner_failure.get_or_insert_with(|| {
+                            WvError::EventLoop(format!(
+                                "unexpected out-of-band native NSWindow close for registry view {id}; fail-closed Host shutdown instead of a ghost window or forged close veto"
+                            ))
+                        });
+                        fatal_in_loop.store(true, Ordering::Release);
+                        self.terminal_requested = true;
+                        destroy_renderer_bridges(&mut self.renderer_bridges);
+                    }
+                }
+                Event::WindowEvent {
+                    window_id,
+                    event:
+                        WindowEvent::Moved(_)
+                        | WindowEvent::Resized(_)
+                        | WindowEvent::Focused(_)
+                        | WindowEvent::ScaleFactorChanged { .. },
+                    ..
+                } => {
+                    for (id, view) in &self.views {
+                        if view.registry_managed
+                            && view.window.id() == window_id
+                            && let Err(error) =
+                                managed_windows::emit_state(&self.events, WebviewId(*id), view)
+                        {
+                            self.main_owner_failure.get_or_insert(error);
+                            fatal_in_loop.store(true, Ordering::Release);
+                            self.terminal_requested = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        if let Some(probe) = lifecycle_probe.as_ref()
+            && let Err(error) = probe.borrow_mut().after_turn(&self.views)
+        {
+            self.main_owner_failure.get_or_insert(error);
+            self.resource_unproved = true;
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
+        // Real completion drives release; the original absolute deadline
+        // supplies only a failure turn when the nudge/outcome is missing.
+        let reader_deadline_reached = managed_windows::resource_shutdown_deadline(&self.views)
+            .is_some_and(|deadline| Instant::now() >= deadline);
+        let renderer_deadline_reached =
+            pending_renderer_retirement_deadline(&self.views, &self.renderer_bridges)
+                .is_some_and(|deadline| Instant::now() >= deadline);
+        if !self.terminal_requested
+            && (retirement_progress_turn || reader_deadline_reached || renderer_deadline_reached)
+            && let Err(error) = managed_windows::finish_pending_releases(
+                &mut self.views,
+                &mut self.renderer_bridges,
+                &self.events,
+            )
+        {
+            self.main_owner_failure.get_or_insert(error);
+            self.resource_unproved = true;
+            fatal_in_loop.store(true, Ordering::Release);
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        if let Some(probe) = lifecycle_probe.as_ref()
+            && let Err(error) = probe.borrow_mut().after_turn(&self.views)
+        {
+            self.main_owner_failure.get_or_insert(error);
+            self.resource_unproved = true;
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
+        let stopping =
+            self.terminal_requested || anchor.is_some_and(|id| self.closing.contains(&id.0));
+        let (drained, owner_deadline) = match drive_main_presentation(
+            main_thread,
+            anchor,
+            &self.views,
+            &self.events,
+            service,
+            stopping,
+        ) {
+            Ok(progress) => progress,
+            Err(error) => {
+                self.main_owner_failure.get_or_insert(error);
+                fatal_in_loop.store(true, Ordering::Release);
+                *control_flow = ControlFlow::Exit;
+                return;
+            }
+        };
+        if drained && !self.closing.is_empty() {
+            for id in self.closing.drain(..) {
+                self.views.remove(&id);
+            }
+            if self.views.is_empty() {
+                let _ = self.events.send(AppWindowEvent::LastWindowClosed);
+            }
+        }
+        if self.terminal_requested && drained {
+            destroy_renderer_bridges(&mut self.renderer_bridges);
+            match managed_windows::release_all(
+                &mut self.views,
+                &mut self.renderer_bridges,
+                &self.events,
+            ) {
+                Ok(true) => {
+                    self.views.clear();
+                    *control_flow = ControlFlow::Exit;
+                }
+                Ok(false) => {
+                    let next_deadline = [
+                        managed_windows::resource_shutdown_deadline(&self.views),
+                        pending_renderer_retirement_deadline(&self.views, &self.renderer_bridges),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .min();
+                    *control_flow = next_deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+                }
+                Err(error) => {
+                    self.main_owner_failure.get_or_insert(error);
+                    self.resource_unproved = true;
+                    fatal_in_loop.store(true, Ordering::Release);
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            if let Some(probe) = lifecycle_probe.as_ref()
+                && let Err(error) = probe.borrow_mut().after_turn(&self.views)
+            {
+                self.main_owner_failure.get_or_insert(error);
+                self.resource_unproved = true;
+                *control_flow = ControlFlow::Exit;
+            }
+            return;
+        }
+        let navigation_wake = (!terminal
+            && !navigation_finished(startup_in_loop)
+            && self.views.iter().any(|(id, view)| {
+                crate::engine::initial_renderer_pending(
+                    view.registry_managed,
+                    self.closing.contains(id),
+                )
+            }))
+        .then_some(navigation_deadline);
+        let wake = [
+            navigation_wake,
+            owner_deadline,
+            managed_windows::resource_shutdown_deadline(&self.views),
+            pending_renderer_retirement_deadline(&self.views, &self.renderer_bridges),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        *control_flow = wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+    }
+}
+
+/// Use the same actual presentation and window resolvers for both the live
+/// event turn and the original post-loop custody drain. A result is the real
+/// service result, never an `AppKit` decision or a new terminal reservation.
+fn drive_main_presentation<F>(
+    main_thread: MainThreadMarker,
+    anchor: Option<WebviewId>,
+    views: &BTreeMap<u32, View>,
+    events: &Sender<AppWindowEvent>,
+    service: &mut F,
+    stopping: bool,
+) -> Result<(bool, Option<Instant>), WvError>
+where
+    F: FnMut(
+        MainThreadMarker,
+        &mut dyn FnMut() -> Option<Retained<NSWindow>>,
+        &mut dyn FnMut(WebviewId) -> Option<Retained<NSWindow>>,
+        &mut dyn FnMut(&NSWindow) -> Result<(), WvError>,
+        bool,
+    ) -> Result<(bool, Option<Instant>), WvError>,
+{
+    let mut resolve = || {
+        anchor
+            .and_then(|id| views.get(&id.0))
+            .and_then(|view| view.webview.webview().window())
+    };
+    let mut resolve_view = |id: WebviewId| {
+        views
+            .get(&id.0)
+            .and_then(|view| view.registry_managed.then_some(view))
+            .and_then(|view| view.webview.webview().window())
+    };
+    let mut request_close =
+        |window: &NSWindow| managed_windows::request_native_close(views, events, window, stopping);
+    service(
+        main_thread,
+        &mut resolve,
+        &mut resolve_view,
+        &mut request_close,
+        stopping,
+    )
+}
+
 /// The macOS [`WebEngine`] backend.
 ///
 /// Owns the tao event loop until [`WkWebViewEngine::run_until_closed`]
@@ -737,16 +1328,8 @@ impl WkWebViewEngine {
         let startup_in_loop = Arc::clone(&self.startup);
         let terminal_intent_in_loop = Arc::clone(&terminal_intent);
         let fatal_in_loop = Arc::clone(&fatal_outcome);
-        let mut views = std::mem::take(&mut self.views);
-        let mut renderer_bridges = std::mem::take(&mut self.renderer_bridges);
-        let mut terminal_requested = false;
-        let mut closing = Vec::new();
-        let mut main_owner_failure = None;
-        let mut resource_unproved = false;
-        let mut host_init_emitted = false;
         let profile = &self.profile;
         let selected_resource = self.original_resource.as_ref();
-        let next_id = &mut self.next_id;
         let media_seed_allow = self.profile_test_media_seed_allow;
         let renderer_endpoint = self.renderer_requests.clone();
         // Arm the host's external Init watchdog only after loop setup has succeeded.
@@ -762,447 +1345,53 @@ impl WkWebViewEngine {
         }
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         let lifecycle_probe = self.resource_lifecycle_probe.clone();
-        let code = event_loop.run_return(|event, target, control_flow| {
-            if let Some(error) = native_quit.failure() {
-                main_owner_failure.get_or_insert(error);
-                fatal_in_loop.store(true, Ordering::Release);
-                terminal_requested = true;
-                destroy_renderer_bridges(&mut renderer_bridges);
-            }
-            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-            if let Some(probe)=lifecycle_probe.as_ref()
-                && let Err(error)=probe.borrow_mut().before_event(&event, &views) {
-                    main_owner_failure.get_or_insert(error);
-                    resource_unproved = true;
-                    *control_flow = ControlFlow::Exit;
-                    return;
-            }
-            // Completion must remain consumable after Quit closes app dispatch.
-            // The view routes the nudge; only its exact custody cell can accept it.
-            let reader_completion_turn = if let Event::UserEvent(
-                WkUserEvent::ReaderTerminated(completion),
-            ) = &event {
-                if let Some(resource) = views.get(&completion.view.0)
-                    .and_then(|view| view.resource.as_ref()) {
-                    resource.handler.observe_reader_termination(completion);
-                }
-                true
-            } else {
-                false
-            };
-            // Native WebKit evaluation completions may retire the independent
-            // renderer owner AFTER the resource reader has joined. Revisit the
-            // existing pending releases on their actual completion nudge.
-            let retirement_progress_turn = reader_completion_turn
-                || matches!(
-                    &event,
-                    Event::UserEvent(WkUserEvent::RendererCustody | WkUserEvent::Renderer(_))
-                );
-            // The existing bridge accepts terminal intent before its proxy event.
-            // One terminal state closes renderer dispatch and Native main admission.
-            if terminal_intent_in_loop.load(Ordering::Acquire) {
-                terminal_requested = true;
-                destroy_renderer_bridges(&mut renderer_bridges);
-            }
-            if ready_trigger == AppReadyTrigger::HostInitialized
-                && !terminal_requested
-                && first_host_init_turn(&event, &mut host_init_emitted)
-            {
-                // The first-Init native timestamp must cover the full S1
-                // desktop observation. Taking it before capture would let a
-                // slow native sample falsely pass the existing 15s watchdog.
-                // Core can still be descheduled after the UI completed the
-                // capture, so record completion on the native owner before
-                // enqueuing DesktopObserved then HostInitialized.
-                // GH481 S1: first native screen and appearance sample happens
-                // at the genuine Init, before HostInitialized may publish raw
-                // Ready. No hidden window is allocated to obtain these facts.
-                let facts = match managed_windows::capture_desktop() {
-                    Ok(facts) => Some(facts),
-                    Err(error) => {
-                        eprintln!("KELD-CORE-049: first native desktop capture failed: {error}");
-                        None
-                    }
-                };
-                let observed_at = Instant::now();
-                if events.send(AppWindowEvent::DesktopObserved { facts }).is_err()
-                    || events.send(AppWindowEvent::HostInitialized { observed_at }).is_err()
-                {
-                    fatal_in_loop.store(true, Ordering::Release);
-                    terminal_requested = true;
-                    destroy_renderer_bridges(&mut renderer_bridges);
-                }
-            }
-            let terminal = is_terminal_app_event(&event) || terminal_requested;
-            let live_navigation = views.iter().any(|(id, view)| {
-                crate::engine::initial_renderer_pending(view.registry_managed, closing.contains(id))
-            });
-            if crate::navigation_deadline_expired(
-                navigation_finished(&startup_in_loop),
-                live_navigation,
-                terminal,
-                Instant::now(),
+        let mut main_owner = MacAppMainState {
+            main_thread,
+            anchor,
+            ready_trigger,
+            events,
+            views: std::mem::take(&mut self.views),
+            renderer_bridges: std::mem::take(&mut self.renderer_bridges),
+            next_id: self.next_id,
+            terminal_requested: false,
+            closing: Vec::new(),
+            main_owner_failure: None,
+            resource_unproved: false,
+            host_init_emitted: false,
+        };
+        let code = {
+            let mut turn = MacAppTurnContext {
+                native_quit: &native_quit,
+                startup: &startup_in_loop,
+                navigation_timed_out: &navigation_timed_out_in_loop,
                 navigation_deadline,
-            ) {
-                navigation_timed_out_in_loop.store(true, Ordering::Release);
-                terminal_requested = true;
-                destroy_renderer_bridges(&mut renderer_bridges);
-            }
-            if !terminal_requested || is_terminal_app_event(&event) {
-                match event {
-                    Event::LoopDestroyed => {
-                        if !terminal_requested {
-                            fatal_in_loop.store(true, Ordering::Release);
-                        }
-                        terminal_requested = true;
-                        destroy_renderer_bridges(&mut renderer_bridges);
-                    }
-                    Event::UserEvent(WkUserEvent::App(AppWindowCommand::Quit)) => {
-                        terminal_requested = true;
-                        destroy_renderer_bridges(&mut renderer_bridges);
-                    }
-                    Event::UserEvent(WkUserEvent::App(AppWindowCommand::Fatal)) => {
-                        fatal_in_loop.store(true, Ordering::Release);
-                        terminal_requested = true;
-                        destroy_renderer_bridges(&mut renderer_bridges);
-                    }
-                    Event::UserEvent(WkUserEvent::App(command)) => {
-                        // Debug+feature-gated real-main-thread hostile fixture:
-                        // a test-controlled maximization request instead calls
-                        // AppKit's genuine `NSWindow.close()` (NOT Tao's
-                        // cancelable `performClose:` / AX red-button path).
-                        // Default/shipping builds compile out this injection,
-                        // and only the dedicated test host opts into it.
-                        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-                        let test_external_close = if let AppWindowCommand::SetMaximized {
-                            view,
-                            ..
-                        } = command
-                        {
-                            if std::env::var_os("KELD_T1B_UNEXPECTED_NATIVE_CLOSE").is_some() {
-                                if let Some(window) = views
-                                    .get(&view.0)
-                                    .filter(|view| view.registry_managed)
-                                    .and_then(|view| view.webview.webview().window())
-                                {
-                                    window.close();
-                                    true
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        };
-                        #[cfg(not(all(feature = "profile-test-hooks", debug_assertions)))]
-                        let test_external_close = false;
-                        let native = managed_windows::NativeBuild {
-                            target,
-                            profile,
-                            startup: &startup_in_loop,
-                            media_seed_allow,
-                            renderer_endpoint: renderer_endpoint.as_ref(),
-                            resource_source: selected_resource,
-                            resource_wake: resource_wake.clone(),
-                            resource_events: Some(events.clone()),
-                        };
-                        if !test_external_close
-                            && let Err(error) = managed_windows::command(
-                                command,
-                                &native,
-                                next_id,
-                                &mut views,
-                                &mut renderer_bridges,
-                                &events,
-                            )
-                        {
-                            main_owner_failure.get_or_insert(error);
-                            fatal_in_loop.store(true, Ordering::Release);
-                            terminal_requested = true;
-                        }
-                    }
-                    Event::UserEvent(WkUserEvent::RendererCustody | WkUserEvent::Renderer(RendererBridgeOutcome::ControlCapacity)) => {
-                        let mut failure = None;
-                        for (id, bridge) in &renderer_bridges {
-                            if let Some(view) = views.get(id) {
-                                if let Err(error) = bridge.service_original_calls(&view.webview.webview()) {
-                                    failure = Some(error);
-                                    break;
-                                }
-                            } else {
-                                bridge.flush_controls();
-                            }
-                        }
-                        if let Some(error) = failure {
-                            main_owner_failure.get_or_insert(error);
-                            fatal_in_loop.store(true, Ordering::Release);
-                            terminal_requested = true;
-                            destroy_renderer_bridges(&mut renderer_bridges);
-                        }
-                    }
-                    Event::UserEvent(WkUserEvent::Renderer(outcome)) => {
-                        // Untargeted capacity notices have their own service
-                        // branch above. Preserve end-of-turn retirement checks
-                        // even if a future outcome has no specific view.
-                        let delivered = outcome.webview().and_then(|id| {
-                            renderer_bridges
-                                .get(&id.0)
-                                .zip(views.get(&id.0))
-                                .map(|(bridge, view)| {
-                                    let native = view.webview.webview();
-                                    bridge.deliver(&native, outcome)
-                                })
-                        });
-                        if delivered.is_some_and(|result| result.is_err()) {
-                            fatal_in_loop.store(true, Ordering::Release);
-                            terminal_requested = true;
-                            destroy_renderer_bridges(&mut renderer_bridges);
-                        }
-                    }
-                    Event::UserEvent(WkUserEvent::Resource(completion)) => {
-                        if let Some(resource) = views
-                            .get(&completion.view.0)
-                            .and_then(|view| view.resource.as_ref())
-                        {
-                            resource.handler.deliver(completion);
-                        }
-                        // A missing/destroyed view drops the owned charged
-                        // result; its RAII token releases only after payload
-                        // and worker completion actually leave the queue.
-                    }
-                    Event::WindowEvent {
-                        window_id,
-                        event: WindowEvent::CloseRequested,
-                        ..
-                    } => {
-                        let requested: Vec<u32> = views
-                            .iter()
-                            .filter_map(|(id, view)| (view.window.id() == window_id).then_some(*id))
-                            .collect();
-                        let mut legacy_closed = false;
-                        for id in requested {
-                            if views.get(&id).is_some_and(|view| view.registry_managed) {
-                                // Core owns the sole T1 teardown decision. A
-                                // late build may already have a DestroyWindow
-                                // queued after role retirement; dropping here
-                                // as well would race that legitimate command.
-                                let close = managed_windows::send(
-                                    &events,
-                                    AppWindowEvent::WindowCloseRequested {
-                                        view: WebviewId(id),
-                                    },
-                                );
-                                if let Err(error) = close {
-                                    main_owner_failure.get_or_insert(error);
-                                    fatal_in_loop.store(true, Ordering::Release);
-                                    terminal_requested = true;
-                                }
-                                continue;
-                            }
-                            legacy_closed = true;
-                            if let Some(bridge) = renderer_bridges.remove(&id) {
-                                bridge.destroy();
-                            }
-                            if anchor.is_some_and(|view| view.0 == id) {
-                                if !closing.contains(&id) {
-                                    closing.push(id);
-                                }
-                            } else {
-                                views.remove(&id);
-                            }
-                        }
-                        if legacy_closed && views.is_empty() {
-                            let _ = events.send(AppWindowEvent::LastWindowClosed);
-                        }
-                    }
-                    Event::UserEvent(WkUserEvent::NativeQuitRequested) => {
-                        match native_quit.request_renderer_close(
-                            ready_trigger,
-                            navigation_finished(&startup_in_loop),
-                            &views,
-                            &closing,
-                        ) {
-                            Ok(true) => {}
-                            Ok(false) => eprintln!(
-                                "KELD-WV-004: native Quit retained; this window composition has no admitted renderer close route"
-                            ),
-                            Err(error) => {
-                                main_owner_failure.get_or_insert(error);
-                                fatal_in_loop.store(true, Ordering::Release);
-                                terminal_requested = true;
-                            }
-                        }
-                    }
-                    Event::WindowEvent {
-                        window_id,
-                        event: WindowEvent::Destroyed,
-                        ..
-                    } => {
-                        // Tao 0.35.3 can report `windowWillClose:` as Destroyed
-                        // after an out-of-band NSWindow.close(), *without* a
-                        // preceding cancelable CloseRequested. Ordinary Keld
-                        // DestroyWindow removes the owned view from `views`
-                        // BEFORE its NSWindow drops, so that path is not here.
-                        // An observed Destroyed while this registry-managed
-                        // view is still present means physical release has
-                        // bypassed Core's close veto and T11 tombstone order.
-                        // No caller or renderer may fabricate a successful
-                        // Released reply or keep a ghost BrowserWindow alive.
-                        if let Some((id, _)) = views.iter().find(|(_, view)| {
-                            view.registry_managed && view.window.id() == window_id
-                        }) {
-                            main_owner_failure.get_or_insert_with(|| {
-                                WvError::EventLoop(format!(
-                                    "unexpected out-of-band native NSWindow close for registry view {id}; fail-closed Host shutdown instead of a ghost window or forged close veto"
-                                ))
-                            });
-                            fatal_in_loop.store(true, Ordering::Release);
-                            terminal_requested = true;
-                            destroy_renderer_bridges(&mut renderer_bridges);
-                        }
-                    }
-                    Event::WindowEvent {
-                        window_id,
-                        event:
-                            WindowEvent::Moved(_)
-                            | WindowEvent::Resized(_)
-                            | WindowEvent::Focused(_)
-                            | WindowEvent::ScaleFactorChanged { .. },
-                        ..
-                    } => {
-                        for (id, view) in &views {
-                            if view.registry_managed
-                                && view.window.id() == window_id
-                                && let Err(error) =
-                                    managed_windows::emit_state(&events, WebviewId(*id), view)
-                            {
-                                main_owner_failure.get_or_insert(error);
-                                fatal_in_loop.store(true, Ordering::Release);
-                                terminal_requested = true;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-            if let Some(probe)=lifecycle_probe.as_ref()
-                && let Err(error)=probe.borrow_mut().after_turn(&views) {
-                    main_owner_failure.get_or_insert(error);
-                    resource_unproved = true;
-                    *control_flow = ControlFlow::Exit;
-                    return;
-            }
-            // Real completion drives release; the original absolute deadline
-            // supplies only a failure turn when the nudge/outcome is missing.
-            let reader_deadline_reached = managed_windows::resource_shutdown_deadline(&views)
-                .is_some_and(|deadline| Instant::now() >= deadline);
-            let renderer_deadline_reached =
-                pending_renderer_retirement_deadline(&views, &renderer_bridges)
-                    .is_some_and(|deadline| Instant::now() >= deadline);
-            if !terminal_requested
-                && (retirement_progress_turn || reader_deadline_reached || renderer_deadline_reached)
-                && let Err(error) = managed_windows::finish_pending_releases(
-                    &mut views,
-                    &mut renderer_bridges,
-                    &events,
-                )
-            {
-                main_owner_failure.get_or_insert(error);
-                resource_unproved = true;
-                fatal_in_loop.store(true, Ordering::Release);
-                *control_flow = ControlFlow::Exit;
-                return;
-            }
-            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-            if let Some(probe)=lifecycle_probe.as_ref()
-                && let Err(error)=probe.borrow_mut().after_turn(&views) {
-                    main_owner_failure.get_or_insert(error);
-                    resource_unproved = true;
-                    *control_flow = ControlFlow::Exit;
-                    return;
-            }
-            let stopping = terminal_requested || anchor.is_some_and(|id| closing.contains(&id.0));
-            let (drained, owner_deadline) = {
-                let mut resolve = || {
-                    anchor
-                        .and_then(|id| views.get(&id.0))
-                        .and_then(|view| view.webview.webview().window())
-                };
-                let mut resolve_view = |id: WebviewId| {
-                    views
-                        .get(&id.0)
-                        .and_then(|view| view.registry_managed.then_some(view))
-                        .and_then(|view| view.webview.webview().window())
-                };
-                let mut request_close = |window: &NSWindow| {
-                    managed_windows::request_native_close(&views, &events, window, stopping)
-                };
-                match service(main_thread, &mut resolve, &mut resolve_view, &mut request_close, stopping) {
-                    Ok(progress) => progress,
-                    Err(error) => {
-                        main_owner_failure.get_or_insert(error);
-                        fatal_in_loop.store(true, Ordering::Release);
-                        *control_flow = ControlFlow::Exit;
-                        return;
-                    }
-                }
-            };
-            if drained && !closing.is_empty() {
-                for id in closing.drain(..) {
-                    views.remove(&id);
-                }
-                if views.is_empty() {
-                    let _ = events.send(AppWindowEvent::LastWindowClosed);
-                }
-            }
-            if terminal_requested && drained {
-                destroy_renderer_bridges(&mut renderer_bridges);
-                match managed_windows::release_all(&mut views, &mut renderer_bridges, &events) {
-                    Ok(true) => {
-                        views.clear();
-                        *control_flow = ControlFlow::Exit;
-                    }
-                    Ok(false) => {
-                        let next_deadline = [
-                            managed_windows::resource_shutdown_deadline(&views),
-                            pending_renderer_retirement_deadline(&views, &renderer_bridges),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .min();
-                        *control_flow = next_deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
-                    }
-                    Err(error) => {
-                        main_owner_failure.get_or_insert(error);
-                        resource_unproved = true;
-                        fatal_in_loop.store(true, Ordering::Release);
-                        *control_flow = ControlFlow::Exit;
-                    }
-                }
+                terminal_intent: &terminal_intent_in_loop,
+                fatal: &fatal_in_loop,
+                profile,
+                selected_resource,
+                media_seed_allow,
+                renderer_endpoint: renderer_endpoint.as_ref(),
+                resource_wake: &resource_wake,
+                service,
                 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-                if let Some(probe)=lifecycle_probe.as_ref()
-                    && let Err(error)=probe.borrow_mut().after_turn(&views) {
-                        main_owner_failure.get_or_insert(error);
-                        resource_unproved = true;
-                        *control_flow = ControlFlow::Exit;
-                }
-                return;
-            }
-            let navigation_wake = (!terminal
-                && !navigation_finished(&startup_in_loop)
-                && views.iter().any(|(id, view)| {
-                    crate::engine::initial_renderer_pending(
-                        view.registry_managed,
-                        closing.contains(id),
-                    )
-                }))
-            .then_some(navigation_deadline);
-            let wake=[navigation_wake,owner_deadline,managed_windows::resource_shutdown_deadline(&views),pending_renderer_retirement_deadline(&views, &renderer_bridges)].into_iter().flatten().min();
-            *control_flow = wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
-        });
+                lifecycle_probe: &lifecycle_probe,
+            };
+            event_loop.run_return(|event, target, control_flow| {
+                main_owner.drive_turn(event, target, control_flow, &mut turn);
+            })
+        };
+        // Reconcile the actual owner's allocator and resources at the original
+        // loop-return boundary. No new native disposition is selected here.
+        let MacAppMainState {
+            events,
+            mut views,
+            mut renderer_bridges,
+            next_id,
+            main_owner_failure,
+            resource_unproved,
+            ..
+        } = main_owner;
+        self.next_id = next_id;
         // Tao drops its stored callback on every return, including external
         // NSApp.run termination. The callback only borrowed these real owners.
         let mut tail_failure = main_owner_failure.or_else(|| native_quit.failure());
@@ -1212,29 +1401,7 @@ impl WkWebViewEngine {
         let mut drained = !resource_unproved;
         if drained
             && let Err(error) = crate::engine::drain_main_tail(
-                || {
-                    let mut resolve = || {
-                        anchor
-                            .and_then(|id| views.get(&id.0))
-                            .and_then(|view| view.webview.webview().window())
-                    };
-                    let mut resolve_view = |id: WebviewId| {
-                        views
-                            .get(&id.0)
-                            .and_then(|view| view.registry_managed.then_some(view))
-                            .and_then(|view| view.webview.webview().window())
-                    };
-                    let mut request_close = |window: &NSWindow| {
-                        managed_windows::request_native_close(&views, &events, window, true)
-                    };
-                    service(
-                        main_thread,
-                        &mut resolve,
-                        &mut resolve_view,
-                        &mut request_close,
-                        true,
-                    )
-                },
+                || drive_main_presentation(main_thread, anchor, &views, &events, service, true),
                 |deadline| macos_bridge::service_main_tail_before(main_thread, deadline),
             )
         {
