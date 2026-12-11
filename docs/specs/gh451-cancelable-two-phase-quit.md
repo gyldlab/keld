@@ -454,8 +454,8 @@ G0–G12 and applicable release/provenance gates remain separate.
 
 ### Q-8: Qualified native mechanism
 Current Cancel is the scoped safe baseline. Delayed AppKit reply remains unapproved for production.
-FACT: The [GH-1404 E-1 platform experiment](../engineering/gh451-native-owner-platform-evidence-20261211.md) passed with pinned Tao and Wry.
-It observed actual modal service, a native veto, same-window retention, pre-reply worker cleanup and natural exit.
+FACT: The [replacement GH-1404 E-1 experiment](../engineering/gh451-native-owner-platform-evidence-20261211.md) passed with pinned Tao and Wry.
+It observed modal service, native cancellation, same-window retention, pre-reply worker cleanup and natural exit.
 GH443/KEL-96 must adopt the actual KELD mechanism after owner review. The separate selected renderer scope is proposed in
 [GH-1404 native termination amendment](gh1404-macos-native-termination-amendment.md). No native activation is authorized.
 The full KELD resource, application decision and installed acceptance remain unproved.

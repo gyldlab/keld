@@ -1,0 +1,57 @@
+{
+  "case": "veto",
+  "state": "PASS",
+  "runner_signals": [],
+  "sender_results": [
+    {
+      "mode": "quit",
+      "exit": 0,
+      "stdout": "native_reply -128",
+      "stderr": ""
+    },
+    {
+      "mode": "quit",
+      "exit": 0,
+      "stdout": "native_reply 0",
+      "stderr": ""
+    }
+  ],
+  "executable_sha256": "a7b579a2cd59fa17e6071252119a8b330b3260244ebb6b17ae2a8b8b87317da7",
+  "source_sha256": {
+    "fixture.rs": "defc6b254c490d46ca03d48d69ac7ca832406957980eada2334779d08a481cc3",
+    "fixture.m": "ba9b005b31e77862eb1a2d545b521062e51343ab05f94f74534845414e409ebd",
+    "sender.m": "06c092a021092116232ba24a931f2eec69ea52501945d453f1ce54d3aaf83001",
+    "run.py": "d7ca44b9c7a24a4bbf2b69b3fd3a5b92946732351f424f876102120c328d14b1"
+  },
+  "pid": 45776,
+  "window": 4259,
+  "initial_census": {
+    "mode": "census",
+    "exit": 0,
+    "stdout": "[4259]",
+    "stderr": ""
+  },
+  "veto_census": {
+    "mode": "census",
+    "exit": 0,
+    "stdout": "[4259]",
+    "stderr": ""
+  },
+  "exit_code": 0,
+  "events": [
+    "ready_window 4259",
+    "native_request",
+    "modal_service",
+    "veto_window 4259",
+    "reply_no",
+    "veto_reply_returned",
+    "native_request",
+    "modal_service",
+    "owner_released",
+    "worker_joined",
+    "reply_yes",
+    "affirmative_reply_returned",
+    "loop_destroyed"
+  ],
+  "saved_sha256": "db178ce9d7acaed57e43388b837f11ff101130cb33fac852af1fd388ae70651b"
+}

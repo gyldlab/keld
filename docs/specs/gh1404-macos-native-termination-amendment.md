@@ -24,7 +24,7 @@ Windows and Linux native parity, new dependency version, or acceptance waiver.
 - FACT: #1432 `docs/engineering/gh451-conditional-quit-ipc-amendment.md@73628bc24d608e6f2783b7d0996d13de2d925e67` owns proposed selection, retained effects and the single lifecycle allocation. Do not independently allocate tags.
 - FACT: #1603 merged its proposal, not joint adoption of the native mechanism. The draft's Legacy exclusion remains until approved scope changes.
 - FACT: #1581 release restriction covers renderer-declared non-registry native Quit. Keep that restriction until this actual path qualifies.
-- FACT: [Platform evidence](../engineering/gh451-native-owner-platform-evidence-20261211.md) records the real deferred AppKit experiment. It does not qualify production.
+- FACT: [Platform evidence](../engineering/gh451-native-owner-platform-evidence-20261211.md) records a reproduced deferred AppKit experiment. It does not qualify production.
 
 ## 3. Acceptance criteria
 
@@ -92,7 +92,7 @@ Check a separate committed Exit as a distinct case. The vetoed native request mu
 
 ### D-1: Existing owner, not dependency rewrite
 
-FACT: E-1 observed deferred native termination with locked Tao and Wry.
+FACT: The replacement E-1 observed deferred termination with locked Tao and Wry.
 Propose its main-owner direction for integration review. Keep the existing Tao
 class, delegate, normal event dispatch and Wry owner. Do not start a nested
 application loop. Do not call into Tao while its callback locks are held.
@@ -185,10 +185,10 @@ production release or branch protection change. No duplicate lifecycle owner.
 ## 7. Test plan & evidence
 
 ### E-1: Actual platform mechanism
-- **Run:** Locked offline native example; independent native Quit and window observations.
-- **n:** Two passing V2 process runs, three native requests, two natural zero exits. One earlier failed V1 run retained.
+- **Run:** Replacement native fixture with locked release libraries. Independent native Quit and window observations.
+- **n:** Two passing replacement process runs, three native requests, two natural zero exits. Historical V1 and V2 artifacts are unavailable.
 - **Environment:** macOS 26.7.3 arm64; Tao 0.35.3; Wry 0.56.1; disposable local bundle.
-- **Limits:** [Evidence receipt](../engineering/gh451-native-owner-platform-evidence-20261211.md). Not actual KELD Host, application link or installer acceptance.
+- **Limits:** [Evidence receipt](../engineering/gh451-native-owner-platform-evidence-20261211.md). Not actual KELD Host, application link or installer acceptance. The replacement saves fixed bytes before affirmative reply, not between veto and retry.
 
 ### E-2: Integrated acceptance
 - **Run:** Existing owner conformance and canonical installed smoke, followed by existing package qualification.

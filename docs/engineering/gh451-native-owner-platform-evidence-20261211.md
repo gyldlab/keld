@@ -1,11 +1,13 @@
 # GH-451 Q-7/Q-8: actual AppKit deferred owner evidence
 
-Status: measured platform prerequisite, not approval or KELD product acceptance. Date: 2026-12-11.
+Status: measured replacement platform prerequisite, not approval or KELD product acceptance. Date: 2026-12-11.
 Parent review contract: #1432 `73628bc24d608e6f2783b7d0996d13de2d925e67`.
-GH-1472 isolated source tree: `7ce8cc6062b47a34d35188decbb8517f932275cb`.
+Historical isolated source tree (not retrievable): `7ce8cc6062b47a34d35188decbb8517f932275cb`.
 Related product branch: #1581 `e92f873ef871befede793acac58dab37791a2f14`.
 
-## Observed facts
+## Historical observations (not independently retrievable)
+
+The original report below is preserved for audit history. Its isolated tree was not retrievable. A scoped search did not recover the five listed artifacts. Do not use those hashes as verified qualification evidence. The replacement below supplies fresh observations and stable source and receipt paths.
 
 - FACT: macOS 26.7.3 (25G342), arm64. Tao 0.35.3 and Wry 0.56.1, existing locked dependency graph. No dependency or trust-store change.
 - FACT: One disposable, local ad-hoc signed app contains a real Tao window and Wry webview. A separate AppKit main-run-loop owner retains actual fixture document and worker custody.
@@ -22,7 +24,7 @@ Related product branch: #1581 `e92f873ef871befede793acac58dab37791a2f14`.
 - Published Tao 0.35.3 crate archive, SHA-256 `d1c93047acf68669466a34690ac58cca7010bd1b201e1ec86f1fd0a75d3dd4a9`. Matches current Cargo.lock. The five relevant installed macOS files match the archive. `app_state.rs` owns callback locks and loop exit. `event_loop.rs` owns NSApp.run/run_return. `app_delegate.rs` owns willTerminate. A separate main owner can complete a deferred request without changing this dependency in the isolated proof.
 - Context7 discovery used `/tauri-apps/tao` version 0.35.3 on 2026-12-11. The exact published archive and official Apple docs, not the discovery index, establish these facts.
 
-## Immutable evidence anchors
+## Historical evidence anchors (not retrievable)
 
 | Item | SHA-256 |
 |---|---|
@@ -31,6 +33,15 @@ Related product branch: #1581 `e92f873ef871befede793acac58dab37791a2f14`.
 | V2 runner | `df9fa0a4b17f416e643e9570be53667de5d21675ced1fbdadd07fe274ce09997` |
 | Clean result | `88c1b50bff32c2fa0c66afa93159722c1d92dbfbab226d05e2e8ecb68197d6a8` |
 | Veto/retry result | `36326f6f67b2f43d94eeca3dc4c707ee166ee917d72d4275b42a6c90250d9cbc` |
+
+## Replacement experiment (retrievable)
+
+- FACT: A fresh isolated fixture passed on macOS 26.7.3 (25G342), arm64. It used the locked Tao 0.35.3 and Wry 0.56.1 release libraries from GH-1472 `a696a41285f8f9dc106c949996daefc14344e3c2`.
+- FACT: The [fixture](evidence/gh451-native-owner-20261211/fixture.rs), [AppKit test adapter](evidence/gh451-native-owner-20261211/fixture.m), [external observer](evidence/gh451-native-owner-20261211/sender.m) and [runner](evidence/gh451-native-owner-20261211/run.py) are retained here. The [build receipt](evidence/gh451-native-owner-20261211/build-receipt.json) pins the source, linked inputs, signed executable and receipts. The [manifest](evidence/gh451-native-owner-20261211/SHA256SUMS) verifies all published evidence bytes. See the [reproduction procedure and limitations](evidence/gh451-native-owner-20261211/README.md).
+- FACT: [Clean result](evidence/gh451-native-owner-20261211/run-01/clean/result.json) and [veto/retry result](evidence/gh451-native-owner-20261211/run-01/veto/result.json) passed. The separate observer received native replies 0, -128, and 0. Its WindowServer census retained the same window after veto. Both children exited naturally with code 0. Neither run needed a runner signal.
+- FACT: Both runs recorded modal service. The fixture dropped its Tao window and Wry view, saved fixed document bytes, and joined the worker before the affirmative reply. The saved file was absent after veto and before retry. This does not prove a real document save between requests, physical compositor teardown before reply, or KELD product cleanup.
+- FACT: The signed bundle and observer passed strict signature verification. Both exact binaries are retained privately. The signed fixture contains local build paths, so it is not published. Reviewers can retrieve and rebuild the committed sources and verify the retained text receipts. A fresh build need not match the recorded binary hash.
+- The historical V1 failure is not recovered. The replacement used a new fixture and runner. Do not transfer historical evidence or approval to it.
 
 ## Scope and remaining decisions
 
