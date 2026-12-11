@@ -80,18 +80,19 @@ export function isUnsupportedMemberError(
   value: unknown,
 ): value is UnsupportedMemberError {
   if (!(value instanceof Error)) return false;
-  const { code, kind, member, ticket } = value as Error & {
+  const { code, member, ticket } = value as Error & {
     code?: unknown;
-    kind?: unknown;
     member?: unknown;
     ticket?: unknown;
   };
-  return (
-    code === UNSUPPORTED_MEMBER_CODE &&
-    isUnsupportedKind(kind) &&
-    typeof member === "string" &&
-    isTrackingIssue(ticket)
-  );
+  if (
+    code !== UNSUPPORTED_MEMBER_CODE ||
+    typeof member !== "string" ||
+    !isTrackingIssue(ticket)
+  )
+    return false;
+  const { kind } = value as Error & { kind?: unknown };
+  return isUnsupportedKind(kind);
 }
 
 /** Throws the refusal for a synchronous member, a property read or a constructor. */

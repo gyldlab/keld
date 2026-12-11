@@ -1,8 +1,10 @@
 /** Standalone lifetime regression; no link attachment or heap-byte/native claim. */
 import { WindowSource, type WindowSnapshot } from "./window-source.ts";
 import { encodeWindowEvent } from "./window-codec.ts";
-import { isCallError, linkError } from "../../kipc/src/transport.ts";
-import { heapStats } from "bun:jsc";
+import { isCallError, linkError } from "@keld/kipc";
+import { heapStats, releaseWeakRefs } from "bun:jsc";
+import * as jscDiagnostics from "bun:jsc";
+import { writeFileSync } from "node:fs";
 
 function requireFact(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -38,13 +40,34 @@ function nextJob<T>(run: () => T): Promise<T> {
     }),
   );
 }
-async function observeAfterOneCollection<T>(observe: () => T): Promise<T> {
+async function observeAfterOneCollection<T>(
+  observe: () => T,
+  diagnostic?: string,
+): Promise<T> {
   // Cross one completed idle scheduler job after the graph-changing job has
   // returned. The collector's own job neither receives a graph nor observes
   // WeakRefs before the one explicit collection.
   await nextJob(() => undefined);
   return nextJob(() => {
-    Bun.gc(true);
+    if (diagnostic) {
+      // Opt-in diagnosis replaces this one collection; it never retries the
+      // zero oracle. Capture native roots before deref() itself keeps them alive.
+      releaseWeakRefs();
+      // This pinned-runtime diagnostic is not declared by bun-types 1.4.0.
+      const capture: unknown = Reflect.get(
+        jscDiagnostics,
+        "generateHeapSnapshotForDebugging",
+      );
+      requireFact(typeof capture === "function", "heap diagnostic unavailable");
+      const heap: unknown = Reflect.apply(capture, undefined, []);
+      writeFileSync(
+        diagnostic.slice("--heap-snapshot=".length),
+        JSON.stringify(heap),
+        { flag: "wx", mode: 0o600 },
+      );
+    } else {
+      Bun.gc(true);
+    }
     return observe();
   });
 }
@@ -66,6 +89,20 @@ const historyMode = /^history:(0|1|1024):(retire|retain)$/.exec(
   process.argv[2]!,
 );
 if (historyMode) {
+  const oneShot = process.execArgv.includes("--eval");
+  if (oneShot)
+    requireFact(
+      Object.keys(process.env).every((name) => !name.startsWith("BUN_JSC_")),
+      "Source collection realm has an unqualified JSC override",
+    );
+  const diagnostic = process.argv[7];
+  requireFact(
+    process.argv.length <= 8 &&
+      (diagnostic === undefined ||
+        (diagnostic.startsWith("--heap-snapshot=") &&
+          diagnostic.length > "--heap-snapshot=".length)),
+    "unrecognized Source GC diagnostic option",
+  );
   const count = Number(historyMode[1]);
   const retaining = historyMode[2] === "retain";
   const roots = (() => {
@@ -103,7 +140,12 @@ if (historyMode) {
       tracked.push(track(value));
       if (retaining) held.push(value);
       roots.source.dispatch(terminal);
+      requireFact(
+        roots.source.get(window) === undefined,
+        "Destroyed must sever its Source snapshot synchronously before collection",
+      );
     }
+    requireFact(roots.source.all().length === 0, "live Source snapshot census");
   });
   const settled = await observeAfterOneCollection(() => {
     const stats = heapStats();
@@ -114,12 +156,13 @@ if (historyMode) {
       snapshotsVisible: roots.source.all().length,
       sharedCallbackAlive: roots.weak.deref() !== undefined,
     };
-  });
+  }, diagnostic);
   console.log(
     JSON.stringify({
       runtime,
       history: count,
       retaining,
+      collectionRealm: oneShot ? "one-shot" : "file",
       live: 0,
       pending: 0,
       facts: 0,
@@ -217,6 +260,12 @@ if (historyMode) {
   process.exit(0);
 }
 
+// The direct-file control measures the first collection, independently of
+// the compiler-instrumented semantic role and the one-shot history oracle.
+const firstGc = /^first-gc:((?:[0-9a-f]{2})+)$/.exec(process.argv[2]!);
+if (!firstGc || process.argv.length !== 7)
+  throw new Error("unknown Source history mode");
+
 // The Source owns one application callback that captures an external object.
 // A live Source must retain it, but a terminated Source still held by the
 // LifecycleLink must sever this capture after all prior records drain.
@@ -240,9 +289,7 @@ const refs: Array<readonly WeakRef<object>[]> = [];
 await nextJob(() => {
   // The parent supplies the Rust-owned event-created vector, without a second
   // window decoder or a replacement for the actual source implementation.
-  const fact = source.decode(
-    Uint8Array.from(Buffer.from(process.argv[2]!, "hex")),
-  );
+  const fact = source.decode(Uint8Array.from(Buffer.from(firstGc[1]!, "hex")));
   requireFact(
     fact.variant === "Created" &&
       fact.window.id === 7 &&
