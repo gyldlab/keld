@@ -79,9 +79,10 @@ slot before any effect. Lost or mismatched Bind stays unavailable; do
 not blindly rebind, reconnect or downgrade to forceful Quit. A late
 exact Bound may activate only after qualified control-slot proof.
 The current pinned KEL-96 draft #1603 AC-7 refuses selected-but-unbound
-Quit, including zero-window Quit. Its D-1 expressly forbids replay of the
-refused automatic last-window intent after Bind settles. Preserve that
-contract unless its owners adopt an exact amendment.
+Quit, including zero-window Quit. AC-7 requires the no-replay observation
+after Bind settles. D-1 requires the unavailable disposition before Destroy
+returns and prohibits waiting for Bind. Preserve that contract unless its
+owners adopt an exact amendment.
 
 Proposed explicit-call refinement for joint Q-1/Q-3 review: after Ready,
 while a single Bind is still in flight, preserve one pending explicit
