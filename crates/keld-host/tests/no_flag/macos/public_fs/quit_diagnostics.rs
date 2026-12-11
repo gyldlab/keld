@@ -3,6 +3,7 @@ use super::observer::Observation;
 use crate::support::EVENT_DEADLINE;
 use crate::support::control::wait_child_output_observing;
 use std::any::Any;
+use std::fmt;
 use std::io::{self, Write as _};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::process::{Child, Output};
@@ -11,7 +12,8 @@ use std::time::Duration;
 
 /// The observer's independent release makes `/quit` eligible; it cannot prove
 /// the real Bun request was received. Snapshot its existing 0/1/2 receipt while
-/// the host remains live, before the wait owner's forced-child cleanup on panic.
+/// polling has not reported exit. This does not prove the Host was still alive
+/// when the observer value was sampled.
 /// The original native host exit/output deadline and panic remain unchanged.
 pub(super) fn wait(
     host: Child,
@@ -35,10 +37,11 @@ fn wait_with_deadline(
     independent_release_sent: bool,
     deadline: Duration,
 ) -> Output {
-    let mut stage_while_host_live = observation.quit_progress.load(Ordering::Acquire);
+    let mut stage_without_observed_exit = None;
     match catch_unwind(AssertUnwindSafe(|| {
         wait_child_output_observing(host, deadline, || {
-            stage_while_host_live = observation.quit_progress.load(Ordering::Acquire);
+            let stage = observation.quit_progress.load(Ordering::Acquire);
+            stage_without_observed_exit = Some(stage);
         })
     })) {
         Ok(output) => output,
@@ -49,9 +52,21 @@ fn wait_with_deadline(
             resume_after_report(original, || {
                 writeln!(
                     io::stderr().lock(),
-                    "KELD_KEL140_PUBLIC_QUIT_PHASE launch={launch} independent_release_sent={independent_release_sent} observer_stage_while_host_live={stage_while_host_live}"
+                    "KELD_KEL140_PUBLIC_QUIT_PHASE launch={launch} independent_release_sent={independent_release_sent} observer_stage_without_observed_exit={}",
+                    ObservedStage(stage_without_observed_exit)
                 )
             });
+        }
+    }
+}
+
+struct ObservedStage(Option<u8>);
+
+impl fmt::Display for ObservedStage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(stage) => fmt::Display::fmt(&stage, formatter),
+            None => formatter.write_str("unobserved"),
         }
     }
 }
@@ -67,7 +82,7 @@ fn resume_after_report(
 
 #[cfg(test)]
 mod tests {
-    use super::{Observation, resume_after_report, wait_with_deadline};
+    use super::{Observation, ObservedStage, resume_after_report, wait_with_deadline};
     use crate::support::EVENT_DEADLINE;
     use crate::support::control::wait_child_output;
     use crate::support::process::process_exists;
@@ -82,6 +97,14 @@ mod tests {
     const CHILD_STAGE: &str = "KELD_KEL140_DIAGNOSTIC_STAGE";
     const CHILD_SELECTOR: &str =
         "public_fs::quit_diagnostics::tests::native_parked_public_quit_child";
+
+    #[test]
+    fn quit_stage_diagnostic_distinguishes_unobserved_from_zero() {
+        assert_eq!(ObservedStage(None).to_string(), "unobserved");
+        for stage in [0, 1, 2] {
+            assert_eq!(ObservedStage(Some(stage)).to_string(), stage.to_string());
+        }
+    }
 
     #[test]
     fn diagnostic_write_failure_preserves_original_panic() {
@@ -126,7 +149,7 @@ mod tests {
                 "one phase witness at {stage}"
             );
             let expected = format!(
-                "KELD_KEL140_PUBLIC_QUIT_PHASE launch=7 independent_release_sent={} observer_stage_while_host_live={stage}",
+                "KELD_KEL140_PUBLIC_QUIT_PHASE launch=7 independent_release_sent={} observer_stage_without_observed_exit={stage}",
                 stage == 2
             );
             assert!(
