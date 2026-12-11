@@ -269,6 +269,7 @@ def observe_completed_pr(root: Path, evidence: Path) -> dict:
     expected = ordinary_commands(plan, route)
     observed = {}
     differences = []
+    expects_receipts = None
     for job in jobs:
         name = re.fullmatch(r"clippy \+ test \(([^)]+)\)", job["name"])
         if not name or job["conclusion"] == "skipped":
@@ -283,10 +284,9 @@ def observe_completed_pr(root: Path, evidence: Path) -> dict:
             raise ValueError("ordinary job checkout differs from router checkout")
         # Historical runs retain the old summary-only interpretation. A new
         # record must be complete and agree with the actual observed plan.
-        workflow = root / ".github/workflows/ci.yml"
-        expects_receipts = (workflow.is_file() and
-                            "tools/ci_validation_hosted_receipt.py begin" in
-                            workflow.read_text(encoding="utf-8"))
+        if expects_receipts is None:
+            workflow = planner._git(root, "show", tested + ":.github/workflows/ci.yml")
+            expects_receipts = b"tools/ci_validation_hosted_receipt.py begin" in workflow
         if expects_receipts or any(line.startswith(fresh.LOG_PREFIX + " ") for line in lines):
             recorded = receipt_observation(lines, run, plan, route, platform,
                                            expected.get(platform, []))

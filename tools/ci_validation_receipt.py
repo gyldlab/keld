@@ -9,11 +9,16 @@ ignored tests, and successful retries are deliberately outside this contract.
 """
 
 import argparse
+from collections.abc import Iterable
+from contextlib import suppress
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 SCHEMA = "keld.ci-validation-outcomes/v1"
@@ -362,6 +367,69 @@ def reconcile_details(inventory, junit_text, exit_code, allow_empty=False):
     return data, inventory, result
 
 
+
+def _try_exclusive_rename(source: Path, destination: Path) -> bool:
+    """Return false only when the native no-replace move is unavailable."""
+    linux = sys.platform.startswith("linux")
+    if not linux and sys.platform != "darwin":
+        return False
+    try:
+        import ctypes
+    except ImportError:
+        return False
+    libc = ctypes.CDLL(None, use_errno=True)
+    old, new = os.fsencode(source), os.fsencode(destination)
+    # ctypes strings otherwise silently stop at an embedded NUL.
+    if b"\0" in old or b"\0" in new:
+        raise ValueError("embedded null byte")
+    if linux:
+        rename = getattr(libc, "renameat2", None)
+        if rename is None:
+            return False
+        rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        args = (-100, old, -100, new, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    else:
+        rename = getattr(libc, "renamex_np", None)
+        if rename is None:
+            return False
+        rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        args = (old, new, 0x00000004)  # RENAME_EXCL
+    rename.restype = ctypes.c_int
+    if rename(*args) == 0:
+        return True
+    code = ctypes.get_errno() or errno.EIO
+    # Linux also reports unsupported flags as EINVAL. The sole flag is valid
+    # here and the caller supplies a freshly staged file on the same volume.
+    if code in {errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP} or (linux and code == errno.EINVAL):
+        return False
+    raise OSError(code, os.strerror(code), source, None, destination)
+
+
+def _publish_closed_file(staged: Path, path: Path) -> None:
+    if os.name == "nt":
+        # Windows os.rename already refuses an existing destination.
+        os.rename(staged, path)
+    elif not _try_exclusive_rename(staged, path):
+        # Older kernels and other POSIX filesystems can still publish with
+        # a hard link. If the volume supports neither, propagate failure.
+        os.link(staged, path)
+
+
+def write_text_no_replace(path: Path, chunks: Iterable[str]) -> None:
+    """Publish a closed UTF-8 record without replacing earlier evidence."""
+    sibling = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                         dir=path.parent, prefix=".ci-json-", delete=False) as stream:
+            sibling = Path(stream.name)
+            stream.writelines(chunks)
+        _publish_closed_file(sibling, path)
+    finally:
+        if sibling is not None:
+            with suppress(OSError):
+                sibling.unlink()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -374,10 +442,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         result = reconcile(args.inventory.read_bytes(), args.junit.read_bytes(), args.exit_code, args.allow_empty)
-        # A fresh invocation needs a fresh destination. Never overwrite earlier
-        # evidence and make its absence/success ambiguous to a later reader.
-        with args.output.open("x", encoding="utf-8", newline="\n") as output:
-            output.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+        # Retain the standalone command's exclusive create mode and umask;
+        # expose the final path only after the staged report has closed.
+        with tempfile.TemporaryDirectory(prefix=".ci-json-", dir=args.output.parent) as temporary:
+            staged = Path(temporary) / "outcome.json"
+            with staged.open("x", encoding="utf-8", newline="\n") as output:
+                output.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+            _publish_closed_file(staged, args.output)
         print(json.dumps({"schema": SCHEMA, "counts": result["counts"]}, sort_keys=True))
         return 0
     except (OSError, ValueError, TypeError, UnicodeError) as error:

@@ -53,12 +53,16 @@ class QualificationTests(unittest.TestCase):
         return {"commit": self.git("rev-parse", "HEAD"),
                 "committed_tree": self.git("rev-parse", "HEAD^{tree}"), "dirty": False}
 
-    def bundle(self, label, *, lib=False, case="alpha", identity=None, platform="linux", serial=False):
+    def bundle(self, label, *, lib=False, case="alpha", identity=None, platform="linux",
+               serial=False, specs=None, target_args=None, allow_empty=False):
         directory = self.root / label
         directory.mkdir()
-        specs = [("fixture", "fixture", "lib", case)]
-        if not lib:
-            specs.append(("fixture::extra", "extra", "test", "beta"))
+        if specs is None:
+            specs = [("fixture", "fixture", "lib", case)]
+            if not lib:
+                specs.append(("fixture::extra", "extra", "test", "beta"))
+        if target_args is None:
+            target_args = ["--lib"] if lib else []
         inventory = {"rust-build-meta": {}, "test-count": len(specs), "rust-suites": {}}
         junit = ET.Element("testsuites", tests=str(len(specs)), errors="0", failures="0")
         for binary, name, kind, test in specs:
@@ -73,23 +77,60 @@ class QualificationTests(unittest.TestCase):
         (directory / "junit.xml").write_bytes(ET.tostring(junit))
         (directory / "reporting.toml").write_text("fixture", encoding="utf-8")
         args = ["--profile", "ci", "--tool-config-file", "keld-ci:" + str(directory / "reporting.toml"),
-                "--locked", "-p", "fixture"] + (["--lib"] if lib else [])
+                "--locked", "-p", "fixture", *target_args]
         invocation = {
             "candidate": identity or self.identity, "platform": {"os": platform},
             "nextest": "fixture-version", "rustc": "fixture-version", "python": "fixture-version",
-            "profile": "ci", "adapter_sha256": {}, "allow_empty": False,
+            "profile": "ci", "adapter_sha256": {}, "allow_empty": allow_empty,
             "list_command": ["cargo", "nextest", "list", *args, "--message-format", "json"],
             "run_command": ["cargo", "nextest", "run", *args,
                             *(["--test-threads", "1", "--retries", "0", "--status-level", "pass"]
-                              if serial else []), "--no-tests=fail"],
+                              if serial else []),
+                            "--no-tests=pass" if allow_empty else "--no-tests=fail"],
         }
         receipt = {"schema": native.SCHEMA, "invocation": invocation, "native_exit_code": 0,
-                   "outcomes": outcomes.reconcile(inventory, ET.tostring(junit), 0),
+                   "outcomes": outcomes.reconcile(inventory, ET.tostring(junit), 0,
+                                                  allow_empty=allow_empty),
                    "artifacts": {name: native.digest(directory / name)
                                  for name in ("inventory.json", "junit.xml", "reporting.toml")},
                    "seconds": {}, "reuse": {"admissible": False}}
         native.write_json(directory / "receipt.json", receipt)
         return directory
+
+    def test_specific_target_observation_matches_native_suite(self):
+        for label, arguments, suite in (
+                ("library", ["--lib"], ("fixture", "renamed_lib", "lib", "alpha")),
+                ("test", ["--test", "extra"], ("fixture::extra", "extra", "test", "beta"))):
+            with self.subTest(label=label):
+                directory = self.bundle(label, specs=[suite], target_args=arguments)
+                observed = qualify.observation(self.root, directory)
+                self.assertEqual(observed["inventory"]["suites"], {(suite[0], suite[2], suite[1])})
+
+    def test_explicit_zero_suite_whole_package_is_advisory(self):
+        directory = self.bundle("empty", specs=[], allow_empty=True)
+        observed = qualify.observation(self.root, directory)
+        self.assertEqual(observed["inventory"], {"suites": set(), "selected": set(), "ignored": set()})
+        self.assertEqual(observed["receipt"]["outcomes"]["counts"]["passed"], 0)
+        comparison = qualify.input_comparison(self.root, directory, directory)
+        self.assertFalse(comparison["required_check_authority"])
+        self.assertFalse(comparison["reuse"]["admissible"])
+
+    def test_ordinary_observation_verifies_the_same_receipt_snapshot(self):
+        directory = self.bundle("same-snapshot")
+        receipt_path = directory / "receipt.json"
+        expected_receipt = qualify.read_json(receipt_path)
+        original = Path.read_bytes
+        reads = []
+
+        def counted(path):
+            if path == receipt_path:
+                reads.append(path)
+            return original(path)
+
+        with mock.patch.object(Path, "read_bytes", counted):
+            result = qualify.observation(self.root, directory)
+        self.assertEqual(reads, [receipt_path])
+        self.assertEqual(result["receipt"], expected_receipt)
 
     @staticmethod
     def archive_fixture(directory, receipt):

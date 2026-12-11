@@ -1,12 +1,16 @@
 """Independent inventory/outcome contract cases for one Nextest invocation."""
 
 import copy
+import errno
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 import ci_validation_receipt as receipt
@@ -364,8 +368,15 @@ class CommandTests(unittest.TestCase):
             root = Path(directory)
             result = self.invoke(root)
             self.assertEqual(result.returncode, 0, result.stderr)
-            outcome = json.loads((root / "outcome.json").read_text())
+            output = root / "outcome.json"
+            data = output.read_bytes()
+            outcome = json.loads(data)
             self.assertEqual(ids(outcome["passed"]), [("fixture", "alpha"), ("fixture", "beta")])
+            self.assertEqual(data, (json.dumps(outcome, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+            with (root / "mode-reference.json").open("x", encoding="utf-8") as reference:
+                reference_mode = stat.S_IMODE(os.fstat(reference.fileno()).st_mode)
+            self.assertEqual(stat.S_IMODE(output.stat().st_mode), reference_mode)
+            self.assertEqual(list(root.glob(".ci-json-*")), [])
 
     def test_real_cli_failure_emits_no_success_file(self):
         for code, xml in ((7, JUNIT), (0, "<invalid>")):
@@ -414,6 +425,7 @@ class CommandTests(unittest.TestCase):
             result = self.invoke(root)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(output.read_text(), "owned earlier evidence\n")
+            self.assertEqual(list(root.glob(".ci-json-*")), [])
             missing = subprocess.run([
                 sys.executable, str(Path(receipt.__file__).resolve()), "verify",
                 "--inventory", str(root / "absent.json"), "--junit", str(root / "junit.xml"),
@@ -421,6 +433,76 @@ class CommandTests(unittest.TestCase):
             ], capture_output=True, text=True)
             self.assertNotEqual(missing.returncode, 0)
             self.assertFalse((root / "new.json").exists())
+
+
+
+class OrdinaryPublicationTests(unittest.TestCase):
+    def test_publishes_exact_complete_text_without_replacement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report-ä.json"
+            receipt.write_text_no_replace(path, iter(("first ", "ä\n")))
+            original = "first ä\n".encode("utf-8")
+            self.assertEqual(path.read_bytes(), original)
+            with self.assertRaises(FileExistsError):
+                receipt.write_text_no_replace(path, iter(("second\n",)))
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_stream_failure_leaves_no_final_or_temporary_file(self):
+        def chunks():
+            yield "partial "
+            raise OSError(errno.EIO, "interrupted write")
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            with self.assertRaisesRegex(OSError, "interrupted write"):
+                receipt.write_text_no_replace(path, chunks())
+            self.assertEqual(list(path.parent.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX publication backend")
+    def test_unavailable_native_move_uses_only_complete_hard_link(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            original_link = os.link
+
+            def publish(temporary, destination):
+                self.assertEqual(temporary.parent, path.parent)
+                self.assertEqual(temporary.read_bytes(), b"complete\n")
+                self.assertFalse(destination.exists())
+                original_link(temporary, destination)
+
+            with (patch.object(receipt, "_try_exclusive_rename", return_value=False) as rename,
+                  patch.object(receipt.os, "link", side_effect=publish) as link):
+                receipt.write_text_no_replace(path, iter(("complete", "\n")))
+            rename.assert_called_once()
+            link.assert_called_once()
+            self.assertEqual(path.read_bytes(), b"complete\n")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX publication backend")
+    def test_native_error_does_not_try_hard_link(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            error = OSError(errno.EIO, "ordinary publication error")
+            with (patch.object(receipt, "_try_exclusive_rename", side_effect=error),
+                  patch.object(receipt.os, "link") as link):
+                with self.assertRaises(OSError) as raised:
+                    receipt.write_text_no_replace(path, iter(("complete\n",)))
+            self.assertIs(raised.exception, error)
+            link.assert_not_called()
+            self.assertEqual(list(path.parent.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX publication backend")
+    def test_volume_without_either_primitive_refuses_final_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            error = OSError(errno.ENOTSUP, "no hard-link support")
+            with (patch.object(receipt, "_try_exclusive_rename", return_value=False),
+                  patch.object(receipt.os, "link", side_effect=error)):
+                with self.assertRaises(OSError) as raised:
+                    receipt.write_text_no_replace(path, iter(("complete\n",)))
+            self.assertIs(raised.exception, error)
+            self.assertEqual(list(path.parent.iterdir()), [])
 
 
 if __name__ == "__main__":
