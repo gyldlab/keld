@@ -73,13 +73,13 @@ const expected = js
       "558375ee20caaf9ae11b700356998574e976969423d0f3c1a48be578016f9b5f",
       "1e03ff49141a7b0370b59d69dd332164704737e9c8a0adc5e4fe476689631d7e",
       "8429237e7d0f75eef35b0bc5f9739a6b5543ae11f6b02b7f8821d28574d5e454",
-      "821f2269b95fb4924da5c54cd3ba472188f26a748efc166bf9a83ad758552df9",
+      "39c61427f221cfcc26f7d64b14c667e3f22f3c4d684f6c494b6e73c7e2f9690b",
     ]
   : [
       "4f7611c3a3410dfa00019ec9d0512d5bed45e88d6c371adc8af1394a87aec114",
       "e4ce8d6a0475e72b61c1a51daa7ad9056c707ecc83b5da3c12c59628432de6fb",
       "992363db1bbb935201f469915469385aaf6d38875754dac3c8307cf621e37526",
-      "19fbf325a1fb5d76c9cb48d0e0a78f88372196df181f4c8b48fd32705ea8209c",
+      "02f953baebda65570d8a5f83554f39e942ee08ec2c750e0ffc5f08bd766ef542",
     ];
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 const values = [source, codecPath, mirror, transportPath].map((path) =>
