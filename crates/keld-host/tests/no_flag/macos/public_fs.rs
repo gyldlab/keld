@@ -360,8 +360,8 @@ fn record_recovery_boot(mut report: Value, journal: &mut Vec<Value>) -> Recovery
         .expect("boot report object")
         .remove("appLink");
     report["endpoint"] = json!(endpoint);
-    assert_eq!(
-        report["phase"], "recovery-app-boot",
+    assert!(
+        report["phase"] == "recovery-app-boot",
         "unexpected recovery bootstrap phase"
     );
     eprintln!("{}", observed_marker(&report, PrivatePhase::RecoveryBoot));
@@ -756,9 +756,8 @@ fn await_recovery_page(
         .reports
         .recv_timeout(EVENT_DEADLINE)
         .expect("actual recovery renderer outcome");
-    assert_eq!(
-        report["phase"],
-        format!("recovery-{}", phase.as_str()),
+    assert!(
+        report["phase"] == format!("recovery-{}", phase.as_str()),
         "unexpected recovery renderer phase"
     );
     eprintln!("{}", observed_marker(&report, PrivatePhase::RecoveryPage));
