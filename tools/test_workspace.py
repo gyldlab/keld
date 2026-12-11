@@ -6,9 +6,11 @@ from pathlib import Path
 import hashlib
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -214,11 +216,18 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "agent/kel-245-probe").stdout.strip(), self.base)
         self.assertFalse(record.with_suffix(".lock").exists())
 
-    def missing_checkout(self):
+    def missing_checkout(self, *, symlink=False):
         task = self.start()
         checkout = Path(task["path"])
         (checkout / "retained.txt").write_text("committed task work", encoding="utf-8")
         self.git("add", "retained.txt", cwd=checkout)
+        if symlink:
+            try:
+                (checkout / "link").symlink_to("retained.txt")
+            except OSError as error:
+                self.skipTest("Fixture filesystem does not support symlinks: " + str(error))
+            self.git("-c", "core.symlinks=true", "add", "link", cwd=checkout)
+            self.assertTrue(self.git("ls-files", "--stage", "--", "link", cwd=checkout).stdout.startswith("120000 "))
         self.git("commit", "-m", "retain task work", cwd=checkout)
         head = self.git("rev-parse", "HEAD", cwd=checkout).stdout.strip()
         record = checkout.with_suffix(".json")
@@ -270,7 +279,7 @@ def barrier():
             raise RuntimeError("fixture barrier lost")
 
 def gated_git(cwd, *args, **kwargs):
-    adding = args[:2] == ("worktree", "add")
+    adding = args[-5:-3] == ("worktree", "add")
     if adding and phase == "before":
         barrier()
     result = original_git(cwd, *args, **kwargs)
@@ -550,6 +559,193 @@ sys.exit(workspace.main(sys.argv[4:]))
         self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, after)
         self.assertEqual(record.read_bytes(), original)
 
+    def test_recover_refuses_replacement_objects(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        (self.root / "retained.txt").write_text("replacement content", encoding="utf-8")
+        self.git("add", "retained.txt")
+        self.git("commit", "-m", "replacement")
+        replacement = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("replace", head, replacement)
+        before = self.git("worktree", "list", "--porcelain").stdout
+        for extra in ((), ("--apply",)):
+            result = self.cli(*args, *extra, ok=False)
+            self.assertIn("replacement", result.stderr.lower())
+            self.assertFalse(checkout.exists())
+            self.assertEqual(record.read_bytes(), original)
+            self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+            self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, before)
+        self.git("replace", "-d", head)
+        self.cli(*args, "--apply")
+        self.assertEqual((checkout / "retained.txt").read_text(encoding="utf-8"), "committed task work")
+        self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+
+    @unittest.skipIf(os.name == "nt", "Windows ctime semantics differ from POSIX change time")
+    def test_recover_refuses_tracked_edits_hidden_by_stat_cache(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.cli(*args, "--apply")
+        self.git("config", "core.trustctime", "false")
+        self.git("config", "core.checkStat", "minimal")
+        marker = checkout / "retained.txt"
+        original_bytes = marker.read_bytes()
+        # Age the mtime and refresh the cache before the edit, avoiding a racy index.
+        old = time.time() - 100
+        os.utime(marker, (old, old))
+        self.git("update-index", "--refresh", cwd=checkout)
+        before = marker.stat()
+        modified = b"x" * len(original_bytes)
+        marker.write_bytes(modified)
+        os.utime(marker, ns=(before.st_atime_ns, before.st_mtime_ns))
+        # Observe a distinct change-time second even on coarse filesystems.
+        deadline = time.monotonic() + 5
+        while marker.stat().st_ctime_ns // 1_000_000_000 <= before.st_ctime_ns // 1_000_000_000:
+            self.assertLess(time.monotonic(), deadline, "fixture change time did not advance")
+            os.utime(marker, ns=(before.st_atime_ns, before.st_mtime_ns))
+        env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+        ordinary = subprocess.check_output(["git", "-C", str(checkout), "status", "--porcelain"], env=env)
+        self.assertEqual(ordinary, b"")
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index", cwd=checkout).stdout.strip())
+        snapshot = index.read_bytes()
+        for extra in ((), ("--apply",)):
+            result = self.cli(*args, *extra, ok=False)
+            self.assertIn("Existing checkout is changed or dirty", result.stderr)
+            self.assertEqual(marker.read_bytes(), modified)
+            self.assertEqual(index.read_bytes(), snapshot)
+            self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+        marker.write_bytes(original_bytes)
+        self.assertEqual(json.loads(self.cli(*args, "--apply").stdout)["status"], "already-registered")
+
+    @unittest.skipIf(os.name == "nt", "Windows does not expose POSIX executable modes")
+    def test_recover_refuses_mode_change_hidden_by_filemode_config(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.cli(*args, "--apply")
+        self.git("config", "core.filemode", "false")
+        marker = checkout / "retained.txt"
+        original_bytes = marker.read_bytes()
+        original_mode = stat.S_IMODE(marker.stat().st_mode)
+        self.assertFalse(original_mode & stat.S_IXUSR)
+        modified_mode = original_mode | stat.S_IXUSR
+        registrations = self.git("worktree", "list", "--porcelain").stdout
+        for extra in ((), ("--apply",)):
+            self.assertEqual(json.loads(self.cli(*args, *extra).stdout)["status"], "already-registered")
+        marker.chmod(modified_mode)
+        self.assertEqual(self.git("status", "--porcelain", cwd=checkout).stdout, "")
+        self.assertEqual(self.git("-c", "core.filemode=true", "status", "--porcelain",
+                                  cwd=checkout).stdout, " M retained.txt\n")
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index",
+                              cwd=checkout).stdout.strip())
+        snapshot = index.read_bytes()
+        for extra in ((), ("--apply",)):
+            with self.subTest(apply=bool(extra)):
+                result = self.cli(*args, *extra, ok=False)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("Existing checkout is changed or dirty", result.stderr)
+                self.assertEqual(stat.S_IMODE(marker.stat().st_mode), modified_mode)
+                self.assertEqual(marker.read_bytes(), original_bytes)
+                self.assertEqual(index.read_bytes(), snapshot)
+                self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, registrations)
+                self.assertEqual(self.git("config", "core.filemode").stdout.strip(), "false")
+                self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+        marker.chmod(original_mode)
+        for extra in ((), ("--apply",)):
+            self.assertEqual(json.loads(self.cli(*args, *extra).stdout)["status"], "already-registered")
+
+    @unittest.skipIf(os.name == "nt", "Windows does not expose POSIX executable modes")
+    def test_recover_retains_mode_change_from_post_checkout_hook(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.git("config", "core.filemode", "false")
+        hooks = self.root / ".git" / "recovery-test-hooks"
+        hooks.mkdir()
+        hook = hooks / "post-checkout"
+        hook.write_text("#!/bin/sh\nchmod 755 retained.txt\n", encoding="utf-8")
+        hook.chmod(0o755)
+        self.git("config", "core.hooksPath", str(hooks))
+        self.assertEqual(json.loads(self.cli(*args).stdout)["status"], "preview-missing-checkout")
+        self.assertFalse(checkout.exists())
+        result = self.cli(*args, "--apply", ok=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("Recovery is incomplete", result.stderr)
+        marker = checkout / "retained.txt"
+        self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o755)
+        self.assertEqual(marker.read_bytes(), b"committed task work")
+        self.assertEqual(self.git("status", "--porcelain", cwd=checkout).stdout, "")
+        self.assertEqual(self.git("-c", "core.filemode=true", "status", "--porcelain",
+                                  cwd=checkout).stdout, " M retained.txt\n")
+        self.assertEqual(self.git("config", "core.filemode").stdout.strip(), "false")
+        self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+        marker.chmod(0o644)
+        for extra in ((), ("--apply",)):
+            self.assertEqual(json.loads(self.cli(*args, *extra).stdout)["status"], "already-registered")
+        self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlink checkout semantics")
+    def test_recover_refuses_symlink_type_change_hidden_by_config(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout(symlink=True)
+        args = self.recovery_args(task, head, original)
+        self.cli(*args, "--apply")
+        self.git("config", "core.symlinks", "false")
+        marker = checkout / "link"
+        self.assertTrue(marker.is_symlink())
+        self.assertEqual(os.readlink(marker), "retained.txt")
+        registrations = self.git("worktree", "list", "--porcelain").stdout
+        for extra in ((), ("--apply",)):
+            self.assertEqual(json.loads(self.cli(*args, *extra).stdout)["status"], "already-registered")
+        marker.unlink()
+        marker.write_bytes(b"retained.txt")
+        self.assertEqual(self.git("status", "--porcelain", cwd=checkout).stdout, "")
+        self.assertEqual(self.git("-c", "core.symlinks=true", "status", "--porcelain",
+                                  cwd=checkout).stdout, " T link\n")
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index",
+                              cwd=checkout).stdout.strip())
+        snapshot = index.read_bytes()
+        for extra in ((), ("--apply",)):
+            with self.subTest(apply=bool(extra)):
+                result = self.cli(*args, *extra, ok=False)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("Existing checkout is changed or dirty", result.stderr)
+                self.assertFalse(marker.is_symlink())
+                self.assertEqual(marker.read_bytes(), b"retained.txt")
+                self.assertEqual(index.read_bytes(), snapshot)
+                self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, registrations)
+                self.assertEqual(self.git("config", "core.symlinks").stdout.strip(), "false")
+                self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+        marker.unlink()
+        marker.symlink_to("retained.txt")
+        for extra in ((), ("--apply",)):
+            self.assertEqual(json.loads(self.cli(*args, *extra).stdout)["status"], "already-registered")
+        self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlink checkout semantics")
+    def test_recover_restores_symlink_with_symlinks_config_disabled(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout(symlink=True)
+        args = self.recovery_args(task, head, original)
+        self.git("config", "core.symlinks", "false")
+        registrations = self.git("worktree", "list", "--porcelain").stdout
+        preview = json.loads(self.cli(*args).stdout)
+        self.assertEqual(preview["status"], "preview-missing-checkout")
+        self.assertFalse(checkout.exists())
+        self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, registrations)
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertEqual(evidence.read_text(encoding="utf-8"), "preserve original evidence")
+        result = json.loads(self.cli(*args, "--apply").stdout)
+        self.assertEqual(result["status"], "restored-original-checkout")
+        marker = checkout / "link"
+        self.assertTrue(marker.is_symlink())
+        self.assertEqual(os.readlink(marker), "retained.txt")
+        self.assertEqual(marker.read_bytes(), b"committed task work")
+        self.assertEqual(self.git("-c", "core.symlinks=true", "status", "--porcelain", cwd=checkout).stdout, "")
+        self.assertEqual(self.git("config", "core.symlinks").stdout.strip(), "false")
+        self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+        self.assertEqual(json.loads(self.cli(*args, "--apply").stdout)["status"], "already-registered")
+        self.cli("check")
+
     def test_recover_keeps_unreconciled_task_global_gate_red(self):
         task, checkout, head, record, original, evidence = self.missing_checkout()
         other = json.loads(self.cli("start", "kel-245", "other", "--session", "other-session").stdout)
@@ -711,6 +907,134 @@ sys.exit(workspace.main(sys.argv[4:]))
         self.assertEqual(row["state"], "failed")
         self.assertEqual(row["removed"], [])
 
+    def assert_recovery_preserved(self, task, checkout, head, record, original, evidence):
+        self.assertEqual(record.read_bytes(), original)
+        self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=checkout).stdout.strip(), head)
+        self.assertEqual(evidence.read_text(encoding="utf-8"), "preserve original evidence")
+        self.assertFalse(record.with_suffix(".lock").exists())
+
+    def test_recover_existing_checkout_cleanliness_ignores_display_preference(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.cli(*args, "--apply")
+        ctx = workspace.context(self.root)
+        self.git("config", "status.showUntrackedFiles", "no")
+        ignored = checkout / "target" / "scratch.txt"
+        ignored.parent.mkdir()
+        ignored.write_text("ordinary ignored fixture", encoding="utf-8")
+        for extra in ((), ("--apply",)):
+            with self.subTest(clean=True, apply=bool(extra)):
+                result = json.loads(self.cli(*args, *extra).stdout)
+                self.assertEqual(result["status"], "already-registered")
+                self.assertEqual(ignored.read_text(encoding="utf-8"), "ordinary ignored fixture")
+
+        marker = checkout / "uncommitted.txt"
+        marker.write_text("keep local work", encoding="utf-8")
+        before = self.git("worktree", "list", "--porcelain").stdout
+        for apply in (False, True):
+            with self.subTest(clean=False, apply=apply):
+                try:
+                    with self.assertRaisesRegex(workspace.WorkspaceError, "Existing checkout is changed or dirty"):
+                        workspace.recover(ctx, task["task"], "test-session", head,
+                                          hashlib.sha256(original).hexdigest(), apply)
+                finally:
+                    self.assertEqual(marker.read_text(encoding="utf-8"), "keep local work")
+                    self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, before)
+                    self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+
+    def test_recover_refuses_unobservable_index_without_changing_it(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.cli(*args, "--apply")
+        result = json.loads(self.cli(*args).stdout)
+        self.assertEqual(result["status"], "already-registered")
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index",
+                              cwd=checkout).stdout.strip())
+        registrations = self.git("worktree", "list", "--porcelain").stdout
+        for hint in ("assume-unchanged", "skip-worktree"):
+            with self.subTest(hint=hint):
+                self.git("update-index", "--" + hint, "--", "retained.txt", cwd=checkout)
+                snapshot = index.read_bytes()
+                try:
+                    for extra in ((), ("--apply",)):
+                        with self.subTest(apply=bool(extra)):
+                            result = self.cli(*args, *extra, ok=False)
+                            self.assertEqual(result.returncode, 2)
+                            self.assertIn("Cannot verify checkout cleanliness", result.stderr)
+                            self.assertEqual(result.stdout, "")
+                            self.assertEqual(index.read_bytes(), snapshot)
+                            self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, registrations)
+                            self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+                finally:
+                    self.git("update-index", "--no-" + hint, "--", "retained.txt", cwd=checkout)
+        result = json.loads(self.cli(*args, "--apply").stdout)
+        self.assertEqual(result["status"], "already-registered")
+
+    def test_recovery_reads_file_contents_with_a_private_index(self):
+        actual = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index").stdout.strip())
+        original = actual.read_bytes()
+        tracked = self.root / ".gitignore"
+        contents = tracked.read_bytes()
+        with mock.patch.object(workspace, "git", wraps=workspace.git) as calls:
+            self.assertTrue(workspace.recovery_checkout_clean(self.root, os.environ))
+        cold_reads = [call.kwargs["env"]["GIT_INDEX_FILE"] for call in calls.call_args_list
+                      if "read-tree" in call.args or "status" in call.args]
+        self.assertEqual(len(cold_reads), 2)
+        self.assertEqual(cold_reads[0], cold_reads[1])
+        self.assertNotEqual(Path(cold_reads[0]), actual)
+        self.assertFalse(Path(cold_reads[0]).exists())
+        self.assertEqual(actual.read_bytes(), original)
+        self.assertEqual(tracked.read_bytes(), contents)
+        tracked.write_bytes(contents.upper())
+        self.assertFalse(workspace.recovery_checkout_clean(self.root, os.environ))
+        self.assertEqual(actual.read_bytes(), original)
+        self.assertEqual(tracked.read_bytes(), contents.upper())
+
+    def test_recovery_clean_check_overrides_submodule_ignore_preference(self):
+        child = self.root.parent / "submodule-input"
+        child.mkdir()
+        self.git("init", "-b", "main", cwd=child)
+        self.git("config", "maintenance.auto", "false", cwd=child)
+        self.git("config", "user.name", "Workspace test submodule", cwd=child)
+        self.git("config", "user.email", "submodule@example.invalid", cwd=child)
+        self.git("config", "commit.gpgsign", "false", cwd=child)
+        (child / "README.md").write_text("baseline\n", encoding="utf-8")
+        self.git("add", "README.md", cwd=child)
+        self.git("commit", "-qm", "baseline", cwd=child)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", str(child), "fixture")
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", "add fixture")
+        self.git("config", "submodule.fixture.ignore", "all")
+        with mock.patch.object(workspace, "git", wraps=workspace.git) as calls:
+            self.assertTrue(workspace.recovery_checkout_clean(self.root, os.environ))
+        self.assertEqual([call.args[0] for call in calls.call_args_list if "ls-files" in call.args],
+                         [self.root, self.root / "fixture"])
+        (self.root / "fixture" / "README.md").write_text("edited locally\n", encoding="utf-8")
+        self.assertFalse(workspace.recovery_checkout_clean(self.root, os.environ))
+
+    def test_recover_retains_untracked_file_added_during_restore_despite_display_preference(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        ctx = workspace.context(self.root)
+        self.git("config", "status.showUntrackedFiles", "no")
+        original_git = workspace.git
+        marker = checkout / "uncommitted.txt"
+
+        def write_after_creation(cwd, *args, **kwargs):
+            result = original_git(cwd, *args, **kwargs)
+            if args[-5:-3] == ("worktree", "add"):
+                marker.write_text("keep newly created work", encoding="utf-8")
+            return result
+
+        try:
+            with mock.patch.object(workspace, "git", side_effect=write_after_creation):
+                with self.assertRaisesRegex(workspace.WorkspaceError, "Recovery is incomplete"):
+                    workspace.recover(ctx, task["task"], "test-session", head,
+                                      hashlib.sha256(original).hexdigest(), True)
+        finally:
+            self.assertEqual(marker.read_text(encoding="utf-8"), "keep newly created work")
+            self.assert_recovery_preserved(task, checkout, head, record, original, evidence)
+        self.cli("check")
+
     def test_recover_retains_checkout_if_git_add_reports_failure_after_creation(self):
         task, checkout, head, record, original, evidence = self.missing_checkout()
         ctx = workspace.context(self.root)
@@ -719,7 +1043,7 @@ sys.exit(workspace.main(sys.argv[4:]))
 
         def interrupted_add(cwd, *args, **kwargs):
             result = original_git(cwd, *args, **kwargs)
-            if args[:2] == ("worktree", "add"):
+            if args[-5:-3] == ("worktree", "add"):
                 adds.append(args)
                 raise workspace.WorkspaceError("Git add reported failure after checkout")
             return result
@@ -829,7 +1153,7 @@ sys.exit(workspace.main(sys.argv[4:]))
         original_git = workspace.git
 
         def failed_add(cwd, *args, **kwargs):
-            if args[:2] == ("worktree", "add"):
+            if args[-5:-3] == ("worktree", "add"):
                 raise workspace.WorkspaceError("ordinary Git add failure")
             return original_git(cwd, *args, **kwargs)
 

@@ -307,7 +307,7 @@ job count and trigger details. Its stable responsibilities are:
 |---|---|---|
 | `rustfmt` | ubuntu | `cargo fmt --all --check`, then `tools/fmt_included.sh test` and `--check` for `include!`d and macro-body `#[path]` files `cargo fmt` never visits |
 | `clippy + test` | ubuntu **and** macos **and** windows, `fail-fast: false` | `cargo clippy --workspace --all-targets -- -D warnings`, then `cargo nextest run --workspace --profile ci`; plus `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS: -D warnings` on ubuntu only |
-| `MSRV` | ubuntu | reads `rust_version` out of `cargo metadata` and runs `cargo check --workspace --all-targets` on that exact toolchain — so the job can never drift from `Cargo.toml` |
+| MSRV within `clippy + test` | ubuntu and macos | reads `rust_version` from `cargo metadata` and checks all targets of each selected package on that toolchain. macOS needs no apt step; Ubuntu reuses the existing dependency setup |
 | `cargo-deny` | ubuntu | licenses / advisories / bans / sources per `deny.toml`, from the checksum-pinned cargo-deny 0.20.2 release binary (no Docker image) |
 | `gitleaks` | ubuntu | checksum-pinned OSS CLI 8.30.1 (`gitleaks detect`), not the org-licensed GitHub Action |
 | `CODEOWNERS + docs contracts` / `Mermaid` | ubuntu | hygiene validates workflow and renderer contracts; generated llms/audit checks use the docs route; the separate Mermaid job tests/renders all diagrams only when the Mermaid router selects it |
