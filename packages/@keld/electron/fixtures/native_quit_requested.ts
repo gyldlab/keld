@@ -225,45 +225,48 @@ if (mode?.startsWith("same-drain-intents")) {
   assert.equal(requests, 0, "retired scope cannot send a RequestClose");
   assert.equal(terminals, 0, "retired scope cannot fall back to forceful Quit");
 } else {
-  if (mode === "retired") admitted = false;
-  if (mode === "ended")
-    handlers.onLinkDead(
-      new Error("KELD-IPC-004: controlled predecessor ended"),
+  // The legacy direct-Quit case does not consume native lifecycle intents.
+  if (mode !== "zero-duplicate-legacy") {
+    if (mode === "retired") admitted = false;
+    if (mode === "ended")
+      handlers.onLinkDead(
+        new Error("KELD-IPC-004: controlled predecessor ended"),
+      );
+    const current = mode === "wrong-session" ? { ...session } : session;
+    const lifecycleEffects: unknown[] = [];
+    app.on("activate", (_event: unknown, visible: unknown) =>
+      lifecycleEffects.push(["activate", visible]),
     );
-  const current = mode === "wrong-session" ? { ...session } : session;
-  const lifecycleEffects: unknown[] = [];
-  app.on("activate", (_event: unknown, visible: unknown) =>
-    lifecycleEffects.push(["activate", visible]),
-  );
-  app.on("open-file", (event: unknown, path: unknown) => {
-    (event as { preventDefault(): void }).preventDefault();
-    lifecycleEffects.push(["open-file", path]);
-  });
-  handlers.onReopenRequested?.(current as unknown as LifecycleLink);
-  handlers.onOpenFileRequested?.(
-    current as unknown as LifecycleLink,
-    "/private/tmp/owned.drawio",
-  );
-  const deniedLifecycle = [
-    "missing-selection",
-    "schema-denied",
-    "facade-disabled",
-    "runtime-disabled",
-    "pre-ready",
-    "retired",
-    "ended",
-    "wrong-session",
-  ].includes(mode!);
-  assert.deepEqual(
-    lifecycleEffects,
-    deniedLifecycle
-      ? []
-      : [
-          ["activate", false],
-          ["open-file", "/private/tmp/owned.drawio"],
-        ],
-  );
-  handlers.onQuitRequested?.(current as unknown as LifecycleLink);
+    app.on("open-file", (event: unknown, path: unknown) => {
+      (event as { preventDefault(): void }).preventDefault();
+      lifecycleEffects.push(["open-file", path]);
+    });
+    handlers.onReopenRequested?.(current as unknown as LifecycleLink);
+    handlers.onOpenFileRequested?.(
+      current as unknown as LifecycleLink,
+      "/private/tmp/owned.drawio",
+    );
+    const deniedLifecycle = [
+      "missing-selection",
+      "schema-denied",
+      "facade-disabled",
+      "runtime-disabled",
+      "pre-ready",
+      "retired",
+      "ended",
+      "wrong-session",
+    ].includes(mode!);
+    assert.deepEqual(
+      lifecycleEffects,
+      deniedLifecycle
+        ? []
+        : [
+            ["activate", false],
+            ["open-file", "/private/tmp/owned.drawio"],
+          ],
+    );
+    handlers.onQuitRequested?.(current as unknown as LifecycleLink);
+  }
   if (
     [
       "missing-selection",
