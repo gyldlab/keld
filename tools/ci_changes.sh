@@ -361,10 +361,9 @@ package_for_path() {
 }
 
 reverse_dependency_closure() {
-    local root_package="$1"
     load_workspace_metadata
     printf '%s\n' "$workspace_metadata_cache" |
-        jq -r --arg root "$root_package" '
+        jq -r '
             def local_dependents($name):
                 [.packages[]
                  | select(any(.dependencies[]?; .path != null and .name == $name))
@@ -376,33 +375,12 @@ reverse_dependency_closure() {
                       else walk(($pending[1:] + local_dependents($next)); ($seen + [$next]))
                       end
                 end;
-            walk([$root]; [])[]
-        ' | tr -d '\r'
+            walk($ARGS.positional; [])[]
+        ' --args "$@" | tr -d '\r'
 }
 
 all_workspace_package_names() {
     workspace_package_entries | cut -f1
-}
-
-package_requires_webkitgtk() {
-    local root_package="$1"
-    load_workspace_metadata
-    printf '%s\n' "$workspace_metadata_cache" |
-        jq -e --arg root "$root_package" '
-            def package($name): .packages[] | select(.name == $name);
-            def local_deps($name):
-                # CI builds `--all-targets`, so dev-dependencies can be required
-                # to compile selected package test targets on Ubuntu.
-                [package($name).dependencies[] | select(.path != null) | .name];
-            def walk($pending; $seen):
-                if ($pending | length) == 0 then $seen
-                else $pending[0] as $next
-                    | if ($seen | index($next)) != null then walk($pending[1:]; $seen)
-                      else walk(($pending[1:] + local_deps($next)); ($seen + [$next]))
-                      end
-                end;
-            walk([$root]; []) | index("keld-wv") != null
-        ' >/dev/null
 }
 
 add_changed_package_root() {
@@ -610,9 +588,11 @@ finalize_rust_packages() {
         expanded="$(all_workspace_package_names)"
     elif [[ ${#changed_package_roots[@]} -gt 0 || ${#documentation_reader_roots[@]} -gt 0 ]]; then
         if [[ ${#changed_package_roots[@]} -gt 0 ]]; then
-            for package_name in "${changed_package_roots[@]}"; do
-                expanded+="$(reverse_dependency_closure "$package_name")"$'\n'
-            done
+            if ! expanded="$(reverse_dependency_closure "${changed_package_roots[@]}")"; then
+                echo "ci router: cannot expand workspace package dependents" >&2
+                exit 1
+            fi
+            expanded+=$'\n'
         fi
         if [[ ${#documentation_reader_roots[@]} -gt 0 ]]; then
             for package_name in "${documentation_reader_roots[@]}"; do
@@ -629,8 +609,16 @@ finalize_rust_packages() {
 
     local nongtk=""
     local selected_requires_webkitgtk="$FALSE"
+    local gtk_dependents
+    # A package reaches keld-wv exactly when it is in keld-wv's reverse
+    # closure. All local edges (including dev/build) still count because CI
+    # builds all targets. Traverse once instead of querying jq per package.
+    if ! gtk_dependents="$(reverse_dependency_closure keld-wv)"; then
+        echo "ci router: cannot derive WebKitGTK package dependents" >&2
+        exit 1
+    fi
     for package_name in $packages; do
-        if package_requires_webkitgtk "$package_name"; then
+        if [[ $'\n'"$gtk_dependents"$'\n' == *$'\n'"$package_name"$'\n'* ]]; then
             selected_requires_webkitgtk="$TRUE"
         else
             nongtk+="$package_name"$'\n'
