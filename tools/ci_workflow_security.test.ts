@@ -3643,6 +3643,42 @@ test("consolidated native checks preserve all selected commands and routes", () 
   expect(() => check(wrongWorkspaceMatrix)).toThrow();
 });
 
+test("Mac router installers run exactly when their native contract is selected", () => {
+  const expected =
+    "needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
+  const router = "Router and formatter-order contracts with system Bash";
+  const job = "macos-router";
+
+  function installer(f: Fixture, tool: "bun" | "just"): Step {
+    if (tool === "bun") return b3BunAction(f, job);
+    const matches = f.jobs[job]!.steps.filter(
+      (s) =>
+        s.uses ===
+        "taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721",
+    );
+    expect(matches.length).toBe(1);
+    return matches[0]!;
+  }
+
+  const admitted = fixture();
+  expect(step(admitted, job, router).if).toBe(expected);
+  expect(() => check(admitted)).not.toThrow();
+  for (const tool of ["bun", "just"] as const) {
+    expect(installer(admitted, tool).if).toBe(expected);
+    for (const wrong of [
+      undefined,
+      "false",
+      "needs.changes.outputs.workspace == 'true'",
+    ]) {
+      const f = fixture();
+      const s = installer(f, tool);
+      if (wrong === undefined) delete s.if;
+      else s.if = wrong;
+      expect(() => check(f)).toThrow("exact macOS router installer condition");
+    }
+  }
+});
+
 test("Windows just ZIP provisioning and verification cannot be skipped or changed", () => {
   for (const name of [
     "Install pinned Windows just 1.58.0",
