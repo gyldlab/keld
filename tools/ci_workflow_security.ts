@@ -23,6 +23,32 @@ export function checkWindowsMediaOracle(source: Uint8Array): void {
   }
 }
 
+const windowsJustExtractor = "tools/ci_windows_just_unzip.ps1";
+const windowsJustExtractorSha256 =
+  "dbf6f9b0c7b0d133fc3a4fed9d23b26027b8cce8d8322e4475a4e9bb6535e614";
+
+export function checkWindowsJustExtractor(source: Uint8Array): void {
+  const actual = createHash("sha256").update(source).digest("hex");
+  if (actual !== windowsJustExtractorSha256) {
+    fail(
+      "Windows just ZIP extractor changed without updating its reviewed SHA-256 owner.",
+    );
+  }
+}
+
+const windowsJustControls = "tools/ci_windows_just_unzip.test.ps1";
+const windowsJustControlsSha256 =
+  "cfb61a72fc34cb52b7e649575d6b46d83a08a31fa225b76b1a4e08a22bb2cf37";
+
+export function checkWindowsJustControls(source: Uint8Array): void {
+  const actual = createHash("sha256").update(source).digest("hex");
+  if (actual !== windowsJustControlsSha256) {
+    fail(
+      "Windows just ZIP regression controls changed without updating their reviewed SHA-256 owner.",
+    );
+  }
+}
+
 function mapping(value: unknown, label: string): Mapping {
   if (
     value === null ||
@@ -457,7 +483,7 @@ function checkGH502NodeOracle(
   const bunAction =
     "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6";
   const nodeAction =
-    "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1";
+    "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce";
   for (const [jobName, steps] of stepsByJob) {
     const nodeSteps = steps.filter(
       (step) =>
@@ -530,7 +556,7 @@ function checkGH502NodeOracle(
     fail(`${label} must run its complete reviewed three-platform matrix.`);
   }
   const reviewedBunTestStepsSha256 =
-    "a2bd372debbfd1a0349bf49939acc108b8c25b1bd179386b40ed662da4254eeb";
+    "29aec1a983d657b877625a1ba8b4f3159dffe6953ba517c39d23b8894afeb66b";
   const bunSteps = stepsByJob.get("bun-test");
   if (
     !bunSteps ||
@@ -1322,10 +1348,10 @@ const reviewedWorkflowActionRefs = new Set([
   "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
   "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
   // The installed-package oracle needs Node 26 (GH-502) and the hosted runner
-  // ships Node 24. This SHA is the commit actions/setup-node v7.1.0 resolves to
+  // ships Node 24. This SHA is the commit actions/setup-node v7.2.0 resolves to
   // (verified against the tag), pinned the same way as setup-bun above.
-  "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-  "taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c",
+  "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+  "taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721",
   `github/codeql-action/init@${approvedCodeqlActionSha}`,
   `github/codeql-action/analyze@${approvedCodeqlActionSha}`,
   "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec",
@@ -1485,7 +1511,11 @@ export function checkWorkflowSecurity(source: string): void {
         // Only the exact reviewed job-specific tool sets are admitted.
         const tool =
           jobName === "check"
-            ? "nextest@0.9.149,just@1.58.0"
+            ? step.if === "matrix.os == 'windows-latest'"
+              ? "nextest@0.9.149"
+              : step.if === "matrix.os != 'windows-latest'"
+                ? "nextest@0.9.149,just@1.58.0"
+                : undefined
             : jobName === "windows-media" || jobName === "macos-gui"
               ? "nextest@0.9.149"
               : jobName === "macos-router"
@@ -1495,7 +1525,7 @@ export function checkWorkflowSecurity(source: string): void {
           fail(`${label} taiki installer is not approved in jobs.${jobName}.`);
         exactKeys(
           step,
-          ["uses", "with"],
+          jobName === "check" ? ["uses", "if", "with"] : ["uses", "with"],
           `${label} reviewed taiki installer step`,
         );
         inputsMatch(
@@ -1563,13 +1593,26 @@ export function checkWorkflowSecurity(source: string): void {
         ? [index]
         : [],
     );
-    if (installers.length !== 1) {
+    const expectedInstallers = jobName === "check" ? 2 : 1;
+    if (installers.length !== expectedInstallers) {
       fail(
-        `jobs.${jobName} must contain exactly one reviewed taiki installer, never runner-default native tools.`,
+        `jobs.${jobName} must contain exactly ${expectedInstallers} reviewed taiki installer steps, never runner-default native tools.`,
       );
     }
+    if (jobName === "check") {
+      const routes = installers.map((index) => steps[index]!.if);
+      if (
+        routes[0] !== "matrix.os != 'windows-latest'" ||
+        routes[1] !== "matrix.os == 'windows-latest'" ||
+        installers[1] !== installers[0]! + 1
+      )
+        fail(
+          "native check installer routes must be complementary and adjacent.",
+        );
+    }
+    const lastInstaller = installers[installers.length - 1]!;
     for (const consumer of consumers) {
-      if (steps.indexOf(namedStep(steps, consumer)) <= installers[0]!) {
+      if (steps.indexOf(namedStep(steps, consumer)) <= lastInstaller) {
         fail(
           `jobs.${jobName} reviewed taiki installer must precede ${consumer}.`,
         );
@@ -1582,7 +1625,7 @@ export function checkWorkflowSecurity(source: string): void {
     );
     if (
       verifierIndices.length !== 1 ||
-      verifierIndices[0] !== installers[0]! + 1
+      verifierIndices[0] !== lastInstaller + 1
     ) {
       fail(
         `jobs.${jobName} must verify the pinned Nextest version immediately after installation.`,
@@ -1862,9 +1905,9 @@ export function checkWorkflowSecurity(source: string): void {
   // order for both jobs that now own required macOS work.
   for (const [name, digest] of Object.entries({
     "macos-gui":
-      "90dab3699074455390140d5df750d37b7ad40e9e8eab6eea9973c33916f338b8",
+      "fb7871368f07953d545710b38ca7de93cb1b1aed38b8723d98893d431469109a",
     "macos-router":
-      "0f1ece585bb71c50f960f350c04d3f08ac1ed1eb07f2010b8229d359459221da",
+      "b5359b2f52e6747513918cba22f84a2b585b86d0a017d13b5affc6a8e691bd31",
   })) {
     if (
       !jobs[name] ||
@@ -2088,8 +2131,8 @@ export function checkWorkflowSecurity(source: string): void {
   const reviewedStepInventories: Record<string, string> = {
     fmt: "5021013ee751a651b110df9c3f45d96425b8a51ca5f6b7e13ce107c4a0042ea9",
     "windows-media":
-      "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
-    check: "965fcfc88f5b876dd631569ab2b0cd6229a99e721abb70465afeddc989c4c1b1",
+      "17c132fd49bd4b9039f17b9125275bf270bbf931fd54d7eb3709de9cc8a87249",
+    check: "6def78d24526e7c9ae681f3e260c90285325f2aa0be54655b8a888efc46c600c",
     "codeql-rust":
       "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
     "codeql-javascript-typescript":
@@ -2145,6 +2188,10 @@ if (import.meta.main) {
       );
     }
     checkWindowsMediaOracle(readFileSync(resolve(root, windowsMediaOracle)));
+    checkWindowsJustExtractor(
+      readFileSync(resolve(root, windowsJustExtractor)),
+    );
+    checkWindowsJustControls(readFileSync(resolve(root, windowsJustControls)));
     console.log("CI workflow security semantics ok");
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
