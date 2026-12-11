@@ -186,6 +186,21 @@ async function observeNativeWriter(
   throw new Error("native writer stayed alive but produced no outcome");
 }
 
+type PrimaryProbeFailure = { readonly error: unknown };
+
+function nativeWriterObservationFailure(
+  primary: PrimaryProbeFailure | undefined,
+  cleanupErrors: readonly unknown[],
+): AggregateError {
+  const ordered =
+    primary === undefined ? cleanupErrors : [primary.error, ...cleanupErrors];
+  return new AggregateError(
+    ordered,
+    "native writer observation and recovery failed",
+    { cause: ordered[0] },
+  );
+}
+
 /** Always finish the native writer probe even when its observation fails.
  * Preserve the primary or observation failure together with cleanup faults. */
 async function cleanupNativeWriterProbe(
@@ -194,7 +209,7 @@ async function cleanupNativeWriterProbe(
   gatePath: string,
   outcomePath: string,
   operation?: ReturnType<typeof runLayout>,
-  primary?: unknown,
+  primary?: PrimaryProbeFailure,
   joinDeadlineMs = 10_000,
   writerChecks = 1_000,
 ): Promise<void> {
@@ -263,13 +278,8 @@ async function cleanupNativeWriterProbe(
     }
   }
   if (cleanupErrors.length === 0) return;
-  const original = primary ?? cleanupErrors[0];
   throw Object.assign(
-    new AggregateError(
-      primary === undefined ? cleanupErrors : [primary, ...cleanupErrors],
-      "native writer observation and recovery failed",
-      { cause: original },
-    ),
+    nativeWriterObservationFailure(primary, cleanupErrors),
     retainedOperation || unfinishedWriter
       ? {
           layoutOperation: operation,
@@ -282,6 +292,26 @@ async function cleanupNativeWriterProbe(
 }
 
 describe("layout resource ownership on failure", () => {
+  test("native writer failure distinguishes null and undefined from no primary", () => {
+    const cleanup = new Error("cleanup");
+    const noPrimary = nativeWriterObservationFailure(undefined, [cleanup]);
+    expect(noPrimary.cause).toBe(cleanup);
+    expect(noPrimary.errors).toEqual([cleanup]);
+
+    const nullPrimary = nativeWriterObservationFailure({ error: null }, [
+      cleanup,
+    ]);
+    expect(nullPrimary.cause).toBeNull();
+    expect(nullPrimary.errors).toEqual([null, cleanup]);
+
+    const undefinedPrimary = nativeWriterObservationFailure(
+      { error: undefined },
+      [cleanup],
+    );
+    expect(undefinedPrimary.cause).toBeUndefined();
+    expect(undefinedPrimary.errors).toEqual([undefined, cleanup]);
+  });
+
   test("the native exit observer accepts a completed child on each OS", async () => {
     const child = Bun.spawn([process.execPath, "-e", "process.exit(0);"], {
       stdin: "ignore",
@@ -1393,7 +1423,7 @@ describe("layout resource ownership on failure", () => {
       "process.exit(0);",
     ].join("\n");
     let operation: ReturnType<typeof runLayout> | undefined;
-    let testFailure: unknown;
+    let testFailure: PrimaryProbeFailure | undefined;
     try {
       operation = runLayout(
         {
@@ -1452,7 +1482,7 @@ describe("layout resource ownership on failure", () => {
           expect(observation.result).toBe("EPIPE");
       }
     } catch (error) {
-      testFailure = error;
+      testFailure = { error };
       throw error;
     } finally {
       await cleanupNativeWriterProbe(
@@ -1499,7 +1529,7 @@ describe("layout resource ownership on failure", () => {
         );
         let root = "";
         let operation: ReturnType<typeof runLayout> | undefined;
-        let testFailure: unknown;
+        let testFailure: PrimaryProbeFailure | undefined;
         const grandchild = [
           'import { existsSync, writeFileSync, writeSync, renameSync } from "node:fs";',
           "writeFileSync(" +
@@ -1580,7 +1610,7 @@ describe("layout resource ownership on failure", () => {
               expect(observation.result).toBe("EPIPE");
           }
         } catch (error) {
-          testFailure = error;
+          testFailure = { error };
           throw error;
         } finally {
           await cleanupNativeWriterProbe(
