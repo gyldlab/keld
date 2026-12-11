@@ -391,6 +391,34 @@ function checkB3RustCacheWritePolicy(stepsByJob: Map<string, Mapping[]>): void {
         typeof step.uses === "string" &&
         actionName(step.uses).startsWith("swatinem/rust-cache"),
     );
+    if (jobName === "macos-router") {
+      const label = "B3 macOS docs-only Cargo cache";
+      if (caches.length !== 1) fail(label + " must appear exactly once.");
+      const cache = caches[0]!;
+      exactKeys(cache, ["uses", "if", "with"], label);
+      if (
+        cache.uses !==
+          "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0" ||
+        cache.if !==
+          "needs.changes.outputs.doctest == 'true' && !contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')"
+      ) {
+        fail(
+          label +
+            " must use the pinned action and exact native fallback condition.",
+        );
+      }
+      inputsMatch(
+        mapping(cache.with, label + " inputs"),
+        {
+          key: "docs-only-fallback-v1",
+          "cache-bin": "false",
+          "save-if": b3ProtectedMainCacheSaveIf,
+        },
+        label +
+          " must use the dedicated key, no cached binaries, and protected-main-only writes",
+      );
+      continue;
+    }
     if (!owners.has(jobName) && caches.length > 0)
       fail(`B3 Cargo cache action not approved in job ${jobName}.`);
     if (owners.has(jobName) && caches.length !== 1)
@@ -1952,7 +1980,7 @@ export function checkWorkflowSecurity(source: string): void {
     "macos-gui":
       "fb7871368f07953d545710b38ca7de93cb1b1aed38b8723d98893d431469109a",
     "macos-router":
-      "670537cbad8d6a1fd675b9e6bddb02b919d00d4758c4437748473f9844526025",
+      "e57d558187fd97636b5725f2b632804debcaa7e612bd2af75a78ccbe5857155e",
     "workspace-contracts":
       "c5fe077760130c05d941cbc2424a55f1dd50f9bbbb8fc635e51313b18b8d1961",
   })) {

@@ -2586,6 +2586,49 @@ test("B3 Cargo cache writes are restricted to trusted protected-main pushes", ()
   );
 });
 
+test("Mac fallback Cargo cache keeps a dedicated key and protected-main writes", () => {
+  const job = "macos-router";
+  const fallback = "macOS documentation-only doctests";
+  const fixed = fixture();
+  const cache = b3CacheStep(fixed, job);
+  expect(cache.uses).toBe(
+    "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
+  );
+  expect(cache.if).toBe(step(fixed, job, fallback).if);
+  expect(cache.with).toEqual({
+    key: "docs-only-fallback-v1",
+    "cache-bin": false,
+    "save-if": b3MainSaveIf,
+  });
+  expect(fixed.jobs[job]!.steps.indexOf(cache) + 1).toBe(
+    fixed.jobs[job]!.steps.indexOf(step(fixed, job, fallback)),
+  );
+  expect(() => check(fixed)).not.toThrow();
+
+  for (const mutate of [
+    (steps: Step[], item: Step) => steps.splice(steps.indexOf(item), 1),
+    (steps: Step[], item: Step) => steps.push(structuredClone(item)),
+    (_steps: Step[], item: Step) => delete item.if,
+    (_steps: Step[], item: Step) =>
+      (item.if = "needs.changes.outputs.workspace == 'true'"),
+    (_steps: Step[], item: Step) => delete (item.with as Step)["save-if"],
+    (_steps: Step[], item: Step) =>
+      ((item.with as Step)["save-if"] = b3MainSaveIf.replace(
+        "refs/heads/main",
+        "refs/heads/docs-preview",
+      )),
+    (_steps: Step[], item: Step) =>
+      ((item.with as Step).key = "different-docs-scope"),
+    (_steps: Step[], item: Step) => ((item.with as Step)["cache-bin"] = true),
+    (_steps: Step[], item: Step) =>
+      ((item.with as Step)["shared-key"] = "other-docs-job"),
+  ]) {
+    const workflow = fixture();
+    mutate(workflow.jobs[job]!.steps, b3CacheStep(workflow, job));
+    expect(() => check(workflow)).toThrow("B3 macOS docs-only Cargo cache");
+  }
+});
+
 test("B3 signed WebKitGTK caches save only on a miss during protected-main push", () => {
   for (const job of webkitgtkAptJobs) {
     const f = fixture();
