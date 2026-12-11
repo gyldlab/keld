@@ -10,8 +10,7 @@ Publication: grouped future implementation pack (#517). Documentation only, do n
 
 ## 1. Goal & non-goals
 
-Route native menu Quit and its Cmd+Q key equivalent into GH451's cancelable transaction, so dirty windows can veto and no adapter
-directly terminates the process.
+Route native menu Quit and its Cmd+Q key equivalent into GH451's cancelable transaction. Dirty windows can veto. No adapter directly terminates the process.
 
 Non-goals: GH451 owns before-quit/will-quit/sweep semantics. GH480 owns menu installation and other roles. Generic item click
 callbacks remain GH556.

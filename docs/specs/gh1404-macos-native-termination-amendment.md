@@ -13,9 +13,8 @@ Retain its existing window and application veto policy. Complete the real termin
 cleanup before affirmative AppKit reply. Preserve ordinary close and unselected
 Legacy behavior. This amendment extends the shared GH-451 termination owner.
 
-Non-goals: a second terminal coordinator, new permissions, trust changes, new
-confirmation UX, updater or release signing, multiple-window qualification,
-Windows and Linux native parity, new dependency version, or acceptance waiver.
+Non-goals: a second terminal coordinator, new permissions, trust changes or new confirmation UX. Updater or release signing remains separate.
+Multiple-window qualification and Windows/Linux native parity remain separate. No new dependency version or acceptance waiver.
 
 ## 2. Spec refs
 
