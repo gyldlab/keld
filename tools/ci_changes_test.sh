@@ -319,8 +319,8 @@ for extension in md markdown MD; do
     expect_exact_output "$input reaches the spec checker" docs true "$routed"
     expect_exact_output "$input does not become a GUI source" gui false "$routed"
 done
-expect_exact_output "a Rust source is not classified as Markdown" docs false \
-    "$(result_for_paths crates/keld-ipc/src/codec.rs)"
+rust_source_only="$(result_for_paths crates/keld-ipc/src/codec.rs)"
+expect_exact_output "a Rust source is not classified as Markdown" docs false "$rust_source_only"
 # Negative control: the same directory with a Rust source extension selects
 # the Rust analysis, so the docs-only result is not a constant.
 docs_rust_source="$(result_for_paths docs/specs/gh532-first-proof-evidence-rules.md docs/specs/example.rs)"
@@ -418,7 +418,6 @@ for input in docs/specs/gh566-corpus-manifest-owner.md docs/specs/.spec-baseline
 done
 # Negative control: a Rust source change selects neither docs nor hygiene, so
 # the hygiene job (and its placeholder step) is not selected for it.
-rust_source_only="$(result_for_paths crates/keld-ipc/src/codec.rs)"
 expect_exact_output "Rust source alone skips the docs lane" docs false "$rust_source_only"
 expect_exact_output "Rust source alone skips the hygiene lane" hygiene false "$rust_source_only"
 # #1321: a baseline drain edits the spec checker. Like the other hygiene checkers it
@@ -499,7 +498,7 @@ expect_exact_output "unknown path runs on every OS" check_os "$check_os_all" "$u
 
 # #632: doctests run for exactly the selected packages that have a library
 # target; bin-only packages have none and `cargo test --doc` rejects them.
-ipc_doctest="$(result_for_paths crates/keld-ipc/src/codec.rs)"
+ipc_doctest="$rust_source_only"
 expect_exact_output "IPC source selects the doctest lane" doctest true "$ipc_doctest"
 expect_output_package_token "IPC source doctests keld-ipc" doctest_packages keld-ipc "$ipc_doctest"
 expect_output_package_token "IPC source doctests its library dependent keld-cli" doctest_packages keld-cli "$ipc_doctest"
@@ -533,7 +532,7 @@ expect_flags "audit checker selects documentation and policy-reader hygiene with
 audit_prose_classification="$(result_for_paths docs/audits/README.md docs/audits/evidence/example.json)"
 expect_flags "audit prose and evidence without a checker change select only documentation" "$docs_only" "$audit_prose_classification"
 
-hygiene_classification="$(result_for_paths .github/CODEOWNERS)"
+hygiene_classification="$codeowners_codeql"
 expect_flags "hygiene input runs only hygiene contract" "$hygiene_only" "$hygiene_classification"
 
 atomic_checker_classification="$(result_for_paths tools/atomic_protocol.rs)"
@@ -587,7 +586,7 @@ ipc_fixture_classification="$(result_for_paths crates/keld-ipc/tests/fixtures/re
 expect_flags "shared IPC fixture change runs the Bun lane" "$ipc_fixture_flags" "$ipc_fixture_classification"
 expect_output_package_token "shared IPC fixture change selects its consuming Bun suite" ts_packages packages/@keld/electron "$ipc_fixture_classification"
 
-ts_classification="$(result_for_paths packages/@keld/electron/src/link.ts)"
+ts_classification="$ts_codeql"
 expect_flags "TypeScript package change runs the Bun lane and its Rust consumer only" "$ts_flags" "$ts_classification"
 expect_output_package_token "TypeScript package change selects its Bun suite root" ts_packages packages/@keld/electron "$ts_classification"
 expect_package_token "TypeScript package change re-runs the crate that spawns its fixtures" keld-compat "$ts_classification"
@@ -645,12 +644,12 @@ unknown_classification="$(result_for_paths packages/new-package/index.ts)"
 expect_flags "packages path that no package.json owns fails safe" "$all_true" "$unknown_classification"
 expect_package_token "unowned packages path selects all workspace packages" keld-host "$unknown_classification"
 
-unknown_root_classification="$(result_for_paths some-future-dir/thing.bin)"
+unknown_root_classification="$unknown_codeql"
 expect_flags "unknown input fails safe" "$all_true" "$unknown_root_classification"
 expect_package_token "unknown input selects all workspace packages" keld-host "$unknown_root_classification"
 expect_output_package_token "unknown input still exercises the Bun lane" ts_packages packages/@keld/electron "$unknown_root_classification"
 
-workflow_classification="$(result_for_paths .github/workflows/ci.yml)"
+workflow_classification="$workflow_codeql"
 expect_flags "workflow input exercises all jobs, with Ubuntu WebKitGTK apt" "$workflow_all" "$workflow_classification"
 expect_output_package_token "workflow input exercises the Bun lane over every suite" ts_packages packages/@keld/electron "$workflow_classification"
 
@@ -933,6 +932,29 @@ if ! grep -Fq "ci router: cannot list library packages from cargo metadata" <<<"
     exit 1
 fi
 echo "ok: a failed library-target read fails the router before any output"
+# Ordinary dependency-query errors must not publish a partial selection.
+printf '%s\n' '#!/usr/bin/env bash' \
+    'query=false; last=""' \
+    'for arg in "$@"; do last="$arg"; case "$arg" in *"def local_dependents("* ) query=true ;; esac; done' \
+    'if [[ "$query" == true && "$last" == "$KELD_FIXTURE_FAIL_ROOT" ]]; then exit 7; fi' \
+    "exec \"$temp_dir/fake-bin/jq\" \"\$@\"" >"$failing_jq_dir/jq"
+for graph_root in keld-runtime keld-wv; do
+    case "$graph_root" in
+        keld-runtime) expected_error="cannot expand workspace package dependents" ;;
+        keld-wv) expected_error="cannot derive WebKitGTK package dependents" ;;
+    esac
+    graph_output="$temp_dir/target/failed-graph-$graph_root"
+    if failed_graph="$(cd "$temp_dir" && PATH="$failing_jq_dir:$temp_dir/fake-bin:$PATH" KELD_FIXTURE_FAIL_ROOT="$graph_root" GITHUB_OUTPUT="$graph_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github 2>&1)"; then
+        echo "FAIL: a failed dependency query published a router selection" >&2
+        exit 1
+    fi
+    if grep -q '^rust=' <<<"$failed_graph" || [[ -e "$graph_output" ]] || ! grep -Fq "$expected_error" <<<"$failed_graph"; then
+        echo "FAIL: failed dependency query did not retain its failure" >&2
+        printf '%s\n' "$failed_graph" >&2
+        exit 1
+    fi
+    echo "ok: a failed dependency query for $graph_root refuses router output"
+done
 # Negative control: the same invocation with a working jq publishes doctests.
 rm -f "$temp_dir/target/library-output"
 (cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$temp_dir/target/library-output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github >/dev/null)
