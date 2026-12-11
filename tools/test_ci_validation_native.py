@@ -4,7 +4,9 @@ Run on the real OS with the pinned Nextest installed. This is not product
 acceptance, an execution omission rule, or a reusable result receipt.
 """
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -1514,13 +1516,17 @@ class RunnerContractTests(unittest.TestCase):
             root = Path(temporary)
             directory = root / "runner-temp"
             directory.mkdir()
+            stdout, stderr = io.StringIO(), io.StringIO()
             with patch.object(hosted.Path, "cwd", return_value=root), \
                     patch.object(hosted.sys, "argv",
                                  ["ci_validation_hosted_receipt.py", "prepare", "sample"]), \
                     patch.object(hosted, "hosted_directory", return_value=directory), \
-                    patch.object(hosted, "prepare", return_value=37) as prepare:
+                    patch.object(hosted, "prepare", return_value=37) as prepare, \
+                    contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 self.assertEqual(hosted.main(), 37)
             prepare.assert_called_once()
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertEqual(stderr.getvalue(), "")
 
 if __name__ == "__main__":
     unittest.main()
