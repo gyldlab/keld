@@ -509,6 +509,7 @@ enum WindowsBootMode {
 #[cfg(windows)]
 #[derive(Debug)]
 struct WindowsGraphSelection {
+    boot_sha256: [u8; 32],
     graph: Arc<AdmittedStageGraph>,
     version: Option<String>,
     single_instance: Option<crate::SingleInstanceDeclaration>,
@@ -1714,6 +1715,10 @@ fn validate_windows_boot_files_from(
             &selected.source,
         )?;
         WindowsBootMode::DevelopmentGraph(Box::new(WindowsGraphSelection {
+            boot_sha256: {
+                use sha2::Digest as _;
+                sha2::Sha256::digest(&boot_bytes).into()
+            },
             graph: Arc::new(graph),
             version: selected.version,
             single_instance: selected.single_instance,
@@ -2340,6 +2345,11 @@ fn run_guarded_windows(
         WindowsBootMode::DevelopmentGraph(selection) => {
             let (profile, policy) =
                 profile_preflight::validate_windows_graph_preflight(schema, &verified)?;
+            profile_preflight::validate_qualified_legacy_graph(
+                selection.boot_sha256,
+                &selection.graph,
+                &verified,
+            )?;
             let source = original_webapp::PreparedOriginalSource::prepare(
                 Arc::clone(&selection.graph),
                 policy,
@@ -2360,11 +2370,9 @@ fn run_guarded_windows(
     profile_preflight::disclose_profile(profile, false)?;
     let guard_snapshot = GuardSnapshot::prepare_uncontained(verified, profile)
         .map_err(|source| HostAppError::fs_prepare(&source))?;
-    // The selected launch must have its entire verified provider and UI
-    // route before the public no-flag entry may dispatch it.
-    if matches!(&app.mode, WindowsBootMode::DevelopmentGraph(_)) {
-        return Err(windows_graph_view_error().into());
-    }
+    // The bounded graph qualification above cannot replace the existing
+    // selected-source, live dev lease, authenticated Runtime, native support
+    // and ordered retirement checks in the ordinary direct owner.
     let mut retained = None;
     let result = run_app_direct(
         app,
@@ -7792,20 +7800,26 @@ impl PrimaryRouterHandle {
         }
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(clippy::unused_self))]
-    fn pending_echo_corr_for(&self, attempt: u32) -> Option<CorrelationId> {
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(clippy::unused_self))]
+    fn pending_echo_corr_for(&self, caller: &PrimaryCallerContext) -> Option<CorrelationId> {
         #[cfg(target_os = "macos")]
         {
             let correlation = self.pending_echo_corr.load(Ordering::Acquire);
-            if correlation == 0 || self.pending_echo_attempt.load(Ordering::Acquire) != attempt {
+            if correlation == 0
+                || self.pending_echo_attempt.load(Ordering::Acquire) != caller.attempt
+            {
                 None
             } else {
                 Some(CorrelationId(correlation))
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
         {
-            let _ = attempt;
+            self.pending_numeric_reply_corr_for(caller)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            let _ = caller;
             None
         }
     }
@@ -10092,7 +10106,7 @@ fn read_primary_frames(
         let frame = read_primary_app_frame_interruptible_with_admission(
             reader,
             reader_stop,
-            || handle.pending_echo_corr_for(attempt),
+            || handle.pending_echo_corr_for(caller),
             handle.privileged_calls(),
             |entry, corr| {
                 #[cfg(not(target_os = "macos"))]
@@ -10239,6 +10253,24 @@ fn read_primary_frames(
                     && handle.shutdown.is_running() =>
             {
                 handle.dispatch_compat(caller, header.corr(), payload)?;
+            }
+            #[cfg(windows)]
+            (FrameKind::Reply, ECHO_CHANNEL) => {
+                handle.accept_numeric_reply(
+                    caller,
+                    header.corr(),
+                    compat_router::numeric::NumericTerminal::Reply(payload),
+                )?;
+            }
+            #[cfg(windows)]
+            (FrameKind::Err, ECHO_CHANNEL) => {
+                let error: CallError =
+                    decode(&payload).map_err(|source| app_ipc("renderer Echo Err", &source))?;
+                handle.accept_numeric_reply(
+                    caller,
+                    header.corr(),
+                    compat_router::numeric::NumericTerminal::ApplicationError(error),
+                )?;
             }
             #[cfg(target_os = "macos")]
             (FrameKind::Reply, ECHO_CHANNEL) => {
@@ -10713,3 +10745,12 @@ pub(crate) fn native_renderer_main_thread_entry() {
 #[cfg(not(all(keld_core_native_renderer_main, target_os = "macos")))]
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(
+    test,
+    windows,
+    debug_assertions,
+    feature = "native-renderer-acceptance"
+))]
+#[path = "app_session/tests/windows_unit_pinch_writer.rs"]
+pub(crate) mod windows_unit_pinch_writer;

@@ -80,6 +80,15 @@ fn bind(
     owner: &mut NativeDocumentOwner,
     state: &mut State,
 ) -> CheckedNativeDocumentLease {
+    bind_with_epoch(source, owner, state, EPOCH)
+}
+
+fn bind_with_epoch(
+    source: &Fixture,
+    owner: &mut NativeDocumentOwner,
+    state: &mut State,
+    epoch: &str,
+) -> CheckedNativeDocumentLease {
     let attempt = NativeAttemptObservation(
         owner
             .begin_host_load(source.source_arc().source_id())
@@ -87,7 +96,7 @@ fn bind(
     );
     state
         .binding
-        .prepare_attempt(owner, attempt, EPOCH.into(), EPOCH.into())
+        .prepare_attempt(owner, attempt, epoch.into(), epoch.into())
         .unwrap();
     state.binding.clear_for_attempt();
     let stamp = owner
@@ -288,6 +297,39 @@ fn replacement_and_late_old_role_retirement_preserve_successor_route() {
         &epoch
     ));
     assert!(state.binding.role_current(&successor));
+}
+
+#[test]
+fn once_valid_numeric_epoch_cannot_reopen_recommitted_document_b() {
+    const SUCCESSOR_EPOCH: &str = "fedcba9876543210fedcba9876543210";
+    let source = Fixture::new();
+    let (mut owner, mut state, old_document) = bound(&source);
+    let a_epoch = state.epoch().unwrap();
+    assert!(
+        state.matches(&owner, &old_document, &a_epoch, false),
+        "A's original qualified Host-issued app credential was valid",
+    );
+    let new_document = bind_with_epoch(&source, &mut owner, &mut state, SUCCESSOR_EPOCH);
+    let b_epoch = state.epoch().unwrap();
+    assert_ne!(a_epoch, b_epoch, "B uses a distinct Host-selected epoch");
+    assert!(!old_document.is_current(), "B's commit must revoke A");
+    let mut effects = 0_u32;
+    for (document, nonce) in [(&old_document, &a_epoch), (&new_document, &a_epoch)] {
+        if state.matches(&owner, document, nonce, false) {
+            effects += 1;
+        }
+    }
+    assert_eq!(
+        effects, 0,
+        "a previously valid A epoch must never enter B's numeric effect path",
+    );
+    assert!(
+        state.matches(&owner, &new_document, &b_epoch, false),
+        "refusing A cannot block the healthy current B binding",
+    );
+    assert!(!state.matches(&owner, &old_document, &b_epoch, false));
+    owner.destroy();
+    assert!(!state.matches(&owner, &new_document, &b_epoch, false));
 }
 
 #[test]

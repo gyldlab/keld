@@ -47,12 +47,14 @@ pub(in crate::app_session) enum NavigationTerminal {
     Failed,
     Interrupted,
     Finished(NativeDocumentStamp),
+    FinishedUnitPinch(NativeDocumentStamp),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app_session) enum NavigationPublicationKind {
     Commit(NativeDocumentStamp),
     Finish(NativeDocumentStamp),
+    FinishUnitPinch(NativeDocumentStamp),
     Reply(NativeDocumentStamp),
     Error(NavigationTerminal),
 }
@@ -69,7 +71,10 @@ impl PendingOriginalLoad {
     fn publication_kind(&self) -> Option<NavigationPublicationKind> {
         use NavigationPublicationKind::{Commit, Error, Finish, Reply};
         if let Some(terminal) = self.terminal
-            && !matches!(terminal, NavigationTerminal::Finished(_))
+            && !matches!(
+                terminal,
+                NavigationTerminal::Finished(_) | NavigationTerminal::FinishedUnitPinch(_)
+            )
         {
             return Some(Error(terminal));
         }
@@ -81,15 +86,46 @@ impl PendingOriginalLoad {
         if !commit.published {
             return Some(Commit(stamp));
         }
-        if self.terminal != Some(NavigationTerminal::Finished(stamp)) {
-            return None;
+        match self.terminal {
+            Some(NavigationTerminal::Finished(current)) if current == stamp => {
+                Some(if self.finish_published {
+                    Reply(stamp)
+                } else {
+                    Finish(stamp)
+                })
+            }
+            Some(NavigationTerminal::FinishedUnitPinch(current)) if current == stamp => {
+                Some(if self.finish_published {
+                    Reply(stamp)
+                } else {
+                    NavigationPublicationKind::FinishUnitPinch(stamp)
+                })
+            }
+            _ => None,
         }
-        Some(if self.finish_published {
-            Reply(stamp)
-        } else {
-            Finish(stamp)
-        })
     }
+}
+
+fn clear_revoked_document(
+    binding: &mut super::native_scope::OriginalWindowBinding,
+    fact: &OriginalNavigationFact,
+) -> bool {
+    // A native revocation remains relevant after Loaded removed the call.
+    // The persistent binding, not a completed correlation, owns this lease.
+    let revoked = match fact {
+        OriginalNavigationFact::Revoked {
+            previous: Some(previous),
+        } => binding
+            .committed_document
+            .as_ref()
+            .is_some_and(|document| document.stamp() == *previous && !document.is_current()),
+        _ => false,
+    };
+    if revoked {
+        binding.committed_document = None;
+        binding.committed_published = false;
+    }
+    revoked
 }
 
 impl WindowRegistry {
@@ -188,21 +224,7 @@ impl WindowRegistry {
         if self.ending || !binding.owns_caller(caller) {
             return false;
         }
-        // A native revocation remains relevant after Loaded removed the call.
-        // The persistent binding, not a completed correlation, owns this lease.
-        let revoked = match &fact {
-            OriginalNavigationFact::Revoked {
-                previous: Some(previous),
-            } => binding
-                .committed_document
-                .as_ref()
-                .is_some_and(|document| document.stamp() == *previous && !document.is_current()),
-            _ => false,
-        };
-        if revoked {
-            binding.committed_document = None;
-            binding.committed_published = false;
-        }
+        let revoked = clear_revoked_document(binding, &fact);
         let Some(pending) = entry
             .original_load
             .as_mut()
@@ -250,6 +272,15 @@ impl WindowRegistry {
                     }) =>
             {
                 pending.terminal = Some(NavigationTerminal::Finished(stamp));
+                true
+            }
+            OriginalNavigationFact::FinishedUnitPinchV1 { proof }
+                if pending.terminal.is_none()
+                    && pending.commit.as_ref().is_some_and(|commit| {
+                        commit.document.stamp() == proof.stamp() && commit.document.is_current()
+                    }) =>
+            {
+                pending.terminal = Some(NavigationTerminal::FinishedUnitPinch(proof.stamp()));
                 true
             }
             OriginalNavigationFact::Refused { error }
@@ -387,7 +418,8 @@ impl WindowRegistry {
                         commit.published = true;
                     }
                 }
-                NavigationPublicationKind::Finish(_) => pending.finish_published = true,
+                NavigationPublicationKind::Finish(_)
+                | NavigationPublicationKind::FinishUnitPinch(_) => pending.finish_published = true,
                 NavigationPublicationKind::Reply(_) | NavigationPublicationKind::Error(_) => {
                     entry.original_load = None;
                 }

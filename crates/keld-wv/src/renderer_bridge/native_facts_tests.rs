@@ -190,6 +190,69 @@ fn revoked_source_lease_cannot_produce_new_facts() {
 }
 
 #[test]
+fn actual_document_b_recommit_refuses_previously_valid_a_source_lease() {
+    let mut h = BoundSource::new();
+    let scratch = h.scratch();
+    let account = h.account();
+    let before = account.load(Ordering::Acquire);
+    let entry = h.entry();
+
+    // A was genuinely admitted from this retained source and callback credit.
+    assert!(
+        NativeMessageFacts::check_windows_source_url(&entry, &h.source, &h.lease, &scratch,)
+            .is_ok()
+    );
+    let a = h.lease.clone();
+    let a_generation = a.stamp().observed_generation();
+
+    // Host begins a second real qualified load; a page cannot mint this
+    // transition or retain A's authority after B commits.
+    let b_attempt = h.owner.begin_host_load(h.source.source_id()).unwrap();
+    assert!(!a.is_current(), "A must revoke before B commits");
+    assert_eq!(
+        NativeMessageFacts::check_windows_source_url(&entry, &h.source, &a, &scratch),
+        Err("native message metadata lacks its current exact source lease"),
+        "A's formerly valid Source cannot authorize even the same file URL",
+    );
+    let b_stamp = h
+        .owner
+        .commit_admitted(
+            b_attempt,
+            h.source.source_id(),
+            NativeCommitIdentity(NonZeroU64::new(74).unwrap()),
+        )
+        .unwrap();
+    assert!(b_stamp.generation.get() > a_generation);
+    let b = CheckedNativeDocumentLease(h.owner.lease_for(b_stamp).unwrap());
+    assert!(b.is_current());
+    assert!(
+        NativeMessageFacts::check_windows_source_url(&entry, &h.source, &b, &scratch,).is_ok(),
+        "the admitted successor B must stay usable"
+    );
+
+    for refused in [entry.clone(), h.fixture.url("views/other.html")] {
+        let lease = if refused == entry { &a } else { &b };
+        assert!(
+            NativeMessageFacts::check_windows_source_url(&refused, &h.source, lease, &scratch,)
+                .is_err(),
+            "stale A or foreign selected-entry Source cannot create a callback principal",
+        );
+    }
+    assert_eq!(
+        account.load(Ordering::Acquire),
+        before,
+        "all denied and admitted URL checks use only the original scratch credit",
+    );
+    h.owner.destroy();
+    assert!(!b.is_current());
+    assert!(
+        NativeMessageFacts::check_windows_source_url(&entry, &h.source, &b, &scratch,).is_err()
+    );
+    drop(scratch);
+    assert_eq!(account.load(Ordering::Acquire), 0);
+}
+
+#[test]
 fn informational_file_label_cannot_qualify_another_selected_document() {
     let a = BoundSource::new();
     let b = BoundSource::new();

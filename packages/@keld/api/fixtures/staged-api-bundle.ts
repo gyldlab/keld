@@ -7,6 +7,17 @@ const result = await Bun.build({
     {
       name: "kipc-transport-sidecar",
       setup(build) {
+        // The generated compat-control facade re-exports from the same
+        // transport via a relative path. Keep that edge on the one sidecar.
+        build.onResolve({ filter: /^\.\/transport\.ts$/ }, (args) => {
+          if (
+            /[\\/]kipc[\\/]src[\\/]compat-control\.generated\.ts$/.test(
+              args.importer,
+            )
+          ) {
+            return { path: "./kipc-transport.ts", external: true };
+          }
+        });
         build.onResolve(
           { filter: /^(?:@keld\/kipc)$|[\\/]kipc[\\/]src[\\/]transport\.ts$/ },
           () => ({

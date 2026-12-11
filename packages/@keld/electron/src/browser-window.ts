@@ -185,6 +185,45 @@ function checkOptions(options: BrowserWindowOptions): void {
   }
 }
 
+/** Selectors are caller input only: the existing Host graph owner verifies
+ * the exact preload and bounded arguments before native creation. */
+function windowCreateRequest(options: BrowserWindowOptions): WindowRequest {
+  const geometry = {
+    width: options.width ?? 800,
+    height: options.height ?? 600,
+    x: options.x ?? null,
+    y: options.y ?? null,
+  };
+  if (!isWindowsOriginalUnitPinchSelected()) {
+    return { variant: "Create", ...geometry };
+  }
+  const preload = options.webPreferences?.preload;
+  const args = options.webPreferences?.additionalArguments;
+  if (typeof preload !== "string" || preload.length === 0) {
+    throw diagnostic(
+      "the selected original window requires its preload selector",
+    );
+  }
+  if (args !== undefined && !Array.isArray(args)) {
+    throw diagnostic("additionalArguments must be an array of strings");
+  }
+  const additionalArguments: string[] = [];
+  for (const arg of args ?? []) {
+    if (typeof arg !== "string" || additionalArguments.length === 16) {
+      throw diagnostic("additionalArguments must contain at most 16 strings");
+    }
+    additionalArguments.push(arg);
+  }
+  // The shared Window codec enforces the existing UTF-8 byte bounds. Only the
+  // Host resolves this selector against retained graph and manifest authority.
+  return {
+    variant: "CreateWithPreload",
+    ...geometry,
+    preload_absolute: preload,
+    additional_arguments: additionalArguments,
+  };
+}
+
 function ignoredOptionDiagnostics(options: BrowserWindowOptions): void {
   // Warnings are advisory only. Application code can replace console.warn
   // with a throwing function; it must never invalidate a committed native
@@ -210,7 +249,10 @@ function ignoredOptionDiagnostics(options: BrowserWindowOptions): void {
       );
     }
   }
-  if (options.webPreferences?.preload !== undefined) {
+  if (
+    !isWindowsOriginalUnitPinchSelected() &&
+    options.webPreferences?.preload !== undefined
+  ) {
     warn(
       "KELD window: preload execution is not yet implemented for this native window",
     );
@@ -413,13 +455,7 @@ export class BrowserWindow extends EventEmitter {
         // authenticated Host Create. A hostile getter cannot throw after the
         // Host returned Created and strand an unreturned native window.
         ignoredOptionDiagnostics(options);
-        const response = invokeWindowBlocking({
-          variant: "Create",
-          width: options.width ?? 800,
-          height: options.height ?? 600,
-          x: options.x ?? null,
-          y: options.y ?? null,
-        });
+        const response = invokeWindowBlocking(windowCreateRequest(options));
         if (response.variant !== "Created" && response.variant !== "Adopted") {
           throw diagnostic(
             `unexpected native Create response ${response.variant}`,
@@ -652,6 +688,45 @@ export class BrowserWindow extends EventEmitter {
     void invokeWindow(request).catch((error: unknown) => {
       reportNativeCallbackError("KELD native window request failed:", error);
     });
+  }
+
+  /** Load the Host-selected original entry. The correlated Loaded reply follows
+   * its matching native finish; a public did-finish-load emit is not authority.
+   * Electron's original loadURL contract attaches a noop rejection observer. */
+  loadURL(url: string): Promise<void> {
+    const operation = async (): Promise<void> => {
+      this.#state();
+      if (!isWindowsOriginalUnitPinchSelected()) {
+        throw diagnostic(
+          "loadURL requires the selected original Windows window",
+        );
+      }
+      if (
+        typeof url !== "string" ||
+        url.length === 0 ||
+        arguments.length !== 1
+      ) {
+        throw diagnostic(
+          "loadURL requires one nonempty URL without extra options",
+        );
+      }
+      // The Host owns URL parsing, selected entry/query, authorization,
+      // supersession, native commit and the exact terminal. No second listener,
+      // request queue, local URL normalization or optimistic state is needed.
+      const response = await invokeWindow({
+        variant: "LoadUrl",
+        window: this.#ref,
+        uri: url,
+      });
+      if (response.variant !== "Loaded") {
+        throw diagnostic(
+          `unexpected native LoadUrl response ${response.variant}`,
+        );
+      }
+    };
+    const promise = operation();
+    void promise.catch(() => {});
+    return promise;
   }
 
   maximize(): void {

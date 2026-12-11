@@ -5,12 +5,13 @@
 mod data;
 mod delivery;
 pub(super) mod native_control;
+pub(in crate::app_session) mod numeric;
 mod send;
 
 use super::primary_writer::PrimaryWriter;
 use super::renderer_dispatch::RendererOutcomes;
 use super::{HostAppError, PrimaryRouterHandle, app_detail};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 
 pub(super) struct CompatSession {
@@ -19,6 +20,7 @@ pub(super) struct CompatSession {
     backing_released: AtomicBool,
     renderer_outcomes: OnceLock<Weak<RendererOutcomes>>,
     capacity_epoch: AtomicU64,
+    next_numeric_correlation: AtomicU32,
     capacity_wait: Mutex<()>,
     capacity_changed: Condvar,
 }
@@ -31,6 +33,7 @@ impl CompatSession {
             backing_released: AtomicBool::new(false),
             renderer_outcomes: OnceLock::new(),
             capacity_epoch: AtomicU64::new(0),
+            next_numeric_correlation: AtomicU32::new(1),
             capacity_wait: Mutex::new(()),
             capacity_changed: Condvar::new(),
         }
@@ -147,16 +150,30 @@ impl CompatSession {
 }
 
 impl CompatSession {
-    /// Registry has irreversibly closed this physical producer's offers.
-    /// Only unentered preflight metadata is cancelled; DATA/output custody stays.
+    /// Registry has irreversibly closed the exact native `WindowRef`'s offers.
+    /// Cancel unentered preflight and select logical retirement for a pending
+    /// native Send, but keep its EVENT write, actual consumer, CONTROL and
+    /// storage in the one ledger until their existing physical owners settle.
     pub(super) fn cancel_closed_native_preflight(&self, window: keld_ipc::window::WindowRef) {
-        if let Ok(mut ledger) = self.ledger.lock()
-            && ledger
+        let mut changed = false;
+        if let Ok(mut ledger) = self.ledger.lock() {
+            if ledger
                 .preflight
                 .as_ref()
                 .is_some_and(|preflight| preflight.window == window)
-        {
-            ledger.preflight = None;
+            {
+                ledger.preflight = None;
+                changed = true;
+            }
+            if let Some(record) = ledger.renderer_data.as_mut() {
+                changed |= record.retire_closed_native_offers(window);
+            }
+        }
+        // Post the existing progress wake AFTER the ledger lock. It may
+        // complete real native Send custody; it does not publish a fake
+        // consumer receipt or bypass the renderer's paid physical gates.
+        if changed {
+            self.wake_renderer_progress();
         }
     }
 }

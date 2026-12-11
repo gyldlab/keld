@@ -113,6 +113,15 @@ impl OriginalView {
             return Err(failure("selected native owners cannot be installed again"));
         }
         let core = guard.view();
+        let unit_pinch = self
+            .navigation
+            .try_borrow()
+            .map_err(|_| failure("selected policy met a borrowed document owner"))?
+            .requires_unit_pinch();
+        if unit_pinch {
+            super::original_callbacks::unit_pinch::disable_before_navigation(core)
+                .map_err(|_| failure("selected unit-pinch policy could not be applied"))?;
+        }
         let resource = self.resource.insert(ResourceView::bind(
             core,
             environment,
@@ -140,13 +149,16 @@ impl OriginalView {
         let inflight_load = Rc::clone(&self.inflight_load);
         self.observer = Some(Rc::clone(&observer));
         callbacks
-            .install_on_ui(Rc::new(move |context, mut fact| {
-                if let Some(mut inflight) = inflight_load.get() {
-                    inflight.observe_failure(context, &mut fact);
-                    inflight_load.set(Some(inflight));
-                }
-                observer(context, fact);
-            }))
+            .install_on_ui(
+                Rc::new(move |context, mut fact| {
+                    if let Some(mut inflight) = inflight_load.get() {
+                        inflight.observe_failure(context, &mut fact);
+                        inflight_load.set(Some(inflight));
+                    }
+                    observer(context, fact);
+                }),
+                unit_pinch.then(|| proxy.clone()),
+            )
             .map_err(|_| failure("selected navigation subscriptions refused"))?;
         let endpoint = self
             .endpoint
@@ -182,6 +194,18 @@ impl OriginalView {
     }
 
     pub(super) fn drive_renderer_on_ui(&self) -> Result<(), WvError> {
+        let finish = self
+            .navigation
+            .try_borrow_mut()
+            .map_err(|_| failure("selected measurement met a borrowed document owner"))?
+            .take_unit_pinch_finish(Instant::now());
+        if let Some((context, fact)) = finish {
+            let observer = self
+                .observer
+                .as_ref()
+                .ok_or_else(|| failure("selected measurement lost its Host observer"))?;
+            observer(Some(context), fact);
+        }
         self.renderer_bridge()?
             .map_or(Ok(()), |bridge| bridge.drive_on_ui())
     }

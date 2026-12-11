@@ -1,6 +1,21 @@
 //! Real retained Windows graph cases with independently pinned inert fixtures.
 
 mod admission;
+#[cfg(all(windows, keld_core_native_renderer_main))]
+#[path = "tests/numeric_source.rs"]
+mod numeric_source;
+#[cfg(all(windows, keld_core_native_renderer_main))]
+pub(in crate::app_session) use numeric_source::prepared_numeric_route_source;
+#[cfg(all(windows, keld_core_native_renderer_main))]
+#[path = "tests/packed_request.rs"]
+mod packed_request;
+#[cfg(all(windows, keld_core_native_renderer_main))]
+#[path = "tests/public_original_request.rs"]
+mod public_original_request;
+#[cfg(all(windows, keld_core_native_renderer_main))]
+pub(in crate::app_session) use packed_request::{
+    prepared_packed_original_request_source, prepared_public_original_request_source,
+};
 
 use super::windows_boot::bind_with_qualification;
 use super::{
@@ -38,6 +53,9 @@ const ELECTRON_PACKAGE: &str = concat!(
 const MAIN: &str = "main/app.mjs";
 const PRELOAD: &str = "bootstrap/app-preload.cjs";
 const PRELOAD_BYTES: &[u8] = b"// Independent non-executed selected preload fixture.\n";
+// Reuse one exact Guard manifest for both the original W6 path and B2 join.
+#[cfg(all(windows, keld_core_native_renderer_main))]
+const ORIGINAL_REQUEST_POLICY: &[u8] = br#"{"profile":"legacy","windows":{"editor":{"channels":["el:rendererReq","el:mainResp"],"web":{"csp":"original-editor-offline"}}}}"#;
 
 fn fixture_digest(value: &str) -> [u8; 32] {
     assert_eq!(value.len(), 64, "independent fixture receipt width");
@@ -594,6 +612,31 @@ pub(in crate::app_session) fn prepared_pinned_launch_source(
     (fixture.owned, source, fixture.root, Path::new(MAIN))
 }
 
+/// One fixed independent B2 receipt shared by the existing authenticated
+/// two-generation import witness and the new native original-window join.
+fn b2_witness_provider_trees() -> [[u8; 32]; 3] {
+    [
+        "720d55229d9de0ad445b6f4bd1f85ca17126e0313137d2e937649a3c5c050568",
+        "b978938157ce21de17a869446a0c643e819b4fdb63d04135aae9fd4a5a44a60b",
+        "eb8e17c8f7283fe3309526499d95f6997feb44b452f98ee17dd9945f2cae8bd6",
+    ]
+    .map(fixture_digest)
+}
+
+/// Independent, fixed W6 a3f70d52 test-only provider tuple. These published
+/// selected-input pins remain separate from BOTH the old B2 tuple and the
+/// production Windows distribution qualification. The W4 verifier rehashes
+/// the W6 canonical archives, installed trees and exact graph declarations.
+#[cfg(all(windows, keld_core_native_renderer_main))]
+fn b2_public_sdk_provider_trees() -> [[u8; 32]; 3] {
+    [
+        "7b53619f4b2ca4ded3cb0fdf83fb1da66b390e7c347596a5c446cca375100ca8",
+        "b978938157ce21de17a869446a0c643e819b4fdb63d04135aae9fd4a5a44a60b",
+        "eb8e17c8f7283fe3309526499d95f6997feb44b452f98ee17dd9945f2cae8bd6",
+    ]
+    .map(fixture_digest)
+}
+
 /// Private receipt for the independently qualified b71c8edb joined SDK. This is
 /// fixture-only: it never changes the compiled distribution qualification.
 pub(in crate::app_session) fn prepared_witness_launch_source(
@@ -619,12 +662,7 @@ pub(in crate::app_session) fn prepared_witness_launch_source(
     }
     Fixture::write(&fixture.root, MAIN, entry.as_bytes());
     let mut expected = approved();
-    expected.expected_package_trees = [
-        "720d55229d9de0ad445b6f4bd1f85ca17126e0313137d2e937649a3c5c050568",
-        "b978938157ce21de17a869446a0c643e819b4fdb63d04135aae9fd4a5a44a60b",
-        "eb8e17c8f7283fe3309526499d95f6997feb44b452f98ee17dd9945f2cae8bd6",
-    ]
-    .map(fixture_digest);
+    expected.expected_package_trees = b2_witness_provider_trees();
     let qualification = WindowsDistributionQualification {
         target: windows_graph_target(),
         provider_trees: expected.expected_package_trees,
@@ -722,6 +760,7 @@ pub(in crate::app_session) fn prepared_original_route_source(
     name: keld_wv::ApplicationNameForUserAgent,
     early_listener: bool,
     roundtrip: bool,
+    request_roundtrip: bool,
 ) -> (
     tempfile::TempDir,
     std::sync::Arc<crate::app_session::original_webapp::PreparedOriginalSource>,
@@ -731,7 +770,9 @@ pub(in crate::app_session) fn prepared_original_route_source(
     use crate::app_session::original_webapp::PreparedOriginalSource;
     use std::sync::Arc;
 
-    let preload: &[u8] = if roundtrip {
+    let preload: &[u8] = if request_roundtrip {
+        include_bytes!("../tests/fixtures/core_original_request_preload.cjs")
+    } else if roundtrip {
         include_bytes!("../tests/fixtures/core_original_roundtrip_preload.cjs")
     } else if early_listener {
         include_bytes!("../tests/fixtures/core_original_early_listener_preload.cjs")
@@ -739,7 +780,18 @@ pub(in crate::app_session) fn prepared_original_route_source(
         include_bytes!("../tests/fixtures/core_original_route_preload.cjs")
     };
     let fixture = Fixture::with_preload(preload);
-    if roundtrip {
+    if request_roundtrip {
+        Fixture::write(
+            &fixture.root,
+            "client/assets/nested/editor.html",
+            b"<!doctype html><html><body>Original request<script src=\"request.js\"></script></body></html>\n",
+        );
+        Fixture::write(
+            &fixture.root,
+            "client/assets/nested/request.js",
+            include_bytes!("../tests/fixtures/core_original_request_page.js"),
+        );
+    } else if roundtrip {
         Fixture::write(
             &fixture.root,
             "client/assets/nested/editor.html",
@@ -769,13 +821,18 @@ pub(in crate::app_session) fn prepared_original_route_source(
     );
     let graph =
         bind(&fixture, Some(&qualification())).expect("admitted original route graph fixture");
-    const POLICY: &[u8] = br#"{"profile":"legacy","windows":{"editor":{"channels":["el:nativeProbe"],"web":{"csp":"original-editor-offline"}}}}"#;
+    const NATIVE_POLICY: &[u8] = br#"{"profile":"legacy","windows":{"editor":{"channels":["el:nativeProbe"],"web":{"csp":"original-editor-offline"}}}}"#;
+    let policy_bytes = if request_roundtrip {
+        ORIGINAL_REQUEST_POLICY
+    } else {
+        NATIVE_POLICY
+    };
     let path = fixture.owned.path().join("verified-route-policy.json");
-    fs::write(&path, POLICY).expect("fixture-only exact channel grant");
+    fs::write(&path, policy_bytes).expect("fixture-only exact channel grant");
     let verified = keld_guard::verified_manifest::load_verified_manifest(
         File::open(&path).expect("retained route manifest"),
         path,
-        Sha256::digest(POLICY).into(),
+        Sha256::digest(policy_bytes).into(),
     )
     .expect("same digest-verified route policy");
     let policy = verified

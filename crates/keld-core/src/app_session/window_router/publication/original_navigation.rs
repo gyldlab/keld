@@ -161,6 +161,12 @@ impl WindowEmitter<'_, '_> {
                     document_generation: stamp.observed_generation(),
                 })?
             }
+            NavigationPublicationKind::FinishUnitPinch(stamp) => {
+                self.prepare_fact(&WindowEvent::NavigationFinishedUnitPinchV1 {
+                    window,
+                    document_generation: stamp.observed_generation(),
+                })?
+            }
             NavigationPublicationKind::Reply(_) => self.router.prepare_primary_control(
                 self.caller(),
                 Arc::clone(self.target),
@@ -240,7 +246,7 @@ fn navigation_refusal(terminal: NavigationTerminal) -> Result<WindowRefusal, Pub
             "KELD-CORE-053",
             "KELD-CORE-053: the admitted original load lost its native document before completion; use a current window for a new explicit load.",
         ),
-        NavigationTerminal::Finished(_) => {
+        NavigationTerminal::Finished(_) | NavigationTerminal::FinishedUnitPinch(_) => {
             return Err(app_detail(
                 "original navigation completion",
                 "finished entered the error route",

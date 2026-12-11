@@ -34,6 +34,7 @@ pub(super) type Observation = Rc<dyn Fn(Option<NativeNavigationContext>, Origina
 pub(in crate::webview2) mod boundary;
 mod lifetime;
 pub(in crate::webview2) mod registration;
+pub(super) mod unit_pinch;
 
 use boundary::{CallbackTurn, FailureSink, boundary, callback, capture_failure, fail_observed};
 use registration::Registration;
@@ -46,6 +47,7 @@ pub(super) struct NavigationCallbacks {
     starting: Registration,
     loading: Registration,
     completed: Registration,
+    measurement_custody: Rc<()>,
     install_attempted: Cell<bool>,
     installing: Cell<bool>,
     retired: Cell<bool>,
@@ -255,9 +257,11 @@ fn install_completed(
     owner: &NavigationCallbacks,
     identity: usize,
     observe: Observation,
+    unit_pinch: Option<tao::event_loop::EventLoopProxy<super::WindowsLoopEvent>>,
 ) -> windows::core::Result<()> {
     let state = Rc::downgrade(&owner.navigation);
     let sink = owner.failure.clone();
+    let custody = Rc::downgrade(&owner.measurement_custody);
     let handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
         let failed = |detail| sink.latch(detail);
         boundary(&failed, || {
@@ -270,7 +274,7 @@ fn install_completed(
                 let (sender, args) = captured;
                 let failure = Cell::new(None);
                 let result = boundary(&failed, || {
-                    checked_sender(identity, sender.as_ref())?;
+                    let view = checked_sender(identity, sender.as_ref())?;
                     let args = args.as_ref().ok_or(E_POINTER)?;
                     let mut id = 0;
                     let mut success = BOOL(0);
@@ -299,12 +303,25 @@ fn install_completed(
                         )
                     };
                     match result {
-                        Some(Ok(stamp)) => observe(
-                            context,
-                            OriginalNavigationFact::Finished {
-                                stamp: NativeDocumentStamp(stamp),
-                            },
-                        ),
+                        Some(Ok(stamp)) => {
+                            if let Some(proxy) = &unit_pinch {
+                                unit_pinch::submit(
+                                    view,
+                                    &state,
+                                    NativeDocumentStamp(stamp),
+                                    proxy,
+                                    &sink,
+                                    &custody,
+                                )?;
+                            } else {
+                                observe(
+                                    context,
+                                    OriginalNavigationFact::Finished {
+                                        stamp: NativeDocumentStamp(stamp),
+                                    },
+                                );
+                            }
+                        }
                         Some(Err(_)) => {
                             if let Some(attempt) = attempt {
                                 observe(

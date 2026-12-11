@@ -116,6 +116,32 @@ fn native_id_nonce_selected_response_and_content_commit_are_all_required() {
 }
 
 #[test]
+fn selected_native_completion_does_not_release_the_measurement_deadline() {
+    // GH-459: successful NavigationCompleted is not the viewport measurement.
+    // If the native measurement never returns, the original load must still
+    // expire rather than reporting a qualified unit-pinch finish.
+    let mut h = Harness::new();
+    h.navigation = OriginalNavigation::for_renderer(
+        WebviewId(7),
+        h.fixture.source_arc(),
+        Some(crate::native_document::RendererLifetime::default()),
+    )
+    .unwrap();
+    let (_, document) = h.committed(611);
+    assert!(document.is_current());
+    assert!(matches!(
+        h.navigation.navigation_completed(id(611), true, h.now),
+        Some(Ok(_))
+    ));
+    let deadline = h
+        .navigation
+        .next_deadline()
+        .expect("native completion must not retire the pending measurement deadline");
+    assert!(h.navigation.expire_unfinished(deadline));
+    assert!(!document.is_current());
+}
+
+#[test]
 fn same_uri_child_without_nonce_cannot_supply_the_top_level_served_witness() {
     let mut h = Harness::new();
     let (_, uri, header, resource) = h.begin(None);
@@ -528,3 +554,5 @@ fn completion_at_the_deadline_is_failure_and_a_timely_finish_never_expires() {
     );
     assert!(document.is_current());
 }
+
+mod unit_pinch;

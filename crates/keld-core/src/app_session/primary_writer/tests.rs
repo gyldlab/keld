@@ -57,6 +57,42 @@ fn count(writer: &PrimaryWriter) -> usize {
 }
 
 #[test]
+fn numeric_echo_is_exact_raw_bounded_call_on_the_original_value_position() {
+    let (router, _peer, _owner, _windows) = initial_ready_router_with_window_loop();
+    let link = target(&router);
+    let writer = PrimaryWriter::new(router.window_commands.clone());
+    let input = [0, 128, 255, 42];
+    let prepared = writer
+        .try_reserve_value(deadline())
+        .expect("bounded numeric value position")
+        .copy_numeric_echo(Arc::clone(&link), CorrelationId(71), &input)
+        .expect("typed numeric Echo frame");
+    let packet = prepared.packet.as_ref().expect("retained original packet");
+    assert_eq!(packet.header.kind, FrameKind::Call);
+    assert_eq!(packet.header.channel, keld_ipc::ECHO_CHANNEL);
+    assert_eq!(packet.header.corr, CorrelationId(71));
+    assert_eq!(&*packet.payload, &input, "no byte-array re-serialization");
+    assert_eq!(count(&writer), 1);
+    drop(prepared);
+    assert_eq!(
+        count(&writer),
+        0,
+        "unentered packet refunds its value position"
+    );
+
+    let over_limit = vec![9; keld_wv::wv_link::MAX_RENDERER_PAYLOAD_LEN + 1];
+    assert!(
+        writer
+            .try_reserve_value(deadline())
+            .expect("one original value position")
+            .copy_numeric_echo(link, CorrelationId(72), &over_limit)
+            .is_err(),
+        "an oversized Echo must not enter the native writer"
+    );
+    assert_eq!(count(&writer), 0);
+}
+
+#[test]
 fn positions_are_one_value_four_control_across_queue_and_retained_receipts() {
     let (router, _peer, _owner, _windows) = initial_ready_router_with_window_loop();
     let link = target(&router);

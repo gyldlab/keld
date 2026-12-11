@@ -102,11 +102,14 @@ fn serve_selected_graph(engine: &mut WebView2Engine) -> Result<(), WvError> {
         let outcome = Rc::new(Cell::new(None));
         let completion = Rc::clone(&outcome);
         callbacks
-            .install_on_ui(Rc::new(move |_, fact| match fact {
-                OriginalNavigationFact::Finished { .. } => completion.set(Some(true)),
-                OriginalNavigationFact::Failed { .. } => completion.set(Some(false)),
-                _ => {}
-            }))
+            .install_on_ui(
+                Rc::new(move |_, fact| match fact {
+                    OriginalNavigationFact::Finished { .. } => completion.set(Some(true)),
+                    OriginalNavigationFact::Failed { .. } => completion.set(Some(false)),
+                    _ => {}
+                }),
+                None,
+            )
             .map_err(failure)?;
         let (message_tx, message_rx) = mpsc::channel();
         let expected_url = format!("{}?{QUERY}", fixture.url(ENTRY));
