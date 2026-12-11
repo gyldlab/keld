@@ -39,7 +39,8 @@ boundary and approves none of those changes.
 
 - **Given:** A losing declared instance during primary startup.
 - **When:** Its lock-request call admits a handoff.
-- **Then:** The primary emits one second-instance event only after Ready with the admitted argv, cwd and additionalData.
+- **Then:** The primary emits one second-instance event after Ready if the authenticated ingress, elected Host lease and app
+  generation are still current at delivery. The event contains the admitted argv, cwd and additionalData.
 - **Negative control:** Flush the admitted queue before Ready.
 - **Single fault:** Remove the Ready barrier for one admitted record.
 - **At-risk precondition:** The primary admits a handoff but has not reached Ready.
@@ -169,7 +170,8 @@ owner. Sanitize diagnostics so raw arguments or local paths are not logged by de
 
 ### 4.4 Delivery guarantee
 
-Exactly once is scoped to an admitted record in a surviving authenticated ingress/host/role lifetime. Proposed bounded duplicate
+Exactly once applies only when the authenticated ingress, elected Host lease and app generation survive through delivery.
+Proposed bounded duplicate
 protocol: an ordered sequence and one high-water value per bounded live ingress identity, owned with that identity. A sequence at
 or below the watermark is a duplicate; gaps/overflow follow the approved refusal policy. Reclaim a watermark only after that
 ingress identity can no longer authenticate, so old packets cannot become new. Approve the live-peer cap and sequence
@@ -186,8 +188,10 @@ schema, and preserve the losing instance's false verdict even when handoff admis
 
 The proposed joint contract orders cross-Host queue insertion, success acknowledgement publication and release under the same
 existing lease owner. Authentication alone is not admission; validate current holder/lease custody at the ordered admission cut.
-Release closes admission, retires the old ingress identity and cancels undispatched records as dropped/unknown before reporting
-completion. Already delivered records remain delivered, without replay; the successor starts with its own queue and identity.
+Release closes admission and retires the old ingress identity. Before completion, classify undelivered records as dropped or unknown.
+That rule includes records that left the queue but have no proven delivery. The existing owner must define the delivery point and
+order in-flight records against release. Already delivered records stay delivered without replay. The successor starts with its
+own queue and identity.
 No old endpoint may insert a record or publish a new success acknowledgement after the release cut. An acknowledgement already
 published before the cut can arrive later due to transport delay; it identifies the old admitted record, not current custody or
 a delivery guarantee across release. If acknowledgement publication cannot complete before release, do not report success later;
@@ -247,6 +251,8 @@ generation without logging raw sensitive payload. Native intent provenance requi
 facade event proves only the consumer. Use explicit barriers for authentication-before-release/admission-after-release and
 admission-before-release; count old-endpoint insertions and success acknowledgement publications across the release cut.
 Distinguish delayed arrival of a pre-release acknowledgement from a new post-release acknowledgement.
+Hold a record after it leaves the queue but before its app delivery. Release the old lease while the record is held.
+Require the owner to record dropped or unknown and require zero callbacks from that record in the successor.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status

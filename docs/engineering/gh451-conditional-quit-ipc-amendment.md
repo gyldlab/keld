@@ -315,9 +315,11 @@ Unknown after retirement remains unknown (not noncommit). No replay.
    `transport.test.ts` and `test/worker-link-role.ts`: real duplex
    socket, separately hold original/Status/Consume ACK, ring dispatch
    and worker abandon; force wrap/capacity with ordinary/blocking calls.
-   Record exact corr/channel before each write, one effect, no alias,
-   no release on timeout, late reply discard, stale receipt rejected,
-   ordered Consumed + worker/ring proof required. Test IPC027 unchanged.
+   Record the exact correlation and channel before each write. Check one effect,
+   no alias and no release on timeout. An ordinary late reply does not resettle
+   its abandoned waiter. An exact reserved reply reaches private custody once,
+   including Accepted before EOF. Reject stale receipts. Require ordered Consumed
+   plus the Worker/ring proof. Test IPC027 unchanged.
 4. Extend existing Core authenticated fixture tests
    `app_session/tests/router_lifecycle.rs`,
    `worker_link_e2e.rs`, `guarded_router_and_quit.rs`,

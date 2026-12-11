@@ -331,8 +331,8 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future implementation spans the Electron app facade, Core lifecycle coordinator and existing macOS native quit adapter. Do not
 rewrite GH531, invent another transport, alter deadlines or edit scoped unpublished work.
 
-This publication changes only `docs/specs/gh451-cancelable-two-phase-quit.md` and grouped-PR/issue metadata. Shared policies,
-architecture, generated schemas, code and unrelated work remain with their existing owners.
+This specification owns GH-451. The grouped PR adds six specifications and three engineering notes, with no runtime changes.
+Shared policies, architecture, generated schemas and unrelated work remain with their existing owners.
 
 ## 6. Tasks
 
@@ -450,7 +450,7 @@ G0–G12 and applicable release/provenance gates remain separate.
 
 ### Q-8: Qualified native mechanism
 Current Cancel is the scoped safe baseline. Delayed AppKit reply remains unapproved for production.
-FACT: [E-1 platform experiment](../engineering/gh451-native-owner-platform-evidence-20261211.md) passed on pinned Tao/Wry.
+FACT: The [GH-1404 E-1 platform experiment](../engineering/gh451-native-owner-platform-evidence-20261211.md) passed with pinned Tao and Wry.
 It observed actual modal service, a native veto, same-window retention, pre-reply worker cleanup and natural exit.
 GH443/KEL-96 must adopt the actual KELD mechanism after owner review. The separate selected renderer scope is proposed in
 [GH-1404 native termination amendment](gh1404-macos-native-termination-amendment.md). No native activation is authorized.
