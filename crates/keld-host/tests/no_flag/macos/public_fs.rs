@@ -249,6 +249,187 @@ fn prepare_public_fs_exercise(
     }
 }
 
+// This pre-Quit witness is a CI-visible diagnostic, not the OS lineage oracle.
+// Never format the source-attested PIDs, window IDs, hashes, URLs or raw reports.
+// Those remain available to the independent assertions in observe_launch and
+// assert_product_quit, not to hosted stderr.
+fn report_public_launch_witness(evidence: &LaunchEvidence) {
+    eprintln!(
+        "KELD_KEL140_PUBLIC_WITNESS stage=pre_quit_observed reports={} windows={} family_attested={}",
+        evidence.reports.len(),
+        evidence.window.len(),
+        evidence.family.is_some(),
+    );
+}
+
+// Do not include captured Host output or raw observer reports in CI diagnostics.
+fn report_public_quit_diagnostics(launch: usize, evidence: &LaunchEvidence, output: &Output) {
+    eprintln!(
+        "KELD_KEL140_PUBLIC_DIAGNOSTICS launch={launch} report_count={} host_exit_success={}",
+        evidence.reports.len(),
+        output.status.success(),
+    );
+}
+
+// Exercise both reporters used by the product fixture with synthetic data.
+// The child is bounded/reaped by the existing original Host-test wait owner.
+#[test]
+fn public_launch_witness_private_data_never_reaches_stderr() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    const CHILD_ENV: &str = "KELD_KEL140_PRIVACY_WITNESS_CHILD";
+    const CHILD_MARKER: &str = "KELD_KEL140_PRIVACY_WITNESS_CHILD_ENTERED";
+    const SAFE_RECORDS: &str = concat!(
+        "KELD_KEL140_PUBLIC_WITNESS stage=pre_quit_observed reports=1 windows=2 family_attested=true\n",
+        "KELD_KEL140_PUBLIC_WITNESS stage=pre_quit_observed reports=1 windows=2 family_attested=false\n",
+        "KELD_KEL140_PUBLIC_DIAGNOSTICS launch=7 report_count=1 host_exit_success=true\n",
+        "KELD_KEL140_PUBLIC_DIAGNOSTICS launch=8 report_count=1 host_exit_success=false",
+    );
+    if matches!(std::env::var(CHILD_ENV).as_deref(), Ok("1")) {
+        let mut evidence = LaunchEvidence {
+            reports: vec![json!({
+                "phase": "page-ready",
+                "endpoint": "unix:///tmp/keld-witness-secret-root-DO_NOT_LOG/private.sock",
+                "url": "https://private-witness.invalid/DO_NOT_LOG_TOKEN",
+                "documentNonce": "DO_NOT_LOG_DOCUMENT_NONCE",
+            })],
+            family: Some(ProcessFamily {
+                bun: 324_987_652,
+                descendant: 318_276_465,
+                guardian: 315_928_374,
+            }),
+            window: vec![314_159_265, 271_828_182],
+            ..LaunchEvidence::default()
+        };
+        report_public_launch_witness(&evidence);
+        evidence.family = None;
+        report_public_launch_witness(&evidence);
+
+        let mut host_output = Output {
+            status: ExitStatus::from_raw(0),
+            stdout: b"DO_NOT_LOG_HOST_STDOUT".to_vec(),
+            stderr: b"DO_NOT_LOG_HOST_STDERR".to_vec(),
+        };
+        report_public_quit_diagnostics(7, &evidence, &host_output);
+        host_output.status = ExitStatus::from_raw(1 << 8);
+        report_public_quit_diagnostics(8, &evidence, &host_output);
+        println!("{CHILD_MARKER}");
+        return;
+    }
+
+    // no_flag_macos is the integration target; libtest selectors begin with
+    // its child module, not the target crate name.
+    let selector = "public_fs::public_launch_witness_private_data_never_reaches_stderr";
+    let child = Command::new(std::env::current_exe().expect("owned native test binary"))
+        .args(["--exact", selector, "--nocapture"])
+        .env(CHILD_ENV, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn owned native privacy-witness process");
+    let output = wait_child_output(child, EVENT_DEADLINE);
+    assert!(
+        output.status.success(),
+        "native privacy witness child failed"
+    );
+    let stdout = std::str::from_utf8(&output.stdout).expect("child selector stdout");
+    assert_eq!(
+        stdout.matches(CHILD_MARKER).count(),
+        1,
+        "one exact child selector must execute"
+    );
+    let stderr = std::str::from_utf8(&output.stderr).expect("child witness stderr");
+    // Comparing captured stderr with assert_eq! would expose the private
+    // sentinel and OS identifiers when this leak regression deliberately REDs.
+    // Keep the failure message fixed and never format the actual payload.
+    assert!(
+        stderr.trim() == SAFE_RECORDS,
+        "native privacy witness emitted a nonconforming stderr record"
+    );
+    for private in [
+        "324987652",
+        "318276465",
+        "315928374",
+        "314159265",
+        "271828182",
+        "/tmp/keld-witness-secret-root-DO_NOT_LOG",
+        "https://private-witness.invalid/DO_NOT_LOG_TOKEN",
+        "DO_NOT_LOG_DOCUMENT_NONCE",
+        "DO_NOT_LOG_HOST_STDOUT",
+        "DO_NOT_LOG_HOST_STDERR",
+    ] {
+        assert!(
+            !stderr.contains(private) && !stdout.contains(private),
+            "native witness output revealed a private source field"
+        );
+    }
+
+    assert_public_fs_reporter_callsites();
+}
+
+fn assert_public_fs_reporter_callsites() {
+    // If the production call is reverted to the old inline raw eprintln,
+    // the native reporter test alone would miss the bypass. Pin its callsite.
+    let source = include_str!("public_fs.rs");
+    let body = source
+        .rsplit_once("fn run_launch_with_causal_receipt(")
+        .expect("shipping launch callsite")
+        .1
+        .split_once("\nfn observe_launch(")
+        .expect("bounded launch body")
+        .0;
+    assert_eq!(
+        body.matches("report_public_launch_witness(&evidence);")
+            .count(),
+        1,
+        "pre-Quit launch must call the privacy-checked reporter"
+    );
+    assert_eq!(
+        body.matches("KELD_KEL140_PUBLIC_WITNESS").count(),
+        0,
+        "no raw inline witness logging may bypass the privacy reporter"
+    );
+    let pre_quit = body
+        .split_once("\n    if observation_result.is_err() {")
+        .expect("pre-Quit observation boundary")
+        .0;
+    assert_eq!(
+        pre_quit
+            .matches("report_public_launch_witness(&evidence);")
+            .count(),
+        1,
+        "the privacy-checked reporter must run before releasing Quit"
+    );
+    assert!(
+        !pre_quit.contains("eprintln!("),
+        "no pre-Quit inline diagnostic may bypass the checked reporter"
+    );
+
+    let post_wait = body
+        .split_once("\n    let output = wait_public_host_with_phase(")
+        .expect("post-Quit Host wait")
+        .1
+        .split_once("\n    if let Err(failure) = observation_result {")
+        .expect("first-failure propagation boundary")
+        .0;
+    let diagnostics_call = "report_public_quit_diagnostics(launch, &evidence, &output);";
+    assert_eq!(
+        body.matches(diagnostics_call).count(),
+        1,
+        "launch must call the privacy-checked diagnostics exactly once"
+    );
+    assert!(
+        post_wait.contains(diagnostics_call) && !post_wait.contains("eprintln!("),
+        "post-wait diagnostics must use the privacy-checked reporter"
+    );
+    assert!(
+        !body.contains("KELD_KEL140_PUBLIC_DIAGNOSTICS"),
+        "no inline post-wait diagnostic may bypass the checked reporter"
+    );
+}
+
 fn run_launch_with_causal_receipt(
     fixture: &PublicFsProject,
     launch: usize,
@@ -302,15 +483,7 @@ fn run_launch_with_causal_receipt(
                     .expect("independently attributed product family"),
             );
         }
-        eprintln!(
-            "KELD_KEL140_PUBLIC_WITNESS policy={:?} launch={launch} host={host_pid} window={:?} identities={:?} policy_sha256={} host_sha256={} reports={:?} exercise={exercise:?}",
-            fixture.policy,
-            evidence.window,
-            evidence.family,
-            prepared.digest,
-            prepared.host_digest,
-            evidence.reports,
-        );
+        report_public_launch_witness(&evidence);
     }));
     if observation_result.is_err() {
         // Capture pipes even if the host exited first. Fallback is never success.
@@ -336,10 +509,7 @@ fn run_launch_with_causal_receipt(
         observation_result.is_ok(),
         body_receipt.as_deref_mut(),
     );
-    eprintln!(
-        "KELD_KEL140_PUBLIC_DIAGNOSTICS policy={:?} launch={launch} click={:?} reports={:?} host_output={output:?}",
-        fixture.policy, evidence.click, evidence.reports,
-    );
+    report_public_quit_diagnostics(launch, &evidence, &output);
     if let Err(failure) = observation_result {
         resume_unwind(failure);
     }
