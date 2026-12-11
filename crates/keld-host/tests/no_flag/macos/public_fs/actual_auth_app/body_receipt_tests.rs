@@ -3,7 +3,7 @@
 use super::quit_diagnostics::initial_bun_body_stage;
 use super::{
     AUTH_QUIT_RECEIPT_ANCHOR, AuthReceipts, CASES, QuitBodyReceipt, SmokeResult, require,
-    run_case_with_body_receipt, with_auth_quit_body_receipt,
+    run_case_with_body_receipt, with_auth_quit_body_receipt, with_auth_quit_reply_receipt,
 };
 use crate::support::EVENT_DEADLINE;
 use crate::support::control::wait_child_output;
@@ -158,18 +158,61 @@ fn actual_default_deny_observes_bun_quit_reply_and_original_kernel_exits() -> Sm
 }
 
 #[test]
-fn shipping_fixture_preserves_post_quit_native_receipt_insertion_point() {
-    let quit = AUTH_FIXTURE
-        .find("await app.quit();")
-        .expect("ordinary public Quit");
-    let exit = AUTH_FIXTURE
-        .find("process.exit(0);")
-        .expect("ordinary Bun post-Quit exit");
-    assert!(
-        quit < exit,
-        "awaited Quit precedes Bun's explicit exit call"
+fn shipping_fixture_preserves_post_quit_native_receipt_insertion_point() -> SmokeResult<()> {
+    let rendered = with_auth_quit_body_receipt(AUTH_FIXTURE, 1, "body-only")?;
+    let rendered = with_auth_quit_reply_receipt(&rendered, 2, "reply-only")?;
+    let quit_tail = rendered
+        .split_once("const quit = await fetch(observation + \"/quit\");\n")
+        .expect("actual fixture response acquisition")
+        .1;
+    let script = format!(
+        r#"
+const events = [];
+let enterQuit, releaseQuit;
+const entered = new Promise(resolve => {{ enterQuit = resolve; }});
+const pending = new Promise(resolve => {{ releaseQuit = resolve; }});
+let released = false;
+const app = {{ quit() {{ events.push("quit"); enterQuit(); return pending; }} }};
+const quit = new Response("quit");
+const smokeCase = "fixture-only";
+const pendingBegin = undefined;
+const console = {{ error() {{}} }};
+const fetch = async url => {{
+  if (url === "http://127.0.0.1:1/keld-body-verified/body-only") {{
+    events.push("body");
+    return new Response("ack");
+  }}
+  if (url === "http://127.0.0.1:2/keld-body-verified/reply-only") {{
+    if (!released) throw new Error("reply ACK before Quit resolved");
+    return {{ ok: true, async text() {{ events.push("ack"); return "ack"; }} }};
+  }}
+  throw new Error("unexpected receipt URL");
+}};
+const process = {{ exit(code) {{
+  if (code !== 0 || events.join(",") !== "body,quit,ack") throw new Error("exit before reply ACK");
+  events.push("exit");
+}} }};
+const running = (async () => {{
+  {quit_tail}
+}})();
+await Promise.race([entered, running.then(() => {{ throw new Error("fixture completed before Quit"); }})]);
+if (events.join(",") !== "body,quit") throw new Error("unexpected receipt while Quit pending");
+released = true;
+releaseQuit();
+await running;
+if (events.join(",") !== "body,quit,ack,exit") throw new Error("incorrect generated Quit receipt sequence");
+"#
     );
-    // The shipping public API owns reply/close semantics. The injected native
-    // ACK follows the awaited call and precedes the fixture's explicit exit.
-    assert_eq!(AUTH_FIXTURE.matches("await app.quit();").count(), 1);
+    let child = Command::new("bun")
+        .args(["-e", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let output = wait_child_output(child, EVENT_DEADLINE);
+    require(
+        output.status.success(),
+        "generated auth Quit reply receipt ordering failed",
+    )?;
+    Ok(())
 }
