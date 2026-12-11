@@ -121,8 +121,9 @@ pub(super) fn wait_for_auth_cli_quit(
     let mut last_live_kernel = [ExitPhase::NotSampled; 4];
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         wait_child_output_observing(cli_child, EVENT_DEADLINE, || {
-            // This callback runs while the exact CLI Child is still live and
-            // before its original 20-second exit/output deadline is checked.
+            // The latest poll has not observed this exact CLI Child exit.
+            // The child can exit before sampling; the original 20-second
+            // exit/output deadline is checked after this callback.
             last_live_http = Some(observation.quit_progress.load(Ordering::Acquire));
             for (stage, witness) in last_live_kernel.iter_mut().zip(native_exits.iter_mut()) {
                 // Retain a genuine read failure or an observed original exit.
