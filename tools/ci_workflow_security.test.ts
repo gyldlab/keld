@@ -313,9 +313,7 @@ const requiredRustInstallerJobs = [
   "macos-gui",
   "macos-router",
   "windows-media",
-  "doctest",
   "linux-gui-smoke",
-  "msrv",
   "deny",
   "hygiene",
   "mermaid",
@@ -354,6 +352,7 @@ test("Python installers and developer pin select the same exact stable version",
   const jobs = [
     "changes",
     "router-contracts",
+    "check",
     "workspace-contracts",
     "hygiene",
     "macos-gui",
@@ -380,6 +379,7 @@ test("Python installation cannot drift, disappear, move, or accept extra control
   for (const jobName of [
     "changes",
     "router-contracts",
+    "check",
     "workspace-contracts",
     "hygiene",
     "macos-gui",
@@ -926,7 +926,7 @@ test("CI rejects unreviewed external actions, including mutable Docker image tag
 
 test("selected native and MSRV checks cannot become false-green via continue-on-error", () => {
   const msrv = fixture();
-  const selected = step(msrv, "msrv", "cargo check on MSRV toolchain");
+  const selected = step(msrv, "check", "cargo check on MSRV toolchain");
   selected.run = "exit 1";
   selected["continue-on-error"] = true;
   expect(() => check(msrv)).toThrow(
@@ -934,13 +934,13 @@ test("selected native and MSRV checks cannot become false-green via continue-on-
   );
 
   const job = fixture();
-  job.jobs.msrv!["continue-on-error"] = true;
+  job.jobs.check!["continue-on-error"] = true;
   expect(() => check(job)).toThrow(
     "CI workflow jobs and steps must not tolerate failures",
   );
 
   const harmlessLookingFalse = fixture();
-  step(harmlessLookingFalse, "msrv", "cargo check on MSRV toolchain")[
+  step(harmlessLookingFalse, "check", "cargo check on MSRV toolchain")[
     "continue-on-error"
   ] = false;
   expect(() => check(harmlessLookingFalse)).toThrow(
@@ -950,7 +950,7 @@ test("selected native and MSRV checks cannot become false-green via continue-on-
   // GitHub YAML accepts inline flow mappings, which the older line-oriented
   // Rust scanner missed. This must fail against parsed effects, not styling.
   const start = source.indexOf("      - name: cargo check on MSRV toolchain\n");
-  const end = source.indexOf("\n  deny:\n", start);
+  const end = source.indexOf("      - name: cargo test --doc\n", start);
   expect(start).toBeGreaterThan(0);
   expect(end).toBeGreaterThan(start);
   const flow =
@@ -1923,6 +1923,21 @@ test("required native main gates cannot skip, swallow failures or inherit unsafe
   }
 });
 
+test("native receipt loop must capture and export its fresh invocation identity", () => {
+  for (const line of [
+    'KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"',
+    "export KELD_TIA_HOSTED_INVOCATION",
+  ]) {
+    const f = fixture();
+    const native = step(f, "check", "test");
+    const script = String(native.run);
+    const changed = script.replace(line + "\n", "");
+    expect(changed).not.toBe(script);
+    native.run = changed;
+    expect(() => check(f)).toThrow("exact reviewed native commands");
+  }
+});
+
 test("native check rejects unreviewed steps or environment writers before Clippy and Nextest", () => {
   for (const variable of ["GITHUB_PATH", "GITHUB_ENV", "BASH_ENV"]) {
     const f = fixture();
@@ -2518,9 +2533,7 @@ test("GH502 Node oracle freezes Bun lane routing and inherited environment", () 
 const b3RustCacheJobs = [
   "check",
   "windows-media",
-  "doctest",
   "linux-gui-smoke",
-  "msrv",
   "deny",
 ] as const;
 
@@ -2571,6 +2584,49 @@ test("B3 Cargo cache writes are restricted to trusted protected-main pushes", ()
   expect(() => check(moved)).toThrow(
     "rustfmt must not restore or save a compiled Cargo cache",
   );
+});
+
+test("Mac fallback Cargo cache keeps a dedicated key and protected-main writes", () => {
+  const job = "macos-router";
+  const fallback = "macOS documentation-only doctests";
+  const fixed = fixture();
+  const cache = b3CacheStep(fixed, job);
+  expect(cache.uses).toBe(
+    "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
+  );
+  expect(cache.if).toBe(step(fixed, job, fallback).if);
+  expect(cache.with).toEqual({
+    key: "docs-only-fallback-v1",
+    "cache-bin": false,
+    "save-if": b3MainSaveIf,
+  });
+  expect(fixed.jobs[job]!.steps.indexOf(cache) + 1).toBe(
+    fixed.jobs[job]!.steps.indexOf(step(fixed, job, fallback)),
+  );
+  expect(() => check(fixed)).not.toThrow();
+
+  for (const mutate of [
+    (steps: Step[], item: Step) => steps.splice(steps.indexOf(item), 1),
+    (steps: Step[], item: Step) => steps.push(structuredClone(item)),
+    (_steps: Step[], item: Step) => delete item.if,
+    (_steps: Step[], item: Step) =>
+      (item.if = "needs.changes.outputs.workspace == 'true'"),
+    (_steps: Step[], item: Step) => delete (item.with as Step)["save-if"],
+    (_steps: Step[], item: Step) =>
+      ((item.with as Step)["save-if"] = b3MainSaveIf.replace(
+        "refs/heads/main",
+        "refs/heads/docs-preview",
+      )),
+    (_steps: Step[], item: Step) =>
+      ((item.with as Step).key = "different-docs-scope"),
+    (_steps: Step[], item: Step) => ((item.with as Step)["cache-bin"] = true),
+    (_steps: Step[], item: Step) =>
+      ((item.with as Step)["shared-key"] = "other-docs-job"),
+  ]) {
+    const workflow = fixture();
+    mutate(workflow.jobs[job]!.steps, b3CacheStep(workflow, job));
+    expect(() => check(workflow)).toThrow("B3 macOS docs-only Cargo cache");
+  }
 });
 
 test("B3 signed WebKitGTK caches save only on a miss during protected-main push", () => {
@@ -3596,10 +3652,81 @@ test("macOS required evaluation binds and checks one inventory per shard", () =>
   }
 });
 
+test("consolidated native checks preserve all selected commands and routes", () => {
+  for (const name of ["cargo check on MSRV toolchain", "cargo test --doc"]) {
+    const skipped = fixture();
+    step(skipped, "check", name).if = "false";
+    expect(() => check(skipped), name).toThrow();
+    const removed = fixture();
+    removed.jobs.check!.steps = removed.jobs.check!.steps.filter(
+      (item) => item.name !== name,
+    );
+    expect(() => check(removed), name).toThrow();
+    const noOp = fixture();
+    step(noOp, "check", name).run = "echo passed";
+    expect(() => check(noOp), name).toThrow();
+  }
+  for (const name of [
+    "Native macOS workspace path and process contracts",
+    "macOS documentation-only doctests",
+    "Router and formatter-order contracts with system Bash",
+  ]) {
+    const skipped = fixture();
+    step(skipped, "macos-router", name).if = "false";
+    expect(() => check(skipped), name).toThrow();
+  }
+  const missingMac = fixture();
+  missingMac.jobs["macos-router"]!.if = "false";
+  expect(() => check(missingMac)).toThrow();
+  const wrongWorkspaceMatrix = fixture();
+  wrongWorkspaceMatrix.jobs["workspace-contracts"]!.strategy = {
+    "fail-fast": false,
+    matrix: { os: ["ubuntu-latest"] },
+  };
+  expect(() => check(wrongWorkspaceMatrix)).toThrow();
+});
+
+test("Mac router installers run exactly when their native contract is selected", () => {
+  const expected =
+    "needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
+  const router = "Router and formatter-order contracts with system Bash";
+  const job = "macos-router";
+
+  function installer(f: Fixture, tool: "bun" | "just"): Step {
+    if (tool === "bun") return b3BunAction(f, job);
+    const matches = f.jobs[job]!.steps.filter(
+      (s) =>
+        s.uses ===
+        "taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721",
+    );
+    expect(matches.length).toBe(1);
+    return matches[0]!;
+  }
+
+  const admitted = fixture();
+  expect(step(admitted, job, router).if).toBe(expected);
+  expect(() => check(admitted)).not.toThrow();
+  for (const tool of ["bun", "just"] as const) {
+    expect(installer(admitted, tool).if).toBe(expected);
+    for (const wrong of [
+      undefined,
+      "false",
+      "needs.changes.outputs.workspace == 'true'",
+    ]) {
+      const f = fixture();
+      const s = installer(f, tool);
+      if (wrong === undefined) delete s.if;
+      else s.if = wrong;
+      expect(() => check(f)).toThrow("exact macOS router installer condition");
+    }
+  }
+});
+
 test("Windows just ZIP provisioning and verification cannot be skipped or changed", () => {
   for (const name of [
     "Install pinned Windows just 1.58.0",
     "Verify installed Windows just 1.58.0",
+    "Confirm verified Windows just is reused without replacement",
   ]) {
     for (const mutation of ["removed", "skip", "ignore", "command"] as const) {
       const f = fixture();
