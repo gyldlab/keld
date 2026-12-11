@@ -115,9 +115,34 @@ if (quitCalls !== (restoreAfterRemove ? 0 : 1)) {
   process.exit(1);
 }
 
-// Phase 3: removeListener of every subscriber restores default quit.
 app.removeListener("window-all-closed", thrower);
 app.removeListener("window-all-closed", second);
+
+// Phase 3: one subscriber remains. Check before the after-remove case
+// accepts its first Quit, so terminal deduplication cannot mask auto-Quit.
+const dropped = (): void => {
+  writeSync(2, "KEL72_DROPPED_FIRED\n");
+  process.exit(1);
+};
+const remaining = (): void => {
+  marker("KEL72_REMAINING");
+};
+app.on("window-all-closed", dropped);
+app.on("window-all-closed", remaining);
+app.off("window-all-closed", dropped);
+lastHandlers.onLastWindowClosed();
+await flush();
+const expectedQuits = restoreAfterRemove ? 0 : 1;
+if (quitCalls !== expectedQuits || quitEvents !== expectedQuits) {
+  writeSync(
+    2,
+    `KEL72_AUTOQUIT_WITH_REMAINING calls=${quitCalls} events=${quitEvents}\n`,
+  );
+  process.exit(1);
+}
+
+// Phase 4: no subscribers remain; restore default Quit in the fresh case.
+app.removeListener("window-all-closed", remaining);
 lastHandlers.onLastWindowClosed();
 await flush();
 if (quitCalls !== 1 || quitEvents !== 1) {
@@ -132,27 +157,6 @@ marker(
     ? "KEL72_DEFAULT_QUIT_AFTER_REMOVE"
     : "KEL72_ACCEPTED_QUIT_NOT_REPEATED",
 );
-
-// Phase 4: off() one of two subscribers → remaining emits, no auto-quit.
-const dropped = (): void => {
-  writeSync(2, "KEL72_DROPPED_FIRED\n");
-  process.exit(1);
-};
-const remaining = (): void => {
-  marker("KEL72_REMAINING");
-};
-app.on("window-all-closed", dropped);
-app.on("window-all-closed", remaining);
-app.off("window-all-closed", dropped);
-lastHandlers.onLastWindowClosed();
-await flush();
-if (quitCalls !== 1 || quitEvents !== 1) {
-  writeSync(
-    2,
-    `KEL72_AUTOQUIT_WITH_REMAINING calls=${quitCalls} events=${quitEvents}\n`,
-  );
-  process.exit(1);
-}
 
 marker(`KEL72_QUIT_CALLS=${quitCalls}`);
 marker(`KEL72_QUIT_EVENTS=${quitEvents}`);
