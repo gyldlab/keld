@@ -101,10 +101,15 @@ Repeat with app link retirement. Require zero intents on the retired link and it
 - **Given:** A valid quit is active and a nested or repeated native menu intent arrives.
 - **When:** The adapter delivers that intent to GH451.
 - **Then:** GH451 coalesces it, and the adapter creates no second close sweep.
+  A repeat from a concluded attempt cannot initiate a fresh Quit. The current coordinator owns the disposition.
 - **Negative control:** Maintain a second quit-in-progress state machine in menu code.
 - **Single fault:** Let the menu adapter start another sweep on a nested Quit.
 - **At-risk precondition:** A second valid intent arrives before the first transaction ends.
 - **Expected RED:** The second intent starts an extra before-quit or window close sweep.
+
+Check a repeat associated with the active attempt that reaches the coordinator after veto. Require no fresh attempt from that repeat.
+Check a distinct eligible user request after veto as a positive control. It may start one fresh attempt.
+Q-1 requires joint approval of the exact association and disposition before this criterion can qualify.
 
 ## 4. Design
 
@@ -113,12 +118,17 @@ Repeat with app link retirement. Require zero intents on the retired link and it
 Bind each activation to the installed menu stamp and the exact authenticated Main link. Check the same menu stamp and qualified
 Ready owner at the existing lifecycle event write. Refuse an activation whose menu or link no longer owns publication.
 The adapter owns validation and routing only. GH451 owns coalescing, exceptions, veto and all terminal decisions.
+The proposed delayed-repeat rule belongs to GH451. Preserve association with the original attempt until disposition.
+A repeat of a concluded attempt is not a fresh user request. Do not start another transaction from that repeat.
 
 ### 4.2 Preserve scoped wire decision
 
 The published local decision appends unit QuitRequested as tag 2 while preserving Ready 0 and LastWindowClosed 1. That is a scoped
 owner record, not proof that current main contains the payload. Before implementation, reconcile the current generated schema and
 any concurrent amendments. Never independently reuse a numeric tag.
+The existing unit payload alone does not establish attempt association across delayed delivery.
+Q-1 must approve and qualify the necessary owner contract before enabling the broader path.
+Do not infer a new allocation or introduce another menu coordinator.
 
 ### 4.3 Runtime and retirement
 
@@ -180,7 +190,7 @@ Preserve pending-fail/unknown status until the actual implementing commit passes
 
 A facade call or synthetic JS event does not prove AppKit menu routing. Capture actual menu/key-equivalent source, before-quit,
 close/veto, native window survival and process state. Check the separate terminal winner in AC-2 and AC-3.
-Keep Dock acceptance separate under GH451.
+Check delayed repeats and distinct post-veto requests under AC-6. Keep Dock acceptance separate under GH451.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
@@ -222,6 +232,8 @@ No numerical product performance claim is made without a reproducible pinned wor
 ### Q-1: Payload and GH451 contract
 
 Reconcile the scoped payload with current generated contracts and the full GH451 approved target.
+Jointly adopt the delayed-repeat disposition and exact attempt association with GH451 and IPC owners.
+Preserve scoped legacy behavior until the broader contract qualifies.
 
 ### Q-2: Installed menu and Cmd+Q acceptance
 

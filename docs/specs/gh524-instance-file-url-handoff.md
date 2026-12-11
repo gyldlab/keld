@@ -48,15 +48,17 @@ The duplicate-dispatch negative also remains required. Replaying the same admitt
 
 ### AC-2: Deliver native file and URL inputs after listener registration
 
-- **Given:** Separate native open-file and open-url intents arrive before readiness.
+- **Given:** The Host admits separate native open-file and open-url intents before readiness.
 - **When:** The app registers each listener inside will-finish-launching.
-- **Then:** Each listener receives its corresponding payload after registration and before Ready.
+- **Then:** Each admitted intent reaches its corresponding listener after registration and before Ready. Delivery requires the current eligible owner.
 - **Negative control:** Flush the file queue before will-finish-launching callbacks finish.
 - **Single fault:** Remove the file listener-registration barrier.
 - **At-risk precondition:** A real native file intent is queued while its listener is being registered.
 - **Expected RED:** The file callback is lost or arrives before its listener is registered.
 
 Run a separate URL negative with the same listener-order requirement through actual native-source admission.
+Check native file and URL overflow separately before Ready. Require whole-intent refusal at the approved queue bound.
+Preserve admitted records. The refused intent produces no callback or automatic retry. Record the refusal without raw paths.
 
 ### AC-3: Keep received paths outside the grant authority
 
@@ -156,6 +158,9 @@ are refused before enqueue. No new transport is silently selected here.
 
 For review, cap queued records at 64 and aggregate encoded payload at 64 KiB per primary generation. Each record also remains subject to the existing transport/frame and codec limits. Admit all fields atomically before enqueue. These are proposed product limits,
 not measured safe capacities. Owner approval and pressure tests are required.
+For review, refuse a native file or URL intent in full when admission would exceed either bound.
+Keep all previously admitted records. Do not enqueue a partial event or retry automatically.
+Record a bounded refusal diagnostic without raw payload. Q-1 and Q-3 govern the exact native refusal and user feedback contract.
 
 ### 4.3 Trust and grant lifetime
 
@@ -218,7 +223,7 @@ budgets and lifecycle ordering. Record source-backed pending rows.
 
 ### T-2: Implement bounded host admission and delivery
 
-- **Blocked by:** T-1, #453 T-2, Q-4, Q-5
+- **Blocked by:** T-1, #453 T-2, Q-1, Q-4, Q-5
 
 - [ ] Add host admission and existing-link delivery with aggregate budgets, deduplication and retirement in one slice.
 
@@ -248,6 +253,7 @@ admission-before-release. Count old-endpoint insertions and success acknowledgem
 Distinguish delayed arrival of a pre-release acknowledgement from a new post-release acknowledgement.
 Hold a record after it leaves the queue but before its app delivery. Release the old lease while the record is held.
 Require the owner to record dropped or unknown and require zero callbacks from that record in the successor.
+Test file and URL admission at the approved full-queue boundary before Ready. Observe refusal and unchanged admitted records.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
@@ -288,6 +294,8 @@ No numerical product performance claim is made without a reproducible pinned wor
 ### Q-1: Queue limits
 
 Approve the proposed 64-record/64-KiB limits or replace them with receipted bounds.
+Approve whole-intent refusal and no automatic retry for native file and URL overflow.
+Resolve native feedback with the Q-3 owner before implementation.
 
 ### Q-2: Role-loss disposition
 
