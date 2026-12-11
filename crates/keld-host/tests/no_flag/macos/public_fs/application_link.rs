@@ -94,7 +94,7 @@ mod redacted_link_diagnostics_tests {
         } else {
             panic!("unexpected nontext application socket panic");
         };
-        assert_eq!(diagnostic, expected, "unexpected redacted failure stage");
+        assert!(diagnostic == expected, "unexpected redacted failure stage");
         assert!(
             !diagnostic.contains(PRIVATE_SENTINEL),
             "application socket failure leaked a private identity"
