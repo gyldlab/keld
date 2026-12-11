@@ -38,8 +38,9 @@ Non-goals:
    successful skip but installs WebKitGTK when its selected closure reaches `keld-wv`.
 4. Given an unknown, workspace-graph, or unavailable comparison base, when CI
    classifies it, then every potentially affected non-security job runs, including
-   Ubuntu WebKitGTK apt. A workflow/router edit still creates every job and runs GUI
-   smoke apt, but does not duplicate `apt-get update` onto Ubuntu clippy or MSRV.
+   Ubuntu WebKitGTK apt. A workflow/router edit selects every conditional lane.
+   The Ubuntu Rust job and GUI smoke install WebKitGTK when required.
+   The MSRV check reuses the Rust job's dependency setup.
 5. Given every PR or push, when CI starts, then gitleaks runs regardless of classifier
    output, and the workflow itself was not skipped by a path trigger.
 6. Given an empty, pull-request or push diff, when the router runs, then its emitted
@@ -68,11 +69,12 @@ authority, process ownership, permissions, wire bytes, or performance claims.
   compile `keld-wv` with every dependency kind needed by `--all-targets`. It emits one
   Ubuntu package set: the selected packages when that closure needs GTK, otherwise the
   GTK-free subset. The workflow consumes that output directly rather than recomputing
-  package selection. A workflow/router edit retains its explicit GTK-free subset so
-  only the GUI-smoke job owns live `apt-get`; unknown and lockfile inputs remain
-  fail-safe GTK lanes. MSRV runs on macOS so rustc-version checking never waits on Azure
-  Ubuntu mirrors. Linux GUI smoke remains the job that apts when the host graphical
-  contract is affected.
+  package selection. Workflow/router edits select the full workspace, including GTK
+  consumers on Ubuntu (#630, landed in #642). Unknown and lockfile inputs retain
+  fail-safe GTK coverage. Preserve the native macOS MSRV check without apt.
+  [KEL-313](kel313-tia-validation-units.md) E-2 adds MSRV to the existing Ubuntu Rust
+  job and reuses its dependency setup. The integrated route requires review and hosted
+  CI. Linux GUI smoke retains its apt step when the host graphical contract is affected.
 - Build graph, workflow, router and unknown inputs fail safe to all affected lanes.
   `gitleaks` is unconditional because secret ownership includes every changed file.
 - A missing comparison commit enables all conditional lanes. If Cargo metadata or `jq`

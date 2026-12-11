@@ -99,7 +99,8 @@ async function sourceRole(
       process.execPath,
       // The one-shot observer has no independently scheduled JIT compiler root.
       // It still imports the real role/artifacts and performs one collection.
-      ...(file === "window-source-release.test-role.ts"
+      ...(file === "window-source-release.test-role.ts" &&
+      args[0]?.startsWith("history:")
         ? [
             "--eval",
             'import { pathToFileURL } from "node:url"; await import(pathToFileURL(process.argv[1]).href);',
@@ -929,6 +930,43 @@ test("multiple host windows keep independent focus facts and stable host-id orde
     host_destroyed: false,
   });
 });
+
+test(
+  "standalone source releases replaced and ended snapshots on the first collection",
+  async () => {
+    const runtime = {
+      version: Bun.version,
+      revision: Bun.revision,
+      platform: process.platform,
+      arch: process.arch,
+    };
+    expect(
+      await sourceRole("window-source-release.test-role.ts", [
+        `first-gc:${Buffer.from(literal("event-created")).toString("hex")}`,
+      ]),
+    ).toEqual({
+      runtime,
+      replacement: {
+        trackedGraphs: 33,
+        oldObjectsLive: 0,
+        currentObjectsLive: 4,
+        sourceAlive: true,
+        callbackCaptureAlive: true,
+        externalSnapshotAlive: true,
+        census: 2,
+      },
+      end: {
+        oldObjectsLive: 0,
+        currentObjectsLive: 0,
+        sourceAlive: true,
+        callbackCaptureAlive: false,
+        externalSnapshotAlive: true,
+        readsDenied: true,
+      },
+    });
+  },
+  APP_LINK_IO_DEADLINE_MS * 2,
+);
 
 test(
   "standalone source releases replaced and ended snapshot graphs using the same Bun executable",

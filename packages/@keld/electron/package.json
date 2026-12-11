@@ -6,7 +6,7 @@
   "description": "Electron API compatibility facade over kipc",
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "bun check --no-script -p tsconfig.json"
   },
   "exports": {
     ".": "./src/index.ts",
