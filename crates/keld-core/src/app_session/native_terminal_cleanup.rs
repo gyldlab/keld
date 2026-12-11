@@ -9,9 +9,11 @@ use super::{
 use std::{sync::mpsc::Sender, thread::JoinHandle};
 
 /// Concrete movable ownership of the *actual* Core tail, not a precomputed
-/// status or a native permission. Construct only after the existing main
-/// custody check. The AppKit/presentation/profile owners remain on main.
-/// Guard and origin custody are retained by the surrounding session frame.
+/// status or a native permission. Construct after startup, before the native
+/// loop. Execute only after the existing main custody check; an unproved
+/// return transfers these same fields into the existing fatal custodian.
+/// AppKit/presentation/profile owners remain on main. Guard and origin
+/// custody are retained by the surrounding session frame.
 pub(super) struct CoreTailOwners {
     pub(super) window_commands: Sender<AppWindowCommand>,
     pub(super) coordinator: JoinHandle<Result<(), HostAppError>>,

@@ -2973,6 +2973,16 @@ fn run_app(
         menu: menu_presentation,
         first_failure: None,
     };
+    // Own the actual movable tail before entering the native event loop.
+    // The main-thread service still borrows only its existing router handle.
+    // No cleanup runs here, and no new native termination authority is granted.
+    let tail = native_terminal_cleanup::CoreTailOwners {
+        window_commands: window_commands_tx,
+        coordinator: event_coordinator,
+        router,
+        renderer: renderer_dispatch,
+        guardian: guardian_owner,
+    };
     let mut retains_main_custody = false;
     let window_result = engine.run_app_until_quit_with_main_owner(
         window_commands_rx,
@@ -3018,6 +3028,15 @@ fn run_app(
             Some(native) => collapse_app_failures(&loop_error, [Err(native)]),
             None => loop_error,
         };
+        // Return the same actual movable owners to the existing fatal
+        // custodian; never execute their ordinary tail on this branch.
+        let native_terminal_cleanup::CoreTailOwners {
+            window_commands: window_commands_tx,
+            coordinator: event_coordinator,
+            router,
+            renderer: renderer_dispatch,
+            guardian: guardian_owner,
+        } = tail;
         return Err(HostRunFailure {
             error,
             retained: Some(Box::new(RetainedMacSession {
@@ -3043,14 +3062,7 @@ fn run_app(
     // receiver. Fatal custody above retains the sender and its real native owner.
     drop(dialog_presentation.take());
     finish_guarded_session(guard_snapshot, |_| {
-        let cleanup = native_terminal_cleanup::CoreTailOwners {
-            window_commands: window_commands_tx,
-            coordinator: event_coordinator,
-            router,
-            renderer: renderer_dispatch,
-            guardian: guardian_owner,
-        }
-        .run(window_result);
+        let cleanup = tail.run(window_result);
         native_terminal_cleanup::fold_ordinary_results(cleanup)
     })
     .map_err(HostRunFailure::from)
