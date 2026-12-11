@@ -12,7 +12,7 @@ import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
 import * as electron from "./index";
-import { isUnsupportedMemberError, type TrackingIssue } from "./unsupported.ts";
+import { isUnsupportedMemberError, type TrackingIssue } from "./index";
 
 /** No new implementation-specific facade test hook: read the public module. */
 function member(target: unknown, key: string): unknown {

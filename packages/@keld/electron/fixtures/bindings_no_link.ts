@@ -5,11 +5,14 @@
  * (`@keld/api/src/app.ts` ensureLink), is replaced by a recorder *before* the facade
  * loads. The observer then imports the facade and touches every own member of the nine
  * link-time bindings (`ipcMain` is PR #1365's, spec D5): it calls each function with no
- * arguments, reads each accessor, constructs each class with `{}` and, where construction
- * succeeds, touches the prototype members on that instance. The parent sets
+ * arguments, reads each accessor, writes each writable accessor, constructs each class
+ * with a valid nonempty MIME record and, where construction succeeds, touches the
+ * prototype members on that instance. The parent sets
  * `KELD_APP_LINK`, so a stray `ensureLink()` reaches the recorder instead of failing early
- * on the unset variable. At natural exit it prints one `GH565_NO_LINK` line. An attempt
- * sets exit code 1; a missing binding exits 2. The parent bounds the child lifetime.
+ * on the unset variable. It prints one `GH565_NO_LINK` line and exits naturally with 0 when
+ * no connection occurs. A recorded connection sets exit code 1; a missing binding exits 2.
+ * Test-only controls can request a connection before facade import, from a refusal path, or
+ * after member Promises settle. The parent owns the bounded child deadline.
  * `src/module-bindings.test.ts` holds the oracle; this file derives nothing from the
  * member table under test.
  */
@@ -23,6 +26,9 @@ LifecycleLink.connect = (async () => {
   throw new Error("GH565_UNEXPECTED_CONNECT");
 }) as typeof LifecycleLink.connect;
 
+if (process.env.KELD_GH565_IMPORT_CONNECT_CONTROL === "1") {
+  void LifecycleLink.connect().catch(() => {});
+}
 const electron = await import("../src/index.ts");
 
 const BINDINGS = [
@@ -46,6 +52,14 @@ let rejected = 0;
 const pending: Promise<void>[] = [];
 
 function touch(target: object, key: string, receiver: object): void {
+  if (Object.getOwnPropertyDescriptor(target, key)?.set) {
+    touched += 1;
+    try {
+      Reflect.set(target, key, "dark", receiver);
+    } catch {
+      threw += 1;
+    }
+  }
   touched += 1;
   let value: unknown;
   try {
@@ -91,7 +105,7 @@ for (const name of BINDINGS) {
     touched += 1;
     let instance: object | undefined;
     try {
-      instance = Reflect.construct(binding, [{}]) as object;
+      instance = Reflect.construct(binding, [{ "text/plain": "x" }]) as object;
     } catch {
       threw += 1;
     }
@@ -103,12 +117,19 @@ for (const name of BINDINGS) {
 }
 
 await Promise.all(pending);
+if (process.env.KELD_GH565_REFUSAL_CONNECT_CONTROL === "1") {
+  try {
+    electron.shell.beep();
+  } catch {
+    void electron.app.whenReady().catch(() => {});
+  }
+}
 if (process.env.KELD_GH565_DEFERRED_CONNECT_CONTROL === "1") {
   setImmediate(() => {
-    void electron.app.whenReady().catch(() => {});
+    void LifecycleLink.connect().catch(() => {});
   });
 }
-// Count referenced deferred work too. The parent deadline catches a child that never exits.
+// Count referenced deferred work too. The parent bounds child lifetime.
 process.once("exit", () => {
   writeSync(
     1,

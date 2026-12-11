@@ -104,8 +104,15 @@ export type {
   WebContentsEventMap,
   WebPreferences,
 } from "./browser-window.ts";
-export type { KeldCallError } from "./link.ts";
-export type { TrackingIssue, UnsupportedKind } from "./unsupported.ts";
+export { isCallError, type KeldCallError } from "./link.ts";
+export { ELECTRON_VERSION_SHIM } from "./process-facts.ts";
+export {
+  UNSUPPORTED_MEMBER_CODE,
+  UnsupportedMemberError,
+  isUnsupportedMemberError,
+  type TrackingIssue,
+  type UnsupportedKind,
+} from "./unsupported.ts";
 
 const electron = {
   ipcMain,
