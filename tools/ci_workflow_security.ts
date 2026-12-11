@@ -34,7 +34,7 @@ export function checkWindowsJustExtractor(source: Uint8Array): void {
 
 const windowsJustControls = "tools/ci_windows_just_unzip.test.ps1";
 const windowsJustControlsSha256 =
-  "cfb61a72fc34cb52b7e649575d6b46d83a08a31fa225b76b1a4e08a22bb2cf37";
+  "9bc6922e9655c0cd40c4d1cea2b842062edb9f5f6461f29397dec713edf656a5";
 
 export function checkWindowsJustControls(source: Uint8Array): void {
   const actual = createHash("sha256").update(source).digest("hex");

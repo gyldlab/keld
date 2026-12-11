@@ -683,6 +683,7 @@ test("existing Rust CLI invokes semantic admission and preserves its refusal", (
 }, 30000);
 
 test("Windows just ZIP provisioning and verification cannot be skipped or changed", () => {
+  expect(() => check(fixture())).not.toThrow();
   for (const name of [
     "Install pinned Windows just 1.58.0",
     "Verify installed Windows just 1.58.0",
@@ -696,7 +697,13 @@ test("Windows just ZIP provisioning and verification cannot be skipped or change
       else if (mutation === "skip") steps[i]!.if = false;
       else if (mutation === "ignore") steps[i]!["continue-on-error"] = true;
       else steps[i]!.run = "echo unverified";
-      expect(() => check(f), name + "/" + mutation).toThrow();
+      const expected = {
+        removed: `${name} must occur exactly once`,
+        skip: "jobs.check pinned native tools must execute the reviewed Windows ZIP command",
+        ignore: "jobs.check pinned native tools must contain only name, if, shell, run",
+        command: "jobs.check pinned native tools must execute the reviewed Windows ZIP command",
+      }[mutation];
+      expect(() => check(f), name + "/" + mutation).toThrow(expected);
     }
   }
 });
@@ -840,6 +847,7 @@ Write-Output 'PASS Windows ZIP publication source contract'
 );
 
 test("Windows Nextest action and Unix combined action have exact complementary routes", () => {
+  expect(() => check(fixture())).not.toThrow();
   for (const mutation of [
     "condition",
     "checksum",
@@ -865,6 +873,14 @@ test("Windows Nextest action and Unix combined action have exact complementary r
       (selected.with as Step).fallback = "cargo-install";
     else if (mutation === "missing") steps.splice(i, 1);
     else steps.splice(i, 0, structuredClone(selected));
-    expect(() => check(f), mutation).toThrow();
+    const expected = {
+      condition: "jobs.check pinned native tools must use the exact reviewed complementary routes",
+      checksum: "jobs.check pinned native tools must contain only tool, fallback",
+      tool: "jobs.check pinned native tools.tool must preserve nextest@0.9.149",
+      fallback: "jobs.check pinned native tools.fallback must preserve none",
+      missing: "jobs.check pinned native tools requires exactly two reviewed installer routes",
+      duplicate: "jobs.check pinned native tools requires exactly two reviewed installer routes",
+    }[mutation];
+    expect(() => check(f), mutation).toThrow(expected);
   }
 });
