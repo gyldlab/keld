@@ -3036,9 +3036,13 @@ impl std::error::Error for WindowsHostJobError {
     }
 }
 
+mod primary_families;
+pub(crate) use primary_families::WindowsGenerationEnrollment;
+pub use primary_families::WindowsPrimaryFamilies;
+
 mod host_death_census;
 pub use host_death_census::WindowsExitCensus;
-use host_death_census::{exit_census, open_census_member};
+use host_death_census::{exit_census, observe_census, open_census_member};
 
 /// The host's own host-death Job, held as a capability (KEL-53 §4 "Candidate
 /// release after commit", *Handle ownership*; Architecture 06 §1).
@@ -3087,6 +3091,70 @@ impl WindowsHostDeathJob {
         self.observation
     }
 
+    /// Waits for a settled census with no listed non-family members.
+    ///
+    /// GH1188 D7: every primary generation contributes its own retained family
+    /// Job, including retired generations whose descendants may still be alive.
+    /// Callers must stop admitting new resources before this bounded observation.
+    /// The family owners remain borrowed for the entire call. Verified member
+    /// handles remain open through the confirming settled snapshot. This does not
+    /// terminate any member, clear kill-on-close, or produce an updater detach
+    /// capability. Success is one census observation, not a future liveness lease.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an unregistered family, a family containing this host, any failed
+    /// member/membership query, or expiry of the absolute deadline.
+    ///
+    /// ```no_run
+    /// use keld_runtime::windows_job::{WindowsHostDeathJob, WindowsHostJobError};
+    /// fn observe_only(host: &WindowsHostDeathJob) -> Result<(), WindowsHostJobError> {
+    ///     host.observe_non_family_exit(
+    ///         &[], std::time::Instant::now() + std::time::Duration::from_secs(1),
+    ///     )
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0308
+    /// use keld_runtime::windows_job::{WindowsHostDeathJob, WindowsLaunchedProcess};
+    /// fn not_an_updater_proof(host: &WindowsHostDeathJob, launch: WindowsLaunchedProcess) {
+    ///     let observation = host.observe_non_family_exit(
+    ///         &[], std::time::Instant::now() + std::time::Duration::from_secs(1),
+    ///     ).expect("observation");
+    ///     let _ = launch.detach(observation);
+    /// }
+    /// ```
+    pub fn observe_non_family_exit(
+        &self,
+        families: &[&WindowsProcessJob],
+        deadline: Instant,
+    ) -> Result<(), WindowsHostJobError> {
+        let mut family_jobs = Vec::with_capacity(families.len());
+        // SAFETY: this pseudo handle names this calling process for the duration
+        // of these synchronous membership checks; it is neither owned nor closed.
+        let current_process = unsafe { GetCurrentProcess() };
+        for family in families {
+            if !family.host_assigned {
+                return Err(WindowsHostJobError::contract(
+                    "host-death census family registration",
+                    "a retained family must have a verified direct launch",
+                ));
+            }
+            let raw = family.handle.as_raw_handle().cast();
+            if process_in_job(current_process, raw, "host-death census family scope")? {
+                return Err(WindowsHostJobError::contract(
+                    "host-death census family scope",
+                    "the host itself must not belong to an excluded family",
+                ));
+            }
+            family_jobs.push(raw);
+        }
+        let host_job = self.handle.as_raw_handle().cast();
+        observe_census(host_job, &family_jobs, deadline, || {
+            list_job_process_ids(host_job, "host-death observation process-ID census")
+        })
+    }
+
     /// The census, then the host-death clear: steps 6 and 7 of the
     /// `PerUserDirect` accept order (KEL-53 §4 "Candidate release after commit",
     /// *Order* and *Census and policy*). Consumes the capability and never closes
@@ -3099,8 +3167,10 @@ impl WindowsHostDeathJob {
     /// by `IsProcessInJob` against this Job (not in it: the ID was reused, so a
     /// new snapshot) and then against the released attempt (in it: family);
     /// terminates every member outside the family through the handle it opened,
-    /// waits for it, and takes a new snapshot, until a snapshot shows only the
-    /// host and the family or `deadline` passes. The family covers the candidate,
+    /// waits for it, and takes a new snapshot. A clean round retains verified
+    /// family handles through a confirming settled snapshot whose IDs must all
+    /// be the host or those retained members, under the same `deadline`.
+    /// The family covers the candidate,
     /// everything it starts and, by construction, its console host; outside it
     /// are the host's Bun primary and any descendant it left, a `WebView2` process
     /// past the `BrowserProcessExited` barrier, and a console host that a member
@@ -4554,7 +4624,7 @@ mod tests {
         );
         let census = host.report.next("CENSUS ");
         assert!(report_count(&census, "family") >= 1, "{census}");
-        assert!(report_count(&census, "snapshots") >= 1, "{census}");
+        assert!(report_count(&census, "snapshots") >= 2, "{census}");
         let flags = host.report.next("FLAGS ");
         assert_eq!(report_flags(&flags, "attempt"), 0, "{flags}");
         assert_eq!(report_flags(&flags, "host"), 0, "{flags}");
@@ -4698,7 +4768,7 @@ mod tests {
         let census = host.report.next("CENSUS ");
         assert!(report_count(&census, "family") >= 1, "{census}");
         assert_eq!(report_count(&census, "terminated"), 0, "{census}");
-        assert!(report_count(&census, "snapshots") >= 2, "{census}");
+        assert!(report_count(&census, "snapshots") >= 3, "{census}");
         let flags = host.report.next("FLAGS ");
         assert_eq!(report_flags(&flags, "attempt"), 0, "{flags}");
         assert_eq!(report_flags(&flags, "host"), 0, "{flags}");
@@ -4765,7 +4835,7 @@ mod tests {
         let census = host.report.next("CENSUS ");
         assert_eq!(report_count(&census, "terminated"), 1, "{census}");
         assert!(report_count(&census, "family") >= 1, "{census}");
-        assert!(report_count(&census, "snapshots") >= 2, "{census}");
+        assert!(report_count(&census, "snapshots") >= 3, "{census}");
         assert!(
             descendant.exited_now(),
             "the census must have waited for the descendant it terminated"
@@ -5015,6 +5085,8 @@ mod tests {
         assert!(again.to_string().contains("not released"), "{again}");
     }
 
+    mod census_observe;
+    mod primary_families;
     mod process_id_list;
 
     /// Two plain Jobs, `outer` standing for the host-death Job and `inner` for the
@@ -5046,6 +5118,56 @@ mod tests {
     }
 
     #[test]
+    fn an_expired_census_cannot_issue_a_clean_release_proof() {
+        let outer = WindowsProcessJob::create().expect("create the host Job stand-in");
+        let inner = WindowsProcessJob::create().expect("create the family Job stand-in");
+        let refusal = exit_census(
+            outer.handle.as_raw_handle().cast(),
+            inner.handle.as_raw_handle().cast(),
+            Instant::now()
+                .checked_sub(Duration::from_millis(1))
+                .expect("the test clock has a one-millisecond past"),
+            || {
+                Ok(WindowsJobProcessIdSnapshot {
+                    ids: Vec::new(),
+                    assigned: 0,
+                })
+            },
+            open_census_member,
+        )
+        .expect_err("an expired observation must not mint a release proof");
+        assert!(refusal.to_string().contains("deadline"), "{refusal}");
+    }
+
+    #[test]
+    fn an_unsettled_census_is_paced_instead_of_busy_spinning() {
+        let outer = WindowsProcessJob::create().expect("create the host Job stand-in");
+        let inner = WindowsProcessJob::create().expect("create the family Job stand-in");
+        let mut snapshots = 0_u32;
+        let refusal = exit_census(
+            outer.handle.as_raw_handle().cast(),
+            inner.handle.as_raw_handle().cast(),
+            Instant::now() + Duration::from_millis(200),
+            || {
+                snapshots += 1;
+                Ok(WindowsJobProcessIdSnapshot {
+                    ids: Vec::new(),
+                    assigned: 1,
+                })
+            },
+            open_census_member,
+        )
+        .expect_err("an incomplete kernel snapshot cannot prove release");
+        assert!(refusal.to_string().contains("in transition"), "{refusal}");
+        // GH1188 D7: a 25 ms retake interval bounds this 200 ms observation.
+        // One initial and one final snapshot are allowed around the eight waits.
+        assert!(
+            snapshots <= 10,
+            "unsettled census busy-spun: {snapshots} snapshots"
+        );
+    }
+
+    #[test]
     fn a_snapshot_whose_count_and_list_disagree_is_retaken_not_refused() {
         // KEL-270 F54: a snapshot whose assigned count exceeds its list names a
         // member still leaving the Job. It is not clean, and the census retakes it
@@ -5069,7 +5191,7 @@ mod tests {
             open_census_member,
         )
         .expect("a member in transition must not refuse the census");
-        assert_eq!(census.snapshots(), 2, "{census:?}");
+        assert_eq!(census.snapshots(), 3, "{census:?}");
         assert_eq!(census.family(), 2, "{census:?}");
         assert_eq!(census.terminated(), 0, "{census:?}");
         for occupant in &mut occupants {
