@@ -449,10 +449,12 @@ custodian, clock and deadline still require native/lifecycle owner evidence; do 
 G0–G12 and applicable release/provenance gates remain separate.
 
 ### Q-8: Qualified native mechanism
-Current Cancel is the scoped safe baseline. Delayed AppKit reply is selected only as an experiment candidate; no
-immediate terminal admission. GH443/KEL-96 must select a qualified mechanism after actual modal dispatch and pre-reply
-cleanup/post-reply exit proof. Use a separately qualified disposable experiment before native wiring, not a circular
-requirement for the reversible source design.
+Current Cancel is the scoped safe baseline. Delayed AppKit reply remains unapproved for production.
+FACT: [E-1 platform experiment](../engineering/gh451-native-owner-platform-evidence-20261211.md) passed on pinned Tao/Wry.
+It observed actual modal service, a native veto, same-window retention, pre-reply worker cleanup and natural exit.
+GH443/KEL-96 must adopt the actual KELD mechanism after owner review. The separate selected renderer scope is proposed in
+[GH-1404 native termination amendment](gh1404-macos-native-termination-amendment.md). No native activation is authorized.
+The full KELD resource, application decision and installed acceptance remain unproved.
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
 acceptance gap, not evidence of a completed feature.
