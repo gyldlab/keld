@@ -496,10 +496,26 @@ mod tests {
 
     #[test]
     fn hello_reader_poll_keeps_writer_deadline() {
+        fn phase(name: &str) {
+            #[cfg(target_os = "macos")]
+            {
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "hello_reader_poll_keeps_writer_deadline: {name}"
+                );
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = name;
+        }
+
         let (mut client, server) = connected_pair();
         let host_thread = std::thread::spawn(move || begin_session(server));
+        phase("client HELLO: waiting");
         handshake_client(&mut client, &test_token()).expect("client hello");
+        phase("host join: waiting");
         let host = host_thread.join().expect("host thread");
+        phase("writer deadline: querying");
 
         let reported = host
             .writer
@@ -507,12 +523,15 @@ mod tests {
             .expect("lock")
             .app_link_write_deadline()
             .expect("query the writer handle, not a clone");
+        phase("writer deadline: queried");
         if let Some(deadline) = reported {
             assert_eq!(
                 deadline, APP_LINK_IO_DEADLINE,
                 "HELLO cleanup must not clear SO_SNDTIMEO (spec exception is reader-only)"
             );
+            phase("host drop: waiting");
             drop(host);
+            phase("host drop: complete");
             return;
         }
 
