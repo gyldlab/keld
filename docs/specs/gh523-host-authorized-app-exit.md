@@ -44,13 +44,17 @@ boundary and approves none of those changes.
 ## 3. Acceptance criteria
 
 ### AC-1: An admitted ready-app exit is terminal and non-vetoable
-- **Given:** A ready app has live windows and an authenticated main role.
+- **Given:** A ready app has live windows and an authenticated Main link that can receive `quit`.
 - **When:** The host admits `app.exit(7)`.
-- **Then:** No `before-quit` or `will-quit` fires. The host destroys windows. `quit` carries 7. The host exits 7 without a successor role.
+- **Then:** No `before-quit` or `will-quit` fires. The host destroys the windows. The current app receives `quit` with code 7.
+  The host exits with code 7 and does not start a successor role.
 - **Negative control:**
   - **Single fault:** Implement the app call using Bun `process.exit`.
   - **At-risk precondition:** The host supervisor would otherwise recover unexpected Bun role death.
   - **Expected RED:** A recovery generation appears, violating the terminal no-successor assertion.
+
+Also check the loss of the current app link after commitment and before delivery. Require the same exit status and no successor.
+Do not count delivery of `quit` without an observation.
 
 ### AC-2: The parent shell receives the chosen host code
 - **Given:** A parent process launches the application under `keld dev`.
@@ -206,8 +210,8 @@ architecture, generated schemas, code and unrelated work remain with their exist
 - [ ] Propagate the selected code through the owned CLI contract in the same vertical slice.
 
 ### T-4: Qualify host status and original application exit paths
-- **Blocked by:** T-3, B-3
-- [ ] Run separate ready, early, invalid-code and role-death parent-process fixtures.
+- **Blocked by:** T-3
+- [ ] Run separate ready, early, invalid-code and role-death parent-process fixtures on the qualified build and device.
 - [ ] Exercise original app exit sites and preserve normal crash-recovery positive controls.
 
 ## 7. Test plan & evidence
@@ -276,8 +280,8 @@ Use the existing lifecycle family. Allocate one generated schema entry and appro
 ### B-3: Platform and original-app terminal acceptance has not run for this draft
 - **Status:** open
 - **Owner:** @0monish (GH-523 tracker), with the macOS native and original-app owners.
-- **Impact:** T-4 cannot claim actual ordered exit, process status or no recovery from a documentation result.
-- **Check:** Run the real parent-process early/ready fixtures and original-app sites on the selected pinned macOS build.
+- **Impact:** Product acceptance requires the ordered exit, process status and no-successor results from T-4.
+- **Check:** Review T-4's results for the parent-process early and ready cases and the pinned original-app runs.
 
 ### U-1: Current CLI implementation and other-platform exit normalization need a fresh pin
 Inspect current code and source-backed OS fixtures before adopting the historic KEL-96 and CLI assumptions.

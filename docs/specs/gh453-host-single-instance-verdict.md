@@ -103,11 +103,13 @@ boundary and approves none of those changes.
 ### AC-8: Contention cannot be hidden behind a constant facade result
 - **Given:** The first declared host has already acquired the same stable lock.
 - **When:** The second host reads its initial verdict before or after Ready.
-- **Then:** The second `requestSingleInstanceLock()` returns false synchronously.
+- **Then:** The second host's `requestSingleInstanceLock()` and `hasSingleInstanceLock()` both return false synchronously.
 - **Negative control:**
-  - **Single fault:** Replace the host-issued verdict with a facade-local constant true.
+  - **Single fault:** Make only `requestSingleInstanceLock()` return true regardless of the host verdict.
   - **At-risk precondition:** Both processes declare the same lock identity.
   - **Expected RED:** The second process reports a false winner.
+
+Repeat with only `hasSingleInstanceLock()` returning true. Exercise both assertions before and after Ready.
 
 ### AC-9: A writable shared ancestor is rejected
 - **Given:** A same-user shared ancestor grants group or other users write access.

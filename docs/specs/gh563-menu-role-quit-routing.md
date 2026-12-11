@@ -42,9 +42,9 @@ boundary and approves none of those changes.
 
 ### AC-1: Route native menu Quit through the app coordinator
 
-- **Given:** The current menu owner is qualified and the GH451 implementation is approved.
+- **Given:** The current menu owner is qualified. The GH451 implementation is approved. No Quit transaction is active.
 - **When:** The user selects Quit from the installed native menu.
-- **Then:** One intent reaches the app coordinator, and before-quit runs exactly once.
+- **Then:** One intent reaches the app coordinator. `before-quit` runs once for the new transaction. Repeated intents follow AC-6.
 - **Negative control:** Call native terminate directly from the menu callback.
 - **Single fault:** Replace the coordinator dispatch with direct native termination.
 - **At-risk precondition:** A valid menu Quit activation occurs while the app can still veto.
@@ -80,6 +80,9 @@ boundary and approves none of those changes.
 - **At-risk precondition:** A retired menu callback remains callable after the active owner changes.
 - **Expected RED:** The stale activation reaches the successor or terminates the app.
 
+Hold the event write after initial validation. Change the installed menu before publication. Require zero intents for that activation.
+Repeat with app link retirement. Require zero intents on the retired link and its successor.
+
 ### AC-5: Keep full role-Quit acceptance pending without native proof
 
 - **Given:** The available evidence covers only GH480 or scoped D2 support.
@@ -104,9 +107,9 @@ boundary and approves none of those changes.
 
 ### 4.1 Native intent adapter
 
-Use the current installed menu stamp, exact qualified app owner, final menu guard and authenticated Main/Ready check. Send the
-single existing-owner lifecycle intent. The adapter owns validation and routing only; GH451 owns coalescing, exceptions, veto and
-all terminal decisions.
+Bind each activation to the installed menu stamp and the exact authenticated Main link. Check the same menu stamp and qualified
+Ready owner at the existing lifecycle event write. Refuse an activation whose menu or link no longer owns publication.
+The adapter owns validation and routing only. GH451 owns coalescing, exceptions, veto and all terminal decisions.
 
 ### 4.2 Preserve scoped wire decision
 

@@ -106,18 +106,21 @@ synchronously from the already-connected role; the Host, never a JS census, orde
 Overflow or collision refuses new preparation without substituting zero or reusing a retired token. The accepted response returns only an opaque match value; every Cancel/Commit or reconciliation checks exact owner, generation, token and attempt. The Host retains a bounded state of that one attempt in its **existing lifecycle owner**, not a second
 registry. Duplicate requests for the same exact admitted attempt must not mint a second token, call the terminal tail twice or allocate another native reply.
 
-**Connected but lost acknowledgement:** an app-link timeout does not prove the Host did nothing. Before enabling this design, the transport/Core owner must approve either an authenticated **same-attempt status/reconcile operation** or an equivalent idempotent reply/terminal-outcome mechanism using the exact original request identity. A new KIPC
-correlation is not itself proof that it is the old request. No blind retry with a new token, replayed Commit or downgrade to legacy Quit is authorized.
+**Connected but lost acknowledgement:** an app-link timeout does not prove nonexecution. Only an authenticated, ordered result for the original request can resolve its effect. A new KIPC correlation does not identify the original request. Do not retry an unresolved effect or downgrade to legacy Quit.
+
+Use the current [conditional IPC proposal](gh451-conditional-quit-ipc-amendment.md) for recovery details after owner approval. This historical comparison does not authorize implementation.
 
 | Lost ACK while link is still connected | May have happened in Host | Required bounded recovery (proposed, not approved) |
 |---|---|---|
-| Prepare | Token may exist despite missing `Prepared` | No `will-quit` until authenticated same-attempt `Prepared` is recovered. Otherwise cancel/retire only under an approved proof of non-commit; never start a second Prepare on a guess |
-| Cancel | Token may still be live or already canceled | Never send Commit. Resolve exact same token via idempotent Cancel/status to `Canceled` or proven retained no-effect; otherwise block retry, preserve document, and report uncertainty |
-| Commit | Terminal may already be reserved even if `Accepted` was lost | Do not reissue Commit, reopen admission or emit `quit`. An authenticated Host decision or witnessed terminal process outcome must reconcile; if unavailable, leave effect unknown and follow approved failure/role-custody disposition |
+| Prepare | Token may exist despite missing `Prepared` | Do not emit `will-quit` without an authoritative same-attempt disposition that permits it. Keep unresolved effects unknown. Do not issue a second Prepare on a guess. |
+| Cancel | Token may still be live or already canceled | Use ordered same-link Status for the original Cancel. Do not reissue Cancel or send Commit. Without the required proof, block retry and report uncertainty. |
+| Commit | Terminal may already be reserved even if `Accepted` was lost | Do not reissue Commit, reopen admission or emit `quit` on an unknown outcome. Attribute commitment only from an exact owner result. Process exit is separate evidence. If attribution is unavailable, retain the unknown disposition through retirement. |
 
-**Old-peer negotiation:** current `crates/keld-ipc/src/lifecycle.rs` preserves request discriminants `Quit=0`, `Subscribe=1`, `Init=2` in that exact order. A legacy peer may not decode a newly appended tag. Require an authenticated, approved schema/capability negotiation **before the first** Prepare/Cancel/Commit/status call; never infer support
-from `Ready`, source-window count, a local package version or one successful ordinary Quit. Keep existing tagged wire bytes and legacy forceful behavior byte-identical. Unsupported or mismatched peer refuses the conditional feature without sending an unknown tag or falling back to forceful Quit. The generated TypeScript codecs, source and installed
-older-peer negative oracles must agree before owner approval.
+**Old-peer negotiation:** At main `9d436455d58a1f6917a5e30ce7182ccb0ac28136`, `crates/keld-ipc/src/lifecycle.rs:34-44` has only `Quit=0` and `Subscribe=1`.
+The historical #1581 comparison at `46b47a8596e49640e789d40bb6ce38544b20692a` adds `Init=2` at `crates/keld-ipc/src/lifecycle.rs:41-57`.
+Keep each peer's existing wire bytes and forceful Quit behavior. Require authenticated, approved negotiation before the first conditional call.
+Do not infer support from `Ready`, a window count, a package version or ordinary Quit success. Do not send unknown tags or fall back to forceful Quit.
+The generated TypeScript codecs and the source and installed older-peer checks must agree before owner approval.
 
 **Rejected alternatives:** (a) check `WindowSource.all().length===0` then call existing `apiApp.quit()`, because Opening is invisible; (b) return typed refusal inside existing `LifecycleLink.quit()`, whose transport `finally` closes the socket; (c) emit `will-quit` and only afterwards try one conditional terminal call, because an undispatched
 Opening may exist **before** `will-quit` (violates AC8); (d) reserve irreversible terminal before calling `will-quit`, because its veto must preserve the app; (e) unreserved query-then-forceful-Quit, because Create races between calls; (f) change approved legacy forceful Quit.
@@ -127,8 +130,9 @@ Opening may exist **before** `will-quit` (violates AC8); (d) reserve irreversibl
 The selected original owns one D2 Promise and the current attempt's GH-531 `close_seq` receipts. It may resolve the public scoped Promise on `CloseRequested` without declaring physical release. The native `BrowserWindow` owner delivers actual Host `Destroyed` after user `closed` callbacks; pending original suppression is retired on authenticated
 ReplyApplied(Veto), role/document-generation retirement, replacement or terminal completion. The completed current sweep requests **Host Prepare** before emitting `will-quit`; a false Source zero cannot authorize the callback.
 
-A will-quit listener that creates/reopens a window can still race Host admission after the JavaScript listener returns; that Create atomically invalidates the reversible Prepare and causes later Commit to retain the app. Veto cancels Prepare without invoking terminal Commit. A committed terminal remains terminal; the `quit` event follows the
-accepted Core terminal receipt per the approved public contract, never as proof of OS cleanup. Existing forceful/legacy Quit and D2 return contract remain unchanged pending GH-451 approval.
+The Host orders admission of a will-quit listener's Create against the final Commit cut, even after the listener returns. If Create is admitted first, it invalidates Prepare. That token cannot commit.
+If Commit wins first, the terminal fence refuses Create before native construction. Veto cancels Prepare without invoking Commit.
+The `quit` event follows the accepted Core terminal receipt and is not proof of OS cleanup. Existing forceful Quit and D2 return behavior remain unchanged pending GH-451 approval.
 
 ### 4.4 AppKit strategy — recommended experiment-gated choice
 
@@ -188,11 +192,11 @@ Each target must have a truly separate witness from the layer being tested. Use 
 | C9 | Stale G1 AppleEvent/Host buffer and same WindowRef new document G2: no G1 terminal, current G2 remains eligible; mutate attempt/document identity and fail | Core + AppKit + Electron |
 | C10 | A Host Create is Opening but no Created fact exists **before** Prepare: `will-quit` must not run. If a Create wins **after** Prepare during the callback, invalidated token makes Commit retryable; mutant source-only check must fail | Core + KIPC; `4635f001` hidden Opening source oracle intentionally RED, still model-only |
 | C11 | Qualified real Dock, app-menu, Command-Q and AppleEvent: same before-quit/veto owner, no direct terminate; unqualified attempts cancel; native callback/role birth pinned | AppKit on disposable signed exact bundle; current source adapter cancels, no full OS pass |
-| C12 | Native reply held through actual UI/renderer/Guardian/Bun cleanup; NO/YES reply once for same attempt, no success before clean kernel/owned-worker receipts; mutant early YES must fail | GH-443/AppKit + release owner, requires experiment |
+| C12 | Complete the required UI, renderer, Guardian and Bun cleanup before the one matched affirmative native reply. Observe the Host's own natural kernel exit independently after that reply. A veto uses the matched refusal. The early-YES mutant must fail. | GH-443/AppKit + release owner, requires experiment |
 | C12b | With `NSTerminateLater` and a held native sender, show that Tao UI/renderer Destroyed, Core app wake, Guardian/Bun join and reply callbacks actually progress in Apple's nested `NSModalPanelRunLoopMode`; if the modal mode starves any required callback, Later is NO-GO | GH-443/Tao native Mac only; Apple documents the modal run-loop requirement |
 | C13 | Held sender crosses approved cleanup bound: measured non-success, no normal zero-exit or forged cleanup; healthy relaunch after failure; mutant convert failure to success must fail | Core + release, deadline/failure decision pending |
 | C14 | Existing `LifecycleRequest::Quit` with pending Create retains its previously approved forceful behavior and reply/error ordering; mutant sharing conditional refusal with legacy must fail | Core: `window_router_accepted_quit_reply_precedes_teardown_failure_with_pending_create` |
-| C15 | Preserve legacy bytes/tags Quit=0, Subscribe=1, Init=2; older peer negotiation denies conditional calls **before** unknown tag write, never forceful fallback. New schema malformed/unsupported controls fail closed | KIPC/API generated codecs and old/new peer, unrun |
+| C15 | Check the existing bytes and tags for each pinned peer. Main has Quit=0 and Subscribe=1. The inspected #1581 adds Init=2. Decline unsupported conditional calls before any unknown tag write, with no forceful fallback. Malformed/unsupported new schema checks remain required. | KIPC/API generated codecs and old/new peer, unrun |
 | C16 | Host-minted nonreused token checked against role/generation/attempt; duplicate Prepare/Cancel/Commit, overflow, role loss and wrong-token mutations cannot mint or spend successor authority | Core/WorkerLink, unrun |
 | C17 | A prepared role stops responding while its link stays connected: the OS pending reply must reach the approved bounded non-success disposition and never publish normal cleanup success. A hanging `will-quit` callback is not a valid success receipt | AppKit/Core, bound and custody decision pending |
 | C18 | Real FS Call before Commit: hold Reply/Err; paused reader stays running, writes once before reserve. Schedule Create before reader pause (or other proven admitted route) during drain: final recheck must Retain and retry. Mutant early reserve loses FS reply | Mac Core/IPC, genuine correlated FS+Create, unrun |

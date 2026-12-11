@@ -40,16 +40,22 @@ Windows and Linux native parity, new dependency version, or acceptance waiver.
 ### AC-2: Veto preserves actual custody
 - **Given:** The selected application keeps its window open for a valid user veto.
 - **When:** The native request reaches the existing veto owner.
-- **Then:** That native request is refused once. The same live window and application survive. No terminal cleanup starts. A later independent request can be considered after exact disposition.
+- **Then:** The native owner refuses this vetoed request once. This request starts no terminal cleanup. Without a separate committed
+  terminal operation, the same app and window survive. A separate winner retains its cause and cleanup. A live app may consider
+  another request after exact disposition.
 - **Negative control:**
   - **Single fault:** Discard the actual veto result at the native reply owner.
-  - **At-risk precondition:** The current document owner rejects the close.
+  - **At-risk precondition:** The current document owner rejects the close and no separate terminal operation has committed.
   - **Expected RED:** The refusal and same-window retention checks fail.
+
+Check a separate committed Exit as a distinct case. The vetoed native request must not take credit for the other winner.
 
 ### AC-3: One accepted application decision
 - **Given:** The selected application approves the same current native request.
 - **When:** The existing terminal coordinator accepts the decision.
-- **Then:** The existing owner resolves admitted work and commits one terminal cause. The application receives the correlated terminal reply before link and window teardown. An unrelated ordinary Quit does not prove native acceptance.
+- **Then:** The existing owner resolves admitted work and commits one terminal cause. The app receives the matching terminal reply
+  before its link retires and the terminal tail releases remaining presentation resources. For registry-managed windows, preserve
+  physical release and the authoritative Prepare cut from GH-451. An unrelated ordinary Quit does not prove native acceptance.
 - **Negative control:**
   - **Single fault:** Treat a queued send as the completed application reply.
   - **At-risk precondition:** The current application has not received its terminal reply.
@@ -57,7 +63,7 @@ Windows and Linux native parity, new dependency version, or acceptance waiver.
 
 ### AC-4: Actual cleanup precedes native reply
 - **Given:** The current request has committed through AC-3.
-- **When:** The real main owner retires the window and presentation resources.
+- **When:** The real main owner retires remaining native and presentation resources after commitment.
 - **Then:** Actual WebView, profile and wake-worker outcomes precede the actual Core tail. The native owner replies affirmatively only after required ownership release and cleanup. Independent native acceptance and natural kernel exit follow.
 - **Negative control:**
   - **Single fault:** Report completed cleanup before an actual worker joins.
@@ -118,7 +124,10 @@ native state may outlive its Rust owner. Do not move native handles to workers.
 The existing application decision and actual close owner determine disposition.
 The main owner keeps request custody until refusal or committed cleanup. Retire
 only the matched request. Do not use a later ordinary window notification as
-its decision. Preserve the approved existing app reply before terminal teardown.
+its decision. Preserve any physical window release that GH-451 requires before
+Prepare. Observe the matched app reply before link retirement and the remaining
+postcommit presentation teardown.
+If selected presentation and registry custody overlap, Q-1 and Q-2 must resolve applicability before implementation.
 
 ### D-4: Actual Core tail and OS completion
 
@@ -130,9 +139,11 @@ one worker or writing one frame as full cleanup. Observe every actual result.
 
 The retained native main owner services the actual modal loop while cleanup
 is pending. It issues one native result for the original deferred request.
-A precommit veto leaves the existing live application intact. Postcommit
-failure is not rollback or success. The actual failure and deadline policy
-requires Q-2. Affirmative completion cannot rely on subsequent run_return.
+A precommit veto leaves the existing app intact if no separate terminal
+operation has committed. Preserve a separate winner's cause and cleanup.
+The vetoed request never claims that winner's success. Postcommit failure is
+not rollback or success. The failure and deadline policy requires Q-2.
+Affirmative completion cannot rely on subsequent run_return.
 
 ### D-5: Canonical app behavior
 
@@ -181,7 +192,7 @@ production release or branch protection change. No duplicate lifecycle owner.
 
 ### E-2: Integrated acceptance
 - **Run:** Existing owner conformance and canonical installed smoke, followed by existing package qualification.
-- **n:** Both actual installed locations; exact veto/ordinary compatibility controls.
+- **n:** 0 executed runs. The planned cases cover both installed locations plus veto and ordinary compatibility controls.
 - **Environment:** Final reviewed macOS arm64 tree and sealed artifact.
 - **Limits:** Not run. E-1 does not qualify E-2.
 
