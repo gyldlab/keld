@@ -36,9 +36,12 @@ import select
 import selectors
 import shutil
 import signal
+import socket
 import stat
+import struct
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass
 
@@ -679,13 +682,117 @@ def copy_from_readonly_image(evidence: Evidence, dmg: pathlib.Path,
             require(not os.path.ismount(mountpoint), "owned disk image remained mounted after detach")
 
 
-def instrument_hello_lifecycle(project: pathlib.Path, evidence: Evidence) -> tuple[pathlib.Path, str]:
+class PeerLifecycleObserver:
+    """One bounded local connection per actual app role; no lifecycle authority."""
+
+    READY = b"ready\n"
+    QUIT_REPLY = b"quit-replied\n"
+
+    def __init__(self) -> None:
+        # Darwin's sockaddr_un path is short. A new private directory keeps the
+        # observer separate from all installed resources and the app-link.
+        self.directory = tempfile.TemporaryDirectory(prefix="keld-hello-peer-", dir="/private/tmp")
+        self.path = pathlib.Path(self.directory.name) / "peer.sock"
+        self.listener: socket.socket | None = None
+        self.connection: socket.socket | None = None
+        self.role: ProcessFact | None = None
+        self.armed = False
+        try:
+            self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            require(not self.listener.get_inheritable(), "observer listener is inheritable")
+            self.listener.bind(str(self.path))
+            self.listener.listen(1)
+        except BaseException:
+            self.close()
+            raise
+
+    @staticmethod
+    def peer_pid(connection: socket.socket) -> int:
+        # Darwin SDK sys/un.h: SOL_LOCAL = 0; LOCAL_PEERPID = 0x002.
+        # The kernel supplies the peer PID, never the diagnostic payload.
+        return struct.unpack("=i", connection.getsockopt(0, 0x002, 4))[0]
+
+    def read_exact(self, expected: bytes, *, eof: bool) -> None:
+        connection = self.connection
+        require(connection is not None, "no observed peer connection")
+        deadline = time.monotonic() + PROCESS_TIMEOUT
+        observed = bytearray()
+        while len(observed) < len(expected):
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, "peer observation deadline expired")
+            connection.settimeout(remaining)
+            block = connection.recv(len(expected) - len(observed))
+            require(bool(block), "peer ended before its complete observation")
+            observed.extend(block)
+        require(bytes(observed) == expected, "unexpected peer observation")
+        if eof:
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, "peer retirement observation deadline expired")
+            connection.settimeout(remaining)
+            require(connection.recv(1) == b"", "unexpected extra peer observation")
+
+    def ready(self, role: ProcessFact, evidence: Evidence, phase: str) -> None:
+        require(self.listener is not None and self.connection is None,
+                "peer observer already owns a connection or is closed")
+        require(current_exact_role(role) and role.uid == os.geteuid(),
+                "actual Bun identity changed before peer observation")
+        self.listener.settimeout(PROCESS_TIMEOUT)
+        connection, _ = self.listener.accept()
+        self.connection = connection
+        require(not connection.get_inheritable(), "observer connection is inheritable")
+        require(self.peer_pid(connection) == role.pid and current_exact_role(role),
+                "peer does not match the actual Ready Bun role")
+        self.read_exact(self.READY, eof=False)
+        require(current_exact_role(role), "actual Bun identity changed during Ready observation")
+        self.role = role
+        evidence.record(step=phase + "-os-peer-ready", role=asdict(role),
+                        peer_pid=self.peer_pid(connection), observation="ready")
+
+    def arm(self, evidence: Evidence, phase: str) -> None:
+        require(self.connection is not None and self.role is not None and not self.armed,
+                "peer observer is not ready for the actual close")
+        require(current_exact_role(self.role), "observed Bun retired before close")
+        require(not select.select([self.connection], [], [], 0)[0],
+                "peer sent another observation or ended before close")
+        self.armed = True
+        evidence.record(step=phase + "-os-peer-armed", role=asdict(self.role))
+
+    def finish(self, evidence: Evidence, phase: str) -> dict[str, object]:
+        require(self.armed and self.role is not None and self.connection is not None,
+                "peer observer was not armed")
+        self.read_exact(self.QUIT_REPLY, eof=True)
+        result = {"role": asdict(self.role), "peer_pid": self.role.pid,
+                  "same_connection": True, "awaited_quit_reply_observed": True,
+                  "observer_eof": True}
+        evidence.record(step=phase + "-os-peer-quit-reply", **result)
+        self.close_connection()
+        return result
+
+    def close_connection(self) -> None:
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
+        self.role = None
+        self.armed = False
+
+    def close(self) -> None:
+        self.close_connection()
+        if self.listener is not None:
+            self.listener.close()
+            self.listener = None
+        self.directory.cleanup()
+
+
+def instrument_hello_lifecycle(project: pathlib.Path, evidence: Evidence,
+                               peer: PeerLifecycleObserver) -> tuple[pathlib.Path, str]:
     """Add observers, never an authority input or substitute shutdown path."""
     directory = evidence.root / "ready-witnesses"
     directory.mkdir(mode=0o700)
     nonce = secrets.token_hex(32)
     helper = pathlib.Path(__file__).with_name("macos_local_package_crash_witness.ts")
     shutil.copyfile(helper, project / "src/lifecycle-witness.ts")
+    peer_helper = pathlib.Path(__file__).with_name("macos_local_package_peer_witness.ts")
+    shutil.copyfile(peer_helper, project / "src/lifecycle-peer.ts")
     main = project / "src/main.ts"
     original = main.read_text(encoding="utf-8")
     subscribe = "    const windowsClosed = lastWindowClosed(session);"
@@ -693,17 +800,22 @@ def instrument_hello_lifecycle(project: pathlib.Path, evidence: Evidence) -> tup
     quit_call = "    await session.quit();"
     require(all(original.count(needle) == 1 for needle in (subscribe, close, quit_call)),
             "stock lifecycle source differs from the exact observer insertion points")
-    source = 'import { crashReadyWitness } from "./lifecycle-witness.ts";\n' + original
+    source = ('import { crashReadyWitness } from "./lifecycle-witness.ts";\n'
+              'import { observeReadyPeer } from "./lifecycle-peer.ts";\n' + original)
     source = source.replace(subscribe, subscribe + "\n    const observeReady = crashReadyWitness(session, "
                             + json.dumps(str(directory)) + ", " + json.dumps(nonce) + ");")
-    source = source.replace(close, "    await observeReady(response);\n" + close)
-    source = source.replace(quit_call, quit_call + '\n    console.log("GH1404_QUIT_REPLY_CONFIRMED");')
+    source = source.replace(close, "    await observeReady(response);\n"
+                            + "    const observeQuitReply = observeReadyPeer("
+                            + json.dumps(str(peer.path)) + ");\n" + close)
+    source = source.replace(quit_call, quit_call + '\n    observeQuitReply();'
+                            + '\n    console.log("GH1404_QUIT_REPLY_CONFIRMED");')
     main.write_text(source, encoding="utf-8")
     evidence.record(step="declared-lifecycle-observers",
                     stock_main_sha256=hashlib.sha256(original.encode()).hexdigest(),
                     instrumented_main_sha256=file_hash(main), helper_sha256=file_hash(helper),
+                    peer_helper_sha256=file_hash(peer_helper), peer_socket=str(peer.path),
                     witness_directory=str(directory), nonce=nonce,
-                    purpose="observe Host Ready plus echo and the real awaited Quit Reply; no fake lifecycle")
+                    purpose="observe Host Ready plus echo and the real awaited Quit Reply from the OS-identified app; no lifecycle input")
     return directory, nonce
 
 
@@ -769,7 +881,8 @@ def request_native_quit(evidence: Evidence, app: pathlib.Path, host: ProcessFact
 
 
 def launch_and_quit(evidence: Evidence, app: pathlib.Path, census: pathlib.Path,
-                    phase: str, ready_directory: pathlib.Path, nonce: str) -> dict[str, object]:
+                    phase: str, ready_directory: pathlib.Path, nonce: str,
+                    peer: PeerLifecycleObserver) -> dict[str, object]:
     host, bun = app / "Contents/MacOS/keld-host", app / "Contents/Helpers/bun"
     stdout = evidence.root / "logs" / f"{phase}-app.stdout"
     stderr = evidence.root / "logs" / f"{phase}-app.stderr"
@@ -786,11 +899,14 @@ def launch_and_quit(evidence: Evidence, app: pathlib.Path, census: pathlib.Path,
         bun_fact = next(p for p in roles if p.executable == str(bun))
         ids = observer.witness(host_fact.pid)
         wait_ready_echo(evidence, bun_fact, ready_directory, nonce, before, phase)
+        peer.ready(bun_fact, evidence, phase)
         evidence.record(step=f"{phase}-native-window", host=asdict(host_fact), window_ids=ids,
                         app_stdout=str(stdout), app_stderr=str(stderr))
         exit_observer = NativeExitStatus(host_fact)
         try:
+            peer.arm(evidence, phase)
             native_reply = request_native_quit(evidence, app, host_fact, phase)
+            peer_reply = peer.finish(evidence, phase)
             wait_roles_gone(host, bun, roles, evidence, phase)
             host_exit = exit_observer.wait()
         finally:
@@ -817,10 +933,12 @@ def launch_and_quit(evidence: Evidence, app: pathlib.Path, census: pathlib.Path,
         result = {"phase": phase, "app": str(app), "roles": [asdict(p) for p in roles],
                   "native_quit": native_reply, "host_exit": host_exit,
                   "ready_echo_before_quit": True,
-                  "application_quit_reply": True, "unsignaled_retirement": True}
+                  "application_quit_reply": True, "peer_quit_reply": peer_reply,
+                  "unsignaled_retirement": True}
         evidence.record(step=phase + "-application-lifecycle-observed", **result)
         return result
     finally:
+        peer.close_connection()
         observer.close()
 
 
@@ -858,7 +976,9 @@ def main() -> int:
     summary: dict[str, object] = {"state": "INCOMPLETE", "stage": "preflight",
                                   "evidence": str(evidence_path), "installed_root": str(install_root),
                                   "application_id": APP_ID, "launches": []}
+    peer: PeerLifecycleObserver | None = None
     try:
+        peer = PeerLifecycleObserver()
         evidence.record(step="qualified-inputs", cli=str(args.cli), cli_sha256=file_hash(args.cli),
                         host=str(args.host), host_sha256=args.host_sha256, host_version=args.host_version,
                         bun=str(args.bun), bun_sha256=args.bun_sha256, bun_version=args.bun_version,
@@ -870,7 +990,7 @@ def main() -> int:
                 and "--stderr" in help_out + help_err and "[-n]" in help_out + help_err,
                 "native open help does not advertise stdout/stderr redirection")
         project, output = stage_hello(args, evidence)
-        ready_directory, nonce = instrument_hello_lifecycle(project, evidence)
+        ready_directory, nonce = instrument_hello_lifecycle(project, evidence, peer)
         summary["stage"] = "build"
         evidence.write_result(summary)
         evidence.command("build", [str(args.cli), "build", "--target", "macos-arm64"],
@@ -892,7 +1012,7 @@ def main() -> int:
                                              str(census_dir / census_source.name), "-o", str(census)], timeout=120)
         summary["stage"] = "initial-launch"
         evidence.write_result(summary)
-        summary["launches"].append(launch_and_quit(evidence, installed, census, "installed", ready_directory, nonce))
+        summary["launches"].append(launch_and_quit(evidence, installed, census, "installed", ready_directory, nonce, peer))
         relocated_dir = install_root / "relocated"
         relocated_dir.mkdir()
         relocated = relocated_dir / "Renamed-Installed-Hello.app"
@@ -901,7 +1021,7 @@ def main() -> int:
                                                 "--strict", "--verbose=2", str(relocated)])
         summary["stage"] = "relocated-relaunch"
         evidence.write_result(summary)
-        summary["launches"].append(launch_and_quit(evidence, relocated, census, "relocated", ready_directory, nonce))
+        summary["launches"].append(launch_and_quit(evidence, relocated, census, "relocated", ready_directory, nonce, peer))
         native_accepted = all(row["native_quit"]["state"] == "ACCEPTED" for row in summary["launches"])
         summary.update(state="PASS" if native_accepted else "PARTIAL", stage="complete", installed_app=str(relocated),
                        app=str(app), dmg=str(dmg), receipt=str(output / "artifact-receipt.json"),
@@ -925,6 +1045,9 @@ def main() -> int:
         evidence.record(step="acceptance-failed", stage=summary["stage"], reason=str(exc))
         print(json.dumps(summary, indent=2), file=sys.stderr)
         return 1
+    finally:
+        if peer is not None:
+            peer.close()
 
 
 if __name__ == "__main__":
