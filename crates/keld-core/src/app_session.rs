@@ -8887,10 +8887,21 @@ impl PrimaryRouter {
                         )),
                 ]);
                 #[cfg(target_os = "macos")]
-                if let Some(auth) = &self.handle.auth {
-                    let _ = auth.retire(active.attempt);
-                }
-                let _ = active.writer.shutdown_app_link();
+                let auth_retirement = self
+                    .handle
+                    .auth
+                    .as_ref()
+                    .map_or(Ok(()), |auth| auth.retire(active.attempt));
+                #[cfg(not(target_os = "macos"))]
+                let auth_retirement = Ok(());
+                pending = collapse_app_results([
+                    pending,
+                    auth_retirement,
+                    finish_link_shutdown(
+                        active.writer.shutdown_app_link(),
+                        "router shutdown link close",
+                    ),
+                ]);
             }
             (fs_close, pending)
         };
@@ -8905,13 +8916,14 @@ impl PrimaryRouter {
             Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
         };
         let mut results = vec![fs_quiesce, pending];
-        for (_, reader) in readers {
-            results.push(
-                reader
-                    .join()
-                    .map_err(|_| app_detail("primary session reader", "thread panicked"))?,
-            );
-        }
+        // A failed reader join is one cleanup result, not permission to
+        // abandon the remaining owned handles or later worker retirement.
+        results.extend(readers.into_values().map(|reader| {
+            reader
+                .join()
+                .map_err(|_| app_detail("primary session reader", "thread panicked"))
+                .and_then(std::convert::identity)
+        }));
         if let Some(fs) = fs {
             results.push(fs.drain());
         }
