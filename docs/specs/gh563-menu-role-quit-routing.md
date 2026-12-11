@@ -108,7 +108,7 @@ Repeat with app link retirement. Require zero intents on the retired link and it
 - **Expected RED:** The second intent starts an extra before-quit or window close sweep.
 
 Check a repeat associated with the active attempt that reaches the coordinator after veto. Require no fresh attempt from that repeat.
-Check a distinct eligible user request after veto as a positive control. It may start one fresh attempt.
+Check a distinct eligible user request after veto as a positive control. Observe exactly one fresh attempt.
 Q-1 requires joint approval of the exact association and disposition before this criterion can qualify.
 
 ## 4. Design
