@@ -38,16 +38,33 @@ const CREATE_GEOMETRY_GOLDEN = Uint8Array.from([
   0x00, 0x80, 0x05, 0xe0, 0x03, 0x01, 0x05, 0x01, 0x08,
 ]);
 
+function reportSecondaryCleanupFailure(): void {
+  try {
+    console.warn("GH567 fixture cleanup failed after an earlier error");
+  } catch {
+    // Preserve the original failure even if the diagnostic cannot be written.
+  }
+}
+
 async function withPreloadFixture(
   run: (preload: string) => Promise<void>,
 ): Promise<void> {
   const root = mkdtempSync(join(import.meta.dir, ".gh567-preload-"));
   const preload = join(root, "preload.cjs");
+  let hasPrimaryFailure = false;
   try {
     writeFileSync(preload, "globalThis.__gh567_preload__ = true;\n");
     await run(preload);
+  } catch (error) {
+    hasPrimaryFailure = true;
+    throw error;
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    try {
+      rmSync(root, { recursive: true, force: true });
+    } catch (cleanupError) {
+      if (!hasPrimaryFailure) throw cleanupError;
+      reportSecondaryCleanupFailure();
+    }
   }
 }
 
@@ -60,6 +77,7 @@ async function captureCreateRequest(
       : mkdtempSync(join(tmpdir(), "krp"));
   let stopListener: (() => void) | undefined;
   let stopRole: (() => Promise<void>) | undefined;
+  let hasPrimaryFailure = false;
   try {
     if (root !== undefined) chmodSync(root, 0o700);
     const endpoint =
@@ -118,7 +136,7 @@ async function captureCreateRequest(
     stopRole = async () => {
       if (!roleExited) {
         role.kill();
-        await role.exited;
+        await withIoDeadline(role.exited, APP_LINK_IO_DEADLINE_MS);
       }
     };
     const socket = await withIoDeadline(opened, APP_LINK_IO_DEADLINE_MS);
@@ -214,15 +232,23 @@ async function captureCreateRequest(
     );
     expect(reader.bufferedBytes()).toBe(0);
     return requestBytes;
+  } catch (error) {
+    hasPrimaryFailure = true;
+    throw error;
   } finally {
     try {
-      await stopRole?.();
-    } finally {
       try {
-        stopListener?.();
+        await stopRole?.();
       } finally {
-        if (root !== undefined) rmSync(root, { recursive: true, force: true });
+        try {
+          stopListener?.();
+        } finally {
+          if (root !== undefined) rmSync(root, { recursive: true, force: true });
+        }
       }
+    } catch (cleanupError) {
+      if (!hasPrimaryFailure) throw cleanupError;
+      reportSecondaryCleanupFailure();
     }
   }
 }
