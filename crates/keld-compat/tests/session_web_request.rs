@@ -13,6 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Test-owned output files avoid pipe backpressure and inherited-pipe EOF waits.
@@ -32,14 +33,30 @@ impl Drop for ProbeOwner {
     }
 }
 
-fn bounded_output(command: &mut Command, limit: Duration) -> (Output, bool) {
-    let nonce = SystemTime::now()
+fn create_probe_root() -> PathBuf {
+    static NEXT_PROBE_DIR: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let epoch_nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_nanos();
-    let root = std::env::temp_dir().join(format!("gh470-{}-{nonce}", std::process::id()));
-    // Exclusive creation fails closed on collision; never reuse an existing path.
-    std::fs::create_dir(&root).expect("private probe output directory");
+    let temp_dir = std::env::temp_dir();
+
+    for _ in 0..32 {
+        let nonce = NEXT_PROBE_DIR.fetch_add(1, Ordering::Relaxed);
+        let root = temp_dir.join(format!("gh470-{pid}-{epoch_nanos}-{nonce}"));
+        match std::fs::create_dir(&root) {
+            Ok(()) => return root,
+            // A collision does not confer ownership of the existing path.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("private probe output directory: {error}"),
+        }
+    }
+    panic!("private probe output directory: exhausted fresh names");
+}
+
+fn bounded_output(command: &mut Command, limit: Duration) -> (Output, bool) {
+    let root = create_probe_root();
     let mut owner = ProbeOwner { root, child: None };
     let stdout_path = owner.root.join("stdout");
     let stderr_path = owner.root.join("stderr");
