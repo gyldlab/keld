@@ -366,6 +366,10 @@ fn public_launch_witness_private_data_never_reaches_stderr() {
         );
     }
 
+    assert_public_fs_reporter_callsites();
+}
+
+fn assert_public_fs_reporter_callsites() {
     // If the production call is reverted to the old inline raw eprintln,
     // the native reporter test alone would miss the bypass. Pin its callsite.
     let source = include_str!("public_fs.rs");
