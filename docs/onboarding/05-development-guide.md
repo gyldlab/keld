@@ -216,7 +216,7 @@ Recipes are grouped by developer task and lifecycle stage:
 | `just llms` | `rustc ... tools/llms_docs.rs` | **Modifies tracked files** | Fast | Regenerates `llms.txt` and `llms-full.txt` from sources |
 | `just product-status` | `rustc ... tools/product_status.rs` | **Modifies tracked files** | Fast | Regenerates Markdown view from canonical TSV ledger |
 | `just work-clean` | `tools/workspace.py clean "$@"` | **Deletes scratch only with `--apply`** | Fast | Dry run by default; `--apply` removes session scratch, preserving worktree/branch |
-| `just work-recover` | `tools/workspace.py recover "$@"` | **Restores the original missing checkout only with `--apply`** | Checkout-dependent | Explicit original owner/session, record hash and existing branch tip; no retirement or ref changes |
+| `just work-recover` | `python3 -B tools/workspace.py recover "$@"` (Unix); `python -B tools/workspace.py recover "$@"` (Windows) | **Restores the original missing checkout only with `--apply`** | Checkout-dependent | Explicit original owner/session, record hash and existing branch tip; no retirement or ref changes |
 
 `just ci` is the local mirror of routed CI, minus the three-OS matrix and the manual Mermaid
 visual-inspection/report step. Its independent policy gates run in parallel. TypeScript
@@ -667,7 +667,9 @@ that estimate does not guarantee available capacity. With `--apply`, the same ad
 is rechecked under the normal operation lock and Git restores the existing branch at its
 original path, with no force, pruning, new branch or metadata rewrite. An existing clean
 matching checkout returns a no-op. A dirty, occupied, differently registered, locked,
-released or otherwise unreconciled task refuses. An incomplete Git operation is retained
+released or otherwise unreconciled task refuses. Recovery refuses Git replacement refs
+and nondefault replacement-ref namespaces; Git operations use original objects without
+lazy fetching. An incomplete Git operation is retained
 for inspection rather than automatically deleted or retried. This is not session transfer
 or retirement, and the cooperative session ID alone is not proof of authorization. Run
 ordinary `work-check` after the owner has reconciled every missing registration. A
@@ -681,8 +683,16 @@ only releases the local task record. `work-clean` previews the exact released se
 recorded scratch directories and legacy session scratch by default; `--apply` requires a prepared current-turn receipt,
 revalidates it then removes scratch only and validates the receipt after the mutation. It
 retains evidence, the Git worktree and branch, all caches, all legacy folders and any
-unsupported/link/reparse/mount/nested-Git target. Pre-mutation admission failures perform
-no deletion. A post-mutation receipt failure is recorded as failed cleanup with exact
+unsupported/link/reparse/mount/nested-Git target. Scratch must not overlap another
+Git-registered worktree, even when its checkout marker is missing. Unresolvable
+registrations refuse cleanup. Registration checks are repeated before deletion;
+they coordinate cooperative operations, not arbitrary concurrent Git writers.
+Task start and cleanup take an exclusive session operation lock before their
+task lock. Potential case-alias spellings share this lock without merging
+their ownership. Cleanup refuses ambiguous or physically aliased session roots;
+physically distinct case-sensitive roots remain separate. A lost lock is retained
+for explicit owner reconciliation, not timed out or removed automatically.
+Pre-mutation admission failures perform no deletion. A post-mutation receipt failure is recorded as failed cleanup with exact
 removed paths and requires handoff; it is never reported as success. Full worktree
 retirement, evidence archival and legacy import remain explicit
 later KEL-245 work, not hidden behavior in this command.

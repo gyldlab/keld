@@ -17,6 +17,10 @@ import sys
 from urllib.parse import urlsplit
 
 
+GIT_IDENTITY_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+
+
 class Invalid(ValueError):
     """A receipt fails an observable closeout contract."""
 
@@ -139,9 +143,134 @@ def repository_context(receipt, baseline):
     return common, live
 
 
-def check(receipt_path):
-    """Raise Invalid/OSError on rejected evidence, otherwise return the declared outcome."""
-    receipt = read_json(Path(receipt_path))
+def require_no_filters(attrs, paths):
+    parts = attrs.split(b"\0")
+    tracked = set(paths)
+    require(parts[-1] == b"" and (len(parts)-1) % 3 == 0 and
+            all(parts[i] in tracked and parts[i+1] != b"filter"
+                for i in range(0, len(parts)-1, 3)),
+            "External clean filter: cleanliness unobserved")
+
+
+def checkout_dirty(repo, head, *, untracked, env=None):
+    """Conservative, read-only cooperative Git observation, not an atomic lease.
+
+    Git status alone trusts assume-unchanged and skip-worktree entries. Check
+    ordinary index tags, physical index/checkout identity and stable Git
+    observations before admitting clean state. Preserve Git text conversion
+    semantics; unsupported external filters/submodules are not a clean proof.
+    """
+    repo = Path(repo)
+    env = dict(os.environ if env is None else env)
+    require(not any(env.get(key) for key in GIT_IDENTITY_ENV) and
+            env.get("GIT_REPLACE_REF_BASE", "refs/replace/") == "refs/replace/",
+            "Git identity override: cleanliness unobserved")
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1")
+
+    def git(*args, data=None):
+        return subprocess.run(["git", "-C", str(repo), "-c", "core.fsmonitor=false",
+                               "-c", "core.untrackedCache=false", "-c", "core.ignoreStat=false",
+                               "-c", "core.checkStat=default", "-c", "core.trustctime=true", *args],
+                              input=data, capture_output=True, check=True, timeout=30, env=env).stdout
+
+    def identity(path, regular=False):
+        info = path.lstat()
+        require(not stat.S_ISLNK(info.st_mode) and
+                not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT and
+                (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 if regular else stat.S_ISDIR(info.st_mode)),
+                "Checkout/index physical identity unsupported")
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) if regular else (info.st_dev, info.st_ino)
+
+    def snapshot():
+        lines = git("rev-parse", "--path-format=absolute", "--show-toplevel",
+                    "--absolute-git-dir", "--git-common-dir", "--git-path", "index", "HEAD").decode("utf-8").splitlines()
+        require(len(lines) == 5 and Path(lines[0]).resolve() == repo.resolve() and lines[4] == head,
+                "Checkout HEAD or root changed: cleanliness unobserved")
+        root, gitdir, common, index = map(Path, lines[:4])
+        roots = tuple(identity(path) for path in (root, gitdir, common))
+        require(index.parent.resolve() == gitdir.resolve() and index.name == "index" and
+                not os.path.lexists(index.with_name("index.lock")) and
+                not git("rev-parse", "--shared-index-path").strip(),
+                "Ambiguous or locked Git index: cleanliness unobserved")
+        # An empty-tree repository may legitimately have no index.
+        index_state = None
+        if os.path.lexists(index):
+            index_state = identity(index, regular=True)
+            digest = hashlib.sha256()
+            with index.open("rb") as stream:
+                opened = os.fstat(stream.fileno())
+                require((opened.st_dev, opened.st_ino) == index_state[:2], "Git index changed while opening")
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+            require(identity(index, regular=True) == index_state, "Git index changed while reading")
+            index_state = (*index_state, digest.hexdigest())
+        flags = git("ls-files", "-v", "-z")
+        require(all(row.startswith(b"H ") for row in flags.split(b"\0") if row),
+                "Nonordinary Git index flags: cleanliness unobserved; preserve the checkout")
+        stages = git("ls-files", "--stage", "-z")
+        paths = []
+        for row in stages.split(b"\0"):
+            if not row:
+                continue
+            header, sep, path = row.partition(b"\t")
+            fields = header.split()
+            require(sep and path and len(fields) == 3 and fields[0] != b"160000" and fields[2] == b"0",
+                    "Submodule or unmerged index: cleanliness unobserved")
+            paths.append(path)
+        require(index_state is not None or not stages, "Missing populated Git index")
+        # --all emits even literal filter=unset/unspecified and -filter,
+        # which are indistinguishable from special values in a named query.
+        # Conservatively refuse any filter attribute; unused global drivers
+        # (such as Git LFS on CI images) do not execute and need not be removed.
+        attrs = git("check-attr", "--all", "-z", "--stdin",
+                    data=b"\0".join(paths) + (b"\0" if paths else b""))
+        require_no_filters(attrs, paths)
+        require(not git("replace", "--list"), "Git replacement refs: cleanliness unobserved")
+        return lines, roots, index_state, flags, stages, attrs
+
+    def status():
+        return git("status", "--porcelain", "-z", "--untracked-files=" + ("all" if untracked else "no"),
+                   "--ignore-submodules=none")
+
+    first = snapshot()
+    observed = status()
+    require(snapshot() == first and status() == observed and snapshot() == first,
+            "Checkout/index changed during clean observation; preserve it")
+    return bool(observed)
+
+
+def check(receipt_path, *, expected_bytes=None, planned_removals=()):
+    """Validate evidence, optionally admitting exact pending cleanup removals.
+
+    The default (including the CLI) always requires completed removals. The
+    cleanup caller may preflight only paths in its validated deletion inventory.
+    """
+    raw = Path(receipt_path).read_bytes()
+    require(expected_bytes is None or raw == expected_bytes, "Receipt changed during validation")
+    receipt = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_object)
+    pending = [(os.path.abspath(path), device, inode, directory)
+               for path, device, inode, directory in planned_removals]
+
+    def pending_removal(path):
+        spelling = os.path.abspath(path)
+        for planned, device, inode, directory in pending:
+            alternate = spelling != planned
+            if alternate and spelling.casefold() != planned.casefold():
+                continue
+            # A case variant must name the same inventoried entry, not a
+            # distinct entry on a case-sensitive volume. For files, a single
+            # link is required when accepting a variant spelling.
+            for part in (path, *path.parents):
+                info = part.lstat()
+                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    return False
+            info = path.lstat()
+            if ((info.st_dev, info.st_ino) == (device, inode) and
+                    (stat.S_ISDIR(info.st_mode) and not os.path.ismount(path)
+                     if directory else stat.S_ISREG(info.st_mode) and
+                     (not alternate or info.st_nlink == 1))):
+                return True
+        return False
     fields(receipt, {"schema", "session_id", "repo", "head", "baseline", "objectives",
                      "findings", "findings_review", "resources", "checks", "outcome"},
            {"turn_id", "preserved_untracked"})
@@ -262,7 +391,7 @@ def check(receipt_path):
         meaningful(row["reason"])
         require(row["status"] in {"removed", "retained", "blocked"}, "invalid resource status")
         if row["status"] == "removed":
-            require(not os.path.lexists(path), "removed resource still exists: " + str(path))
+            require(not os.path.lexists(path) or pending_removal(path), "removed resource still exists: " + str(path))
             require(key not in registered, "removed resource remains registered worktree: " + str(path))
         elif row["status"] == "retained":
             require(os.path.lexists(path), "retained resource missing: " + str(path))
@@ -316,9 +445,14 @@ def check(receipt_path):
             require(digest.hexdigest() == expected, "untracked file hash mismatch: " + relative)
     dirty = False
     if live:
-        status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"],
-                                check=True, capture_output=True, text=True, encoding="utf-8", timeout=30)
-        dirty = bool(status.stdout.strip())
+        try:
+            dirty = checkout_dirty(repo, receipt["head"], untracked=False)
+        except Invalid:
+            if receipt["outcome"] == "complete":
+                raise
+            # An explicit unfinished handoff can preserve an unobservable
+            # checkout, but must never claim clean or authorize release.
+            dirty = True
     if dirty:
         unfinished = (any(row["status"] != "complete" for row in receipt["objectives"]) or
                       any(row["status"] != "passed" for row in checks))
