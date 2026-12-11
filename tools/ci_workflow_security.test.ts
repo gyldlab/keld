@@ -834,6 +834,9 @@ Write-Output 'PASS Windows ZIP publication source contract'
       "PASS Windows ZIP publication source contract",
     );
   },
+  // A cold hosted pwsh startup exceeded Bun's default five-second test budget.
+  // Keep the source oracle unchanged and retain a bounded harness deadline.
+  30000,
 );
 
 test("Windows Nextest action and Unix combined action have exact complementary routes", () => {
