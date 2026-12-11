@@ -29,6 +29,8 @@ profile leasing and Windows/Linux lock qualification are separate.
 - [Private-lock owner correction](https://github.com/gyldlab/keld/issues/453#issuecomment-6564005869).
 - [Reported kernel-lock observations](https://github.com/gyldlab/keld/issues/453#issuecomment-6560426753).
 - [Electron lock contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/app.md).
+- [KEL-75 role lifetime](https://github.com/gyldlab/keld/blob/b5d6f1070eca145695f6e320bb1359366dc8efab/docs/specs/kel75-principalized-bun-child-roles.md#L61-L70).
+- [KEL-96 abnormal Host termination qualification](https://github.com/gyldlab/keld/blob/b5d6f1070eca145695f6e320bb1359366dc8efab/docs/specs/kel96-no-flag-host-boot.md#L754-L761).
 
 Historical baseline at the pinned source: the facade had no single-instance member. Public comments report local std::fs::File::try_lock
 observations and an approved shared-ancestor/private-service correction. This session did not execute that fixture or inspect
@@ -100,6 +102,11 @@ Retain the valid private-entry positive control from AC-4.
   - **At-risk precondition:** The original holder crashes without deleting the lease path.
   - **Expected RED:** The replacement cannot acquire after the kernel releases the descriptor.
 
+AC-6 qualifies only kernel election and descriptor lifetime. It does not prove application-role retirement.
+The complete selected application qualification also requires the applicable KEL-75/KEL-96 retirement evidence.
+Check the approved relationship between old elected-role retirement and new elected-role work.
+A no-overlap claim requires evidence of that ordering. Do not infer it from kernel acquisition. Keep the role-lifetime cell pending without the separate evidence.
+
 ### AC-7: The pre-spawn election divergence is recorded
 - **Given:** A declared app delays its first compatibility call.
 - **When:** A second process contends before that call occurs.
@@ -148,6 +155,10 @@ the proposed custody owner. Do not add a lock daemon, second election service or
 
 Use compiled application identity and the approved per-user namespace. Do not use argv or a renderer string as identity.
 The elected Host holds the descriptor for the complete elected lifetime. Profile leases remain separate.
+The proposed primitive guarantees cooperative Host election. It does not guarantee unique live application processes.
+AC-2 intentionally permits a losing role to run. KEL-75 and KEL-96 retain role-retirement ownership.
+Q-2 must approve the application-lifetime guarantee and its relationship to successor election.
+Require separate evidence for the claimed guarantee after abnormal Host termination. Do not infer it from lock release.
 
 ### 4.2 Stable namespace
 
@@ -218,6 +229,7 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 - **Blocked by:** T-3
 - [ ] Exercise original-app version, help, export and GUI loser behavior.
 - [ ] Qualify macOS. Record Windows and Linux as unverified.
+- [ ] Qualify the approved application-role lifetime contract separately from AC-6. Keep it pending until the actual evidence exists.
 
 ## 7. Test plan & evidence
 
@@ -226,8 +238,9 @@ Preserve pending-fail/unknown status until the actual implementing commit passes
 
 Synchronize lock holders and contenders through process I/O, not sleeps. Record process lifetime, dev/inode identity and exact
 permission refusal. Record the approved ACL-policy outcomes and entry preservation for AC-4 and AC-5.
-Reproduce the reported kernel fixture independently. A mocked bool or single-process test cannot establish
-election.
+Reproduce the reported kernel fixture independently. A mocked bool or single-process test cannot establish election.
+Use the owning lifecycle qualification for the separate role-lifetime claim.
+Record the actual selected application acceptance result. Do not promote kernel election alone to that claim.
 
 Documentation validation covers immutable source readback, all ten sections, independent controls, proposal wording and file limits.
 Runtime, native and original-app tests remain planned, without new execution evidence from this specification migration.
@@ -265,6 +278,8 @@ The historic schema-v1 wording alone does not approve the present schema.
 Confirm the proposed custody owner against the current boot references before T-2.
 During T-2, compare the resulting source and two-process fixture with the published private-lock decision.
 Confirm the effective-permission policy with the custody owner before T-2, including ACL evaluation and unverifiable permissions.
+Obtain the joint election and role-lifetime decision from the KEL-75/KEL-96 owners before T-2.
+Specify what the selected application may claim after abnormal Host termination. Kernel election alone is insufficient.
 
 ### Q-3: What must qualify on other platforms?
 Keep Windows/Linux and hostile same-user replacement outside the macOS acceptance claim until separately specified.
@@ -283,8 +298,9 @@ Until that extension qualifies, release/reacquire stay typed unsupported. A stal
 - **Status:** open
 - **Owner:** @0monish (GH-453 tracker), coordinating the no-flag Host and Core boot owners.
 - **Impact:** T-2 needs a pinned custody decision. The boot references do not prove stable custody, refusal or kernel release.
-- **Check:** Record the approved custody and effective-permission decisions before T-2.
+- **Check:** Record the approved custody, effective-permission and role-lifetime decisions before T-2.
   T-2 records the owning source and permission, contention, release and substitution results.
+  T-4 requires the separate applicable lifecycle qualification before claiming full application-lifetime coverage.
 
 ### B-3: GH-524 release contract needs a separate joint amendment
 - **Status:** open

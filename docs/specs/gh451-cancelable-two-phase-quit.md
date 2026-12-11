@@ -259,13 +259,18 @@ Joint owners must approve this distinction before enabling the broader menu path
 After owner approval, the qualified conditional path replaces the baseline live-window `KELD-COMPAT-012` refusal with the GH531 sweep.
 The conditional path still requires Ready and the exact Q-3 binding. An unbound selected role does not start the sweep.
 Merged draft #1603 AC-7 retains unavailable Quit before Bound. Its automatic last-window intent never waits for Bind.
-Q-1 and Q-3 propose a separate refinement for an explicit call after Ready. If adopted, preserve one pending intent during in-flight Bind.
-Coalesce repeated explicit calls into that pending outcome. Only the current eligible bound role can admit it after qualified Bind settlement.
+Q-1 and Q-3 propose a separate refinement for an explicit call after Ready during in-flight Bind.
+If adopted, run the existing D2 local before-quit preflight synchronously on the initiating call.
+Preserve its veto and listener-exception cancellation. A canceled preflight leaves no pending intent.
+Coalesce nested and repeated calls into the same Promise while that preflight or its pending intent remains active.
+Preserve one pending intent only after successful preflight. Local preflight does not admit conditional Host work.
+Do not emit before-quit again when Bind settles. Require completed preflight and qualified Bind before admission.
+Only the same eligible current bound role without a terminal winner can admit that intent.
 Failed Bind or role retirement settles the caller without retry.
 The proposed deadline covers Bound, its control-release proof and admission.
 If admission has not occurred before the deadline, settle the caller once under the approved refusal contract.
 Later proof cannot admit or resettle the ended intent. Public settlement does not prove control retirement.
-Joint owners must approve the deadline, clock, admission ordering and error.
+Joint owners must approve the preflight, deadline, clock, admission ordering and error.
 The refinement requires a joint amendment to AC-7. Until adoption, retain the pinned refusal and no automatic replay.
 Keep the existing pre-Ready refusal and unselected or Legacy behavior unchanged. Preserve other typed refusals and the scoped
 single-window handoff. The selected multiwindow rule extends first qualified handoff, not all acknowledgements. Settle the public Promise once. Require the first authenticated current dispatched close sequence or a valid correlated CloseRequested/Merged. AlreadyClosing requires an already bound genuine sequence.
@@ -312,6 +317,8 @@ It is not proof of successful OS Quit. The council selects delayed AppKit reply 
 Reject immediate termination on initial OS intent. A delayed strategy must prove real callback progress in and outside native
 modal dispatch. Veto/precommit refusal denies that native request and keeps the app alive absent a separately committed
 terminal winner. The live main-thread owner sends one correlated success reply only after proof of all required obligations. These include actual window release, terminal commitment and pre-reply cleanup. Observe the Host's own kernel exit independently after that reply. Requiring its own exit before reply is circular.
+For the proposed GH1404 single-renderer scope, follow its one-window admission boundary.
+A new zero-window native request retains the refusal policy. Ordinary explicit Quit is not restricted by that scope.
 A postcommit failure cannot roll back the committed cause or promise restored windows. The native/cleanup owners must approve
 bounded precommit nonprogress and postcommit failure dispositions. No deadline or native strategy is enabled by this draft.
 
@@ -353,6 +360,8 @@ Implement conditional exact-generation retirement, failed-writer custody and ind
 Preserve known terminal outcomes and unknown errors across retirement.
 Before wiring, verify API/facade convergence, held Commit/Cancel, failed FS writer controls, no successor replay and old-peer refusal.
 Qualify the pinned pre-Bound refusal. If owners adopt the explicit-call refinement, test its success and refusal outcomes separately.
+Observe synchronous before-quit before the initiating call returns. Check veto, listener exception and same-Promise coalescing.
+Require no conditional Host work from a canceled or expired intent. Require no duplicate callback after qualified Bind.
 Check expiry with a missing Bound and with Bound awaiting proof. Observe no admission of the ended intent after later proof.
 
 ### T-3: Wire qualified non-menu native Quit and OS reply custody
@@ -420,7 +429,8 @@ No numerical product performance claim is made without a reproducible pinned wor
 
 ### Q-1: D2 settlement and exception contract
 Selected on the GH-451 side: first qualified handoff and exact private outcome and error custody. The selection includes confirmed-cancellation retry and the matrix in section 4.3. Joint API review must approve exact error mapping. Void migration stays separate.
-Approve or reject the proposed bounded explicit-call wait during Bind in section 4.3. Preserve the automatic last-window refusal.
+Approve or reject the proposed synchronous D2 preflight and bounded explicit-call wait in section 4.3.
+Preserve veto, exception and coalescing semantics. Preserve the automatic last-window refusal.
 
 ### Q-2: Reversible active-quitting amendment
 Selected on the GH-451 side: generation-scoped reversible suppression before sweep, reset on matched veto, distinct from
@@ -431,6 +441,7 @@ Selected on the GH-451 side: one unresolved exact effect, ordered same-link Stat
 allocation and exact confirmation/retirement mechanism. The linked IPC proposal describes the concrete candidate for review.
 No allocation or adoption is inferred. No fallback on unknown. Preserve existing legacy wire.
 Joint owners must approve any change to #1603 AC-7 for pending explicit Quit.
+Retain the synchronous local preflight and distinguish it from qualified Host admission.
 Require proof of complete ordered delivery before reservation retirement. A separate notification does not prove drain.
 
 ### Q-4: Terminal/Create fence and late-created windows

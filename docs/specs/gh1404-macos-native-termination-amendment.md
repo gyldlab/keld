@@ -8,13 +8,14 @@
 
 ## 1. Goal & non-goals
 
-Permit genuine native Quit for the selected, installed single-renderer application.
+Permit genuine native Quit for the selected, installed single-renderer application with one eligible window at admission.
 Retain its existing window and application veto policy. Complete the real terminal
 cleanup before affirmative AppKit reply. Preserve ordinary close and unselected
 Legacy behavior. This amendment extends the shared GH-451 termination owner.
 
 Non-goals: a second terminal coordinator, new permissions, trust changes or new confirmation UX. Updater or release signing remains separate.
-Multiple-window qualification and Windows/Linux native parity remain separate. No new dependency version or acceptance waiver.
+Zero-window native initiation, multiple-window qualification and Windows/Linux native parity remain separate.
+No new dependency version or acceptance waiver.
 
 ## 2. Spec refs
 
@@ -33,13 +34,18 @@ These source observations describe ordinary shutdown, not a qualified deferred n
 ## 3. Acceptance criteria
 
 ### AC-1: Selected native intent
-- **Given:** One selected renderer, its real Ready primary and a genuine native request.
+- **Given:** One selected renderer, its real Ready primary, one eligible window and a genuine native request.
 - **When:** The main owner admits the request.
 - **Then:** One deferred request reaches the existing application decision owner. The current window and authenticated reader own its identity. Ordinary titlebar close remains independent.
 - **Negative control:**
   - **Single fault:** Replace an explicit native request identity with an ordinary close observation.
   - **At-risk precondition:** A real ordinary close and a pending native intent overlap.
   - **Expected RED:** The owner cannot demonstrate one matched decision for the native request.
+
+For a new native request with no eligible window, retain the existing native refusal.
+A live session may have zero windows under KEL-96 section 4.5. Preserve that state and ordinary explicit app.quit.
+Without a separate terminal winner, the zero-window refusal keeps the session live.
+Do not apply this admission restriction again to an already admitted request when its window later closes.
 
 ### AC-2: Veto preserves actual custody
 - **Given:** The selected application keeps its window open for a valid user veto.
@@ -109,6 +115,9 @@ application loop. Do not call into Tao while its callback locks are held.
 ### D-2: Scope and compatibility selection
 
 The proposed new scope is a selected, admitted local macOS single renderer.
+New native admission requires one current eligible window. A new zero-window request remains refused.
+KEL-96 permits a live zero-window session. This amendment does not require that session to terminate.
+Ordinary app.quit keeps its existing contract. Broader native scope requires a separate qualified owner amendment.
 The validated boot and actual primary reader determine eligibility. The boot
 producer and application SDK/scaffold must explicitly implement one reviewed
 selection contract. An absent selection retains old behavior. A claimed feature
@@ -131,7 +140,8 @@ Retain actual presentation and window owners through their release. No borrowed
 native state may outlive its Rust owner. Do not move native handles to workers.
 
 The existing application decision and actual close owner determine disposition.
-The main owner keeps request custody until refusal or committed cleanup. Retire
+The main owner keeps request custody until refusal or committed cleanup.
+Preserve the admitted request when its window later closes. Do not treat it as a new zero-window request. Retire
 only the matched request. Do not use a later ordinary window notification as
 its decision. Preserve any physical window release that GH-451 requires before
 Prepare. Observe the matched app reply before link retirement and the remaining
@@ -186,6 +196,7 @@ production release or branch protection change. No duplicate lifecycle owner.
 ### T-1: Adopt the exact owner amendment
 - **Blocked by:** Q-1, Q-2, B-1
 - Reconcile #1432, #1603 and #1581. Record exact joint approval and updated scope.
+- Approve the one-window native admission boundary and retained zero-window refusal under Q-1.
 - Approve the actual main-release dependencies, final Core join order and retained profile-lock lifetime under Q-2.
 
 ### T-2: Integrate the actual native main owner
@@ -199,6 +210,8 @@ production release or branch protection change. No duplicate lifecycle owner.
 ### T-4: Qualify the integrated transaction
 - **Blocked by:** T-2, T-3
 - Use the real Host and application. Complete AC-1 through AC-5. Review the exact final diff independently.
+- Qualify zero-window native refusal with a live session and no separate terminal winner. Preserve ordinary explicit Quit.
+- Observe the existing admitted request through its later window release.
 - Observe required lifecycle work, main release, final Core joins and remaining custody release.
 - Check that profile locks survive their last dependent operation. Require actual completion before native success.
 - Keep a required cleanup worker held as a separate negative control. Do not report native success while it remains held.
@@ -237,6 +250,7 @@ an unbounded queue or change existing deadline budgets without owner approval.
 ### Q-1: Selected renderer compatibility and native intent encoding
 Use one shared GH-451 lifecycle allocation and explicit native request decision.
 IPC, boot, SDK and lifecycle owners must approve the exact selected encoding.
+Approve the proposed one-window native admission scope. Keep zero-window native initiation separate until qualified.
 Preserve old bytes. No numeric tag, wire version or boot schema is allocated here.
 
 ### Q-2: Main-owner failure and deadline policy
