@@ -28,21 +28,43 @@ where
         self.finish(observation_succeeded, || {})
     }
 
+    /// A native Bun receipt is polled only from the original live Host wait
+    /// callback. The test-owned poll returns a fixed phase label, never data.
+    pub(super) fn public_with_poll(
+        self,
+        observation_succeeded: bool,
+        poll: impl FnMut() -> &'static str,
+    ) -> Output {
+        self.finish_with_poll(observation_succeeded, || {}, poll, true)
+    }
+
     /// Retirement reaches this adapter only after successful observation assertions.
     pub(super) fn retirement(self, after_wait: impl FnOnce()) -> Output {
         self.finish(true, after_wait)
     }
 
     fn finish(self, observation_succeeded: bool, after_wait: impl FnOnce()) -> Output {
+        self.finish_with_poll(observation_succeeded, after_wait, || "not_armed", false)
+    }
+
+    fn finish_with_poll(
+        self,
+        observation_succeeded: bool,
+        after_wait: impl FnOnce(),
+        mut poll: impl FnMut() -> &'static str,
+        report_body_stage: bool,
+    ) -> Output {
         let Self {
             progress,
             collect_output,
             mut emit,
         } = self;
         let mut last_live_http_quit_stage = 0_u8;
+        let mut last_live_bun_body_stage = "not_armed";
         let host_exit = catch_unwind(AssertUnwindSafe(|| {
             collect_output(&mut || {
                 last_live_http_quit_stage = progress.load(Ordering::Acquire);
+                last_live_bun_body_stage = poll();
             })
         }));
         // Caller-owned peers remain held through the caught wait, but are released
@@ -57,8 +79,13 @@ where
                     _ => "invalid_observer_stage",
                 };
                 // Fixed phase enum only; never reveal HTTP/IPC data or native IDs.
+                let body_detail = if report_body_stage {
+                    format!(" bun_body_stage={last_live_bun_body_stage}")
+                } else {
+                    String::new()
+                };
                 emit(&format!(
-                    "KELD_KEL140_NATIVE_QUIT_PHASE last_live_http_stage={stage}"
+                    "KELD_KEL140_NATIVE_QUIT_PHASE last_live_http_stage={stage}{body_detail}"
                 ));
             }
             resume_unwind(failure)
@@ -82,6 +109,35 @@ mod tests {
         fn drop(&mut self) {
             self.0.borrow_mut().push("drop_peer");
         }
+    }
+
+    #[test]
+    fn public_with_poll_samples_body_only_during_live_wait_and_preserves_original_panic() {
+        let progress = AtomicU8::new(2);
+        let mut logs = Vec::new();
+        let mut polls = 0;
+        let wait = Wait::new(
+            &progress,
+            |observe: &mut dyn FnMut()| -> Output {
+                observe();
+                panic!("original Host wait failed");
+            },
+            |line: &str| logs.push(line.to_owned()),
+        );
+        let failure = catch_unwind(AssertUnwindSafe(|| {
+            wait.public_with_poll(true, || {
+                polls += 1;
+                "bun_body_verified"
+            })
+        }));
+        assert!(failure.is_err(), "the original Host wait must still fail");
+        assert_eq!(polls, 1, "native receipt was sampled only inside the wait");
+        assert_eq!(
+            logs,
+            vec![
+                "KELD_KEL140_NATIVE_QUIT_PHASE last_live_http_stage=observer_response_written bun_body_stage=bun_body_verified"
+            ]
+        );
     }
 
     fn failed_wait(
