@@ -190,6 +190,22 @@ if (!nativeQuitReceipt.ok || await nativeQuitReceipt.text() !== "ack") throw new
     ))
 }
 
+fn with_auth_quit_reply_receipt(body: &str, port: u16, token: &str) -> SmokeResult<String> {
+    // Test-only ACK after the correlated public Quit reply, before
+    // this Bun fixture reaches its explicit exit call.
+    let anchor = "await app.quit();";
+    require(
+        body.matches(anchor).count() == 1,
+        "unique real post-quit Bun reply callsite",
+    )?;
+    let verified = format!(
+        r#"const nativeReplyReceipt = await fetch("http://127.0.0.1:{port}/keld-body-verified/{token}");
+if (!nativeReplyReceipt.ok || await nativeReplyReceipt.text() !== "ack") throw new Error("native correlated Quit reply receipt refused");
+"#
+    );
+    Ok(body.replacen(anchor, &format!("{anchor}\n{verified}"), 1))
+}
+
 struct Project {
     root: PathBuf,
     policy_digest: String,
@@ -201,6 +217,7 @@ impl Project {
         case: &Case,
         port: u16,
         native_receipt: Option<&QuitBodyReceipt>,
+        post_reply_receipt: Option<&QuitBodyReceipt>,
     ) -> SmokeResult<Self> {
         let root = parent.join(case.name);
         fs::create_dir(&root)?; // never overwrite any candidate or earlier project
@@ -217,9 +234,12 @@ impl Project {
             .replace("__PORT__", &port.to_string())
             .replace("__CASE__", &serde_json::to_string(case.name)?);
         if let Some(receipt) = native_receipt {
-            // Only the separately named body-receipt test adds a native ACK.
+            // Only receipt-enabled cases add this pre-Quit ACK.
             // The original four-case fixture remains byte-for-byte unchanged.
             body = with_auth_quit_body_receipt(&body, receipt.port(), receipt.token())?;
+        }
+        if let Some(receipt) = post_reply_receipt {
+            body = with_auth_quit_reply_receipt(&body, receipt.port(), receipt.token())?;
         }
         require(
             !body.contains("WorkerLink") && !body.contains("invokeAuth"),
@@ -579,6 +599,15 @@ fn write_launch_status(project_root: &Path, status: &Value) -> SmokeResult<()> {
     Ok(())
 }
 
+fn arm_auth_original_kernel_exits(family: [u32; 4]) -> [ProcessExitObserver; 4] {
+    family.map(ProcessExitObserver::arm)
+}
+
+struct AuthReceipts<'a> {
+    body: Option<&'a mut QuitBodyReceipt>,
+    post_reply: Option<&'a mut QuitBodyReceipt>,
+}
+
 fn run_case(
     parent: &Path,
     repo: &Path,
@@ -587,7 +616,18 @@ fn run_case(
     census: Option<&Path>,
     case: &Case,
 ) -> SmokeResult<Value> {
-    run_case_with_body_receipt(parent, repo, cli, host_source, census, case, None)
+    run_case_with_body_receipt(
+        parent,
+        repo,
+        cli,
+        host_source,
+        census,
+        case,
+        AuthReceipts {
+            body: None,
+            post_reply: None,
+        },
+    )
 }
 
 // Preserve existing first-error ordering and native cleanup assertions.
@@ -596,6 +636,7 @@ struct AuthQuitProof<'a> {
     output: &'a std::process::Output,
     observation: &'a Observation,
     native_receipt: Option<&'a QuitBodyReceipt>,
+    post_reply_receipt: Option<&'a QuitBodyReceipt>,
     quit_receipt_deadline: Instant,
     lineage: [u32; 5],
     host_image: &'a Path,
@@ -623,6 +664,14 @@ fn verify_auth_product_quit_cleanup(
         )?;
         receipt.assert_verified();
     }
+    if let Some(reply) = proof.post_reply_receipt {
+        require(
+            reply.is_verified(),
+            "missing real Bun post-app.quit correlated reply receipt",
+        )?;
+    }
+    // The independent witnesses prove the original process exits. Checking
+    // them after the Bun ACK does not time those exits relative to the reply.
     let exits = native_exits.map(ProcessExitObserver::wait);
     assert_product_cleanup(
         &exits,
@@ -635,6 +684,24 @@ fn verify_auth_product_quit_cleanup(
     Ok(exits)
 }
 
+fn spawn_auth_cli(
+    cli: &Path,
+    project: &Path,
+    stdout: fs::File,
+    stderr: fs::File,
+) -> std::io::Result<std::process::Child> {
+    Command::new(cli)
+        .arg("dev")
+        .current_dir(project)
+        .env_remove("KELD_APP_LINK")
+        .env_remove("KELD_DEV_LEASE")
+        .env_remove("KELD_INTERNAL_MACOS_GUARDIAN_REGISTRATION")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .spawn()
+}
+
 fn run_case_with_body_receipt(
     parent: &Path,
     repo: &Path,
@@ -642,8 +709,12 @@ fn run_case_with_body_receipt(
     host_source: &Path,
     census: Option<&Path>,
     case: &Case,
-    mut native_receipt: Option<&mut QuitBodyReceipt>,
+    receipts: AuthReceipts<'_>,
 ) -> SmokeResult<Value> {
+    let AuthReceipts {
+        body: mut native_receipt,
+        post_reply: mut post_reply_receipt,
+    } = receipts;
     let mut observation = Observation::bind();
     let project = Project::prepare(
         parent,
@@ -651,6 +722,7 @@ fn run_case_with_body_receipt(
         case,
         observation.port,
         native_receipt.as_deref(),
+        post_reply_receipt.as_deref(),
     )?;
     let mut window = census.map(|path| NativeWindowObserver::arm_for_title(path, TITLE));
     let stdout = fs::File::create(project.root.join("cli.stdout"))?;
@@ -659,16 +731,7 @@ fn run_case_with_body_receipt(
         &project.root,
         &json!({"status":"starting-cli", "case":case.name}),
     )?;
-    let cli_child = Command::new(cli)
-        .arg("dev")
-        .current_dir(&project.root)
-        .env_remove("KELD_APP_LINK")
-        .env_remove("KELD_DEV_LEASE")
-        .env_remove("KELD_INTERNAL_MACOS_GUARDIAN_REGISTRATION")
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .spawn()?;
+    let cli_child = spawn_auth_cli(cli, &project.root, stdout, stderr)?;
     let cli_pid = cli_child.id();
     let mut cleanup = ShippingLaunchCleanup::new(cli_child);
     write_launch_status(
@@ -701,12 +764,7 @@ fn run_case_with_body_receipt(
     let active_listener = verify_call_before_quit(case, &result, bun, host)?;
     // Independent OS exits are armed before the ordinary observer releases
     // the app's public Quit. App JSON/PIDs are never counted as cleanup proof.
-    let mut native_exits = [
-        ProcessExitObserver::arm(host),
-        ProcessExitObserver::arm(guardian),
-        ProcessExitObserver::arm(bun),
-        ProcessExitObserver::arm(descendant),
-    ];
+    let mut native_exits = arm_auth_original_kernel_exits([host, guardian, bun, descendant]);
     observation.quit.send(())?;
     let cli_child = cleanup.cli.take().ok_or("missing retained CLI owner")?;
     let (output, quit_receipt_deadline) = wait_for_auth_cli_quit(
@@ -716,13 +774,17 @@ fn run_case_with_body_receipt(
         case,
         [host, guardian, bun, descendant],
         &mut native_exits,
-        native_receipt.as_deref_mut(),
+        AuthReceipts {
+            body: native_receipt.as_deref_mut(),
+            post_reply: post_reply_receipt.as_deref_mut(),
+        },
     );
     let exits = verify_auth_product_quit_cleanup(
         &AuthQuitProof {
             output: &output,
             observation: &observation,
             native_receipt: native_receipt.as_deref(),
+            post_reply_receipt: post_reply_receipt.as_deref(),
             quit_receipt_deadline,
             lineage: [cli_pid, host, guardian, bun, descendant],
             host_image: &host_image,

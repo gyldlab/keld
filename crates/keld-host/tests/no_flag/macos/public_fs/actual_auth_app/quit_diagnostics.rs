@@ -1,6 +1,5 @@
 //! Source-owned diagnostics for an uncompleted public auth Quit on the actual shipping CLI.
-use super::{Case, Observation};
-use crate::public_fs::quit_body_receipt::QuitBodyReceipt;
+use super::{AuthReceipts, Case, Observation};
 use crate::support::EVENT_DEADLINE;
 use crate::support::control::wait_child_output_with_deadline;
 use crate::support::process::ProcessExitObserver;
@@ -115,6 +114,17 @@ pub(super) fn initial_bun_body_stage(armed: bool) -> &'static str {
     }
 }
 
+fn safe_post_reply_label(armed: bool, sampled: Option<&str>) -> &'static str {
+    match (armed, sampled) {
+        (false, _) => "not_armed",
+        (true, None) => "not_sampled",
+        (true, Some("bun_body_verified")) => "native_post_quit_ack_written",
+        (true, Some("invalid_bun_receipt")) => "invalid_post_quit_ack",
+        (true, Some("no_bun_body_receipt")) => "no_post_quit_ack",
+        (true, Some(_)) => "unproved_post_quit_ack",
+    }
+}
+
 /// Preserve the fatal child deadline while providing only fixed-name observer
 /// receipts on a timeout. PID visibility is sampled AFTER the child wait's
 /// forced CLI reap and is neither the deadline snapshot nor proof against a
@@ -126,10 +136,16 @@ pub(super) fn wait_for_auth_cli_quit(
     case: &Case,
     family: [u32; 4],
     native_exits: &mut [ProcessExitObserver; 4],
-    mut native_receipt: Option<&mut QuitBodyReceipt>,
+    receipts: AuthReceipts<'_>,
 ) -> (Output, Instant) {
+    let AuthReceipts {
+        body: mut native_receipt,
+        post_reply: mut post_reply_receipt,
+    } = receipts;
     let mut last_live_http = None;
     let mut last_live_bun_body = initial_bun_body_stage(native_receipt.is_some());
+    let post_reply_armed = post_reply_receipt.is_some();
+    let mut last_live_post_reply = None;
     let mut last_live_kernel = [ExitPhase::NotSampled; 4];
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         wait_child_output_with_deadline(cli_child, EVENT_DEADLINE, |deadline| {
@@ -140,6 +156,10 @@ pub(super) fn wait_for_auth_cli_quit(
             if let Some(receipt) = native_receipt.as_deref_mut() {
                 receipt.poll(deadline);
                 last_live_bun_body = receipt.stage();
+            }
+            if let Some(receipt) = post_reply_receipt.as_deref_mut() {
+                receipt.poll(deadline);
+                last_live_post_reply = Some(receipt.stage());
             }
             for (stage, witness) in last_live_kernel.iter_mut().zip(native_exits.iter_mut()) {
                 // Retain a genuine read failure or an observed original exit.
@@ -156,7 +176,7 @@ pub(super) fn wait_for_auth_cli_quit(
     // optional redacted diagnostic must not replace the first source error.
     let _ = writeln!(
         std::io::stderr().lock(),
-        "KELD_KEL89_ORIGINAL_KERNEL_QUIT_PHASE cli_outcome={} last_live_http_stage={} bun_body_stage={} host_exit={} guardian_exit={} bun_exit={} descendant_exit={}",
+        "KELD_KEL89_ORIGINAL_KERNEL_QUIT_PHASE cli_outcome={} last_live_http_stage={} bun_body_stage={} bun_post_quit_stage={} host_exit={} guardian_exit={} bun_exit={} descendant_exit={}",
         if result.is_ok() {
             "cli_exited"
         } else {
@@ -164,6 +184,7 @@ pub(super) fn wait_for_auth_cli_quit(
         },
         safe_quit_http_label(last_live_http),
         last_live_bun_body,
+        safe_post_reply_label(post_reply_armed, last_live_post_reply),
         last_live_kernel[0].label(),
         last_live_kernel[1].label(),
         last_live_kernel[2].label(),
@@ -199,8 +220,8 @@ pub(super) fn wait_for_auth_cli_quit(
 mod tests {
     use super::{
         ExitPhase, classify_original_kernel_read, cli_tail_contains_marker,
-        resample_original_kernel_exit, retain_original_kernel_sample, safe_quit_http_label,
-        sample_original_kernel_exit,
+        resample_original_kernel_exit, retain_original_kernel_sample, safe_post_reply_label,
+        safe_quit_http_label, sample_original_kernel_exit,
     };
     use crate::support::PROCESS_DEADLINE;
     use crate::support::process::ProcessExitObserver;
@@ -217,6 +238,28 @@ mod tests {
             }
             let _ = self.0.wait();
         }
+    }
+
+    #[test]
+    fn post_reply_label_distinguishes_armed_unsampled_from_no_ack() {
+        assert_eq!(safe_post_reply_label(false, None), "not_armed");
+        assert_eq!(safe_post_reply_label(true, None), "not_sampled");
+        assert_eq!(
+            safe_post_reply_label(true, Some("no_bun_body_receipt")),
+            "no_post_quit_ack"
+        );
+        assert_eq!(
+            safe_post_reply_label(true, Some("bun_body_verified")),
+            "native_post_quit_ack_written"
+        );
+        assert_eq!(
+            safe_post_reply_label(true, Some("invalid_bun_receipt")),
+            "invalid_post_quit_ack"
+        );
+        assert_eq!(
+            safe_post_reply_label(true, Some("unrecognized")),
+            "unproved_post_quit_ack"
+        );
     }
 
     #[test]
