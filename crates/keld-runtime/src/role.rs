@@ -1158,19 +1158,19 @@ struct UnixRolePeer {
 }
 
 #[cfg(unix)]
-fn verify_unix_role_peer(stream: &BootstrapStream, expected: UnixRolePeer) -> std::io::Result<()> {
+fn verify_unix_role_peer(
+    stream: &BootstrapStream,
+    expected: UnixRolePeer,
+) -> std::io::Result<bool> {
     let peer_pid = unix_peer_process_id(stream)?;
     #[cfg(target_os = "linux")]
-    let admitted = unix_peer_is_in_role(peer_pid, expected)?;
-    #[cfg(not(target_os = "linux"))]
-    let admitted = unix_peer_is_in_role(peer_pid, expected);
-    if admitted {
-        return Ok(());
+    {
+        unix_peer_is_in_role(peer_pid, expected)
     }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::PermissionDenied,
-        "connected Unix peer is outside the launched role process family",
-    ))
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(unix_peer_is_in_role(peer_pid, expected))
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1356,19 +1356,17 @@ impl GenerationLease for RoleGenerationLease {
             thread::Builder::new()
                 .name(owner.admission_thread_name().to_owned())
                 .spawn(move || {
-                    let result = match listener.accept_authenticated_until(deadline, &observer) {
+                    #[cfg(unix)]
+                    let admission = listener.accept_authenticated_with_unix_peer_until(
+                        deadline,
+                        &observer,
+                        |stream| verify_unix_role_peer(stream, expected_peer),
+                    );
+                    #[cfg(windows)]
+                    let admission = listener.accept_authenticated_until(deadline, &observer);
+                    let result = match admission {
                         Ok(BootstrapAdmission::Authenticated(stream)) => {
-                            #[cfg(unix)]
-                            let peer = verify_unix_role_peer(&stream, expected_peer);
-                            #[cfg(windows)]
-                            let peer = Ok::<(), std::io::Error>(());
-                            match peer {
-                                Ok(()) => AdmissionResult::Bound(stream),
-                                Err(source) => AdmissionResult::Failed(RuntimeError::Lifecycle {
-                                    phase: owner.bootstrap_admission_phase(),
-                                    source,
-                                }),
-                            }
+                            AdmissionResult::Bound(stream)
                         }
                         Ok(BootstrapAdmission::Cancelled) => AdmissionResult::Cancelled,
                         Ok(BootstrapAdmission::DeadlineElapsed) => AdmissionResult::DeadlineElapsed,
