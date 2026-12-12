@@ -20,8 +20,12 @@ No new dependency version or acceptance waiver.
 ## 2. Spec refs
 
 - FACT: KEL-96 `docs/specs/kel96-no-flag-host-boot.md:452@a7d9ce27078bf02df878cc2288d8d4764c3ee8e2` owns ordinary close, Quit reply and process retirement.
-- FACT: #1432 `docs/specs/gh451-cancelable-two-phase-quit.md@73628bc24d608e6f2783b7d0996d13de2d925e67` owns the proposed conditional transaction and #1432 Q-7 and #1432 Q-8. It remains draft.
-- FACT: #1432 `docs/engineering/gh451-conditional-quit-ipc-amendment.md@73628bc24d608e6f2783b7d0996d13de2d925e67` owns proposed selection, retained effects and the single lifecycle allocation. Do not independently allocate tags.
+- [Current GH451 draft](gh451-cancelable-two-phase-quit.md) owns the proposed conditional transaction, #451 Q-7 and #451 Q-8.
+- [Current IPC proposal](../engineering/gh451-conditional-quit-ipc-amendment.md) owns the related proposed lifecycle contract. Do not allocate independent tags.
+- Historical GH451 and IPC references used revision `73628bc24d608e6f2783b7d0996d13de2d925e67`. Current sibling proposals supersede that review text.
+- [Packaging tracker GH1404](https://github.com/gyldlab/keld/issues/1404) owns original and generic input gates.
+  [Approved packaging specification](https://github.com/gyldlab/keld/blob/76f891c806d419f6772a1ad44beca54b48b45660/docs/specs/gh1404-macos-local-app-packaging/05-execution.md): #1407 B-2 and #1407 B-3 remain separate.
+  Its #1407 B-1 approval does not adopt this native amendment.
 - FACT: #1603 merged its proposal, not joint adoption of the native mechanism. The draft's Legacy exclusion remains until approved scope changes.
 - FACT: #1581 release restriction covers renderer-declared non-registry native Quit. Keep that restriction until this actual path qualifies.
 - FACT: [Platform evidence](../engineering/gh451-native-owner-platform-evidence-20261211.md) records a reproduced deferred AppKit experiment. It does not qualify production.
@@ -204,12 +208,15 @@ production release or branch protection change. No duplicate lifecycle owner.
 - Deliver the main-owner components for AC-1, AC-2 and AC-4: retain actual main resources and one modal request owner. T-4 qualifies the integrated criteria.
 
 ### T-3: Integrate the selected application decision
-- **Blocked by:** T-1
+- **Blocked by:** T-1, #451 T-2
 - Deliver the application-decision components for AC-1, AC-2, AC-3 and AC-5: extend the existing shared lifecycle, boot and application consumers. T-4 qualifies the integrated criteria.
 
 ### T-4: Qualify the integrated transaction
 - **Blocked by:** T-2, T-3
 - Use the real Host and application. Complete AC-1 through AC-5. Review the exact final diff independently.
+- Consume the approved #451 T-2 transaction. Share applicable #451 T-3 native qualification evidence.
+- Qualify #451 AC-13's native request during an active callback and the approved non-success outcomes.
+- Record the separately approved precommit refusal and postcommit failure observations under Q-2.
 - Qualify zero-window native refusal with a live session and no separate terminal winner. Preserve ordinary explicit Quit.
 - Observe the existing admitted request through its later window release.
 - Observe required lifecycle work, main release, final Core joins and remaining custody release.

@@ -44,10 +44,13 @@ boundary and approves none of those changes.
 - **Given:** The current menu owner is qualified. The GH451 implementation is approved. No Quit transaction is active.
 - **When:** The user selects Quit from the installed native menu.
 - **Then:** One intent reaches the app coordinator. `before-quit` runs once for the new transaction. Repeated intents follow AC-6.
+  For a clean multiwindow attempt, observe each GH531 close and the approved GH451 completion order.
 - **Negative control:** Call native terminate directly from the menu callback.
 - **Single fault:** Replace the coordinator dispatch with direct native termination.
 - **At-risk precondition:** A valid menu Quit activation occurs while the app can still veto.
 - **Expected RED:** The coordinator misses before-quit or the native process terminates before the veto.
+
+Check the clean menu and Cmd+Q paths separately with two eligible windows. Reuse GH451 AC-2's close and receipt observations.
 
 ### AC-2: Preserve the dirty-window close veto
 
@@ -138,7 +141,10 @@ permission is needed.
 
 ### 4.4 Migration and cell ownership
 
-Keep the documented three-stage cell transition. Start with an absent surface. Use the real unsupported diagnostic after menu support. Mark pass only after GH563's real menu/key-equivalent veto acceptance. Existing scoped original-app approval remains valid within its limits.
+Keep the recorded three-stage cell transition. Initially the menu surface is absent and the GH563 cell is pending fail.
+In the GH480 implementing PR, re-record that cell with the real typed unsupported diagnostic.
+Require zero window/native termination and no false before-quit. Keep pending fail and GH563 as implementing ticket.
+Only GH563 may mark pass after the full native menu and Cmd+Q acceptance. Preserve the limited original-app approval.
 Full GH451 behavior must be approved separately before this broader cell can pass.
 
 ### 4.5 Evidence and implementation admission
@@ -168,14 +174,16 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 
 - **Blocked by:** T-1, Q-1, #451 T-2
 
+- [ ] Require qualified GH480 menu installation and its pending-cell handoff before adapter integration.
 - [ ] Wire the validated native role intent into GH451 using existing transport and retirement checks.
 
 ### T-3: Qualify native menu and key equivalent
 
 - **Blocked by:** T-2
 
-- [ ] Run real menu and Cmd+Q dirty-window fixtures, duplicate/stale/pre-Ready controls and natural terminal exit for the clean
-case.
+- [ ] Run real menu and Cmd+Q dirty-window fixtures and the existing duplicate/stale/pre-Ready controls.
+- [ ] Qualify clean menu and Cmd+Q multiwindow completion under GH451 AC-2 and GH563 AC-1.
+- [ ] Observe natural exit after the required callbacks and receipts.
 
 ### T-4: Update GH563 acceptance cell with native receipts
 

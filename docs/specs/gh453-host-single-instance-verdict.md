@@ -43,7 +43,7 @@ boundary and approves none of those changes.
 
 ### AC-1: A declared winner reads the synchronous verdict at either call time
 - **Given:** An app declares one stable lock identity and no other process holds it.
-- **When:** Its host starts and the facade calls before or after Ready.
+- **When:** Its host wins election and the facade calls before or after Ready, before any release.
 - **Then:** `requestSingleInstanceLock()` returns true synchronously, and `hasSingleInstanceLock()` returns true.
 - **Negative control:**
   - **Single fault:** Replace the winner's captured host verdict with false.
@@ -59,10 +59,14 @@ boundary and approves none of those changes.
   - **At-risk precondition:** The selected losing app has a reachable `--version` path.
   - **Expected RED:** No app-produced version output appears for the second process.
 
+Check the selected original's help and export paths separately. Require the expected help output and completed export.
+For the GUI loser, observe the original application's own Quit path after a false verdict.
+Do not claim broad application parity from these selected cases.
+
 ### AC-3: An undeclared app receives the typed migration error
 - **Given:** The compiled boot declaration has no single-instance entry.
 - **When:** The app calls `requestSingleInstanceLock()`.
-- **Then:** A registered typed compatibility error names the missing declaration and migration fix.
+- **Then:** A registered typed compatibility error names the missing declaration and the `keld migrate` fix-it.
 - **Negative control:**
   - **Single fault:** Return false silently for an undeclared app.
   - **At-risk precondition:** The app has no compiled lock declaration.
@@ -203,8 +207,9 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 
 ## 5. Boundaries
 
-Future implementation stays in the existing Core instance-lock/boot owner, GH452 facts and Electron app facade. Preserve profile
-leases, Strict defaults and shared ancestors. No lock-path cleanup or local worktree edits in this documentation batch.
+Future implementation uses the proposed lock custody in the existing boot owner, GH452 facts and Electron app facade.
+No shipped instance-lock implementation is established here. Preserve profile leases, Strict defaults and shared ancestors.
+No production lock-path cleanup is in scope for this documentation batch.
 
 This specification owns GH-453. The grouped draft PR contains six specifications, three engineering notes and seventeen fixture, evidence and regression-test files. No production runtime changes.
 Shared policies, architecture, generated schemas, code and unrelated work remain with their existing owners.
@@ -227,7 +232,7 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 
 ### T-4: Qualify the selected original application on macOS
 - **Blocked by:** T-3
-- [ ] Exercise original-app version, help, export and GUI loser behavior.
+- [ ] Record the distinct original-app version, help, export and GUI loser outcomes from AC-2.
 - [ ] Qualify macOS. Record Windows and Linux as unverified.
 - [ ] Qualify the approved application-role lifetime contract separately from AC-6. Keep it pending until the actual evidence exists.
 

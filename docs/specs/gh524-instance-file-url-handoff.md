@@ -13,6 +13,7 @@ Publication: grouped future implementation pack (#517). Documentation only, do n
 Deliver bounded second-instance and native open-file/open-url inputs through the existing app lifecycle. Treat all supplied paths, arguments and data as untrusted.
 
 Non-goals: GH453 owns acquisition and verdict. Association registration and packaged URL/document declarations remain separate.
+First native qualification is macOS. Windows argv-based file handling and Linux native inputs require separate qualification.
 This draft does not promise durable exactly-once delivery across a host crash.
 
 ## 2. Spec refs
@@ -24,10 +25,14 @@ This draft does not promise durable exactly-once delivery across a host crash.
 - [Native ownership](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md).
 - [Electron app events](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/app.md).
 - [Handoff owner issue](https://github.com/gyldlab/keld/issues/524).
+- [Ready predecessor GH446](https://github.com/gyldlab/keld/issues/446).
+- [Agent Brief](https://github.com/gyldlab/keld/issues/524#issuecomment-6026114931).
 
 Verified baseline: The public issue requests after-ready second-instance delivery and pre-ready file/URL queueing. The current
 facade uses a shared app event owner. This draft extends that owner rather than making a new event bus. Historical 16 MiB
 transport wording must be reconciled with the current encoded envelope and aggregate queue budget.
+The tracker proposes connection on first app API use. Its KEL-142 interpretation is an inference, not an adopted rule.
+Q-3 must settle connection timing and listener-only startup without treating connection as Ready.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
@@ -39,7 +44,8 @@ boundary and approves none of those changes.
 - **Given:** A losing declared instance during primary startup.
 - **When:** Its lock-request call admits a handoff.
 - **Then:** The primary emits one second-instance event after Ready for the admitted record under the approved current-owner contract.
-  The admitted record, elected Host lease and app generation remain eligible. The event contains the admitted argv, cwd and additionalData.
+  The admitted record, elected Host lease and app generation remain eligible.
+  The callback receives event, admitted argv, cwd as workingDirectory and additionalData.
   Under the proposed Q-4 refinement, normal sender exit after confirmed admission alone does not discard that record.
 - **Negative control:** Flush the admitted queue before Ready.
 - **Single fault:** Remove the Ready barrier for one admitted record.
@@ -54,7 +60,8 @@ Check a distinct retirement case under AC-6. Do not promise delivery for an unco
 
 - **Given:** The Host admits separate native open-file and open-url intents before readiness.
 - **When:** The app registers each listener inside will-finish-launching.
-- **Then:** Each admitted intent reaches its corresponding listener after registration and before Ready. Delivery requires the current eligible owner.
+- **Then:** Each admitted intent reaches its corresponding listener after registration and before Ready.
+  The file callback receives event and path. The URL callback receives event and URL. Delivery requires the current eligible owner.
 - **Negative control:** Flush the file queue before will-finish-launching callbacks finish.
 - **Single fault:** Remove the file listener-registration barrier.
 - **At-risk precondition:** A real native file intent is queued while its listener is being registered.
@@ -63,6 +70,9 @@ Check a distinct retirement case under AC-6. Do not promise delivery for an unco
 Run a separate URL negative with the same listener-order requirement through actual native-source admission.
 Check native file and URL overflow separately before Ready. Require whole-intent refusal at the approved admission bound.
 Preserve admitted records. The refused intent produces no callback or automatic retry. Record the refusal without raw paths.
+
+Q-3 must approve running-app delivery of admitted native file and URL inputs to registered listeners after Ready.
+Qualify each callback and its payload separately from startup delivery. Until that decision qualifies, make no running-app parity claim.
 
 ### AC-3: Keep received paths outside the grant authority
 
@@ -239,22 +249,28 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 - **Blocked by:** none
 
 - [ ] Approve the inter-Host ingress/identity/acknowledgement/retirement composition, bounded ordered duplicate protocol, queue
-budgets and lifecycle ordering. Record source-backed pending rows.
+budgets and lifecycle ordering.
+- [ ] Land pending conformance cells first for second-instance, open-file, open-url and will-finish-launching.
+  Cite the pinned Electron v44.4.5 event contracts. Record the approved outcomes before T-2.
+- [ ] Obtain the Q-3 first-use connection and running-app delivery decisions. Resolve the KEL-142 inference.
 - [ ] Obtain the joint GH453/GH452/GH524 custody and release decisions under Q-3 and Q-6.
 - [ ] Approve the sender-completion and admitted-record lifetime contract under Q-4.
 
 ### T-2: Implement bounded host admission and delivery
 
-- **Blocked by:** T-1, #453 T-2, Q-1, Q-4, Q-5
+- **Blocked by:** T-1, #453 T-2, Q-1, Q-2, Q-4, Q-5
 
+- [ ] Require qualified GH446 Ready behavior and T-1's four conformance cells before implementing delivery.
 - [ ] Add host admission and existing-link delivery with aggregate budgets, deduplication and retirement in one slice.
 - [ ] Qualify the combined queued and in-flight accounting throughout delivery and disposal.
 
 ### T-3: Implement ordered native inputs and release semantics
 
-- **Blocked by:** T-1, T-2, #453 B-3, Q-3, Q-6
+- **Blocked by:** T-1, T-2, #453 T-3, #453 B-3, Q-3, Q-6
 
-- [ ] Wire will-finish-launching/Ready ordering for both native file and URL sources. Wire the jointly approved synchronous release/current-state/reacquisition contract into existing app/facts owners.
+- [ ] Wire the approved connection and will-finish-launching/Ready order for both native input sources.
+- [ ] Qualify listener-only startup and actual Host Ready separately. Include approved running-app delivery.
+- [ ] Wire the jointly approved synchronous release/current-state/reacquisition contract into existing app/facts owners.
 - [ ] Order the qualified ingress admission/acknowledgement cut and lease release, including retirement of undispatched records.
 
 ### T-4: Qualify native and hostile-input acceptance
@@ -334,6 +350,8 @@ Approve explicit dropped/unknown behavior across role or host loss and the user'
 ### Q-3: Native intent and release ordering
 
 Approve native user-intent provenance, lifecycle schema and mirror release ordering.
+Resolve the first app API use and listener-only connection requirement against KEL-142 and GH446.
+Connection alone must not publish Ready. Approve running-app file and URL delivery separately from startup.
 
 ### Q-4: Cross-Host ingress
 
