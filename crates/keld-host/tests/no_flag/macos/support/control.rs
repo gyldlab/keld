@@ -8,7 +8,9 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
 use std::process::Child;
+use std::process::ExitStatus;
 use std::process::Output;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
@@ -259,9 +261,9 @@ pub(crate) fn wait_child_output_with_deadline(
 ) -> (Output, Instant) {
     // Install custody before pipe setup or callbacks can fail. Rust's Child
     // alone does not kill/reap on Drop.
-    let mut child = ReapOnDrop(child);
-    let mut stdout = PipeCapture::new(child.0.stdout.take());
-    let mut stderr = PipeCapture::new(child.0.stderr.take());
+    let mut child = ReapOnDrop::new(child);
+    let mut stdout = PipeCapture::new(child.child_mut().stdout.take());
+    let mut stderr = PipeCapture::new(child.child_mut().stderr.take());
     let deadline = Instant::now() + timeout;
     let mut status = None;
     loop {
@@ -270,7 +272,7 @@ pub(crate) fn wait_child_output_with_deadline(
         stdout.read_once();
         stderr.read_once();
         if status.is_none() {
-            status = child.0.try_wait().expect("inspect child exit");
+            status = child.child_mut().try_wait().expect("inspect child exit");
         }
         if let Some(status) = status
             && stdout.pipe.is_none()
@@ -345,13 +347,58 @@ fn bounded_child_timeout_stderr_diagnostics_do_not_echo_untrusted_fields() {
     );
 }
 
-struct ReapOnDrop(Child);
+/// Test-owned Child custody from immediately after spawn until an owned wait.
+/// Its owned wait transfers the Child directly into `wait_child_output`,
+/// which installs another such owner before any fallible pipe manipulation.
+pub(crate) struct ReapOnDrop {
+    child: Option<Child>,
+    pre_wait_reap: Option<Sender<(u32, ExitStatus)>>,
+}
+
+impl ReapOnDrop {
+    pub(crate) fn new(child: Child) -> Self {
+        Self {
+            child: Some(child),
+            pre_wait_reap: None,
+        }
+    }
+
+    pub(crate) fn child_mut(&mut self) -> &mut Child {
+        self.child.as_mut().expect("test-owned Child present")
+    }
+
+    /// Observe only this owner's pre-transfer Drop wait, not the output waiter.
+    pub(crate) fn observe_pre_wait_reap(&mut self) -> (u32, Receiver<(u32, ExitStatus)>) {
+        let pid = self.child_mut().id();
+        assert!(
+            self.pre_wait_reap.is_none(),
+            "child wait witness already armed"
+        );
+        let (receipt, observed) = mpsc::channel();
+        self.pre_wait_reap = Some(receipt);
+        (pid, observed)
+    }
+
+    pub(crate) fn wait_output(&mut self, timeout: Duration) -> Output {
+        wait_child_output(
+            self.child.take().expect("transfer owned Child into wait"),
+            timeout,
+        )
+    }
+}
 
 impl Drop for ReapOnDrop {
     fn drop(&mut self) {
         // Child caches an observed exit, so these do not signal a reused PID.
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+            let waited = child.wait();
+            if let Ok(status) = waited
+                && let Some(receipt) = self.pre_wait_reap.take()
+            {
+                let _ = receipt.send((child.id(), status));
+            }
+        }
     }
 }
 
