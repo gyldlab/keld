@@ -1,7 +1,8 @@
 //! Source-owned diagnostics for an uncompleted public auth Quit on the actual shipping CLI.
 use super::{Case, Observation};
+use crate::public_fs::quit_body_receipt::QuitBodyReceipt;
 use crate::support::EVENT_DEADLINE;
-use crate::support::control::wait_child_output_observing;
+use crate::support::control::wait_child_output_with_deadline;
 use crate::support::process::ProcessExitObserver;
 use crate::support::process::process_exists;
 use std::fs;
@@ -9,6 +10,7 @@ use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 use std::process::{Child, ExitStatus, Output};
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 /// Look for one exact, nonsecret marker in a bounded tail of the actual CLI
 /// redirect. Never print the file's untrusted paths, credentials, or log text.
@@ -105,6 +107,14 @@ fn safe_quit_http_label(stage: Option<u8>) -> &'static str {
     }
 }
 
+pub(super) fn initial_bun_body_stage(armed: bool) -> &'static str {
+    if armed {
+        "armed_not_sampled"
+    } else {
+        "not_armed"
+    }
+}
+
 /// Preserve the fatal child deadline while providing only fixed-name observer
 /// receipts on a timeout. PID visibility is sampled AFTER the child wait's
 /// forced CLI reap and is neither the deadline snapshot nor proof against a
@@ -116,15 +126,21 @@ pub(super) fn wait_for_auth_cli_quit(
     case: &Case,
     family: [u32; 4],
     native_exits: &mut [ProcessExitObserver; 4],
-) -> Output {
+    mut native_receipt: Option<&mut QuitBodyReceipt>,
+) -> (Output, Instant) {
     let mut last_live_http = None;
+    let mut last_live_bun_body = initial_bun_body_stage(native_receipt.is_some());
     let mut last_live_kernel = [ExitPhase::NotSampled; 4];
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        wait_child_output_observing(cli_child, EVENT_DEADLINE, || {
+        wait_child_output_with_deadline(cli_child, EVENT_DEADLINE, |deadline| {
             // The latest poll has not observed this exact CLI Child exit.
             // The child can exit before sampling; the original 20-second
             // exit/output deadline is checked after this callback.
             last_live_http = Some(observation.quit_progress.load(Ordering::Acquire));
+            if let Some(receipt) = native_receipt.as_deref_mut() {
+                receipt.poll(deadline);
+                last_live_bun_body = receipt.stage();
+            }
             for (stage, witness) in last_live_kernel.iter_mut().zip(native_exits.iter_mut()) {
                 // Retain a genuine read failure or an observed original exit.
                 // An interrupted read is not a completed observation and may
@@ -140,20 +156,21 @@ pub(super) fn wait_for_auth_cli_quit(
     // optional redacted diagnostic must not replace the first source error.
     let _ = writeln!(
         std::io::stderr().lock(),
-        "KELD_KEL89_ORIGINAL_KERNEL_QUIT_PHASE cli_outcome={} last_live_http_stage={} host_exit={} guardian_exit={} bun_exit={} descendant_exit={}",
+        "KELD_KEL89_ORIGINAL_KERNEL_QUIT_PHASE cli_outcome={} last_live_http_stage={} bun_body_stage={} host_exit={} guardian_exit={} bun_exit={} descendant_exit={}",
         if result.is_ok() {
             "cli_exited"
         } else {
             "cli_deadline_or_capture_failed"
         },
         safe_quit_http_label(last_live_http),
+        last_live_bun_body,
         last_live_kernel[0].label(),
         last_live_kernel[1].label(),
         last_live_kernel[2].label(),
         last_live_kernel[3].label(),
     );
     match result {
-        Ok(output) => output,
+        Ok(completed) => completed,
         Err(original) => {
             // CLI stdout/stderr were redirected to project files. Thus its
             // captured stderr_bytes=0 is not a Bun/Host logging observation.
