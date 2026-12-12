@@ -250,7 +250,11 @@ impl Drop for StageGuard {
 #[derive(Debug)]
 struct ProjectSourceRoot {
     path: PathBuf,
+    #[cfg(unix)]
     root: File,
+    // Keep the admitted root handle open for the lifetime of this owner.
+    #[cfg(windows)]
+    _root_pin: File,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -306,7 +310,13 @@ impl ProjectSourceRoot {
             ));
         }
         owner_check(&path, &root)?;
-        Ok(Self { path, root })
+        Ok(Self {
+            path,
+            #[cfg(unix)]
+            root,
+            #[cfg(windows)]
+            _root_pin: root,
+        })
     }
 
     fn open_required<F>(
