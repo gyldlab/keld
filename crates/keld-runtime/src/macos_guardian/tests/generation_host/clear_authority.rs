@@ -134,6 +134,22 @@ setInterval(() => void link, 1000);
     group
 }
 
+fn provide_fixture_app_link(owned: &mut NativeBunGroup, app_link: &str) {
+    assert!(
+        parse_app_link(app_link).is_ok(),
+        "authenticated link contents"
+    );
+    let mut app_stdin = owned
+        .leader
+        .stdin
+        .take()
+        .expect("sole input pipe for the registered Bun");
+    app_stdin
+        .write_all(app_link.as_bytes())
+        .expect("give the app link only to the registered Bun");
+    drop(app_stdin);
+}
+
 fn descendant_gone(pid: i32) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while kill(Pid::from_raw(pid), None) != Err(Errno::ESRCH) {
@@ -194,19 +210,7 @@ fn early_kgc1_clear_reaps_live_bun_and_same_group_descendant_before_cleared() {
         &GenerationControlRecord::new(CONTROL_SPAWNED, 1).with_pid(group_pid),
         CONTROL_REGISTERED,
     );
-    assert!(
-        parse_app_link(&app_link).is_ok(),
-        "authenticated link contents"
-    );
-    let mut app_stdin = owned
-        .leader
-        .stdin
-        .take()
-        .expect("sole input pipe for the registered Bun");
-    app_stdin
-        .write_all(app_link.as_bytes())
-        .expect("give the app link only to the registered Bun");
-    drop(app_stdin);
+    provide_fixture_app_link(&mut owned, &app_link);
     drop(app_link);
     let bound = loop {
         match updates_rx
