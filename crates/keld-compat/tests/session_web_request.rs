@@ -36,13 +36,21 @@ impl Drop for ProbeOwner {
 static NEXT_PROBE_DIR: AtomicU64 = AtomicU64::new(0);
 
 fn allocate_probe_owner(nonce: u128) -> ProbeOwner {
-    // Multiple libtest threads can observe the same wall-clock tick.
-    let sequence = NEXT_PROBE_DIR.fetch_add(1, Ordering::Relaxed);
-    let root =
-        std::env::temp_dir().join(format!("gh470-{}-{nonce}-{sequence}", std::process::id()));
-    // Exclusive creation fails closed on collision; never reuse an existing path.
-    std::fs::create_dir(&root).expect("private probe output directory");
-    ProbeOwner { root, child: None }
+    let pid = std::process::id();
+    let temp_dir = std::env::temp_dir();
+
+    for _ in 0..32 {
+        // Threads can observe the same wall-clock tick; add a shared sequence.
+        let sequence = NEXT_PROBE_DIR.fetch_add(1, Ordering::Relaxed);
+        let root = temp_dir.join(format!("gh470-{pid}-{nonce}-{sequence}"));
+        match std::fs::create_dir(&root) {
+            Ok(()) => return ProbeOwner { root, child: None },
+            // A collision does not confer ownership of the existing path.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("private probe output directory: {error}"),
+        }
+    }
+    panic!("private probe output directory: exhausted fresh names");
 }
 
 fn bounded_output(command: &mut Command, limit: Duration) -> (Output, bool) {
