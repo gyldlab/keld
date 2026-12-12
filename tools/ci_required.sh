@@ -34,12 +34,36 @@ require_routed_result() {
     esac
 }
 
+# The MSRV and doctest handoff is the actual native matrix result. The
+# workflow validators freeze each embedded command and route independently.
+require_embedded_rust_result() {
+    local label="$1" result="$2" selected="$3" aggregate="$4" rust="$5"
+    if [[ "$result" != "$aggregate" ]]; then
+        fail "$label result must agree with the native matrix result."
+        return 1
+    fi
+    case "$selected" in
+        true)
+            if [[ "$rust" != true ]]; then
+                fail "$label was selected without Rust."
+                return 1
+            fi
+            require_success "$label (native matrix)" "$result"
+            ;;
+        false) ;;
+        *)
+            fail "$label received invalid router applicability '$selected'."
+            return 1
+            ;;
+    esac
+}
+
 # Argument layout (35): 1 change router; 2-10 core job results; 11-18 lane
 # router outputs; 19-21 CodeQL rust, javascript-typescript and actions job
 # results; 22-24 their router outputs; 25 dependency review; 26 workspace
 # contracts job result; 27 its router output; 28 the triggering event name;
 # 29 the router's rust_documentation_only output; 30 its check_os output;
-# 31 doctest job result; 32 its router output; 33 Windows media acceptance
+# 31 native matrix result for embedded doctests; 32 its router output; 33 Windows media acceptance
 # job result; 34 its router output; 35 independent router contract test result.
 readonly CHECK_ARGUMENT_COUNT=35
 check_results() {
@@ -56,7 +80,11 @@ check_results() {
     require_routed_result "cross-platform clippy + test" "$3" "${11}" || return 1
     require_routed_result "Bun TypeScript tests" "$4" "${12}" || return 1
     require_routed_result "Linux GUI smoke" "$5" "${13}" || return 1
-    require_routed_result "MSRV" "$6" "${14}" || return 1
+    require_embedded_rust_result "MSRV" "$6" "${14}" "$3" "${11}" || return 1
+    if [[ "${14}" == true && "${29}" != false ]]; then
+        fail "MSRV requires the full native check matrix, including Ubuntu and macOS."
+        return 1
+    fi
     require_routed_result "cargo-deny" "$7" "${15}" || return 1
     require_success "gitleaks" "$8" || return 1
     case "${16}:${17}" in
@@ -86,7 +114,7 @@ check_results() {
         fail "doctests were selected without a Rust selection; the router selects them only for Rust packages with a library target."
         return 1
     fi
-    require_routed_result "doctests" "${31}" "${32}" || return 1
+    require_embedded_rust_result "doctests" "${31}" "${32}" "$3" "${11}" || return 1
     # The independent WebView2 media acceptance job is selected for Rust
     # changes that include keld-wv. Its success is required in addition to
     # the Windows Clippy/test matrix; a selected skip cannot become green.
@@ -149,6 +177,115 @@ require_check_os() {
     esac
 }
 
+# Derive the new lanes from the existing, independently validated routing
+# values. A routed matrix succeeds only when every member succeeds.
+check_macos_results() {
+    if [[ "$#" -ne 10 ]]; then
+        fail "expected Rust route, OS route, package list, GUI matrix result, macOS tooling result, three inventory digests, workspace and doctest routes, got $#."
+        return 1
+    fi
+    local mac=false gui=false tooling=false
+    case "$9:${10}" in
+        true:true | true:false | false:true | false:false) ;;
+        *)
+            fail "invalid native macOS workspace/doctest applicability '$9:${10}'."
+            return 1
+            ;;
+    esac
+    if [[ "${10}" == true && "$1" != true ]]; then
+        fail "native macOS doctests require a Rust selection."
+        return 1
+    fi
+    case "$1:$2" in
+        "true:$ALL_CHECK_OS") mac=true ;;
+        "true:$DOCUMENTATION_CHECK_OS" | "false:$ALL_CHECK_OS") ;;
+        *)
+            fail "invalid macOS routed OS selection '$1:$2'."
+            return 1
+            ;;
+    esac
+    if [[ "$mac" == true ]]; then
+        if [[ -z "${3// /}" ]]; then
+            fail "macOS Rust selection must include a nonempty routed package list."
+            return 1
+        fi
+        if [[ " $3 " == *" keld-host "* ]]; then gui=true; fi
+    fi
+    require_routed_result "macOS native GUI shards" "$4" "$gui" || return 1
+    if [[ "$mac" == true || "$9" == true || "${10}" == true ]]; then
+        tooling=true
+    fi
+    require_routed_result "macOS native tooling contracts" "$5" "$tooling" || return 1
+    if [[ "$gui" == true ]]; then
+        local digest
+        for digest in "$6" "$7" "$8"; do
+            if [[ ! "$digest" =~ ^[0123456789abcdef]{64}$ ]]; then
+                fail "macOS GUI shard inventory digest is missing or invalid. Re-run the exact head with all three shards."
+                return 1
+            fi
+        done
+        if [[ "$6" != "$7" || "$6" != "$8" ]]; then
+            fail "macOS GUI shard inventory digests disagree; the runners did not verify the same partition."
+            return 1
+        fi
+        echo "MACOS_SHARD_PARITY: all three inventory digests agree ($6)"
+    fi
+}
+
+macos_shard_self_test() {
+    local digest=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    local other=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    check_macos_results true "$ALL_CHECK_OS" "keld-cli keld-host" success success "$digest" "$digest" "$digest" false false >/dev/null || return 1
+    check_macos_results true "$ALL_CHECK_OS" "keld-host-extra keld-cli" skipped success "" "" "" false false || return 1
+    check_macos_results true "$DOCUMENTATION_CHECK_OS" keld-host skipped skipped "" "" "" false false || return 1
+    check_macos_results false "$ALL_CHECK_OS" "" skipped skipped "" "" "" false false || return 1
+    local result
+    for result in skipped cancelled failure missing ''; do
+        if check_macos_results true "$ALL_CHECK_OS" keld-host "$result" success "$digest" "$digest" "$digest" false false >/dev/null 2>&1 ||
+            check_macos_results true "$ALL_CHECK_OS" keld-host success "$result" "$digest" "$digest" "$digest" false false >/dev/null 2>&1; then
+            fail "selected macOS lane accepted '$result'."
+            return 1
+        fi
+    done
+    local index invalid
+    local -a digests
+    for index in 0 1 2; do
+        for invalid in "$other" "" "${digest%a}" "${digest}g"; do
+            digests=("$digest" "$digest" "$digest")
+            digests[index]="$invalid"
+            if check_macos_results true "$ALL_CHECK_OS" keld-host success success "${digests[@]}" false false >/dev/null 2>&1; then
+                fail "macOS GUI inventory accepted an invalid or inconsistent digest from shard $((index + 1))."
+                return 1
+            fi
+        done
+    done
+    if check_macos_results true "$ALL_CHECK_OS" keld-host success success "${digest%a}" "${digest%a}" "${digest%a}" false false >/dev/null 2>&1 ||
+        check_macos_results true "$ALL_CHECK_OS" keld-host-extra success success "" "" "" false false >/dev/null 2>&1 ||
+        check_macos_results true "$DOCUMENTATION_CHECK_OS" keld-host skipped success "" "" "" false false >/dev/null 2>&1 ||
+        check_macos_results true "$ALL_CHECK_OS" "" skipped success "" "" "" false false >/dev/null 2>&1 ||
+        check_macos_results true '[]' keld-host skipped skipped "" "" "" false false >/dev/null 2>&1 ||
+        check_macos_results true "$ALL_CHECK_OS" keld-host success success "$digest" "$digest" false false >/dev/null 2>&1; then
+        fail "invalid macOS route, missing result, or matching malformed inventories were accepted."
+        return 1
+    fi
+    check_macos_results false "$ALL_CHECK_OS" "" skipped success "" "" "" true false >/dev/null || return 1
+    check_macos_results true "$DOCUMENTATION_CHECK_OS" keld-ipc skipped success "" "" "" false true >/dev/null || return 1
+    for result in skipped cancelled failure missing ''; do
+        if check_macos_results false "$ALL_CHECK_OS" "" skipped "$result" "" "" "" true false >/dev/null 2>&1 ||
+            check_macos_results true "$DOCUMENTATION_CHECK_OS" keld-ipc skipped "$result" "" "" "" false true >/dev/null 2>&1; then
+            fail "selected native macOS workspace or doctests accepted '$result'."
+            return 1
+        fi
+    done
+    if check_macos_results false "$ALL_CHECK_OS" "" skipped success "" "" "" false false >/dev/null 2>&1 ||
+        check_macos_results false "$ALL_CHECK_OS" "" skipped success "" "" "" false true >/dev/null 2>&1 ||
+        check_macos_results false "$ALL_CHECK_OS" "" skipped success "" "" "" missing false >/dev/null 2>&1; then
+        fail "unselected or invalid macOS tooling routes were admitted."
+        return 1
+    fi
+    echo "ok: macOS requires routed native tooling success and matching GUI shard inventories"
+}
+
 # Older self-test rows predate Mermaid (18 arguments) and per-language CodeQL
 # routing (20 arguments, one always-selected CodeQL result). Widen them with
 # the meaning they had then; check_results accepts only the current 35.
@@ -169,9 +306,9 @@ normalize_self_test_args() {
     if [[ "${#args[@]}" -eq 27 ]]; then
         args=("${args[@]}" pull_request false "$ALL_CHECK_OS")
     fi
-    # Rows before the doctest lane had no such job: it is skipped.
+    # Older rows did not have a doctest handoff; it now aliases the native matrix.
     if [[ "${#args[@]}" -eq 30 ]]; then
-        args=("${args[@]}" skipped false)
+        args=("${args[@]}" "${args[2]}" false)
     fi
     # Rows before the standalone Windows media lane had no such job.
     if [[ "${#args[@]}" -eq 32 ]]; then
@@ -306,7 +443,7 @@ push_and_check_os_self_test() {
     done
 
     # Rust selected (fmt and check succeed); vary only the check OS handoff.
-    local -a rust_prefix=(success success success skipped skipped skipped skipped success skipped skipped
+    local -a rust_prefix=(success success success skipped skipped success skipped success skipped skipped
         true false false false false false false false
         skipped skipped skipped false false false success skipped false pull_request)
     expect_pass "documentation-only Rust runs on Windows alone" "${rust_prefix[@]}" true "$DOCUMENTATION_CHECK_OS"
@@ -333,19 +470,19 @@ push_and_check_os_self_test() {
 
 doctest_self_test() {
     # Rust selected (fmt and check succeed) with every other lane skipped.
-    local -a rust_row=(success success success skipped skipped skipped skipped success skipped skipped
+    local -a rust_row=(success success success skipped skipped success skipped success skipped skipped
         true false false false false false false false
         skipped skipped skipped false false false success skipped false pull_request false "$ALL_CHECK_OS")
     expect_pass "selected doctests succeed" "${rust_row[@]}" success true
-    expect_pass "a Rust selection without a library package skips doctests" "${rust_row[@]}" skipped false
+    expect_pass "a Rust selection without a library package skips only the doctest step" "${rust_row[@]}" success false
     # Negative controls for the two rows above.
     expect_fail "selected doctests cannot be skipped" "${rust_row[@]}" skipped true
-    expect_fail "unselected doctests must not run" "${rust_row[@]}" success false
+    expect_fail "unselected doctest handoff must match actual matrix" "${rust_row[@]}" skipped false
     local result
     for result in failure cancelled missing ''; do
         expect_fail "selected doctests '$result' are not evidence" "${rust_row[@]}" "$result" true
     done
-    expect_fail "invalid doctest applicability is not evidence" "${rust_row[@]}" skipped missing
+    expect_fail "invalid doctest applicability is not evidence" "${rust_row[@]}" success missing
     # Doctests are a Rust lane: they cannot be selected without Rust.
     expect_fail "doctests selected without Rust are not evidence" \
         "${docs_only_prefix[@]}" skipped skipped skipped false false false success skipped false \
@@ -353,16 +490,25 @@ doctest_self_test() {
     if check_results "${rust_row[@]}" success >/dev/null 2>&1; then
         fail "missing doctest route handoff was accepted"
     fi
-    echo "ok: doctest applicability is checked"
+    local -a selected_msrv=("${rust_row[@]}" success true skipped false success)
+    selected_msrv[13]=true
+    expect_pass "embedded MSRV and doctests succeed on the full matrix" "${selected_msrv[@]}"
+    selected_msrv[5]=skipped
+    expect_fail "selected MSRV cannot use a skipped alias" "${selected_msrv[@]}"
+    selected_msrv[5]=success
+    selected_msrv[28]=true
+    selected_msrv[29]="$DOCUMENTATION_CHECK_OS"
+    expect_fail "selected MSRV cannot lose its Ubuntu/macOS matrix" "${selected_msrv[@]}"
+    echo "ok: embedded MSRV and doctest applicability is checked"
 }
 
 windows_media_self_test() {
     # Rust selected, with formatting and all three native check legs present.
     # The media gate is independently routed when keld-wv is selected.
-    local -a rust_row=(success success success skipped skipped skipped skipped success skipped skipped
+    local -a rust_row=(success success success skipped skipped success skipped success skipped skipped
         true false false false false false false false
         skipped skipped skipped false false false success skipped false
-        pull_request false "$ALL_CHECK_OS" skipped false)
+        pull_request false "$ALL_CHECK_OS" success false)
     expect_pass "selected Windows media acceptance succeeds" "${rust_row[@]}" success true
     expect_pass "unselected Windows media acceptance skips" "${rust_row[@]}" skipped false
 
@@ -487,6 +633,7 @@ self_test() {
     doctest_self_test
     windows_media_self_test
     router_contract_self_test
+    macos_shard_self_test
 
     echo "ci-required contract tests ok"
 }
@@ -497,6 +644,10 @@ case "${1:-}" in
         check_results "$@"
         echo "ci-required ok"
         ;;
+    check-macos)
+        shift
+        check_macos_results "$@"
+        ;;
     test)
         if [[ "$#" -ne 1 ]]; then
             fail "test takes no additional arguments. Run 'tools/ci_required.sh test'."
@@ -505,7 +656,7 @@ case "${1:-}" in
         self_test
         ;;
     *)
-        fail "unknown or missing command '${1:-}'. Use 'check' with the $CHECK_ARGUMENT_COUNT arguments documented above check_results, or 'test'."
+        fail "unknown or missing command '${1:-}'. Use 'check' with the $CHECK_ARGUMENT_COUNT arguments documented above check_results, 'check-macos', or 'test'."
         exit 1
         ;;
 esac

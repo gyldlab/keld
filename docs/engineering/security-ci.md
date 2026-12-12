@@ -33,12 +33,55 @@ The selected parser controls run in CI against pinned Bun 1.4.4. See
 
 | Check | Input and coverage | Limits |
 | --- | --- | --- |
-| CodeQL Rust | Rust source, extracted on a GitHub-hosted macOS runner with the repository Rust pin | Static analysis; does not establish Windows/Linux containment or runtime correctness. `none` extraction still executes build scripts and procedural macros. |
+| CodeQL Rust | Rust source, extracted on a GitHub-hosted Ubuntu runner with the repository Rust pin and explicit Apple ARM64 analysis target | Static analysis; does not establish Windows/Linux containment or runtime correctness. `none` extraction still executes build scripts and procedural macros. |
 | CodeQL JavaScript/TypeScript | Repository JavaScript and TypeScript source on Ubuntu | No Bun/Node behavior or Electron conformance claim. |
 | CodeQL Actions | GitHub workflow source on Ubuntu | Does not audit organization settings, administrator bypasses or account access. |
 | Dependency review | GitHub's dependency comparison for exact base/head commits; new known vulnerabilities of every severity and scope block | Only manifests recognized by GitHub's dependency graph. No claim of complete `bun.lock` transitive coverage. Existing vulnerabilities and unknown advisories require separate review. |
 | cargo-deny | Cargo advisory, license and dependency policy in `deny.toml`, plus the updater helper's own ban list | Cargo policy does not cover npm dependencies. The live advisory database can change the result without a file diff. |
 | gitleaks | Pull request: that pull request's own commits (event `base.sha..head.sha`, both resolved). Push to `main`: `main`'s full history. Unmerged branches and tags are not scanned by CI; GitHub secret scanning (provider patterns, all branches) is their only coverage | Secret detection does not establish revocation of an exposed credential. Merge-commit conflict resolutions are not diffed. |
+
+The Rust runner migration preserves the prior macOS analysis target
+(`aarch64-apple-darwin`). On the same source revision
+`c781394c010590f0cb63122837739da204d7dfaa`, the
+[hosted comparison](https://github.com/gyldlab/keld/actions/runs/46932178436)
+with CodeQL 2.27.6 completed on both macOS and Ubuntu with the same 638
+Rust inputs, 38 evaluated queries, 27 reported rules, 8 result locations
+and rule/result fingerprints. Both had the same 249 semantic-diagnostic
+locations. This is bounded equivalence evidence, not proof of complete
+semantic extraction or all-platform vulnerability detection. The native
+macOS build and test gates remain unchanged.
+
+### Native runner consolidation
+
+The separate MSRV and doctest jobs are folded into the existing routed Rust
+matrix. The selected MSRV command still runs on native macOS and now also on
+Ubuntu, reusing the already reviewed WebKitGTK setup. The selected doctests
+run on each applicable Rust matrix host, including Windows. A documentation-only
+Rust route retains its native macOS doctests in the shared macOS tooling job.
+The native macOS workspace path/process suite and system-Bash router/formatter
+contracts share that tooling job; Ubuntu and Windows keep their workspace tests.
+
+The [isolated Ubuntu comparison](https://github.com/gyldlab/keld/actions/runs/46964701088)
+used source revision `c781394c010590f0cb63122837739da204d7dfaa`.
+It passed the workspace suite, the same 25 macOS doctest identities, and the
+declared Rust 1.99.1 minimum-toolchain all-target check for all 12 workspace
+packages. The native macOS and Windows checks remain necessary evidence for
+platform behavior; matching counts alone do not establish OS equivalence.
+
+The required evaluator uses the actual Rust matrix result for its embedded
+MSRV and doctest inputs and requires the shared Mac tooling job for every
+applicable workspace, native Rust, or documentation-only doctest route. Both
+workflow validators check the selected commands and routing; the evaluator
+rejects missing, skipped, failed or cancelled applicable results. No action
+pin, trust policy, native GUI partition or required branch-protection context
+is relaxed.
+
+For a fully selected workflow, the candidate removes four separate runner
+allocations (three macOS, one Windows). This is a projected allocation count,
+not a measured timing improvement. The combined native jobs must pass hosted
+CI on the exact candidate. Measure their total execution time against the
+existing job budgets. The isolated Ubuntu comparison does not establish
+integrated execution time or current-tree acceptance.
 
 gitleaks runs on every event. Its configuration (`.gitleaks.toml`) and fingerprint
 ignores (`.gitleaksignore`) have no other reader, so a change to either selects no
