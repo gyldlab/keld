@@ -249,6 +249,16 @@ pub(crate) fn wait_child_output_observing(
     timeout: Duration,
     mut observe: impl FnMut(),
 ) -> Output {
+    wait_child_output_with_deadline(child, timeout, |_| observe()).0
+}
+
+/// Give observations and any post-exit receipt checks the child wait's exact
+/// cutoff, including when the child exits before the first live callback.
+pub(crate) fn wait_child_output_with_deadline(
+    child: Child,
+    timeout: Duration,
+    mut observe: impl FnMut(Instant),
+) -> (Output, Instant) {
     // Install custody before pipe setup or callbacks can fail. Rust's Child
     // alone does not kill/reap on Drop.
     let mut child = ReapOnDrop::new(child);
@@ -268,14 +278,15 @@ pub(crate) fn wait_child_output_observing(
             && stdout.pipe.is_none()
             && stderr.pipe.is_none()
         {
-            return Output {
+            let output = Output {
                 status,
                 stdout: stdout.bytes,
                 stderr: stderr.bytes,
             };
+            return (output, deadline);
         }
         if status.is_none() {
-            observe();
+            observe(deadline);
         }
         assert!(
             Instant::now() < deadline,
