@@ -50,6 +50,9 @@ class QualificationTests(unittest.TestCase):
         (self.root / "README.md").write_text(content, encoding="utf-8")
         self.git("add", "README.md")
         self.git("commit", "-qm", content)
+        return self.current_identity()
+
+    def current_identity(self):
         return {"commit": self.git("rev-parse", "HEAD"),
                 "committed_tree": self.git("rev-parse", "HEAD^{tree}"), "dirty": False}
 
@@ -501,6 +504,106 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(result["changed_tracked_paths"], ["README.md"])
         self.assertIn("candidate", result["observed_differences"])
         self.assertEqual(result["reuse"]["decision"], "fresh-required")
+
+    def test_distinct_commit_with_identical_tree_remains_advisory(self):
+        earlier = self.bundle("earlier-identical", lib=True)
+        self.git("commit", "--allow-empty", "-qm", "review metadata only")
+        identity = self.current_identity()
+        self.assertNotEqual(identity["commit"], self.identity["commit"])
+        self.assertEqual(identity["committed_tree"], self.identity["committed_tree"])
+        later = self.bundle("later-identical", lib=True, identity=identity)
+        comparison = qualify.input_comparison(self.root, earlier, later)
+        self.assertEqual(comparison["changed_tracked_paths"], [])
+        self.assertEqual(comparison["observed_differences"], ["candidate"])
+        self.assertEqual(comparison["reuse"]["decision"], "fresh-required")
+        self.assertFalse(comparison["required_check_authority"])
+
+    def test_consecutive_review_fixes_compare_actual_pair_of_trees(self):
+        first = self.bundle("before-review", lib=True)
+        second = self.bundle("first-fix", lib=True, identity=self.commit("review fix"))
+        (self.root / "notes.txt").write_text("second review fix", encoding="utf-8")
+        self.git("add", "notes.txt")
+        self.git("commit", "-qm", "second review fix")
+        third_identity = self.current_identity()
+        third = self.bundle("second-fix", lib=True, identity=third_identity)
+        for earlier, later, expected in ((first, second, ["README.md"]),
+                (second, third, ["notes.txt"]), (first, third, ["README.md", "notes.txt"])):
+            with self.subTest(expected=expected):
+                result = qualify.input_comparison(self.root, earlier, later)
+                self.assertEqual(result["changed_tracked_paths"], expected)
+                self.assertEqual(result["reuse"]["decision"], "fresh-required")
+                self.assertFalse(result["required_check_authority"])
+
+    def test_base_synchronization_observes_new_merged_content(self):
+        self.git("branch", "fixture-base")
+        self.git("checkout", "-qb", "fixture-pr")
+        earlier = self.bundle("before-sync", lib=True, identity=self.commit("PR change"))
+        self.git("checkout", "-q", "fixture-base")
+        (self.root / "base-note.txt").write_text("new base content", encoding="utf-8")
+        self.git("add", "base-note.txt")
+        self.git("commit", "-qm", "base change")
+        self.git("checkout", "-q", "fixture-pr")
+        self.git("merge", "--no-ff", "-qm", "synchronize", "fixture-base")
+        later_identity = self.current_identity()
+        later = self.bundle("after-sync", lib=True, identity=later_identity)
+        comparison = qualify.input_comparison(self.root, earlier, later)
+        self.assertEqual(comparison["changed_tracked_paths"], ["base-note.txt"])
+        self.assertIn("candidate", comparison["observed_differences"])
+        self.assertEqual(comparison["reuse"]["decision"], "fresh-required")
+
+    def test_stacked_pr_rebase_compares_only_new_base_content(self):
+        self.git("branch", "fixture-base")
+        self.git("checkout", "-qb", "fixture-lower")
+        self.commit("lower PR change")
+        self.git("checkout", "-qb", "fixture-upper")
+        (self.root / "upper.txt").write_text("upper PR change", encoding="utf-8")
+        self.git("add", "upper.txt")
+        self.git("commit", "-qm", "upper PR change")
+        earlier_identity = self.current_identity()
+        earlier = self.bundle("before-rebase", lib=True, identity=earlier_identity)
+        self.git("checkout", "-q", "fixture-base")
+        self.git("merge", "--ff-only", "fixture-lower")
+        (self.root / "base-note.txt").write_text("new base content", encoding="utf-8")
+        self.git("add", "base-note.txt")
+        self.git("commit", "-qm", "independent base change")
+        self.git("checkout", "-q", "fixture-upper")
+        self.git("rebase", "fixture-base")
+        later_identity = self.current_identity()
+        self.assertNotEqual(earlier_identity["commit"], later_identity["commit"])
+        later = self.bundle("after-rebase", lib=True, identity=later_identity)
+        comparison = qualify.input_comparison(self.root, earlier, later)
+        self.assertEqual(comparison["changed_tracked_paths"], ["base-note.txt"])
+        self.assertIn("candidate", comparison["observed_differences"])
+        self.assertEqual(comparison["reuse"]["decision"], "fresh-required")
+        self.assertFalse(comparison["required_check_authority"])
+
+    def test_failed_or_incomplete_execution_is_not_a_completed_comparison(self):
+        later = self.bundle("completed-comparison", lib=True)
+        failed = self.bundle("failed-comparison", lib=True)
+        path = failed / "receipt.json"
+        value = qualify.read_json(path)
+        value["native_exit_code"] = 100
+        path.write_text(json.dumps(value), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "incomplete fresh invocation"):
+            qualify.input_comparison(self.root, failed, later)
+        # An interrupted execution can leave discovery data without a completed receipt.
+        incomplete = self.root / "incomplete-comparison"
+        incomplete.mkdir()
+        (incomplete / "inventory.json").write_bytes((later / "inventory.json").read_bytes())
+        with self.assertRaises(FileNotFoundError):
+            qualify.input_comparison(self.root, incomplete, later)
+
+    def test_inventory_and_platform_differences_are_observed_without_tree_change(self):
+        earlier = self.bundle("before-drift", lib=True)
+        changed_case = self.bundle("changed-case", lib=True, case="gamma")
+        changed_platform = self.bundle("changed-platform", lib=True, platform="macos")
+        for later, field in ((changed_case, "inventory"), (changed_platform, "context")):
+            with self.subTest(field=field):
+                comparison = qualify.input_comparison(self.root, earlier, later)
+                self.assertEqual(comparison["changed_tracked_paths"], [])
+                self.assertIn(field, comparison["observed_differences"])
+                self.assertEqual(comparison["reuse"]["decision"], "fresh-required")
+                self.assertFalse(comparison["required_check_authority"])
 
     def test_saved_compiler_comparison_requires_path_digest_map(self):
         first = self.bundle("first-map", lib=True)
