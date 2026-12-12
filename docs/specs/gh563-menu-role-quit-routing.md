@@ -154,6 +154,8 @@ Full GH451 behavior must be approved separately before this broader cell can pas
 Use the cited immutable source and re-read live owner claims before implementation. A public issue receipt is reported evidence,
 not a test run performed by this drafting session. Reuse current owners and generated contracts. Approval of this draft must not
 silently approve an upstream draft dependency. Keep each unavailable native or policy prerequisite visible.
+Before GH563 implementation lands, record the [KEL-127 owner's G2 entry reading](https://github.com/gyldlab/keld/issues/476) required by GH563.
+Analysis, draft specifications and scratchpad work may proceed.
 
 ## 5. Boundaries
 
