@@ -460,7 +460,7 @@ required outcomes were present.
 
 Main `cc10bf659ab1958c11d8e868ce8b3f118f2f58d9`, run 49022896691, refreshes the 11 inventories
 and 30 required reader outcomes: Update 311, error_registry ten/OS, seven unchanged digests,
-all ignored identities unchanged. All three guard pins use that committed tree. Normalized
+all ignored identities unchanged. Guard pins bind the refreshed registry candidate. Normalized
 logs are observations, not authenticated origin or admission evidence. Family and reader
 ownership remains unresolved; no hosted precision or reuse is authorized.
 
