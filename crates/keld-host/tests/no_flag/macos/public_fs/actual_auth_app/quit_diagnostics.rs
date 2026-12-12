@@ -2,7 +2,7 @@
 use super::{Case, Observation};
 use crate::public_fs::quit_body_receipt::QuitBodyReceipt;
 use crate::support::EVENT_DEADLINE;
-use crate::support::control::wait_child_output_observing;
+use crate::support::control::wait_child_output_with_deadline;
 use crate::support::process::ProcessExitObserver;
 use crate::support::process::process_exists;
 use std::fs;
@@ -130,16 +130,15 @@ pub(super) fn wait_for_auth_cli_quit(
 ) -> (Output, Instant) {
     let mut last_live_http = None;
     let mut last_live_bun_body = initial_bun_body_stage(native_receipt.is_some());
-    let native_receipt_deadline = Instant::now() + EVENT_DEADLINE;
     let mut last_live_kernel = [ExitPhase::NotSampled; 4];
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        wait_child_output_observing(cli_child, EVENT_DEADLINE, || {
+        wait_child_output_with_deadline(cli_child, EVENT_DEADLINE, |deadline| {
             // The latest poll has not observed this exact CLI Child exit.
             // The child can exit before sampling; the original 20-second
             // exit/output deadline is checked after this callback.
             last_live_http = Some(observation.quit_progress.load(Ordering::Acquire));
             if let Some(receipt) = native_receipt.as_deref_mut() {
-                receipt.poll(native_receipt_deadline);
+                receipt.poll(deadline);
                 last_live_bun_body = receipt.stage();
             }
             for (stage, witness) in last_live_kernel.iter_mut().zip(native_exits.iter_mut()) {
@@ -171,7 +170,7 @@ pub(super) fn wait_for_auth_cli_quit(
         last_live_kernel[3].label(),
     );
     match result {
-        Ok(output) => (output, native_receipt_deadline),
+        Ok(completed) => completed,
         Err(original) => {
             // CLI stdout/stderr were redirected to project files. Thus its
             // captured stderr_bytes=0 is not a Bun/Host logging observation.
