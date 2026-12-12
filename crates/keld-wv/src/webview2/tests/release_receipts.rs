@@ -46,6 +46,7 @@ fn later_poll_still_drains_failure_after_normal_credit() {
     assert!(release.observed.get());
     assert_eq!(release.fault(), None);
     let first = release.normal_exit_observed_at.get();
+    assert!(first.is_some(), "the first normal receipt must record a timestamp");
     sender
         .send(Err(profile_failure(ProfileErrorKind::LifecycleUnproven)))
         .expect("new fault delivered before the next exit decision");
