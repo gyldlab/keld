@@ -560,7 +560,6 @@ test("packed SDK resolves, fails closed unbound and authenticates over its stamp
       if (checked.exitCode !== 0) {
         cacheIdentity[label] = {
           exit: checked.exitCode,
-          stderr: checked.stderr.toString().slice(-400),
         };
       } else {
         try {
