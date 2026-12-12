@@ -16,7 +16,7 @@ use windows_permissions::constants::{SeObjectType, SecurityInformation};
 #[cfg(windows)]
 use windows_permissions::utilities::current_process_sid;
 #[cfg(windows)]
-use windows_permissions::wrappers::GetNamedSecurityInfo;
+use windows_permissions::wrappers::{GetNamedSecurityInfo, GetSecurityInfo};
 #[cfg(windows)]
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 #[cfg(windows)]
@@ -137,6 +137,36 @@ pub(crate) fn ensure_current_principal_owns(path: &Path) -> Result<(), ProjectOw
     }
 }
 
+/// Returns only after the already-open object is proven to belong to the invoking principal.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn ensure_current_principal_owns_open_file(
+    path: &Path,
+    file: &File,
+) -> Result<(), ProjectOwnershipError> {
+    #[cfg(unix)]
+    {
+        let metadata = file
+            .metadata()
+            .map_err(|source| ProjectOwnershipError::inspection(path.to_owned(), source))?;
+        ensure_unix_metadata_owned_by(path, &metadata, rustix::process::geteuid().as_raw())
+    }
+    #[cfg(windows)]
+    {
+        let current = current_process_sid()
+            .map_err(|source| ProjectOwnershipError::inspection(path.to_owned(), source))?;
+        let descriptor = GetSecurityInfo(
+            file,
+            SeObjectType::SE_FILE_OBJECT,
+            SecurityInformation::Owner,
+        )
+        .map_err(|source| ProjectOwnershipError::inspection(path.to_owned(), source))?;
+        if descriptor.owner() != Some(&current) {
+            return Err(ProjectOwnershipError::foreign(path.to_owned()));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(unix)]
 fn ensure_unix_metadata_owned_by(
     path: &Path,
@@ -211,6 +241,225 @@ impl Drop for StageGuard {
             #[cfg(windows)]
             self.launch_guards.clear();
             let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+}
+
+/// Opens project inputs beneath one retained root and returns the exact admitted objects.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[derive(Debug)]
+struct ProjectSourceRoot {
+    path: PathBuf,
+    #[cfg(unix)]
+    root: File,
+    // Keep the admitted root handle open for the lifetime of this owner.
+    #[cfg(windows)]
+    _root_pin: File,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl ProjectSourceRoot {
+    fn open_with_owner_check<F>(
+        path: PathBuf,
+        owner_check: &mut F,
+    ) -> Result<Self, BootCompileError>
+    where
+        F: FnMut(&Path, &File) -> Result<(), ProjectOwnershipError>,
+    {
+        #[cfg(unix)]
+        let root = {
+            use rustix::fs::{Mode, OFlags, open};
+
+            File::from(
+                open(
+                    &path,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(|source| BootCompileError::new("project root", source.to_string()))?,
+            )
+        };
+        #[cfg(windows)]
+        let root = {
+            use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+            let root = OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)
+                .map_err(|source| BootCompileError::new("project root", source.to_string()))?;
+            let metadata = root
+                .metadata()
+                .map_err(|source| BootCompileError::new("project root", source.to_string()))?;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(BootCompileError::new(
+                    "project root",
+                    "selected root is a reparse point",
+                ));
+            }
+            root
+        };
+        let metadata = root
+            .metadata()
+            .map_err(|source| BootCompileError::new("project root", source.to_string()))?;
+        if !metadata.is_dir() {
+            return Err(BootCompileError::new(
+                "project root",
+                "selected root is not a directory",
+            ));
+        }
+        owner_check(&path, &root)?;
+        Ok(Self {
+            path,
+            #[cfg(unix)]
+            root,
+            #[cfg(windows)]
+            _root_pin: root,
+        })
+    }
+
+    fn open_required<F>(
+        &self,
+        relative: &str,
+        kind: &'static str,
+        owner_check: &mut F,
+    ) -> Result<File, BootCompileError>
+    where
+        F: FnMut(&Path, &File) -> Result<(), ProjectOwnershipError>,
+    {
+        self.open_optional(relative, kind, owner_check)?
+            .ok_or_else(|| BootCompileError::new(kind, "project source does not exist"))
+    }
+
+    fn open_optional<F>(
+        &self,
+        relative: &str,
+        kind: &'static str,
+        owner_check: &mut F,
+    ) -> Result<Option<File>, BootCompileError>
+    where
+        F: FnMut(&Path, &File) -> Result<(), ProjectOwnershipError>,
+    {
+        validate_relative(kind, relative)?;
+        let Some(file) = self.open_relative(relative, kind)? else {
+            return Ok(None);
+        };
+        let metadata = file
+            .metadata()
+            .map_err(|source| BootCompileError::new(kind, source.to_string()))?;
+        if !metadata.is_file() {
+            return Err(BootCompileError::new(kind, "target is not a regular file"));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(BootCompileError::new(kind, "target is a reparse point"));
+            }
+        }
+        owner_check(&self.path.join(relative), &file)?;
+        Ok(Some(file))
+    }
+
+    #[cfg(unix)]
+    fn open_relative(
+        &self,
+        relative: &str,
+        kind: &'static str,
+    ) -> Result<Option<File>, BootCompileError> {
+        use rustix::fs::{Mode, OFlags, openat};
+
+        let components = relative.split('/').collect::<Vec<_>>();
+        let Some((leaf, parents)) = components.split_last() else {
+            return Ok(None);
+        };
+        let mut opened_parent = None;
+        for component in parents {
+            let opened = {
+                let parent = opened_parent.as_ref().unwrap_or(&self.root);
+                openat(
+                    parent,
+                    *component,
+                    OFlags::RDONLY
+                        | OFlags::DIRECTORY
+                        | OFlags::NOFOLLOW
+                        | OFlags::CLOEXEC
+                        | OFlags::NONBLOCK,
+                    Mode::empty(),
+                )
+            };
+            match opened {
+                Ok(directory) => opened_parent = Some(File::from(directory)),
+                Err(source) if source == rustix::io::Errno::NOENT => return Ok(None),
+                Err(source) => return Err(BootCompileError::new(kind, source.to_string())),
+            }
+        }
+        let parent = opened_parent.as_ref().unwrap_or(&self.root);
+        match openat(
+            parent,
+            *leaf,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        ) {
+            Ok(file) => Ok(Some(File::from(file))),
+            Err(source) if source == rustix::io::Errno::NOENT => Ok(None),
+            Err(source) => Err(BootCompileError::new(kind, source.to_string())),
+        }
+    }
+
+    #[cfg(windows)]
+    fn open_relative(
+        &self,
+        relative: &str,
+        kind: &'static str,
+    ) -> Result<Option<File>, BootCompileError> {
+        use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+        let components = relative.split('/').collect::<Vec<_>>();
+        let Some((leaf, parents)) = components.split_last() else {
+            return Ok(None);
+        };
+        let mut path = self.path.clone();
+        let mut retained_parents = Vec::with_capacity(parents.len());
+        // The root and every opened ancestor omit FILE_SHARE_DELETE, so their
+        // names cannot be replaced while the next component is selected.
+        for component in parents {
+            path.push(*component);
+            let directory = match OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)
+            {
+                Ok(directory) => directory,
+                Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(source) => return Err(BootCompileError::new(kind, source.to_string())),
+            };
+            let metadata = directory
+                .metadata()
+                .map_err(|source| BootCompileError::new(kind, source.to_string()))?;
+            if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            {
+                return Err(BootCompileError::new(
+                    kind,
+                    "parent is not a non-reparse directory",
+                ));
+            }
+            retained_parents.push(directory);
+        }
+        path.push(*leaf);
+        match OpenOptions::new()
+            .read(true)
+            // Keep the selected leaf bound to this handle through staging.
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+        {
+            Ok(file) => Ok(Some(file)),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(BootCompileError::new(kind, source.to_string())),
         }
     }
 }
@@ -348,7 +597,7 @@ fn stage_dev_boot_platform(
     stage_dev_boot_platform_with_owner_check(
         project_root,
         developer_host,
-        ensure_current_principal_owns,
+        ensure_current_principal_owns_open_file,
     )
 }
 
@@ -360,7 +609,7 @@ fn stage_dev_boot_platform_with_owner_check<F>(
     mut owner_check: F,
 ) -> Result<DevBootStage, BootCompileError>
 where
-    F: FnMut(&Path) -> Result<(), ProjectOwnershipError>,
+    F: FnMut(&Path, &File) -> Result<(), ProjectOwnershipError>,
 {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     use std::os::unix::fs::PermissionsExt as _;
@@ -368,10 +617,13 @@ where
     let project_root = project_root
         .canonicalize()
         .map_err(|source| BootCompileError::new("project root", source.to_string()))?;
-    owner_check(&project_root)?;
-    let config_path = project_root.join("keld.config.ts");
-    owner_check(&config_path)?;
-    let config = fs::read_to_string(config_path)
+    let project_sources =
+        ProjectSourceRoot::open_with_owner_check(project_root.clone(), &mut owner_check)?;
+    let mut config_source =
+        project_sources.open_required("keld.config.ts", "project config", &mut owner_check)?;
+    let mut config = String::new();
+    config_source
+        .read_to_string(&mut config)
         .map_err(|source| BootCompileError::new("project config", source.to_string()))?;
     let name = keld_core::title_from_config_ts(&config)
         .unwrap_or_else(|| keld_core::DEFAULT_HELLO_TITLE.to_owned());
@@ -403,15 +655,15 @@ where
         validate_relative("renderer", renderer)?;
     }
 
-    let entry_source = contained_source(&project_root, &entry, "entry")?;
-    let renderer_source = renderer
-        .as_deref()
-        .map(|relative| contained_source(&project_root, relative, "renderer"))
-        .transpose()?;
-    owner_check(&entry_source)?;
-    if let Some(source) = &renderer_source {
-        owner_check(source)?;
-    }
+    let mut entry_source = project_sources.open_required(&entry, "entry", &mut owner_check)?;
+    let mut renderer_source = match renderer.as_deref() {
+        Some(relative) => {
+            Some(project_sources.open_required(relative, "renderer", &mut owner_check)?)
+        }
+        None => None,
+    };
+    let mut transport_source =
+        project_sources.open_optional(KIPC_TRANSPORT_REL, "kipc transport", &mut owner_check)?;
     let (developer_host_path, mut host_source, host_source_metadata) =
         open_developer_executable(developer_host, "developer host")?;
     #[cfg(not(target_os = "linux"))]
@@ -472,36 +724,12 @@ where
         "launcher",
     )?;
 
-    stage_project_file(&root, &entry, &entry_source, "entry")?;
-    if let (Some(renderer), Some(source)) = (&renderer, &renderer_source) {
+    stage_project_file(&root, &entry, &mut entry_source, "entry")?;
+    if let (Some(renderer), Some(source)) = (&renderer, renderer_source.as_mut()) {
         stage_project_file(&root, renderer, source, "renderer")?;
     }
-    // Probe with two Path components. `join("src/kipc-transport.ts")` then
-    // `.is_file()` can miss a real sidecar on Windows (`/` is not the OS
-    // separator); `contained_source` still uses the same relative string as
-    // `entry` (`src/main.ts`), which `canonicalize` already accepts.
-    match fs::metadata(project_root.join("src").join("kipc-transport.ts")) {
-        Ok(metadata) if metadata.is_file() => {
-            let transport_source =
-                contained_source(&project_root, KIPC_TRANSPORT_REL, "kipc transport")?;
-            owner_check(&transport_source)?;
-            stage_project_file(
-                &root,
-                KIPC_TRANSPORT_REL,
-                &transport_source,
-                "kipc transport",
-            )?;
-        }
-        Ok(_) => {
-            return Err(BootCompileError::new(
-                "kipc transport",
-                "target is not a regular file",
-            ));
-        }
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(BootCompileError::new("kipc transport", source.to_string()));
-        }
+    if let Some(source) = transport_source.as_mut() {
+        stage_project_file(&root, KIPC_TRANSPORT_REL, source, "kipc transport")?;
     }
     #[cfg(target_os = "macos")]
     let permissions_snapshot = ProjectPermissionsSource::open(&project_root)?.capture()?;
@@ -765,30 +993,6 @@ fn validate_relative(kind: &'static str, value: &str) -> Result<(), BootCompileE
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-fn contained_source(
-    project_root: &Path,
-    relative: &str,
-    kind: &'static str,
-) -> Result<PathBuf, BootCompileError> {
-    let path = project_root
-        .join(relative)
-        .canonicalize()
-        .map_err(|source| BootCompileError::new(kind, source.to_string()))?;
-    if !path.starts_with(project_root) {
-        return Err(BootCompileError::new(
-            kind,
-            "target escapes the project root",
-        ));
-    }
-    let metadata =
-        fs::metadata(&path).map_err(|source| BootCompileError::new(kind, source.to_string()))?;
-    if !metadata.is_file() {
-        return Err(BootCompileError::new(kind, "target is not a regular file"));
-    }
-    Ok(path)
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn open_developer_executable(
     path: &Path,
     kind: &'static str,
@@ -914,7 +1118,7 @@ fn digest_file(path: &Path, kind: &'static str) -> Result<[u8; 32], BootCompileE
 fn stage_project_file(
     root: &Path,
     relative: &str,
-    source: &Path,
+    source: &mut File,
     kind: &'static str,
 ) -> Result<(), BootCompileError> {
     let destination = root.join(relative);
@@ -922,7 +1126,13 @@ fn stage_project_file(
         fs::create_dir_all(parent)
             .map_err(|error| BootCompileError::new(kind, error.to_string()))?;
     }
-    let bytes = fs::read(source).map_err(|error| BootCompileError::new(kind, error.to_string()))?;
+    source
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| BootCompileError::new(kind, error.to_string()))?;
+    let mut bytes = Vec::new();
+    source
+        .read_to_end(&mut bytes)
+        .map_err(|error| BootCompileError::new(kind, error.to_string()))?;
     write_new_file(&destination, &bytes, 0o400, kind)
 }
 
@@ -1014,7 +1224,7 @@ mod error_tests {
 #[allow(clippy::expect_used, clippy::panic)] // unit-test fixture failures are assertion oracles
 mod tests {
     use std::fs;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     use sha2::{Digest, Sha256};
 
@@ -1042,6 +1252,113 @@ mod tests {
                 .expect("launcher mode");
         }
         (temp, project, host)
+    }
+
+    #[test]
+    fn retained_project_sources_stage_the_admitted_objects_after_path_replacement() {
+        let (temp, project, _source_host) = fixture();
+        fs::write(
+            project.join(KIPC_TRANSPORT_REL),
+            b"export const selectedTransport = true;\n",
+        )
+        .expect("transport source");
+        let canonical_project = project.canonicalize().expect("canonical project");
+        let mut owner_check = ensure_current_principal_owns_open_file;
+        let sources = ProjectSourceRoot::open_with_owner_check(canonical_project, &mut owner_check)
+            .expect("retained project root");
+        let mut config = sources
+            .open_required("keld.config.ts", "project config", &mut owner_check)
+            .expect("retained config");
+        let mut entry = sources
+            .open_required("src/main.ts", "entry", &mut owner_check)
+            .expect("retained entry");
+        let mut renderer = sources
+            .open_required("index.html", "renderer", &mut owner_check)
+            .expect("retained renderer");
+        let mut transport = sources
+            .open_optional(KIPC_TRANSPORT_REL, "kipc transport", &mut owner_check)
+            .expect("transport selection")
+            .expect("present transport");
+
+        for (selected, retired, replacement) in [
+            (
+                project.join("keld.config.ts"),
+                project.join("retired-config.ts"),
+                b"export default { entry: \"replacement.ts\" };\n".as_slice(),
+            ),
+            (
+                project.join("src/main.ts"),
+                project.join("src/retired-main.ts"),
+                b"console.log('replacement entry');\n".as_slice(),
+            ),
+            (
+                project.join("index.html"),
+                project.join("retired-index.html"),
+                b"<p>replacement renderer</p>\n".as_slice(),
+            ),
+            (
+                project.join(KIPC_TRANSPORT_REL),
+                project.join("src/retired-kipc-transport.ts"),
+                b"export const replacementTransport = true;\n".as_slice(),
+            ),
+        ] {
+            fs::rename(&selected, retired).expect("retire admitted pathname");
+            fs::write(selected, replacement).expect("write pathname replacement");
+        }
+
+        let mut selected_config = String::new();
+        config
+            .read_to_string(&mut selected_config)
+            .expect("read retained config");
+        assert!(
+            selected_config.contains("Stage Fixture"),
+            "{selected_config}"
+        );
+        assert!(
+            !selected_config.contains("replacement.ts"),
+            "{selected_config}"
+        );
+
+        let stage = temp.path().join("retained-source-stage");
+        fs::create_dir(&stage).expect("capture stage");
+        stage_project_file(&stage, "src/main.ts", &mut entry, "entry").expect("stage entry");
+        stage_project_file(&stage, "index.html", &mut renderer, "renderer")
+            .expect("stage renderer");
+        stage_project_file(&stage, KIPC_TRANSPORT_REL, &mut transport, "kipc transport")
+            .expect("stage transport");
+        assert_eq!(
+            fs::read(stage.join("src/main.ts")).expect("staged entry"),
+            b"console.log('fixture');\n"
+        );
+        assert_eq!(
+            fs::read(stage.join("index.html")).expect("staged renderer"),
+            b"<p id=exact>fixture</p>\n"
+        );
+        assert_eq!(
+            fs::read(stage.join(KIPC_TRANSPORT_REL)).expect("staged transport"),
+            b"export const selectedTransport = true;\n"
+        );
+    }
+
+    #[test]
+    fn project_source_open_refuses_symlinked_parent_and_leaf() {
+        let (temp, project, _source_host) = fixture();
+        let outside = temp.path().join("outside-source");
+        fs::create_dir(&outside).expect("outside directory");
+        fs::write(outside.join("main.ts"), b"outside parent bytes\n").expect("outside entry");
+        symlink(&outside, project.join("linked-parent")).expect("linked parent");
+        symlink(outside.join("main.ts"), project.join("linked-entry.ts")).expect("linked leaf");
+        let canonical_project = project.canonicalize().expect("canonical project");
+        let mut owner_check = ensure_current_principal_owns_open_file;
+        let sources = ProjectSourceRoot::open_with_owner_check(canonical_project, &mut owner_check)
+            .expect("retained project root");
+
+        for relative in ["linked-parent/main.ts", "linked-entry.ts"] {
+            let error = sources
+                .open_required(relative, "entry", &mut owner_check)
+                .expect_err("no-follow selection must reject links");
+            assert!(error.to_string().contains("KELD-CLI-047"), "{error}");
+        }
     }
 
     #[test]
@@ -1383,7 +1700,7 @@ mod tests {
     #[test]
     fn stage_dev_boot_refuses_a_foreign_owned_project_root() {
         let (_temp, project, source_host) = fixture();
-        let error = stage_dev_boot_platform_with_owner_check(&project, &source_host, |_| {
+        let error = stage_dev_boot_platform_with_owner_check(&project, &source_host, |_, _| {
             Err(ProjectOwnershipError::foreign(project.clone()))
         })
         .expect_err("foreign-owned project input must fail before staging");
@@ -1402,14 +1719,19 @@ mod tests {
             .join("src/main.ts")
             .canonicalize()
             .expect("canonical entry fixture");
-        let error = stage_dev_boot_platform_with_owner_check(&project, &source_host, |candidate| {
-            if candidate == entry {
-                Err(ProjectOwnershipError::foreign(candidate.to_owned()))
-            } else {
-                Ok(())
-            }
-        })
-        .expect_err("foreign-owned executable project bytes must not be staged");
+        let error =
+            stage_dev_boot_platform_with_owner_check(&project, &source_host, |candidate, file| {
+                if candidate == entry {
+                    assert!(
+                        file.metadata().expect("opened entry metadata").is_file(),
+                        "owner admission receives the exact opened leaf"
+                    );
+                    Err(ProjectOwnershipError::foreign(candidate.to_owned()))
+                } else {
+                    Ok(())
+                }
+            })
+            .expect_err("foreign-owned executable project bytes must not be staged");
 
         assert!(error.to_string().contains("KELD-CLI-049"), "{error}");
         assert!(error.to_string().contains("src/main.ts"), "{error}");
