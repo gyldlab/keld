@@ -34,20 +34,24 @@ require_routed_result() {
     esac
 }
 
-# Argument layout (32): 1 change router; 2-10 core job results; 11-18 lane
+# Argument layout (35): 1 change router; 2-10 core job results; 11-18 lane
 # router outputs; 19-21 CodeQL rust, javascript-typescript and actions job
 # results; 22-24 their router outputs; 25 dependency review; 26 workspace
 # contracts job result; 27 its router output; 28 the triggering event name;
 # 29 the router's rust_documentation_only output; 30 its check_os output;
-# 31 doctest job result; 32 its router output.
-readonly CHECK_ARGUMENT_COUNT=32
+# 31 doctest job result; 32 its router output; 33 Windows media acceptance
+# job result; 34 its router output; 35 independent router contract test result.
+readonly CHECK_ARGUMENT_COUNT=35
 check_results() {
     if [[ "$#" -ne "$CHECK_ARGUMENT_COUNT" ]]; then
-        fail "expected 10 routed/core job results, 8 router outputs, 3 CodeQL job results, 3 CodeQL router outputs, 1 dependency review result, the workspace contracts result and router output, the event name, the rust_documentation_only and check_os router outputs, and the doctest result and router output, got $#; restore the required job's complete needs and applicability handoff."
+        fail "expected 10 routed/core job results, 8 router outputs, 3 CodeQL job results, 3 CodeQL router outputs, 1 dependency review result, workspace contracts, event and OS routes, doctests, Windows media and independent router contract test result, got $#; restore the required job's complete needs and applicability handoff."
         return
     fi
 
     require_success "change router" "$1" || return 1
+    # This independent job is unconditionally required even if no Rust/TS/docs
+    # sources changed. Its tests must not delay the router's output emission.
+    require_success "independent router contract tests" "${35}" || return 1
     require_routed_result "rustfmt" "$2" "${11}" || return 1
     require_routed_result "cross-platform clippy + test" "$3" "${11}" || return 1
     require_routed_result "Bun TypeScript tests" "$4" "${12}" || return 1
@@ -83,6 +87,14 @@ check_results() {
         return 1
     fi
     require_routed_result "doctests" "${31}" "${32}" || return 1
+    # The independent WebView2 media acceptance job is selected for Rust
+    # changes that include keld-wv. Its success is required in addition to
+    # the Windows Clippy/test matrix; a selected skip cannot become green.
+    if [[ "${34}" == true && "${11}" != true ]]; then
+        fail "Windows media acceptance was selected without a Rust selection; the media route requires Rust and keld-wv."
+        return 1
+    fi
+    require_routed_result "Windows WebView2 media acceptance" "${33}" "${34}" || return 1
 }
 
 # A push to main must analyse every CodeQL language; this does not trust the
@@ -137,9 +149,89 @@ require_check_os() {
     esac
 }
 
+# Derive the new lanes from the existing, independently validated routing
+# values. A routed matrix succeeds only when every member succeeds.
+check_macos_results() {
+    if [[ "$#" -ne 8 ]]; then
+        fail "expected Rust route, OS route, package list, GUI matrix result, macOS router result and three inventory digests, got $#."
+        return 1
+    fi
+    local mac=false gui=false
+    case "$1:$2" in
+        "true:$ALL_CHECK_OS") mac=true ;;
+        "true:$DOCUMENTATION_CHECK_OS" | "false:$ALL_CHECK_OS") ;;
+        *)
+            fail "invalid macOS routed OS selection '$1:$2'."
+            return 1
+            ;;
+    esac
+    if [[ "$mac" == true ]]; then
+        if [[ -z "${3// /}" ]]; then
+            fail "macOS Rust selection must include a nonempty routed package list."
+            return 1
+        fi
+        if [[ " $3 " == *" keld-host "* ]]; then gui=true; fi
+    fi
+    require_routed_result "macOS native GUI shards" "$4" "$gui" || return 1
+    require_routed_result "macOS router and formatter contracts" "$5" "$mac" || return 1
+    if [[ "$gui" == true ]]; then
+        local digest
+        for digest in "$6" "$7" "$8"; do
+            if [[ ! "$digest" =~ ^[0123456789abcdef]{64}$ ]]; then
+                fail "macOS GUI shard inventory digest is missing or invalid. Re-run the exact head with all three shards."
+                return 1
+            fi
+        done
+        if [[ "$6" != "$7" || "$6" != "$8" ]]; then
+            fail "macOS GUI shard inventory digests disagree; the runners did not verify the same partition."
+            return 1
+        fi
+        echo "MACOS_SHARD_PARITY: all three inventory digests agree ($6)"
+    fi
+}
+
+macos_shard_self_test() {
+    local digest=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    local other=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    check_macos_results true "$ALL_CHECK_OS" "keld-cli keld-host" success success "$digest" "$digest" "$digest" >/dev/null || return 1
+    check_macos_results true "$ALL_CHECK_OS" "keld-host-extra keld-cli" skipped success "" "" "" || return 1
+    check_macos_results true "$DOCUMENTATION_CHECK_OS" keld-host skipped skipped "" "" "" || return 1
+    check_macos_results false "$ALL_CHECK_OS" "" skipped skipped "" "" "" || return 1
+    local result
+    for result in skipped cancelled failure missing ''; do
+        if check_macos_results true "$ALL_CHECK_OS" keld-host "$result" success "$digest" "$digest" "$digest" >/dev/null 2>&1 ||
+            check_macos_results true "$ALL_CHECK_OS" keld-host success "$result" "$digest" "$digest" "$digest" >/dev/null 2>&1; then
+            fail "selected macOS lane accepted '$result'."
+            return 1
+        fi
+    done
+    local index invalid
+    local -a digests
+    for index in 0 1 2; do
+        for invalid in "$other" "" "${digest%a}" "${digest}g"; do
+            digests=("$digest" "$digest" "$digest")
+            digests[index]="$invalid"
+            if check_macos_results true "$ALL_CHECK_OS" keld-host success success "${digests[@]}" >/dev/null 2>&1; then
+                fail "macOS GUI inventory accepted an invalid or inconsistent digest from shard $((index + 1))."
+                return 1
+            fi
+        done
+    done
+    if check_macos_results true "$ALL_CHECK_OS" keld-host success success "${digest%a}" "${digest%a}" "${digest%a}" >/dev/null 2>&1 ||
+        check_macos_results true "$ALL_CHECK_OS" keld-host-extra success success "" "" "" >/dev/null 2>&1 ||
+        check_macos_results true "$DOCUMENTATION_CHECK_OS" keld-host skipped success "" "" "" >/dev/null 2>&1 ||
+        check_macos_results true "$ALL_CHECK_OS" "" skipped success "" "" "" >/dev/null 2>&1 ||
+        check_macos_results true '[]' keld-host skipped skipped "" "" "" >/dev/null 2>&1 ||
+        check_macos_results true "$ALL_CHECK_OS" keld-host success success "$digest" "$digest" >/dev/null 2>&1; then
+        fail "invalid macOS route, missing result, or matching malformed inventories were accepted."
+        return 1
+    fi
+    echo "ok: macOS requires routed success and matching GUI shard inventories"
+}
+
 # Older self-test rows predate Mermaid (18 arguments) and per-language CodeQL
 # routing (20 arguments, one always-selected CodeQL result). Widen them with
-# the meaning they had then; check_results itself accepts only 25.
+# the meaning they had then; check_results accepts only the current 35.
 normalize_self_test_args() {
     local -a args=("$@")
     if [[ "${#args[@]}" -eq 18 ]]; then
@@ -160,6 +252,16 @@ normalize_self_test_args() {
     # Rows before the doctest lane had no such job: it is skipped.
     if [[ "${#args[@]}" -eq 30 ]]; then
         args=("${args[@]}" skipped false)
+    fi
+    # Rows before the standalone Windows media lane had no such job.
+    if [[ "${#args[@]}" -eq 32 ]]; then
+        args=("${args[@]}" skipped false)
+    fi
+    # Historical self-tests ran the router's contract suite in its own job.
+    # Only test fixtures can supply this synthetic success: the real `check`
+    # rejects 34 arguments and demands the separate result from GitHub.
+    if [[ "${#args[@]}" -eq 34 ]]; then
+        args=("${args[@]}" success)
     fi
     normalized_args=("${args[@]}")
 }
@@ -334,6 +436,66 @@ doctest_self_test() {
     echo "ok: doctest applicability is checked"
 }
 
+windows_media_self_test() {
+    # Rust selected, with formatting and all three native check legs present.
+    # The media gate is independently routed when keld-wv is selected.
+    local -a rust_row=(success success success skipped skipped skipped skipped success skipped skipped
+        true false false false false false false false
+        skipped skipped skipped false false false success skipped false
+        pull_request false "$ALL_CHECK_OS" skipped false)
+    expect_pass "selected Windows media acceptance succeeds" "${rust_row[@]}" success true
+    expect_pass "unselected Windows media acceptance skips" "${rust_row[@]}" skipped false
+
+    local result
+    for result in skipped cancelled failure missing ''; do
+        expect_fail "selected Windows media '$result' is not acceptance evidence" \
+            "${rust_row[@]}" "$result" true
+    done
+    for result in success cancelled failure missing ''; do
+        expect_fail "unselected Windows media '$result' must be skipped" \
+            "${rust_row[@]}" "$result" false
+    done
+    local route
+    for route in missing '' TRUE; do
+        expect_fail "invalid Windows media applicability '$route' is not evidence" \
+            "${rust_row[@]}" skipped "$route"
+    done
+
+    # The selected media job requires Rust; a rogue selected result cannot
+    # make a non-Rust routing decision look green.
+    local -a non_rust_row=("${docs_only_prefix[@]}" skipped skipped skipped false false false
+        success skipped false pull_request false "$ALL_CHECK_OS" skipped false)
+    expect_fail "Windows media cannot be selected without Rust" \
+        "${non_rust_row[@]}" success true
+
+    # Actual hosted invocations must supply both the result and applicability,
+    # even if the self-tests normalize historical shorter fixtures.
+    if check_results "${rust_row[@]}" success >/dev/null 2>&1; then
+        fail "missing Windows media route handoff was accepted"
+    fi
+    if check_results "${rust_row[@]}" >/dev/null 2>&1; then
+        fail "legacy 32-argument hosted handoff was accepted"
+    fi
+    echo "ok: Windows media acceptance is independently required when routed"
+}
+
+router_contract_self_test() {
+    # Even a docs-only run must execute the independent router contract suite.
+    local -a row=("${docs_only_prefix[@]}" skipped skipped skipped false false false success
+        skipped false pull_request false "$ALL_CHECK_OS" skipped false skipped false)
+    expect_pass "independent router contract tests succeed" "${row[@]}" success
+    local outcome
+    for outcome in skipped cancelled failure missing ''; do
+        expect_fail "independent router contracts '$outcome' are not admissible" \
+            "${row[@]}" "$outcome"
+    done
+    if check_results "${row[@]}" >/dev/null 2>&1; then
+        fail "the 34-argument hosted handoff omitting independent router contracts was accepted"
+        return 1
+    fi
+    echo "ok: independent router contract tests cannot disappear or false-green"
+}
+
 self_test() {
     expect_pass "all applicable jobs succeed" \
         success success success success success success success success success \
@@ -403,6 +565,9 @@ self_test() {
     workspace_self_test
     push_and_check_os_self_test
     doctest_self_test
+    windows_media_self_test
+    router_contract_self_test
+    macos_shard_self_test
 
     echo "ci-required contract tests ok"
 }
@@ -413,6 +578,10 @@ case "${1:-}" in
         check_results "$@"
         echo "ci-required ok"
         ;;
+    check-macos)
+        shift
+        check_macos_results "$@"
+        ;;
     test)
         if [[ "$#" -ne 1 ]]; then
             fail "test takes no additional arguments. Run 'tools/ci_required.sh test'."
@@ -421,7 +590,7 @@ case "${1:-}" in
         self_test
         ;;
     *)
-        fail "unknown or missing command '${1:-}'. Use 'check' with the $CHECK_ARGUMENT_COUNT arguments documented above check_results, or 'test'."
+        fail "unknown or missing command '${1:-}'. Use 'check' with the $CHECK_ARGUMENT_COUNT arguments documented above check_results, 'check-macos', or 'test'."
         exit 1
         ;;
 esac
