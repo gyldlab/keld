@@ -390,8 +390,8 @@ evidenced cells to pass.
 
 ## 7. Test plan & evidence
 
-Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-451.
-Preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
+Map each AC's distinct observable, negative mutation, tests and evidence to GH-451. Check delivered `quit`: Event object, then the winning integer exit code.
+Keep pending-fail/unknown until the implementing commit passes the fixture.
 
 Use a fake authenticated link for deterministic sequencing, then real macOS process/window receipts. A model cannot establish Dock
 delivery or natural process exit. Observe native window identity, role generation and terminal cause separately. Drive
