@@ -23,8 +23,8 @@ use super::{
     start_generation_host_fixture,
 };
 
-struct NativeBunGroup {
-    leader: NativeChildOwner,
+pub(super) struct NativeBunGroup {
+    pub(super) leader: NativeChildOwner,
     original_birth: Option<GroupIdentity>,
 }
 
@@ -59,14 +59,22 @@ fn await_bun_descendant(marker: &std::path::Path) -> i32 {
     }
 }
 
-fn start_real_bun_group(marker: &std::path::Path) -> NativeBunGroup {
+pub(super) fn start_real_bun_group(
+    fixture_dir: &std::path::Path,
+    marker: Option<&std::path::Path>,
+) -> NativeBunGroup {
     let bun = verified_real_bun();
     let script = r#"
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
-const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
-if (!child.pid) process.exit(72);
-writeFileSync(process.env.KELD_CLEAR_TEST_DESCENDANT, String(child.pid));
+const marker = process.env.KELD_CLEAR_TEST_DESCENDANT;
+const child = marker === undefined
+  ? undefined
+  : spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+if (marker !== undefined) {
+  if (!child?.pid) process.exit(72);
+  writeFileSync(marker, String(child.pid));
+}
 
 let link;
 try {
@@ -82,9 +90,6 @@ try {
 }
 setInterval(() => void link, 1000);
 "#;
-    let fixture_dir = marker
-        .parent()
-        .expect("owner-private Bun fixture directory");
     let entry = fixture_dir.join("app-role.ts");
     std::fs::write(&entry, script).expect("stage the Bun fixture entry");
     std::fs::copy(
@@ -105,11 +110,15 @@ setInterval(() => void link, 1000);
         ])
         .arg(&bun)
         .arg(&entry)
-        .env("KELD_CLEAR_TEST_DESCENDANT", marker)
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
+    if let Some(marker) = marker {
+        command.env("KELD_CLEAR_TEST_DESCENDANT", marker);
+    } else {
+        command.env_remove("KELD_CLEAR_TEST_DESCENDANT");
+    }
     let leader = NativeChildOwner::new(
         command
             .spawn()
@@ -134,7 +143,7 @@ setInterval(() => void link, 1000);
     group
 }
 
-fn provide_fixture_app_link(owned: &mut NativeBunGroup, app_link: &str) {
+pub(super) fn provide_fixture_app_link(owned: &mut NativeBunGroup, app_link: &str) {
     assert!(
         parse_app_link(app_link).is_ok(),
         "authenticated link contents"
@@ -165,7 +174,7 @@ fn descendant_gone(pid: i32) {
 fn early_kgc1_clear_reaps_live_bun_and_same_group_descendant_before_cleared() {
     let root = tempfile::tempdir().expect("owned native Bun/CLEAR test root");
     let marker = root.path().join("descendant.pid");
-    let mut owned = start_real_bun_group(&marker);
+    let mut owned = start_real_bun_group(root.path(), Some(&marker));
     let group_pid = owned.leader.id();
     let group = Pid::from_raw(i32::try_from(group_pid).expect("group pid fits"));
     let descendant = await_bun_descendant(&marker);
