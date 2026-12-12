@@ -128,6 +128,33 @@ fn later_nul_defect(
     None
 }
 
+// Keep unrelated title notifications pending, not failed or accepted.
+fn recovery_title_result(
+    observed: Result<String, WvError>,
+    marker: &str,
+) -> Option<Result<(), WvError>> {
+    match observed {
+        Ok(title) if title != marker => None,
+        Ok(_) => Some(Ok(())),
+        Err(error) => Some(Err(error)),
+    }
+}
+
+#[test]
+fn recovery_title_wait_ignores_initial_title_and_preserves_errors() {
+    let marker = "keld-later-html-recovered";
+    assert!(recovery_title_result(Ok("initial".to_owned()), marker).is_none());
+    assert!(recovery_title_result(Ok(String::new()), marker).is_none());
+    assert!(matches!(
+        recovery_title_result(Ok(marker.to_owned()), marker),
+        Some(Ok(()))
+    ));
+    assert!(matches!(
+        recovery_title_result(Err(failure("getter failed")), marker),
+        Some(Err(WvError::Webview(reason))) if reason == "media acceptance: getter failed"
+    ));
+}
+
 /// After a malformed later call is refused, prove a distinct valid call changed
 /// the actual `WebView2` document. The original `NavigationReady` cannot satisfy
 /// this oracle: only a newly registered native title-change callback can.
@@ -137,20 +164,29 @@ fn prove_later_recovery(
     case: LaterNulCase,
 ) -> Result<(), WvError> {
     let webview = engine.view(id)?.webview.clone();
-    let (changed_tx, changed_rx) = mpsc::channel();
-    let callback = DocumentTitleChangedEventHandler::create(Box::new(move |_, _| {
-        let _ = changed_tx.send(());
-        Ok(())
-    }));
-    let mut token = 0_i64;
-    // SAFETY: the live WebView2, handler and token stay on the owning STA.
-    unsafe { webview.add_DocumentTitleChanged(&callback, &raw mut token) }.map_err(failure)?;
-
     let marker = match case {
         LaterNulCase::Html => "keld-later-html-recovered",
         LaterNulCase::Url => "keld-later-url-recovered",
         LaterNulCase::Eval => "keld-later-eval-recovered",
     };
+    let (changed_tx, changed_rx) = mpsc::channel();
+    let callback = DocumentTitleChangedEventHandler::create(Box::new(move |sender, _| {
+        let observed = (|| -> Result<String, WvError> {
+            let sender = sender.ok_or_else(|| failure("title callback missing WebView2"))?;
+            let mut title = PWSTR::null();
+            // SAFETY: the callback runs on the owning STA and the getter returns
+            // a caller-owned PWSTR, released by owned_string.
+            unsafe { sender.DocumentTitle(&raw mut title) }.map_err(failure)?;
+            super::super::owned_string(title)
+        })();
+        if let Some(result) = recovery_title_result(observed, marker) {
+            let _ = changed_tx.send(result);
+        }
+        Ok(())
+    }));
+    let mut token = 0_i64;
+    // SAFETY: the live WebView2, handler and token stay on the owning STA.
+    unsafe { webview.add_DocumentTitleChanged(&callback, &raw mut token) }.map_err(failure)?;
     let outcome = (|| -> Result<(), WvError> {
         match case {
             LaterNulCase::Html => engine.navigate(
@@ -163,18 +199,10 @@ fn prove_later_recovery(
             )?,
             LaterNulCase::Eval => engine.eval(id, &format!("document.title = '{marker}';"))?,
         }
-        // WebView2 fires this for a real changed document title, not for a
-        // successful Rust return or the already-observed initial navigation.
-        super::super::wait_with_pump(changed_rx).map_err(failure)?;
-        let mut title = PWSTR::null();
-        // SAFETY: the COM getter writes a caller-owned PWSTR on its creating STA.
-        unsafe { webview.DocumentTitle(&raw mut title) }.map_err(failure)?;
-        let observed = super::super::owned_string(title)?;
-        if observed != marker {
-            return Err(failure(format!(
-                "post-refusal native title mismatch: expected {marker:?}, got {observed:?}"
-            )));
-        }
+        // An initial-document title event may arrive after NavigationReady.
+        // Only the matching native title (or a getter error) completes this wait.
+        // The original fixture watchdog still bounds the wait.
+        super::super::wait_with_pump(changed_rx).map_err(failure)??;
         println!("KELD_LATER_NUL_RECOVERED title={marker}");
         Ok(())
     })();
