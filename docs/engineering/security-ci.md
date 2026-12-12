@@ -51,6 +51,38 @@ locations. This is bounded equivalence evidence, not proof of complete
 semantic extraction or all-platform vulnerability detection. The native
 macOS build and test gates remain unchanged.
 
+### Native runner consolidation
+
+The separate MSRV and doctest jobs are folded into the existing routed Rust
+matrix. The selected MSRV command still runs on native macOS and now also on
+Ubuntu, reusing the already reviewed WebKitGTK setup. The selected doctests
+run on each applicable Rust matrix host, including Windows. A documentation-only
+Rust route retains its native macOS doctests in the shared macOS tooling job.
+The native macOS workspace path/process suite and system-Bash router/formatter
+contracts share that tooling job; Ubuntu and Windows keep their workspace tests.
+
+The [isolated Ubuntu comparison](https://github.com/gyldlab/keld/actions/runs/46964701088)
+used source revision `c781394c010590f0cb63122837739da204d7dfaa`.
+It passed the workspace suite, the same 25 macOS doctest identities, and the
+declared Rust 1.99.1 minimum-toolchain all-target check for all 12 workspace
+packages. The native macOS and Windows checks remain necessary evidence for
+platform behavior; matching counts alone do not establish OS equivalence.
+
+The required evaluator uses the actual Rust matrix result for its embedded
+MSRV and doctest inputs and requires the shared Mac tooling job for every
+applicable workspace, native Rust, or documentation-only doctest route. Both
+workflow validators check the selected commands and routing; the evaluator
+rejects missing, skipped, failed or cancelled applicable results. No action
+pin, trust policy, native GUI partition or required branch-protection context
+is relaxed.
+
+For a fully selected workflow, the candidate removes four separate runner
+allocations (three macOS, one Windows). This is a projected allocation count,
+not a measured timing improvement. The combined native jobs must pass hosted
+CI on the exact candidate. Measure their total execution time against the
+existing job budgets. The isolated Ubuntu comparison does not establish
+integrated execution time or current-tree acceptance.
+
 gitleaks runs on every event. Its configuration (`.gitleaks.toml`) and fingerprint
 ignores (`.gitleaksignore`) have no other reader, so a change to either selects no
 other CI lane.

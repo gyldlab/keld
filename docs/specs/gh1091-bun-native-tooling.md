@@ -14,7 +14,7 @@ formatting commands with a non-writing check suitable for CI. The user also requ
 native linting; this remains blocked because the verified stable binary has no native
 `bun lint`, and upstream documents lint as canary-only.
 
-Non-goals: relabel historical receipts, replace TypeScript's strict checker, change
+Non-goals: weaken strict TypeScript checks, relabel historical receipts, change
 application runtime ownership or permissions, claim faster builds, add a third-party
 formatter/linter, or silently upgrade the application runtime to canary.
 
@@ -28,8 +28,9 @@ their oracles. Public claims remain independently owned by CONTRIBUTING.md.
 
 1. Every active setup-bun step, packageManager field and strict runtime assertion
    selects 1.4.4; a stale 1.4.2, canary, latest or prefix-lookalike fails pin admission.
-2. The existing package tests, strict TypeScript checks and Rust workspace gates pass
-   with the selected stable binary. Each unrun platform is explicitly unverified.
+2. The existing package tests and Rust gates pass with the selected stable binary.
+   The three package type checks use native Bun on the same strict TypeScript projects.
+   A type error fails the check. No build output is written. Identify unrun platforms.
 3. Repository JavaScript/TypeScript formatting uses native `bun fmt --no-script`;
    its check variant returns nonzero for deliberately unformatted input without
    modifying it, formatting repairs it, and a second check leaves it unchanged.
@@ -50,8 +51,12 @@ their oracles. Public claims remain independently owned by CONTRIBUTING.md.
 
 Reuse the upstream Bun binary and existing `just`/CI inventory, input-fingerprint
 generator, package manifests and CLI template owner. Do not add a second formatter
-implementation or a formatter runtime dependency. Keep `tsc --noEmit` and existing
-semantic tests; formatting and linting are separate contracts from type checking.
+implementation or a formatter runtime dependency.
+
+The `typecheck` scripts for `@keld/api`, `@keld/electron` and `@keld/kipc` run
+`bun check --no-script -p tsconfig.json` on pinned stable Bun. Keep the existing
+strict project configurations, input coverage and semantic tests. Formatting,
+linting and the Node compatibility tests remain separate contracts.
 
 Repository formatting calls native Bun directly with
 `"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"`, including tests, tooling and nonignored
@@ -102,8 +107,9 @@ their corresponding tests. No inference from one OS to another.
 Migration unit: active Bun CI pins, strict runtime expectations, packageManager
 metadata, setup docs, JS formatting recipes/CI admission, scaffold scripts and any
 formatter-incompatible generated source owner. Historical evidence stays historical.
-Compatibility fallback: existing semantic tests and type checker remain required;
-there is no false-green fallback for unavailable native lint.
+Compatibility fallback: existing semantic tests and strict type checks stay
+required. An unavailable native checker fails the type-check step. There is no
+false-green fallback for unavailable native lint.
 
 ## 5. Boundaries
 
@@ -132,6 +138,9 @@ The user explicitly requests these slices in the same PR as the public-claims fi
 AC1: existing CI-hygiene tests plus stale-pin/canary/latest/prefix negative controls.
 AC2: frozen package installs, strict package typechecks/tests, `just ci`, format,
 warning-denied workspace clippy and full workspace nextest; hosted OS-specific gates.
+Compare native Bun with `tsc --noEmit` in the same three TypeScript projects.
+Compare checked repository files. Use an invalid-type control in each included
+source directory to verify both checkers refuse it. Record platform results separately.
 AC3–5: real native formatter subprocesses, exact file hashes before/after check,
 idempotent output and real generated app tests; regenerate using current generators.
 AC6: existing CI router/hygiene suites with command-removal negative control.
@@ -144,6 +153,8 @@ directories, awaited subprocess exit, no sleep synchronization or external netwo
 Dependency (Bun runtime bump); independent architecture/dependency review of exact
 diff. Unsafe, public Rust/TS API, permission model and wire protocol: none.
 CI/shared input owners also require independent review under existing policy.
+Independently review the exact type-check and agent-instruction changes before merge.
+The 2026-10-23 formatting approval does not approve this type-check amendment.
 
 ## 9. Perf impact
 
