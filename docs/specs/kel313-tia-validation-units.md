@@ -237,9 +237,11 @@ PR1614's mixed source file conservative.
 
 - **Blocked by:** T-3
 
-Qualify one complete input/environment family and its accepted execution origin.
-Verify repeated-commit, prior-failure, changed-base, and changed-membership cases.
-Construct native jobs only for units requiring execution.
+Qualify one complete input/environment family and accepted execution origin.
+Verify consecutive review-fix pushes (including in-flight CI), identical-tree commits,
+rebases, stack sync, changed bases/membership, and prior failure/cancellation.
+Construct native jobs only for units requiring execution; retain live checks and
+a current-candidate verdict.
 
 ## 7. Test plan & evidence
 
@@ -460,9 +462,9 @@ required outcomes were present.
 
 Main `cc10bf659ab1958c11d8e868ce8b3f118f2f58d9`, run 49022896691, refreshes the 11 inventories
 and 30 required reader outcomes: Update 311, error_registry ten/OS, seven unchanged digests,
-all ignored identities unchanged. Guard pins bind the refreshed registry candidate. Normalized
-logs are observations, not authenticated origin or admission evidence. Family and reader
-ownership remains unresolved; no hosted precision or reuse is authorized.
+all ignored identities unchanged. Run 49029423237 confirms 11 target pins and 30 reader outcomes
+on the rebased candidate. Guard pins bind the updated tree. Logs remain non-authorizing
+observations; ownership unresolved, hosted precision and reuse inactive.
 
 ## 9. Perf impact
 

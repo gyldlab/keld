@@ -735,7 +735,7 @@
           "status": "unresolved",
           "evidence": "KEL-313: The six handover cases are active on Ubuntu and Windows. The package-local raw reader app_session::tests::keld_core_source_holds_no_authenticode_ffi is active on all three platforms. Retained hosted run 47691069179, tested merge ffd0c9e65ccc5251e82f96fb3fe431e239b339a7, reconciled complete core lib inventories: Ubuntu 221, macOS 267, Windows 230 cases. Main run 49022896691 at cc10bf659ab1958c11d8e868ce8b3f118f2f58d9 reconciles the same target digests and ignored identities in normalized package logs; the guard pin binds the refreshed registry candidate. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
         },
-        "guard_inventory_sha256": "99f39a442f9e490c838b3f0c16bfbb7d4cc16f0ee780e3507eb05eba0cd6cb1c",
+        "guard_inventory_sha256": "a1f5d8ed06ce4618931571f092aad36abe4ea616f7b9087e57180acc80ff7541",
         "dependency_packages": [
           "keld-compat",
           "keld-core",
@@ -850,7 +850,7 @@
           "status": "unresolved",
           "evidence": "KEL-313: The Windows-only test module has four owned identities: two active parent tests, one intentionally ignored prepared-environment parent, and one intentionally ignored subprocess helper. Retained hosted job 146213723838 in run 47691069179 reconciled the previous Windows lib inventory of 309 cases, including 31 ignored identities. Main run 49022896691, job 150788634484, at cc10bf659ab1958c11d8e868ce8b3f118f2f58d9 reconciles 311 cases with the same ignored identities; the target pin reflects this observation; the guard pin binds the refreshed registry candidate. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
         },
-        "guard_inventory_sha256": "c7f77e4f66ae1c5f8e1b7703cee50cf1f194f8cf0ff7b6e5f0262795b1934c80",
+        "guard_inventory_sha256": "14469df1b88f117e2dff3d01dba56fc08f7f0c47a34efb4388bb393737242a00",
         "dependency_packages": [
           "keld-compat",
           "keld-core",
@@ -939,7 +939,7 @@
           "status": "unresolved",
           "evidence": "KEL-313: The macOS-only integration target has ten exact cases. Retained hosted job 146213723864 in run 47691069179 reconciled all ten active cases. Main run 49022896691, job 150788634501, at cc10bf659ab1958c11d8e868ce8b3f118f2f58d9 reconciles the same ten active cases and target digest; the guard pin binds the refreshed registry candidate. Independent review still requires bounded harness behavior and mutation evidence. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
         },
-        "guard_inventory_sha256": "148770f96294745498f33e450886dea5f2592abb7257407a4d010483be33afa8",
+        "guard_inventory_sha256": "cf98efb6372332000cf9507c6583550e51f36a5f7eec6583da613bc1539267a6",
         "dependency_packages": [
           "keld-compat",
           "keld-core",
