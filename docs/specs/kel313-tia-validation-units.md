@@ -450,14 +450,19 @@ The hosted ordinary CI job retains its complete existing package scope. Reviewed
 path until a separately approved trusted-base policy and authenticated evidence path exist. It grants no required-check authority and no
 result-reuse admission.
 
-Retained inventory evidence: ordinary run 47691069179 tested merge `ffd0c9e65ccc5251e82f96fb3fe431e239b339a7`, whose ordered parents are
-`9e0f5394fe53c1e1ff97481f073fa7fa762bb1d8` (base) and `93cbc69531af842137bdc56dc6773dab0ceafff9` (source). The normalized completed package
-receipts from jobs 146213723776 (Ubuntu), 146213723838 (Windows), and 146213723864 (macOS) reconcile all five pinned family target digests: Core
-221/230/267 cases respectively, Update 309 Windows cases, and Runtime ten macOS cases. They also supply the six reader target inventory digests:
-`error_registry` has nine cases and `channel_table_scan` has sixteen cases on each of the three platforms, with no ignored cases. The retained
-receipts contain all 27 channel-table obligations and all three `error_registry::scanned_source_codes_match_registry` obligations required by
-the current registry (30 case-platform outcomes). These are previous-source observations, not current inventory pins or authenticated reuse
-evidence. The family and reader ownership statuses remain unresolved.
+Retained ordinary run 47691069179 (tested merge `ffd0c9e65ccc5251e82f96fb3fe431e239b339a7`,
+ordered base/source parents `9e0f5394fe53c1e1ff97481f073fa7fa762bb1d8` and
+`93cbc69531af842137bdc56dc6773dab0ceafff9`) reconciled original inventories in jobs
+146213723776 (Ubuntu), 146213723838 (Windows), 146213723864 (macOS): Core 221/230/267,
+Windows Update 309, Runtime ten, error_registry nine/OS, channel_table_scan sixteen/OS.
+Both reader targets had no ignored cases. All 27 channel-table and three error-registry
+required outcomes were present.
+
+Main `cc10bf659ab1958c11d8e868ce8b3f118f2f58d9`, run 49022896691, refreshes the 11 inventories
+and 30 required reader outcomes: Update 311, error_registry ten/OS, seven unchanged digests,
+all ignored identities unchanged. All three guard pins use that committed tree. Normalized
+logs are observations, not authenticated origin or admission evidence. Family and reader
+ownership remains unresolved; no hosted precision or reuse is authorized.
 
 ## 9. Perf impact
 
