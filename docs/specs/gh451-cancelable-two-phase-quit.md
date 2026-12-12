@@ -37,8 +37,8 @@ Verified baseline: Current main app.quit returns a Promise and refuses live wind
 The current facade does not implement the cancelable D2 local preflight or this full transaction.
 The public D2 comment approves the scoped preflight contract. It is not proof of landed code or full native, multiwindow or Dock behavior.
 
-All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
-boundary. Selected GH-451 semantics do not authorize joint contract, schema or permission changes.
+All proposed API, schema, ownership and permission changes are future contracts. No runtime boundary changes.
+GH451-side selection does not authorize joint contract, schema or permission changes.
 
 ## 3. Acceptance criteria
 
@@ -46,15 +46,15 @@ boundary. Selected GH-451 semantics do not authorize joint contract, schema or p
 
 - **Given:** An eligible new direct Quit call and a before-quit listener that vetoes.
 - **When:** The facade starts the attempt.
-- **Then:** The listener runs once before the initiating call returns. Cancellation starts no window close or terminal Host action.
+- **Then:** The listener runs once before the call returns. Cancellation fulfills the Promise without window close or terminal Host action.
   A separate terminal winner retains its own cause and cleanup.
 - **Negative control:** Remove the before-quit veto branch. Assert the first native-close counter becomes nonzero.
   - **Single fault:** Remove the before-quit veto branch.
   - **At-risk precondition:** A before-quit listener vetoes. Quit is requested.
   - **Expected RED:** The first native-close counter becomes nonzero despite the veto.
 
-Check listener exceptions separately. Apply the pinned refusal and no-replay baseline in section 4.3.
-If owners adopt the pending-Bind refinement, qualify its callback, cancellation, admission and expiry cases in T-2.
+Check listener throw separately with the same fulfillment outcome. A later eligible call gets a fresh Promise and callback.
+Apply the pinned refusal and no-replay baseline. If adopted, qualify the pending-Bind refinement in T-2.
 
 ### AC-2: Two clean windows and physical close receipts
 
@@ -78,7 +78,8 @@ If owners adopt the pending-Bind refinement, qualify its callback, cancellation,
   - **At-risk precondition:** Either window in the two-window oracle fixture vetoes. The sweep runs.
   - **Expected RED:** The other window lacks its close request or suppression remains after matched veto.
 
-Check the timing and held-receipt cases under #1603 AC-1. Retain the separate terminal-winner case.
+Check timing and held receipts under #1603 AC-1. Retain the separate terminal-winner case.
+Verify the other suppression reset conditions in Q-2. Retirement clears only the retired role's suppression.
 
 ### AC-4: Asynchronous Save and second Quit
 
@@ -223,9 +224,9 @@ Exercise nonresponsive precommit and failed postcommit cleanup separately. Both 
 
 Proposed phases are Idle, BeforeQuit, Closing, Prepared, WillQuit, Draining and Terminal. GH531 remains the sole window-close
 owner. Before-quit veto has no Host close effect. Before the selected sweep, establish one reversible generation-bound active
-quitting/suppression owner. This is not terminal reservation. Reset on matched ReplyApplied Veto, not optimistic cancellation.
-Already selected requests finish while the same role survives without another terminal winner.
-Facade owns suppression. Host retains actual GH531 release and
+quitting/suppression owner. This is not terminal reservation. Apply Q-2's reset rules, not optimistic cancellation.
+Selected requests finish while the role survives without another terminal winner.
+Facade owns suppression. Host retains GH531 release and
 LastWindowClosed facts. Bind each close to the exact existing GH531 window, document, generation and close sequence. Include a Merged result from an earlier close. No older attempt's terminal authority transfers. An exhausted snapshot,
 CloseRequested, user-facing closed or Allow is not physical Destroyed. Use the existing bounded receipt owner.
 
@@ -349,7 +350,7 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future implementation spans the Electron app facade, Core lifecycle coordinator and existing macOS native quit adapter. Do not
 rewrite GH531, invent another transport, alter deadlines or edit scoped unpublished work.
 
-This specification owns GH-451. The grouped draft PR contains six specifications, three engineering notes and seventeen fixture, evidence and regression-test files. No production runtime changes.
+GH451 owns this spec. The draft PR contains six specifications, three notes and seventeen fixture/evidence/regression files. No runtime changes.
 Shared policies, architecture, generated schemas and unrelated work remain with their existing owners.
 
 ## 6. Tasks
@@ -443,8 +444,10 @@ Approve or reject the proposed synchronous D2 preflight and bounded explicit-cal
 Preserve veto, exception and coalescing semantics. Preserve the automatic last-window refusal.
 
 ### Q-2: Reversible active-quitting amendment
-Selected on the GH-451 side: generation-scoped reversible suppression before sweep, reset on matched veto, distinct from
-terminal reserve. KEL-96 must adopt the corresponding owner amendment. The native mechanism is a separate later gate.
+Selected on the GH451 side: generation-scoped reversible suppression before sweep, separate from terminal reserve.
+Reset on matched ReplyApplied Veto or confirmed nonterminal settlement of that attempt.
+Unknown alone does not reset suppression. Retain custody.
+Retirement clears only its own role's suppression. KEL-96 adoption and native qualification remain separate gates.
 
 ### Q-3: Lifecycle payload and role-loss disposition
 Selected on the GH-451 side: one unresolved exact effect, ordered same-link Status and explicit receipt-consumption proof. The selection includes bounded fail-closed retention and API/facade convergence in section 4.3. IPC owners approve negotiation, single lifecycle
@@ -481,5 +484,4 @@ It observed modal service, native cancellation, same-window retention, pre-reply
 GH443/KEL-96 must adopt the actual mechanism. See the [selected native proposal](gh1404-macos-native-termination-amendment.md).
 Product resource custody, application decision and installed acceptance remain unproved. No native activation is authorized.
 
-Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
-acceptance gap, not evidence of a completed feature.
+Independent review must refute or fix findings on the published revision. Unrun platform qualification remains open.
