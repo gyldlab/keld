@@ -11,25 +11,25 @@ use std::process::{Child, ExitStatus, Output};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-/// Look for one exact, nonsecret marker in a bounded tail of the actual CLI
-/// redirect. Never print the file's untrusted paths, credentials, or log text.
-fn cli_tail_contains_marker(path: &Path, marker: &[u8]) -> bool {
-    let Ok(mut file) = fs::File::open(path) else {
-        return false;
-    };
-    let Ok(length) = file.metadata().map(|metadata| metadata.len()) else {
-        return false;
-    };
-    if file
-        .seek(SeekFrom::Start(length.saturating_sub(64 * 1024)))
-        .is_err()
-    {
-        return false;
-    }
+const CLI_TAIL_LIMIT: u64 = 64 * 1024;
+
+/// Take one bounded snapshot of the actual CLI redirect. Never print the
+/// file's untrusted paths, credentials, or log text.
+fn read_cli_tail(path: &Path) -> Option<Vec<u8>> {
+    let mut file = fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(CLI_TAIL_LIMIT)))
+        .ok()?;
     let mut tail = Vec::new();
-    if file.take(64 * 1024).read_to_end(&mut tail).is_err() {
-        return false;
-    }
+    file.take(CLI_TAIL_LIMIT).read_to_end(&mut tail).ok()?;
+    Some(tail)
+}
+
+fn cli_tail_contains_marker(path: &Path, marker: &[u8]) -> bool {
+    read_cli_tail(path).is_some_and(|tail| tail_contains_marker(&tail, marker))
+}
+
+fn tail_contains_marker(tail: &[u8], marker: &[u8]) -> bool {
     // The real line can appear in a quoted wrapper, but a longer name such
     // as KELD_KEL89_PUBLIC_QUIT_REQUEST_FORGED is not the same event. Count
     // only an independent token, never an attacker-controlled prefix match.
@@ -41,6 +41,52 @@ fn cli_tail_contains_marker(path: &Path, marker: &[u8]) -> bool {
                 .get(at + marker.len())
                 .is_none_or(|byte| boundary(*byte))
     })
+}
+
+/// Textual debug phases are supplementary. They are readable from the exact
+/// opt-in CLI redirect, but are not authenticated events or OS liveness proof.
+pub(super) fn observed_wv_tail_text_stage(path: &Path) -> &'static str {
+    read_cli_tail(path).map_or("no_text_phase", |tail| wv_tail_text_stage(&tail))
+}
+
+fn wv_tail_text_stage(tail: &[u8]) -> &'static str {
+    // The bridge join follows both owner outcomes. It cannot hide an
+    // explicit failure to prove main-owner drain in the same snapshot.
+    for (marker, stage) in [
+        (
+            b"KELD_KEL89_WV_TAIL_STAGE stage=main_owner_unproved".as_slice(),
+            "main_owner_unproved",
+        ),
+        (
+            b"KELD_KEL89_WV_TAIL_STAGE stage=profile_shutdown_returned".as_slice(),
+            "profile_shutdown_returned",
+        ),
+        (
+            b"KELD_KEL89_WV_TAIL_STAGE stage=wake_bridges_joined".as_slice(),
+            "wake_bridges_joined",
+        ),
+        (
+            b"KELD_KEL89_WV_TAIL_STAGE stage=main_owner_drained".as_slice(),
+            "main_owner_drained",
+        ),
+        (
+            b"KELD_KEL89_WV_TAIL_STAGE stage=loop_returned".as_slice(),
+            "loop_returned",
+        ),
+        (
+            b"KELD_KEL89_WV_TAIL_STAGE stage=terminal_intent_seen".as_slice(),
+            "terminal_intent_seen",
+        ),
+        (
+            b"KELD_KEL89_WV_TAIL_STAGE stage=wake_bridge_quit_received".as_slice(),
+            "wake_bridge_quit_received",
+        ),
+    ] {
+        if tail_contains_marker(tail, marker) {
+            return stage;
+        }
+    }
+    "no_text_phase"
 }
 
 // A prearmed kernel watcher observes only the exact originally registered
@@ -197,15 +243,21 @@ pub(super) fn wait_for_auth_cli_quit(
             // captured stderr_bytes=0 is not a Bun/Host logging observation.
             // Never echo any contents, private paths, endpoints or tokens.
             let marker = b"KELD_KEL89_PUBLIC_QUIT_REQUEST";
-            let cli_quit_marker_seen =
-                cli_tail_contains_marker(&project.join("cli.stderr"), marker)
-                    || cli_tail_contains_marker(&project.join("cli.stdout"), marker);
+            let stderr_tail = read_cli_tail(&project.join("cli.stderr"));
+            let cli_quit_marker_seen = stderr_tail
+                .as_deref()
+                .is_some_and(|tail| tail_contains_marker(tail, marker))
+                || cli_tail_contains_marker(&project.join("cli.stdout"), marker);
+            let wv_tail_stage = stderr_tail
+                .as_deref()
+                .map_or("no_text_phase", wv_tail_text_stage);
             let _ = writeln!(
                 std::io::stderr().lock(),
-                "KELD_KEL89_QUIT_BOUNDARY case={} http_quit_stage={} cli_quit_marker_seen={} post_cli_cleanup_host_pid_visible={} post_cli_cleanup_guardian_pid_visible={} post_cli_cleanup_bun_pid_visible={} post_cli_cleanup_descendant_pid_visible={}",
+                "KELD_KEL89_QUIT_BOUNDARY case={} http_quit_stage={} cli_quit_marker_seen={} wv_tail_text_stage={} post_cli_cleanup_host_pid_visible={} post_cli_cleanup_guardian_pid_visible={} post_cli_cleanup_bun_pid_visible={} post_cli_cleanup_descendant_pid_visible={}",
                 case.name,
                 observation.quit_progress.load(Ordering::Acquire),
                 cli_quit_marker_seen,
+                wv_tail_stage,
                 process_exists(family[0]),
                 process_exists(family[1]),
                 process_exists(family[2]),
@@ -221,7 +273,7 @@ mod tests {
     use super::{
         ExitPhase, classify_original_kernel_read, cli_tail_contains_marker,
         resample_original_kernel_exit, retain_original_kernel_sample, safe_post_reply_label,
-        safe_quit_http_label, sample_original_kernel_exit,
+        safe_quit_http_label, sample_original_kernel_exit, wv_tail_text_stage,
     };
     use crate::support::PROCESS_DEADLINE;
     use crate::support::process::ProcessExitObserver;
@@ -359,6 +411,24 @@ mod tests {
         assert_eq!(
             child.0.wait().expect("reap exact owned shell").code(),
             Some(23)
+        );
+    }
+
+    #[test]
+    fn wv_tail_diagnostic_keeps_explicit_unproved_owner_visible() {
+        let tail = b"KELD_KEL89_WV_TAIL_STAGE stage=main_owner_unproved\n\
+                     KELD_KEL89_WV_TAIL_STAGE stage=wake_bridges_joined\n";
+        assert_eq!(wv_tail_text_stage(tail), "main_owner_unproved");
+        assert_eq!(
+            wv_tail_text_stage(
+                b"KELD_KEL89_WV_TAIL_STAGE stage=main_owner_drained\n\
+                  KELD_KEL89_WV_TAIL_STAGE stage=profile_shutdown_returned\n"
+            ),
+            "profile_shutdown_returned"
+        );
+        assert_eq!(
+            wv_tail_text_stage(b"KELD_KEL89_WV_TAIL_STAGE stage=main_owner_unproved_suffix\n"),
+            "no_text_phase"
         );
     }
 

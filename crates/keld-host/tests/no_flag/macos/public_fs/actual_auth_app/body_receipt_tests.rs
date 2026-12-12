@@ -1,6 +1,6 @@
 //! Separately selectable KEL89 Bun Quit receipt tests. The default macOS suite
 //! includes them; they do not arm a receipt in the original four-case test.
-use super::quit_diagnostics::initial_bun_body_stage;
+use super::quit_diagnostics::{initial_bun_body_stage, observed_wv_tail_text_stage};
 use super::{
     AUTH_QUIT_RECEIPT_ANCHOR, AuthReceipts, CASES, QuitBodyReceipt, SmokeResult, require,
     run_case_with_body_receipt, with_auth_quit_body_receipt, with_auth_quit_reply_receipt,
@@ -144,7 +144,7 @@ fn actual_default_deny_observes_bun_quit_reply_and_original_kernel_exits() -> Sm
     let census = super::compile_native_window_census(owned.path());
     let mut body_receipt = QuitBodyReceipt::arm();
     let mut reply_receipt = QuitBodyReceipt::arm();
-    let _ = run_case_with_body_receipt(
+    let report = run_case_with_body_receipt(
         owned.path(),
         repo,
         &cli,
@@ -156,6 +156,18 @@ fn actual_default_deny_observes_bun_quit_reply_and_original_kernel_exits() -> Sm
             post_reply: Some(&mut reply_receipt),
         },
     )?;
+    // The real receipt/cleanup checks above run in both profiles. Only the
+    // supplementary diagnostic text is deliberately absent in release builds.
+    if cfg!(debug_assertions) {
+        let project = report["project"]
+            .as_str()
+            .ok_or("missing owned opt-in project path")?;
+        require(
+            observed_wv_tail_text_stage(&Path::new(project).join("cli.stderr"))
+                == "profile_shutdown_returned",
+            "successful opt-in stock Host did not emit the fixed WebView tail text phase",
+        )?;
+    }
     Ok(())
 }
 

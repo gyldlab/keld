@@ -684,13 +684,48 @@ fn verify_auth_product_quit_cleanup(
     Ok(exits)
 }
 
+const WV_TAIL_WITNESS_ENV: &str = "KELD_KEL89_WV_TAIL_WITNESS";
+
+fn configure_auth_cli_wv_tail(command: &mut Command, emit_wv_tail: bool) {
+    command.env_remove(WV_TAIL_WITNESS_ENV);
+    if emit_wv_tail {
+        command.env(WV_TAIL_WITNESS_ENV, "1");
+    }
+}
+
+#[test]
+fn ordinary_auth_cli_explicitly_clears_the_wv_tail_witness() {
+    let mut command = Command::new("unused-test-command");
+    command.env(WV_TAIL_WITNESS_ENV, "1");
+    configure_auth_cli_wv_tail(&mut command, false);
+    assert_eq!(
+        command
+            .get_envs()
+            .find(|(key, _)| *key == WV_TAIL_WITNESS_ENV)
+            .map(|(_, value)| value),
+        Some(None)
+    );
+    configure_auth_cli_wv_tail(&mut command, true);
+    assert_eq!(
+        command
+            .get_envs()
+            .find(|(key, _)| *key == WV_TAIL_WITNESS_ENV)
+            .map(|(_, value)| value),
+        Some(Some(std::ffi::OsStr::new("1")))
+    );
+}
+
+/// Keep original public CLI arguments and owned file handles together.
+/// The extra fixed-name diagnostic is opt-in only, with no OS authority.
 fn spawn_auth_cli(
     cli: &Path,
     project: &Path,
     stdout: fs::File,
     stderr: fs::File,
+    emit_wv_tail: bool,
 ) -> std::io::Result<std::process::Child> {
-    Command::new(cli)
+    let mut command = Command::new(cli);
+    command
         .arg("dev")
         .current_dir(project)
         .env_remove("KELD_APP_LINK")
@@ -698,8 +733,9 @@ fn spawn_auth_cli(
         .env_remove("KELD_INTERNAL_MACOS_GUARDIAN_REGISTRATION")
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .spawn()
+        .stderr(Stdio::from(stderr));
+    configure_auth_cli_wv_tail(&mut command, emit_wv_tail);
+    command.spawn()
 }
 
 fn run_case_with_body_receipt(
@@ -731,7 +767,13 @@ fn run_case_with_body_receipt(
         &project.root,
         &json!({"status":"starting-cli", "case":case.name}),
     )?;
-    let cli_child = spawn_auth_cli(cli, &project.root, stdout, stderr)?;
+    let cli_child = spawn_auth_cli(
+        cli,
+        &project.root,
+        stdout,
+        stderr,
+        post_reply_receipt.is_some(),
+    )?;
     let cli_pid = cli_child.id();
     let mut cleanup = ShippingLaunchCleanup::new(cli_child);
     write_launch_status(
