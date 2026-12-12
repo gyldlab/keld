@@ -35,9 +35,9 @@ separate. GH563 owns the menu adapter.
 - [KEL-96 conditional lifecycle amendment, merged draft #1603](https://github.com/gyldlab/keld/blob/57a2c9c6fac401a29ec50eefba82eef21530334f/docs/specs/kel96-gh451-quit-order-amendment.md). Merging that draft did not adopt its contract.
 - [Current IPC negotiation and receipt-consumption proposal](../engineering/gh451-conditional-quit-ipc-amendment.md). Joint adoption remains pending.
 
-Verified baseline: Current main app.quit returns a Promise and refuses live windows with KELD-COMPAT-012. It does not implement
-this full transaction. The public D2 comment approves a narrower local preflight. It is not proof of full native, multiwindow or
-Dock behavior.
+Verified baseline: Current main app.quit returns a Promise and refuses live windows with KELD-COMPAT-012.
+The current facade does not implement the cancelable D2 local preflight or this full transaction.
+The public D2 comment approves the scoped preflight contract. It is not proof of landed code or full native, multiwindow or Dock behavior.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary. Selected GH-451 semantics do not authorize joint contract, schema or permission changes.
@@ -250,8 +250,8 @@ creation order and native receipts so a future backend can reproduce or explicit
 ### 4.3 Return contract and recovery
 
 Retain the approved scoped D2 nonblocking Promise<void> interface. Its public nonterminal handoff settlement and the private
-active attempt / authoritative terminal outcome are separate. Preserve existing before-quit veto/throw and same-Promise
-coalescing, including reentry while the real attempt remains active after the public Promise settles. Do not await native
+active attempt / authoritative terminal outcome are separate. Preserve the approved D2 veto, exception and same-Promise
+coalescing requirements, including reentry while the real attempt remains active after the public Promise settles. Do not await native
 close/Save from a callback that must itself finish. Matched Veto resets eligibility. Already selected sweep requests finish.
 Under the proposed GH563 Q-1 contract, a delayed native menu repeat retains its original attempt disposition.
 It cannot initiate a fresh transaction after veto. A distinct eligible user request may start a fresh attempt.
@@ -260,8 +260,9 @@ After owner approval, the qualified conditional path replaces the baseline live-
 The conditional path still requires Ready and the exact Q-3 binding. An unbound selected role does not start the sweep.
 Merged draft #1603 AC-7 retains unavailable Quit before Bound. Its automatic last-window intent never waits for Bind.
 Q-1 and Q-3 propose a separate refinement for an explicit call after Ready during in-flight Bind.
-If adopted, run the existing D2 local before-quit preflight synchronously on the initiating call.
-Preserve its veto and listener-exception cancellation. A canceled preflight leaves no pending intent.
+If adopted, require synchronous D2 local before-quit preflight on the initiating call.
+This required preflight is not implemented in the current facade.
+A listener veto or thrown exception must cancel Quit before creating any pending intent.
 Coalesce nested and repeated calls into the same Promise while that preflight or its pending intent remains active.
 Preserve one pending intent only after successful preflight. Local preflight does not admit conditional Host work.
 Do not emit before-quit again when Bind settles. Require completed preflight and qualified Bind before admission.
