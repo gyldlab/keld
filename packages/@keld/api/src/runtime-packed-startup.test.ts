@@ -710,6 +710,7 @@ test("single-graph entry boots the installed API before user code on one Host li
     const packed = Bun.spawnSync([process.execPath, producer, stage], {
       stdout: "pipe",
       stderr: "pipe",
+      timeout: 15_000,
     });
     expect(
       packed.exitCode,
@@ -734,7 +735,7 @@ test("single-graph entry boots the installed API before user code on one Host li
           "-C",
           `node_modules/@keld/${name}`,
         ],
-        { cwd: stage, stdout: "pipe", stderr: "pipe" },
+        { cwd: stage, stdout: "pipe", stderr: "pipe", timeout: 3_000 },
       );
       expect(extracted.exitCode, extracted.stderr.toString()).toBe(0);
     }
