@@ -13,16 +13,45 @@ use std::time::Instant;
 // The owner already has a Quit deadline. Wait only until that same instant;
 // a buffered timely response is still valid when sampled after CLI exit.
 fn wait_for_quit_get_receipt(receipts: &mpsc::Receiver<Instant>, deadline: Instant) -> bool {
+    wait_for_quit_get_receipt_with_clock(receipts, deadline, Instant::now)
+}
+
+fn wait_for_quit_get_receipt_with_clock(
+    receipts: &mpsc::Receiver<Instant>,
+    deadline: Instant,
+    now: impl FnOnce() -> Instant,
+) -> bool {
     match receipts.try_recv() {
-        Ok(written_at) => written_at <= deadline,
-        Err(mpsc::TryRecvError::Empty) => {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            !remaining.is_zero()
-                && receipts
-                    .recv_timeout(remaining)
-                    .is_ok_and(|written_at| written_at <= deadline)
-        }
-        Err(mpsc::TryRecvError::Disconnected) => false,
+        Ok(written_at) => return written_at <= deadline,
+        Err(mpsc::TryRecvError::Disconnected) => return false,
+        Err(mpsc::TryRecvError::Empty) => {}
+    }
+    let remaining = deadline.saturating_duration_since(now());
+    if !remaining.is_zero()
+        && let Ok(written_at) = receipts.recv_timeout(remaining)
+    {
+        return written_at <= deadline;
+    }
+    // The observer can publish between the empty read and the clock sample,
+    // or at timeout. Drain once without waiting or moving the cutoff.
+    receipts
+        .try_recv()
+        .is_ok_and(|written_at| written_at <= deadline)
+}
+
+#[test]
+fn quit_get_receipt_queued_after_empty_read_uses_the_original_cutoff() {
+    use std::time::Duration;
+
+    let cutoff = Instant::now();
+    let later = cutoff + Duration::from_millis(1);
+    for (written_at, expected) in [(cutoff, true), (later, false)] {
+        let (send, receipts) = mpsc::sync_channel(1);
+        let accepted = wait_for_quit_get_receipt_with_clock(&receipts, cutoff, || {
+            send.try_send(written_at).expect("queued after empty read");
+            later
+        });
+        assert_eq!(accepted, expected);
     }
 }
 
