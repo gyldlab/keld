@@ -321,7 +321,7 @@ mod native_bun_reply_tests {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
-                .contains("if (await quit.text() !== \"quit\") throw"),
+                .contains("if ((await quit.text()) !== \"quit\") throw"),
             "real Bun body validation must remain before native receipt"
         );
         let after_function = source

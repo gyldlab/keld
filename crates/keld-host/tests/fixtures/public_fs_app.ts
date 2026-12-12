@@ -9,7 +9,8 @@ const content = new Uint8Array(__CONTENT__);
 const automaticComponent = __AUTOMATIC_COMPONENT__;
 const retireAfterQuit = __RETIRE_AFTER_QUIT__;
 // Test-owned local socket capability, never shipping app authority.
-const quitBodyReceipt: { port: number; nonce: string } | null = __QUIT_BODY_RECEIPT__;
+const quitBodyReceipt: { port: number; nonce: string } | null =
+  __QUIT_BODY_RECEIPT__;
 type DescendantQuitInputs = {
   python: string;
   helper: string;
@@ -394,19 +395,25 @@ if (automaticComponent) {
 // KELD_QUIT_BODY_FUNCTION_BEGIN
 type QuitBodyReceiptInput = { port: number; nonce: string };
 async function acceptActualQuitBody(
-  quit: Response, receipt: QuitBodyReceiptInput | null,
+  quit: Response,
+  receipt: QuitBodyReceiptInput | null,
 ): Promise<void> {
   if (!quit.ok) throw new Error("invalid sample quit command");
   console.error("KELD_KEL140_QUIT_HTTP_HEADERS_OK");
-  if (await quit.text() !== "quit") throw new Error("invalid sample quit command");
+  if ((await quit.text()) !== "quit")
+    throw new Error("invalid sample quit command");
   console.error("KELD_KEL140_QUIT_HTTP_BODY_OK");
   // Only the selected native acceptance fixture has this one-use capability.
   // It reaches an independent native socket AFTER the real HTTP body check
   // and BEFORE the KIPC lifecycle Quit call.
   if (receipt !== null) {
-    const witness = await fetch("http://127.0.0.1:" + receipt.port +
-      "/keld-body-verified/" + receipt.nonce);
-    if (!witness.ok || await witness.text() !== "ack") {
+    const witness = await fetch(
+      "http://127.0.0.1:" +
+        receipt.port +
+        "/keld-body-verified/" +
+        receipt.nonce,
+    );
+    if (!witness.ok || (await witness.text()) !== "ack") {
       throw new Error("native Quit body receipt was not acknowledged");
     }
   }
