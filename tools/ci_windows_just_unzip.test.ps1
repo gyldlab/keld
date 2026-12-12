@@ -40,19 +40,14 @@ function Run-Case([string]$Name,[string]$Mutation,[bool]$Success) {
         Require (@(Get-ChildItem -LiteralPath $case -Force).Count -eq 3) 'Extractor wrote unrelated archive members'
     } else {
         Require ($exit -ne 0) "Invalid archive accepted: $Name"
-        # PowerShell may wrap rendered errors in long runner paths. Keep the
-        # specific Open/CreateNew refusal, not the formatter-dependent path.
-        $expectedFragments = switch -CaseSensitive ($Mutation) {
+        $expectedDiagnostic = switch -CaseSensitive ($Mutation) {
             'tampered' { 'Pinned SHA256 mismatch' }
             'truncated' { 'Unexpected file kind or size' }
-            'occupied' { 'Exception calling "Open" with "4" argument(s)'; 'already exists.' }
-            'symlink' { 'Exception calling "Open" with "4" argument(s)'; 'already exists.' }
+            'occupied' { "Exception calling `"Open`" with `"4`" argument(s): `"The file '$output' already exists.`"" }
+            'symlink' { "Exception calling `"Open`" with `"4`" argument(s): `"The file '$output' already exists.`"" }
             default { throw "Unknown negative control: $Mutation" }
         }
-        $diagnostic = [regex]::Replace(($log -join ' '), '\s+', ' ')
-        foreach ($fragment in @($expectedFragments)) {
-            Require ($diagnostic.Contains($fragment)) "Wrong rejection diagnostic for ${Name}: $log"
-        }
+        Require (($log -join "`n").Contains($expectedDiagnostic)) "Wrong rejection diagnostic for ${Name}: $log"
         if ($Mutation -ceq 'occupied') { Require ([IO.File]::ReadAllText($output) -ceq 'preserve sentinel') 'Existing output modified' }
         elseif ($Mutation -ceq 'symlink') { Require ([IO.File]::ReadAllText($sentinel) -ceq 'outside sentinel') 'Symlink target modified' }
         else { Require (-not (Test-Path -LiteralPath $output)) 'Invalid input created an executable' }
