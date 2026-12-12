@@ -826,6 +826,8 @@ mod rendered {
     pub(super) struct Line {
         column: usize,
         kind: Kind,
+        /// A soft wrap stays in the same paragraph, unlike a new list item or table row.
+        pub(super) previous_in_paragraph: Option<usize>,
     }
 
     impl Line {
@@ -929,6 +931,7 @@ mod rendered {
                 lines.push(Line {
                     column: indent(line),
                     kind,
+                    previous_in_paragraph: None,
                 });
             }
             let unclosed_fence = lexer.fence.as_ref().map(|fence| fence.line);
@@ -955,6 +958,12 @@ mod rendered {
                         });
                     }
                     _ => render_lines(&paragraph.lines, paragraph.quoted, &refs, &mut lines),
+                }
+            }
+            // A hard break separates references even inside one paragraph.
+            for (source, next) in text.lines().zip(lines.iter_mut().skip(1)) {
+                if source.ends_with("  ") || source.ends_with('\\') {
+                    next.previous_in_paragraph = None;
                 }
             }
             let mut quoted_headings = Vec::new();
@@ -1942,7 +1951,10 @@ mod rendered {
         let table = table_start(source);
         let (text, rows) = source.split_at(table.unwrap_or(source.len()));
         let rendered = render(&joined_lines(text), refs);
+        let mut previous = None;
         for (line, shown) in text.iter().zip(rendered) {
+            lines[line.index].previous_in_paragraph = previous;
+            previous = Some(line.index);
             let role = if quoted {
                 Role::Quoted
             } else if line.origin == Origin::Item {
@@ -3015,10 +3027,14 @@ fn is_tracker_word(word: &str) -> bool {
     digits.is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn foreign_prefix(before: &str) -> bool {
-    if !before.ends_with(char::is_whitespace) {
+fn foreign_prefix(before: &str, previous: &str) -> bool {
+    let before = if before.is_empty() {
+        previous
+    } else if before.ends_with(char::is_whitespace) {
+        before
+    } else {
         return false;
-    }
+    };
     let word = before
         .trim_end()
         .rsplit(char::is_whitespace)
@@ -3030,7 +3046,7 @@ fn foreign_prefix(before: &str) -> bool {
 }
 
 /// Every stable-ID token in rendered text. URLs are not prose.
-fn id_tokens(line: &str) -> Vec<IdToken> {
+fn id_tokens(line: &str, previous: &str) -> Vec<IdToken> {
     let mut tokens = Vec::new();
     let mut word_start = 0;
     let bytes = line.as_bytes();
@@ -3047,7 +3063,7 @@ fn id_tokens(line: &str) -> Vec<IdToken> {
                         kind,
                         number,
                         legacy_form: false,
-                        foreign: foreign_prefix(&line[..at]),
+                        foreign: foreign_prefix(&line[..at], previous),
                     });
                 } else if let Some(digits) = rest.strip_prefix("AC") {
                     let width = digits.bytes().take_while(u8::is_ascii_digit).count();
@@ -3057,7 +3073,7 @@ fn id_tokens(line: &str) -> Vec<IdToken> {
                             kind: "AC",
                             number: canonical_id_number(&digits[..width]),
                             legacy_form: true,
-                            foreign: foreign_prefix(&line[..at]),
+                            foreign: foreign_prefix(&line[..at], previous),
                         });
                     }
                 }
@@ -3205,6 +3221,7 @@ fn check_links(root: &Path, doc: &Doc, symlinks: &BTreeSet<String>, report: &mut
             continue;
         }
         let (path, fragment) = target.split_once('#').unwrap_or((target, ""));
+        let path = path.split_once('?').map_or(path, |(path, _)| path);
         let (path, fragment) = (percent_decoded(path), percent_decoded(fragment));
         let resolved = if path.is_empty() {
             Some(doc.rel.clone())
@@ -3625,9 +3642,9 @@ fn check_part_header(doc: &Doc, report: &mut Report) {
         .enumerate()
         .filter(|(_, line)| !line.is_blank());
     let first = doc.headings().first();
-    let title = lines
-        .next()
-        .is_some_and(|(at, _)| first.is_some_and(|top| top.index == at && top.level == 1));
+    let title = lines.next().is_some_and(|(at, _)| {
+        first.is_some_and(|top| top.index == at && top.level == 1 && !top.text().is_empty())
+    });
     let backlink = lines
         .next()
         .and_then(|(_, line)| line.field())
@@ -4014,17 +4031,22 @@ fn check_references(
             {
                 None
             } else {
-                line.prose().map(|line| (index, line.text.as_str()))
+                let text = &line.prose()?.text;
+                let previous = line
+                    .previous_in_paragraph
+                    .and_then(|at| doc.line(at).prose())
+                    .map_or("", |inline| inline.text.as_str());
+                Some((index, text.as_str(), previous))
             }
         });
         let dependencies = fields.iter().flat_map(|field| {
             field
                 .statements
                 .iter()
-                .map(move |statement| (field.line, statement.as_str()))
+                .map(move |statement| (field.line, statement.as_str(), ""))
         });
-        for (index, text) in prose.chain(dependencies) {
-            for token in id_tokens(text) {
+        for (index, text, previous) in prose.chain(dependencies) {
+            for token in id_tokens(text, previous) {
                 if token.foreign {
                     continue;
                 }
