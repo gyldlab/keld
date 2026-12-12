@@ -196,6 +196,7 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 ### T-1: Approve the exact terminal-code and conformance contracts
 - **Blocked by:** B-1, B-2
 - [ ] Approve the KEL-96, supervisor and CLI terminal-code amendment.
+- [ ] Record the independent architecture review evidence required by the GH523 owner before implementation admission.
 - [ ] Record pinned source-backed conformance cells and the ready/early branch split.
 
 ### T-2: Commit one authenticated intentional-exit decision
@@ -243,6 +244,8 @@ Documentation checks in the migration cannot qualify any OS behavior.
 ## 8. Review gates triggered
 
 Public API, wire protocol and lifecycle/CLI owner approval. Architecture amendment required before implementation.
+The [GH523 owner requirement](https://github.com/gyldlab/keld/issues/523) also requires independent architecture review evidence.
+Record that evidence before implementation admission.
 Joint GH-451/GH-523/KEL-96/FS approval must cover the shared terminal winner, receipt, drain and status rule in section 4.1.
 The user-delegated GH-451 choice does not approve the remaining GH-523 API, code range, wire or CLI contracts.
 
@@ -271,7 +274,7 @@ Use the existing lifecycle family. Allocate one generated schema entry and appro
 - **Status:** open
 - **Owner:** @0monish (GH-523 draft owner), coordinating KEL-75 and KEL-96 lifecycle owners.
 - **Impact:** T-1 cannot authorize new exit semantics or relabel unexpected role death without a named owner decision.
-- **Check:** Read the approved, pinned supervisor and KEL-96 intentional-exit amendment for both early and ready cases. Check the shared owed-FS-reply and lease drain before reservation. Check exact losing-attempt custody.
+- **Check:** Read the approved, pinned supervisor and KEL-96 intentional-exit amendment for both early and ready cases. Verify the required independent architecture review evidence. Check the shared owed-FS-reply and lease drain before reservation. Check exact losing-attempt custody.
 
 ### B-2: Code range, generated schema and CLI status mapping require approval
 - **Status:** open
