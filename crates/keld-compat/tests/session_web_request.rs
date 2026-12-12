@@ -36,12 +36,15 @@ impl Drop for ProbeOwner {
 static NEXT_PROBE_DIR: AtomicU64 = AtomicU64::new(0);
 
 fn allocate_probe_owner(nonce: u128) -> ProbeOwner {
+    allocate_probe_owner_in(&std::env::temp_dir(), nonce, &NEXT_PROBE_DIR)
+}
+
+fn allocate_probe_owner_in(temp_dir: &Path, nonce: u128, next: &AtomicU64) -> ProbeOwner {
     let pid = std::process::id();
-    let temp_dir = std::env::temp_dir();
 
     for _ in 0..32 {
         // Threads can observe the same wall-clock tick; add a shared sequence.
-        let sequence = NEXT_PROBE_DIR.fetch_add(1, Ordering::Relaxed);
+        let sequence = next.fetch_add(1, Ordering::Relaxed);
         let root = temp_dir.join(format!("gh470-{pid}-{nonce}-{sequence}"));
         match std::fs::create_dir(&root) {
             Ok(()) => return ProbeOwner { root, child: None },
@@ -120,6 +123,31 @@ fn probe_output_roots_are_distinct_at_the_same_clock_tick() {
     let second_root = second.root.clone();
     drop(second);
     assert!(!second_root.exists());
+}
+
+#[test]
+fn occupied_probe_output_root_is_preserved_on_retry() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let scratch = allocate_probe_owner(nonce);
+    let pid = std::process::id();
+    let occupied = scratch.root.join(format!("gh470-{pid}-{nonce}-0"));
+    std::fs::create_dir(&occupied).expect("occupy first candidate");
+    let sentinel = occupied.join("retained");
+    std::fs::write(&sentinel, b"first candidate").expect("write sentinel");
+
+    let next = AtomicU64::new(0);
+    let owner = allocate_probe_owner_in(&scratch.root, nonce, &next);
+    let allocated = scratch.root.join(format!("gh470-{pid}-{nonce}-1"));
+    assert_eq!(owner.root, allocated);
+    drop(owner);
+    assert!(!allocated.exists());
+    assert_eq!(
+        std::fs::read(&sentinel).expect("occupied candidate remains"),
+        b"first candidate"
+    );
 }
 
 #[test]
