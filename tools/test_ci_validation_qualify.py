@@ -1,0 +1,712 @@
+"""Independent Git and native-report fixtures for qualification comparisons."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import xml.etree.ElementTree as ET
+
+import ci_validation_qualify as qualify
+import ci_validation_receipt as outcomes
+import ci_validation_run as native
+
+
+def repository_git_environment_names(root):
+    return subprocess.check_output(
+        ["git", "rev-parse", "--local-env-vars"], cwd=root, text=True
+    ).splitlines()
+
+
+class QualificationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="keld-tia-qualification-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        # Git hooks can export repository-local variables. Keep every Git
+        # subprocess in this fixture, including calls by the tested code,
+        # independent of the caller's repository and restore on cleanup.
+        self.enterContext(mock.patch.dict(os.environ))
+        for name in repository_git_environment_names(self.root):
+            os.environ.pop(name, None)
+        os.environ.update({
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+        })
+        self.git("init", "-q", "--object-format=sha1")
+        self.git("config", "maintenance.auto", "false")
+        self.git("config", "user.name", "ordinary fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.identity = self.commit("initial")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
+
+    def commit(self, content):
+        (self.root / "README.md").write_text(content, encoding="utf-8")
+        self.git("add", "README.md")
+        self.git("commit", "-qm", content)
+        return {"commit": self.git("rev-parse", "HEAD"),
+                "committed_tree": self.git("rev-parse", "HEAD^{tree}"), "dirty": False}
+
+    def bundle(self, label, *, lib=False, case="alpha", identity=None, platform="linux",
+               serial=False, specs=None, target_args=None, allow_empty=False):
+        directory = self.root / label
+        directory.mkdir()
+        if specs is None:
+            specs = [("fixture", "fixture", "lib", case)]
+            if not lib:
+                specs.append(("fixture::extra", "extra", "test", "beta"))
+        if target_args is None:
+            target_args = ["--lib"] if lib else []
+        inventory = {"rust-build-meta": {}, "test-count": len(specs), "rust-suites": {}}
+        junit = ET.Element("testsuites", tests=str(len(specs)), errors="0", failures="0")
+        for binary, name, kind, test in specs:
+            inventory["rust-suites"][binary] = {
+                "binary-id": binary, "binary-name": name, "package-name": "fixture",
+                "package-id": "fixture-id", "kind": kind, "build-platform": "target",
+                "status": "listed", "testcases": {test: {
+                    "kind": "test", "ignored": False, "filter-match": {"status": "matches"}}}}
+            suite = ET.SubElement(junit, "testsuite", name=binary, tests="1", errors="0", failures="0")
+            ET.SubElement(suite, "testcase", name=test, classname=binary)
+        (directory / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
+        (directory / "junit.xml").write_bytes(ET.tostring(junit))
+        (directory / "reporting.toml").write_text("fixture", encoding="utf-8")
+        args = ["--profile", "ci", "--tool-config-file", "keld-ci:" + str(directory / "reporting.toml"),
+                "--locked", "-p", "fixture", *target_args]
+        invocation = {
+            "candidate": identity or self.identity, "platform": {"os": platform},
+            "nextest": "fixture-version", "rustc": "fixture-version", "python": "fixture-version",
+            "profile": "ci", "adapter_sha256": {}, "allow_empty": allow_empty,
+            "list_command": ["cargo", "nextest", "list", *args, "--message-format", "json"],
+            "run_command": ["cargo", "nextest", "run", *args,
+                            *(["--test-threads", "1", "--retries", "0", "--status-level", "pass"]
+                              if serial else []),
+                            "--no-tests=pass" if allow_empty else "--no-tests=fail"],
+        }
+        receipt = {"schema": native.SCHEMA, "invocation": invocation, "native_exit_code": 0,
+                   "outcomes": outcomes.reconcile(inventory, ET.tostring(junit), 0,
+                                                  allow_empty=allow_empty),
+                   "artifacts": {name: native.digest(directory / name)
+                                 for name in ("inventory.json", "junit.xml", "reporting.toml")},
+                   "seconds": {}, "reuse": {"admissible": False}}
+        native.write_json(directory / "receipt.json", receipt)
+        return directory
+
+    def test_specific_target_observation_matches_native_suite(self):
+        for label, arguments, suite in (
+                ("library", ["--lib"], ("fixture", "renamed_lib", "lib", "alpha")),
+                ("test", ["--test", "extra"], ("fixture::extra", "extra", "test", "beta"))):
+            with self.subTest(label=label):
+                directory = self.bundle(label, specs=[suite], target_args=arguments)
+                observed = qualify.observation(self.root, directory)
+                self.assertEqual(observed["inventory"]["suites"], {(suite[0], suite[2], suite[1])})
+
+    def test_explicit_zero_suite_whole_package_is_advisory(self):
+        directory = self.bundle("empty", specs=[], allow_empty=True)
+        observed = qualify.observation(self.root, directory)
+        self.assertEqual(observed["inventory"], {"suites": set(), "selected": set(), "ignored": set()})
+        self.assertEqual(observed["receipt"]["outcomes"]["counts"]["passed"], 0)
+        comparison = qualify.input_comparison(self.root, directory, directory)
+        self.assertFalse(comparison["required_check_authority"])
+        self.assertFalse(comparison["reuse"]["admissible"])
+
+    def test_ordinary_observation_verifies_the_same_receipt_snapshot(self):
+        directory = self.bundle("same-snapshot")
+        receipt_path = directory / "receipt.json"
+        expected_receipt = qualify.read_json(receipt_path)
+        original = Path.read_bytes
+        reads = []
+
+        def counted(path):
+            if path == receipt_path:
+                reads.append(path)
+            return original(path)
+
+        with mock.patch.object(Path, "read_bytes", counted):
+            result = qualify.observation(self.root, directory)
+        self.assertEqual(reads, [receipt_path])
+        self.assertEqual(result["receipt"], expected_receipt)
+
+    @staticmethod
+    def archive_fixture(directory, receipt):
+        # Fixture bytes exercise the receipt contract, not native archive creation.
+        invocation = receipt["invocation"]
+        old_run = invocation["run_command"]
+        reporting = old_run[3:7]
+        args = old_run[7:-1]
+        index = args.index("-E") if "-E" in args else len(args)
+        destination = directory / "target-archive.tar.zst"
+        destination.write_bytes(b"ordinary local archive contract fixture")
+        archive = ["--archive-file", "/recorded/" + destination.name]
+        digest = native.digest(destination)
+        invocation["target_archive"] = {
+            "path": destination.name, "selection": args, "sha256": digest,
+            "command": ["cargo", "nextest", "archive", *reporting, *args[:index], *archive],
+        }
+        invocation["list_command"] = ["cargo", "nextest", "list", *reporting,
+                                      *archive, *args[index:], "--message-format", "json"]
+        invocation["run_command"] = ["cargo", "nextest", "run", *reporting,
+                                     *archive, *args[index:], "--no-tests=fail"]
+        receipt["artifacts"][destination.name] = digest
+
+    def bundle_with_case_filter(self, label, *, identity=None, filtered=False, extra_active=False,
+                                archived=True):
+        directory = self.root / label
+        directory.mkdir()
+        specs = [("fixture", "fixture", "lib", "alpha", False),
+                 ("fixture", "fixture", "lib", "beta", False),
+                 ("fixture", "fixture", "lib", "gamma", True),
+                 ("fixture::extra", "extra", "test", "delta", False)]
+        if extra_active:
+            specs.insert(2, ("fixture", "fixture", "lib", "late_new", False))
+        suites = {}
+        junit_tests = []
+        for binary, name, kind, test, ignored in specs:
+            if filtered and kind == "test":
+                continue
+            match = {"status": "matches"}
+            if filtered and test in ("beta", "late_new"):
+                match = {"status": "mismatch", "reason": "test filter"}
+            if ignored:
+                match = {"status": "mismatch", "reason": "ignored"}
+            suites.setdefault(binary, {
+                "binary-id": binary, "binary-name": name, "package-name": "fixture",
+                "package-id": "fixture-id", "kind": kind, "build-platform": "target",
+                "status": "listed", "testcases": {}})
+            suites[binary]["testcases"][test] = {
+                "kind": "test", "ignored": ignored, "filter-match": match}
+            if not filtered or test not in ("beta", "late_new"):
+                junit_tests.append((binary, test, ignored))
+        inventory = {"rust-build-meta": {}, "test-count": sum(len(s["testcases"]) for s in suites.values()),
+                     "rust-suites": suites}
+        root = ET.Element("testsuites", tests=str(len(junit_tests)), errors="0", failures="0",
+                          skipped=str(sum(ignored for _, _, ignored in junit_tests)))
+        for binary, test, ignored in junit_tests:
+            suite = next((node for node in root.findall("testsuite") if node.get("name") == binary), None)
+            if suite is None:
+                suite = ET.SubElement(root, "testsuite", name=binary, tests="0", skipped="0",
+                                      errors="0", failures="0")
+            suite.set("tests", str(int(suite.get("tests", "0")) + 1))
+            if ignored:
+                suite.set("skipped", str(int(suite.get("skipped", "0")) + 1))
+            case = ET.SubElement(suite, "testcase", name=test, classname=binary)
+            if ignored:
+                ET.SubElement(case, "skipped")
+        inventory_raw = json.dumps(inventory, sort_keys=True).encode()
+        junit_raw = ET.tostring(root)
+        reporting = b"fixture"
+        for name, raw in (("inventory.json", inventory_raw), ("junit.xml", junit_raw),
+                          ("reporting.toml", reporting)):
+            (directory / name).write_bytes(raw)
+        expression = "(test(=alpha) | test(=gamma))"
+        args = ["--profile", "ci", "--tool-config-file",
+                "keld-ci:" + str(directory / "reporting.toml"), "--locked", "-p", "fixture"]
+        if filtered:
+            args += ["--lib", "-E", expression]
+        invocation = {
+            "candidate": identity or self.identity, "platform": {"os": "linux"},
+            "nextest": "fixture-version", "rustc": "fixture-version", "python": "fixture-version",
+            "profile": "ci", "adapter_sha256": {}, "allow_empty": False,
+            "list_command": ["cargo", "nextest", "list", *args, "--message-format", "json"],
+            "run_command": ["cargo", "nextest", "run", *args, "--no-tests=fail"],
+        }
+        if filtered:
+            baseline_suite = {
+                "binary-id": "fixture", "binary-name": "fixture", "package-name": "fixture",
+                "package-id": "fixture-id", "kind": "lib", "build-platform": "target",
+                "status": "listed", "testcases": {
+                    "alpha": {"kind": "test", "ignored": False,
+                              "filter-match": {"status": "matches"}},
+                    "beta": {"kind": "test", "ignored": False,
+                             "filter-match": {"status": "matches"}},
+                    "gamma": {"kind": "test", "ignored": True,
+                              "filter-match": {"status": "mismatch", "reason": "ignored"}},
+                }}
+            baseline = outcomes.target_inventory(
+                {"rust-build-meta": {}, "test-count": 3, "rust-suites": {"fixture": baseline_suite}},
+                package="fixture", target={"kind": "lib", "name": "fixture"},
+                platform="ubuntu-latest", nextest_version="0.9.149")
+            invocation["reviewed_target_inventory"] = {
+                "package": "fixture", "target": {"kind": "lib", "name": "fixture"},
+                "platform": "ubuntu-latest", "baseline": baseline,
+                "family_test_cases": ["alpha", "gamma"],
+                "family_ignored_test_cases": ["gamma"],
+                "target_ignored_test_cases": ["gamma"],
+            }
+        receipt = {"schema": native.SCHEMA, "invocation": invocation, "native_exit_code": 0,
+                   "outcomes": outcomes.reconcile(inventory_raw, junit_raw, 0),
+                   "artifacts": {name: native.digest(directory / name)
+                                 for name in ("inventory.json", "junit.xml", "reporting.toml")},
+                   "seconds": {}, "reuse": {"admissible": False}}
+        if filtered and archived:
+            self.archive_fixture(directory, receipt)
+        native.write_json(directory / "receipt.json", receipt)
+        return directory
+
+    def test_exact_fresh_target_projection(self):
+        full = self.bundle("full")
+        target = self.bundle("target", lib=True)
+        result = qualify.target_parity(self.root, full, target)
+        self.assertEqual(result["counts"], {"full_passed": 2, "target_passed": 1,
+                                            "outside_target": 1, "target_ignored": 0})
+        self.assertFalse(result["required_check_authority"])
+        self.assertFalse(result["reuse"]["admissible"])
+        with self.assertRaisesRegex(ValueError, "case identity"):
+            qualify.target_parity(self.root, full, self.bundle("different", lib=True, case="another"))
+
+    def test_serial_fresh_target_projection_and_context(self):
+        full = self.bundle("serial-full", serial=True)
+        target = self.bundle("serial-target", lib=True, serial=True)
+        result = qualify.target_parity(self.root, full, target)
+        self.assertEqual(result["counts"], {"full_passed": 2, "target_passed": 1,
+                                            "outside_target": 1, "target_ignored": 0})
+        self.assertTrue(result["scope"]["serial"])
+        self.assertFalse(result["required_check_authority"])
+        self.assertFalse(result["reuse"]["admissible"])
+        ordinary = self.bundle("ordinary-target", lib=True)
+        with self.assertRaisesRegex(ValueError, "different candidate or native context"):
+            qualify.target_parity(self.root, full, ordinary)
+        observed = qualify.input_comparison(self.root, target, ordinary)
+        self.assertIn("scope", observed["observed_differences"])
+        self.assertFalse(observed["reuse"]["admissible"])
+
+    def test_prepared_selection_rejects_serial_but_preserves_ordinary_modes(self):
+        directory = self.bundle("ordinary-selection", lib=True)
+        ordinary = qualify.read_json(directory / "receipt.json")["invocation"]
+        serial_flags = ["--test-threads", "1", "--retries", "0", "--status-level", "pass"]
+        expected = qualify.selection(ordinary)
+        self.assertEqual(expected["package"], "fixture")
+        self.assertEqual(expected["target"], {"kind": "lib", "name": "*"})
+        self.assertFalse(expected["serial"])
+        ordinary_serial = dict(ordinary, run_command=[
+            *ordinary["run_command"][:-1], *serial_flags, "--no-tests=fail"])
+        self.assertEqual(qualify.selection(ordinary_serial), dict(expected, serial=True))
+
+        # Otherwise valid fresh-build-once command shape; only scheduling differs.
+        reporting = ["--profile", "ci", "--tool-config-file",
+                     "keld-ci:" + str(directory / "reporting.toml")]
+        metadata = ["--cargo-metadata", str(directory / "cargo-metadata.json")]
+        binaries = ["--binaries-metadata", str(directory / "binaries.json")]
+        prepared = dict(ordinary, build_input_observation=True, preparation={
+            "mode": "fresh-build-once",
+            "selection": ["--locked", "-p", "fixture", "--lib"],
+            "metadata_command": ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"],
+            "build_command": ["cargo", "nextest", "list", *reporting,
+                              "--locked", "-p", "fixture", "--lib", *metadata,
+                              "--list-type", "binaries-only", "--message-format", "json"],
+        }, list_command=["cargo", "nextest", "list", *reporting, *metadata, *binaries,
+                         "--message-format", "json"],
+            run_command=["cargo", "nextest", "run", *reporting, *metadata, *binaries, "--no-tests=fail"])
+        self.assertEqual(qualify.selection(prepared), expected)
+        prepared["run_command"][-1:-1] = serial_flags
+        with self.assertRaisesRegex(ValueError, "unsupported fresh preparation selection"):
+            qualify.selection(prepared)
+
+    def test_serial_archive_command_shape(self):
+        # Command-shape fixture only: no claim of a completed native archive.
+        directory = self.bundle("archive-shape", lib=True)
+        invocation = qualify.read_json(directory / "receipt.json")["invocation"]
+        reporting = invocation["run_command"][3:7]
+        selection = ["--locked", "-p", "fixture", "--lib"]
+        archive = "/recorded/target-archive.tar.zst"
+        invocation["target_archive"] = {
+            "path": "target-archive.tar.zst", "selection": selection,
+            "command": ["cargo", "nextest", "archive", *reporting,
+                        *selection, "--archive-file", archive],
+            "sha256": "0" * 64,
+        }
+        invocation["list_command"] = ["cargo", "nextest", "list", *reporting,
+                                      "--archive-file", archive, "--message-format", "json"]
+        invocation["run_command"] = ["cargo", "nextest", "run", *reporting,
+                                     "--archive-file", archive, "--test-threads", "1",
+                                     "--retries", "0", "--status-level", "pass", "--no-tests=fail"]
+        result = qualify.selection(invocation)
+        self.assertTrue(result["serial"])
+        self.assertEqual(result["package"], "fixture")
+        self.assertEqual(result["target"], {"kind": "lib", "name": "*"})
+
+    def test_archive_comparison_uses_recorded_windows_paths(self):
+        directory = self.bundle("windows-archive", lib=True, platform="win32")
+        receipt = qualify.read_json(directory / "receipt.json")
+        self.archive_fixture(directory, receipt)
+        invocation = receipt["invocation"]
+        archive = r"C:\prior-run\target-archive.tar.zst"
+        for command in (invocation["target_archive"]["command"], invocation["list_command"],
+                        invocation["run_command"]):
+            command[command.index("--archive-file") + 1] = archive
+        invocation["list_command"][-2:-2] = ["--extract-to", r"C:\prior-run\archive-discovery"]
+        invocation["archive_discovery_extraction"] = "archive-discovery"
+        invocation["build_input_observation"] = True
+        self.assertEqual(qualify.selection(invocation)["package"], "fixture")
+        invocation["platform"]["os"] = "linux"
+        with self.assertRaisesRegex(ValueError, "archive path is not canonical"):
+            qualify.selection(invocation)
+
+    def test_whole_owned_target_requires_exact_native_case_identity(self):
+        full = self.bundle("full")
+        target = self.bundle("target", lib=True)
+        path = target / "receipt.json"
+        receipt = qualify.read_json(path)
+        inventory = qualify.read_json(target / "inventory.json")
+        baseline = outcomes.target_inventory(
+            inventory, package="fixture", target={"kind": "lib", "name": "fixture"},
+            platform="ubuntu-latest", nextest_version=native.NEXTEST_VERSION)
+        contract = {"package": "fixture", "target": {"kind": "lib", "name": "fixture"},
+                    "platform": "ubuntu-latest", "baseline": baseline,
+                    "family_test_cases": ["alpha"], "family_ignored_test_cases": [],
+                    "target_ignored_test_cases": []}
+        receipt["invocation"]["reviewed_target_inventory"] = contract
+        self.archive_fixture(target, receipt)
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        self.assertEqual(qualify.target_parity(self.root, full, target)["counts"]["target_passed"], 1)
+        contract["family_test_cases"] = ["other"]
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "case disposition"):
+            qualify.target_parity(self.root, full, target)
+
+    def test_reviewed_target_and_required_reader_selection_require_archive(self):
+        reviewed = self.bundle_with_case_filter("nonarchive-filter", filtered=True, archived=False)
+        invocation = qualify.read_json(reviewed / "receipt.json")["invocation"]
+        with self.assertRaisesRegex(ValueError, "requires a fresh target archive"):
+            qualify.selection(invocation)
+
+        ordinary = self.bundle("nonarchive-ordinary", lib=True)
+        invocation = qualify.read_json(ordinary / "receipt.json")["invocation"]
+        self.assertEqual(qualify.selection(invocation)["required_test_cases"], [])
+        invocation["required_test_cases"] = ["alpha"]
+        with self.assertRaisesRegex(ValueError, "requires a fresh target archive"):
+            qualify.selection(invocation)
+
+    def test_exact_fresh_test_case_projection(self):
+        full = self.bundle_with_case_filter("full")
+        target = self.bundle_with_case_filter("target", filtered=True)
+        result = qualify.target_parity(self.root, full, target)
+        self.assertEqual(result["scope"]["test_cases"], ["alpha", "gamma"])
+        self.assertEqual(result["counts"], {"full_passed": 3, "target_passed": 1,
+                                            "outside_target": 2, "target_ignored": 1})
+        self.assertFalse(result["reuse"]["admissible"])
+
+    def test_target_parity_rejects_new_filtered_active_case(self):
+        full = self.bundle_with_case_filter("full-with-new-case", extra_active=True)
+        target = self.bundle_with_case_filter("target-with-new-filtered-case", filtered=True,
+                                              extra_active=True)
+        with self.assertRaisesRegex(ValueError, "complete target inventory differs from reviewed baseline"):
+            qualify.target_parity(self.root, full, target)
+
+    def test_target_parity_rejects_new_active_case_only_in_full_receipt(self):
+        full = self.bundle_with_case_filter("full-with-new-case", extra_active=True)
+        target = self.bundle_with_case_filter("target-unchanged", filtered=True)
+        observed = qualify.observation(self.root, target)
+        self.assertEqual(observed["inventory"]["selected"], {("fixture", "alpha")})
+        self.assertEqual(observed["inventory"]["ignored"], {("fixture", "gamma")})
+        with self.assertRaisesRegex(ValueError, "complete target inventory differs between full and narrowed receipts"):
+            qualify.target_parity(self.root, full, target)
+
+    def test_native_context_or_candidate_mismatch(self):
+        full = self.bundle("full")
+        with self.assertRaisesRegex(ValueError, "different candidate or native context"):
+            qualify.target_parity(self.root, full, self.bundle("os", lib=True, platform="win32"))
+        identity = self.commit("changed")
+        with self.assertRaisesRegex(ValueError, "different candidate or native context"):
+            qualify.target_parity(self.root, full, self.bundle("candidate", lib=True, identity=identity))
+        invalid = dict(identity, committed_tree="0" * 40)
+        with self.assertRaisesRegex(ValueError, "tree disagrees"):
+            qualify.observation(self.root, self.bundle("wrong-tree", identity=invalid))
+
+    def test_non_object_preparation_is_refused_without_traceback(self):
+        full = self.bundle("full")
+        target = self.bundle("target", lib=True)
+        path = target / "receipt.json"
+        receipt = qualify.read_json(path)
+        for preparation in ([], "fresh-build-once", 1, True, None):
+            with self.subTest(preparation=preparation):
+                receipt["invocation"]["preparation"] = preparation
+                path.write_text(json.dumps(receipt), encoding="utf-8")
+                result = subprocess.run(
+                    [sys.executable, "-B", str(Path(qualify.__file__).resolve()),
+                     "target", str(full), str(target)], cwd=self.root,
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("no qualification report", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_non_object_direct_inputs_is_refused_without_traceback(self):
+        full = self.bundle("full-direct", lib=True)
+        target = self.bundle("target-direct", lib=True)
+        for directory in (full, target):
+            receipt_path = directory / "receipt.json"
+            receipt = qualify.read_json(receipt_path)
+            raw = qualify.read_json(directory / "inventory.json")
+            compiler = {"schema": qualify.build_inputs.SCHEMA, "reuse": {"admissible": False},
+                        "suites": {key: {"package": suite["package-name"], "kind": suite["kind"],
+                                         "binary_name": suite["binary-name"], "status": "unavailable",
+                                         "direct_inputs": {"status": "unavailable", "tracked_inputs": {}}}
+                                   for key, suite in raw["rust-suites"].items()}}
+            native.write_json(directory / "build-inputs.json", compiler)
+            receipt["invocation"]["build_input_observation"] = True
+            receipt["artifacts"]["build-inputs.json"] = native.digest(directory / "build-inputs.json")
+            receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+        path = target / "build-inputs.json"
+        original = qualify.read_json(path)
+        receipt_path = target / "receipt.json"
+        receipt = qualify.read_json(receipt_path)
+        for malformed in (None, [], True, "not-an-object", original["suites"]["fixture"]["direct_inputs"]):
+            with self.subTest(direct_inputs=malformed):
+                original["suites"]["fixture"]["direct_inputs"] = malformed
+                path.write_text(json.dumps(original), encoding="utf-8")
+                receipt["artifacts"]["build-inputs.json"] = native.digest(path)
+                receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+                result = subprocess.run(
+                    [sys.executable, "-B", str(Path(qualify.__file__).resolve()),
+                     "inputs", str(full), str(target)], cwd=self.root,
+                    capture_output=True, text=True, timeout=30)
+                if isinstance(malformed, dict):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(json.loads(result.stdout)["reuse"]["admissible"])
+                else:
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("invalid compiler direct_inputs record", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+
+    def test_actual_report_bytes_and_commands_are_reconciled(self):
+        full = self.bundle("full")
+        target = self.bundle("target", lib=True)
+        (target / "junit.xml").write_text("changed", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "report changed"):
+            qualify.target_parity(self.root, full, target)
+        target = self.bundle("wrong-command", lib=True)
+        path = target / "receipt.json"
+        value = qualify.read_json(path)
+        value["invocation"]["list_command"].remove("--lib")
+        path.write_text(json.dumps(value), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "discovery and execution"):
+            qualify.target_parity(self.root, full, target)
+
+    def test_input_observations_never_admit_reuse_even_when_equal(self):
+        first = self.bundle("first", lib=True)
+        same = self.bundle("same", lib=True)
+        equal = qualify.input_comparison(self.root, first, same)
+        self.assertEqual(equal["observed_differences"], [])
+        self.assertEqual(equal["changed_tracked_paths"], [])
+        self.assertFalse(equal["reuse"]["admissible"])
+        changed = self.bundle("changed", lib=True, identity=self.commit("changed"))
+        result = qualify.input_comparison(self.root, first, changed)
+        self.assertEqual(result["changed_tracked_paths"], ["README.md"])
+        self.assertIn("candidate", result["observed_differences"])
+        self.assertEqual(result["reuse"]["decision"], "fresh-required")
+
+    def test_saved_compiler_comparison_requires_path_digest_map(self):
+        first = self.bundle("first-map", lib=True)
+        original_hash = native.digest(self.root / "README.md")
+        target = self.bundle("target-map", lib=True, identity=self.commit("changed"))
+        changed_hash = native.digest(self.root / "README.md")
+
+        def attach(directory, mapping, *, status="observed", direct_status="observed"):
+            receipt_path = directory / "receipt.json"
+            receipt = qualify.read_json(receipt_path)
+            raw = qualify.read_json(directory / "inventory.json")
+            direct = {"status": direct_status, "tracked_inputs": mapping}
+            if direct_status == "observed":
+                direct["unavailable_tracked_count"] = 1
+            compiler = {"schema": qualify.build_inputs.SCHEMA, "reuse": {"admissible": False},
+                        "suites": {key: {"package": suite["package-name"], "kind": suite["kind"],
+                                         "binary_name": suite["binary-name"], "status": status,
+                                         "direct_inputs": direct,
+                                         **({"binary_sha256": "a" * 64} if status == "observed" else {})}
+                                   for key, suite in raw["rust-suites"].items()}}
+            path = directory / "build-inputs.json"
+            path.write_text(json.dumps(compiler), encoding="utf-8")
+            receipt["invocation"]["build_input_observation"] = True
+            receipt["artifacts"]["build-inputs.json"] = native.digest(path)
+            receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+
+        # Historical count-only records remain usable as partial advisory
+        # evidence, but a file name alone is not an observed digest.
+        # A valid opposite receipt without compiler observations must not mask a bad row.
+        plain = self.bundle("plain", lib=True)
+        attach(target, {"README.md": "bad digest"})
+        for earlier, later in ((plain, target), (target, plain)):
+            with self.assertRaisesRegex(ValueError, "invalid tracked compiler input mapping"):
+                qualify.input_comparison(self.root, earlier, later)
+        attach(target, {"README.md": changed_hash})
+        self.assertNotIn("compiler_input_comparison", qualify.input_comparison(self.root, plain, target))
+        attach(first, {"README.md": original_hash})
+        for malformed in (["README.md"], "README.md", {"README.md": "not-a-hash"},
+                          {"README.md": True}, {"README.md": None},
+                          {"../README.md": changed_hash}, {"": changed_hash}):
+            with self.subTest(mapping=malformed):
+                attach(target, malformed)
+                result = subprocess.run(
+                    [sys.executable, "-B", str(Path(qualify.__file__).resolve()),
+                     "inputs", str(first), str(target)], cwd=self.root,
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("invalid tracked compiler input mapping", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        attach(target, {"README.md": changed_hash})
+        report = qualify.input_comparison(self.root, first, target)
+        comparison = report["compiler_input_comparison"]
+        self.assertEqual(comparison["observed_changed_path_matches"], {"fixture": ["README.md"]})
+        self.assertEqual(comparison["unavailable_suites"], ["fixture"])
+        self.assertFalse(report["reuse"]["admissible"])
+
+        # An unavailable observation cannot claim a matching digest.
+        for suite_status, direct_status in (("observed", "unavailable"),
+                                            ("unavailable", "observed"),
+                                            ("unavailable", "unavailable")):
+            with self.subTest(suite_status=suite_status, direct_status=direct_status):
+                attach(target, {"README.md": changed_hash}, status=suite_status, direct_status=direct_status)
+                with self.assertRaisesRegex(ValueError, "compiler input observation status or mapping differs"):
+                    qualify.input_comparison(self.root, first, target)
+        for suite_status in ("observed", "unavailable"):
+            with self.subTest(unavailable_side=suite_status):
+                attach(target, {}, status=suite_status, direct_status="unavailable")
+                for a, b in ((first, target), (target, first)):
+                    report = qualify.input_comparison(self.root, a, b)
+                    comparison = report["compiler_input_comparison"]
+                    self.assertEqual(comparison["observed_changed_path_matches"], {"fixture": ["README.md"]})
+                    self.assertEqual(comparison["unavailable_suites"], ["fixture"])
+                    self.assertFalse(report["reuse"]["admissible"])
+
+    def test_non_string_saved_filter_is_refused_without_traceback(self):
+        full = self.bundle("full-filter")
+        target = self.bundle("target-filter", lib=True)
+        path = target / "receipt.json"
+        original = path.read_bytes()
+        for malformed in (None, [], True, 3):
+            with self.subTest(operand=malformed):
+                value = json.loads(original)
+                invocation = value["invocation"]
+                invocation["list_command"][-2:-2] = ["-E", malformed]
+                invocation["run_command"][-1:-1] = ["-E", malformed]
+                path.write_text(json.dumps(value), encoding="utf-8")
+                result = subprocess.run(
+                    [sys.executable, "-B", str(Path(qualify.__file__).resolve()),
+                     "target", str(full), str(target)], cwd=self.root,
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("unsupported target test filter", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        path.write_bytes(original)
+        self.assertFalse(qualify.target_parity(self.root, full, target)["reuse"]["admissible"])
+
+    def test_observation_consumes_verified_native_documents(self):
+        directory = self.bundle("recorded", lib=True)
+        path = directory / "receipt.json"
+        value = qualify.read_json(path)
+        inventory = qualify.read_json(directory / "inventory.json")
+        compiler = {"schema": qualify.build_inputs.SCHEMA, "reuse": {"admissible": False},
+                    "suites": {key: {"package": suite["package-name"],
+                                      "kind": suite["kind"], "binary_name": suite["binary-name"],
+                                      "status": "unavailable",
+                                      "direct_inputs": {"status": "unavailable", "tracked_inputs": {}}}
+                               for key, suite in inventory["rust-suites"].items()}}
+        native.write_json(directory / "build-inputs.json", compiler)
+        value["invocation"]["build_input_observation"] = True
+        value["artifacts"]["build-inputs.json"] = native.digest(directory / "build-inputs.json")
+        path.write_text(json.dumps(value), encoding="utf-8")
+        # Count opens at the Path I/O boundary, including read_text/read_bytes.
+        reads = {directory / name: 0 for name in ("inventory.json", "build-inputs.json")}
+        original_open = Path.open
+
+        def count_open(artifact, *args, **kwargs):
+            if artifact in reads:
+                reads[artifact] += 1
+            return original_open(artifact, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", count_open), \
+                mock.patch.object(outcomes, "inventory_details",
+                                  wraps=outcomes.inventory_details) as normalize:
+            observed = qualify.observation(self.root, directory)
+        self.assertEqual(reads, dict.fromkeys(reads, 1))
+        normalize.assert_called_once()
+        self.assertEqual(observed["suites"], inventory["rust-suites"])
+        self.assertEqual(observed["compiler_inputs"], compiler)
+
+
+class QualificationFixtureIsolationTests(unittest.TestCase):
+    def test_temporary_repository_isolated_from_caller_and_environment_restored(self):
+        with tempfile.TemporaryDirectory(prefix="keld-tia-caller-") as temporary:
+            caller = Path(temporary).resolve()
+            worktree = caller / "worktree"
+            worktree.mkdir()
+            names = repository_git_environment_names(caller)
+            # Never point a negative-control fixture at the real repository.
+            environment = dict(os.environ)
+            for name in names:
+                environment.pop(name, None)
+            environment.update({
+                "GIT_DIR": str(caller / "caller.git"),
+                "GIT_WORK_TREE": str(worktree),
+                "GIT_INDEX_FILE": str(caller / "caller.index"),
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "user.name",
+                "GIT_CONFIG_VALUE_0": "disposable caller",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_DEFAULT_HASH": "sha256",
+                "KELD_QUALIFICATION_FIXTURE_CONTROL": "preserved",
+            })
+
+            class Probe(QualificationTests):
+                def runTest(self):
+                    self.assertFalse(set(names).intersection(os.environ))
+                    self.assertEqual(
+                        os.environ["KELD_QUALIFICATION_FIXTURE_CONTROL"], "preserved")
+                    self.assertTrue((self.root / ".git").is_dir())
+                    self.assertEqual(os.environ["GIT_DEFAULT_HASH"], "sha256")
+                    self.assertEqual(self.git("rev-parse", "--show-object-format"), "sha1")
+                    self.assertRegex(self.identity["commit"], r"^[0-9a-f]{40}$")
+                    self.assertRegex(self.identity["committed_tree"], r"^[0-9a-f]{40}$")
+                    # Also exercise a subprocess which does not use self.git().
+                    top = subprocess.check_output(
+                        ["git", "rev-parse", "--show-toplevel"],
+                        cwd=self.root, text=True).strip()
+                    self.assertEqual(Path(top).resolve(), self.root.resolve())
+                    self.assertEqual(self.git("rev-parse", "HEAD"), self.identity["commit"])
+
+            with mock.patch.dict(os.environ, environment, clear=True):
+                original = dict(os.environ)
+                result = unittest.TestResult()
+                Probe("runTest").run(result)
+                self.assertEqual(dict(os.environ), original)
+                self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+            self.assertFalse((caller / "caller.git").exists())
+            self.assertFalse((caller / "caller.index").exists())
+            self.assertEqual(list(worktree.iterdir()), [])
+
+
+class PureQualificationTests(unittest.TestCase):
+    def test_compiler_input_fields_require_objects(self):
+        for field, valid in (("reuse", {"admissible": False}), ("suites", {"ordinary": {}})):
+            self.assertEqual(qualify._compiler_input_mapping({field: valid}, field), valid)
+            invalid = [{}] + [{field: value} for value in (None, False, 1, "not an object", [])]
+            for record in invalid:
+                with self.subTest(field=field, record=record), self.assertRaisesRegex(
+                        ValueError, f"{field} must be an object"):
+                    qualify._compiler_input_mapping(record, field)
+
+    def test_macos_gui_binary_exclusion_uses_native_darwin_platform_identity(self):
+        config = "keld-ci:/tmp/reporting.toml"
+        run = ["cargo", "nextest", "run", "--profile", "ci", "--tool-config-file", config,
+               "-p", "keld-host", "-E", "!binary(=no_flag_macos)", "--no-tests=fail"]
+        invocation = {"run_command": run, "list_command": [
+            "cargo", "nextest", "list", "--profile", "ci", "--tool-config-file", config,
+            "-p", "keld-host", "-E", "!binary(=no_flag_macos)", "--message-format", "json"],
+            "allow_empty": False, "platform": {"os": "darwin"}}
+        self.assertTrue(qualify.selection(invocation)["omitted_binary"])
+        invocation["platform"] = {"os": "linux"}
+        with self.assertRaisesRegex(ValueError, "macOS GUI binary exclusion"):
+            qualify.selection(invocation)
+
+if __name__ == "__main__":
+    unittest.main()
