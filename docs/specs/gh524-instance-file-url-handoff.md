@@ -33,45 +33,51 @@ facade uses a shared app event owner. This draft extends that owner rather than 
 transport wording must be reconciled with the current encoded envelope and aggregate queue budget.
 The tracker proposes connection on first app API use. Its KEL-142 interpretation is an inference, not an adopted rule.
 Q-3 must settle connection timing and listener-only startup without treating connection as Ready.
+Host Ready is the actual Host readiness fact. Public ready is the application event, not that fact or a connection.
+The proposed public event order must retain qualified GH446 Host readiness.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
 
 ## 3. Acceptance criteria
 
-### AC-1: Deliver one second-instance event after Ready
+### AC-1: Deliver one second-instance event after public ready
 
 - **Given:** A losing declared instance during primary startup.
 - **When:** Its lock-request call admits a handoff.
-- **Then:** The primary emits one second-instance event after Ready for the admitted record under the approved current-owner contract.
+- **Then:** The primary emits one second-instance event after public ready emission for the admitted record under the approved current-owner contract.
   The admitted record, elected Host lease and app generation remain eligible.
   The callback receives event, admitted argv, cwd as workingDirectory and additionalData.
   Under the proposed Q-4 refinement, normal sender exit after confirmed admission alone does not discard that record.
-- **Negative control:** Flush the admitted queue before Ready.
-- **Single fault:** Remove the Ready barrier for one admitted record.
-- **At-risk precondition:** The primary admits a handoff but has not reached Ready.
-- **Expected RED:** The second-instance listener fires before Ready.
+- **Negative control:** Flush the admitted queue before public ready.
+- **Single fault:** Remove the public ready ordering requirement.
+- **At-risk precondition:** The primary admits a handoff during startup.
+- **Expected RED:** The second-instance listener fires before the public ready event.
 
 The duplicate-dispatch negative also remains required. Replaying the same admitted record must not emit a second callback.
-Check normal sender completion after confirmed admission and before primary Ready. Require one event after Ready under Q-4.
+Check normal sender completion after confirmed admission and before public ready. Require one event after public ready under Q-4.
 Check a distinct retirement case under AC-6. Do not promise delivery for an unconfirmed admission.
 
 ### AC-2: Deliver native file and URL inputs after listener registration
 
-- **Given:** The Host admits separate native open-file and open-url intents before readiness.
+- **Given:** The Host admits separate native open-file and open-url intents before public ready.
 - **When:** The app registers each listener inside will-finish-launching.
-- **Then:** Each admitted intent reaches its corresponding listener after registration and before Ready.
+- **Then:** Each admitted intent reaches its listener after will-finish-launching callbacks finish and before public ready.
   The file callback receives event and path. The URL callback receives event and URL. Delivery requires the current eligible owner.
+  Q-3 must approve the native input scope separately from instance election.
 - **Negative control:** Flush the file queue before will-finish-launching callbacks finish.
 - **Single fault:** Remove the file listener-registration barrier.
 - **At-risk precondition:** A real native file intent is queued while its listener is being registered.
 - **Expected RED:** The file callback is lost or arrives before its listener is registered.
 
 Run a separate URL negative with the same listener-order requirement through actual native-source admission.
-Check native file and URL overflow separately before Ready. Require whole-intent refusal at the approved admission bound.
+Qualify ordinary native inputs for declared and undeclared applications under Q-3. Include the approved post-release application scope.
+Retain all applicable input admission, permission and retirement requirements.
+Check native file and URL overflow separately before public ready. Require whole-intent refusal at the approved admission bound.
 Preserve admitted records. The refused intent produces no callback or automatic retry. Record the refusal without raw paths.
 
-Q-3 must approve running-app delivery of admitted native file and URL inputs to registered listeners after Ready.
+Q-3 must approve running-app delivery of admitted native file and URL inputs to registered listeners after public ready.
+The pinned Electron open-file contract describes event.preventDefault(). Its cancellation behavior remains pending Q-3.
 Qualify each callback and its payload separately from startup delivery. Until that decision qualifies, make no running-app parity claim.
 
 ### AC-3: Keep received paths outside the grant authority
@@ -168,13 +174,13 @@ A mutation that publishes a new success acknowledgement after release must indep
 
 ### 4.1 One admitted queue owner
 
-Host owns OS input capture and bounded queue admission. Reuse the primary's existing app-link/event applier only for elected Host
-to its own Bun delivery. It is not a losing-Host to elected-Host service. Main has no qualified instance ingress. Before implementation, the single-instance/IPC owners must approve the exact composition using existing primitives. Cover lock-bound endpoint custody, app/peer/holder identity, bounded admission acknowledgement and retirement. Wrong-app/stale-holder/foreign-peer inputs
+Host owns OS input capture and bounded queue admission. Reuse the existing app-link/event applier for the owning Host to its own Bun.
+It is not a losing-Host to elected-Host service. Main has no qualified instance ingress. Before implementation, the single-instance/IPC owners must approve the exact composition using existing primitives. Cover lock-bound endpoint custody, app/peer/holder identity, bounded admission acknowledgement and retirement. Wrong-app/stale-holder/foreign-peer inputs
 are refused before enqueue. No new transport is silently selected here.
 
 ### 4.2 Proposed bounds
 
-For review, cap the combined admitted record count at 64 per primary generation.
+For review, cap the combined admitted record count at 64 per receiving app generation.
 Cap their aggregate encoded payload at 64 KiB. Include queued records and records awaiting delivery or disposal.
 Account for all retained handoff storage within an approved bounded owner budget, including metadata and buffering overhead.
 Keep the existing transport, frame and codec limits. Admit all fields atomically under the same owner.
@@ -194,10 +200,13 @@ owner. Sanitize diagnostics so raw arguments or local paths are not logged by de
 
 ### 4.4 Delivery guarantee
 
-Authenticate the sender at admission under the approved ingress contract.
-For delivery, require the admitted record and current elected Host lease and app generation to remain eligible.
+Retain the approved admission and delivery requirements for each input category.
+For instance handoff, preserve the existing sender admission checks.
+Instance handoff uses the elected Host lease and eligible app generation.
+Native file and URL inputs use their separately approved native-input contract. Instance election is not their defining requirement.
+Both require an eligible admitted record and current receiving app owner. Preserve all applicable owner and grant checks.
 Deliver each eligible admitted record once under the approved delivery contract.
-Q-4 proposes retention of admitted data after normal sender completion following confirmed admission.
+For instance handoff, Q-4 proposes retention of admitted data after normal sender completion following confirmed admission.
 This does not retain authority for new sender requests. Do not require the completed sender to stay alive for delivery.
 Unconfirmed admission, abnormal loss and owner retirement retain their approved refusal or dropped/unknown dispositions.
 Do not replay those outcomes automatically. Joint owner adoption is required before this refinement qualifies.
@@ -218,11 +227,12 @@ schema, and preserve the losing instance's false verdict even when handoff admis
 
 The proposed joint contract orders cross-Host queue insertion, success acknowledgement publication and release under the same
 existing lease owner. Authentication alone is not admission. Validate current holder/lease custody at the ordered admission cut.
-Release closes admission and retires the old ingress identity. Before completion, classify undelivered records as dropped or unknown.
-That rule includes records that left the queue but have no proven delivery. The existing owner must define the delivery point and
+Instance release closes its handoff admission and retires its ingress identity. Before completion, classify undelivered handoff records as dropped or unknown.
+That rule includes handoff records that left the queue but have no proven delivery. The existing owner must define the delivery point and
 order in-flight records against release. Keep their storage charged to the approved owner budget until actual disposal. Already delivered records stay delivered without replay. The successor starts with its
 own queue and identity. Retained old-owner storage cannot expand the approved budget.
 Normal completion of a losing sender is not release of the elected Host lease. Apply the approved Q-4 record disposition.
+The native-input disposition remains governed by the separately approved app-owner contract in Q-3.
 No old endpoint may insert a record or publish a new success acknowledgement after the release cut. An acknowledgement already
 published before the cut can arrive later due to transport delay. It identifies the old admitted record, not current custody or
 a delivery guarantee across release. If acknowledgement publication cannot complete before release, do not report success later.
@@ -252,7 +262,7 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 budgets and lifecycle ordering.
 - [ ] Land pending conformance cells first for second-instance, open-file, open-url and will-finish-launching.
   Cite the pinned Electron v44.4.5 event contracts. Record the approved outcomes before T-2.
-- [ ] Obtain the Q-3 first-use connection and running-app delivery decisions. Resolve the KEL-142 inference.
+- [ ] Obtain Q-3 decisions for connection, public event order, native-input scope and cancellation. Resolve the KEL-142 inference.
 - [ ] Obtain the joint GH453/GH452/GH524 custody and release decisions under Q-3 and Q-6.
 - [ ] Approve the sender-completion and admitted-record lifetime contract under Q-4.
 
@@ -268,10 +278,11 @@ budgets and lifecycle ordering.
 
 - **Blocked by:** T-1, T-2, #453 T-3, #453 B-3, Q-3, Q-6
 
-- [ ] Wire the approved connection and will-finish-launching/Ready order for both native input sources.
-- [ ] Qualify listener-only startup and actual Host Ready separately. Include approved running-app delivery.
+- [ ] Wire the approved connection and public event order for both native input sources.
+- [ ] Qualify listener-only startup and actual Host Ready separately. Observe AC-1 and AC-2 public event order.
+- [ ] Qualify the approved native-input scope and running-app delivery. Record the open-file cancellation disposition.
 - [ ] Wire the jointly approved synchronous release/current-state/reacquisition contract into existing app/facts owners.
-- [ ] Order the qualified ingress admission/acknowledgement cut and lease release, including retirement of undispatched records.
+- [ ] Order the qualified instance-handoff admission/acknowledgement cut and lease release, including retirement of undispatched handoff records.
 
 ### T-4: Qualify native and hostile-input acceptance
 
@@ -290,13 +301,15 @@ generation without logging raw sensitive payload. Native intent provenance requi
 facade event proves only the consumer. Use explicit barriers for authentication-before-release/admission-after-release and
 admission-before-release. Count old-endpoint insertions and success acknowledgement publications across the release cut.
 Distinguish delayed arrival of a pre-release acknowledgement from a new post-release acknowledgement.
-Hold a record after it leaves the queue but before its app delivery. Release the old lease while the record is held.
-Require the owner to record dropped or unknown and require zero callbacks from that record in the successor.
-Test file and URL admission at the approved budget boundary before Ready. Observe refusal and unchanged admitted records.
+Apply AC-9 and the existing lease-release acceptance to queued and in-flight instance handoff records.
+Require the existing dropped/unknown disposition and no successor delivery under AC-9.
+Test file and URL admission at the approved budget boundary before public ready. Observe refusal and unchanged admitted records.
 Check record and byte limits independently while delivery is pending.
 Observe retained storage and admission capacity across delivery, disposal and generation retirement.
 Verify normal admission after the approved owner returns capacity.
-Check confirmed admission followed by normal sender completion before Ready. Observe one event after Ready under Q-4.
+Check confirmed admission followed by normal sender completion before public ready. Observe one event after public ready under Q-4.
+Record Host Ready independently. Observe will-finish-launching completion, startup native callbacks, public ready, then second-instance.
+Qualify the approved native-input scope and default-action disposition independently of instance handoff.
 Keep the record within the existing budget until its approved disposition. Qualify unconfirmed admission separately.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
@@ -351,7 +364,13 @@ Approve explicit dropped/unknown behavior across role or host loss and the user'
 
 Approve native user-intent provenance, lifecycle schema and mirror release ordering.
 Resolve the first app API use and listener-only connection requirement against KEL-142 and GH446.
-Connection alone must not publish Ready. Approve running-app file and URL delivery separately from startup.
+Connection alone must not publish ready. Keep the existing Host readiness requirement.
+Approve the public event order in AC-1 and AC-2. Resolve late observer behavior without inventing a retroactive ready event.
+Approve the native-input scope for applications with and without declared instance election and after qualified release.
+Retain all applicable input admission, permission and retirement requirements.
+Approve running-app file and URL delivery separately from startup.
+Approve open-file preventDefault behavior or record an explicit compatibility divergence with its owner and acceptance.
+Do not claim full Event compatibility from the event argument alone.
 
 ### Q-4: Cross-Host ingress
 

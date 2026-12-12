@@ -88,6 +88,7 @@ Check a separate committed Exit in a distinct case. Attribute cleanup and proces
 
 Hold the event write after initial validation. Change the installed menu before publication. Require zero intents for that activation.
 Repeat with app link retirement. Require zero intents on the retired link and its successor.
+Require the existing menu owner authorization acceptance, including its approved refusal outcome, before qualifying this criterion.
 
 ### AC-5: Keep full role-Quit acceptance pending without native proof
 
@@ -120,6 +121,7 @@ Q-1 requires joint approval of the exact association and disposition before this
 
 Bind each activation to the installed menu stamp and the exact authenticated Main link. Check the same menu stamp and qualified
 Ready owner at the existing lifecycle event write. Refuse an activation whose menu or link no longer owns publication.
+Preserve the existing final menu Guard authorization required by the scoped owner decision.
 The adapter owns validation and routing only. GH451 owns coalescing, exceptions, veto and all terminal decisions.
 The proposed delayed-repeat rule belongs to GH451. Preserve association with the original attempt until disposition.
 A repeat of a concluded attempt is not a fresh user request. Do not start another transaction from that repeat.
@@ -169,6 +171,7 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 
 - [ ] Reconcile the current menu/lifecycle schemas with the preserved scoped decision. Add pending stage-transition fixtures.
 - [ ] Obtain the approved GH451 contract and exact joint owner decisions required by Q-1.
+- [ ] Reconcile the existing final menu authorization obligation with its owner. Do not change the authorization mechanism.
 
 ### T-2: Connect validated menu intent to GH451
 
@@ -246,6 +249,7 @@ Preserve scoped legacy behavior until the broader contract qualifies.
 ### Q-2: Installed menu and Cmd+Q acceptance
 
 Qualify installed menu and Cmd+Q routing on the selected macOS source/device before claiming pass.
+Record the existing menu owner authorization acceptance evidence. Keep broader activation pending without that proof.
 
 ### U-1: Full role-quit acceptance remains unverified
 
