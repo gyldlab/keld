@@ -11,10 +11,10 @@ use nix::errno::Errno;
 use nix::sys::signal::kill;
 use nix::unistd::{Pid, getpgid};
 
+use super::super::super::parse_app_link;
 use super::super::super::process_group::{
     GroupIdentity, observe_group_identity, terminate_attested_group,
 };
-use super::super::super::{handshake_client, parse_app_link};
 use super::super::test_support::{NativeChildOwner, verified_real_bun};
 use super::{
     CONTROL_CLEAR, CONTROL_CLEARED, CONTROL_PREPARE, CONTROL_PREPARED, CONTROL_REGISTERED,
@@ -62,13 +62,37 @@ fn await_bun_descendant(marker: &std::path::Path) -> i32 {
 fn start_real_bun_group(marker: &std::path::Path) -> NativeBunGroup {
     let bun = verified_real_bun();
     let script = r#"
-const { spawn } = require("node:child_process");
-const { writeFileSync } = require("node:fs");
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
 if (!child.pid) process.exit(72);
 writeFileSync(process.env.KELD_CLEAR_TEST_DESCENDANT, String(child.pid));
-setInterval(() => {}, 1000);
+
+let link;
+try {
+  const appLink = await new Response(Bun.stdin.stream()).text();
+  const { WorkerLink } = await import("./kipc-transport.ts");
+  link = await WorkerLink.open({
+    link: appLink,
+    receive: { eventChannels: [], callReceivers: [] },
+  });
+} catch {
+  console.error("registered Bun fixture could not open its app link");
+  process.exit(75);
+}
+setInterval(() => void link, 1000);
 "#;
+    let fixture_dir = marker
+        .parent()
+        .expect("owner-private Bun fixture directory");
+    let entry = fixture_dir.join("app-role.ts");
+    std::fs::write(&entry, script).expect("stage the Bun fixture entry");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/@keld/kipc/src/transport.ts"),
+        fixture_dir.join("kipc-transport.ts"),
+    )
+    .expect("stage the unchanged canonical KIPC transport");
     // The test's native rescue must own this group BEFORE any Bun child can
     // fork its same-group descendant. An initial /bin/sh becomes the same PID
     // after exec and does not change the original kernel group birth.
@@ -80,7 +104,7 @@ setInterval(() => {}, 1000);
             "keld-clear-preexec-gate",
         ])
         .arg(&bun)
-        .args(["-e", script])
+        .arg(&entry)
         .env("KELD_CLEAR_TEST_DESCENDANT", marker)
         .process_group(0)
         .stdin(Stdio::piped())
@@ -106,7 +130,7 @@ setInterval(() => {}, 1000);
         .expect("sole test-owned Bun pre-exec gate")
         .write_all(b"R\n")
         .expect("release Bun only after group birth is retained");
-    group.leader.stdin.take();
+    // Keep the pipe only until the registered Bun receives its own app link.
     group
 }
 
@@ -163,15 +187,27 @@ fn early_kgc1_clear_reaps_live_bun_and_same_group_descendant_before_cleared() {
         &GenerationControlRecord::new(CONTROL_PREPARE, 1),
         CONTROL_PREPARED,
     );
-    let app_link = String::from_utf8(prepared.payload).expect("actual host-minted link");
+    let app_link = String::from_utf8(prepared.payload)
+        .unwrap_or_else(|_| panic!("actual host-minted link must be UTF-8"));
     guardian_exchange(
         &mut guardian,
         &GenerationControlRecord::new(CONTROL_SPAWNED, 1).with_pid(group_pid),
         CONTROL_REGISTERED,
     );
-    let (endpoint, token) = parse_app_link(&app_link).expect("authenticated link contents");
-    let mut app = UnixStream::connect(endpoint).expect("connect real generation app link");
-    handshake_client(&mut app, &token).expect("authenticate actual generation before revoke");
+    assert!(
+        parse_app_link(&app_link).is_ok(),
+        "authenticated link contents"
+    );
+    let mut app_stdin = owned
+        .leader
+        .stdin
+        .take()
+        .expect("sole input pipe for the registered Bun");
+    app_stdin
+        .write_all(app_link.as_bytes())
+        .expect("give the app link only to the registered Bun");
+    drop(app_stdin);
+    drop(app_link);
     let bound = loop {
         match updates_rx
             .recv_timeout(Duration::from_secs(5))
@@ -218,7 +254,6 @@ fn early_kgc1_clear_reaps_live_bun_and_same_group_descendant_before_cleared() {
     assert!(current.lock().expect("current generation mutex").is_none());
     lock_recovery(&recovery).deny();
     drop(bound);
-    drop(app);
     drop(guardian);
     // This is a negative control; terminating authenticated control mid-run
     // may be an unattributed EOF. Do not count a failed worker as a clean exit.
