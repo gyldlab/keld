@@ -96,7 +96,7 @@ Verify the other suppression reset conditions in Q-2. Retirement clears only the
 - **Given:** zero windows, a will-quit veto, and no independently committed terminal operation
 - **When:** the current live owner confirms noncommit and settlement of the original preparation. The receipt/no-late barrier completes
 - **Then:** The veto leaves the Host alive. A fresh explicit retry may start on the same eligible role.
-  A successful unvetoed retry emits before-quit, will-quit, then quit. No close or window-all-closed fires.
+  If retry starts at zero windows, unvetoed success emits before-quit, will-quit, then quit; no close or window-all-closed fires.
   Local veto settlement alone does not authorize another effect. Held, unknown or failed cancellation cannot release the queued retry.
   An actual failed writer retires that generation. No successor replay or forceful fallback.
 - **Negative control:** Leave the application permanently in Quitting after a will-quit veto.

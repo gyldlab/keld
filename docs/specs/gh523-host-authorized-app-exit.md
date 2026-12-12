@@ -47,7 +47,7 @@ boundary and approves none of those changes.
 ### AC-1: An admitted ready-app exit is terminal and non-vetoable
 - **Given:** A ready app has live windows and an authenticated Main link that can receive `quit` at admission.
 - **When:** The host admits `app.exit(7)`.
-- **Then:** No `before-quit` or `will-quit` fires. The host destroys the windows.
+- **Then:** No `before-quit`, `will-quit`, or `window-all-closed` fires as a result of this Exit. The host destroys the windows.
   If the current app link can receive the event at delivery time, the app receives `quit` with code 7.
   The host exits with code 7 and does not start a successor role, even after postcommit link loss.
 - **Negative control:**
@@ -55,7 +55,7 @@ boundary and approves none of those changes.
   - **At-risk precondition:** The host supervisor would otherwise recover unexpected Bun role death.
   - **Expected RED:** A recovery generation appears, violating the terminal no-successor assertion.
 
-Check the live-link case and observe actual receipt of `quit(7)`.
+Check the live-link case for the required event absences and observe actual receipt of `quit(7)`.
 Separately check link loss after commitment and before delivery. Require exit status 7 and no successor.
 Do not require or claim an event receipt when delivery is unavailable. Do not count unobserved delivery as success.
 
