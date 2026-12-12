@@ -34,7 +34,7 @@ transport wording must be reconciled with the current encoded envelope and aggre
 The tracker proposes connection on first app API use. Its KEL-142 interpretation is an inference, not an adopted rule.
 Q-3 must settle connection timing and listener-only startup without treating connection as Ready.
 Host Ready is the actual Host readiness fact. Public ready is the application event, not that fact or a connection.
-The proposed public event order must retain qualified GH446 Host readiness.
+The proposed public event order must retain the complete applicable GH446 readiness contract.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
@@ -66,11 +66,13 @@ Check a distinct retirement case under AC-6. Do not promise delivery for an unco
   The file callback receives event and path. The URL callback receives event and URL. Delivery requires the current eligible owner.
   Q-3 must approve the native input scope separately from instance election.
 - **Negative control:** Flush the file queue before will-finish-launching callbacks finish.
-- **Single fault:** Remove the file listener-registration barrier.
-- **At-risk precondition:** A real native file intent is queued while its listener is being registered.
-- **Expected RED:** The file callback is lost or arrives before its listener is registered.
+- **Single fault:** Remove the file launch-callback completion barrier.
+- **At-risk precondition:** A real native file intent is queued during will-finish-launching.
+- **Expected RED:** The file callback is lost or arrives before will-finish-launching callbacks finish.
 
-Run a separate URL negative with the same listener-order requirement through actual native-source admission.
+Require successful file delivery after launch callbacks finish and before public ready.
+Run the same completion-order positive and negative checks separately through actual native URL admission.
+Retain the listener-registration requirement for both inputs.
 Qualify ordinary native inputs for declared and undeclared applications under Q-3. Include the approved post-release application scope.
 Retain all applicable input admission, permission and retirement requirements.
 Check native file and URL overflow separately before public ready. Require whole-intent refusal at the approved admission bound.
@@ -270,7 +272,7 @@ budgets and lifecycle ordering.
 
 - **Blocked by:** T-1, #453 T-2, Q-1, Q-2, Q-4, Q-5
 
-- [ ] Require qualified GH446 Ready behavior and T-1's four conformance cells before implementing delivery.
+- [ ] Qualify the complete applicable GH446 readiness contract before implementing delivery. Require T-1's four conformance cells.
 - [ ] Add host admission and existing-link delivery with aggregate budgets, deduplication and retirement in one slice.
 - [ ] Qualify the combined queued and in-flight accounting throughout delivery and disposal.
 
@@ -279,7 +281,7 @@ budgets and lifecycle ordering.
 - **Blocked by:** T-1, T-2, #453 T-3, #453 B-3, Q-3, Q-6
 
 - [ ] Wire the approved connection and public event order for both native input sources.
-- [ ] Qualify listener-only startup and actual Host Ready separately. Observe AC-1 and AC-2 public event order.
+- [ ] Qualify listener-only startup and the applicable GH446 readiness contract. Observe AC-1 and AC-2 public event order separately.
 - [ ] Qualify the approved native-input scope and running-app delivery. Record the open-file cancellation disposition.
 - [ ] Wire the jointly approved synchronous release/current-state/reacquisition contract into existing app/facts owners.
 - [ ] Order the qualified instance-handoff admission/acknowledgement cut and lease release, including retirement of undispatched handoff records.
@@ -308,7 +310,9 @@ Check record and byte limits independently while delivery is pending.
 Observe retained storage and admission capacity across delivery, disposal and generation retirement.
 Verify normal admission after the approved owner returns capacity.
 Check confirmed admission followed by normal sender completion before public ready. Observe one event after public ready under Q-4.
+Record qualification against the complete applicable GH446 readiness contract.
 Record Host Ready independently. Observe will-finish-launching completion, startup native callbacks, public ready, then second-instance.
+Apply AC-2 completion-order acceptance independently to file and URL delivery.
 Qualify the approved native-input scope and default-action disposition independently of instance handoff.
 Keep the record within the existing budget until its approved disposition. Qualify unconfirmed admission separately.
 
@@ -364,7 +368,8 @@ Approve explicit dropped/unknown behavior across role or host loss and the user'
 
 Approve native user-intent provenance, lifecycle schema and mirror release ordering.
 Resolve the first app API use and listener-only connection requirement against KEL-142 and GH446.
-Connection alone must not publish ready. Keep the existing Host readiness requirement.
+Connection alone must not publish ready. Retain the complete applicable [GH446 owner readiness contract](https://github.com/gyldlab/keld/issues/446#issuecomment-6371650353).
+Host Ready alone does not qualify public readiness. No new readiness mechanism is selected here.
 Approve the public event order in AC-1 and AC-2. Resolve late observer behavior without inventing a retroactive ready event.
 Approve the native-input scope for applications with and without declared instance election and after qualified release.
 Retain all applicable input admission, permission and retirement requirements.
