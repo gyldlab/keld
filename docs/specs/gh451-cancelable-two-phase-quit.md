@@ -46,7 +46,7 @@ GH451-side selection does not authorize joint contract, schema or permission cha
 
 - **Given:** An eligible new direct Quit call and a before-quit listener that vetoes.
 - **When:** The facade starts the attempt.
-- **Then:** The listener runs once before the call returns. Cancellation fulfills the Promise without window close or terminal Host action.
+- **Then:** The listener runs once before return. Cancellation fulfills the Promise with no `close` event, window destruction or terminal Host action.
   A separate terminal winner retains its own cause and cleanup.
 - **Negative control:** Remove the before-quit veto branch. Assert the first native-close counter becomes nonzero.
   - **Single fault:** Remove the before-quit veto branch.
