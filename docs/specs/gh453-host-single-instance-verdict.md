@@ -20,6 +20,9 @@ profile leasing and Windows/Linux lock qualification are separate.
 ## 2. Spec refs
 
 - [Owning issue GH-453](https://github.com/gyldlab/keld/issues/453) and its latest public owner decisions.
+- [GH453 Agent Brief](https://github.com/gyldlab/keld/issues/453#issuecomment-6026111814).
+- [GH445 conformance predecessor](https://github.com/gyldlab/keld/issues/445#issuecomment-6026108194).
+- FACT: The reviewed CLI reserves migrate for KEL-17: `crates/keld-cli/src/verb.rs:19-25@ff9bace567545ed890908d4bdc218db9d769bcaa` and `crates/keld-cli/src/verb.rs:56-76@ff9bace567545ed890908d4bdc218db9d769bcaa`.
 - [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
 - [Current app facade](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/app.ts).
 - FACT: Existing no-flag Host boot entry: `crates/keld-host/src/main.rs:146-155@9d436455d58a1f6917a5e30ce7182ccb0ac28136`.
@@ -50,6 +53,10 @@ boundary and approves none of those changes.
   - **At-risk precondition:** A declared app starts as the sole lock contender.
   - **Expected RED:** Both facade calls disagree with the host's successful election.
 
+Check omitted additionalData and valid optional JSON data on the declared winner and loser.
+Observe the synchronous verdict and preservation of accepted data under the approved storage contract.
+Verify the approved invalid-input outcome separately. No handoff event is required here. GH524 owns delivery.
+
 ### AC-2: A losing host still runs its selected Bun role
 - **Given:** Another host holds the same declared app lock.
 - **When:** A second host starts and its selected app requests `--version`.
@@ -66,11 +73,16 @@ Do not claim broad application parity from these selected cases.
 ### AC-3: An undeclared app receives the typed migration error
 - **Given:** The compiled boot declaration has no single-instance entry.
 - **When:** The app calls `requestSingleInstanceLock()`.
-- **Then:** A registered typed compatibility error names the missing declaration and the `keld migrate` fix-it.
+- **Then:** A registered typed compatibility error names the missing declaration and an actionable `keld migrate` fix-it.
+  Require KEL-17's implemented command to generate the approved declaration before qualifying this fix-it.
+  The command is reserved in the reviewed baseline. Until qualified, keep AC-3 pending and report the command's unavailability.
 - **Negative control:**
   - **Single fault:** Return false silently for an undeclared app.
   - **At-risk precondition:** The app has no compiled lock declaration.
   - **Expected RED:** The typed-error and fix-it assertion fails.
+
+Qualify the proposed fix-it with the real migration command and the resulting approved declaration.
+Do not count a reserved-command diagnostic as a usable migration step.
 
 ### AC-4: A safe shared ancestor is accepted without mutation
 - **Given:** The same-user Keld ancestor is stable, mode 0755, and meets the approved effective-permission policy.
@@ -219,6 +231,9 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 ### T-1: Pin and approve the declaration and session-fact contracts
 - **Blocked by:** B-1
 - [ ] Pin the compiled declaration and session-fact schema. Record pending cells and the pre-spawn divergence.
+- [ ] Require the qualified GH445 F01-T1 pending cells and mapped tests before implementation.
+- [ ] Agree the optional additionalData acceptance/storage contract with the existing API owner.
+- [ ] Reconcile the actionable migration prerequisite with the KEL-17 and declaration owners.
 
 ### T-2: Implement host lock admission with independent process controls
 - **Blocked by:** T-1, B-2
@@ -229,6 +244,8 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 - **Blocked by:** T-1, T-2, B-1
 - [ ] Thread the captured verdict through GH-452 session facts.
 - [ ] Expose both synchronous facade methods and the undeclared typed error.
+- [ ] Require the qualified KEL-17 migration path before passing AC-3 or completing T-3.
+- [ ] Qualify the optional additionalData acceptance and storage in AC-1. Defer delivery to GH524.
 
 ### T-4: Qualify the selected original application on macOS
 - **Blocked by:** T-3
@@ -240,6 +257,8 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-453.
 Preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
+Invert the GH453-owned mapped F01-T1 tests and flip their cells to pass in the same qualified implementing diff.
+Keep other-platform cells unknown. Do not credit the draft or an unimplemented migration command.
 
 Synchronize lock holders and contenders through process I/O, not sleeps. Record process lifetime, dev/inode identity and exact
 permission refusal. Record the approved ACL-policy outcomes and entry preservation for AC-4 and AC-5.
@@ -278,6 +297,7 @@ No numerical product performance claim is made without a reproducible pinned wor
 ### Q-1: Which compiled declaration and immutable session-fact schema can be admitted?
 Obtain the actual KEL-96 and GH-452 owner decisions before implementing T-1 or T-3.
 The historic schema-v1 wording alone does not approve the present schema.
+Approve the actionable KEL-17 migration path and additionalData acceptance/storage contract before T-3.
 
 ### Q-2: Which owner holds the proposed instance lock?
 Confirm the proposed custody owner against the current boot references before T-2.
