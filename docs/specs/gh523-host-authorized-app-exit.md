@@ -32,7 +32,8 @@ architecture](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c
 source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/browser.cc).
 - [Owner issue and CLI amendment](https://github.com/gyldlab/keld/issues/523).
 - [GH-451 delegated shared terminal decision](https://github.com/gyldlab/keld/issues/451#issuecomment-7182471840).
-- [GH-451 revised terminal contract](https://github.com/gyldlab/keld/blob/fb8b968ff0168f3618d1ad170ab6bbdb4550a703/docs/specs/gh451-cancelable-two-phase-quit.md).
+- [GH-451 current draft terminal contract](gh451-cancelable-two-phase-quit.md).
+- [Historical GH-451 revision](https://github.com/gyldlab/keld/blob/fb8b968ff0168f3618d1ad170ab6bbdb4550a703/docs/specs/gh451-cancelable-two-phase-quit.md).
 
 Historical baseline at the pinned source: the app facade does not expose `app.exit`. Electron's pinned source skips cancelable quit callbacks,
 destroys windows after loop readiness and has an earlier direct-exit branch. Current Keld CLI status behavior must be read in the
