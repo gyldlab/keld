@@ -23,6 +23,8 @@ import {
   webkitgtkDebCachePath,
   checkPullRequestTargetWorkflow,
   checkWindowsMediaOracle,
+  checkWindowsJustExtractor,
+  checkWindowsJustControls,
   checkWorkflowSecurity,
   checkRustToolchainPins,
   checkPythonToolchainPin,
@@ -311,9 +313,7 @@ const requiredRustInstallerJobs = [
   "macos-gui",
   "macos-router",
   "windows-media",
-  "doctest",
   "linux-gui-smoke",
-  "msrv",
   "deny",
   "hygiene",
   "mermaid",
@@ -352,6 +352,7 @@ test("Python installers and developer pin select the same exact stable version",
   const jobs = [
     "changes",
     "router-contracts",
+    "check",
     "workspace-contracts",
     "hygiene",
     "macos-gui",
@@ -378,6 +379,7 @@ test("Python installation cannot drift, disappear, move, or accept extra control
   for (const jobName of [
     "changes",
     "router-contracts",
+    "check",
     "workspace-contracts",
     "hygiene",
     "macos-gui",
@@ -924,7 +926,7 @@ test("CI rejects unreviewed external actions, including mutable Docker image tag
 
 test("selected native and MSRV checks cannot become false-green via continue-on-error", () => {
   const msrv = fixture();
-  const selected = step(msrv, "msrv", "cargo check on MSRV toolchain");
+  const selected = step(msrv, "check", "cargo check on MSRV toolchain");
   selected.run = "exit 1";
   selected["continue-on-error"] = true;
   expect(() => check(msrv)).toThrow(
@@ -932,13 +934,13 @@ test("selected native and MSRV checks cannot become false-green via continue-on-
   );
 
   const job = fixture();
-  job.jobs.msrv!["continue-on-error"] = true;
+  job.jobs.check!["continue-on-error"] = true;
   expect(() => check(job)).toThrow(
     "CI workflow jobs and steps must not tolerate failures",
   );
 
   const harmlessLookingFalse = fixture();
-  step(harmlessLookingFalse, "msrv", "cargo check on MSRV toolchain")[
+  step(harmlessLookingFalse, "check", "cargo check on MSRV toolchain")[
     "continue-on-error"
   ] = false;
   expect(() => check(harmlessLookingFalse)).toThrow(
@@ -948,7 +950,7 @@ test("selected native and MSRV checks cannot become false-green via continue-on-
   // GitHub YAML accepts inline flow mappings, which the older line-oriented
   // Rust scanner missed. This must fail against parsed effects, not styling.
   const start = source.indexOf("      - name: cargo check on MSRV toolchain\n");
-  const end = source.indexOf("\n  deny:\n", start);
+  const end = source.indexOf("      - name: cargo test --doc\n", start);
   expect(start).toBeGreaterThan(0);
   expect(end).toBeGreaterThan(start);
   const flow =
@@ -1715,7 +1717,7 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
     );
     expect(installer).toBeDefined();
     expect(installer!.uses).toBe(
-      "taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c",
+      "taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721",
     );
     expect((installer!.with as Step).tool).toBe(reviewed);
     expect((installer!.with as Step).fallback).toBe("none");
@@ -1725,6 +1727,7 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
     for (const staleSha of [
       "8cca0918f8471c33515202b73f56ab27f2bed283",
       "ab49d3c64680143e184118bed66a46419fc15519",
+      "fe3acb53a98b62c772db35de75ce0e4595e7ca8c",
     ]) {
       const oldAction = fixture();
       const staleInstaller = oldAction.jobs[jobName]!.steps.find((candidate) =>
@@ -1757,7 +1760,7 @@ test("Nextest version verifier is mandatory on both native runner jobs", () => {
   for (const jobName of ["check", "windows-media"] as const) {
     const clean = fixture();
     const steps = clean.jobs[jobName]!.steps;
-    const installer = steps.findIndex((step) =>
+    const installer = steps.findLastIndex((step) =>
       String(step.uses ?? "").startsWith("taiki-e/install-action@"),
     );
     const verifier = steps[installer + 1];
@@ -1920,6 +1923,21 @@ test("required native main gates cannot skip, swallow failures or inherit unsafe
   }
 });
 
+test("native receipt loop must capture and export its fresh invocation identity", () => {
+  for (const line of [
+    'KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"',
+    "export KELD_TIA_HOSTED_INVOCATION",
+  ]) {
+    const f = fixture();
+    const native = step(f, "check", "test");
+    const script = String(native.run);
+    const changed = script.replace(line + "\n", "");
+    expect(changed).not.toBe(script);
+    native.run = changed;
+    expect(() => check(f)).toThrow("exact reviewed native commands");
+  }
+});
+
 test("native check rejects unreviewed steps or environment writers before Clippy and Nextest", () => {
   for (const variable of ["GITHUB_PATH", "GITHUB_ENV", "BASH_ENV"]) {
     const f = fixture();
@@ -1961,8 +1979,12 @@ test("native jobs reject missing, duplicate or delayed reviewed Nextest installe
       }
       const reason =
         kind === "delayed"
-          ? "reviewed taiki installer must precede"
-          : "must contain exactly one reviewed taiki installer";
+          ? jobName === "check"
+            ? "installer routes must be complementary and adjacent"
+            : "reviewed taiki installer must precede"
+          : "must contain exactly " +
+            (jobName === "check" ? 2 : 1) +
+            " reviewed taiki installer";
       expect(() => check(altered), `${jobName}: ${kind}`).toThrow(reason);
     }
   }
@@ -2298,7 +2320,7 @@ test("B3 Bun setup ownership rejects duplicated and rogue post-cache savers", ()
 });
 
 const gh502NodeAction =
-  "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1";
+  "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce";
 
 function gh502NodeStep(f: Fixture): Step {
   const matches = f.jobs["bun-test"]!.steps.filter(
@@ -2511,9 +2533,7 @@ test("GH502 Node oracle freezes Bun lane routing and inherited environment", () 
 const b3RustCacheJobs = [
   "check",
   "windows-media",
-  "doctest",
   "linux-gui-smoke",
-  "msrv",
   "deny",
 ] as const;
 
@@ -2564,6 +2584,49 @@ test("B3 Cargo cache writes are restricted to trusted protected-main pushes", ()
   expect(() => check(moved)).toThrow(
     "rustfmt must not restore or save a compiled Cargo cache",
   );
+});
+
+test("Mac fallback Cargo cache keeps a dedicated key and protected-main writes", () => {
+  const job = "macos-router";
+  const fallback = "macOS documentation-only doctests";
+  const fixed = fixture();
+  const cache = b3CacheStep(fixed, job);
+  expect(cache.uses).toBe(
+    "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
+  );
+  expect(cache.if).toBe(step(fixed, job, fallback).if);
+  expect(cache.with).toEqual({
+    key: "docs-only-fallback-v1",
+    "cache-bin": false,
+    "save-if": b3MainSaveIf,
+  });
+  expect(fixed.jobs[job]!.steps.indexOf(cache) + 1).toBe(
+    fixed.jobs[job]!.steps.indexOf(step(fixed, job, fallback)),
+  );
+  expect(() => check(fixed)).not.toThrow();
+
+  for (const mutate of [
+    (steps: Step[], item: Step) => steps.splice(steps.indexOf(item), 1),
+    (steps: Step[], item: Step) => steps.push(structuredClone(item)),
+    (_steps: Step[], item: Step) => delete item.if,
+    (_steps: Step[], item: Step) =>
+      (item.if = "needs.changes.outputs.workspace == 'true'"),
+    (_steps: Step[], item: Step) => delete (item.with as Step)["save-if"],
+    (_steps: Step[], item: Step) =>
+      ((item.with as Step)["save-if"] = b3MainSaveIf.replace(
+        "refs/heads/main",
+        "refs/heads/docs-preview",
+      )),
+    (_steps: Step[], item: Step) =>
+      ((item.with as Step).key = "different-docs-scope"),
+    (_steps: Step[], item: Step) => ((item.with as Step)["cache-bin"] = true),
+    (_steps: Step[], item: Step) =>
+      ((item.with as Step)["shared-key"] = "other-docs-job"),
+  ]) {
+    const workflow = fixture();
+    mutate(workflow.jobs[job]!.steps, b3CacheStep(workflow, job));
+    expect(() => check(workflow)).toThrow("B3 macOS docs-only Cargo cache");
+  }
 });
 
 test("B3 signed WebKitGTK caches save only on a miss during protected-main push", () => {
@@ -3586,5 +3649,260 @@ test("macOS required evaluation binds and checks one inventory per shard", () =>
     const command = step(noArgument, "required", evaluator);
     command.run = String(command.run).replace(' "$' + name + '"', "");
     expect(() => check(noArgument)).toThrow("CI required evaluator");
+  }
+});
+
+test("consolidated native checks preserve all selected commands and routes", () => {
+  for (const name of ["cargo check on MSRV toolchain", "cargo test --doc"]) {
+    const skipped = fixture();
+    step(skipped, "check", name).if = "false";
+    expect(() => check(skipped), name).toThrow();
+    const removed = fixture();
+    removed.jobs.check!.steps = removed.jobs.check!.steps.filter(
+      (item) => item.name !== name,
+    );
+    expect(() => check(removed), name).toThrow();
+    const noOp = fixture();
+    step(noOp, "check", name).run = "echo passed";
+    expect(() => check(noOp), name).toThrow();
+  }
+  for (const name of [
+    "Native macOS workspace path and process contracts",
+    "macOS documentation-only doctests",
+    "Router and formatter-order contracts with system Bash",
+  ]) {
+    const skipped = fixture();
+    step(skipped, "macos-router", name).if = "false";
+    expect(() => check(skipped), name).toThrow();
+  }
+  const missingMac = fixture();
+  missingMac.jobs["macos-router"]!.if = "false";
+  expect(() => check(missingMac)).toThrow();
+  const wrongWorkspaceMatrix = fixture();
+  wrongWorkspaceMatrix.jobs["workspace-contracts"]!.strategy = {
+    "fail-fast": false,
+    matrix: { os: ["ubuntu-latest"] },
+  };
+  expect(() => check(wrongWorkspaceMatrix)).toThrow();
+});
+
+test("Mac router installers run exactly when their native contract is selected", () => {
+  const expected =
+    "needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
+  const router = "Router and formatter-order contracts with system Bash";
+  const job = "macos-router";
+
+  function installer(f: Fixture, tool: "bun" | "just"): Step {
+    if (tool === "bun") return b3BunAction(f, job);
+    const matches = f.jobs[job]!.steps.filter(
+      (s) =>
+        s.uses ===
+        "taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721",
+    );
+    expect(matches.length).toBe(1);
+    return matches[0]!;
+  }
+
+  const admitted = fixture();
+  expect(step(admitted, job, router).if).toBe(expected);
+  expect(() => check(admitted)).not.toThrow();
+  for (const tool of ["bun", "just"] as const) {
+    expect(installer(admitted, tool).if).toBe(expected);
+    for (const wrong of [
+      undefined,
+      "false",
+      "needs.changes.outputs.workspace == 'true'",
+    ]) {
+      const f = fixture();
+      const s = installer(f, tool);
+      if (wrong === undefined) delete s.if;
+      else s.if = wrong;
+      expect(() => check(f)).toThrow("exact macOS router installer condition");
+    }
+  }
+});
+
+test("Windows just ZIP provisioning and verification cannot be skipped or changed", () => {
+  for (const name of [
+    "Install pinned Windows just 1.58.0",
+    "Verify installed Windows just 1.58.0",
+    "Confirm verified Windows just is reused without replacement",
+  ]) {
+    for (const mutation of ["removed", "skip", "ignore", "command"] as const) {
+      const f = fixture();
+      const steps = f.jobs.check!.steps;
+      const i = steps.findIndex((s) => s.name === name);
+      expect(i).toBeGreaterThan(0);
+      if (mutation === "removed") steps.splice(i, 1);
+      else if (mutation === "skip") steps[i]!.if = false;
+      else if (mutation === "ignore") steps[i]!["continue-on-error"] = true;
+      else steps[i]!.run = "echo unverified";
+      expect(() => check(f), name + "/" + mutation).toThrow();
+    }
+  }
+});
+
+test("Windows just ZIP extractor matches its exact reviewed bytes", () => {
+  const source = readFileSync(
+    join(import.meta.dir, "ci_windows_just_unzip.ps1"),
+  );
+  expect(() => checkWindowsJustExtractor(source)).not.toThrow();
+  expect(() =>
+    checkWindowsJustExtractor(
+      Buffer.concat([source, Buffer.from("\n# drift")]),
+    ),
+  ).toThrow("reviewed SHA-256 owner");
+});
+
+test("Windows just ZIP regression controls match their reviewed bytes", () => {
+  const source = readFileSync(
+    join(import.meta.dir, "ci_windows_just_unzip.test.ps1"),
+  );
+  expect(() => checkWindowsJustControls(source)).not.toThrow();
+  expect(() =>
+    checkWindowsJustControls(Buffer.concat([source, Buffer.from("\n# drift")])),
+  ).toThrow("reviewed SHA-256 owner");
+});
+
+test("Windows just ZIP install reports its verified disposition", () => {
+  const source = readFileSync(
+    join(import.meta.dir, "ci_windows_just_unzip.ps1"),
+    "utf8",
+  );
+  const install = source
+    .split("} elseif ($Mode -ceq 'Install') {")[1]
+    ?.split("} elseif ($Mode -ceq 'Verify') {")[0];
+  if (install === undefined)
+    throw new Error("Expected Windows ZIP Install mode");
+  const steps = [
+    "$disposition = 'reused'",
+    "if (-not (Test-Path -LiteralPath $expected)) {",
+    "[IO.FileMode]::CreateNew",
+    "$output.Flush($true)",
+    "$null = Read-PinnedRegular $staged $ExeSize $ExeSha",
+    "[IO.File]::Move($staged,$expected,$false)",
+    "$disposition = 'published'",
+    "$null = Read-PinnedRegular $expected $ExeSize $ExeSha",
+    'Write-Output "KELD_JUST_ZIP: disposition=$disposition executable_sha256=$ExeSha"',
+  ];
+  let previous = -1;
+  for (const step of steps) {
+    const position = install.indexOf(step);
+    expect(position, step).toBeGreaterThan(previous);
+    previous = position;
+  }
+  expect(install.match(/KELD_JUST_ZIP: disposition=/g)).toHaveLength(1);
+});
+
+const zipContractIsHosted =
+  process.platform !== "win32" && process.env.GITHUB_ACTIONS === "true";
+const zipContractPwsh = process.platform === "win32" ? null : Bun.which("pwsh");
+const zipPublicationSourceTest =
+  zipContractIsHosted || zipContractPwsh ? test : test.skip;
+
+// Required on hosted non-Windows CI. Parse the shipped extractor without
+// executing it. This asserts the source contract, not a filesystem receipt.
+zipPublicationSourceTest(
+  "Windows ZIP publication has one exclusive output boundary",
+  () => {
+    if (!zipContractPwsh) {
+      throw new Error("Hosted ZIP publication source contract requires pwsh");
+    }
+    const contract = String.raw`
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if ($IsWindows) { throw 'ZIP publication source contract requires non-Windows PowerShell' }
+
+function Require-Contract([bool]$Condition, [string]$Reason) {
+    if (-not $Condition) { throw "ZIP publication source contract: $Reason" }
+}
+
+$tokens = $null
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile($env:KELD_ZIP_CONTRACT_SOURCE, [ref]$tokens, [ref]$errors)
+Require-Contract ($errors.Count -eq 0) 'production installer does not parse'
+$extract = @($ast.EndBlock.Statements | Where-Object {
+    $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Extract-PinnedJust'
+})
+Require-Contract ($extract.Count -eq 1) 'expected one production extractor'
+$route = @($ast.EndBlock.Statements | Where-Object {
+    $_ -is [Management.Automation.Language.IfStatementAst]
+} | ForEach-Object { $_.Clauses } | Where-Object { $_.Item1.Extent.Text -ceq '$Mode -ceq ''Extract''' })
+Require-Contract ($route.Count -eq 1) 'expected one Extract mode branch'
+$dispatch = @($route[0].Item2.FindAll({
+    param($node) $node -is [Management.Automation.Language.CommandAst]
+}, $true) | ForEach-Object { $_.GetCommandName() })
+Require-Contract (($dispatch -join '|') -ceq 'Require|Extract-PinnedJust') 'Extract mode must call the checked production function'
+$commands = @($extract[0].Body.FindAll({
+    param($node) $node -is [Management.Automation.Language.CommandAst]
+}, $true) | ForEach-Object { $_.GetCommandName() })
+Require-Contract (($commands -join '|') -ceq 'Read-PinnedRegular|Join-Path|Get-Location|Where-Object|Require|Require|Require|Join-Path|Get-Location|Write-Output') 'unexpected command or publication fallback'
+$calls = @($extract[0].Body.FindAll({
+    param($node) $node -is [Management.Automation.Language.InvokeMemberExpressionAst]
+}, $true))
+$members = @($calls | ForEach-Object { $_.Member.Extent.Text })
+Require-Contract (($members -join '|') -ceq 'new|new|Open|new|ReadExactly|ReadByte|Dispose|ToLowerInvariant|ToHexString|HashData|Open|Write|Flush|Dispose|Dispose|Dispose') 'unexpected member call or publication fallback'
+$open = $calls[10]
+Require-Contract ($open.Static -and $open.Expression.Extent.Text -ceq '[IO.File]' -and $open.Arguments.Count -eq 4) 'write boundary is not the reviewed file API'
+Require-Contract ($open.Parent.Parent -is [Management.Automation.Language.AssignmentStatementAst] -and $open.Parent.Parent.Left.Extent.Text -ceq '$output') 'exclusive handle must bind the output writer'
+$writer = @($calls[11..13] | ForEach-Object { $_.Expression.Extent.Text })
+Require-Contract (($writer -join '|') -ceq '$output|$output|$output') 'write, flush and disposal must use the same handle'
+$gate = @($open.Arguments | ForEach-Object { $_.Extent.Text })
+Require-Contract (($gate -join '|') -ceq '(Join-Path (Get-Location).ProviderPath ''just.exe'')|[IO.FileMode]::CreateNew|[IO.FileAccess]::Write|[IO.FileShare]::None') 'expected one fixed output with exclusive no-replace creation'
+Write-Output 'PASS Windows ZIP publication source contract'
+`;
+    const result = Bun.spawnSync(
+      [
+        zipContractPwsh,
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        contract,
+      ],
+      {
+        env: {
+          ...process.env,
+          KELD_ZIP_CONTRACT_SOURCE: join(
+            import.meta.dir,
+            "ci_windows_just_unzip.ps1",
+          ),
+        },
+      },
+    );
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(result.stdout.toString().trim()).toBe(
+      "PASS Windows ZIP publication source contract",
+    );
+  },
+);
+
+test("Windows Nextest action and Unix combined action have exact complementary routes", () => {
+  for (const mutation of [
+    "condition",
+    "checksum",
+    "tool",
+    "fallback",
+    "missing",
+    "duplicate",
+  ] as const) {
+    const f = fixture();
+    const steps = f.jobs.check!.steps;
+    const i = steps.findIndex(
+      (s) =>
+        s.if === "matrix.os == 'windows-latest'" &&
+        String(s.uses ?? "").startsWith("taiki-e/install-action@"),
+    );
+    expect(i).toBeGreaterThan(0);
+    const selected = steps[i]!;
+    if (mutation === "condition") selected.if = "matrix.os != 'windows-latest'";
+    else if (mutation === "checksum") (selected.with as Step).checksum = false;
+    else if (mutation === "tool")
+      (selected.with as Step).tool = "nextest@0.9.148";
+    else if (mutation === "fallback")
+      (selected.with as Step).fallback = "cargo-install";
+    else if (mutation === "missing") steps.splice(i, 1);
+    else steps.splice(i, 0, structuredClone(selected));
+    expect(() => check(f), mutation).toThrow();
   }
 });

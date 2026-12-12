@@ -33,20 +33,18 @@ impl Drop for ProbeOwner {
     }
 }
 
-fn create_probe_root() -> PathBuf {
-    static NEXT_PROBE_DIR: AtomicU64 = AtomicU64::new(0);
+static NEXT_PROBE_DIR: AtomicU64 = AtomicU64::new(0);
+
+fn allocate_probe_owner(nonce: u128) -> ProbeOwner {
     let pid = std::process::id();
-    let epoch_nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock")
-        .as_nanos();
     let temp_dir = std::env::temp_dir();
 
     for _ in 0..32 {
-        let nonce = NEXT_PROBE_DIR.fetch_add(1, Ordering::Relaxed);
-        let root = temp_dir.join(format!("gh470-{pid}-{epoch_nanos}-{nonce}"));
+        // Threads can observe the same wall-clock tick; add a shared sequence.
+        let sequence = NEXT_PROBE_DIR.fetch_add(1, Ordering::Relaxed);
+        let root = temp_dir.join(format!("gh470-{pid}-{nonce}-{sequence}"));
         match std::fs::create_dir(&root) {
-            Ok(()) => return root,
+            Ok(()) => return ProbeOwner { root, child: None },
             // A collision does not confer ownership of the existing path.
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => panic!("private probe output directory: {error}"),
@@ -56,8 +54,11 @@ fn create_probe_root() -> PathBuf {
 }
 
 fn bounded_output(command: &mut Command, limit: Duration) -> (Output, bool) {
-    let root = create_probe_root();
-    let mut owner = ProbeOwner { root, child: None };
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let mut owner = allocate_probe_owner(nonce);
     let stdout_path = owner.root.join("stdout");
     let stderr_path = owner.root.join("stderr");
     let stdout = std::fs::File::create_new(&stdout_path).expect("probe stdout");
@@ -96,6 +97,29 @@ fn bounded_output(command: &mut Command, limit: Duration) -> (Output, bool) {
         },
         timed_out,
     )
+}
+
+#[test]
+fn probe_output_roots_are_distinct_at_the_same_clock_tick() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let first = allocate_probe_owner(nonce);
+    let second = allocate_probe_owner(nonce);
+    assert_ne!(first.root, second.root);
+    let sentinel = second.root.join("retained");
+    std::fs::write(&sentinel, b"second owner").expect("write sentinel");
+    let first_root = first.root.clone();
+    drop(first);
+    assert!(!first_root.exists());
+    assert_eq!(
+        std::fs::read(&sentinel).expect("second owner remains"),
+        b"second owner"
+    );
+    let second_root = second.root.clone();
+    drop(second);
+    assert!(!second_root.exists());
 }
 
 #[test]
