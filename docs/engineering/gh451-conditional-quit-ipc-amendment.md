@@ -85,9 +85,10 @@ returns and prohibits waiting for Bind. Preserve that contract unless its
 owners adopt an exact amendment.
 
 Proposed explicit-call refinement for joint Q-1/Q-3 review: after Ready,
-while a single Bind is still in flight, run the existing D2 local preflight
+while a single Bind is still in flight, require the D2 local preflight
 on the initiating explicit app.quit call. Emit before-quit synchronously.
-Veto or listener exception settles cancellation and leaves no pending intent.
+The required preflight is not implemented in the current facade.
+A listener veto or thrown exception must cancel Quit before creating any pending intent.
 Nested and repeated calls share the same Promise while preflight or its
 pending intent remains active. Preserve one pending intent only after
 successful preflight. Do not emit before-quit again when Bind settles.
