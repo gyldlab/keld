@@ -73,16 +73,16 @@ Do not claim broad application parity from these selected cases.
 ### AC-3: An undeclared app receives the typed migration error
 - **Given:** The compiled boot declaration has no single-instance entry.
 - **When:** The app calls `requestSingleInstanceLock()`.
-- **Then:** A registered typed compatibility error names the missing declaration and an actionable `keld migrate` fix-it.
-  Require KEL-17's implemented command to generate the approved declaration before qualifying this fix-it.
-  The command is reserved in the reviewed baseline. Until qualified, keep AC-3 pending and report the command's unavailability.
+- **Then:** A registered typed compatibility error names the missing declaration and points to the approved manual correction.
+  Qualify the typed error and the hand-authored first proof (#499) without requiring a generated fix-it.
+  Do not present the reserved `keld migrate` command as available in the reviewed baseline.
 - **Negative control:**
   - **Single fault:** Return false silently for an undeclared app.
   - **At-risk precondition:** The app has no compiled lock declaration.
-  - **Expected RED:** The typed-error and fix-it assertion fails.
+  - **Expected RED:** The typed-error and manual-correction assertion fails.
 
-Qualify the proposed fix-it with the real migration command and the resulting approved declaration.
-Do not count a reserved-command diagnostic as a usable migration step.
+Qualify the automatic fix-it separately under #591 with the real KEL-17 command and the resulting approved declaration.
+The generated fix-it remains pending until that qualification passes; it does not block the manual first proof.
 
 ### AC-4: A safe shared ancestor is accepted without mutation
 - **Given:** The same-user Keld ancestor is stable, mode 0755, and meets the approved effective-permission policy.
@@ -233,7 +233,7 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 - [ ] Pin the compiled declaration and session-fact schema. Record pending cells and the pre-spawn divergence.
 - [ ] Require the qualified GH445 F01-T1 pending cells and mapped tests before implementation.
 - [ ] Agree the optional additionalData acceptance/storage contract with the existing API owner.
-- [ ] Reconcile the actionable migration prerequisite with the KEL-17 and declaration owners.
+- [ ] Agree the manual correction with the declaration owner for the first proof; track the generated fix-it separately under #591 with KEL-17 and the declaration owner.
 
 ### T-2: Implement host lock admission with independent process controls
 - **Blocked by:** T-1, B-2
@@ -244,7 +244,7 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 - **Blocked by:** T-1, T-2, B-1
 - [ ] Thread the captured verdict through GH-452 session facts.
 - [ ] Expose both synchronous facade methods and the undeclared typed error.
-- [ ] Require the qualified KEL-17 migration path before passing AC-3 or completing T-3.
+- [ ] Qualify the typed error and approved manual correction for AC-3 before completing T-3; track generated fix-it qualification separately under #591.
 - [ ] Qualify the optional additionalData acceptance and storage in AC-1. Defer delivery to GH524.
 
 ### T-4: Qualify the selected original application on macOS
@@ -297,7 +297,7 @@ No numerical product performance claim is made without a reproducible pinned wor
 ### Q-1: Which compiled declaration and immutable session-fact schema can be admitted?
 Obtain the actual KEL-96 and GH-452 owner decisions before implementing T-1 or T-3.
 The historic schema-v1 wording alone does not approve the present schema.
-Approve the actionable KEL-17 migration path and additionalData acceptance/storage contract before T-3.
+Approve the manual correction and additionalData acceptance/storage contract before T-3. Keep the generated fix-it pending under #591 until qualified with KEL-17 and the declaration owner.
 
 ### Q-2: Which owner holds the proposed instance lock?
 Confirm the proposed custody owner against the current boot references before T-2.
