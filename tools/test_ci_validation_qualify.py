@@ -534,6 +534,71 @@ class QualificationTests(unittest.TestCase):
                 self.assertEqual(result["reuse"]["decision"], "fresh-required")
                 self.assertFalse(result["required_check_authority"])
 
+    def test_input_sequence_observes_each_supplied_revision_once(self):
+        first = self.bundle("sequence-first", lib=True)
+        second = self.bundle("sequence-second", lib=True, identity=self.commit("ordinary fix"))
+        self.git("commit", "--allow-empty", "-qm", "metadata refresh")
+        third = self.bundle("sequence-third", lib=True, identity=self.current_identity())
+        directories = [first, second, third]
+        expected = [qualify.input_comparison(self.root, a, b)
+                    for a, b in zip(directories, directories[1:])]
+        with mock.patch.object(qualify, "observation", wraps=qualify.observation) as observe:
+            result = qualify.input_sequence(self.root, directories)
+        self.assertEqual(result["role"], "fresh-input-sequence")
+        self.assertEqual(result["observation_count"], 3)
+        self.assertEqual(result["comparisons"], expected)
+        self.assertEqual(observe.call_args_list,
+                         [mock.call(self.root, directory.resolve()) for directory in directories])
+        self.assertEqual(result["reuse"], {"admissible": False, "decision": "fresh-required"})
+        self.assertFalse(result["required_check_authority"])
+
+    def test_input_sequence_cli_rejects_incomplete_last_observation(self):
+        first = self.bundle("sequence-cli-first", lib=True)
+        second = self.bundle("sequence-cli-second", lib=True, identity=self.commit("ordinary fix"))
+        third = self.bundle("sequence-cli-third", lib=True)
+        cli = [sys.executable, "-B", str(Path(qualify.__file__).resolve()), "inputs"]
+        args = [str(first), str(second), str(third)]
+        result = subprocess.run([*cli, *args], cwd=self.root, capture_output=True,
+                                text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         qualify.input_sequence(self.root, [first, second, third]))
+        (third / "receipt.json").unlink()  # only the isolated fixture receipt
+        result = subprocess.run([*cli, *args], cwd=self.root, capture_output=True,
+                                text=True, timeout=30)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("no qualification report", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_input_sequence_refuses_failed_middle_observation_before_comparison(self):
+        first = self.bundle("sequence-pass-first", lib=True)
+        middle = self.bundle("sequence-failed-middle", lib=True, identity=self.commit("ordinary fix"))
+        last = self.bundle("sequence-pass-last", lib=True, identity=self.commit("follow-up fix"))
+        path = middle / "receipt.json"
+        receipt = qualify.read_json(path)
+        receipt["native_exit_code"] = 100
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        with mock.patch.object(qualify, "_compare_observations",
+                               wraps=qualify._compare_observations) as compare:
+            with self.assertRaisesRegex(ValueError, "incomplete fresh invocation"):
+                qualify.input_sequence(self.root, [first, middle, last])
+        compare.assert_not_called()
+
+    def test_input_sequence_requires_distinct_directories_and_three_observations(self):
+        first = self.bundle("sequence-unique-first", lib=True)
+        second = self.bundle("sequence-unique-second", lib=True)
+        with self.assertRaisesRegex(ValueError, "at least three"):
+            qualify.input_sequence(self.root, [first, second])
+        with self.assertRaisesRegex(ValueError, "distinct observation directories"):
+            qualify.input_sequence(self.root, [first, second, first / "."])
+        cli = [sys.executable, "-B", str(Path(qualify.__file__).resolve()), "target",
+               str(first), str(second), str(first)]
+        result = subprocess.run(cli, cwd=self.root, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("exactly two observations", result.stderr)
+
     def test_base_synchronization_observes_new_merged_content(self):
         self.git("branch", "fixture-base")
         self.git("checkout", "-qb", "fixture-pr")

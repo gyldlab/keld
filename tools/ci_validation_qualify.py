@@ -374,7 +374,10 @@ def target_parity(root: Path, full_dir: Path, target_dir: Path):
 
 def input_comparison(root: Path, earlier: Path, later: Path):
     """Compare recorded facts from two complete observations, never admit a result."""
-    a, b = observation(root, earlier), observation(root, later)
+    return _compare_observations(root, observation(root, earlier), observation(root, later))
+
+
+def _compare_observations(root: Path, a, b):
     paths = planner._git(root, "diff", "--no-renames", "--name-only", "-z",
                          a["candidate"]["commit"], b["candidate"]["commit"], "--")
     changed = sorted(name.decode("utf-8", "strict") for name in paths.split(b"\0") if name)
@@ -397,15 +400,46 @@ def input_comparison(root: Path, earlier: Path, later: Path):
     return result
 
 
+def input_sequence(root: Path, directories):
+    """Compare adjacent supplied observations, verifying each exactly once.
+
+    The caller supplies their order. This report makes no claim about provider
+    chronology, unobserved runs, or independent execution origin.
+    """
+    directories = [Path(directory).resolve() for directory in directories]
+    if len(directories) < 3:
+        raise ValueError("an input sequence requires at least three observations")
+    if len(set(directories)) != len(directories):
+        raise ValueError("an input sequence requires distinct observation directories")
+    observations = [observation(root, directory) for directory in directories]
+    comparisons = [_compare_observations(root, earlier, later)
+                   for earlier, later in zip(observations, observations[1:])]
+    return {"schema": SCHEMA, "role": "fresh-input-sequence",
+            "observation_count": len(observations),
+            "comparisons": comparisons,
+            "required_check_authority": False,
+            "reuse": {"admissible": False, "decision": "fresh-required"},
+            "limits": "Adjacent observations in supplied order only; no claim of provider "
+                      "chronology, omitted runs, authenticated origin or safe omission."}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("target", "inputs"))
     parser.add_argument("earlier", type=Path)
     parser.add_argument("later", type=Path)
+    parser.add_argument("additional", nargs="*", type=Path,
+                        help="Additional complete observations in supplied order (inputs only)")
     args = parser.parse_args()
-    function = target_parity if args.mode == "target" else input_comparison
+    root = Path.cwd().resolve()
     try:
-        result = function(Path.cwd().resolve(), args.earlier.resolve(), args.later.resolve())
+        if args.additional:
+            if args.mode != "inputs":
+                raise ValueError("target comparison requires exactly two observations")
+            result = input_sequence(root, [args.earlier, args.later, *args.additional])
+        else:
+            function = target_parity if args.mode == "target" else input_comparison
+            result = function(root, args.earlier.resolve(), args.later.resolve())
     except (KeyError, TypeError, ValueError, OSError, IndexError, subprocess.CalledProcessError) as error:
         print(f"ci-validation-qualify: {error}; no qualification report", file=sys.stderr)
         return 1
