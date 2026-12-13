@@ -274,6 +274,7 @@ original_git = workspace.git
 
 def barrier():
     with socket.create_connection(("127.0.0.1", port), timeout=20) as connection:
+        connection.settimeout(None)  # parent owns the barrier lifetime and process cleanup
         connection.sendall(b"R")
         if connection.recv(1) != b"X":
             raise RuntimeError("fixture barrier lost")
@@ -343,7 +344,7 @@ sys.exit(workspace.main(sys.argv[4:]))
         task_lock = record.with_suffix(".lock")
         script = ("import socket,sys; "
                   "s=socket.create_connection(('127.0.0.1',int(sys.argv[1])),timeout=20); "
-                  "s.sendall(b'R'); sys.exit(0 if s.recv(1)==b'X' else 1)")
+                  "s.settimeout(None); s.sendall(b'R'); sys.exit(0 if s.recv(1)==b'X' else 1)")
         with self.paused_child(lambda port: [
                 sys.executable, "-B", str(TOOL), "reference-run", "--",
                 sys.executable, "-B", "-c", script, str(port)],
@@ -480,7 +481,8 @@ sys.exit(workspace.main(sys.argv[4:]))
                 try:
                     refs = self.git("show-ref").stdout
                     effective = subprocess.run(
-                        ["git", "-C", str(self.root), "rev-parse", head + "^{tree}"],
+                        ["git", "-C", str(self.root), "-c", "core.useReplaceRefs=true",
+                         "rev-parse", head + "^{tree}"],
                         env=env, capture_output=True, text=True, check=True, timeout=20)
                     self.assertNotEqual(effective.stdout.strip(), raw_tree)
                     self.assertEqual(self.git("rev-parse", task["branch"]).stdout.strip(), head)
@@ -525,6 +527,22 @@ sys.exit(workspace.main(sys.argv[4:]))
         self.assertEqual(record.read_bytes(), original)
         self.assertEqual(evidence.read_text(), "preserve original evidence")
         self.assertFalse(record.with_suffix(".lock").exists())
+
+    def test_recover_preflights_unsupported_split_index_before_allocation(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        self.git("config", "core.splitIndex", "true")
+        registrations = self.git("worktree", "list", "--porcelain").stdout
+        for extra in ((), ("--apply",)):
+            with self.subTest(extra=extra):
+                refused = self.cli(*args, *extra, ok=False)
+                self.assertIn("split index", refused.stderr)
+                self.assertFalse(checkout.exists())
+                self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, registrations)
+                self.assertEqual(record.read_bytes(), original)
+                self.assertEqual(evidence.read_text(encoding="utf-8"), "preserve original evidence")
+        self.git("config", "core.splitIndex", "false")
+        self.assertEqual(json.loads(self.cli(*args).stdout)["status"], "preview-missing-checkout")
 
     def test_recover_restores_original_active_checkout(self):
         task, checkout, head, record, original, evidence = self.missing_checkout()
@@ -1821,6 +1839,7 @@ import workspace
 original = workspace.remove_disposable_tree
 def gated(nodes, recorded):
     with socket.create_connection(("127.0.0.1", int(sys.argv[2])), timeout=20) as conn:
+        conn.settimeout(None)  # parent owns the barrier lifetime and process cleanup
         conn.sendall(b"R")
         if conn.recv(1) != b"X":
             raise RuntimeError("fixture barrier lost")
@@ -1874,6 +1893,7 @@ original = workspace.git
 def gated(cwd, *args, **kwargs):
     if args[:4] == ("-c", "branch.autoSetupMerge=false", "worktree", "add"):
         with socket.create_connection(("127.0.0.1", int(sys.argv[2])), timeout=20) as conn:
+            conn.settimeout(None)  # parent owns the barrier lifetime and process cleanup
             conn.sendall(b"R")
             if conn.recv(1) != b"X":
                 raise RuntimeError("fixture barrier lost")
@@ -1972,6 +1992,25 @@ sys.exit(workspace.main(sys.argv[3:]))
             self.assertEqual(refused.stdout, "")
             self.assertEqual(sentinel.read_text(), "legacy session data")
             self.assertEqual(record.read_bytes(), original)
+
+    def test_cleanup_preview_without_root_preserves_distinct_case_variant(self):
+        task = self.start()
+        release = self.closeout(task)
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(release))
+        other = json.loads(self.cli("start", "kel-245", "other", "--session", "TEST-SESSION").stdout)
+        other_scratch = self.run_scratch(other, "TEST-SESSION")
+        requested = self.root / ".keld-work" / "sessions" / "test-session"
+        if requested.exists():
+            self.skipTest("native filesystem aliases the session spelling")
+        marker = other_scratch / "keep.txt"
+        marker.write_text("active data", encoding="utf-8")
+        original = Path(other["path"]).with_suffix(".json").read_bytes()
+        result = json.loads(self.cli("clean", task["task"], "--session", "test-session").stdout)
+        self.assertEqual(result["targets"], [])
+        self.assertEqual(result["scratch_bytes"], 0)
+        self.assertFalse(requested.exists())
+        self.assertEqual(marker.read_text(encoding="utf-8"), "active data")
+        self.assertEqual(Path(other["path"]).with_suffix(".json").read_bytes(), original)
 
     def test_cleanup_preserves_physically_distinct_case_variant_session(self):
         task = self.start()

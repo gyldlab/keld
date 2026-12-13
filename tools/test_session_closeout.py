@@ -139,6 +139,42 @@ class CloseoutTests(unittest.TestCase):
                  "commit", "-m", "tracked input", "--quiet")
         return tracked, self.git("rev-parse", "HEAD")
 
+    def test_clean_observation_accepts_ordinary_full_index_with_split_preference(self):
+        tracked, head = self.commit_tracked_fixture()
+        self.git("update-index", "--no-split-index")
+        self.git("config", "core.splitIndex", "true")
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index"))
+        original = index.read_bytes()
+        self.assertFalse(checker.checkout_dirty(self.repo, head, untracked=True))
+        self.assertEqual(index.read_bytes(), original)
+        self.assertEqual(tracked.read_bytes(), b"first\nsecond\n")
+
+    def test_clean_observation_preserves_refusal_of_real_split_index(self):
+        tracked, head = self.commit_tracked_fixture()
+        self.git("update-index", "--split-index")
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index"))
+        original = index.read_bytes()
+        with self.assertRaisesRegex(checker.Invalid, "Ambiguous or locked Git index"):
+            checker.checkout_dirty(self.repo, head, untracked=True)
+        self.assertEqual(index.read_bytes(), original)
+        self.assertEqual(tracked.read_bytes(), b"first\nsecond\n")
+
+    def test_unobservable_checkout_preserves_explicit_noncomplete_handoff(self):
+        self.receipt["findings"][0].update(status="blocked", owner="Session owner",
+                                           next_action="Verify checkout cleanliness before completion")
+        self.write()
+        # Model an unavailable observation, not a clean or dirty result. A
+        # complete receipt must never succeed without a cleanliness proof.
+        with mock.patch.object(checker, "checkout_dirty", side_effect=checker.Invalid("Cleanliness unobserved")):
+            with self.assertRaisesRegex(checker.Invalid, "Cleanliness unobserved"):
+                checker.check(self.path)
+            self.receipt["outcome"] = "handoff"
+            self.write()
+            self.assertEqual(checker.check(self.path), "handoff")
+        # A definite dirty result retains the stricter unfinished-check rule.
+        with mock.patch.object(checker, "checkout_dirty", return_value=True):
+            self.reject("dirty tracked files")
+
     def test_clean_observation_refuses_replaced_index(self):
         tracked, head = self.commit_tracked_fixture()
         index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index"))

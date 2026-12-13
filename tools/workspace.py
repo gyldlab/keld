@@ -504,6 +504,16 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
             return record, path, "already-registered", 0, ()
         require(not any(same(item.get("worktree", ""), path) or item.get("branch") == ref for item in registrations),
                 "Git still registers the path or branch. Preserve that registration and reconcile it explicitly.")
+        # A new linked checkout must not start with an unsupported index format.
+        # Be conservative if configuration layers disagree; the post-creation
+        # cleanliness observation still checks the actual index.
+        split_index = git(ctx.primary, "config", "--type=bool", "--get-all", "core.splitIndex",
+                          check=False, env=env)
+        require((split_index.returncode == 1 and not split_index.stdout and not split_index.stderr) or
+                (split_index.returncode == 0 and split_index.stdout.splitlines() and
+                 all(value == b"false" for value in split_index.stdout.splitlines())),
+                "Recovery cannot create a checkout with an unsupported split index configuration. "
+                "Preserve the original task and reconcile Git settings with its owner.")
         # Resolve the full existing tree locally before starting a checkout. A missing
         # object or unsupported entry is a refusal, not permission to rewrite refs.
         entries = git(ctx.primary, "ls-tree", "-r", "-l", "-z", expected_head, env=env).stdout.split(b"\0")
@@ -906,6 +916,7 @@ def clean(ctx, name, session, apply, receipt=None):
         directory = safe_path(ctx.root / "worktrees")
         releases = []
         session_root = safe_path(ctx.root / "sessions" / session)
+        missing_variant_root = False
         if directory.exists():
             for file in directory.glob("*.json"):
                 other, other_checkout = load_task(ctx, file.stem)
@@ -915,6 +926,11 @@ def clean(ctx, name, session, apply, receipt=None):
                         try:
                             root_info = session_root.stat()
                         except FileNotFoundError as error:
+                            # A distinct absent root has no scratch to preview.
+                            # Apply still requires a verified physical identity.
+                            if not apply and not os.path.lexists(session_root):
+                                missing_variant_root = True
+                                continue
                             raise WorkspaceError("Session scratch identity is unavailable for a case-variant session. Preserve scratch and reconcile session identities.") from error
                         require(stat.S_ISDIR(root_info.st_mode),
                                 "Session scratch root is not a directory. Preserve scratch and reconcile session identities.")
@@ -933,6 +949,8 @@ def clean(ctx, name, session, apply, receipt=None):
                 releases.append((other, other_checkout))
         clean_checkout(checkout)
         targets = session_scratch(ctx, session)
+        require(not missing_variant_root or (not os.path.lexists(session_root) and not targets),
+                "Session scratch identity changed during preview. Preserve scratch and retry inspection.")
         receipts = []
         receipt_pins = {}
 

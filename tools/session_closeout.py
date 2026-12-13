@@ -188,9 +188,14 @@ def checkout_dirty(repo, head, *, untracked, env=None):
                 "Checkout HEAD or root changed: cleanliness unobserved")
         root, gitdir, common, index = map(Path, lines[:4])
         roots = tuple(identity(path) for path in (root, gitdir, common))
+        shared = git("rev-parse", "--path-format=absolute", "--shared-index-path").strip()
+        # With the split-index preference enabled, Git can report a null
+        # object ID for an ordinary full index. No shared file may be required.
+        null_shared = gitdir / ("sharedindex." + "0" * len(head))
+        no_shared_dependency = not shared or (
+            Path(os.fsdecode(shared)) == null_shared and not os.path.lexists(null_shared))
         require(index.parent.resolve() == gitdir.resolve() and index.name == "index" and
-                not os.path.lexists(index.with_name("index.lock")) and
-                not git("rev-parse", "--shared-index-path").strip(),
+                not os.path.lexists(index.with_name("index.lock")) and no_shared_dependency,
                 "Ambiguous or locked Git index: cleanliness unobserved")
         # An empty-tree repository may legitimately have no index.
         index_state = None
@@ -450,14 +455,19 @@ def check(receipt_path, *, expected_bytes=None, planned_removals=()):
         except Invalid:
             if receipt["outcome"] == "complete":
                 raise
-            # An explicit unfinished handoff can preserve an unobservable
-            # checkout, but must never claim clean or authorize release.
-            dirty = True
-    if dirty:
-        unfinished = (any(row["status"] != "complete" for row in receipt["objectives"]) or
-                      any(row["status"] != "passed" for row in checks))
+            # Unknown cleanliness is not a clean observation. Only a
+            # truthful non-completion handoff may carry this blocker; release
+            # still requires complete evidence and a separate clean check.
+            dirty = None
+    unfinished = (any(row["status"] != "complete" for row in receipt["objectives"]) or
+                  any(row["status"] != "passed" for row in checks))
+    if dirty is True:
         require(receipt["outcome"] == "handoff" and unfinished,
             "dirty tracked files require handoff with unresolved objective or check")
+    elif dirty is None:
+        require(receipt["outcome"] == "handoff" and
+                (unfinished or any(row["status"] == "blocked" for row in receipt["findings"])),
+                "Unobservable tracked state requires explicit blocked handoff; verify cleanliness before completion")
     require(receipt["outcome"] != "complete" or not unresolved,
             "complete outcome contains unresolved work; record handoff")
     require(receipt["outcome"] != "handoff" or unresolved, "handoff requires explicit unresolved work")
