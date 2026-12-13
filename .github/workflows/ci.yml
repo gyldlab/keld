@@ -433,6 +433,18 @@ jobs:
             python_command=python
           fi
           "$python_command" -B tools/test_ci_validation_native.py
+      - name: KELD TIA fresh product parity
+        if: (matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')) || (matrix.os != 'ubuntu-latest' && contains(needs.changes.outputs.packages, 'keld-cli'))
+        shell: bash
+        run: |
+          set -euo pipefail
+          python_command=python3
+          if [ "${{ matrix.os }}" = windows-latest ]; then
+            python_command=python
+          fi
+          # Additive diagnostic only; the required full-package execution above remains intact.
+          unset GITHUB_OUTPUT
+          "$python_command" -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test error_registry --output "$RUNNER_TEMP/keld-tia-fresh-product"
       - name: Real Linux foreign-owner refusal (KEL-167)
         if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
         shell: bash

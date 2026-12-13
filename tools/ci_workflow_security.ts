@@ -2205,9 +2205,9 @@ export function checkWorkflowSecurity(source: string): void {
     fmt: "5021013ee751a651b110df9c3f45d96425b8a51ca5f6b7e13ce107c4a0042ea9",
     "windows-media":
       "17c132fd49bd4b9039f17b9125275bf270bbf931fd54d7eb3709de9cc8a87249",
-    // The exact native test loop now adds fresh discovery and reconciliation.
-    // No package, platform, native status or separate lane is removed.
-    check: "b7a026628a7b5ebadcfae0964f9db2a493f5c2ef25a27f1941157bb4de24612f",
+    // Preserve the required full-package loop; the exact TIA fresh-target
+    // diagnostic is additive and cannot authorize package omission or reuse.
+    check: "b0a0fff5efbcaa4526d3b43201749fbae1bb3a1609cd0039c0f2fbff7aa14ea0",
     "codeql-rust":
       "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
     "codeql-javascript-typescript":
