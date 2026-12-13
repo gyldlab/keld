@@ -928,8 +928,8 @@
               "profile": "ci",
               "platforms": {
                 "macos-latest": {
-                  "case_count": 10,
-                  "sha256": "42fcb9b222aa88a45fa4c86b69f889f8dea2b135ea3bfa917d4459bec32c1d27"
+                  "case_count": 14,
+                  "sha256": "e93f94f9d25932f5df2e31d0a6e5cf77d0d58b63f90fe45094914f7316722f84"
                 }
               }
             }
@@ -937,7 +937,7 @@
         ],
         "ownership": {
           "status": "unresolved",
-          "evidence": "KEL-313: The macOS-only integration target has ten exact cases. Retained hosted job 146213723864 in run 47691069179 reconciled all ten active cases. Main run 49022896691, job 150788634501, at cc10bf659ab1958c11d8e868ce8b3f118f2f58d9 reconciles the same ten active cases and target digest; the guard pin binds the refreshed registry candidate. Independent review still requires bounded harness behavior and mutation evidence. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
+          "evidence": "KEL-313: The macOS-only integration target currently has 14 active native cases: ten witness-family identities and four separate deadline_io helper identities. Exact synchronized-candidate discovery produced 14/14 active, zero ignored, digest e93f94f9d25932f5df2e31d0a6e5cf77d0d58b63f90fe45094914f7316722f84. The four deadline_io tests are outside this witness family and remain covered by full-package fallback when that helper changes; the witness-family selection remains the ten declared identities. Retained hosted jobs 146213723864 and 150788634501 observed the earlier ten-case inventory, not this expanded candidate inventory. Independent review still requires bounded harness behavior and mutation evidence. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. Discovery is not a test execution, final-candidate hosted receipt, or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
         },
         "guard_inventory_sha256": "1a5f3bcb0ef1d77845e7dc48084d503dd01e7985bf2ab480585e4a091c133feb",
         "dependency_packages": [
