@@ -1965,7 +1965,7 @@ fn handle_app_call(
 }
 
 /// Ephemeral service notification only. The proxy is cloned under the existing
-/// owner, then every RefCell guard ends before the same original wake is posted.
+/// owner, then every `RefCell` guard ends before the same original wake is posted.
 fn post_original_service_wake(app: &SharedAppState, needs_service_wake: bool) {
     if needs_service_wake {
         let wake = app.borrow().wake.clone();
