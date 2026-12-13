@@ -208,7 +208,7 @@ a mocked process census, mere AppleEvent dispatch or an unqualified ad-hoc signa
 ## 8. Review gates
 
 - **Architecture/public API and wire:** required for the conditional operation, schema version, compatibility and D2 return semantics; require a distinct security/architecture reviewer and exact diff.
-- **Native unsafe/AppKit:** required for any `NSTerminateLater` / `replyToApplicationShouldTerminate:` binding, current Tao delegate preservation and cleanup-after-reply mechanism; independent real Mac review.
+- **Native unsafe/AppKit:** required for any `NSTerminateLater` / `replyToApplicationShouldTerminate:` binding, current Tao delegate preservation, cleanup before the affirmative reply, and separate observation of Host exit afterward; independent real Mac review.
 - **Permission/Guard:** no change proposed. **Dependency:** none. **Protected CI:** none.
 - **Independent adversarial review:** target C1/C18 (running-state FS drain and retry), C3/C4/C4b/C4c (Create, preload and transient failure), C9/C16/C19 (token uniqueness and lost ACK), C15 (old-peer tags), C7/C8 (veto/merge) and C12b/C13 (modal cleanup). No local draft self-approves.
 
