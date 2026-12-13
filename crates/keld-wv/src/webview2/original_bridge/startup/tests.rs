@@ -87,7 +87,7 @@ fn registration_cannot_settle_startup_at_or_after_its_deadline() {
     let qualified = Instant::now();
     let deadline = qualified + RECEIPT_BOUND;
     for (now, accepted) in [
-        (deadline - Duration::from_nanos(1), true),
+        (deadline.checked_sub(Duration::from_nanos(1)).unwrap(), true),
         (deadline, false),
         (deadline + Duration::from_nanos(1), false),
     ] {
