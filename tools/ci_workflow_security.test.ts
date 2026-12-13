@@ -1985,7 +1985,10 @@ test("KELD TIA fresh product parity is an exact additive diagnostic", () => {
     steps.findIndex((candidate) => candidate.name === "test"),
   );
   expect(steps.indexOf(selected)).toBeLessThan(
-    steps.findIndex((candidate) => candidate.name === "Real Linux foreign-owner refusal (KEL-167)"),
+    steps.findIndex(
+      (candidate) =>
+        candidate.name === "Real Linux foreign-owner refusal (KEL-167)",
+    ),
   );
 });
 
