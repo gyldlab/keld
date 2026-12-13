@@ -22,7 +22,9 @@ use sha2::{Digest as _, Sha256};
 use crate::WebviewId;
 use crate::error::WvError;
 use crate::original_binding::{OriginalBinding, OriginalCredentialSlot};
-use crate::original_call::active::{ActiveOriginalCall, PendingOriginalSend};
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+use crate::original_call::active::ActiveOriginalCall;
+use crate::original_call::active::PendingOriginalSend;
 use crate::original_call::queue::{
     OriginalCallInput, OriginalCallQueue, OriginalControlFault, OriginalInvocationKind,
     OriginalQueueProgress, PreparingOriginalInvocation,
