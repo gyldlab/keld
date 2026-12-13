@@ -423,16 +423,59 @@ def input_sequence(root: Path, directories):
                       "chronology, omitted runs, authenticated origin or safe omission."}
 
 
+def run_fresh_target(root: Path, package: str, test_target: str | None,
+                     output: Path | None = None) -> int:
+    """Execute both ordinary scopes freshly; never replace required CI work."""
+    full_selection = ["--locked", "-p", package]
+    target_selection = [*full_selection, *(["--lib"] if test_target is None
+                                            else ["--test", test_target])]
+    if not native.build_once_selection(target_selection):
+        raise ValueError("fresh comparison requires one unambiguous package and target")
+    root = root.resolve()
+    identity = native.candidate(root)
+    if identity["dirty"] is not False:
+        raise ValueError("fresh product comparison requires a clean checkout")
+    destination = native.allocate_output(root, output)
+    for name, selection in (("full", full_selection), ("target", target_selection)):
+        status = native.run(root, selection, output=destination / name,
+                            serial=True, record_build_inputs=True, expected_identity=identity)
+        if status != 0:
+            return status
+    report = target_parity(root, destination / "full", destination / "target")
+    if report["candidate"] != identity or native.candidate(root) != identity:
+        raise ValueError("checkout changed during fresh product comparison")
+    native.write_json(destination / "qualification.json", report)
+    # Keep the detailed native documents together; emit a compact observation
+    # for hosted logs without introducing a new required-check verdict.
+    print(json.dumps({"role": report["role"], "candidate": report["candidate"],
+                      "package": package, "target": test_target or "lib",
+                      "counts": report["counts"], "seconds": report["seconds"],
+                      "required_check_authority": False, "reuse": {"admissible": False}},
+                     sort_keys=True), flush=True)
+    native.announce_receipt(destination / "qualification.json")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("target", "inputs"))
-    parser.add_argument("earlier", type=Path)
-    parser.add_argument("later", type=Path)
-    parser.add_argument("additional", nargs="*", type=Path,
-                        help="Additional complete observations in supplied order (inputs only)")
+    modes = parser.add_subparsers(dest="mode", required=True)
+    for mode in ("target", "inputs"):
+        comparison = modes.add_parser(mode)
+        comparison.add_argument("earlier", type=Path)
+        comparison.add_argument("later", type=Path)
+        comparison.add_argument("additional", nargs="*", type=Path,
+                                help="Additional complete observations in supplied order (inputs only)")
+    fresh = modes.add_parser("fresh-target", help="Execute a fresh full package and explicit target")
+    fresh.add_argument("--package", required=True)
+    scope = fresh.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--lib", action="store_true")
+    scope.add_argument("--test")
+    fresh.add_argument("--output", type=Path)
     args = parser.parse_args()
     root = Path.cwd().resolve()
     try:
+        if args.mode == "fresh-target":
+            return run_fresh_target(root, args.package, args.test, args.output)
         if args.additional:
             if args.mode != "inputs":
                 raise ValueError("target comparison requires exactly two observations")

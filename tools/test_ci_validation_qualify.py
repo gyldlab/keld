@@ -599,6 +599,62 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertIn("exactly two observations", result.stderr)
 
+    def test_fresh_product_pair_runs_full_then_target_and_writes_comparison(self):
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-pair-") as temporary:
+            output = Path(temporary) / "comparison"
+            identity = native.candidate(self.root)
+            def run_fixture(root, selection, **kwargs):
+                self.assertEqual(root, self.root.resolve())
+                self.assertTrue(kwargs["serial"])
+                self.assertTrue(kwargs["record_build_inputs"])
+                self.assertEqual(kwargs["expected_identity"], identity)
+                self.bundle(kwargs["output"], lib=(selection[-1] == "--lib"),
+                            serial=True, identity=identity)
+                return 0
+            with mock.patch.object(native, "run", side_effect=run_fixture) as run:
+                self.assertEqual(qualify.run_fresh_target(self.root, "fixture", None, output), 0)
+            self.assertEqual([call.args[1] for call in run.call_args_list],
+                             [["--locked", "-p", "fixture"],
+                              ["--locked", "-p", "fixture", "--lib"]])
+            report = qualify.read_json(output / "qualification.json")
+            self.assertEqual(report["counts"], {"full_passed": 2, "target_passed": 1,
+                                                "outside_target": 1, "target_ignored": 0})
+            self.assertFalse(report["required_check_authority"])
+            self.assertFalse(report["reuse"]["admissible"])
+
+    def test_fresh_product_pair_preserves_native_failure_without_report(self):
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-failure-") as temporary:
+            for label, statuses in (("full-failure", [17]), ("target-failure", [0, 23])):
+                output = Path(temporary) / label
+                with self.subTest(label=label), mock.patch.object(native, "run", side_effect=statuses) as run:
+                    self.assertEqual(qualify.run_fresh_target(self.root, "fixture", "extra", output),
+                                     statuses[-1])
+                    self.assertEqual(run.call_count, len(statuses))
+                    self.assertFalse((output / "qualification.json").exists())
+
+    def test_fresh_product_pair_requires_new_complete_reports(self):
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-missing-") as temporary:
+            output = Path(temporary) / "comparison"
+            with mock.patch.object(native, "run", return_value=0) as run:
+                with self.assertRaises(FileNotFoundError):
+                    qualify.run_fresh_target(self.root, "fixture", "extra", output)
+                self.assertEqual(run.call_count, 2)
+                self.assertFalse((output / "qualification.json").exists())
+                with self.assertRaises(FileExistsError):
+                    qualify.run_fresh_target(self.root, "fixture", "extra", output)
+                self.assertEqual(run.call_count, 2)
+
+    def test_fresh_product_cli_rejects_invalid_scope_before_execution(self):
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-cli-") as temporary:
+            output = Path(temporary) / "comparison"
+            result = subprocess.run([sys.executable, "-B", str(Path(qualify.__file__).resolve()),
+                                     "fresh-target", "--package", "bad name", "--test", "extra",
+                                     "--output", str(output)], cwd=self.root, capture_output=True,
+                                    text=True, timeout=30)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("unambiguous package and target", result.stderr)
+            self.assertFalse(output.exists())
+
     def test_base_synchronization_observes_new_merged_content(self):
         self.git("branch", "fixture-base")
         self.git("checkout", "-qb", "fixture-pr")
