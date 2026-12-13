@@ -185,7 +185,8 @@ impl OriginalBridge {
                 document,
                 methods: _,
             } => {
-                let _ = self.input_context(input, &document, OriginalCredentialSlot::App, false)?;
+                let (lease, _, _) =
+                    self.input_context(input, &document, OriginalCredentialSlot::App, false)?;
                 let nav = self
                     .navigation
                     .try_borrow()
@@ -194,10 +195,18 @@ impl OriginalBridge {
                     .state
                     .try_borrow_mut()
                     .map_err(|_| failure("registration state borrowed"))?;
-                state
-                    .binding
-                    .register(nav.document(), &document)
-                    .map_err(failure)?;
+                let State { startup, binding, .. } = &mut *state;
+                match startup {
+                    Some(startup) => startup.register(
+                        binding,
+                        nav.document(),
+                        &lease,
+                        &document,
+                        std::time::Instant::now(),
+                    ),
+                    None => binding.register(nav.document(), &document),
+                }
+                .map_err(failure)?;
                 state.registration_ack_pending = true;
                 drop(state);
                 drop(nav);
