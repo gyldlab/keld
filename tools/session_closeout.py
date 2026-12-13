@@ -452,7 +452,7 @@ def check(receipt_path, *, expected_bytes=None, planned_removals=()):
     if live:
         try:
             dirty = checkout_dirty(repo, receipt["head"], untracked=False)
-        except (Invalid, subprocess.SubprocessError):
+        except (Invalid, OSError, subprocess.SubprocessError):
             if receipt["outcome"] == "complete":
                 raise
             # Unknown cleanliness is not a clean observation. Only a

@@ -22,6 +22,13 @@ REPO = TOOL.parent.parent
 
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
+        local_names = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], text=True).splitlines()
+        self.enterContext(mock.patch.dict(os.environ))
+        for name in local_names:
+            os.environ.pop(name, None)
+        # Fixture repositories must not depend on the operator's Git preferences.
+        os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         parent = REPO / "target" / "workspace-tests"
         parent.mkdir(parents=True, exist_ok=True)
         temporary = tempfile.TemporaryDirectory(prefix="case-", dir=parent)
@@ -51,6 +58,41 @@ class WorkspaceTests(unittest.TestCase):
         else:
             self.assertNotEqual(result.returncode, 0, result.stdout)
         return result
+
+    def test_fixture_isolates_repository_context_and_restores_environment(self):
+        # All paths belong to disposable fixture storage, never a real checkout.
+        caller = self.root
+        caller_head = subprocess.check_output(
+            ["git", "-C", str(caller), "rev-parse", "HEAD"], text=True).strip()
+        caller_status = subprocess.check_output(
+            ["git", "-C", str(caller), "status", "--porcelain"], text=True)
+        local_names = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], text=True).splitlines()
+
+        class Probe(WorkspaceTests):
+            def runTest(probe):
+                self.assertNotEqual(probe.root, caller)
+                self.assertFalse(set(local_names).intersection(os.environ))
+                self.assertEqual(os.environ["KELD_FIXTURE_CONTROL"], "preserved")
+                actual = subprocess.check_output(
+                    ["git", "-C", str(probe.root), "rev-parse", "--show-toplevel"],
+                    text=True).strip()
+                self.assertEqual(Path(actual).resolve(), probe.root.resolve())
+
+        with mock.patch.dict(os.environ, {
+                "GIT_DIR": str(caller / ".git"),
+                "GIT_WORK_TREE": str(caller),
+                "GIT_INDEX_FILE": str(caller / ".git" / "index"),
+                "KELD_FIXTURE_CONTROL": "preserved"}):
+            original = dict(os.environ)
+            result = unittest.TestResult()
+            Probe("runTest").run(result)
+            self.assertEqual(dict(os.environ), original)
+            self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(subprocess.check_output(
+            ["git", "-C", str(caller), "rev-parse", "HEAD"], text=True).strip(), caller_head)
+        self.assertEqual(subprocess.check_output(
+            ["git", "-C", str(caller), "status", "--porcelain"], text=True), caller_status)
 
     def start(self):
         return json.loads(self.cli("start", "kel-245", "probe", "--session", "test-session").stdout)
@@ -542,6 +584,26 @@ sys.exit(workspace.main(sys.argv[4:]))
                 self.assertEqual(record.read_bytes(), original)
                 self.assertEqual(evidence.read_text(encoding="utf-8"), "preserve original evidence")
         self.git("config", "core.splitIndex", "false")
+        self.assertEqual(json.loads(self.cli(*args).stdout)["status"], "preview-missing-checkout")
+
+    def test_recover_refuses_uncertain_conditional_configuration_before_allocation(self):
+        task, checkout, head, record, original, evidence = self.missing_checkout()
+        args = self.recovery_args(task, head, original)
+        # An ordinary identity preference in a disposable Git configuration.
+        preference = self.root.parent / "fixture-preference.gitconfig"
+        preference.write_text("[user]\n    name = Ordinary fixture\n", encoding="utf-8")
+        key = "includeIf.onbranch:main.path"
+        self.git("config", key, str(preference))
+        registrations = self.git("worktree", "list", "--porcelain").stdout
+        for extra in ((), ("--apply",)):
+            with self.subTest(extra=extra):
+                refused = self.cli(*args, *extra, ok=False)
+                self.assertIn("prospective checkout configuration", refused.stderr)
+                self.assertFalse(checkout.exists())
+                self.assertEqual(self.git("worktree", "list", "--porcelain").stdout, registrations)
+                self.assertEqual(record.read_bytes(), original)
+                self.assertEqual(evidence.read_text(encoding="utf-8"), "preserve original evidence")
+        self.git("config", "--unset", key)
         self.assertEqual(json.loads(self.cli(*args).stdout)["status"], "preview-missing-checkout")
 
     def test_recover_restores_original_active_checkout(self):
@@ -2289,6 +2351,45 @@ sys.exit(workspace.main(sys.argv[3:]))
         self.assertEqual(removed, [])
         self.assertEqual(sentinel.read_text(), "retain source bytes")
         self.assertTrue((nested / ".git").is_dir())
+
+    def test_cleanup_record_capacity_reserves_terminal_record(self):
+        result = {"schema": "keld.workspace-clean/v1", "state": "running", "removed": []}
+        paths = [self.root / "ordinary file.txt", self.root / "r\u00e9sum\u00e9.txt"]
+        largest = dict(result, state="complete", removed=[str(path) for path in paths],
+                       error_type="x" * workspace.MAX_CLEANUP_ERROR_NAME)
+        serialized = self.root.parent / "capacity-record.json"
+        with serialized.open("w", encoding="utf-8") as stream:
+            json.dump(largest, stream, indent=2)
+        size = serialized.stat().st_size
+        with mock.patch.object(workspace, "MAX_RECORD", size):
+            workspace.require_cleanup_record_capacity(result, iter(paths))
+        with mock.patch.object(workspace, "MAX_RECORD", size - 1):
+            with self.assertRaisesRegex(workspace.WorkspaceError, "record capacity"):
+                workspace.require_cleanup_record_capacity(result, iter(paths))
+        self.assertEqual(result["state"], "running")
+        self.assertEqual(result["removed"], [])
+        self.assertEqual(workspace.cleanup_error_name(FileNotFoundError()), "FileNotFoundError")
+        long_name = type("OrdinaryError" * 20, (OSError,), {})
+        self.assertEqual(workspace.cleanup_error_name(long_name()), "OSError")
+
+    def test_cleanup_capacity_refusal_preserves_disposable_fixture(self):
+        task = self.start()
+        self.cli("finish", task["task"], "--session", "test-session", "--receipt", str(self.closeout(task)))
+        scratch = self.root / ".keld-work" / "sessions" / "test-session" / "scratch"
+        scratch.mkdir(parents=True)
+        sentinel = scratch / "ordinary.txt"
+        sentinel.write_text("preserved", encoding="utf-8")
+        context = workspace.context(self.root)
+        receipt = self.cleanup_receipt(task, scratch)
+        with mock.patch.object(workspace, "require_cleanup_record_capacity",
+                               side_effect=workspace.WorkspaceError("Cleanup result cannot fit record capacity")), \
+                mock.patch.object(workspace, "remove_disposable_tree") as remove:
+            with self.assertRaisesRegex(workspace.WorkspaceError, "record capacity"):
+                workspace.clean(context, task["task"], "test-session", True, receipt)
+        remove.assert_not_called()
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "preserved")
+        evidence = self.root / ".keld-work" / "sessions" / "test-session" / "evidence"
+        self.assertEqual(list(evidence.glob("clean-*/result.json")), [])
 
     def test_partial_cleanup_records_removed_entries_and_failure(self):
         task = self.start()

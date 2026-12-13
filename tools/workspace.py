@@ -27,6 +27,7 @@ DIRECTORY = ".keld-work"
 SCHEMA = "keld.workspace-task/v1"
 MIB = 1024 * 1024
 MAX_RECORD = 64 * 1024
+MAX_CLEANUP_ERROR_NAME = 128
 GIT_ENV = session_closeout.GIT_IDENTITY_ENV
 
 
@@ -507,6 +508,14 @@ def recover(ctx, name, session, expected_head, record_sha256, apply=False):
         # A new linked checkout must not start with an unsupported index format.
         # Be conservative if configuration layers disagree; the post-creation
         # cleanliness observation still checks the actual index.
+        # The current checkout cannot establish the configuration that a
+        # not-yet-created checkout would obtain through conditional includes.
+        # Do not allocate a checkout on an incomplete configuration observation.
+        conditional = git(ctx.primary, "config", "--includes", "--name-only",
+                          "--get-regexp", r"^includeif\..*\.path$", check=False, env=env)
+        require(conditional.returncode == 1 and not conditional.stdout and not conditional.stderr,
+                "Recovery cannot establish prospective checkout configuration with conditional includes. "
+                "Preserve the original task and reconcile Git settings with its owner.")
         split_index = git(ctx.primary, "config", "--type=bool", "--get-all", "core.splitIndex",
                           check=False, env=env)
         require((split_index.returncode == 1 and not split_index.stdout and not split_index.stderr) or
@@ -854,6 +863,28 @@ def remove_disposable_tree(nodes, recorded):
         recorded(path)
 
 
+def require_cleanup_record_capacity(result, removed):
+    # Use the same JSON representation and native newline convention as
+    # write_record. Reserve space for every planned removal and the largest
+    # supported terminal state, including bounded failure metadata.
+    largest = dict(result, state="complete", removed=[str(path) for path in removed],
+                   error_type="x" * MAX_CLEANUP_ERROR_NAME)
+    size = len(json.dumps(largest, indent=2).replace("\n", os.linesep).encode("utf-8"))
+    require(size <= MAX_RECORD,
+            "Cleanup result cannot fit the supported record capacity. Preserve scratch; split the work into supported operations.")
+
+
+def cleanup_error_name(error):
+    name = type(error).__name__
+    if len(json.dumps(name)) - 2 <= MAX_CLEANUP_ERROR_NAME:
+        return name
+    # Preserve the actual exception when raising it to the caller. The
+    # journal can always retain the handled failure category within its bound.
+    return next(kind.__name__ for kind in (WorkspaceError, session_closeout.Invalid,
+                                          OSError, subprocess.SubprocessError)
+                if isinstance(error, kind))
+
+
 def receipt_retained_paths(value):
     """Collect hashed proof and resources whose continued existence a receipt promises."""
     if isinstance(value, dict):
@@ -1003,9 +1034,10 @@ def clean(ctx, name, session, apply, receipt=None):
                 check_receipt_references()
 
             preflight_cleanup()
+            result = dict(schema="keld.workspace-clean/v1", state="running", removed=[], **plan)
+            require_cleanup_record_capacity(result, (node[0] for node in nodes))
             evidence = safe_path(ctx.root / "sessions" / session / "evidence" / ("clean-" + uuid.uuid4().hex))
             mkdir(evidence)
-            result = dict(schema="keld.workspace-clean/v1", state="running", removed=[], **plan)
             result_file = evidence / "result.json"
             write_record(result_file, result, exclusive=True)
             def recorded(path):
@@ -1029,7 +1061,7 @@ def clean(ctx, name, session, apply, receipt=None):
                         cleanup_receipt_path.read_bytes() == receipt_pins[cleanup_receipt_path],
                         "Cleanup receipt is not complete after deletion. Record an explicit handoff; scratch removal is not a successful cleanup.")
             except (WorkspaceError, session_closeout.Invalid, OSError, subprocess.SubprocessError) as error:
-                result.update(state="failed", error_type=type(error).__name__)
+                result.update(state="failed", error_type=cleanup_error_name(error))
                 write_record(result_file, result)
                 raise
             result["state"] = "complete"

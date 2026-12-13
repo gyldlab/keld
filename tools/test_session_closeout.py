@@ -17,6 +17,13 @@ import session_closeout as checker
 
 class CloseoutTests(unittest.TestCase):
     def setUp(self):
+        local_names = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], text=True).splitlines()
+        self.enterContext(mock.patch.dict(os.environ))
+        for name in local_names:
+            os.environ.pop(name, None)
+        # Fixture repositories must not depend on the operator's Git preferences.
+        os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
@@ -69,6 +76,41 @@ class CloseoutTests(unittest.TestCase):
         self.write()
         with self.assertRaisesRegex(checker.Invalid, message):
             checker.check(self.path)
+
+    def test_fixture_isolates_repository_context_and_restores_environment(self):
+        # All paths belong to disposable fixture storage, never a real checkout.
+        caller = self.repo
+        caller_head = subprocess.check_output(
+            ["git", "-C", str(caller), "rev-parse", "HEAD"], text=True).strip()
+        caller_status = subprocess.check_output(
+            ["git", "-C", str(caller), "status", "--porcelain"], text=True)
+        local_names = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], text=True).splitlines()
+
+        class Probe(CloseoutTests):
+            def runTest(probe):
+                self.assertNotEqual(probe.repo, caller)
+                self.assertFalse(set(local_names).intersection(os.environ))
+                self.assertEqual(os.environ["KELD_FIXTURE_CONTROL"], "preserved")
+                actual = subprocess.check_output(
+                    ["git", "-C", str(probe.repo), "rev-parse", "--show-toplevel"],
+                    text=True).strip()
+                self.assertEqual(Path(actual).resolve(), probe.repo.resolve())
+
+        with mock.patch.dict(os.environ, {
+                "GIT_DIR": str(caller / ".git"),
+                "GIT_WORK_TREE": str(caller),
+                "GIT_INDEX_FILE": str(caller / ".git" / "index"),
+                "KELD_FIXTURE_CONTROL": "preserved"}):
+            original = dict(os.environ)
+            result = unittest.TestResult()
+            Probe("runTest").run(result)
+            self.assertEqual(dict(os.environ), original)
+            self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(subprocess.check_output(
+            ["git", "-C", str(caller), "rev-parse", "HEAD"], text=True).strip(), caller_head)
+        self.assertEqual(subprocess.check_output(
+            ["git", "-C", str(caller), "status", "--porcelain"], text=True), caller_status)
 
     def test_valid_cli_is_read_only(self):
         self.write()
@@ -163,6 +205,7 @@ class CloseoutTests(unittest.TestCase):
         original_finding = self.receipt["findings"][0].copy()
         for failure in (
             checker.Invalid("Cleanliness unobserved"),
+            OSError("Checkout observation unavailable"),
             subprocess.TimeoutExpired(["git", "status"], 30),
             subprocess.CalledProcessError(1, ["git", "status"]),
         ):

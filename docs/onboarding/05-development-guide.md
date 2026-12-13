@@ -667,7 +667,9 @@ that estimate does not guarantee available capacity. With `--apply`, the same ad
 is rechecked under the normal operation lock and Git restores the existing branch at its
 original path, with no force, pruning, new branch or metadata rewrite. An existing clean
 matching checkout returns a no-op. A dirty, occupied, differently registered, locked,
-released or otherwise unreconciled task refuses. Recovery refuses Git replacement refs
+released or otherwise unreconciled task refuses. Recovery refuses allocation when
+conditional Git configuration prevents a complete prospective checkout observation.
+Recovery refuses Git replacement refs
 and nondefault replacement-ref namespaces; Git operations use original objects without
 lazy fetching. An incomplete Git operation is retained
 for inspection rather than automatically deleted or retried. This is not session transfer
@@ -692,7 +694,9 @@ task lock. Potential case-alias spellings share this lock without merging
 their ownership. Cleanup refuses ambiguous or physically aliased session roots;
 physically distinct case-sensitive roots remain separate. A lost lock is retained
 for explicit owner reconciliation, not timed out or removed automatically.
-Pre-mutation admission failures perform no deletion. A post-mutation receipt failure is recorded as failed cleanup with exact
+Pre-mutation admission failures perform no deletion. Cleanup reserves record capacity
+for the complete planned removal inventory and terminal result before mutation.
+A post-mutation receipt failure is recorded as failed cleanup with exact
 removed paths and requires handoff; it is never reported as success. Full worktree
 retirement, evidence archival and legacy import remain explicit
 later KEL-245 work, not hidden behavior in this command.
