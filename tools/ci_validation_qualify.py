@@ -435,9 +435,12 @@ def run_fresh_target(root: Path, package: str, test_target: str | None,
     identity = native.candidate(root)
     if identity["dirty"] is not False:
         raise ValueError("fresh product comparison requires a clean checkout")
+    # Use the ordinary Linux package display policy for both fresh runs.
+    xvfb = sys.platform == "linux" and execution.ordinary_invocation(
+        package, "ubuntu-latest", hosted_ordinary=False)["xvfb"]
     destination = native.allocate_output(root, output)
     for name, selection in (("full", full_selection), ("target", target_selection)):
-        status = native.run(root, selection, output=destination / name,
+        status = native.run(root, selection, output=destination / name, xvfb=xvfb,
                             serial=True, record_build_inputs=True, expected_identity=identity)
         if status != 0:
             return status

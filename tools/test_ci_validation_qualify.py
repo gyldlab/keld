@@ -606,6 +606,7 @@ class QualificationTests(unittest.TestCase):
             def run_fixture(root, selection, **kwargs):
                 self.assertEqual(root, self.root.resolve())
                 self.assertTrue(kwargs["serial"])
+                self.assertFalse(kwargs["xvfb"])
                 self.assertTrue(kwargs["record_build_inputs"])
                 self.assertEqual(kwargs["expected_identity"], identity)
                 self.bundle(kwargs["output"], lib=(selection[-1] == "--lib"),
@@ -621,6 +622,29 @@ class QualificationTests(unittest.TestCase):
                                                 "outside_target": 1, "target_ignored": 0})
             self.assertFalse(report["required_check_authority"])
             self.assertFalse(report["reuse"]["admissible"])
+
+    def test_fresh_product_cli_uses_xvfb_for_both_scopes(self):
+        for platform, package, xvfb in (
+            ("linux", "keld-host", True), ("linux", "fixture", False),
+            ("darwin", "keld-host", False), ("win32", "keld-host", False),
+        ):
+            with self.subTest(platform=platform, package=package), tempfile.TemporaryDirectory() as temporary:
+                output = Path(temporary) / "comparison"
+                argv = ["ci-validation-qualify", "fresh-target", "--package", package,
+                        "--lib", "--output", str(output)]
+                report = {"candidate": native.candidate(self.root), "role": "fresh-target-parity",
+                          "counts": {}, "seconds": {}}
+                with (mock.patch.object(sys, "argv", argv),
+                      mock.patch.object(sys, "platform", platform),
+                      mock.patch.object(Path, "cwd", return_value=self.root),
+                      mock.patch.object(native, "run", return_value=0) as run,
+                      mock.patch.object(qualify, "target_parity", return_value=report)):
+                    self.assertEqual(qualify.main(), 0)
+                self.assertEqual([call.args[1] for call in run.call_args_list],
+                                 [["--locked", "-p", package],
+                                  ["--locked", "-p", package, "--lib"]])
+                self.assertEqual([call.kwargs.get("xvfb", False) for call in run.call_args_list],
+                                 [xvfb, xvfb], "both legs must use the ordinary display policy")
 
     def test_fresh_product_pair_preserves_native_failure_without_report(self):
         with tempfile.TemporaryDirectory(prefix="keld-fresh-failure-") as temporary:
