@@ -3861,6 +3861,10 @@ Write-Output 'PASS Windows ZIP publication source contract'
         contract,
       ],
       {
+        // This correctness check launches PowerShell. Its hosted execution
+        // exceeded Bun's default 5s budget; retain a finite child deadline.
+        timeout: 20_000,
+        killSignal: "SIGKILL",
         env: {
           ...process.env,
           KELD_ZIP_CONTRACT_SOURCE: join(
@@ -3875,6 +3879,7 @@ Write-Output 'PASS Windows ZIP publication source contract'
       "PASS Windows ZIP publication source contract",
     );
   },
+  30_000,
 );
 
 test("Windows Nextest action and Unix combined action have exact complementary routes", () => {
