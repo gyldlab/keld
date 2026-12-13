@@ -733,9 +733,9 @@
         ],
         "ownership": {
           "status": "unresolved",
-          "evidence": "KEL-313: The six handover cases are active on Ubuntu and Windows. The package-local raw reader app_session::tests::keld_core_source_holds_no_authenticode_ffi is active on all three platforms. Retained hosted run 47691069179, tested merge ffd0c9e65ccc5251e82f96fb3fe431e239b339a7, reconciled complete core lib inventories: Ubuntu 221, macOS 267, Windows 230 cases. Main run 49022896691 at cc10bf659ab1958c11d8e868ce8b3f118f2f58d9 reconciles the same target digests and ignored identities in normalized package logs; the guard pin binds the refreshed registry candidate. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
+          "evidence": "KEL-313: The six handover cases are active on Ubuntu and Windows. The package-local raw reader app_session::tests::keld_core_source_holds_no_authenticode_ffi is active on all three platforms. Retained hosted run 47691069179, tested merge ffd0c9e65ccc5251e82f96fb3fe431e239b339a7, reconciled complete core lib inventories: Ubuntu 221, macOS 267, Windows 230 cases. Main run 49022896691 at cc10bf659ab1958c11d8e868ce8b3f118f2f58d9 reconciles the same target digests and ignored identities in normalized package logs; the guard pin binds the refreshed registry candidate. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval. Post-8155a78 current-candidate macOS nextest discovery reconfirmed the same 267-case lib inventory and digest 13aaba5f49171cb694f69da56b7157fa8bbf5e9f60643188b2fa05190a180b3a; the main update changed guarded source but added no Core lib test identities. This remains inventory discovery, not a new test execution."
         },
-        "guard_inventory_sha256": "ad3862b87d43958e25fc7ed8641be502db32b9279d6101e37de89a6e04b1a81a",
+        "guard_inventory_sha256": "ab8e6b86b67264c4a8dd1338435585b9363d74d2c20661eb346ec445f3278e92",
         "dependency_packages": [
           "keld-compat",
           "keld-core",
@@ -850,7 +850,7 @@
           "status": "unresolved",
           "evidence": "KEL-313: The Windows-only test module has four owned identities: two active parent tests, one intentionally ignored prepared-environment parent, and one intentionally ignored subprocess helper. Retained hosted job 146213723838 in run 47691069179 reconciled the previous Windows lib inventory of 309 cases, including 31 ignored identities. Main run 49022896691, job 150788634484, at cc10bf659ab1958c11d8e868ce8b3f118f2f58d9 reconciles 311 cases with the same ignored identities; the target pin reflects this observation; the guard pin binds the refreshed registry candidate. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
         },
-        "guard_inventory_sha256": "a03fbc57b023012031a3e5864262421a160419020f58cd01b5028a3da91ae87a",
+        "guard_inventory_sha256": "24d49616159d5f82f81e93961bbbf3c646abf9ab0160e2481e34a4de3e955cb3",
         "dependency_packages": [
           "keld-compat",
           "keld-core",
@@ -937,9 +937,9 @@
         ],
         "ownership": {
           "status": "unresolved",
-          "evidence": "KEL-313: The macOS-only integration target currently has 14 active native cases: ten witness-family identities and four separate deadline_io helper identities. Exact synchronized-candidate discovery produced 14/14 active, zero ignored, digest e93f94f9d25932f5df2e31d0a6e5cf77d0d58b63f90fe45094914f7316722f84. The four deadline_io tests are outside this witness family and remain covered by full-package fallback when that helper changes; the witness-family selection remains the ten declared identities. Retained hosted jobs 146213723864 and 150788634501 observed the earlier ten-case inventory, not this expanded candidate inventory. Independent review still requires bounded harness behavior and mutation evidence. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. Discovery is not a test execution, final-candidate hosted receipt, or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
+          "evidence": "KEL-313: The macOS-only integration target currently has 14 active native cases: ten witness-family identities and four separate deadline_io helper identities. Exact synchronized-candidate discovery produced 14/14 active, zero ignored, digest e93f94f9d25932f5df2e31d0a6e5cf77d0d58b63f90fe45094914f7316722f84. The four deadline_io tests are outside this witness family and remain covered by full-package fallback when that helper changes; the witness-family selection remains the ten declared identities. Retained hosted jobs 146213723864 and 150788634501 observed the earlier ten-case inventory, not this expanded candidate inventory. Independent review still requires bounded harness behavior and mutation evidence. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. Discovery is not a test execution, final-candidate hosted receipt, or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval. Post-8155a78 current-candidate macOS nextest discovery reconfirmed 14/14 active, zero ignored, with the same digest e93f94f9d25932f5df2e31d0a6e5cf77d0d58b63f90fe45094914f7316722f84. This remains inventory discovery, not a new test execution."
         },
-        "guard_inventory_sha256": "1a5f3bcb0ef1d77845e7dc48084d503dd01e7985bf2ab480585e4a091c133feb",
+        "guard_inventory_sha256": "d80b5d54bc8329eaa3c57a765d62d3d78697273884941438cf2b9f8d03b8c0fb",
         "dependency_packages": [
           "keld-compat",
           "keld-core",

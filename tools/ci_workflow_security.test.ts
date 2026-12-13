@@ -1960,6 +1960,24 @@ test("native check rejects unreviewed steps or environment writers before Clippy
   expect(() => check(changed)).toThrow("native check reviewed step inventory");
 });
 
+test("KELD TIA native adapter validates compiler input observations on every OS", () => {
+  const f = fixture();
+  const selected = step(f, "check", "KELD TIA native adapter fixtures");
+  expect(selected.shell).toBe("bash");
+  expect(selected.run).toBe(
+    [
+      "set -euo pipefail",
+      "python_command=python3",
+      'if [ "${{ matrix.os }}" = windows-latest ]; then',
+      "  python_command=python",
+      "fi",
+      '"$python_command" -B tools/test_ci_validation_native.py',
+      '"$python_command" -B tools/test_ci_validation_build_inputs.py',
+      "",
+    ].join("\n"),
+  );
+});
+
 test("KELD TIA fresh product parity is an exact additive diagnostic", () => {
   const f = fixture();
   const steps = f.jobs.check!.steps;
