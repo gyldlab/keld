@@ -345,6 +345,27 @@ class TestDiffGuard(unittest.TestCase):
         head = self.commit()
         self.assertEqual([], guard.violations(self.repo, base, head))
 
+    def test_trivia_hunk_requires_unchanged_enclosing_scope(self):
+        def source(scope, comment):
+            return (
+                "pub mod items { pub fn f() {} }\n"
+                f"mod {scope} {{\n"
+                "    fn retained() {}\n"
+                f"    pub(crate) use crate::items::*; // {comment}\n"
+                "}\n"
+            )
+
+        self.put(EXISTING, source("original", "old"))
+        base = self.commit()
+        self.put(EXISTING, source("original", "revised"))
+        control = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, control))
+        # The retained helper splits the scope rename and import comment
+        # into separate zero-context Git hunks.
+        self.put(EXISTING, source("replacement", "revised"))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 4)], guard.violations(self.repo, base, head))
+
     def test_scope_header_comments_and_helper_rename_keep_legacy_glob(self):
         self.put(EXISTING, (
             "pub mod items { pub fn f() {} }\n"

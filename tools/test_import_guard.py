@@ -280,13 +280,28 @@ def trivia_only_changed_lines(diff, before, after):
     old_changed, new_changed = [], []
     unchanged = set()
 
+    def same_scope(old_line, new_line):
+        old_chain, new_chain = old_scopes[old_line], new_scopes[new_line]
+        return len(old_chain) == len(new_chain) and all(
+            old_header == new_header and (
+                retained_lines.get(old_open) == new_open
+                or (old_header and old_headers[old_header] == 1
+                    and new_headers[new_header] == 1)
+            )
+            for (old_open, old_header), (new_open, new_header) in zip(
+                old_chain, new_chain)
+        )
+
     def finish_hunk():
         # If an entire replacement hunk has the same source tokens after
-        # masking comments and trivia, it cannot introduce a glob import.
+        # masking comments and trivia, it cannot introduce a glob import
+        # provided it starts in the same enclosing scope.
         # This also covers a comment-only change on an enclosing brace line.
         old_hunk = "".join(old_identity[n - 1] for n in old_changed)
         new_hunk = "".join(new_identity[n - 1] for n in new_changed)
-        if old_hunk == new_hunk:
+        if old_hunk == new_hunk and (
+            not old_hunk or same_scope(old_changed[0], new_changed[0])
+        ):
             unchanged.update(n for n in new_changed if n in new_glob)
             old_changed.clear()
             new_changed.clear()
@@ -309,16 +324,7 @@ def trivia_only_changed_lines(diff, before, after):
             new_line = new_changed[new_index]
             for old_index in old_by_token.get(new_token, []):
                 old_line = old_changed[old_index]
-                old_chain, new_chain = old_scopes[old_line], new_scopes[new_line]
-                if len(old_chain) != len(new_chain) or any(
-                    old_header != new_header or (
-                        retained_lines.get(old_open) != new_open
-                        and (not old_header or old_headers[old_header] != 1
-                             or new_headers[new_header] != 1)
-                    )
-                    for (old_open, old_header), (new_open, new_header) in zip(
-                        old_chain, new_chain)
-                ):
+                if not same_scope(old_line, new_line):
                     continue
                 left, right = old_raw[old_line - 1], new_raw[new_line - 1]
                 score = (2.0 if left == right
