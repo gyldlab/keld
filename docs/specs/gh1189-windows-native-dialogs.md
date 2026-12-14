@@ -366,7 +366,7 @@ native/FFI amendment precedes production calls.
 | Criteria | Planned fixture and independent witness |
 |---|---|
 | AC-1 | Guarded requests plus native window census for every dialog kind |
-| AC-2 | Registry generation fixture and observed HWND reuse |
+| AC-2 | Registry generation fixture and observed HWND reuse. For each supported parented dialog kind, verify while visible that the native owner matches the admitted live parent window generation. |
 | AC-3/AC-4 | Windows UI automation over isolated file/directory/filter sentinels |
 | AC-5 | Real buttons, Enter/Escape/access keys, primitive return, native checkbox unchecked-to-checked and checked-to-unchecked, no-checkbox, invalid-label refusal; constant-false mutant must fail |
 | AC-6 | Existing WorkerLink stream over 8 KiB, mirror and listener-order witnesses |
@@ -374,8 +374,12 @@ native/FFI amendment precedes production calls.
 | AC-8 | Visible panel, independently timestamped retirement, physical disappearance, and successful same-Host follow-up with the surviving link and parent or a valid newly admitted replacement link or parent, as applicable |
 | AC-9 | 257 real correlation cycles and healthy follow-up |
 | AC-10 | WebView2 callback-depth witness plus cancellation during real modal UI |
-| AC-11 | Native path fixtures through Host validation and actual SDK decoding |
+| AC-11 | Native path fixtures through Host validation and actual SDK decoding. Reuse the GH-478 A8 check on Windows through the existing guarded filesystem evidence owner; selecting a path must not add filesystem permissions. |
 | AC-12 | Pinned app save/draft protocol, canceled Save As and next close prompt, native lifetime, and saved-file bytes |
+
+For applicable queued and visible cases, record timeout, parent retirement, role or link loss, generation replacement, and terminal Quit.
+Observe callback quiescence before custody release and settlement of the original CALL separately from any Cancel acknowledgement.
+On link loss, record the Host-side disposition without claiming reply delivery. Verify the next dialog only where the Host survives.
 
 Use isolated subprocesses for lifetime and failure controls. Use observable barriers, never sleeps as synchronization. Record each dialog kind and each applicable retirement
 cause separately. A screenshot, API return, or acknowledged cancel alone cannot prove cleanup. A watchdog expiry is a failed run. If HWND reuse is not observed, AC-2's reuse
