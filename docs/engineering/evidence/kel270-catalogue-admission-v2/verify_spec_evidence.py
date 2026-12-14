@@ -62,7 +62,7 @@ EXPECTED_ARCHIVE = {
 EXPECTED_REPRODUCTION = {
     "command": "python3 -B docs/engineering/evidence/kel270-catalogue-admission-v2/verify_spec_evidence.py --check",
     "mode": "no-write byte-for-byte golden and synthetic-report digest verification",
-    "ci_artifact": "Hosted auto-integration is B-82 BLOCKED by protected-base CI provenance; full historical reports archived; manual exact-source check remains available",
+    "ci_artifact": "Hosted auto-integration awaits B-82 owner authorization; provenance denial is diagnostic; required CI and reviews remain; full historical reports archived; manual exact-source check remains available",
     "immutable_history": "Archived original report bytes and SHA-256 manifest in keld-research; historical reviews are not new exact-head approvals.",
     "ci_integration_status": "B-82 TRUSTED_BASE_APPROVAL_PENDING",
 }
@@ -202,7 +202,7 @@ def verify_receipt(receipt: dict | None = None, plan_bytes: bytes | None = None)
             raise ValueError("historical review index lacks reviewer or disposition")
     if set(receipt["definition_reports"]) != {"identity", "capacity"}:
         raise ValueError("unexpected native or release definition report")
-    for section, count in (("identity", 94), ("capacity", 9)):
+    for section, count in (("identity", 100), ("capacity", 9)):
         pinned = receipt["definition_reports"][section]
         if set(pinned) != {"passed", "failed", "sha256", "source", "qualification"}:
             raise ValueError("unknown definition report metadata")
@@ -238,7 +238,7 @@ def check_receipt_mutations(receipt: dict) -> int:
         ("reproduction.ci_artifact", "B-82 cleared"),
         ("release_approved", True),
         ("definition_reports.native", {"status": "ALL_NATIVE_PASSED"}),
-        ("definition_reports.identity.passed", 94.0),
+        ("definition_reports.identity.passed", 100.0),
         ("definition_reports.capacity.failed", False),
         ("product_source_main", "PRODUCTION_APPROVED"),
     )

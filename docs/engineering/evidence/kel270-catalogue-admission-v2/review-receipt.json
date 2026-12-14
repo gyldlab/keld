@@ -67,9 +67,9 @@
   ],
   "definition_reports": {
     "identity": {
-      "passed": 94,
+      "passed": 100,
       "failed": 0,
-      "sha256": "6721d0a8356bfc42bf3fb42d1b5bcc2b9c3b38a560689001c7109e68122393df",
+      "sha256": "73d61c3e50b03665a2ad232f095c7bebef3c060d7d3ae660b0cb06de79bc40d5",
       "source": "verify_identity_vectors.py",
       "qualification": "synthetic grammar and signatures only; no native Windows result"
     },
@@ -86,22 +86,22 @@
     "docs/engineering/evidence/kel270-catalogue-admission-v2/identity-vectors.json": "400e007fc279f1895910aeeaaf5b3c78788656cc5982b6f49eeeee6fae3caf51",
     "docs/engineering/evidence/kel270-catalogue-admission-v2/metadata-golden.json": "e9c0eb71df1a8c6f62373a8977c20405afc54f83752a7da4b7f3e6e582a7abea",
     "docs/engineering/evidence/kel270-catalogue-admission-v2/verify_evidence_capacity.py": "2e27f7b616f14cf413ffc069b9267ead84a991955e5a156d8539a1f9630c4ebb",
-    "docs/engineering/evidence/kel270-catalogue-admission-v2/verify_identity_vectors.py": "d4ffb85035632fbd4a498dd1bf646f2a31603441bfb10092935f78695a32c207",
-    "docs/engineering/evidence/kel270-catalogue-admission-v2/verify_spec_evidence.py": "40b97c4c5c474ccfda819090017eeb1783ec90e9e262b6fe2769d57dc932959b",
+    "docs/engineering/evidence/kel270-catalogue-admission-v2/verify_identity_vectors.py": "16a8c757f37a392e75701f7092572b79504b41b6c790ac84f071ef644e7d9222",
+    "docs/engineering/evidence/kel270-catalogue-admission-v2/verify_spec_evidence.py": "600daae16bd36a5251496cf240e113d9e176f7b29637a8e028e407108c44c432",
     "docs/specs/kel270-catalogue-admission-v2/identity.md": "1bd70dc1f7aeb245760174d323ca3f57815a8e62b33f1239d1336634d702085e",
     "docs/specs/kel270-catalogue-admission-v2/implementation.md": "ca733d442356c5174ee2f4b7c6dbe4f47eff9d3bf6bdc9deb8ad5548d48cddf9",
     "docs/specs/kel270-catalogue-admission-v2/index.md": "7ec2367b463f9d862d62255cb76c2997671dbe75c151c0add6d82918abc3d686",
     "docs/specs/kel270-catalogue-admission-v2/integration.md": "77c3eadf087f5922dcfcda8a8e85994d2efe8a0ee2e5cda379040d0ba98e7f3d",
-    "docs/specs/kel270-catalogue-admission-v2/metadata.md": "f8e4b8cdbe86d31accd8f3ddd03a4efb62d9663a70f8512c3981176a7db32bb7",
-    "docs/specs/kel270-catalogue-admission-v2/qualification.md": "a7775b7f24430ecc5d235df8e415cab5e92fa4646949ea544f2508a43f7a75ea",
-    "docs/specs/kel270-catalogue-admission-v2/recovery.md": "38b5af4e03b98e7cd398b8a954988d3e9ac55c79ca1cef557ca2dec14e70fad3",
-    "docs/specs/kel270-catalogue-admission-v2/requirements.md": "01f1213ba7105a8c5cecf82c7b37aff6f82b92a50140a112aead2dfab55bb6fe",
-    "docs/specs/kel270-catalogue-admission-v2/windows.md": "f9308760d0fa01ffd64440d914e7ff46463d692fb8ce880aa18b15eeb1bc0b0d"
+    "docs/specs/kel270-catalogue-admission-v2/metadata.md": "7754c44079b5c02a0e97a1e0a585aed9690b71e694dd36d807050f2bb2e146a9",
+    "docs/specs/kel270-catalogue-admission-v2/qualification.md": "4609803a7dc9e37d0b324f4a6cec92ed0447c48b1fd3920aa999d6f6809f9980",
+    "docs/specs/kel270-catalogue-admission-v2/recovery.md": "d3df2680dbd88d42b26ff2f65add68695c16b66d43d9c04c701531f06d769c06",
+    "docs/specs/kel270-catalogue-admission-v2/requirements.md": "9816f33feea06a19cd5412bf338977d5c018c19951aa493564044319db14d35e",
+    "docs/specs/kel270-catalogue-admission-v2/windows.md": "f95de55f11287efc4778fde4c3ab45d7dbf52c3d55082aa37e4c17f6f626144d"
   },
   "reproduction": {
     "command": "python3 -B docs/engineering/evidence/kel270-catalogue-admission-v2/verify_spec_evidence.py --check",
     "mode": "no-write byte-for-byte golden and synthetic-report digest verification",
-    "ci_artifact": "Hosted auto-integration is B-82 BLOCKED by protected-base CI provenance; full historical reports archived; manual exact-source check remains available",
+    "ci_artifact": "Hosted auto-integration awaits B-82 owner authorization; provenance denial is diagnostic; required CI and reviews remain; full historical reports archived; manual exact-source check remains available",
     "immutable_history": "Archived original report bytes and SHA-256 manifest in keld-research; historical reviews are not new exact-head approvals.",
     "ci_integration_status": "B-82 TRUSTED_BASE_APPROVAL_PENDING"
   },
