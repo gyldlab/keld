@@ -164,7 +164,7 @@ Land missing red conformance rows and record the pinned Electron cases. Verify l
 
 ### T-2: Implement local registration and fallback
 
-- **Blocked by:** T-1, B-1
+- **Blocked by:** T-1, B-1, Q-1
 
 Implement the bounded registry and typed accent fallback, with subscribe/unsubscribe and generation teardown as a usable vertical slice. Registering a callback must work before window construction.
 
