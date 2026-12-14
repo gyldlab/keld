@@ -94,7 +94,7 @@ Owns: Startup failure, generation recovery, lifecycle wire and platform support 
 
 **Falsifiers, each with a test:**
 
-- A schema-2 boot that hangs before `Ready` with no typed outcome (AC-15).
+- The armed schema-2 wait for `HostInitialized` expires without the typed terminal outcome (AC-15).
 - A healthy schema-2 session ended by a host timer after `Init` (AC-7 unit).
 - A failed install that writes `Ready` (AC-14).
 
@@ -137,10 +137,11 @@ Owns: Startup failure, generation recovery, lifecycle wire and platform support 
     its `BrowserWindow` wrapper lazily. On `Adopted`, the constructor uses the
     same identity and returns an existing wrapper when one was materialized,
     so `fromId(win.id) === win`. `browser-window-created` and `web-contents-created`
-    fire once, at adoption, never at replay. Bounds and title come from the replay.
-  - **Unclaimed survivors.** They stay `Open`, owned by the successor and counted by
-    GH-531 T-11's last-window check. They can be closed natively, and they stay adoptable until
-    claimed. A later constructor can therefore bind a forgotten survivor. That is
+    fire once, at adoption, never at replay. The replay supplies bounds, not a title.
+  - **Unclaimed survivors.** The successor owns them and GH-531 T-11's last-window
+    check counts them. A native close after `Subscribe` can move an adoptable
+    survivor from `Open` to `ClosePending` without clearing its mark. Adoption
+    preserves that phase. A later constructor can therefore bind a forgotten survivor. That is
     deterministic, avoids an extra allocation for that eligible survivor, and never
     makes the host navigate;
     it is recorded as a ▲ divergence (cell `app.window.adopted-survivor`, #449).
