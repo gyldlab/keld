@@ -168,9 +168,9 @@ renderer navigation;" with:
 
 **Architecture 06 §1, macOS no-flag primary.** Append:
 
-> A schema-2 boot (GH-446) creates no native window on its own: the same router writes `Ready` on
-> the UI loop's `Init` turn, and a successor generation still receives `Ready` after its
-> fresh HELLO.
+> Schema 2 creates no native window on startup (GH-446). The UI loop emits
+> `HostInitialized` on `Init`; on receipt the coordinator writes `Ready`.
+> A successor receives `Ready` after fresh HELLO.
 
 **`docs/engineering/keld-error-codes.md`.**
 
