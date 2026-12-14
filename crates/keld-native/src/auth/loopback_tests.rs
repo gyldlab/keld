@@ -424,8 +424,14 @@ fn frame_boundary(
 ) {
     let (mut flow, state) = flow();
     let peer = client(&flow);
-    assert!(matches!(flow.poll(), LoopbackProgress::Pending));
-    assert!(flow.accepted.is_some(), "real loopback peer admitted");
+    while flow.accepted.is_none() {
+        assert!(matches!(flow.poll(), LoopbackProgress::Pending));
+        assert!(
+            Instant::now() < flow.deadline,
+            "real loopback peer admitted"
+        );
+        thread::yield_now();
+    }
     let mut wire = format!(
         "GET /callback?code=C&state={state} HTTP/1.1\r\nHost: localhost:{}\r\nX-Pad: ",
         flow.bound_port
@@ -435,11 +441,10 @@ fn frame_boundary(
     wire.extend_from_slice(b"\r\n\r\n");
     assert_eq!(wire.len(), MAX_OAUTH_TEXT_BYTES + extra_bytes);
 
-    // Exercise the production framing method with its real read quantum.
-    // Socket fragmentation, correlation and reply are exercised by
-    // actual_dynamic_bind_fragmented_get_and_single_use_correlation.
-    // Do not make this limit assertion depend on sustained TCP throughput
-    // under a fixed deadline on a shared runner.
+    // Test the production framing method at the real read quantum. The
+    // separate real-socket fragmentation/correlation/reply test owns I/O.
+    // The frame-limit oracle must not depend on sustained TCP throughput
+    // on a shared runner. Keep the existing absolute deadline.
     let mut chunks = wire.chunks(1024).peekable();
     while let Some(chunk) = chunks.next() {
         assert!(flow.stop_requested().is_none(), "frame fixture deadline");
@@ -460,7 +465,7 @@ fn http_frame_maximum_uses_existing_envelope() {
     let (flow, mut peer, result) = frame_boundary(0);
     assert!(result.is_ok(), "maximum frame must remain accepted");
     assert!(read_page(&mut peer).starts_with(b"HTTP/1.1 200 OK\r\n"));
-    assert!(flow.listener.is_none() && flow.accepted.is_none());
+    assert!(flow.listener.is_none() && flow.accepted.is_none() && flow.pending.is_none());
 }
 
 #[test]
@@ -472,7 +477,7 @@ fn http_frame_maximum_plus_one_uses_existing_envelope() {
         error.failure,
         Failure::Primitive(PrimitiveError::InputLimit)
     ));
-    assert!(flow.listener.is_none() && flow.accepted.is_none());
+    assert!(flow.listener.is_none() && flow.accepted.is_none() && flow.pending.is_none());
 }
 
 #[test]

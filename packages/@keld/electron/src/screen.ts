@@ -35,10 +35,12 @@ const remaining = unsupportedSurface("screen", {
   getCursorScreenPoint: method("GH-558"),
   getDisplayNearestPoint: method("GH-558"),
   getDisplayMatching: method("GH-558"),
-  screenToDipPoint: method("GH-558"),
-  dipToScreenPoint: method("GH-558"),
-  screenToDipRect: method("GH-558"),
-  dipToScreenRect: method("GH-558"),
+  ...(process.platform !== "darwin"
+    ? { screenToDipPoint: method("GH-558"), dipToScreenPoint: method("GH-558") }
+    : {}),
+  ...(process.platform === "win32"
+    ? { screenToDipRect: method("GH-558"), dipToScreenRect: method("GH-558") }
+    : {}),
   on: method("GH-558"),
   once: method("GH-558"),
   off: method("GH-558"),

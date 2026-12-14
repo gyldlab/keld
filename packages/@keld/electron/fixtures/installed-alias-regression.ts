@@ -426,7 +426,7 @@ try {
     writeFileSync(
       entry,
       originalEntryText +
-        "\nconst gh502UnexpectedHelper = true; export { gh502UnexpectedHelper as isCallError };\n",
+        "\nconst gh502UnexpectedHelper = true; export { gh502UnexpectedHelper };\n",
     );
     for (const [name, runtime] of [
       ["bun", bun],

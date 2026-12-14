@@ -413,6 +413,13 @@ pub fn write_frame<S: Write>(
 delivery atomic: the peer can receive a partial frame if a write fails or the link closes.
 `read_frame` uses `read_exact` for the 16-byte header and then for the declared `len` bytes;
 an incomplete header or payload is an I/O error.
+After any `read_frame` error (including invalid headers, oversized payloads, and I/O errors),
+or a write-side I/O failure or timeout, **discard the link**. Unread or partially written
+bytes can be misinterpreted as a new frame. Do not retry on the damaged stream. The bootstrap
+listener consumes the locator after authentication, and `WorkerLink.open` runs at most once
+per realm. If the host supports recovery, it must provision a fresh role generation with a
+new authenticated connection. Otherwise, restart the session. Each link needs **one serialized
+writer**: concurrent `write_frame` calls must not interleave header and payload bytes.
 
 **Know what this is not.** `crates/keld-ipc/AGENTS.md` requires the eventual implementation to be a
 state machine with no steady-state allocation, and says so bluntly: "State-machine readers/writers.
@@ -2324,9 +2331,11 @@ architecture §2's named file; treating that file as the resolver is a
 defect. This slice adds an exported `BrowserWindow` subset backed by the
 macOS Host-owned native window registry for creation/adoption, selected
 geometry and state, close/destroy, and recovery events. Linux currently
-refuses facade-window subscription. A Windows product build refuses a
-schema-2 facade boot, and Windows answers no window `Create` yet; this is
-not a cross-platform native window backend. Broader Electron behavior and surfaces (`ipcMain`,
+refuses facade-window subscription. Windows admits schema-2 zero-window boots
+through Host Ready and the retained-family release witness (GH-1188 T2).
+Windows still refuses managed window `Create` with `KELD-CORE-042`: its native
+managed-window support remains false until T3. This is not a cross-platform
+native window backend. Broader Electron behavior and surfaces (`ipcMain`,
 preload/`contextBridge`, …) remain later slices. `keld migrate` is not live.
 
 ### 3.1 `utilityProcess` and `MessageChannelMain` stay facades
@@ -2510,6 +2519,26 @@ current user, SYSTEM, and Administrators. Subsequent validation follows the Wind
 [file-security access-right contract](https://learn.microsoft.com/en-us/windows/win32/fileio/file-security-and-access-rights):
 it rejects foreign ordinary-user read, write, execute, delete, or ACL/owner authority
 while retaining the AppContainer and capability ACEs WebView2 requires.
+
+Windows application sessions require two release facts before durable `idle`,
+ephemeral deletion, or in-host handover (GH-1188 D7). The current browser must
+provide its normal exit receipt when a controller exists. Core then observes the
+actual retained host-death Job, excluding only the Host and retained Bun families,
+within the remaining post-exit grace. A zero-controller session still requires
+that census. The constructor writes `Running` after the verified environment and
+exit observer exist, before Ready. Failure preserves `Stopping` and returns
+`KELD-WV-009`; a normal browser receipt alone cannot release the profile.
+
+Each Bun generation reserves enrollment before spawn and joins its own nested Job
+through its retained Child before authenticated admission. Retired generation Jobs
+remain until native accounting proves them empty. The session seals admission
+before release and refuses pending or contended enrollment. At most 64 nonempty
+families are retained; capacity exhaustion refuses a new spawn. Post-spawn
+assignment does not claim to capture an earlier descendant: such a process stays
+non-family and blocks release. Job cleanup does not prove Bun-family filesystem
+containment or release by service-started processes outside the Host Job. The
+standalone hello loop has no application-session Host Job and keeps its separate
+receipt-only contract. Managed Windows windows remain disabled until T3.
 
 During a `PerUserDirect` update the old host hands this persistent profile to the
 candidate: it closes its window, tells the application that its last window closed,
@@ -5783,7 +5812,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-cli
 - message: Failed to write the hello template
-- fix: Check the parent path exists and is a writable directory.
+- fix: Resolve the reported I/O error and check that the parent path exists and is a writable directory. If the target directory was created, it may contain incomplete files. Inspect and preserve any files in that directory, then retry with an unused project name.
 
 ## KELD-CLI-030
 
@@ -6430,8 +6459,8 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-COMPAT-013
 
 - crate: @keld/electron
-- message: An Electron main-process member is linked but not implemented by this Keld compatibility surface
-- fix: Guard or remove the named member's call, property access or construction until the issue named in its typed refusal lands; do not treat the linked binding as a working stub.
+- message: An Electron main-process member that `@keld/electron` links but does not implement yet was called, read or constructed; the message names the member and its gyldlab/keld tracking issue
+- fix: Follow the named tracking issue for the first supported release and guard or remove the call site until then. The binding exists only so the module links; a silent stub is forbidden.
 
 ## KELD-COMPAT-014
 
@@ -6791,7 +6820,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-update
 - message: The verified executable image does not carry exactly one readable, canonical expected-identity container
-- fix: Reinstall the signed package if its executable image is damaged. For a new image, the packaging integration must embed one valid expected-identity container before signing; `keld build` is reserved (`KELD-CLI-045`) and cannot perform this repair today. The installed image refuses to run until it carries a valid container.
+- fix: For nested `KELD-PACK-012`, make sure the volume is readable and relaunch; reinstall only if the failure persists. Reinstall the signed package if its executable image is damaged. For a new image, the packaging integration must embed one valid expected-identity container before signing; `keld build` is reserved (`KELD-CLI-045`) and cannot perform this repair today. The installed image refuses to run until it carries a valid container.
 
 ## KELD-UPDATE-020
 
@@ -6845,7 +6874,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-pack
 - message: The executable image carries no `.keldeai` expected-identity container
-- fix: The packaging integration must use `keld-pack` to embed the expected identity into the unsigned prebuilt `keld-host.exe` or `keld-updater-helper.exe` before signing. `keld build` is reserved (`KELD-CLI-045`) and is not an available packaging command.
+- fix: Reinstall the trusted signed package if this is an installed image. For a new image, the packaging integration must use `keld-pack` to embed the expected identity into the unsigned prebuilt `keld-host.exe` or `keld-updater-helper.exe` before signing. `keld build` is reserved (`KELD-CLI-045`) and is not an available packaging command.
 
 ## KELD-PACK-008
 
@@ -6869,7 +6898,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-pack
 - message: The expected-identity container is not canonical
-- fix: The image's identity container is damaged or was produced by another tool. Reinstall a trusted signed package or correct the Windows packaging integration's `keld-pack` embedding step before signing a new image. The local macOS build command does not implement this Windows producer or authenticate Windows installations.
+- fix: The image's identity container is damaged or was produced by another tool. Reinstall a trusted signed package or correct the Windows packaging integration's `keld-pack` embedding step before signing a new image. The local macOS build command does not implement this Windows producer or authenticate Windows installations. If the `keld-pack` writer reports a read-back self-check failure, discard its output and report a Keld build defect instead.
 
 ## KELD-PACK-012
 

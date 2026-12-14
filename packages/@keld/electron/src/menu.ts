@@ -424,10 +424,27 @@ export class Menu {
   static getApplicationMenu(): never {
     return refuse("method", "Menu.getApplicationMenu", "GH-556");
   }
-  static sendActionToFirstResponder(..._action: unknown[]): never {
-    return refuse("method", "Menu.sendActionToFirstResponder", "GH-476");
-  }
+  declare static sendActionToFirstResponder:
+    ((...action: unknown[]) => never) | undefined;
   get items(): readonly MenuItem[] {
     return children(this);
   }
 }
+
+// Keep the upstream own static key, including its undefined value on non-macOS.
+Object.defineProperty(Menu, "sendActionToFirstResponder", {
+  value:
+    process.platform === "darwin"
+      ? {
+          sendActionToFirstResponder(..._action: unknown[]): never {
+            return refuse(
+              "method",
+              "Menu.sendActionToFirstResponder",
+              "GH-476",
+            );
+          },
+        }.sendActionToFirstResponder
+      : undefined,
+  writable: true,
+  configurable: true,
+});

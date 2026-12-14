@@ -304,7 +304,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-cli
 - message: Failed to write the hello template
-- fix: Check the parent path exists and is a writable directory.
+- fix: Resolve the reported I/O error and check that the parent path exists and is a writable directory. If the target directory was created, it may contain incomplete files. Inspect and preserve any files in that directory, then retry with an unused project name.
 
 ## KELD-CLI-030
 
@@ -951,8 +951,8 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-COMPAT-013
 
 - crate: @keld/electron
-- message: An Electron main-process member is linked but not implemented by this Keld compatibility surface
-- fix: Guard or remove the named member's call, property access or construction until the issue named in its typed refusal lands; do not treat the linked binding as a working stub.
+- message: An Electron main-process member that `@keld/electron` links but does not implement yet was called, read or constructed; the message names the member and its gyldlab/keld tracking issue
+- fix: Follow the named tracking issue for the first supported release and guard or remove the call site until then. The binding exists only so the module links; a silent stub is forbidden.
 
 ## KELD-COMPAT-014
 
@@ -1312,7 +1312,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-update
 - message: The verified executable image does not carry exactly one readable, canonical expected-identity container
-- fix: Reinstall the signed package if its executable image is damaged. For a new image, the packaging integration must embed one valid expected-identity container before signing; `keld build` is reserved (`KELD-CLI-045`) and cannot perform this repair today. The installed image refuses to run until it carries a valid container.
+- fix: For nested `KELD-PACK-012`, make sure the volume is readable and relaunch; reinstall only if the failure persists. Reinstall the signed package if its executable image is damaged. For a new image, the packaging integration must embed one valid expected-identity container before signing; `keld build` is reserved (`KELD-CLI-045`) and cannot perform this repair today. The installed image refuses to run until it carries a valid container.
 
 ## KELD-UPDATE-020
 
@@ -1366,7 +1366,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-pack
 - message: The executable image carries no `.keldeai` expected-identity container
-- fix: The packaging integration must use `keld-pack` to embed the expected identity into the unsigned prebuilt `keld-host.exe` or `keld-updater-helper.exe` before signing. `keld build` is reserved (`KELD-CLI-045`) and is not an available packaging command.
+- fix: Reinstall the trusted signed package if this is an installed image. For a new image, the packaging integration must use `keld-pack` to embed the expected identity into the unsigned prebuilt `keld-host.exe` or `keld-updater-helper.exe` before signing. `keld build` is reserved (`KELD-CLI-045`) and is not an available packaging command.
 
 ## KELD-PACK-008
 
@@ -1390,7 +1390,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-pack
 - message: The expected-identity container is not canonical
-- fix: The image's identity container is damaged or was produced by another tool. Reinstall a trusted signed package or correct the Windows packaging integration's `keld-pack` embedding step before signing a new image. The local macOS build command does not implement this Windows producer or authenticate Windows installations.
+- fix: The image's identity container is damaged or was produced by another tool. Reinstall a trusted signed package or correct the Windows packaging integration's `keld-pack` embedding step before signing a new image. The local macOS build command does not implement this Windows producer or authenticate Windows installations. If the `keld-pack` writer reports a read-back self-check failure, discard its output and report a Keld build defect instead.
 
 ## KELD-PACK-012
 
