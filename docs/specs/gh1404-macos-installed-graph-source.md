@@ -4,9 +4,13 @@
 - Tracker: GH-1404
 - Owner: GYLDLAB
 - Updated: 2026-12-04
-- Pin: 8f8d3c18cfd102a83c1f2e599f559d9ffe91e008
+- Pin: acd4f3e5ec31245a0225459bdd293b951d0438b3
 
 ## 1. Goal & non-goals
+
+Documentation comparison base: the reachable main commit in the header.
+Historical source snapshot: [original revision](https://github.com/gyldlab/keld/commit/8f8d3c18cfd102a83c1f2e599f559d9ffe91e008).
+The historical observations and existing approval scope are unchanged.
 
 This is the proposed original-content integration amendment to
 [GH-1404 macOS local packaging](gh1404-macos-local-app-packaging/index.md) §§4.3–4.6, A12 and A14.
@@ -44,7 +48,7 @@ original app*, not an entitlement that every developer must obtain from KELD.
 - Current recipient `39e6d503db74f098fe227b15030d1d0530e04f19` plus WIP:
   `crates/keld-cli/src/build.rs` captures config, policy and existing three
   `keld-launch-facts` bootstrap files; `crates/keld-pack/src/macos/capture.rs`
-  owns the no-follow resource inventory and `assemble.rs:143-216` materializes
+  owns the no-follow resource inventory and the historical `assemble.rs` observation (lines 143–216 in the cited recipient plus WIP) materializes
   the .app **before** signing. `keld-core/src/app_session/boot_contract.rs`
   accepts closed **boot schemas 1–4**; `launch_facts.rs` separately defines
   **installed launch-facts schema 6**, not a boot schema. Keep that codec and its

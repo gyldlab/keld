@@ -4,9 +4,13 @@
 - Tracker: GH-1287
 - Owner: @0monish
 - Updated: 2026-12-04
-- Pin: 00ac1cffa67b0c2e3b35895bf42cbf3c13506f4d
+- Pin: acd4f3e5ec31245a0225459bdd293b951d0438b3
 
 ## 1. Goal & non-goals
+
+Documentation comparison base: the reachable main commit in the header.
+Historical source snapshot: [original revision](https://github.com/gyldlab/keld/commit/00ac1cffa67b0c2e3b35895bf42cbf3c13506f4d).
+The historical observations and existing approval scope are unchanged.
 
 Authority: Root's delegated decision recorded in GH-1287, under the user's explicit MVP decision
 delegation. The local-link correction was approved in GH-1287 comment 6470455185. The 2026-10-31
@@ -41,7 +45,7 @@ Architecture 02 §1 owns the one transport Worker and its self-entry; architectu
    SharedArrayBuffer. No fake pass, shim, or alternate transport is permitted.
 
 FACT: The hosted Bun test lane configures a SHA-pinned Node action and Node
-26.10.0, with package-manager caching disabled (`.github/workflows/ci.yml:701`).
+26.10.0, with package-manager caching disabled (`.github/workflows/ci.yml:701@00ac1cffa67b0c2e3b35895bf42cbf3c13506f4d`).
 Bun 1.4.4 and TypeScript 7.0.2 are pinned. The npm binary used by the standalone
 probe still needs its own identity evidence. Workflow configuration is not an
 exact-head CI receipt.
@@ -100,7 +104,7 @@ permanent adapter is added. Platform behavior is unqualified beyond recorded Bun
 
 ### D-1: Observed branch export inventory, not an approved expansion
 
-FACT: `packages/@keld/api/package.json:11` lists these seven source exports.
+FACT: `packages/@keld/api/package.json:11@00ac1cffa67b0c2e3b35895bf42cbf3c13506f4d` lists these seven source exports.
 
 | Export | Source module | Approval scope |
 | --- | --- | --- |
@@ -113,7 +117,7 @@ FACT: `packages/@keld/api/package.json:11` lists these seven source exports.
 | `./runtime-preload` | `src/runtime-preload.ts` | B-1 |
 
 FACT: The offline consumer test imports additional entries
-(`packages/@keld/api/src/package-artifact.test.ts:155`). This observation does
+(`packages/@keld/api/src/package-artifact.test.ts:155@00ac1cffa67b0c2e3b35895bf42cbf3c13506f4d`). This observation does
 not qualify the installed original application. The runtime-preload export
 does not replace independent Host and provider qualification.
 

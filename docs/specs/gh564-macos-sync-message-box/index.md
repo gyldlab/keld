@@ -4,9 +4,13 @@
 - Tracker: GH-564
 - Owner: gyldlab/keld
 - Updated: 2026-11-07
-- Pin: 8f8d3c18cfd102a83c1f2e599f559d9ffe91e008
+- Pin: acd4f3e5ec31245a0225459bdd293b951d0438b3
 
 ## 1. Goal & non-goals
+
+Documentation comparison base: the reachable main commit in the header.
+Historical source snapshot: [original revision](https://github.com/gyldlab/keld/commit/8f8d3c18cfd102a83c1f2e599f559d9ffe91e008).
+The historical observations and existing approval scope are unchanged.
 
 GH-564 (tracker under #517; reference KEL-80).
 

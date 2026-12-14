@@ -4,9 +4,13 @@
 - Tracker: GH-1404
 - Owner: GYLDLAB / prime
 - Updated: 2026-12-04
-- Pin: 8f8d3c18cfd102a83c1f2e599f559d9ffe91e008
+- Pin: acd4f3e5ec31245a0225459bdd293b951d0438b3
 
 ## 1. Goal & non-goals
+
+Documentation comparison base: the reachable main commit in the header.
+Historical source snapshot: [original revision](https://github.com/gyldlab/keld/commit/8f8d3c18cfd102a83c1f2e599f559d9ffe91e008).
+The historical observations and existing approval scope are unchanged.
 
 This draft records the bounded Core/native, SDK and original-main recovery implementation and the remaining acceptance requirements. Prime owns builds, exact final review and native acceptance. A passing component test is not a recovery pass; v6 evidence remains frozen.
 

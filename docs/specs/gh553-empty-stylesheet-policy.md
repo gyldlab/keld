@@ -4,9 +4,13 @@
 - Tracker: GH-553
 - Owner: Guard catalog and original-source composition
 - Updated: 2026-12-04
-- Pin: 00ac1cffa67b0c2e3b35895bf42cbf3c13506f4d
+- Pin: acd4f3e5ec31245a0225459bdd293b951d0438b3
 
 ## 1. Goal & non-goals
+
+Documentation comparison base: the reachable main commit in the header.
+Historical source snapshot: [original revision](https://github.com/gyldlab/keld/commit/00ac1cffa67b0c2e3b35895bf42cbf3c13506f4d).
+The historical observations and existing approval scope are unchanged.
 
 This proposal still needs exact independent permission review before implementation (B-1). GH-1404 continues to own the installed application qualification.
 
@@ -81,7 +85,7 @@ identifies its exact path separately from the original worker source.
 
 The sole Guard catalog adds `OriginalEditorOfflineEmptyStyle`, serialized as
 `original-editor-offline-empty-style`. FACT: The candidate source contains this
-selector (`crates/keld-guard/src/window_csp.rs:14`). Its presence does not close
+selector (`crates/keld-guard/src/window_csp.rs:14@00ac1cffa67b0c2e3b35895bf42cbf3c13506f4d`). Its presence does not close
 B-1. The exact header H2E is:
 
 ```text

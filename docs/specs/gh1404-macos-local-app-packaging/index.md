@@ -4,9 +4,13 @@
 - Tracker: GH-1404
 - Owner: GYLDLAB
 - Updated: 2026-11-05
-- Pin: 8f8d3c18cfd102a83c1f2e599f559d9ffe91e008
+- Pin: acd4f3e5ec31245a0225459bdd293b951d0438b3
 
 ## 1. Goal & non-goals
+
+Documentation comparison base: the reachable main commit in the header.
+Historical source snapshot: [original revision](https://github.com/gyldlab/keld/commit/8f8d3c18cfd102a83c1f2e599f559d9ffe91e008).
+The historical observations and existing approval scope are unchanged.
 
 GH-1404 (#517 fallback). Human authorization is recorded; installed acceptance remains pending.
 

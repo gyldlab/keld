@@ -4,9 +4,13 @@
 - Tracker: KEL-78
 - Owner: GYLDLAB
 - Updated: 2026-11-15
-- Pin: 8f8d3c18cfd102a83c1f2e599f559d9ffe91e008
+- Pin: acd4f3e5ec31245a0225459bdd293b951d0438b3
 
 ## 1. Goal & non-goals
+
+Documentation comparison base: the reachable main commit in the header.
+Historical source snapshot: [original revision](https://github.com/gyldlab/keld/commit/8f8d3c18cfd102a83c1f2e599f559d9ffe91e008).
+The historical observations and existing approval scope are unchanged.
 
 Enable the macOS draw.io first proof through one explicit Keld legacy profile while preserving the existing strict-profile admission contract. A successful legacy launch remains authenticated and subject to Keld's broker authorization, but forfeits the claim that the operating system confines the Bun role to zero ambient authority. Ambient
 authority means access inherited from the operating-system user or process rather than granted through Keld.
