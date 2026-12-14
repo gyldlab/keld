@@ -7,12 +7,28 @@ not a retroactive build gate. This is part of the test-layout acceptance check.
 import argparse
 import re
 import subprocess
-from collections import Counter
+from collections import Counter, defaultdict
 from difflib import SequenceMatcher
 from pathlib import Path
 
 # Rust visibility may prefix a use item, including pub(in path).
-IMPORT = re.compile(r"^[ \t]*(?:pub(?:\s*\([^)]*\)\s*|\s+))?use(?=\s|::|\{)[^;]*;", re.M | re.S)
+VISIBILITY = r"(?:pub(?:\s*\([^)]*\)\s*|\s+))?"
+USE_ITEM = VISIBILITY + r"use(?=\s|::|\{)[^;]*;"
+MODULE_PREFIX = VISIBILITY + r"mod\s+(?:r#)?[^\W\d]\w*[ \t]*\{[ \t]*"
+IMPORT = re.compile(
+    r"^[ \t]*(?P<modules>(?:" + MODULE_PREFIX + r")*)(?P<item>" + USE_ITEM + r")",
+    re.M | re.S,
+)
+# Preserve lexeme boundaries when discarding comments and whitespace.
+TOKEN = re.compile(
+    r"(?:r#)?[^\W\d]\w*|\d\w*|::|->|=>|\.\.=|\.\.\.|\.\.|"
+    r"<<=?|>>=?|&&|\|\||[-+*/%=!<>&|^]=|[^\s]"
+)
+# Compact module prefixes are not source items inside macro/attribute token trees.
+DELIMITER = re.compile(
+    r"macro_rules\s*!\s*(?:r#)?[^\W\d]\w*\s*(?=[({\[])|"
+    r"[#!]\s*(?=[({\[])|[(){}\[\]]"
+)
 RAW = re.compile(r"(?:br|r)(\#*)\"")
 # A char or byte-char literal ('x', '\n', '\x41', '\u{1F600}', '\'', '"'; the `b`
 # prefix is an ordinary code byte). It is recognised only when its closing quote
@@ -142,23 +158,54 @@ def source_identity(masked, content, literal_spans, start, end):
         if left >= end:
             break
         left, right = max(left, start), min(right, end)
-        pieces.append(re.sub(r"\s+", "", masked[cursor:left]))
-        pieces.append(content[left:right])
+        pieces.extend(TOKEN.findall(masked[cursor:left]))
+        pieces.append(("literal", content[left:right]))
         cursor = right
-    pieces.append(re.sub(r"\s+", "", masked[cursor:end]))
-    return "".join(pieces)
+    pieces.extend(TOKEN.findall(masked[cursor:end]))
+    return tuple(pieces)
+
+
+def compact_opaque_ranges(masked):
+    pairs = {")": "(", "}": "{", "]": "["}
+    stack = []
+    start = pending = None
+    for match in DELIMITER.finditer(masked):
+        token = match.group()
+        if token[0] not in "(){}[]":
+            pending = match.end()
+        elif token in "({[":
+            if start is None and match.start() == pending:
+                start = (len(stack), match.start())
+            stack.append(token)
+            pending = None
+        elif stack and stack[-1] == pairs[token]:
+            stack.pop()
+            if start is not None and len(stack) == start[0]:
+                yield start[1], match.end()
+                start = None
+    if start is not None:
+        yield start[1], len(masked)
 
 
 def glob_imports(masked):
-    """Yield source line sets and trivia-free identities of glob use items."""
+    """Yield physical line sets and ordered identities of glob use items."""
     imports = []
+    opaque = iter(compact_opaque_ranges(masked))
+    region = next(opaque, None)
     for match in IMPORT.finditer(masked):
-        if "*" not in match.group():
+        item = match.group("item")
+        if "*" not in item:
             continue
-        start_line = masked.count("\n", 0, match.start()) + 1
-        end_line = start_line + match.group().count("\n")
+        offset = match.start("item")
+        while region is not None and region[1] <= offset:
+            region = next(opaque, None)
+        modules = match.group("modules")
+        if modules and region is not None and region[0] <= offset < region[1]:
+            continue
+        start_line = masked.count("\n", 0, offset) + 1
+        end_line = start_line + item.count("\n")
         imports.append((set(range(start_line, end_line + 1)),
-                        re.sub(r"\s+", "", match.group())))
+                        (tuple(TOKEN.findall(modules)), tuple(TOKEN.findall(item)))))
     return imports
 
 
@@ -275,8 +322,35 @@ def trivia_only_changed_lines(diff, before, after):
         item for chain in new_scopes.values() for item in chain
     })
     retained_lines = unchanged_line_provenance(diff, len(old_code), len(new_code))
-    old_glob = set().union(*(lines for lines, _ in glob_imports(before_code)))
-    new_glob = set().union(*(lines for lines, _ in glob_imports(after_code)))
+    def imports_by_line(masked):
+        owners = defaultdict(list)
+        identities = []
+        for lines, identity in glob_imports(masked):
+            for n in lines:
+                owners[n].append(len(identities))
+            identities.append(identity)
+        by_line = {n: tuple(identities[i] for i in items)
+                   for n, items in owners.items()}
+        return by_line, owners, identities
+
+    def touched_imports(changed, owners, identities):
+        indices = dict.fromkeys(i for n in changed for i in owners.get(n, ()))
+        return tuple(identities[i] for i in indices)
+
+    old_glob, old_owners, old_imports = imports_by_line(before_code)
+    new_glob, new_owners, new_imports = imports_by_line(after_code)
+    old_witnesses, new_witnesses = defaultdict(set), defaultdict(set)
+    for old_line, new_line in retained_lines.items():
+        if not old_code[old_line - 1].strip(" \t\r{};"):
+            continue
+        old_chain, new_chain = old_scopes[old_line], new_scopes[new_line]
+        if len(old_chain) != len(new_chain) or any(
+            old[1] != new[1] for old, new in zip(old_chain, new_chain)
+        ):
+            continue
+        for old, new in zip(old_chain, new_chain):
+            old_witnesses[old].add(new)
+            new_witnesses[new].add(old)
     old_changed, new_changed = [], []
     unchanged = set()
 
@@ -285,6 +359,8 @@ def trivia_only_changed_lines(diff, before, after):
         return len(old_chain) == len(new_chain) and all(
             old_header == new_header and (
                 retained_lines.get(old_open) == new_open
+                or (old_witnesses[(old_open, old_header)] == {(new_open, new_header)}
+                    and new_witnesses[(new_open, new_header)] == {(old_open, old_header)})
                 or (old_header and old_headers[old_header] == 1
                     and new_headers[new_header] == 1)
             )
@@ -297,9 +373,11 @@ def trivia_only_changed_lines(diff, before, after):
         # masking comments and trivia, it cannot introduce a glob import
         # provided it starts in the same enclosing scope.
         # This also covers a comment-only change on an enclosing brace line.
-        old_hunk = "".join(old_identity[n - 1] for n in old_changed)
-        new_hunk = "".join(new_identity[n - 1] for n in new_changed)
-        if old_hunk == new_hunk and (
+        old_hunk = tuple(token for n in old_changed for token in old_identity[n - 1])
+        new_hunk = tuple(token for n in new_changed for token in new_identity[n - 1])
+        old_items = touched_imports(old_changed, old_owners, old_imports)
+        new_items = touched_imports(new_changed, new_owners, new_imports)
+        if old_hunk == new_hunk and old_items == new_items and (
             not old_hunk or same_scope(old_changed[0], new_changed[0])
         ):
             unchanged.update(n for n in new_changed if n in new_glob)
@@ -310,15 +388,17 @@ def trivia_only_changed_lines(diff, before, after):
         # exemption. Other changed comments never influence the guard.
         old_changed[:] = [n for n in old_changed if n in old_glob and old_code[n - 1].strip()]
         new_changed[:] = [n for n in new_changed if n in new_glob and new_code[n - 1].strip()]
-        if len(old_changed) * len(new_changed) > 4096:
+        # An individual line is eligible only within an unchanged complete
+        # ordered import; a relocated path fragment is not trivia.
+        old_tokens = [(old_glob[n], old_identity[n - 1]) for n in old_changed]
+        new_tokens = [(new_glob[n], new_identity[n - 1]) for n in new_changed]
+        old_by_token = defaultdict(list)
+        for old_index, token in enumerate(old_tokens):
+            old_by_token[token].append(old_index)
+        if sum(len(old_by_token.get(token, ())) for token in new_tokens) > 4096:
             old_changed.clear()
             new_changed.clear()
             return
-        old_tokens = [re.sub(r"\s+", "", old_code[n - 1]) for n in old_changed]
-        new_tokens = [re.sub(r"\s+", "", new_code[n - 1]) for n in new_changed]
-        old_by_token = {}
-        for old_index, token in enumerate(old_tokens):
-            old_by_token.setdefault(token, []).append(old_index)
         candidates = []
         for new_index, new_token in enumerate(new_tokens):
             new_line = new_changed[new_index]

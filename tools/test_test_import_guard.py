@@ -654,6 +654,80 @@ class TestDiffGuard(unittest.TestCase):
         head = self.commit()
         self.assertEqual([], guard.violations(self.repo, base, head))
 
+    def test_compact_module_imports_preserve_macro_and_attribute_exclusions(self):
+        content = (
+            "mod outer { mod inner { pub(crate) use crate::helpers::*; } }\n"
+            "macro_rules! emit { () => {\n"
+            "mod decoy { pub(crate) use crate::helpers::*; }\n"
+            "}; }\n"
+            "emit!(mod inline { pub(crate) use crate::helpers::*; });\n"
+            "#[cfg(test)] mod attributed { pub(crate) use crate::helpers::*; }\n"
+            "mod sibling { use super::*; }\n"
+        )
+        self.assertEqual({1, 7}, guard.active_glob_lines(content))
+        self.put(PRODUCTION, "pub fn example() {}\n")
+        base = self.commit()
+        self.put(NEW, content)
+        head = self.commit()
+        self.assertEqual([(NEW, 1), (NEW, 7)], guard.violations(self.repo, base, head))
+
+    def test_trivia_matching_preserves_identifier_boundaries(self):
+        self.put(EXISTING, "use crate::{a as b, *};\nfn previous() {}\n")
+        base = self.commit()
+        self.put(EXISTING, "use crate::{aasb, *};\nfn renamed() {}\n")
+        head = self.commit()
+        self.assertEqual([(EXISTING, 1)], guard.violations(self.repo, base, head))
+
+    def test_trivia_matching_uses_the_complete_ordered_import(self):
+        self.put(EXISTING, (
+            "use crate::{\n    a:: // old first\n    b:: // old second\n    *,\n};\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "use crate::{\n    b:: // new first\n    a:: // new second\n    *,\n};\n"
+        ))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 2), (EXISTING, 3)],
+                         guard.violations(self.repo, base, head))
+
+    def test_ordered_import_matching_still_allows_whitespace_reflow(self):
+        self.put(EXISTING, "use crate::items::{named, *};\n")
+        base = self.commit()
+        self.put(EXISTING, "use crate::items::{\n    named,\n    *\n};\n")
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_many_distinct_legacy_imports_compare_only_matching_pairs(self):
+        def source(note, helper):
+            return "".join(
+                f"use crate::module_{n}::*; // {note}\n" for n in range(65)
+            ) + f"fn {helper}() {{}}\n"
+
+        self.put(EXISTING, source("old", "previous"))
+        base = self.commit()
+        self.put(EXISTING, source("reworded", "renamed"))
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_retained_interior_identifies_a_comment_edited_anonymous_scope(self):
+        def source(header, import_note, helper):
+            return (
+                f"const _: () = {{ // {header}\n"
+                f"    use crate::items::*; // {import_note}\n"
+                f"    let {helper} = 0;\n"
+                "    let _retained_first = 1;\n"
+                "};\n"
+                "const _: () = {\n"
+                "    let _retained_second = 2;\n"
+                "};\n"
+            )
+
+        self.put(EXISTING, source("old header", "old import", "_before"))
+        base = self.commit()
+        self.put(EXISTING, source("new header", "new import", "_after"))
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
     def test_source_only_legacy_removed_and_added_in_different_file(self):
         self.put(EXISTING, "use super::*;\n")
         base = self.commit()
