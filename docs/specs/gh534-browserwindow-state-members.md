@@ -49,7 +49,7 @@ FACT: Upstream documents show as “Shows and gives focus to the window.” [Bas
 ### AC-3: Preserve partial geometry and isolate return values
 
 - **Given:** The native window has known outer bounds in logical points.
-- **When:** Issue two disjoint partial changes, read bounds, mutate the returned rectangle, then reread.
+- **When:** Issue two disjoint partial changes within native limits. Read bounds. Mutate the returned rectangle. Read bounds again.
 - **Then:** The Host's actual rectangle includes both changes. A caller cannot mutate the mirror via the returned value.
 - **Negative control:**
   - **Single fault:** Merge the second command using a stale whole rectangle.
@@ -92,8 +92,8 @@ The requested-title check must fail even if both observations agree.
 ### AC-7: Reject stale mutation and observation
 
 - **Given:** A new window or role owns a valid live generation.
-- **When:** Hold an old command or callback and release it after replacement.
-- **Then:** The new state, callbacks and lookup mappings remain bound to the new generation.
+- **When:** In separate trials, release a held command and a held callback from the old generation after replacement.
+- **Then:** The Host rejects the old command without a native mutation. State, callbacks and lookups remain bound to the new generation.
 - **Negative control:**
   - **Single fault:** Compare only numeric window IDs on callback apply.
   - **At-risk precondition:** Use the same public numeric ID in the fault fixture with two distinct incarnations.
@@ -175,11 +175,11 @@ Bind lookups to canonical owned live wrappers, run destruction/recovery controls
 | Criteria | Independent oracle | Deliberate fault |
 |---|---|---|
 | 1–2 | Electron binary transcript and a separate native window-state observer. Compare ordered observations for each target. | Emit restore before applying its new minimized bit, or emit a focus event for the wrong window. |
-| 3 | Request a Y below the platform's allowed top boundary. Compare actual native rect, callback read and later getter. Run two immediate disjoint-field writes. | Mirror the requested rect, or overwrite the first command's width with a stale snapshot. |
+| 3 | Run two immediate disjoint-field writes within native limits. Separately, start away from the top boundary. Request a Y below the allowed minimum. Compare the callback read and later getter with the actual native rectangle. | Overwrite the first command's width with a stale snapshot, or mirror the requested rectangle despite a native adjustment. |
 | 4 | Compare each supported requested title with the native oracle and getter at the approved observation point. Keep the page title distinct and exercise the encoded-byte boundary. | Drop a valid title write, read document.title, or measure JS code units instead of UTF-8 bytes. |
 | 5 | Check live identity and exact null for valid unknown and retired IDs, including the retired ID in a reentrant `closed` listener. Check exact null for the captured WebContents in `closed` and after destruction. Keep a second window live. | Return the destroyed wrapper for the captured WebContents, or accept a lookalike. |
 | 6 | Count frames on the real app link in a quiescent window after a controlled seed barrier. Repeat with an injected getter CALL as a positive detection control. | Add one host call to isMinimized while preserving returned values. |
-| 7 | Exercise an old-incarnation fact using the same public numeric ID in a fault fixture. | Resolve solely by ID. |
+| 7 | In the same-ID fault fixture, release an old command and an old fact in separate trials. Check command rejection and zero native mutations. Check that the old fact changes neither the mirror nor listener observations. | Match only the ID at command admission or, separately, on fact delivery. |
 | 8 | Observe the typed outcome and count native mutations for an invalid request. Separately withhold a valid command's reply after execution and count attributable dispatch attempts at the sender before coalescing. | Cast an invalid rectangle at the OS boundary, or retry a command whose prior effect is unknown. |
 
 Record macOS/SDK, screen configuration, scale, native window roles, app/host revisions, Electron executable and ordered events. Reconcile Electron's documented menu-bar clamp against the actual display layout. Timeouts bound failure; sleeps cannot establish order or final state. No native run has occurred for this document.
