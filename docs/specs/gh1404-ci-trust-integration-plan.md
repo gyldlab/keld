@@ -12,6 +12,30 @@ This is a sequencing and decision document, **not** a CI policy update,
 authorization to merge, or exception to provenance, Gitleaks, CODEOWNERS,
 native signing or historical credential handling.
 
+## Current reconciliation checkpoint (2026-12-15)
+
+The numbered sections below preserve the original proposal and its November
+observations. They do not describe current approval, branch protection, or
+current-head CI status. Reassess their assumptions against the actual base and
+head before selecting any integration sequence.
+
+- Current main: `acd4f3e5ec31245a0225459bdd293b951d0438b3`.
+- Published #1472 head: `b7de8dacb6ca3b72c7ee0caf2f27fdb18eed3846`.
+- Local reconciliation candidate: `f9d253b366a9991e789af1792dfd712d5ddf8da7`,
+  with the two preceding commits as parents. All five merge conflicts are
+  reconciled; formatting, locked workspace compilation and warning-denied
+  Clippy pass. Full native qualification remains separate.
+- The candidate changes 478 paths relative to current main. The historical
+  451-path allocation below is not the current coverage census.
+- Integrated child #1510 at `d4a2a297aed0f8585ae903078048f4b535138324`
+  passed 2,264 native tests and 1,099 TypeScript tests. Bounded installed-app
+  observations are recorded on #1510; they do not establish the separate
+  application-level Send settlement or qualify #1472 for signed release.
+- Current independent maintainer and security decisions remain outstanding.
+  A review request, local test pass, or historical receipt is not approval.
+  Confirm the actual required checks and owner coverage on the final immutable
+  diff; this proposal grants no exception and changes no CI policy.
+
 ## 1. Verified baseline and failures
 
 The original #1447 remains a draft and its history is preserved. Its

@@ -6,6 +6,11 @@
 # See KEL-81 and AGENTS.md "CI dependency routing".
 set -euo pipefail
 
+# Match the validation planner's original-object comparison for every Git
+# child, including consumers invoked from this process. Do not change the
+# caller's configuration or replacement refs.
+export GIT_NO_REPLACE_OBJECTS=1
+
 readonly TRUE=true
 readonly FALSE=false
 
@@ -92,6 +97,23 @@ codeql_extensionless_may_be_javascript() {
     fi
     IFS= read -r -n 2 first <"$root/$1" || true
     [[ "$first" == "#!" ]]
+}
+
+# Match the 13 GitHub-rendered Markdown extensions admitted by
+# tools/spec_structure.rs::is_markdown_path, case-insensitively. The spec
+# census covers tracked Markdown outside docs/specs too, so each extension
+# must select the hosted hygiene job that runs "Spec structure contracts".
+is_spec_markdown_path() {
+    local name="${1##*/}"
+    [[ "$name" == *.* ]] || return 1
+    local extension
+    extension="$(printf '%s' "${name##*.}" | tr '[:upper:]' '[:lower:]')"
+    case "$extension" in
+        litcoffee | livemd | markdown | md | mdown | mdwn | mdx | mkd | mkdn | mkdown | ronn | scd | workbook)
+            return 0
+            ;;
+        *) return 1 ;;
+    esac
 }
 
 # CodeQL analyses source by language, independent of Cargo package ownership:
@@ -212,27 +234,74 @@ load_workspace_metadata() {
         echo "ci router: jq is required to parse cargo metadata on the Ubuntu GitHub runner" >&2
         exit 1
     }
+    local repo_root require_host=false
+    repo_root="$(git rev-parse --show-toplevel)"
+    # A checkout with the shipping host manifest must have its metadata row.
+    # Small external fixtures without that manifest do not have a host package.
+    if [[ -f "$repo_root/crates/keld-host/Cargo.toml" ]]; then
+        require_host=true
+    fi
     # Cargo emits native Windows paths when this Bash script calls cargo.exe
     # from Git Bash. Normalize only metadata filesystem fields at ingestion so
     # every downstream ownership rule compares one slash-form representation.
     workspace_metadata_cache="$(
         cargo metadata --no-deps --format-version 1 |
-            jq '
+            jq -es --argjson require_host "$require_host" '
                 def normalize_windows_path:
                     if test("^[A-Za-z]:\\\\|^\\\\\\\\") then gsub("\\\\"; "/")
                     else .
                     end;
 
-                .packages |= map(
-                    .manifest_path |= normalize_windows_path
+                if length != 1 then error("cargo metadata must contain exactly one document")
+                else .[0] end
+                | if type != "object" or (.packages | type) != "array" then
+                    error("cargo metadata packages must be an array")
+                else . end
+                | .packages |= map(
+                    if (.name | type) != "string" or .name == "" then
+                        error("cargo metadata package name must be a nonempty string")
+                    else . end
+                    | if (.id | type) != "string" or .id == "" then
+                        error("cargo metadata package ID must be a nonempty string")
+                    else . end
+                    | if (.targets | type) != "array" or (.targets | length) == 0
+                         or any(.targets[]; (.kind | type) != "array" or (.kind | length) == 0
+                            or any(.kind[]; type != "string" or . == "")) then
+                        error("cargo metadata package targets must have nonempty kind arrays")
+                    else . end
+                    | if any(.targets[].kind[];
+                        (IN("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro",
+                            "bin", "example", "test", "bench", "custom-build") | not)) then
+                        error("cargo metadata contains an unsupported target kind")
+                    else . end
+                    | .manifest_path |= normalize_windows_path
                     | .dependencies |= map(
                         if .path == null then .
                         else .path |= normalize_windows_path
                         end
                     )
                 )
+                # --no-deps returns exactly the workspace members. IDs are
+                # opaque Cargo strings; do not infer them from normalized paths.
+                | (.packages | map(.id)) as $package_ids
+                | if ($package_ids | length) != ($package_ids | unique | length) then
+                    error("cargo metadata package IDs must be unique")
+                else . end
+                | if (.packages | length) != ([.packages[].name] | unique | length) then
+                    error("cargo metadata package names must be unique")
+                else . end
+                | if (.workspace_members | type) != "array"
+                     or (.workspace_members | sort) != ($package_ids | sort) then
+                    error("cargo metadata packages must exactly cover workspace_members")
+                else . end
+                | if $require_host and ([.packages[] | select(.name == "keld-host")] | length) != 1 then
+                    error("cargo metadata must contain the shipping host package exactly once")
+                else . end
             '
-    )"
+    )" || {
+        echo "ci router: cannot load workspace metadata; refusing to emit a selection" >&2
+        exit 1
+    }
 }
 
 host_dependency_dirs() {
@@ -292,10 +361,9 @@ package_for_path() {
 }
 
 reverse_dependency_closure() {
-    local root_package="$1"
     load_workspace_metadata
     printf '%s\n' "$workspace_metadata_cache" |
-        jq -r --arg root "$root_package" '
+        jq -r '
             def local_dependents($name):
                 [.packages[]
                  | select(any(.dependencies[]?; .path != null and .name == $name))
@@ -307,33 +375,12 @@ reverse_dependency_closure() {
                       else walk(($pending[1:] + local_dependents($next)); ($seen + [$next]))
                       end
                 end;
-            walk([$root]; [])[]
-        ' | tr -d '\r'
+            walk($ARGS.positional; [])[]
+        ' --args "$@" | tr -d '\r'
 }
 
 all_workspace_package_names() {
     workspace_package_entries | cut -f1
-}
-
-package_requires_webkitgtk() {
-    local root_package="$1"
-    load_workspace_metadata
-    printf '%s\n' "$workspace_metadata_cache" |
-        jq -e --arg root "$root_package" '
-            def package($name): .packages[] | select(.name == $name);
-            def local_deps($name):
-                # CI builds `--all-targets`, so dev-dependencies can be required
-                # to compile selected package test targets on Ubuntu.
-                [package($name).dependencies[] | select(.path != null) | .name];
-            def walk($pending; $seen):
-                if ($pending | length) == 0 then $seen
-                else $pending[0] as $next
-                    | if ($seen | index($next)) != null then walk($pending[1:]; $seen)
-                      else walk(($pending[1:] + local_deps($next)); ($seen + [$next]))
-                      end
-                end;
-            walk([$root]; []) | index("keld-wv") != null
-        ' >/dev/null
 }
 
 add_changed_package_root() {
@@ -541,9 +588,11 @@ finalize_rust_packages() {
         expanded="$(all_workspace_package_names)"
     elif [[ ${#changed_package_roots[@]} -gt 0 || ${#documentation_reader_roots[@]} -gt 0 ]]; then
         if [[ ${#changed_package_roots[@]} -gt 0 ]]; then
-            for package_name in "${changed_package_roots[@]}"; do
-                expanded+="$(reverse_dependency_closure "$package_name")"$'\n'
-            done
+            if ! expanded="$(reverse_dependency_closure "${changed_package_roots[@]}")"; then
+                echo "ci router: cannot expand workspace package dependents" >&2
+                exit 1
+            fi
+            expanded+=$'\n'
         fi
         if [[ ${#documentation_reader_roots[@]} -gt 0 ]]; then
             for package_name in "${documentation_reader_roots[@]}"; do
@@ -560,8 +609,16 @@ finalize_rust_packages() {
 
     local nongtk=""
     local selected_requires_webkitgtk="$FALSE"
+    local gtk_dependents
+    # A package reaches keld-wv exactly when it is in keld-wv's reverse
+    # closure. All local edges (including dev/build) still count because CI
+    # builds all targets. Traverse once instead of querying jq per package.
+    if ! gtk_dependents="$(reverse_dependency_closure keld-wv)"; then
+        echo "ci router: cannot derive WebKitGTK package dependents" >&2
+        exit 1
+    fi
     for package_name in $packages; do
-        if package_requires_webkitgtk "$package_name"; then
+        if [[ $'\n'"$gtk_dependents"$'\n' == *$'\n'"$package_name"$'\n'* ]]; then
             selected_requires_webkitgtk="$TRUE"
         else
             nongtk+="$package_name"$'\n'
@@ -710,6 +767,9 @@ host_path_is_affected() {
     local host_dir
 
     # Documentation alone cannot alter the `keld-host --hello` executable.
+    if is_spec_markdown_path "$changed_file"; then
+        return 1
+    fi
     # Any other file below an actual host dependency is deliberately treated as
     # relevant: an unrecognised build input must run the smoke, not skip it.
     case "$changed_file" in
@@ -743,10 +803,29 @@ classify_path() {
                 return
             fi
             ;;
+        crates/*)
+            if is_spec_markdown_path "$changed_file"; then
+                local document_owner
+                if document_owner="$(package_for_path "$changed_file")"; then
+                    rust="$TRUE"
+                    add_changed_package_root "$document_owner"
+                else
+                    mark_unknown
+                    return
+                fi
+            fi
+            ;;
     esac
 
-    if [[ "$changed_file" == *.md ]]; then
+    if is_spec_markdown_path "$changed_file"; then
         markdown_changed="$TRUE"
+        docs="$TRUE"
+        # The range Mermaid scanner handles ordinary lowercase .md. Other
+        # recognized GitHub Markdown spellings must not silently skip it.
+        case "$changed_file" in
+            *.md) ;;
+            *) mermaid="$TRUE" ;;
+        esac
     fi
 
     # GH-508: the kipc channel allocation baseline is append-only against its
@@ -787,7 +866,8 @@ classify_path() {
         # exercise every conditional lane, otherwise a workflow can introduce a
         # false-green check while skipping the contracts that would expose it.
         .github/workflows/* | tools/ci_changes.sh | tools/ci_changes_test.sh | tools/ci_required.sh | \
-        tools/ci_inputs.py | tools/ci_local.py | tools/test_ci_local.py | tools/ci-inputs.json)
+        tools/ci_inputs.py | tools/ci_local.py | tools/test_ci_local.py | tools/ci-inputs.json | \
+        tools/ci_validation*.py | tools/test_ci_validation*.py)
             mark_all
             ;;
 
@@ -870,10 +950,10 @@ classify_path() {
 
         # These tools own the generated-doc and Mermaid contracts.
         docs/research | docs/* | llms.txt | llms-full.txt | README.md | CONTRIBUTING.md | \
-        tools/llms_docs.rs | tools/mermaid_docs.rs | tools/mermaid_render_check.sh | tools/mermaid-render-config.json)
+        tools/llms_docs.rs | tools/mermaid_docs.rs | tools/markdown_paths.rs | tools/mermaid_render_check.sh | tools/mermaid-render-config.json)
             docs="$TRUE"
             case "$changed_file" in
-                docs/research | tools/mermaid_docs.rs | tools/mermaid_render_check.sh | tools/mermaid-render-config.json)
+                docs/research | tools/mermaid_docs.rs | tools/markdown_paths.rs | tools/mermaid_render_check.sh | tools/mermaid-render-config.json)
                     mermaid="$TRUE"
                     ;;
             esac
@@ -884,7 +964,7 @@ classify_path() {
         .github/CODEOWNERS | .github/PULL_REQUEST_TEMPLATE.md | .github/ISSUE_TEMPLATE/* | \
         .gitignore | justfile | .codex/* | .agents/instruction-budget.tsv | \
         tools/ci_hygiene.rs | tools/atomic_protocol.rs | tools/agent_context.rs | tools/markdown_contract.rs | \
-        tools/justfile_contract.rs)
+        tools/justfile_contract.rs | tools/git_base_contract.rs | tools/spec_structure.rs | tools/spec_structure_tests.rs)
             hygiene="$TRUE"
             # The shared justfile parser decides which recipes count as the Mermaid gate.
             if [[ "$changed_file" == justfile || "$changed_file" == tools/ci_hygiene.rs || \
@@ -1055,6 +1135,16 @@ classify_local_worktree() {
     result="$( { git diff --no-renames --name-only -z "$base" -- && git ls-files --others --exclude-standard -z; } | classify_stream worktree "$base" "$head")"
     publish "$result"
 }
+
+case "${1:-}" in
+    classify | github | local | host-dirs) ;;
+    *) usage ;;
+esac
+
+# Fill the cache in the owning shell before Git pipelines or command/process
+# substitutions fork readers. Child-shell assignments cannot populate this cache.
+# The same snapshot serves normal classification and unavailable-history fallback.
+load_workspace_metadata
 
 case "${1:-}" in
     classify)
