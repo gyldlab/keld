@@ -2,7 +2,7 @@
 - Status: draft
 - Tracker: GH-524
 - Owner: @0monish (approval pending)
-- Updated: 2026-12-11
+- Updated: 2026-12-14
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
@@ -56,6 +56,10 @@ boundary and approves none of those changes.
 
 The duplicate-dispatch negative also remains required. Replaying the same admitted record must not emit a second callback.
 Check normal sender completion after confirmed admission and before public ready. Require one event after public ready under Q-4.
+Under Q-4, also test a healthy losing instance with a valid handoff within the existing budget while the primary starts.
+Require the lock call to return false. The loser immediately calls its normal `app.quit()` without a test-only admission wait.
+Require exactly one matching second-instance event after public ready, with the expected payload.
+A mutation that loses this healthy handoff when the sender quits must fail this check.
 Check a distinct retirement case under AC-6. Do not promise delivery for an unconfirmed admission.
 
 ### AC-2: Deliver native file and URL inputs after listener registration
@@ -310,6 +314,9 @@ Check record and byte limits independently while delivery is pending.
 Observe retained storage and admission capacity across delivery, disposal and generation retirement.
 Verify normal admission after the approved owner returns capacity.
 Check confirmed admission followed by normal sender completion before public ready. Observe one event after public ready under Q-4.
+Run the AC-1 healthy, within-budget loser through the normal false-verdict and immediate `app.quit()` path during primary startup.
+Do not insert a test-only sender wait for admission. Observe exactly one matching callback after public ready.
+Keep the existing acknowledgement timing, unconfirmed admission and replay rules unchanged.
 Record qualification against the complete applicable GH446 readiness contract.
 Record Host Ready independently. Observe will-finish-launching completion, startup native callbacks, public ready, then second-instance.
 Apply AC-2 completion-order acceptance independently to file and URL delivery.

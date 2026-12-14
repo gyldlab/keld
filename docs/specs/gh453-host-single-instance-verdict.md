@@ -2,7 +2,7 @@
 - Status: draft
 - Tracker: GH-453
 - Owner: @0monish (draft owner, approval pending)
-- Updated: 2026-12-11
+- Updated: 2026-12-14
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 The original draft was dated 2026-11-06. GH-453 is the tracker of record under #517.
@@ -66,7 +66,9 @@ Verify the approved invalid-input outcome separately. No handoff event is requir
   - **At-risk precondition:** The selected losing app has a reachable `--version` path.
   - **Expected RED:** No app-produced version output appears for the second process.
 
-Check the selected original's help and export paths separately. Require the expected help output and completed export.
+Verify that the selected original app receives the intended launch arguments through its real launch path.
+Check version, help and export separately. Require the expected version output, help output and completed export.
+Keep a case pending if the real launch path cannot deliver its arguments. Observe the Host election independently.
 For the GUI loser, observe the original application's own Quit path after a false verdict.
 Do not claim broad application parity from these selected cases.
 
@@ -249,7 +251,9 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 
 ### T-4: Qualify the selected original application on macOS
 - **Blocked by:** T-3
-- [ ] Record the distinct original-app version, help, export and GUI loser outcomes from AC-2.
+- [ ] Verify actual launch arguments at the selected original app for version, help and export before qualifying each case.
+- [ ] Keep cases pending if the real launch path cannot deliver the intended arguments. Do not introduce a new CLI mechanism.
+- [ ] Record the distinct original-app version, help, export and GUI loser outcomes from AC-2. Record Host election separately.
 - [ ] Qualify macOS. Record Windows and Linux as unverified.
 - [ ] Qualify the approved application-role lifetime contract separately from AC-6. Keep it pending until the actual evidence exists.
 
@@ -265,6 +269,7 @@ permission refusal. Record the approved ACL-policy outcomes and entry preservati
 Reproduce the reported kernel fixture independently. A mocked bool or single-process test cannot establish election.
 Use the owning lifecycle qualification for the separate role-lifetime claim.
 Record the actual selected application acceptance result. Do not promote kernel election alone to that claim.
+Observe the arguments received by the original app for each version, help and export launch. Record each unavailable case as pending.
 
 Documentation validation covers immutable source readback, all ten sections, independent controls, proposal wording and file limits.
 Runtime, native and original-app tests remain planned, without new execution evidence from this specification migration.

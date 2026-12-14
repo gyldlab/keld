@@ -2,7 +2,7 @@
 - Status: draft
 - Tracker: GH-523
 - Owner: @0monish (draft owner, approval pending)
-- Updated: 2026-12-11
+- Updated: 2026-12-14
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 The original draft was dated 2026-11-06. GH-523 is the tracker of record under #517.
@@ -48,6 +48,7 @@ boundary and approves none of those changes.
 - **Given:** A ready app has live windows and an authenticated Main link that can receive `quit` at admission.
 - **When:** The host admits `app.exit(7)`.
 - **Then:** No `before-quit`, `will-quit`, or `window-all-closed` fires as a result of this Exit. The host destroys the windows.
+  No cancellable window `close` event fires as a result of this Exit. Preserve `closed` and unrelated close events.
   If the current app link can receive the event at delivery time, the `quit` listener receives an Event object, then integer exit code 7.
   The host exits with code 7 and does not start a successor role, even after postcommit link loss.
 - **Negative control:**
@@ -56,6 +57,8 @@ boundary and approves none of those changes.
   - **Expected RED:** A recovery generation appears, violating the terminal no-successor assertion.
 
 Check the live-link case for the required event absences and actual receipt of `quit` with both arguments in order.
+Register a window `close` listener that would veto an ordinary close. Require zero Exit-caused `close` callbacks.
+A mutation that emits `close` but ignores its veto must fail this check. Preserve ordinary close and `closed` event behavior.
 Separately check link loss after commitment and before delivery. Require exit status 7 and no successor.
 Do not require or claim an event receipt when delivery is unavailable. Do not count unobserved delivery as success.
 
@@ -227,6 +230,7 @@ from a mock response or forced harness kill. Assert cleanup order without arbitr
 positive control. Use explicit barriers to order Exit admission against Quit Commit. Check both orders separately.
 Observe one terminal decision, receipt when available, event when deliverable, and actual process status. Check invalid Exit separately.
 A rejected invalid Exit leaves the reversible Quit unchanged. Check the postcommit, pre-delivery link-loss case of AC-1.
+Run the AC-1 window event checks with a live veto listener. Check ordinary close and `closed` separately.
 Hold actual admitted FS Reply/Err and lease obligations during Draining, including the queued and independently eligible Exit
 cases. Preserve the prior failure until its exact custody is known. Do not infer success from a mock reservation.
 
