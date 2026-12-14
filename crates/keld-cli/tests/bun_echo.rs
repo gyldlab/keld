@@ -87,6 +87,7 @@ struct ObservedChild {
     observation_started: Option<Instant>,
     counts: ObservationCounts,
     last_try_wait: Option<Result<Option<std::process::ExitStatus>, String>>,
+    observed_exit: Option<(std::process::ExitStatus, Instant)>,
 }
 
 impl ObservedChild {
@@ -101,10 +102,12 @@ impl ObservedChild {
             self.counts.loops += 1;
             match self.poll_child() {
                 Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => {
-                    thread::park_timeout(Duration::from_millis(10));
-                }
                 Ok(None) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if !remaining.is_zero() {
+                        thread::park_timeout(remaining.min(Duration::from_millis(10)));
+                        continue;
+                    }
                     let diagnostic = self.diagnostics();
                     let reaped = {
                         let child = self.child.as_mut().expect("observed child present");
@@ -116,7 +119,7 @@ impl ObservedChild {
                     self.child.take();
                     let output = self.output(status)?;
                     return Err(format!(
-                        "child did not exit by the observation deadline; pid={pid} reaped_status={:?}; stdout={} stderr={}; {diagnostic}",
+                        "child exit not observed before cutoff; pid={pid} reaped_status={:?}; stdout={} stderr={}; {diagnostic}",
                         output.status,
                         String::from_utf8_lossy(&output.stdout),
                         String::from_utf8_lossy(&output.stderr)
@@ -125,8 +128,16 @@ impl ObservedChild {
                 Err(error) => return Err(self.failure(format!("poll child exit: {error}"))),
             }
         };
+        let (_, observed_at) = self.observed_exit.expect("recorded exit observation");
         self.child.take();
-        self.output(status)
+        let output = self.output(status)?;
+        if observed_at >= deadline {
+            return Err(self.failure(format!(
+                "child exit not observed before cutoff; pid={pid}; {}",
+                output_diagnostics(&output)
+            )));
+        }
+        Ok(output)
     }
 
     /// Observes a recorder phase without turning elapsed time into readiness.
@@ -146,11 +157,17 @@ impl ObservedChild {
                 .poll_child()
                 .map_err(|error| self.failure(format!("pid={pid} probe recorder exit: {error}")))?;
             if let Some(status) = status {
-                let exit_observed_at = Instant::now();
                 let output = self.output(status)?;
                 // The marker may have arrived between the first read and the exit poll.
-                if marker_before_deadline(&output.stdout, marker, exit_observed_at, deadline) {
+                let observed_at = Instant::now();
+                if marker_before_deadline(&output.stdout, marker, observed_at, deadline) {
                     return Ok(());
+                }
+                if observed_at >= deadline {
+                    return Err(self.failure(format!(
+                        "pid={pid} recorder marker `{marker}` not observed before cutoff; {}",
+                        output_diagnostics(&output)
+                    )));
                 }
                 return Err(self.failure(format!(
                     "pid={pid} exited before marker `{marker}`; {}",
@@ -162,7 +179,7 @@ impl ObservedChild {
                     .read_capture(CapturedStream::Stderr)
                     .map_err(|error| self.failure(error))?;
                 return Err(self.failure(format!(
-                    "pid={pid} recorder marker `{marker}` absent at deadline; stdout={} stderr={}",
+                    "pid={pid} recorder marker `{marker}` not observed before cutoff; stdout={} stderr={}",
                     String::from_utf8_lossy(&stdout),
                     String::from_utf8_lossy(&stderr)
                 )));
@@ -178,12 +195,18 @@ impl ObservedChild {
     }
 
     fn poll_child(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        if let Some((status, _)) = self.observed_exit {
+            return Ok(Some(status));
+        }
         self.counts.polls += 1;
         let result = self
             .child
             .as_mut()
             .expect("observed child present")
             .try_wait();
+        if let Ok(Some(status)) = result {
+            self.observed_exit = Some((status, Instant::now()));
+        }
         self.last_try_wait = Some(
             result
                 .as_ref()
@@ -273,9 +296,10 @@ impl ObservedChild {
 impl Drop for ObservedChild {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            if child.try_wait().is_ok_and(|status| status.is_none()) {
-                let _ = child.kill();
+            if self.observed_exit.is_some() || matches!(child.try_wait(), Ok(Some(_))) {
+                return;
             }
+            let _ = child.kill();
             let _ = child.wait();
         }
     }
@@ -315,6 +339,7 @@ fn spawn_observed(command: &mut Command, output_root: &Path) -> ObservedChild {
         observation_started: None,
         counts: ObservationCounts::default(),
         last_try_wait: None,
+        observed_exit: None,
     }
 }
 
@@ -1407,6 +1432,43 @@ fn recorder_stdout_marker_requires_an_observation_before_cutoff() {
     ));
 }
 
+#[cfg(unix)]
+#[test]
+fn recorder_cached_exit_must_have_been_observed_before_cutoff() {
+    for late in [false, true] {
+        let dir = tempfile::tempdir().expect("cached exit recorder root");
+        let start = Instant::now();
+        let poll_deadline = start + Duration::from_secs(2);
+        let deadline = if late { start } else { poll_deadline };
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "printf 'cached stdout\\n'; printf 'cached stderr\\n' >&2; exit 7",
+        ]);
+        let mut child = spawn_observed(&mut command, dir.path());
+        loop {
+            if child.poll_child().expect("observe child exit").is_some() {
+                break;
+            }
+            let remaining = poll_deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "fixture child did not exit");
+            thread::park_timeout(remaining.min(Duration::from_millis(10)));
+        }
+        let outcome = child.wait_for_output_until(deadline);
+        if late {
+            let error = outcome.expect_err("cached late exit must not pass");
+            assert!(error.contains("not observed before cutoff"), "{error}");
+            assert!(error.contains("stdout=cached stdout"), "{error}");
+            assert!(error.contains("stderr=cached stderr"), "{error}");
+        } else {
+            let output = outcome.expect("cached early exit");
+            assert_eq!(output.status.code(), Some(7));
+            assert_eq!(output.stdout, b"cached stdout\n");
+            assert_eq!(output.stderr, b"cached stderr\n");
+        }
+    }
+}
+
 /// Independent control: start is observable while completion is still gated.
 #[cfg(unix)]
 #[test]
@@ -1505,7 +1567,7 @@ fn recorder_live_missing_marker_deadline_preserves_output_and_drop_reaps() {
         .expect_err("the held live recorder never supplies the requested marker");
     assert!(
         error.contains(&format!(
-            "pid={pid} recorder marker `KELD669_STARTED` absent at deadline"
+            "pid={pid} recorder marker `KELD669_STARTED` not observed before cutoff"
         )),
         "{error}"
     );
@@ -1596,14 +1658,18 @@ fn held_recorder_capture_path_replacement_is_observed_as_object_mismatch() {
         .wait_for_stdout_marker("KELD669_OBJECT_ABSENT", deadline)
         .expect_err("the released recorder cannot report through its empty replacement path");
     let exited = error.contains("exited before marker `KELD669_OBJECT_ABSENT`");
-    let expired = error.contains("recorder marker `KELD669_OBJECT_ABSENT` absent at deadline");
+    let expired =
+        error.contains("recorder marker `KELD669_OBJECT_ABSENT` not observed before cutoff");
     assert!(exited || expired, "{error}");
-    let expected_status = if exited {
-        "last_try_wait=Some(Ok(Some("
+    if exited {
+        assert!(error.contains("last_try_wait=Some(Ok(Some("), "{error}");
     } else {
-        "last_try_wait=Some(Ok(None))"
-    };
-    assert!(error.contains(expected_status), "{error}");
+        assert!(
+            error.contains("last_try_wait=Some(Ok(None))")
+                || error.contains("last_try_wait=Some(Ok(Some("),
+            "{error}"
+        );
+    }
     let observer = format!(
         "observation pid={} program=\"/bin/sh\" cwd=None spawn_duration=",
         child.pid
