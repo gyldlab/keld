@@ -157,7 +157,7 @@ Owns: Startup failure, generation recovery, lifecycle wire and platform support 
   and fixes gaps its acceptance tests demonstrate. `pending_close` and closes during
   the recovery gap stay with #450 (GH-531 T-2).
 - **The compat cell.** `app.ready.recovered-generation` is `unknown` (AC-9). It is
-  uncited under GH-532 rule 6. AC-9 independently rejects unsupported pass verdicts
+  uncited under GH-532 rule 4. AC-9 independently rejects unsupported pass verdicts
   and pass records. The separate `app.ready.api-first-late-listener` replay control
   expects `lateListener=0`. It does not prove supervised role recovery.
   Eligible-survivor adoption belongs to AC-19 / GH-531 criterion 46, not AC-9.

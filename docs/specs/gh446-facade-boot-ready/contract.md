@@ -138,7 +138,7 @@ The names below are proposed.
 ### AC-9: Recovered generation, compatibility side
 - **Given:** The `electron-app-v1` cell `app.ready.recovered-generation` on macOS.
 - **When:** The corpus records the compatibility result.
-- **Then:** The cell remains uncited with `expected_verdict: unknown` under GH-532 rule 6.
+- **Then:** The cell remains uncited with `expected_verdict: unknown` under GH-532 rule 4.
   Every record for that cell has `result: unknown`. Electron has no matching supervised
   main-process recovery contract. The validator accepts the otherwise valid unknown cell and record.
 - **Negative control:** Test the manifest and record independently.

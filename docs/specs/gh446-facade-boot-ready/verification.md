@@ -27,7 +27,7 @@ Owns: Test mapping, regression situations, platform acceptance and performance i
   Mutate the boot-kind and once-only checks independently. Anti-flake: no timing.
 - **AC-8:** `schema_two_successor_reads_ready_once_and_host_creates_no_window`; macOS recovery integration Anti-flake: existing recovery support; fence after
   `READY`
-- **AC-9:** Reuse the GH-532 rule 6 oracles `uncited_cells_are_unknown` and
+- **AC-9:** Reuse the GH-532 rule 4 oracles `uncited_cells_are_unknown` and
   `records_v1_agree_with_their_cell_and_platforms` in keld-compat's corpus registry.
   Exercise the uncited `app.ready.recovered-generation` cell: reject a pass verdict
   and, separately, a pass record for an otherwise valid unknown manifest.
