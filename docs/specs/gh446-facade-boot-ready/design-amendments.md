@@ -21,6 +21,8 @@ creates no window in any generation on its own. Schema 1 is unchanged and keeps 
 
 ### KEL-96 D-12 exact decision text
 
+**Historical wording only.** Do not copy this text into the current decision table.
+
 `keld.boot.json` schema 2 declares a boot whose app creates every window: closed
 fields `schema`, `name`, `entry` and `permissions`, and no `renderer`. Its `Ready`
 follows authenticated `HELLO` and the UI loop's `Init` turn; the host refuses window
@@ -28,6 +30,16 @@ calls before that `Ready` and creates no window in any generation on its own. Sc
 1 is unchanged and keeps `CreateInitialWindow` before `Ready`. Schema 2 runs on macOS
 only; Windows and Linux refuse it with `KELD-CORE-034` before any application resource
 (GH-446).
+
+### Proposed successor KEL-96 §4.1 row (B-1 open)
+
+T-1 must wait for independent B-1 approval of this row.
+For AC-13 and §7, append it verbatim after D11 with one final LF.
+GH-446 D-1 defines the closed descriptor. Lifecycle `Subscribe` is not a window call.
+
+```text
+| `KEL-96-D12` | Keep schema 1. In schema 2 (GH-446 D-1), only the app requests windows. After authenticated `HELLO`, the UI loop emits `HostInitialized` on `Init`. The coordinator then writes initial `Ready`. The host refuses earlier window calls. macOS admits schema 2. Windows admits verified boots from GH-1188 T2. Linux refuses schema 2 with `KELD-CORE-034` before any application resource. |
+```
 
 **KEL-96 approval metadata.** Retain the historical record below. Any T-1 decision
 and metadata update must use independently approved successor text, not the historical row.
@@ -40,6 +52,8 @@ and metadata update must use independently approved successor text, not the hist
 - **§2 original provenance.** Change "The eleven selections below" to "The eleven
   original selections below (D1–D11)". Preserve every existing D1–D11 approval
   field and value without rewriting its historical reviewer, head, blob or digest.
+  Change "digest in the header" to "D1–D11 digest recorded below".
+  Limit the header's human approval claim to D1–D11. Cite the successor row's separate B-1 review in §2.
 - **§2 D12 decision record.** Immediately after the original D1–D11 provenance
   record, append this exact record. Do not describe it as a human approval:
 
@@ -96,6 +110,7 @@ and metadata update must use independently approved successor text, not the hist
   hash/content-binding record above. The final split-head review and T-1
   implementation review are separate required evidence and cannot be substituted
   for the D12 decision record.
+  Reject the historical row even if its recomputed digest matches the header.
 - **§10.** Change "The eleven architecture decisions are frozen" to "The twelve
   architecture decisions (D1–D11, and D12 added by GH-446) are frozen".
 
