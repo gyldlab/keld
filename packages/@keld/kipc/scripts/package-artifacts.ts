@@ -2,11 +2,12 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { stampTransport, verifyTransportStamp } from "../src/transport.ts";
 
 const kipc = resolve(import.meta.dir, "..");
@@ -66,6 +67,23 @@ export async function buildReleaseTransport(release = true): Promise<string> {
       `KIPC release build emitted ${built.outputs.length} files; expected one self-Worker transport file`,
     );
   return built.outputs[0].text();
+}
+
+/** The Windows compiler owner retains the source files and ancestor directories.
+ * Reuse the one release build only when its module root is that retained KIPC root.
+ * This is a source-consistency check, not a substitute for native custody or trust.
+ */
+export async function buildReleaseTransportFromSourceRoot(
+  sourceRoot: string,
+): Promise<string> {
+  if (
+    !isAbsolute(sourceRoot) ||
+    realpathSync.native(sourceRoot) !== realpathSync.native(kipc)
+  )
+    throw new Error(
+      "Retained KIPC source root does not match the release builder root",
+    );
+  return buildReleaseTransport();
 }
 
 /** Existing SDK producer; add --electron to include the installed alias artifact. */
