@@ -145,7 +145,10 @@ Use a marker per input action. Wait for each event source to settle on documente
 Run a warm Dock click, a Finder reopen, ordinary focus and cold Finder/Dock launches separately. Bind all observations to actual app process incarnations.
 Keep the original program alive with zero windows. Confirm one visible, minimized, hidden, active/inactive, auxiliary panel and mixed-window states before each input.
 Use a deterministic test to reorder a committed window state before vs. after a reopen. Deliver two genuine reopens with the same boolean and assert both arrive.
-Run a second control with event delivery paused over primary restart. Verify the successor does not receive the original link's event.
+Run a second control with event delivery paused over primary restart.
+Before resuming delivery, confirm that the compatible successor has subscribed to `activate` and registered its listener.
+Resume delivery and verify that the successor receives no event from the retired link.
+Trigger a fresh native reopen. Verify that the same successor receives exactly one `activate` event.
 A blocked cold-start test must report the first missing witness. Record the first window count before and after whenReady, including accidental double creation.
 
 Map these observations to the acceptance criteria: AC-1, native last-window close with a stale facade list yields one `false` event; AC-2, the visibility cells match the reference; AC-3, focus yields none and distinct reopens arrive once in order on the subscribed original link;
