@@ -135,11 +135,13 @@ D-METADATA exclusively owns anchor bytes, generation bytes, integrity checks, an
 | State | Required observation | Permitted operation |
 |---|---|---|
 | NeverEnrolled | Anchor and store absent, and no discovered installation references enrollment | Start authenticated enrollment |
-| EnrollmentPending | Durable pending anchor, incomplete first generation | Explicit enrollment recovery only |
-| Established | Matching anchor, current generation, descriptors, and retained identities | Normal validated refresh |
+| EnrollmentPending | Valid pending anchor and consistent enrollment evidence, before or after first generation and current publication | Explicit enrollment recovery only |
+| Established | Matching established anchor, current generation, descriptors, and retained identities | Normal validated refresh |
 | CorruptOrMissing | Any established reference lacks required state, or validation fails | Refuse normal refresh and installation |
 
-First enrollment writes a pending anchor before publishing its first accepted generation. It then commits established enrollment and rereads every required record. A crash leaves pending enrollment or established state. It cannot create NeverEnrolled.
+First enrollment follows D-24: publish the pending anchor, first generation, current record, then established anchor.
+A valid pending anchor remains EnrollmentPending even after first generation or current publication. No normal acquisition or reseeding is permitted.
+Only verified established enrollment permits normal refresh. Inconsistent evidence is CorruptOrMissing. A crash cannot create NeverEnrolled.
 Missing established generations never trigger bootstrap from the embedded root. Automatic deletion, regeneration, or fallback to a lower generation is forbidden. Process-local caches cannot override protected readback.
 
 The `ReadyRevision` receipt includes repository ID, initial-generation digest, sequence, generation digest, and retained generation identity. The initial-generation digest identifies enrollment. D-METADATA owns its exact representation.

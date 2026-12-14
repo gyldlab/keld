@@ -350,8 +350,9 @@ Old process birth, challenge, nonce, or health evidence cannot authorize the new
 
 ### D-9: One transaction and supported migration cells
 
-A changed repository-policy digest additionally requires integration D-84 through D-87.
+A planned D-7 transition that changes the repository-policy digest additionally requires D-84 through D-87.
 Those cuts govern its metadata-policy switch and post-commit finite rollback view.
+Loss-only recovery follows D-61/D-65 and the applicable D-90 requirements. Preserve AC-68 and AC-61's distinct authorization checks.
 
 Keep the existing KEL-53 phase owner. Extend its journal with a separately versioned transition case.
 The journal references complete before/after provenance, exact artifacts, transition bytes, signature evidence, and admitted metadata revision.

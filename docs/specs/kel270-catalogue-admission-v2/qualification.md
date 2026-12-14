@@ -8,7 +8,7 @@ Owns: Definition and native evidence, performance limits, and open release or ap
 ### E-1: Definition-only vectors
 
 - **Run:** `python3 -B docs/engineering/evidence/kel270-catalogue-admission-v2/verify_identity_vectors.py --check`.
-- **n:** 94 definition checks. The exact output digest is in the compact review receipt.
+- **n:** 100 definition checks. The exact output digest is in the compact review receipt.
 - **Environment:** Python 3.10 or newer with test-only `cryptography`.
   Local qualification used 46.0.5. The B-82 candidate workflow pins 50.0.2
   and verifies its wheel hashes. Its hosted run is evidence, not trusted-base
@@ -85,7 +85,7 @@ All rows below are NOT_RUN. Source inspection is not native test evidence. Each 
 | Managed discovery | Present valid managed provenance with valid direct candidate | Zero feed requests and no direct-writer handle |
 | Release-channel eligibility (D-89) | Inject a same-policy sibling, another channel or incomplete census | No new authority or protected publication; retained state and fences unchanged |
 | Established loss | Remove generation while retaining anchor | CorruptOrMissing, no embedded-root bootstrap |
-| Enrollment crash | Kill after every anchor/generation publication boundary | Pending or matching established state, never false first use |
+| Enrollment crash | Kill after every enrollment publication boundary, including first generation before current and current before established anchor | Both named cuts are EnrollmentPending: explicit recovery only, no normal acquisition or reseeding. Inconsistent evidence refuses. Matching established readback permits normal refresh. |
 | Stale permit | Advance generation before admission lock succeeds | Old permit cannot create any installation-specific parent |
 | Expiry wait | Hold lease past monotonic deadline | Refusal before first creation |
 | Role expiry within deadline | Advance OS UTC past a signed role expiry while its lease wait remains within 120 seconds | Fresh role-expiry refusal before creation, despite an open monotonic deadline |
