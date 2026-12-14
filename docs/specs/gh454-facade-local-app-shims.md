@@ -1,7 +1,12 @@
 # Spec: Honest local app compatibility shims
-Status: draft
-Linear: GH-454 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-454
+- Owner: @0monish (approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Linear: GH-454 (#517)
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -30,49 +35,81 @@ for implementation.
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Run alternative negative faults independently.
 
-Given appendSwitch('x','1'), when hasSwitch/getSwitchValue/removeSwitch are called, then the private map is self-consistent and no
-native engine argument changes.
+### AC-1: Local switch state
 
-Independent negative control: Forward the stored switch to the engine or return a constant getter result.
+- **Given:** appendSwitch('x','1')
+- **When:** hasSwitch/getSwitchValue/removeSwitch are called
+- **Then:** the private map is self-consistent and no native engine argument changes.
+- **Negative control:**
+  - **Single fault:** Forward the stored switch to the engine or return a constant getter result.
+  - **At-risk precondition:** Read the stored switch value, remove it, then query presence and
+    value again. Observe native command arguments throughout.
+  - **Expected RED:** The switch result disagrees with local state or the native observer records
+    a change.
 
-### AC2
+### AC-2: Acceleration readiness
 
-Given the actual Ready state, when disableHardwareAcceleration is called afterward, then it throws Error with message
-app.disableHardwareAcceleration() can only be called before app is ready.
+- **Given:** the actual Ready state
+- **When:** disableHardwareAcceleration is called afterward
+- **Then:** it throws Error with message app.disableHardwareAcceleration() can only be called
+  before app is ready.
+- **Negative control:**
+  - **Single fault:** Read a facade-local guessed Ready flag or omit the throw.
+  - **At-risk precondition:** The authoritative Ready observation fires first. For the
+    guessed-flag control, the facade's guess still reports not ready.
+  - **Expected RED:** The call does not throw the exact post-Ready acceleration error.
 
-Independent negative control: Read a facade-local guessed Ready flag or omit the throw.
+### AC-3: Sandbox readiness
 
-### AC3
+- **Given:** actual Ready
+- **When:** enableSandbox is called afterward
+- **Then:** it throws Error with message app.enableSandbox() can only be called before app is
+  ready.
+- **Negative control:**
+  - **Single fault:** Use the wrong method's text or silently succeed.
+  - **At-risk precondition:** The authoritative Ready observation has fired before the sandbox
+    call.
+  - **Expected RED:** The call does not throw the exact post-Ready sandbox error.
 
-Given actual Ready, when enableSandbox is called afterward, then it throws Error with message app.enableSandbox() can only be
-called before app is ready.
+### AC-4: Honest pre-Ready diagnostics
 
-Independent negative control: Use the wrong method's text or silently succeed.
+- **Given:** either pre-ready intent
+- **When:** accepted by the approved local shim
+- **Then:** a diagnostic says its engine/security effect is not applied and the captured host
+  profile remains unchanged.
+- **Negative control:**
+  - **Single fault:** Claim a switch changed the host's security profile.
+  - **At-risk precondition:** The approved shim accepts the intent before Ready, with an
+    independent Host-profile observation.
+  - **Expected RED:** The diagnostic says a security effect was applied or the Host profile
+    changes.
 
-### AC4
+### AC-5: Registration return shapes
 
-Given either pre-ready intent, when accepted by the approved local shim, then a diagnostic says its engine/security effect is not
-applied and the captured host profile remains unchanged.
+- **Given:** protocol/login registration methods without a materialized declaration
+- **When:** called
+- **Then:** return shapes match their individual approved signatures and cannot report
+  registration success; diagnostics name GH393.
+- **Negative control:**
+  - **Single fault:** Return true or a registered login state without any OS declaration.
+  - **At-risk precondition:** No materialized registration or login declaration exists.
+  - **Expected RED:** A result reports an actual registration or login effect that did not occur.
 
-Independent negative control: Claim a switch changed the host's security profile.
+### AC-6: Unsupported app members
 
-### AC5
-
-Given protocol/login registration methods without a materialized declaration, when called, then return shapes match their
-individual approved signatures and cannot report registration success; diagnostics name GH393.
-
-Independent negative control: Return true or a registered login state without any OS declaration.
-
-### AC6
-
-Given a new unapproved app member or process.noAsar, when accessed under its documented contract, then the canonical
-unsupported/never outcome is used without adding a hidden implementation.
-
-Independent negative control: Catch unsupported operations and return a generic successful value.
+- **Given:** a new unapproved app member or process.noAsar
+- **When:** accessed under its documented contract
+- **Then:** the canonical unsupported/never outcome is used without adding a hidden
+  implementation.
+- **Negative control:**
+  - **Single fault:** Catch unsupported operations and return a generic successful value.
+  - **At-risk precondition:** The caller invokes a member outside the approved local surface.
+  - **Expected RED:** The operation returns generic success instead of the canonical unsupported
+    outcome.
 
 ## 4. Design
 
@@ -114,22 +151,30 @@ declarations or engine switches.
 This publication changes only `docs/specs/gh454-facade-local-app-shims.md` and grouped-PR/issue metadata. Shared policies,
 architecture, generated schemas, code and unrelated work remain with their existing owners.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+### T-1: Pin the evidence and owner decisions
+
+- **Blocked by:** none
 
 - [ ] Pin the complete per-method signatures and readiness text, approve local-state budgets and add pending/divergence rows.
 
-### T2
+
+### T-2: Implement the bounded contract
+
+- **Blocked by:** T-1
 
 - [ ] Implement the local map, no-effect intents and honest per-method return/error shapes with zero-host-call controls.
 
-### T3
+
+### T-3: Qualify the documented outcomes
+
+- **Blocked by:** T-2
 
 - [ ] Test exact Ready transitions, repeated registration, cap boundaries and unchanged engine/profile inputs; publish only facade
 evidence.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-454;
 preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
@@ -157,11 +202,12 @@ Bound local map and diagnostic state by the approved limits; no host round trip 
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following decisions block implementation.
 
 1. Approve the proposed local-state limits and each method's exact unsupported/diagnostic shape.
 2. Confirm existing error-registry owner coverage and preserve the parked implementation priority.
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
 acceptance gap, not evidence of a completed feature.
-

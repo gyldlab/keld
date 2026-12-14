@@ -1,7 +1,12 @@
 # Spec: Bun-side process metric compatibility
-Status: draft
-Linear: GH-576 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-576
+- Owner: @0monish (approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Linear: GH-576 (#517)
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -29,49 +34,81 @@ become a JavaScript bitwise operation, which coerces to 32 bits.
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Run alternative negative faults independently.
 
-Given qualified byte counters including 5 GiB, when converted, then memory fields equal floor(bytes/1024), so 5 GiB becomes
-5242880 KiB without sign or wrap loss.
+### AC-1: Convert bytes to KiB
 
-Independent negative control: Use JS >> 10 or >>> 10; the above-4-GiB control must fail.
+- **Given:** qualified byte counters including 5 GiB
+- **When:** converted
+- **Then:** memory fields equal floor(bytes/1024), so 5 GiB becomes 5242880 KiB without sign or
+  wrap loss.
+- **Negative control:**
+  - **Single fault:** Use JS >> 10 or >>> 10; the above-4-GiB control must fail.
+  - **At-risk precondition:** A qualified numeric byte sample is above 4 GiB.
+  - **Expected RED:** The converted KiB value disagrees with the independent floor calculation.
 
-### AC2
+### AC-2: Preserve heap field types
 
-Given the pinned heap field mapping, when returned, then numeric memory fields use KiB and doesZapGarbage stays boolean;
-JavaScriptCore-derived fields carry the declared divergence.
+- **Given:** the pinned heap field mapping
+- **When:** returned
+- **Then:** numeric memory fields use KiB and doesZapGarbage stays boolean; JavaScriptCore-derived
+  fields carry the declared divergence.
+- **Negative control:**
+  - **Single fault:** Apply numeric conversion to the boolean or label JavaScriptCore counters as
+    measured V8 heap.
+  - **At-risk precondition:** The sample distinguishes byte-count fields from the Boolean and
+    identifies the actual engine.
+  - **Expected RED:** A Boolean is converted numerically or an unmeasured engine label is
+    reported.
 
-Independent negative control: Apply numeric conversion to the boolean or label JavaScriptCore counters as measured V8 heap.
+### AC-3: Process-local CPU samples
 
-### AC3
+- **Given:** the first CPU sample and later controlled CPU/wall deltas
+- **When:** queried
+- **Then:** the first percent is zero and subsequent values use the approved logical-processor
+  normalization and reset only this API's interval.
+- **Negative control:**
+  - **Single fault:** Share a sampler with app.getAppMetrics or omit the processor divisor.
+  - **At-risk precondition:** Observe the first sample and a later nonzero interval with more than
+    one processor. For the shared-sampler control, call app.getAppMetrics between process-local
+    samples.
+  - **Expected RED:** The sampled percentage or its independent interval disagrees with the
+    specified calculation.
 
-Given the first CPU sample and later controlled CPU/wall deltas, when queried, then the first percent is zero and subsequent
-values use the approved logical-processor normalization and reset only this API's interval.
+### AC-4: Reject unavailable process fields
 
-Independent negative control: Share a sampler with app.getAppMetrics or omit the processor divisor.
+- **Given:** getProcessMemoryInfo cannot derive a required field
+- **When:** called
+- **Then:** its Promise rejects with a typed explanation; it never invents zero or throws
+  synchronously instead.
+- **Negative control:**
+  - **Single fault:** Catch source failure and return an all-zero success object.
+  - **At-risk precondition:** The selected source fails to supply a required field.
+  - **Expected RED:** A successful all-zero object appears instead of a typed rejected Promise.
 
-### AC4
+### AC-5: Qualified system memory shape
 
-Given getProcessMemoryInfo cannot derive a required field, when called, then its Promise rejects with a typed explanation; it
-never invents zero or throws synchronously instead.
+- **Given:** getSystemMemoryInfo for a platform
+- **When:** source qualification lacks any required field
+- **Then:** that operation remains explicitly unsupported until its complete mapping is approved.
+- **Negative control:**
+  - **Single fault:** Treat total/free alone as the complete platform shape.
+  - **At-risk precondition:** The target platform's required shape includes a field that the
+    source has not qualified.
+  - **Expected RED:** The result passes as a complete shape despite the missing field.
 
-Independent negative control: Catch source failure and return an all-zero success object.
+### AC-6: Reject stale CPU samples
 
-### AC5
-
-Given getSystemMemoryInfo for a platform, when source qualification lacks any required field, then that operation remains
-explicitly unsupported until its complete mapping is approved.
-
-Independent negative control: Treat total/free alone as the complete platform shape.
-
-### AC6
-
-Given process retirement or invalid/nonmonotonic sample deltas, when sampled, then stale state is discarded and the documented
-fresh/error behavior applies without negative or infinite usage.
-
-Independent negative control: Reuse another process's baseline or divide by zero elapsed time.
+- **Given:** process retirement or invalid/nonmonotonic sample deltas
+- **When:** sampled
+- **Then:** stale state is discarded and the documented fresh/error behavior applies without
+  negative or infinite usage.
+- **Negative control:**
+  - **Single fault:** Reuse another process's baseline or divide by zero elapsed time.
+  - **At-risk precondition:** The prior lifetime or elapsed interval is invalid for this sample.
+  - **Expected RED:** The result uses the stale baseline or produces a nonfinite value.
 
 ## 4. Design
 
@@ -119,23 +156,31 @@ installation or the architecture metric registry.
 This publication changes only `docs/specs/gh576-process-metrics-facade.md` and grouped-PR/issue metadata. Shared policies,
 architecture, generated schemas, code and unrelated work remain with their existing owners.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+### T-1: Pin the evidence and owner decisions
+
+- **Blocked by:** none
 
 - [ ] Pin the actual Bun source mapping and independent Electron unit/interval oracle for each method; approve documented
 divergences.
 
-### T2
+
+### T-2: Implement the bounded contract
+
+- **Blocked by:** T-1
 
 - [ ] Implement safe conversion and a process-local independent sampler with exact large-value/first-sample/interval controls.
 
-### T3
+
+### T-3: Qualify the documented outcomes
+
+- **Blocked by:** T-2
 
 - [ ] Implement Promise rejection and unsupported-platform behavior, then qualify all declared fields on each supported runtime
 lane.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-576;
 preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
@@ -164,7 +209,9 @@ no RAM/CPU improvement.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following decisions block implementation.
 
 1. Qualify the selected Bun APIs and every required platform field.
 2. Approve CPU normalization, idle-wakeup divergence and underivable-field behavior.
@@ -172,4 +219,3 @@ No numerical product performance claim is made without a reproducible pinned wor
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
 acceptance gap, not evidence of a completed feature.
-

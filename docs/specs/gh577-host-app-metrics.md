@@ -1,7 +1,12 @@
 # Spec: Host-owned application metric snapshot
-Status: draft
-Linear: GH-577 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-577
+- Owner: @0monish (approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Linear: GH-577 (#517)
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -30,49 +35,77 @@ that census. Native counter availability is not established in this session.
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Run alternative negative faults independently.
 
-Given an authoritative runtime family snapshot, when metrics are queried, then each admitted Keld-owned lifetime has one row and
-no unrelated process appears.
+### AC-1: Admitted process family
 
-Independent negative control: Walk parent PIDs or include the CLI/stage-cleanup sentinel as a Keld-owned row.
+- **Given:** an authoritative runtime family snapshot
+- **When:** metrics are queried
+- **Then:** each admitted Keld-owned lifetime has one row and no unrelated process appears.
+- **Negative control:**
+  - **Single fault:** Walk parent PIDs or include the CLI/stage-cleanup sentinel as a Keld-owned
+    row.
+  - **At-risk precondition:** The runtime ledger identifies an admitted lifetime and a separate
+    CLI or cleanup process.
+  - **Expected RED:** The metrics rows differ from the independently observed admitted family.
 
-### AC2
+### AC-2: Fresh lifetime despite PID reuse
 
-Given a PID reused after its old process retires, when sampled, then the new lifetime gets a fresh baseline and cannot inherit old
-CPU usage.
+- **Given:** a PID reused after its old process retires
+- **When:** sampled
+- **Then:** the new lifetime gets a fresh baseline and cannot inherit old CPU usage.
+- **Negative control:**
+  - **Single fault:** Key the sample cache only by numeric PID.
+  - **At-risk precondition:** The old and new processes share a numeric PID but differ in
+    lifetime.
+  - **Expected RED:** The new row uses the old process's starting counter or interval.
 
-Independent negative control: Key the sample cache only by numeric PID.
+### AC-3: Independent app CPU intervals
 
-### AC3
+- **Given:** process.getCPUUsage runs between app metric calls
+- **When:** app rows are sampled
+- **Then:** their independent per-lifetime intervals remain unchanged.
+- **Negative control:**
+  - **Single fault:** Share the per-process facade sampler between the two APIs.
+  - **At-risk precondition:** The process-local sample occurs between two app-metrics samples.
+  - **Expected RED:** The process-local read resets or alters the app-metrics interval.
 
-Given process.getCPUUsage runs between app metric calls, when app rows are sampled, then their independent per-lifetime intervals
-remain unchanged.
+### AC-4: Explicitly unavailable samples
 
-Independent negative control: Share the per-process facade sampler between the two APIs.
+- **Given:** a process exits or is inaccessible during collection
+- **When:** the snapshot completes
+- **Then:** the approved unavailable/retired disposition is explicit and no counter is attributed
+  to a replacement PID.
+- **Negative control:**
+  - **Single fault:** Reopen the PID without validating original lifetime or fill missing values
+    with zero.
+  - **At-risk precondition:** The process exits or becomes inaccessible before its snapshot row
+    completes.
+  - **Expected RED:** The row is attributed to the wrong lifetime or reports missing measurements
+    as known zeros.
 
-### AC4
+### AC-5: Generated schema ownership
 
-Given a process exits or is inaccessible during collection, when the snapshot completes, then the approved unavailable/retired
-disposition is explicit and no counter is attributed to a replacement PID.
+- **Given:** the generated call schema
+- **When:** Rust and TypeScript clients build
+- **Then:** both use the owning generated identifier and literal request/reply vectors.
+- **Negative control:**
+  - **Single fault:** Hand-copy a call ID or introduce a second handwritten decoder.
+  - **At-risk precondition:** The compiled consumers use the schema after the generated contract
+    changes.
+  - **Expected RED:** An identifier, payload shape or decoder disagrees with the canonical schema.
 
-Independent negative control: Reopen the PID without validating original lifetime or fill missing values with zero.
+### AC-6: Keep diagnostics out of scores
 
-### AC5
-
-Given the generated call schema, when Rust and TypeScript clients build, then both use the owning generated identifier and literal
-request/reply vectors.
-
-Independent negative control: Hand-copy a call ID or introduce a second handwritten decoder.
-
-### AC6
-
-Given unqualified engine helpers or Linux memory shape, when rows are published, then omissions/divergences are explicit and
-cannot be counted as benchmark acceptance.
-
-Independent negative control: Combine helper diagnostics with the scored memory family sum.
+- **Given:** unqualified engine helpers or Linux memory shape
+- **When:** rows are published
+- **Then:** omissions/divergences are explicit and cannot be counted as benchmark acceptance.
+- **Negative control:**
+  - **Single fault:** Combine helper diagnostics with the scored memory family sum.
+  - **At-risk precondition:** An unqualified engine helper is present in the diagnostic sample.
+  - **Expected RED:** An unqualified helper contributes to the scored family sum.
 
 ## 4. Design
 
@@ -119,22 +152,30 @@ workaround, arbitrary PID query or benchmark-registry edit.
 This publication changes only `docs/specs/gh577-host-app-metrics.md` and grouped-PR/issue metadata. Shared policies, architecture,
 generated schemas, code and unrelated work remain with their existing owners.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+### T-1: Pin the evidence and owner decisions
+
+- **Blocked by:** none
 
 - [ ] Approve row/serviceName, Linux field and guard-capability decisions against the current census and public counter sources.
 
-### T2
+
+### T-2: Implement the bounded contract
+
+- **Blocked by:** T-1
 
 - [ ] Implement one generated synchronous-call vertical slice with lifetime-bound snapshot/counters and independent CPU intervals.
 
-### T3
+
+### T-3: Qualify the documented outcomes
+
+- **Blocked by:** T-2
 
 - [ ] Run actual process churn/access-denial fixtures plus literal schema and exact-census controls; publish diagnostic evidence
 without budget claims.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-577;
 preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
@@ -163,7 +204,9 @@ Diagnostic values do not prove product memory budgets.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following decisions block implementation.
 
 1. Approve synchronous transport admission and current generated schema allocation.
 2. Approve exact row and unavailable/retired counter semantics, including Linux memory.
@@ -171,4 +214,3 @@ No numerical product performance claim is made without a reproducible pinned wor
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
 acceptance gap, not evidence of a completed feature.
-

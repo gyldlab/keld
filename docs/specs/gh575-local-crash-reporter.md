@@ -1,7 +1,12 @@
 # Spec: Local-only crashReporter compatibility state
-Status: draft
-Linear: GH-575 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-575
+- Owner: @0monish (approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Linear: GH-575 (#517)
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -29,49 +34,77 @@ row before approval. This session did not run that oracle.
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Run alternative negative faults independently.
 
-Given start({}) with default upload intent, when called, then it throws Error with message submitURL must be specified when
-uploadToServer is true.
+### AC-1: Required upload-intent URL
 
-Independent negative control: Treat missing submitURL as a successful start.
+- **Given:** start({}) with default upload intent
+- **When:** called
+- **Then:** it throws Error with message submitURL must be specified when uploadToServer is true.
+- **Negative control:**
+  - **Single fault:** Treat missing submitURL as a successful start.
+  - **At-risk precondition:** The upload option defaults to true and the caller supplies no
+    submitURL.
+  - **Expected RED:** The call succeeds or omits the required synchronous error.
 
-### AC2
+### AC-2: No external or native effects
 
-Given uploadToServer true and any submitURL, when any facade method is called, then no DNS, socket, HTTP request, file upload or
-native crash handler is started.
+- **Given:** uploadToServer true and any submitURL
+- **When:** any facade method is called
+- **Then:** no DNS, socket, HTTP request, file upload or native crash handler is started.
+- **Negative control:**
+  - **Single fault:** Add a reachable fetch/socket/native upload path.
+  - **At-risk precondition:** A valid submitURL reaches the local-only facade while independent
+    effects are counted.
+  - **Expected RED:** A prohibited external or native effect is observed.
 
-Independent negative control: Add a reachable fetch/socket/native upload path.
+### AC-3: Independent parameter snapshots
 
-### AC3
+- **Given:** getParameters before start and after extra add/remove
+- **When:** read
+- **Then:** it returns a safe state snapshot without a pre-start exception or a mutable alias to
+  internal state.
+- **Negative control:**
+  - **Single fault:** Return the internal map so caller mutation changes future reads.
+  - **At-risk precondition:** The caller mutates a returned snapshot and then reads the local
+    state again.
+  - **Expected RED:** The later read reflects mutation of the earlier returned object.
 
-Given getParameters before start and after extra add/remove, when read, then it returns a safe state snapshot without a pre-start
-exception or a mutable alias to internal state.
+### AC-4: UTF-8 key limits
 
-Independent negative control: Return the internal map so caller mutation changes future reads.
+- **Given:** 39-byte and 40-byte UTF-8 keys under the approved oracle
+- **When:** added
+- **Then:** the former is admitted and the latter ignored with one process warning.
+- **Negative control:**
+  - **Single fault:** Count UTF-16 code units or admit the 40-byte boundary.
+  - **At-risk precondition:** Use the qualified 39-byte and 40-byte boundary keys. The rejecting
+    40-byte key has fewer than 40 UTF-16 code units.
+  - **Expected RED:** The independent byte-boundary observation disagrees with the admitted keys.
 
-### AC4
+### AC-5: No reports without delivery
 
-Given 39-byte and 40-byte UTF-8 keys under the approved oracle, when added, then the former is admitted and the latter ignored
-with one process warning.
+- **Given:** no upload implementation
+- **When:** reports are queried
+- **Then:** getLastCrashReport is null and getUploadedReports is empty regardless of stored upload
+  intent.
+- **Negative control:**
+  - **Single fault:** Invent a local report or report stored upload intent as successful delivery.
+  - **At-risk precondition:** No crash-report delivery has executed.
+  - **Expected RED:** A report value implies a delivery or local report that was never observed.
 
-Independent negative control: Count UTF-16 code units or admit the 40-byte boundary.
+### AC-6: Selected app identity
 
-### AC5
-
-Given no upload implementation, when reports are queried, then getLastCrashReport is null and getUploadedReports is empty
-regardless of stored upload intent.
-
-Independent negative control: Invent a local report or report stored upload intent as successful delivery.
-
-### AC6
-
-Given product/version defaults, when start initializes parameters, then they come from GH452 app facts and explicit allowed
-overrides, not fabricated runtime strings.
-
-Independent negative control: Use the host executable name/version instead of the selected app facts.
+- **Given:** product/version defaults
+- **When:** start initializes parameters
+- **Then:** they come from GH452 app facts and explicit allowed overrides, not fabricated runtime
+  strings.
+- **Negative control:**
+  - **Single fault:** Use the host executable name/version instead of the selected app facts.
+  - **At-risk precondition:** The selected app's facts differ from those of the Host executable.
+  - **Expected RED:** The resulting local parameters report Host identity instead of the selected
+    app.
 
 ## 4. Design
 
@@ -113,22 +146,30 @@ filesystem artifact or telemetry pipeline.
 This publication changes only `docs/specs/gh575-local-crash-reporter.md` and grouped-PR/issue metadata. Shared policies,
 architecture, generated schemas, code and unrelated work remain with their existing owners.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+### T-1: Pin the evidence and owner decisions
+
+- **Blocked by:** none
 
 - [ ] Resolve the source/doc discrepancies with exact pinned oracle receipts and approve aggregate bounds; add pending/never rows.
 
-### T2
+
+### T-2: Implement the bounded contract
+
+- **Blocked by:** T-1
 
 - [ ] Implement local state and faithful validation/return shapes with no-egress and caller-mutation controls.
 
-### T3
+
+### T-3: Qualify the documented outcomes
+
+- **Blocked by:** T-2
 
 - [ ] Run pre-start/repeated-start/multibyte/boundary tests and independently instrument process/network/native effects; leave
 upload permanently unavailable in this scope.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-575;
 preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
@@ -156,7 +197,9 @@ Bound retained local parameters; no background work, native capture or network p
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following decisions block implementation.
 
 1. Resolve exact extra-value and repeated-start semantics with the native owner/oracle.
 2. Approve 64-entry/64-KiB aggregate divergence and default/override rules.
@@ -164,4 +207,3 @@ No numerical product performance claim is made without a reproducible pinned wor
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
 acceptance gap, not evidence of a completed feature.
-

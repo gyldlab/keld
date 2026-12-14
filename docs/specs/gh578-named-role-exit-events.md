@@ -1,7 +1,12 @@
 # Spec: Named-role child-process-gone events
-Status: draft
-Linear: GH-578 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-578
+- Owner: @0monish (approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Linear: GH-578 (#517)
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -29,48 +34,79 @@ another observer.
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Run alternative negative faults independently.
 
-Given an admitted named role terminated with a recorded SIGKILL, when the owning supervisor records its terminal result, then
-exactly one event names that role and the approved killed reason.
+### AC-1: Require a terminal owner record
 
-Independent negative control: Infer the reason from socket closure before wait status is known.
+- **Given:** an admitted named role terminated with a recorded SIGKILL
+- **When:** the owning supervisor records its terminal result
+- **Then:** exactly one event names that role and the approved killed reason.
+- **Negative control:**
+  - **Single fault:** Infer the reason from socket closure before wait status is known.
+  - **At-risk precondition:** The link closes before the terminal owner records the wait result.
+  - **Expected RED:** An event publishes a cause before the owner can attribute it.
 
-### AC2
+### AC-2: No event for clean exit
 
-Given a named role exits with status zero, when observed, then no child-process-gone is emitted and the existing utility-process
-exit path remains responsible.
+- **Given:** a named role exits with status zero
+- **When:** observed
+- **Then:** no child-process-gone is emitted and the existing utility-process exit path remains
+  responsible.
+- **Negative control:**
+  - **Single fault:** Emit gone for every child exit.
+  - **At-risk precondition:** The terminal owner observes a clean exit for the named role.
+  - **Expected RED:** A child-process-gone event is emitted for the clean exit.
 
-Independent negative control: Emit gone for every child exit.
+### AC-3: Keep unrelated owners separate
 
-### AC3
+- **Given:** the Bun primary or renderer dies
+- **When:** existing owners handle it
+- **Then:** this facade emits no named-role Utility row.
+- **Negative control:**
+  - **Single fault:** Classify every supervised or engine process as a Utility role.
+  - **At-risk precondition:** The terminal event belongs to the primary role or renderer, not a
+    named Utility role.
+  - **Expected RED:** The facade publishes a named-role Utility row.
 
-Given the Bun primary or renderer dies, when existing owners handle it, then this facade emits no named-role Utility row.
+### AC-4: Deduplicate within a lifetime
 
-Independent negative control: Classify every supervised or engine process as a Utility role.
+- **Given:** duplicate observation or a role-name reuse in a new generation
+- **When:** records arrive
+- **Then:** deduplication uses the original lifetime and does not suppress or misattribute the new
+  role.
+- **Negative control:**
+  - **Single fault:** Deduplicate forever by role name or PID alone.
+  - **At-risk precondition:** Replay a terminal observation. In separate cases, reuse the role
+    name in a new generation and reuse a numeric PID across different lifetimes.
+  - **Expected RED:** A duplicate event appears or the new generation's genuine event is
+    suppressed.
 
-### AC4
+### AC-5: Do not invent a cause
 
-Given duplicate observation or a role-name reuse in a new generation, when records arrive, then deduplication uses the original
-lifetime and does not suppress or misattribute the new role.
+- **Given:** a signal/exit cause cannot be determined
+- **When:** evidence is produced
+- **Then:** the event remains unsupported or explicitly unknown under the approved mapping,
+  without fabricated crashed/killed detail.
+- **Negative control:**
+  - **Single fault:** Map every nonzero code to crashed.
+  - **At-risk precondition:** The owner records nonzero termination without a qualified cause
+    class.
+  - **Expected RED:** The event presents an unsupported crash cause as known.
 
-Independent negative control: Deduplicate forever by role name or PID alone.
+### AC-6: Classify intentional shutdown
 
-### AC5
-
-Given a signal/exit cause cannot be determined, when evidence is produced, then the event remains unsupported or explicitly
-unknown under the approved mapping, without fabricated crashed/killed detail.
-
-Independent negative control: Map every nonzero code to crashed.
-
-### AC6
-
-Given intentional host shutdown, when it kills a named role, then the explicitly approved shutdown classification applies and no
-event policy is inferred from SIGKILL alone.
-
-Independent negative control: Treat the supervisor's intentional teardown as an unexplained application crash.
+- **Given:** intentional host shutdown
+- **When:** it kills a named role
+- **Then:** the explicitly approved shutdown classification applies and no event policy is
+  inferred from SIGKILL alone.
+- **Negative control:**
+  - **Single fault:** Treat the supervisor's intentional teardown as an unexplained application
+    crash.
+  - **At-risk precondition:** The owner records an intentional host shutdown with a named role
+    present.
+  - **Expected RED:** The result classifies the teardown as an unexplained application crash.
 
 ## 4. Design
 
@@ -111,23 +147,31 @@ loop, process grant or native recovery behavior.
 This publication changes only `docs/specs/gh578-named-role-exit-events.md` and grouped-PR/issue metadata. Shared policies,
 architecture, generated schemas, code and unrelated work remain with their existing owners.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+### T-1: Pin the evidence and owner decisions
+
+- **Blocked by:** none
 
 - [ ] Identify and pin the current terminal-record owner; approve reason mapping including intentional shutdown and Windows
 limitations.
 
-### T2
+
+### T-2: Implement the bounded contract
+
+- **Blocked by:** T-1
 
 - [ ] Implement projection/deduplication through the existing generated app event route with lifetime controls.
 
-### T3
+
+### T-3: Qualify the documented outcomes
+
+- **Blocked by:** T-2
 
 - [ ] Run named-role signal, clean exit, duplicate, primary, renderer and shutdown fixtures; publish only actually observed cause
 classes.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-578;
 preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
@@ -154,7 +198,9 @@ One event and bounded latch per terminal named-role lifetime; no polling or inde
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following decisions block implementation.
 
 1. Approve current supervisor cause representation and exact event projection.
 2. Approve intentional-shutdown and unknown-cause behavior before enabling the event.
@@ -162,4 +208,3 @@ No numerical product performance claim is made without a reproducible pinned wor
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
 acceptance gap, not evidence of a completed feature.
-

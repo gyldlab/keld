@@ -1,7 +1,12 @@
 # Spec: Structured contentTracing refusal facade
-Status: draft
-Linear: GH-579 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-579
+- Owner: @0monish (approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Linear: GH-579 (#517)
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -28,42 +33,64 @@ errors and one central registry.
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Run alternative negative faults independently.
 
-Given any of the five methods, when called even with missing arguments, then the call returns a Promise and that Promise rejects
-with the canonical unsupported error.
+### AC-1: Return a rejected Promise
 
-Independent negative control: Throw before constructing/returning the Promise.
+- **Given:** any of the five methods
+- **When:** called even with missing arguments
+- **Then:** the call returns a Promise and that Promise rejects with the canonical unsupported
+  error.
+- **Negative control:**
+  - **Single fault:** Throw before constructing/returning the Promise.
+  - **At-risk precondition:** Call each shape and keep invocation separate from awaiting its
+    return.
+  - **Expected RED:** Invocation throws before returning the required rejected Promise.
 
-### AC2
+### AC-2: Use the canonical diagnostic
 
-Given await startRecording or stopRecording, when rejected, then code, tier status, GH579 and the workaround are available with a
-useful fix.
+- **Given:** await startRecording or stopRecording
+- **When:** rejected
+- **Then:** code, tier status, GH579 and the workaround are available with a useful fix.
+- **Negative control:**
+  - **Single fault:** Return a bare Error('not implemented') or resolve to a plausible value.
+  - **At-risk precondition:** The caller awaits the unsupported operation.
+  - **Expected RED:** The result resolves or its error omits the canonical diagnostic fields.
 
-Independent negative control: Return a bare Error('not implemented') or resolve to a plausible value.
+### AC-3: Check the actual error registry
 
-### AC3
+- **Given:** a new emitted error code
+- **When:** the repository's package-aware registry check runs
+- **Then:** its one canonical registry entry and emitting package are covered.
+- **Negative control:**
+  - **Single fault:** Emit an unregistered literal code or omit the package from the scanner.
+  - **At-risk precondition:** The emitting package is in the canonical check's required coverage.
+  - **Expected RED:** The emitted code is missing from the registry or its package is absent from
+    check coverage.
 
-Given a new emitted error code, when the repository's package-aware registry check runs, then its one canonical registry entry and
-emitting package are covered.
+### AC-4: Refuse without effects
 
-Independent negative control: Emit an unregistered literal code or omit the package from the scanner.
+- **Given:** arbitrary resultFilePath/options
+- **When:** passed
+- **Then:** no file, native profiler, network request, timer or child process is created.
+- **Negative control:**
+  - **Single fault:** Create an empty trace file before rejecting.
+  - **At-risk precondition:** The caller supplies arguments while independent file and profiler
+    observations are monitored.
+  - **Expected RED:** A trace file appears or an effect occurs before refusal.
 
-### AC4
+### AC-5: Keep detached and repeated calls independent
 
-Given arbitrary resultFilePath/options, when passed, then no file, native profiler, network request, timer or child process is
-created.
-
-Independent negative control: Create an empty trace file before rejecting.
-
-### AC5
-
-Given repeated or detached method calls, when invoked, then the documented rejection shape stays stable and has no mutable shared
-request state.
-
-Independent negative control: Require accidental this binding or leak one rejected request into the next.
+- **Given:** repeated or detached method calls
+- **When:** invoked
+- **Then:** the documented rejection shape stays stable and has no mutable shared request state.
+- **Negative control:**
+  - **Single fault:** Require accidental this binding or leak one rejected request into the next.
+  - **At-risk precondition:** Call a detached method and then make a separate repeated invocation.
+  - **Expected RED:** A receiver-dependent behavior or prior-call state changes the rejection
+    shape.
 
 ## 4. Design
 
@@ -105,21 +132,29 @@ implementation or artifact output.
 This publication changes only `docs/specs/gh579-content-tracing-refusal.md` and grouped-PR/issue metadata. Shared policies,
 architecture, generated schemas, code and unrelated work remain with their existing owners.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+### T-1: Pin the evidence and owner decisions
+
+- **Blocked by:** none
 
 - [ ] Confirm the current shared error owner and package registry coverage; add five pending/never API cells.
 
-### T2
+
+### T-2: Implement the bounded contract
+
+- **Blocked by:** T-1
 
 - [ ] Implement Promise-shaped refusal using that helper and explicit no-side-effect assertions.
 
-### T3
+
+### T-3: Qualify the documented outcomes
+
+- **Blocked by:** T-2
 
 - [ ] Verify all five methods, detached/repeated calls and registry failure mutations; keep tracing unsupported.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-579;
 preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
@@ -146,11 +181,12 @@ No background work or retained state beyond an individual rejected Promise. No b
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following decisions block implementation.
 
 1. Identify the exact current canonical helper/code and package-scan owner before implementation.
 2. Approve stable workaround wording and preserve the parked never-surface scope.
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
 acceptance gap, not evidence of a completed feature.
-
