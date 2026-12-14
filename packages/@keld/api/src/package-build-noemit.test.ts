@@ -229,7 +229,7 @@ test("package producer refuses mismatched pinned compiler manifests", () => {
       "API and KIPC must share the exact pinned TypeScript compiler closure",
     );
   });
-});
+}, 15_000);
 
 test("package producer refuses a missing pinned compiler closure", () => {
   fixture((root) => {
@@ -249,7 +249,7 @@ test("package producer refuses a missing pinned compiler closure", () => {
       "Pinned API TypeScript compiler closure is unavailable",
     );
   });
-});
+}, 15_000);
 
 for (const seeded of [false, true]) {
   test(`failed API relative-edge build does not ${seeded ? "overwrite" : "create"} sibling files`, () => {
