@@ -14,7 +14,7 @@ Exclude window creation by the framework, focus events, did-become-active, Windo
 ## 2. Spec refs
 
 - FACT: [Architecture 04](../architecture/04-electron-compat.md) sections 3–4 govern the Electron facade and compatibility evidence. [Architecture 02](../architecture/02-ipc.md) governs Host-to-app events.
-- FACT: [GH-531](gh531-window-registry-close-state-machine.md) governs window identity. [#449](https://github.com/gyldlab/keld/issues/449) owns registry state. #446 owns Host Ready. #508 owns generated event constants.
+- FACT: [GH-531](gh531-window-registry-close-state-machine.md) governs window identity. [#449](https://github.com/gyldlab/keld/issues/449) owns registry state. #446 owns Host Ready. #508 governs generated channel IDs and per-link subscriptions.
 - FACT: Electron v44.4.5 [documents activate][docs] with an event and a boolean. It lists first launch as a possible trigger. Retrieved 2026-11-06.
 - FACT: The [Electron delegate][delegate] passes the AppKit flag through “Activate” and returns the original value. Its didBecomeActive hook has a different target.
 - FACT: [Browser::Activate][browser] notifies observers. [App::OnActivate][emit] emits “activate”. Neither function computes window visibility.
@@ -34,7 +34,7 @@ Exclude window creation by the framework, focus events, did-become-active, Windo
 
 ### AC-1: Zero windows and host-originated close
 
-- **Given:** An admitted app stays alive after its last window is closed natively. Its stale facade deliberately still lists the closed window.
+- **Given:** An admitted app stays alive after its last window is closed natively. Its original link is subscribed to the event channel. Its stale facade deliberately still lists the closed window.
 - **When:** The operator clicks the running app's Dock icon once.
 - **Then:** The admitted link receives one activate event with false. The test app can create one replacement in its listener.
 - **Negative control:**
@@ -104,7 +104,7 @@ UNKNOWN: The native boolean for each auxiliary/minimized/hidden scenario and its
 
 ### D-3: Transport and lifecycle
 
-Use one generated Host-to-app event through #508. The proposed payload contains the frozen boolean. The trusted Host session and link route provide source identity.
+Use the channel ID generated under #508 for the Host-to-app event. For warm reopens, deliver only to the original compatible link if it has subscribed to that channel (#508, criterion 16). An admitted but unsubscribed link receives no event. The proposed payload contains the frozen boolean. The trusted Host session and link route provide source identity.
 Do not mint a new principal, grant, registry, public method or free-form channel. Use the existing facade event object's construction and listener arguments.
 Dispatch once to the current observer set. Do not cache an activate for listeners registered afterward. Reentrant window creation updates later registry state only.
 Do not coalesce genuine successive reopens because they share a boolean. Apply the existing bounded event-link rules on transport failure. Drop retired-link work without cross-generation replay.
