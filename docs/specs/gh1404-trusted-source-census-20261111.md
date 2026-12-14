@@ -4,6 +4,27 @@
 
 This file contains an exact filename census of draft [#1472](https://github.com/gyldlab/keld/pull/1472) and a **candidate inventory allocation** for independent staged review. It does not implement a protected-file edit, a CI waiver, a historical-secret decision, or an accepted signed application. The separate docs-only design draft is [#1473](https://github.com/gyldlab/keld/pull/1473) at `e0c0c8db863098f63aa6f6d4e6f80bd2a0b083b9`.
 
+## Current reconciliation checkpoint (2026-12-15)
+
+The November census below is retained as immutable historical evidence. Its
+coverage and proposed stage allocations are not current approval receipts.
+The current local reconciliation uses main
+`acd4f3e5ec31245a0225459bdd293b951d0438b3` and candidate
+`f9d253b366a9991e789af1792dfd712d5ddf8da7` (whose other parent is the published
+#1472 head `b7de8dacb6ca3b72c7ee0caf2f27fdb18eed3846`).
+
+The exact `git diff --name-only` between that base and local candidate returns
+478 paths. The SHA-256 of its newline-delimited output is
+`63ff050730660b85ec6873234cf3b202dd9b387bbcc3767fde8ec35816286dde`.
+Five conflicts have been reconciled locally. Formatting, locked workspace
+compilation, and warning-denied Clippy passed. This checkpoint does not
+assert publication, final test results, or complete review of those paths.
+
+The next independently reviewed census must use the final published head and
+its actual base, include every changed path, and apply the current ownership
+and check requirements. Preserve the historical rows rather than treating a
+new count as an approval or changing any protected admission policy.
+
 ## Immutable source and coverage receipts
 
 - Repository: `gyldlab/keld`; target base: `f49bc07e16ffb64c7060bc47b05ad755bd2ae4b9`; #1472 feature head: `aac5060602aceb63f521bcaf9164d2a6b6337979`, confirmed with GitHub PR metadata at census time (2026-11-11).
