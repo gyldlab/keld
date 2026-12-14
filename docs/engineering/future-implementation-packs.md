@@ -4,11 +4,11 @@ Publication and discovery index for [GH-1414](https://github.com/gyldlab/keld/is
 
 ## Verified publication set
 
-**77 feature specifications in 34 open draft PRs: 21 original packs plus 56 expansion specifications.** The planning-index PR is excluded. The files define **648 acceptance criteria and 304 ordered implementation tasks**.
+**77 feature specifications across 34 PRs at their pinned publication revisions: 21 original packs plus 56 expansion specifications.** The planning-index PR is excluded. The files define **648 acceptance criteria and 304 ordered implementation tasks**.
 
 Counts come from complete files at the pinned publication revisions, not PR description totals. Each specification has all ten template sections and stays within 500 lines, 40 KiB and 400 characters per line. Published bytes are verified against their Git blob identities.
 
-Every feature remains draft/do-not-merge. Source review, document-shape checks and hosted documentation CI establish different facts from exact-content approval, implementation, original-application behavior and native platform acceptance. Those product/native tests were not executed by this documentation lane.
+The indexed revisions were captured as drafts. They do not assert current PR state; for example, [#1411 has since merged](https://github.com/gyldlab/keld/pull/1411). Source review, document-shape checks and hosted documentation CI establish different facts from exact-content approval, implementation, original-application behavior and native platform acceptance. Those product/native tests were not executed by this documentation lane.
 
 The earlier 21-pack and 63-total handoffs are historical snapshots. The 63 figure was a total, not 63 additional specifications. This publication table supersedes their counts and source pointers.
 
