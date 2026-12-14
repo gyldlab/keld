@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ReadableStreamDefaultReader as NodeReadableStreamDefaultReader } from "node:stream/web";
 import { expect } from "bun:test";
-import { withIoDeadline } from "../src/transport.ts";
+import { APP_LINK_IO_DEADLINE_MS, withIoDeadline } from "../src/transport.ts";
 
 import { freshWin32AppLinkPipe } from "./app-link-host.ts";
 
@@ -51,7 +51,7 @@ export interface BundleLayout {
   waitForExit?: boolean;
   /** Consumer-owned terminal oracles, observed before listener/path cleanup. */
   beforeCleanup?: (result: BundleRun) => Promise<void>;
-  /** Bound each wait; timing out does not relinquish a pending resource owner. */
+  /** Bound each use wait and cleanup attempt without relinquishing pending owners. */
   deadlineMs?: number;
 }
 
@@ -65,6 +65,16 @@ export interface LayoutOutputOwner {
   reader: LayoutOutputReader;
   /** Fulfill only after the underlying resource is finalized; a rejection permits an explicit retry. */
   finalizeSource?: () => Promise<void>;
+}
+
+/** All waits in one cleanup attempt spend the same monotonic budget. */
+function cleanupBudget(deadlineMs = APP_LINK_IO_DEADLINE_MS) {
+  const deadlineAt = performance.now() + deadlineMs;
+  return <T>(promise: Promise<T>, capMs = Infinity) =>
+    withIoDeadline(
+      promise,
+      Math.max(0, Math.min(capMs, deadlineAt - performance.now())),
+    );
 }
 
 interface CleanupTask<T> {
@@ -195,10 +205,9 @@ export async function withLayoutOutput<T>(
     failure = error;
     throw error;
   } finally {
+    const boundCleanup = cleanupBudget(layout.deadlineMs);
     const stop = cleanupTask(Promise.resolve().then(stopChild));
-    const [stopped] = await Promise.allSettled([
-      withIoDeadline(stop.promise, layout.deadlineMs),
-    ]);
+    const [stopped] = await Promise.allSettled([boundCleanup(stop.promise)]);
     const cancellation = cleanupTask(
       Promise.resolve().then(() => {
         if (eof || readerReleased) return;
@@ -207,7 +216,7 @@ export async function withLayoutOutput<T>(
       }),
     );
     const [cancelled] = await Promise.allSettled([
-      withIoDeadline(cancellation.promise, layout.deadlineMs),
+      boundCleanup(cancellation.promise),
     ]);
     const cleanupErrors: unknown[] = [];
     try {
@@ -220,7 +229,7 @@ export async function withLayoutOutput<T>(
     }
     const terminalTask = cleanupTask(output);
     const [terminal] = await Promise.allSettled([
-      withIoDeadline(terminalTask.promise, layout.deadlineMs),
+      boundCleanup(terminalTask.promise),
     ]);
     if (stopped.status === "rejected") cleanupErrors.push(stopped.reason);
     if (cancelled.status === "rejected") cleanupErrors.push(cancelled.reason);
@@ -255,6 +264,7 @@ export async function withLayoutOutput<T>(
       cancellation,
       output: terminalTask,
       async finalizeSource() {
+        const boundCleanup = cleanupBudget(layout.deadlineMs);
         if (!this.sourceFinalized) {
           if (finalizeSource === undefined) {
             throw new Error(
@@ -266,11 +276,9 @@ export async function withLayoutOutput<T>(
           if (finalization === undefined || finalization.state === "rejected") {
             finalization = cleanupTask(Promise.resolve().then(finalizeSource));
           }
-          await withIoDeadline(finalization.promise, layout.deadlineMs);
+          await boundCleanup(finalization.promise);
         }
-        await withIoDeadline(terminalTask.promise, layout.deadlineMs).catch(
-          () => undefined,
-        );
+        await boundCleanup(terminalTask.promise).catch(() => undefined);
         if (settled) release();
         if (this.incomplete)
           throw new Error("layout output cleanup remains incomplete");
@@ -313,6 +321,7 @@ export async function runLayout(
   let proc: ReturnType<typeof Bun.spawn> | undefined;
   let childExit: CleanupTask<number> | undefined;
   let stdoutStream: ReadableStream<Uint8Array> | undefined;
+  let orphanStdoutReader: LayoutOutputReader | undefined;
   let stdoutOwnedByOutput = false;
   let orphanStdoutCancellation: CleanupTask<void> | undefined;
   let stderrTask: CleanupTask<string> | undefined;
@@ -333,7 +342,9 @@ export async function runLayout(
   let disposal: Promise<void> | undefined;
   const bound = <T>(promise: Promise<T>) =>
     withIoDeadline(promise, layout.deadlineMs);
-  const finalizeStderr = async () => {
+  const finalizeStderr = async (
+    boundCleanup: ReturnType<typeof cleanupBudget>,
+  ) => {
     if (
       stderrFinalization === undefined ||
       (stderrFinalization.state === "rejected" &&
@@ -344,24 +355,21 @@ export async function runLayout(
       const finalize = stderrFinalizeSource ?? (() => stderrStream!.cancel());
       stderrFinalization = cleanupTask(Promise.resolve().then(finalize));
     }
-    await bound(stderrFinalization.promise);
+    await boundCleanup(stderrFinalization.promise);
   };
-  const stopChild = async () => {
+  const stopChild = async (boundCleanup = cleanupBudget(layout.deadlineMs)) => {
     if (proc !== undefined && childExit?.state === "pending") proc.kill();
     if (proc === undefined) return;
-    await bound(proc.exited);
+    await boundCleanup(proc.exited);
     if (stderrTask === undefined) {
-      if (stderrStream !== undefined) await finalizeStderr();
+      if (stderrStream !== undefined) await finalizeStderr(boundCleanup);
       return;
     }
     if (stderrTask.state === "pending") {
       // Direct-child exit does not close pipe handles inherited by descendants.
       // Give native stderr a bounded drain before cancelling our own reader.
       try {
-        await withIoDeadline(
-          stderrTask.promise,
-          Math.min(layout.deadlineMs ?? 5_000, 200),
-        );
+        await boundCleanup(stderrTask.promise, 200);
       } catch (error) {
         if (stderrTask.state !== "pending") throw error;
         stderrCancellation ??= cleanupTask(
@@ -377,17 +385,17 @@ export async function runLayout(
     if (stderrCancellation !== undefined) {
       if (stderrCancellation.state === "rejected") {
         if (stderrFinalizeSource === undefined)
-          await bound(stderrCancellation.promise);
+          await boundCleanup(stderrCancellation.promise);
         // A failed wrapper may leave a read locked. Releasing the lock does
         // not finalize its source; the separate finalizer has that duty.
         if (stderrTask.state === "pending") {
           stderrReader?.releaseLock();
           stderrLockReleasedForFinalization = true;
         }
-        await finalizeStderr();
+        await finalizeStderr(boundCleanup);
       } else {
         try {
-          await bound(stderrCancellation.promise);
+          await boundCleanup(stderrCancellation.promise);
         } catch (error) {
           if (
             stderrCancellation.state !== "pending" ||
@@ -403,17 +411,17 @@ export async function runLayout(
           }
           // The source owner can need its finalizer to settle a pending cancel.
           // Finalization is bounded and shared; do not replay the source cancel.
-          await finalizeStderr();
-          await bound(stderrCancellation.promise);
+          await finalizeStderr(boundCleanup);
+          await boundCleanup(stderrCancellation.promise);
         }
       }
     }
     // A failed read is not a native EOF. Finalize the exact stderr source
     // before the runner can release its listener and temporary directory.
     if (stderrTask.state === "rejected" && stderrCancellation === undefined)
-      await finalizeStderr();
+      await finalizeStderr(boundCleanup);
     try {
-      await bound(stderrTask.promise);
+      await boundCleanup(stderrTask.promise);
     } catch (error) {
       // Releasing a pending read rejects it with TypeError. Only that exact
       // local release consequence is safe to ignore after source finalization.
@@ -426,13 +434,20 @@ export async function runLayout(
   };
   // Owner acquisition can fail before withLayoutOutput takes the stdout pipe.
   // Preserve custody until the native read end is closed.
-  const finalizeUnownedStdout = async () => {
+  const finalizeUnownedStdout = async (
+    boundCleanup: ReturnType<typeof cleanupBudget>,
+  ) => {
     if (stdoutOwnedByOutput || stdoutStream === undefined) return;
-    if (proc !== undefined) await bound(proc.exited);
+    if (proc !== undefined) await boundCleanup(proc.exited);
     orphanStdoutCancellation ??= cleanupTask(
-      Promise.resolve().then(() => stdoutStream!.cancel()),
+      Promise.resolve().then(() => {
+        // A later accessor can fail after the reader was acquired. Release
+        // that lock before closing the exact native stdout source.
+        orphanStdoutReader?.releaseLock();
+        return stdoutStream!.cancel();
+      }),
     );
-    await bound(orphanStdoutCancellation.promise);
+    await boundCleanup(orphanStdoutCancellation.promise);
   };
   const owner: RetainedLayout = {
     root: dir,
@@ -454,20 +469,23 @@ export async function runLayout(
   const dispose = async () => {
     if (owner.disposed) return;
     const errors: unknown[] = [];
-    const stopAttempt = cleanupTask(Promise.resolve().then(stopChild));
-    const [stopped] = await Promise.allSettled([bound(stopAttempt.promise)]);
-    if (stopped!.status === "rejected") errors.push(stopped!.reason);
+    const boundCleanup = cleanupBudget(layout.deadlineMs);
+    const stopAttempt = cleanupTask(
+      Promise.resolve().then(() => stopChild(boundCleanup)),
+    );
     // The stdout source is independent of failed stderr/child disposal.
     const orphanStdout = cleanupTask(
-      Promise.resolve().then(finalizeUnownedStdout),
+      Promise.resolve().then(() => finalizeUnownedStdout(boundCleanup)),
     );
-    const [orphanResult] = await Promise.allSettled([
-      bound(orphanStdout.promise),
+    const [stopped, orphanResult] = await Promise.allSettled([
+      boundCleanup(stopAttempt.promise),
+      boundCleanup(orphanStdout.promise),
     ]);
+    if (stopped!.status === "rejected") errors.push(stopped!.reason);
     if (orphanResult!.status === "rejected") errors.push(orphanResult!.reason);
     if (outputCleanup?.incomplete) {
       try {
-        await outputCleanup.finalizeSource();
+        await boundCleanup(outputCleanup.finalizeSource());
       } catch (error) {
         errors.push(error);
       }
@@ -489,7 +507,7 @@ export async function runLayout(
       outputCleanup?.output,
     ].filter((task) => task?.state === "pending");
     const joined = await Promise.allSettled(
-      pending.map((task) => bound<unknown>(task!.promise)),
+      pending.map((task) => boundCleanup<unknown>(task!.promise)),
     );
     for (const result of joined)
       if (result.status === "rejected") errors.push(result.reason);
@@ -626,9 +644,12 @@ export async function runLayout(
     const outputOwner = operations.outputOwner?.(stdout) ?? {
       reader: stdout.getReader(),
     };
+    const outputReader = outputOwner.reader;
+    orphanStdoutReader = outputReader;
+    const finalizeOutputSource = outputOwner.finalizeSource?.bind(outputOwner);
     stdoutOwnedByOutput = true;
     result = await withLayoutOutput(
-      outputOwner.reader,
+      outputReader,
       layout,
       async (output) => {
         let stdout: string;
@@ -660,7 +681,7 @@ export async function runLayout(
         return observed;
       },
       stopChild,
-      outputOwner.finalizeSource?.bind(outputOwner),
+      finalizeOutputSource,
     );
   } catch (error) {
     failed = true;

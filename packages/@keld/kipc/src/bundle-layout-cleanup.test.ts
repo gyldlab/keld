@@ -14,6 +14,7 @@ import { join } from "node:path";
 import {
   LayoutCleanupError,
   LayoutDisposalError,
+  type LayoutOutputReader,
   type RetainedLayout,
   runLayout,
   withLayoutOutput,
@@ -553,6 +554,50 @@ describe("layout resource ownership on failure", () => {
     ).toBe("complete");
     expect(cancellations).toBe(0);
     expect(stream.locked).toBe(false);
+  });
+
+  test("exit and stream cleanup share one attempt deadline", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const primary = new Error("intentional use failure");
+    const stream = new ReadableStream<Uint8Array>({
+      cancel: () => gate,
+    });
+    const operation = withLayoutOutput(
+      stream.getReader(),
+      { ready: () => false, deadlineMs: 500 },
+      async () => {
+        throw primary;
+      },
+      () => gate,
+    );
+    try {
+      // Two renewed 500 ms waits cannot finish inside this observation bound.
+      const failure = await withIoDeadline(rejected(operation), 850);
+      expect(failure).toBeInstanceOf(LayoutCleanupError);
+      if (!(failure instanceof LayoutCleanupError))
+        throw new Error("missing retained cleanup owner");
+      expect(failure.cause).toBe(primary);
+      expect(failure.cleanup.incomplete).toBe(true);
+      expect(failure.cleanup.stopChild.state).toBe("pending");
+      expect(failure.cleanup.cancellation.state).toBe("pending");
+      release();
+      await withIoDeadline(
+        Promise.all([
+          failure.cleanup.stopChild.promise,
+          failure.cleanup.cancellation.promise,
+          failure.cleanup.output.promise,
+        ]),
+        500,
+      );
+      expect(failure.cleanup.incomplete).toBe(false);
+      expect(stream.locked).toBe(false);
+    } finally {
+      release();
+      await rejected(operation);
+    }
   });
 
   test("bind failure removes the exact acquired root without masking the bind error", async () => {
@@ -1477,9 +1522,7 @@ describe("layout resource ownership on failure", () => {
         expect(process.platform).toBe("win32");
         expectExited(observation.pid);
       } else {
-        expect(observation.result).not.toBe("wrote");
-        if (process.platform !== "win32")
-          expect(observation.result).toBe("EPIPE");
+        expect(observation.result).toBe("EPIPE");
       }
     } catch (error) {
       testFailure = { error };
@@ -1515,7 +1558,12 @@ describe("layout resource ownership on failure", () => {
     expect(existsSync(result.root)).toBe(false);
   }, 10_000);
 
-  for (const failedOwner of ["stdout", "stderr"] as const) {
+  for (const failedOwner of [
+    "stdout",
+    "stderr",
+    "stdout reader accessor",
+    "stdout finalizer accessor",
+  ] as const) {
     test(
       "owner acquisition failure closes inherited stdout before return: " +
         failedOwner,
@@ -1590,6 +1638,19 @@ describe("layout resource ownership on failure", () => {
               },
               outputOwner(stream) {
                 if (failedOwner === "stdout") throw primary;
+                if (failedOwner === "stdout reader accessor")
+                  return {
+                    get reader(): LayoutOutputReader {
+                      throw primary;
+                    },
+                  };
+                if (failedOwner === "stdout finalizer accessor")
+                  return {
+                    reader: stream.getReader(),
+                    get finalizeSource(): () => Promise<void> {
+                      throw primary;
+                    },
+                  };
                 return { reader: stream.getReader() };
               },
             },
@@ -1605,9 +1666,7 @@ describe("layout resource ownership on failure", () => {
             expect(process.platform).toBe("win32");
             expectExited(observation.pid);
           } else {
-            expect(observation.result).not.toBe("wrote");
-            if (process.platform !== "win32")
-              expect(observation.result).toBe("EPIPE");
+            expect(observation.result).toBe("EPIPE");
           }
         } catch (error) {
           testFailure = { error };
