@@ -803,11 +803,11 @@ test("tree census rechecks a 300-file count after enumeration", async () => {
 const trustedKEL270ReceiptPath =
   "docs/engineering/evidence/kel270-catalogue-admission-v2/review-receipt.json";
 const trustedKEL270ReceiptSha256 =
-  "7b9e858738d51665120d4690929d13b1ab0ee7f80b0e6d82d6bb093ffcff0c42";
+  "137b17dc16c46b2eff2277c42f9d1f94cce6446c75fe69aef11a8f31df7531ab";
 const trustedKEL270VerifierPath =
   "docs/engineering/evidence/kel270-catalogue-admission-v2/verify_spec_evidence.py";
 const trustedKEL270VerifierSha256 =
-  "9ac3f00c1c2db790f3d98ab24d32ee74396438bcb17d3ca23b8a34a24721290a";
+  "600daae16bd36a5251496cf240e113d9e176f7b29637a8e028e407108c44c432";
 const safePythonEnvironment = [
   'for variable in "${!PYTHON@}"; do',
   '  unset "$variable"',
