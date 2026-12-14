@@ -45,7 +45,7 @@ FACT: #1073 is closed. The landed W2 spec records its fixes at `docs/specs/gh118
 The new dialog path still needs its own Windows correlation tests.
 
 FACT: the exact upstream Windows caller uses three ordered buttons.
-Source: [draw.io main](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js#L858-L887), retrieved 2026-11-05.
+Source: [draw.io main](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js#L858-L939), retrieved 2026-11-05.
 Verbatim: `buttons = ['&Save', '&Discard Changes', 'Cancel'];`
 #1183 retains the actual Windows app/artifact pin.
 An app patch must appear in that artifact record.
@@ -77,7 +77,7 @@ An app patch must appear in that artifact record.
 - **Given:** real file and directory fixtures contain distinct sentinel names.
 - **When:** the operator selects or cancels each admitted Open/Save case.
 - **Then:** exact native results reach the original caller once.
-  Cancel returns empty paths.
+  Cancel returns empty paths. After user Cancel, observe a second native dialog open on the same live link and parent generation, select a known item, and verify that the second call receives that exact selection.
   Save creates or truncates no application file.
 - **Negative control:**
   - **Single fault:** return the previous selection on user Cancel.
@@ -136,6 +136,7 @@ An app patch must appear in that artifact record.
 - **When:** timeout, parent destruction, role loss, link loss, or generation replacement wins.
 - **Then:** the native panel closes within the shared cleanup bound.
   Its callback cannot later publish a successful result.
+  After cancellation with the link and parent generation still live, observe a second native dialog open for that link and parent, select a known item, and verify that the second call receives that exact selection.
 - **Negative control:**
   - **Single fault:** acknowledge cancellation without issuing native dismissal.
   - **At-risk precondition:** the panel remains visible after the cancellation receipt.
@@ -146,7 +147,7 @@ An app patch must appear in that artifact record.
 - **Given:** one live link repeatedly times out admitted dialogs and sends cleanup Cancel calls.
 - **When:** 257 successive cleanup cycles complete.
 - **Then:** each admitted original has one terminal frame and its abandoned reservation drains.
-  A subsequent healthy operation succeeds.
+  After the last cycle, repeat AC-8's native open-and-select check on the same live link and parent generation.
 - **Negative control:**
   - **Single fault:** omit the original terminal while retaining the Cancel reply.
   - **At-risk precondition:** native custody is quiescent and released before the wire-only omission. The same link stays healthy.
@@ -177,9 +178,9 @@ An app patch must appear in that artifact record.
 
 - **Given:** a modified document runs through the approved Windows artifact.
 - **When:** Cancel, failed Save, successful Save, and Discard are exercised separately.
-- **Then:** Cancel and failed Save retain the window.
-  Successful Save waits for its matching result.
-  Discard waits for required draft cleanup before W2 destruction.
+- **Then:** Cancel and failed Save leave the original window generation open with its unsaved edits intact.
+  On successful Save, W2 destroys that original window generation exactly once, after the matching save succeeds.
+  On Discard, W2 destroys that original window generation exactly once, after required draft cleanup completes.
 - **Negative control:**
   - **Single fault:** destroy the window immediately after selecting Save.
   - **At-risk precondition:** the renderer's save result is held behind a barrier.
