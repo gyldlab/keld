@@ -3,7 +3,7 @@
 - Status: draft
 - Tracker: GH-1189
 - Owner: Monish Khandelwal (@0monish; approval pending)
-- Updated: 2026-11-10
+- Updated: 2026-12-14
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 ## 1. Goal & non-goals
@@ -11,8 +11,8 @@
 Extend the shared dialog owner with a Windows native adapter. The adapter returns real Open, Save, and synchronous Message results. It binds each operation to the admitted
 role and current parent. It suppresses late presentation and proves physical cleanup.
 
-FACT: current main tests the absence of synchronous Message, Open, and Save exports.
-See `packages/@keld/electron/src/dialog.test.ts:41`, `packages/@keld/electron/src/dialog.test.ts:49`, and `packages/@keld/electron/src/dialog.test.ts:56`.
+FACT: the document pin tested the absence of synchronous Message, Open, and Save exports. At reviewed main `743d550976e7b29b161ae23d3bf49443a6e2142e`,
+these exports exist and return typed `KELD-COMPAT-013` refusals; see `packages/@keld/electron/src/dialog.test.ts:105-125` at that revision.
 The candidate macOS implementation is in #1306/#1308. This document creates no Windows implementation or acceptance result.
 
 Non-goals:
@@ -135,7 +135,7 @@ An app patch must appear in that artifact record.
 
 - **Given:** each supported dialog is visibly open.
 - **When:** timeout, parent destruction, role loss, link loss, or generation replacement wins.
-- **Then:** the native panel closes within the shared cleanup bound.
+- **Then:** the native panel closes within the applicable D-5 cleanup bound.
   Its callback cannot later publish a successful result.
   After cancellation with the link and parent generation still live, observe a second native dialog open for that link and parent, select a known item, and verify that the second call receives that exact selection.
 - **Negative control:**
@@ -178,8 +178,9 @@ An app patch must appear in that artifact record.
 ### AC-12: dirty-close follows the actual app continuation
 
 - **Given:** a modified document runs through the approved Windows artifact.
-- **When:** Cancel, failed Save, successful Save, and Discard are exercised separately.
-- **Then:** Cancel and failed Save leave the original window generation open with its unsaved edits intact.
+- **When:** Cancel, canceled Save As (select Save on an unsaved document, then cancel the native destination picker), failed Save, successful Save, and Discard are exercised separately.
+- **Then:** Cancel, canceled Save As, and failed Save leave the original window generation open with its unsaved edits intact.
+  Canceled Save As writes no file, and the next normal close attempt presents the dirty-close prompt again.
   On successful Save, W2 destroys that original window generation exactly once, after the matching save succeeds.
   On Discard, W2 destroys that original window generation exactly once, after required draft cleanup completes.
 - **Negative control:**
@@ -298,7 +299,9 @@ genuine user selection.
 
 Use the shared 600-second interaction deadline. Keep the 10-second live-link timeout cleanup requirement. Keep the 5-second Host-observed role/link retirement cleanup
 requirement. FACT: #1308 records these approved design bounds at `docs/specs/gh478-guarded-macos-dialog-broker.md:853@526c504dbdbcbc383649d6243cec047c7b1f39da`. They are
-Windows acceptance targets, not measured Windows results. Do not extend existing Host, IPC, or shutdown clocks.
+Windows acceptance targets, not measured Windows results. For parent-only retirement (destruction or replacement of the original parent generation while the role and link remain live),
+this Windows amendment proposes the same 5-second cleanup budget from Host observation of that retirement. B-1 must approve this mapping with the shared owners before T-2.
+Use the existing cleanup owner and clocks; do not add a timer or extend existing Host, IPC, or shutdown clocks.
 
 A healthy link gets independent Cancel and original terminal frames. A dead link gets native cleanup without fabricated delivery. Do not retry an original dialog after an
 ambiguous outcome. A cleanup failure enters the existing fatal/custody path.
@@ -331,22 +334,22 @@ native/FFI amendment precedes production calls.
 - Obtain separate scoped test-only approval for this mechanism fixture.
 - Use an independently scoped Windows mechanism fixture.
 - Prove callback exit, visible native UI, cancellation delivery, and subsequent healthy presentation.
-- Exercise AC-7, AC-8, and AC-10 without enabling product dispatch.
+- Exercise only the native mechanism portions of AC-7, AC-8, and AC-10 without enabling product dispatch. This is not product acceptance.
 - Use that evidence to resolve Q-1 before full B-1 approval.
 
 ### T-2: deliver guarded Open/Save end to end
 
 - **Blocked by:** T-1, B-1, B-2, B-3, B-4
 - Extend the shared native adapter, result validation, and actual SDK consumer.
-- Run AC-1 through AC-4, AC-7 through AC-11.
+- Run the applicable full product cases of AC-1 through AC-4 and AC-7 through AC-11 for Open/Save. Message cases remain for T-3.
 - Preserve the macOS branch and its existing tests.
 
 ### T-3: deliver the synchronous Message consumer
 
 - **Blocked by:** T-2, B-6
 - Integrate the existing WorkerLink path and native button mapping.
-- Run AC-5 through AC-10, including both checkbox transition directions, no-checkbox and invalid-label controls,
-  and the retained denial/parent cases.
+- Run the applicable full Message product cases of AC-1, AC-2, and AC-5 through AC-10, including both checkbox transition directions, no-checkbox and invalid-label controls.
+  Full product acceptance requires all applicable Open/Save and Message cases.
 - Keep the bounded event stream and original-correlation checks.
 
 ### T-4: qualify the actual Windows dirty-close workflow
@@ -370,7 +373,7 @@ native/FFI amendment precedes production calls.
 | AC-9 | 257 real correlation cycles and healthy follow-up |
 | AC-10 | WebView2 callback-depth witness plus cancellation during real modal UI |
 | AC-11 | Native path fixtures through Host validation and actual SDK decoding |
-| AC-12 | Pinned app save/draft protocol, native lifetime, and saved-file bytes |
+| AC-12 | Pinned app save/draft protocol, canceled Save As and next close prompt, native lifetime, and saved-file bytes |
 
 Use isolated subprocesses for lifetime and failure controls. Use observable barriers, never sleeps as synchronization. Record each dialog kind and each applicable retirement
 cause separately. A screenshot, API return, or acknowledged cancel alone cannot prove cleanup. A watchdog expiry is a failed run. If HWND reuse is not observed, AC-2's reuse
@@ -420,14 +423,14 @@ path fails, compare a dedicated apartment with W2. Record the new handle and cra
 - **Status:** open
 - **Owner:** Monish Khandelwal and #478/#564/W2 architecture reviewers.
 - **Impact:** production Windows dialog implementation cannot start from this draft.
-- **Check:** approve the exact adapter contract, task scope, and shared-owner integration sequence.
+- **Check:** approve the exact adapter contract, including D-5's parent-only retirement budget, task scope, and shared-owner integration sequence.
 
 ### B-2: modal dispatch and cleanup primitive
 
 - **Status:** open
 - **Owner:** W2 UI-loop owner and the #1189 Windows native implementer.
 - **Impact:** T-2 and public presentation remain blocked.
-- **Check:** T-1 proves AC-7, AC-8, and AC-10 on the exact Windows source.
+- **Check:** T-1 proves the native mechanism portions of AC-7, AC-8, and AC-10 on the exact Windows source. T-2/T-3 prove the corresponding full product cases.
 
 ### B-3: Windows option, parent, and path oracle
 
