@@ -501,6 +501,8 @@
         "crates/keld-compat/tests/lifecycle_corpus.rs",
         "crates/keld-compat/tests/lifecycle_evidence_report.rs",
         "crates/keld-compat/tests/electron_lifecycle.rs",
+        "crates/keld-compat/tests/session_web_request.rs",
+        "crates/keld-compat/tests/corpus_registry/*",
         "crates/keld-core/src/app_session/tests/worker_link_e2e.rs",
         "crates/keld-compat/tests/support/corpus_manifest.rs",
         "crates/keld-compat/tests/support/corpus_admission.rs",
@@ -512,7 +514,10 @@
         "crates/keld-runtime/tests/windows_lpac_app_link.rs",
         "crates/keld-runtime/tests/windows_primary_generation.rs",
         "crates/keld-host/tests/no_flag/linux/support/project.rs",
+        "crates/keld-host/tests/no_flag_linux.rs",
+        "crates/keld-host/tests/no_flag_windows.rs",
         "crates/keld-host/tests/no_flag/windows/support/product.rs",
+        "crates/keld-host/tests/no_flag/windows/support/facade_fixture.rs",
         "crates/keld-host/tests/no_flag/macos/support/product.rs",
         "crates/keld-host/tests/no_flag/macos/renderer_bridge.rs",
         "crates/keld-host/tests/no_flag_macos.rs",
@@ -533,6 +538,7 @@
         "crates/keld-cli/tests/channel_id_feature.rs",
         "crates/keld-cli/tests/support/rust_source_scan.rs",
         "tools/llms_docs.rs",
+        "crates/keld-host/tests/no_flag/macos/public_fs/actual_auth_app.rs",
         "crates/keld-host/tests/no_flag/macos/public_fs/project.rs",
         "crates/keld-host/tests/no_flag/macos/public_fs.rs",
         "crates/keld-core/src/app_session/window_router/authenticated_tests.rs",
@@ -606,7 +612,8 @@
     "keld-host": [
       "crates/keld-cli/templates/*",
       "packages/@keld/api/*",
-      "packages/@keld/kipc/src/transport.ts"
+      "packages/@keld/electron/src/*",
+      "packages/@keld/kipc/src/*"
     ],
     "keld-compat": [
       "packages/@keld/electron/*",
