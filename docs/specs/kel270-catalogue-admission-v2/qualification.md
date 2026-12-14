@@ -380,7 +380,9 @@ UNKNOWN: This inspection does not establish full TUF 1.0.37 conformance or all d
 - **Status:** open
 - **Owner:** Guard and existing Windows acceptance owners.
 - **Impact:** The proposed path cannot receive production or release disposition.
-- **Check:** AC-40 through AC-46 and the joined migration cell have exact-source native receipts.
+- **Check:** AC-40 through AC-46 have exact-source native receipts. A release claiming v1-to-v2 migration
+  also requires the joined migration receipt under B-2 and D-83. Without it, that cell remains unavailable;
+  fresh-install receipts do not qualify migration. All other release and authority requirements remain.
 
 ### B-41: Commissioned policy
 - **Status:** open
