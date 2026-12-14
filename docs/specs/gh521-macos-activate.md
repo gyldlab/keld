@@ -18,7 +18,7 @@ Exclude window creation by the framework, focus events, did-become-active, Windo
 - FACT: Electron v44.4.5 [documents activate][docs] with an event and a boolean. It lists first launch as a possible trigger. Retrieved 2026-11-06.
 - FACT: The [Electron delegate][delegate] passes the AppKit flag through “Activate” and returns the original value. Its didBecomeActive hook has a different target.
 - FACT: [Browser::Activate][browser] notifies observers. [App::OnActivate][emit] emits “activate”. Neither function computes window visibility.
-- FACT: The workspace selects tao 0.35.3 in `Cargo.lock:2854–2855`. Its [AppKit reopen callback][taodel] invokes AppState::reopen and returns the native flag. [AppState][taostate] sends Event::Reopen. Retrieved 2026-11-06.
+- FACT: At the spec pin, the workspace selects tao 0.35.3 in `Cargo.lock:2798`. Its [AppKit reopen callback][taodel] invokes AppState::reopen and returns the native flag. [AppState][taostate] sends Event::Reopen. Retrieved 2026-11-06.
 - FACT: KELD's macOS UI loop receives tao events in `crates/keld-wv/src/wkwebview/mod.rs:422`. The Core registry controls readiness in `crates/keld-core/src/app_session/window_registry.rs:275–282` and records native window retirement in `crates/keld-core/src/app_session/window_registry.rs:702–726`.
 - FACT: The [pinned draw.io handler][draw] creates a window when its application array is empty. Its handler does not compute KELD's event argument.
 
