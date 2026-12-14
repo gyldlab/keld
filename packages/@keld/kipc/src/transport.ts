@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:f3ebef2b865ae69053551992118af9542c2473b89f6464b0d73de2fba915eee5
+// @keld/kipc-transport sha256:7bf6341f4aaebb13a00a238e7a3a65e1853c179d6714e91d7848e4063239e6f7
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -893,12 +893,15 @@ export function kipcError(code: string, detail: string): Error {
   return new IntrinsicError(`${code}: ${detail}`);
 }
 
+const FRAME_PAYLOAD_REMEDY =
+  "Shrink the payload to fit one frame. App-link has no bulk transport.";
+
 function payloadTooLarge(detail?: string): Error {
   return kipcError(
     "KELD-IPC-004",
     detail ??
       `frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). ` +
-        "Shrink the payload or move large transfers to the bulk plane.",
+        FRAME_PAYLOAD_REMEDY,
   );
 }
 
@@ -2687,7 +2690,7 @@ function requireOutboundFrame(channel: number, payload: Uint8Array): void {
   if (payload.byteLength > MAX_FRAME_LEN) {
     throw linkError(
       "KELD-IPC-004",
-      `frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). Shrink the payload or move large transfers to the bulk plane.`,
+      `frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). ${FRAME_PAYLOAD_REMEDY}`,
     );
   }
 }

@@ -1,0 +1,21 @@
+{
+  "schema": "keld.compat.denominator/v1",
+  "panel": "showcase",
+  "corpus_id": "electron-ipc-v1",
+  "corpus_sha256": "sha256:6d7411827f6f3062afb48142e8637f081e3751e47023147fe6aec082be790e09",
+  "kind": "primary_workflow",
+  "cells": [
+    {
+      "operation_id": "ipc-main.on",
+      "oracle_id": "electron-v44.4.5.ipc-main.on"
+    },
+    {
+      "operation_id": "ipc-main.once",
+      "oracle_id": "electron-v44.4.5.ipc-main.once"
+    },
+    {
+      "operation_id": "ipc-main.remove-listener",
+      "oracle_id": "electron-v44.4.5.ipc-main.remove-listener"
+    }
+  ]
+}
