@@ -31,6 +31,17 @@ pub(super) struct AuthSession {
     // no synthetic terminal event, queue or callback authority.
     #[cfg(test)]
     tail_exit_test_gate: Mutex<Option<(mpsc::SyncSender<()>, Receiver<()>)>>,
+    #[cfg(test)]
+    after_ready_publication: Mutex<Option<ReadyPublicationHold>>,
+}
+
+// A test-owned gate, per auth session. It models a worker that has already
+// written the reply but has not yet released its last physical caller lease.
+#[cfg(test)]
+struct ReadyPublicationHold {
+    correlation: CorrelationId,
+    reached: std::sync::mpsc::SyncSender<()>,
+    release: Receiver<()>,
 }
 
 impl AuthSession {
@@ -44,6 +55,8 @@ impl AuthSession {
             completion: Mutex::new((false, false)),
             #[cfg(test)]
             tail_exit_test_gate: Mutex::new(None),
+            #[cfg(test)]
+            after_ready_publication: Mutex::new(None),
         })
     }
 
@@ -57,6 +70,32 @@ impl AuthSession {
         if let Some((entered, release)) = gate {
             let _ = entered.send(());
             let _ = release.recv_timeout(std::time::Duration::from_secs(5));
+        }
+    }
+
+    #[cfg(test)]
+    fn hold_after_ready_publication(&self, correlation: CorrelationId) {
+        let hold = {
+            let mut armed = self
+                .after_ready_publication
+                .lock()
+                .expect("test publication hold lock poisoned");
+            if armed
+                .as_ref()
+                .is_some_and(|hold| hold.correlation == correlation)
+            {
+                armed.take()
+            } else {
+                None
+            }
+        };
+        if let Some(hold) = hold {
+            // The reply is on the real app link already. Keep the actual
+            // worker-local CallerTicket alive until the test releases it.
+            hold.reached.send(()).expect("test publication observer");
+            hold.release
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("test publication gate release");
         }
     }
 
@@ -652,6 +691,8 @@ fn dispatch_result(
                 failure,
                 handle.publish_auth(session, &ticket, response),
             );
+            #[cfg(test)]
+            session.hold_after_ready_publication(ticket.key.1);
         }
         HandleState::Pending {
             operation,

@@ -68,4 +68,5 @@ mod runtime_race_validation {
 }
 
 mod test_support;
+pub(super) use self::test_support::verified_real_bun;
 use self::test_support::{assert_gone, liveness_pipe, long_running_command};

@@ -21,10 +21,10 @@ use super::super::run_generation_host;
 use super::{
     CONTROL_CLEAR, CONTROL_CLEARED, CONTROL_PREPARE, CONTROL_PREPARED, CONTROL_REGISTERED,
     CONTROL_REVOKE, CONTROL_REVOKED, CONTROL_SPAWNED, GUARDIAN_SHUTDOWN_DEADLINE,
-    GenerationControlRecord, GuardedPrimaryUpdate, NativeChildOwner, RecoveryState,
+    GenerationControlRecord, GuardedPrimaryUpdate, NativeBunGroup, NativeChildOwner, RecoveryState,
     RevocationCause, assert_native_clear_absence_timeout, assert_no_clear_bytes_before_host_eof,
-    await_held_zombie_group, guardian_exchange, handshake_client, lock_recovery,
-    observe_group_identity, parse_app_link, write_generation_control,
+    await_held_zombie_group, guardian_exchange, lock_recovery, observe_group_identity,
+    provide_fixture_app_link, start_real_bun_group, write_generation_control,
 };
 
 const SELECTOR: &str = "macos_guardian::tests::generation_host::clear_authority::held_member::authenticated_clear_reaped_leader_retains_held_member";
@@ -116,8 +116,9 @@ fn start_counted_host(
 fn authenticate_and_revoke(
     guardian: &mut UnixStream,
     updates: &mpsc::Receiver<GuardedPrimaryUpdate>,
-    group: u32,
-) -> (UnixStream, crate::role::BoundRoleGeneration) {
+    owned: &mut NativeBunGroup,
+) -> crate::role::BoundRoleGeneration {
+    let group = owned.leader.id();
     let prepared = guardian_exchange(
         guardian,
         &GenerationControlRecord::new(CONTROL_PREPARE, 1),
@@ -129,9 +130,8 @@ fn authenticate_and_revoke(
         CONTROL_REGISTERED,
     );
     let link = String::from_utf8(prepared.payload).expect("host minted app link");
-    let (endpoint, token) = parse_app_link(&link).expect("actual app link");
-    let mut app = UnixStream::connect(endpoint).expect("connect app");
-    handshake_client(&mut app, &token).expect("authenticate app");
+    provide_fixture_app_link(owned, &link);
+    drop(link);
     let bound = loop {
         match updates
             .recv_timeout(Duration::from_secs(5))
@@ -148,12 +148,14 @@ fn authenticate_and_revoke(
             .with_cause(RevocationCause::AdmissionFailed),
         CONTROL_REVOKED,
     );
-    (app, bound)
+    bound
 }
 
-fn owned_group() -> (NativeChildOwner, NativeChildOwner, super::GroupIdentity) {
-    let leader = owned_sleep(0);
-    let group_pid = leader.id();
+fn owned_group(
+    fixture_dir: &std::path::Path,
+) -> (NativeBunGroup, NativeChildOwner, super::GroupIdentity) {
+    let leader = start_real_bun_group(fixture_dir, None);
+    let group_pid = leader.leader.id();
     let raw = i32::try_from(group_pid).expect("group PID fits");
     let group = Pid::from_raw(raw);
     assert_ne!(getpgid(None).expect("harness group"), group);
@@ -199,8 +201,9 @@ fn observe_healthy_clear_and_successor(
 }
 
 fn run_clear_session(hold_member: bool) {
-    let (mut leader, mut member, birth) = owned_group();
-    let group_pid = leader.id();
+    let fixture = tempfile::tempdir().expect("owned held-member fixture root");
+    let (mut leader, mut member, birth) = owned_group(fixture.path());
+    let group_pid = leader.leader.id();
     let raw = i32::try_from(group_pid).expect("group PID fits");
     let group = Pid::from_raw(raw);
     let (host, mut guardian) = UnixStream::pair().expect("private control pair");
@@ -220,7 +223,7 @@ fn run_clear_session(hold_member: bool) {
         group_pid,
         Arc::clone(&signals),
     );
-    let (app, bound) = authenticate_and_revoke(&mut guardian, &rx, group_pid);
+    let bound = authenticate_and_revoke(&mut guardian, &rx, &mut leader);
     let started = Instant::now();
     write_generation_control(
         &mut guardian,
@@ -229,7 +232,11 @@ fn run_clear_session(hold_member: bool) {
     .expect("CLEAR");
     await_held_zombie_group(group);
     assert_eq!(
-        leader.wait().expect("reap only exact leader").signal(),
+        leader
+            .leader
+            .wait()
+            .expect("reap only exact leader")
+            .signal(),
         Some(9)
     );
     assert_eq!(getpgid(Some(group)), Err(Errno::ESRCH));
@@ -281,7 +288,6 @@ fn run_clear_session(hold_member: bool) {
             recovery.shutdown_acknowledged = true;
         }
         drop(bound);
-        drop(app);
         drop(guardian);
         join_before(
             worker,
@@ -300,6 +306,5 @@ fn run_clear_session(hold_member: bool) {
     assert_eq!(kill(Pid::from_raw(-raw), None), Err(Errno::ESRCH));
     lock_recovery(&recovery).deny();
     drop(bound);
-    drop(app);
     drop(guardian);
 }

@@ -1,7 +1,7 @@
 //! KEL-140 stock producer/public API proof. Native execution belongs to ROOT.
 //! No authority boundary change; no pending native-effect or cancellation claim.
 use crate::support::EVENT_DEADLINE;
-use crate::support::control::wait_child_output;
+use crate::support::control::{wait_child_output, wait_child_output_observing};
 use crate::support::dev_cycle::ShippingLaunchCleanup;
 use crate::support::native_window::{
     NativeWindowObserver, await_same_native_windows, native_windows,
@@ -37,8 +37,12 @@ mod preclick;
 mod process_image;
 #[path = "public_fs/project.rs"]
 mod project;
+#[path = "public_fs/quit_body_receipt.rs"]
+mod quit_body_receipt;
 #[path = "public_fs/quit_diagnostics.rs"]
 mod quit_diagnostics;
+#[path = "public_fs/quit_phase.rs"]
+mod quit_phase;
 #[path = "public_fs/retirement.rs"]
 mod retirement;
 use application_link::assert_single_application_link;
@@ -52,6 +56,7 @@ use project::{
     CONTENT, Exercise, Policy, PreparedLaunch, PublicFsProject, RECOVERY_AFTER_CONTENT, SENTINEL,
     TITLE,
 };
+use quit_body_receipt::QuitBodyReceipt;
 
 #[derive(Clone, Copy, Debug)]
 struct ProcessFamily {
@@ -122,7 +127,10 @@ fn renderer_public_fs_recovers_same_document_after_real_bun_loss() {
 fn renderer_pending_public_fs_call_rejects_once_and_rebinds_replaced_root() {
     let fixture = PublicFsProject::new(Policy::Narrow);
     let recovered = run_launch(&fixture, 0, Exercise::RendererPendingRecovery);
-    let relaunched = run_launch(&fixture, 1, Exercise::PublicAppComponent);
+    // Bind before shipping Host spawn; only the second ordinary app is armed.
+    let mut receipt = QuitBodyReceipt::arm();
+    let relaunched =
+        run_launch_with_quit_body_receipt(&fixture, 1, Exercise::PublicAppComponent, &mut receipt);
     let document = |evidence: &LaunchEvidence| {
         evidence
             .reports
@@ -153,11 +161,103 @@ fn run_launch(fixture: &PublicFsProject, launch: usize, exercise: Exercise) -> L
     run_launch_with_descendant_quit(fixture, launch, exercise, None)
 }
 
+fn wait_public_host_with_phase(
+    child: std::process::Child,
+    observer: &Observation,
+    observation_succeeded: bool,
+    body_receipt: Option<&mut QuitBodyReceipt>,
+) -> Output {
+    // This deadline is captured before the original Host wait. Its native
+    // receipt callback only runs while that same Child remains under custody.
+    if let Some(receipt) = body_receipt {
+        let deadline = Instant::now() + EVENT_DEADLINE;
+        public_host_wait(child, observer).public_with_poll(observation_succeeded, || {
+            receipt.poll(deadline);
+            receipt.stage()
+        })
+    } else {
+        public_host_wait(child, observer).public(observation_succeeded)
+    }
+}
+
+// Keep the existing Child waiter as the only owner of the output deadline.
+fn public_host_wait(
+    child: std::process::Child,
+    observer: &Observation,
+) -> quit_phase::Wait<'_, impl FnOnce(&mut dyn FnMut()) -> Output, impl FnMut(&str)> {
+    public_host_wait_with_deadline(child, observer, EVENT_DEADLINE)
+}
+
+fn public_host_wait_with_deadline(
+    child: std::process::Child,
+    observer: &Observation,
+    deadline: std::time::Duration,
+) -> quit_phase::Wait<'_, impl FnOnce(&mut dyn FnMut()) -> Output, impl FnMut(&str)> {
+    quit_phase::Wait::new(
+        &observer.quit_progress,
+        move |observe: &mut dyn FnMut()| wait_child_output_observing(child, deadline, observe),
+        |line: &str| {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr().lock(), "{line}");
+        },
+    )
+}
+
 fn run_launch_with_descendant_quit(
     fixture: &PublicFsProject,
     launch: usize,
     exercise: Exercise,
+    descendant: Option<&mut descendant_quit::DescendantQuit>,
+) -> LaunchEvidence {
+    run_launch_with_causal_receipt(fixture, launch, exercise, descendant, None)
+}
+
+fn run_launch_with_quit_body_receipt(
+    fixture: &PublicFsProject,
+    launch: usize,
+    exercise: Exercise,
+    receipt: &mut QuitBodyReceipt,
+) -> LaunchEvidence {
+    run_launch_with_causal_receipt(fixture, launch, exercise, None, Some(receipt))
+}
+
+/// Select the original test application for each exercise. Only an
+/// explicitly armed component launch receives a test-only native receipt.
+fn prepare_public_fs_exercise(
+    fixture: &PublicFsProject,
+    launch: usize,
+    exercise: Exercise,
+    port: u16,
+    body_receipt: Option<&QuitBodyReceipt>,
+) -> PreparedLaunch {
+    match exercise {
+        Exercise::RendererPointer => fixture.prepare(launch, port),
+        Exercise::RendererRecovery => fixture.prepare_recovery(launch, port),
+        Exercise::RendererPendingRecovery => fixture.prepare_pending_recovery(launch, port),
+        Exercise::PublicAppComponent => {
+            if let Some(receipt) = body_receipt.as_ref() {
+                fixture.prepare_component_with_quit_body_receipt(
+                    launch,
+                    port,
+                    receipt.port(),
+                    receipt.token(),
+                )
+            } else {
+                fixture.prepare_component(launch, port)
+            }
+        }
+        Exercise::PublicAppNaturalCases => fixture.prepare_natural(launch, port),
+        Exercise::PublicAppRetirement => fixture.prepare_retirement(launch, port),
+        Exercise::RendererNativeJoint => fixture.prepare_native_joint(launch, port),
+    }
+}
+
+fn run_launch_with_causal_receipt(
+    fixture: &PublicFsProject,
+    launch: usize,
+    exercise: Exercise,
     mut descendant: Option<&mut descendant_quit::DescendantQuit>,
+    mut body_receipt: Option<&mut QuitBodyReceipt>,
 ) -> LaunchEvidence {
     let observer = if matches!(
         exercise,
@@ -167,17 +267,13 @@ fn run_launch_with_descendant_quit(
     } else {
         Observation::bind()
     };
-    let prepared = match exercise {
-        Exercise::RendererPointer => fixture.prepare(launch, observer.port),
-        Exercise::RendererRecovery => fixture.prepare_recovery(launch, observer.port),
-        Exercise::RendererPendingRecovery => {
-            fixture.prepare_pending_recovery(launch, observer.port)
-        }
-        Exercise::PublicAppComponent => fixture.prepare_component(launch, observer.port),
-        Exercise::PublicAppNaturalCases => fixture.prepare_natural(launch, observer.port),
-        Exercise::PublicAppRetirement => fixture.prepare_retirement(launch, observer.port),
-        Exercise::RendererNativeJoint => fixture.prepare_native_joint(launch, observer.port),
-    };
+    let prepared = prepare_public_fs_exercise(
+        fixture,
+        launch,
+        exercise,
+        observer.port,
+        body_receipt.as_deref(),
+    );
     let stage = &prepared.stage;
     if exercise != Exercise::RendererPointer {
         assert!(
@@ -237,8 +333,12 @@ fn run_launch_with_descendant_quit(
             descendant.observe_cooperative_exit_and_guardian_reap();
         }
     }));
-    let child = cleanup.cli.take().expect("capture host before unwind");
-    let output = quit_diagnostics::wait(child, &observer, launch, observation_result.is_ok());
+    let output = wait_public_host_with_phase(
+        cleanup.cli.take().expect("capture host before unwind"),
+        &observer,
+        observation_result.is_ok() && descendant_result.is_ok(),
+        body_receipt.as_deref_mut(),
+    );
     eprintln!(
         "KELD_KEL140_PUBLIC_DIAGNOSTICS policy={:?} launch={launch} click={:?} reports={:?} host_output={output:?}",
         fixture.policy, evidence.click, evidence.reports,
@@ -248,6 +348,11 @@ fn run_launch_with_descendant_quit(
     }
     if let Err(failure) = descendant_result {
         resume_unwind(failure);
+    }
+    // Require the independent Bun-authored *native* receipt, not the
+    // observer's response-written phase or an untrusted Host log string.
+    if let Some(receipt) = body_receipt.as_ref() {
+        receipt.assert_verified();
     }
     assert_product_quit(&output, &evidence, stage.root(), host_pid, exercise);
     if exercise == Exercise::PublicAppRetirement {

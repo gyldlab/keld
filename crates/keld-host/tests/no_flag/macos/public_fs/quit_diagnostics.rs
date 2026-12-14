@@ -1,60 +1,8 @@
-//! Fixed, nonsecret native evidence for an incomplete real-pointer public Quit.
-use super::observer::Observation;
-use crate::support::EVENT_DEADLINE;
-use crate::support::control::wait_child_output_observing;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::process::{Child, Output};
-use std::sync::atomic::Ordering;
-use std::time::Duration;
-
-/// The observer's independent release makes `/quit` eligible; it cannot prove
-/// the real Bun request was received. Snapshot its existing 0/1/2 receipt while
-/// the host remains live, before the wait owner's forced-child cleanup on panic.
-/// The original native host exit/output deadline and panic remain unchanged.
-pub(super) fn wait(
-    host: Child,
-    observation: &Observation,
-    launch: usize,
-    independent_release_sent: bool,
-) -> Output {
-    wait_with_deadline(
-        host,
-        observation,
-        launch,
-        independent_release_sent,
-        EVENT_DEADLINE,
-    )
-}
-
-fn wait_with_deadline(
-    host: Child,
-    observation: &Observation,
-    launch: usize,
-    independent_release_sent: bool,
-    deadline: Duration,
-) -> Output {
-    let mut stage_while_host_live = observation.quit_progress.load(Ordering::Acquire);
-    match catch_unwind(AssertUnwindSafe(|| {
-        wait_child_output_observing(host, deadline, || {
-            stage_while_host_live = observation.quit_progress.load(Ordering::Acquire);
-        })
-    })) {
-        Ok(output) => output,
-        Err(original) => {
-            // 0 = no completed HTTP /quit routed; 1 = routed but not replied;
-            // 2 = observer write returned, not proof the Bun client read it.
-            // Never emit HTTP bodies, paths, tokens, or raw host stderr.
-            eprintln!(
-                "KELD_KEL140_PUBLIC_QUIT_PHASE launch={launch} independent_release_sent={independent_release_sent} observer_stage_while_host_live={stage_while_host_live}"
-            );
-            resume_unwind(original);
-        }
-    }
-}
+//! Native subprocess regression for the shared Quit phase test adapter.
 
 #[cfg(test)]
 mod tests {
-    use super::{Observation, wait_with_deadline};
+    use super::super::{observer::Observation, public_host_wait_with_deadline};
     use crate::support::EVENT_DEADLINE;
     use crate::support::control::wait_child_output;
     use crate::support::process::process_exists;
@@ -89,16 +37,20 @@ mod tests {
                 "native diagnostic child failed at {stage}"
             );
             let stderr = String::from_utf8_lossy(&output.stderr);
-            let name = "KELD_KEL140_PUBLIC_QUIT_PHASE";
+            let name = "KELD_KEL140_NATIVE_QUIT_PHASE";
             assert_eq!(
                 stderr.matches(name).count(),
                 1,
                 "one phase witness at {stage}"
             );
-            let expected = format!(
-                "KELD_KEL140_PUBLIC_QUIT_PHASE launch=7 independent_release_sent={} observer_stage_while_host_live={stage}",
-                stage == 2
-            );
+            let expected_stage = match stage {
+                0 => "no_http_quit_observed",
+                1 => "http_quit_received",
+                2 => "observer_response_written",
+                _ => unreachable!(),
+            };
+            let expected =
+                format!("KELD_KEL140_NATIVE_QUIT_PHASE last_live_http_stage={expected_stage}");
             assert!(
                 stderr.contains(&expected),
                 "the live observer receipt was lost or reported after cleanup at {stage}"
@@ -160,7 +112,8 @@ mod tests {
         let pid = child.id();
         let writer = child.stdin.take().expect("hold blocking native read");
         let original = catch_unwind(AssertUnwindSafe(|| {
-            wait_with_deadline(child, &observer, 7, stage == 2, Duration::from_millis(100))
+            public_host_wait_with_deadline(child, &observer, Duration::from_millis(100))
+                .public(true)
         }));
         assert!(
             original.is_err(),

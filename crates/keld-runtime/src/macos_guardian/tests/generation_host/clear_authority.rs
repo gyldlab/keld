@@ -16,7 +16,7 @@ use super::super::super::guarded_primary::NativeSignalAuthority;
 use super::super::super::process_group::{
     GroupIdentity, observe_group_identity, require_attested_group_absence, terminate_attested_group,
 };
-use super::super::super::{GUARDIAN_SHUTDOWN_DEADLINE, handshake_client, parse_app_link};
+use super::super::super::{GUARDIAN_SHUTDOWN_DEADLINE, parse_app_link};
 use super::super::test_support::{NativeChildOwner, await_held_zombie_group, verified_real_bun};
 use super::{
     CONTROL_CLEAR, CONTROL_CLEARED, CONTROL_PREPARE, CONTROL_PREPARED, CONTROL_REGISTERED,
@@ -26,8 +26,8 @@ use super::{
     write_generation_control,
 };
 
-struct NativeBunGroup {
-    leader: NativeChildOwner,
+pub(super) struct NativeBunGroup {
+    pub(super) leader: NativeChildOwner,
     original_birth: Option<GroupIdentity>,
 }
 
@@ -64,16 +64,45 @@ fn await_bun_descendant(marker: &std::path::Path) -> i32 {
     }
 }
 
-fn start_real_bun_group(marker: &std::path::Path) -> NativeBunGroup {
+pub(super) fn start_real_bun_group(
+    fixture_dir: &std::path::Path,
+    marker: Option<&std::path::Path>,
+) -> NativeBunGroup {
     let bun = verified_real_bun();
     let script = r#"
-const { spawn } = require("node:child_process");
-const { writeFileSync } = require("node:fs");
-const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
-if (!child.pid) process.exit(72);
-writeFileSync(process.env.KELD_CLEAR_TEST_DESCENDANT, String(child.pid));
-setInterval(() => {}, 1000);
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const marker = process.env.KELD_CLEAR_TEST_DESCENDANT;
+const child = marker === undefined
+  ? undefined
+  : spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+if (marker !== undefined) {
+  if (!child?.pid) process.exit(72);
+  writeFileSync(marker, String(child.pid));
+}
+
+let link;
+try {
+  const appLink = await new Response(Bun.stdin.stream()).text();
+  const { WorkerLink } = await import("./kipc-transport.ts");
+  link = await WorkerLink.open({
+    link: appLink,
+    receive: { eventChannels: [], callReceivers: [] },
+  });
+} catch {
+  console.error("registered Bun fixture could not open its app link");
+  process.exit(75);
+}
+setInterval(() => void link, 1000);
 "#;
+    let entry = fixture_dir.join("app-role.ts");
+    std::fs::write(&entry, script).expect("stage the Bun fixture entry");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/@keld/kipc/src/transport.ts"),
+        fixture_dir.join("kipc-transport.ts"),
+    )
+    .expect("stage the unchanged canonical KIPC transport");
     // The test's native rescue must own this group BEFORE any Bun child can
     // fork its same-group descendant. An initial /bin/sh becomes the same PID
     // after exec and does not change the original kernel group birth.
@@ -85,12 +114,16 @@ setInterval(() => {}, 1000);
             "keld-clear-preexec-gate",
         ])
         .arg(&bun)
-        .args(["-e", script])
-        .env("KELD_CLEAR_TEST_DESCENDANT", marker)
+        .arg(&entry)
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
+    if let Some(marker) = marker {
+        command.env("KELD_CLEAR_TEST_DESCENDANT", marker);
+    } else {
+        command.env_remove("KELD_CLEAR_TEST_DESCENDANT");
+    }
     let leader = NativeChildOwner::new(
         command
             .spawn()
@@ -111,8 +144,24 @@ setInterval(() => {}, 1000);
         .expect("sole test-owned Bun pre-exec gate")
         .write_all(b"R\n")
         .expect("release Bun only after group birth is retained");
-    group.leader.stdin.take();
+    // Keep the pipe only until the registered Bun receives its own app link.
     group
+}
+
+pub(super) fn provide_fixture_app_link(owned: &mut NativeBunGroup, app_link: &str) {
+    assert!(
+        parse_app_link(app_link).is_ok(),
+        "authenticated link contents"
+    );
+    let mut app_stdin = owned
+        .leader
+        .stdin
+        .take()
+        .expect("sole input pipe for the registered Bun");
+    app_stdin
+        .write_all(app_link.as_bytes())
+        .expect("give the app link only to the registered Bun");
+    drop(app_stdin);
 }
 
 fn descendant_gone(pid: i32) {
@@ -234,7 +283,7 @@ fn assert_live_bun_group_before_control(owned: &mut NativeBunGroup, descendant: 
 #[test]
 fn held_unreaped_bun_group_exhausts_absence_budget_before_native_reap() {
     let root = tempfile::tempdir().expect("owned negative-control Bun/CLEAR root");
-    let mut owned = start_real_bun_group(&root.path().join("descendant.pid"));
+    let mut owned = start_real_bun_group(root.path(), Some(&root.path().join("descendant.pid")));
     let descendant = await_bun_descendant(&root.path().join("descendant.pid"));
     let group = Pid::from_raw(i32::try_from(owned.leader.id()).expect("group pid fits"));
     let original_birth = owned.original_birth.expect("retain real group birth");
@@ -268,7 +317,7 @@ fn held_unreaped_bun_group_exhausts_absence_budget_before_native_reap() {
 fn early_kgc1_clear_held_zombie_never_acknowledges_before_host_deadline() {
     let root = tempfile::tempdir().expect("owned host-integration zombie test root");
     let marker = root.path().join("descendant.pid");
-    let mut owned = start_real_bun_group(&marker);
+    let mut owned = start_real_bun_group(root.path(), Some(&marker));
     let group_pid = owned.leader.id();
     let original_birth = owned
         .original_birth
@@ -304,9 +353,8 @@ fn early_kgc1_clear_held_zombie_never_acknowledges_before_host_deadline() {
         &GenerationControlRecord::new(CONTROL_SPAWNED, 1).with_pid(group_pid),
         CONTROL_REGISTERED,
     );
-    let (endpoint, token) = parse_app_link(&app_link).expect("authenticated link");
-    let mut app = UnixStream::connect(endpoint).expect("connect actual app link");
-    handshake_client(&mut app, &token).expect("bind real Bun generation");
+    provide_fixture_app_link(&mut owned, &app_link);
+    drop(app_link);
     let bound = loop {
         match updates_rx
             .recv_timeout(Duration::from_secs(5))
@@ -370,7 +418,6 @@ fn early_kgc1_clear_held_zombie_never_acknowledges_before_host_deadline() {
     descendant_gone(descendant);
     lock_recovery(&recovery).deny();
     drop(bound);
-    drop(app);
     drop(guardian);
 }
 
@@ -378,7 +425,7 @@ fn early_kgc1_clear_held_zombie_never_acknowledges_before_host_deadline() {
 fn early_kgc1_clear_reaps_live_bun_and_same_group_descendant_before_cleared() {
     let root = tempfile::tempdir().expect("owned native Bun/CLEAR test root");
     let marker = root.path().join("descendant.pid");
-    let mut owned = start_real_bun_group(&marker);
+    let mut owned = start_real_bun_group(root.path(), Some(&marker));
     let group_pid = owned.leader.id();
     let group = Pid::from_raw(i32::try_from(group_pid).expect("group pid fits"));
     let descendant = await_bun_descendant(&marker);
@@ -409,9 +456,8 @@ fn early_kgc1_clear_reaps_live_bun_and_same_group_descendant_before_cleared() {
         &GenerationControlRecord::new(CONTROL_SPAWNED, 1).with_pid(group_pid),
         CONTROL_REGISTERED,
     );
-    let (endpoint, token) = parse_app_link(&app_link).expect("authenticated link contents");
-    let mut app = UnixStream::connect(endpoint).expect("connect real generation app link");
-    handshake_client(&mut app, &token).expect("authenticate actual generation before revoke");
+    provide_fixture_app_link(&mut owned, &app_link);
+    drop(app_link);
     let bound = loop {
         match updates_rx
             .recv_timeout(Duration::from_secs(5))
@@ -473,7 +519,6 @@ fn early_kgc1_clear_reaps_live_bun_and_same_group_descendant_before_cleared() {
     assert!(current.lock().expect("current generation mutex").is_none());
     lock_recovery(&recovery).deny();
     drop(bound);
-    drop(app);
     drop(guardian);
     // This is a negative control; terminating authenticated control mid-run
     // may be an unattributed EOF. Do not count a failed worker as a clean exit.
@@ -488,17 +533,9 @@ fn authenticated_clear_consumes_completed_absence_without_reprobing_reused_pgid(
     // injection represents the already completed dual-ESRCH absence proof
     // for birth A, whose numeric PID has subsequently been recycled to B.
     // The real KGC1 worker must consume proof A without observing/sending to B.
-    let mut replacement = NativeChildOwner::new(
-        Command::new("/bin/sleep")
-            .arg("30")
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn test-owned replacement process group"),
-    );
-    let replacement_pid = replacement.id();
+    let fixture = tempfile::tempdir().expect("owned replacement fixture root");
+    let mut replacement = start_real_bun_group(fixture.path(), None);
+    let replacement_pid = replacement.leader.id();
     let replacement_birth =
         observe_group_identity(replacement_pid).expect("test-owned replacement birth");
     let original_birth = replacement_birth.altered_birth_for_test();
@@ -536,9 +573,8 @@ fn authenticated_clear_consumes_completed_absence_without_reprobing_reused_pgid(
         &GenerationControlRecord::new(CONTROL_SPAWNED, 1).with_pid(replacement_pid),
         CONTROL_REGISTERED,
     );
-    let (endpoint, token) = parse_app_link(&app_link).expect("host-minted app link");
-    let mut app = UnixStream::connect(endpoint).expect("connect actual app link");
-    handshake_client(&mut app, &token).expect("authenticate replacement generation");
+    provide_fixture_app_link(&mut replacement, &app_link);
+    drop(app_link);
     let bound = loop {
         match updates_rx
             .recv_timeout(Duration::from_secs(3))
@@ -578,13 +614,14 @@ fn authenticated_clear_consumes_completed_absence_without_reprobing_reused_pgid(
     );
     assert!(
         replacement
+            .leader
             .try_wait()
             .expect("inspect exact replacement child")
             .is_none(),
         "CLEAR must not kill the recycled birth B"
     );
     lock_recovery(&recovery).deny();
-    drop((bound, app, guardian));
+    drop((bound, guardian));
     let _ = host_worker
         .join()
         .expect("join host worker after control EOF");

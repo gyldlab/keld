@@ -146,7 +146,7 @@ pub(super) fn assert_gone(pid: Option<u32>) {
 
 /// Resolve the actual Bun executable for multiple native Guardian crash cuts.
 /// No shell stand-in can prove the pre-exec/descendant security contract.
-pub(super) fn verified_real_bun() -> std::path::PathBuf {
+pub(in crate::macos_guardian) fn verified_real_bun() -> std::path::PathBuf {
     let explicit = std::env::var_os("BUN_BIN").map(std::path::PathBuf::from);
     let on_path = std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)

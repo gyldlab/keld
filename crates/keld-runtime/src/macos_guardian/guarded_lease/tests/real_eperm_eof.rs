@@ -2,7 +2,7 @@
 //! EPERM, then closes its authentic KGC1 stream while the host retains custody.
 //! Both original Children are owned by this fixture until their exact waits.
 
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
@@ -24,12 +24,13 @@ use super::super::super::process_group::{
     install_test_group_signal_hook, observe_group_identity, terminate_attested_group,
     validate_guardian_child_group,
 };
+use super::super::super::tests::verified_real_bun;
 use super::super::super::{
     BoundRoleGeneration, CONTROL_PREPARE, CONTROL_PREPARED, CONTROL_REGISTERED, CONTROL_SPAWNED,
     GENERATION_CONTROL_POLL, GUARDIAN_SHUTDOWN_DEADLINE, GenerationControlPeer,
     GenerationControlReader, GenerationControlRecord, GuardedPrimaryUpdate, RecoveryState,
-    RegisteredPrimaryGeneration, RevocationCause, RuntimeError, control_exchange, handshake_client,
-    lock_generation, lock_recovery, parse_app_link, run_generation_host,
+    RegisteredPrimaryGeneration, RevocationCause, RuntimeError, control_exchange, lock_generation,
+    lock_recovery, parse_app_link, run_generation_host,
 };
 use super::super::GuardedPrimaryLease;
 use super::own_child_reap::{assert_classified_as_denied_signal, assert_signal_phase_eperm};
@@ -102,17 +103,47 @@ fn running_member(group: i32) -> OwnedChild {
     OwnedChild(command.spawn().expect("one exact test-owned group Child"))
 }
 
-// The original group leader. The Guardian lease takes its exact direct Child
-// for the shipping own-Child reap, so the fixture cannot also hold a kill
-// handle; it keeps only the leader's stdin. Closing that pipe makes the exact
-// original leader exit on its own: no PID, PGID or signal authority is used.
-fn exiting_leader() -> (OwnedChild, ChildStdin) {
-    let mut command = Command::new("/bin/cat");
+// Keep the original direct Child and independent stdin EOF exit control.
+// Unlike a native placeholder, the actual Bun role can authenticate as itself
+// through the same canonical test transport used by the supervised fixtures.
+fn exiting_leader(fixture_dir: &std::path::Path) -> (OwnedChild, ChildStdin) {
+    let script = r#"
+import { createInterface } from "node:readline";
+import { WorkerLink } from "./kipc-transport.ts";
+
+const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const input = lines[Symbol.asyncIterator]();
+try {
+  const first = await input.next();
+  if (first.done) process.exit(73);
+  const link = await WorkerLink.open({
+    link: JSON.parse(first.value),
+    receive: { eventChannels: [], callReceivers: [] },
+  });
+  const end = await input.next();
+  if (!end.done) process.exit(76);
+  void link;
+  process.exit(0);
+} catch {
+  console.error("registered Bun fixture could not open its app link");
+  process.exit(75);
+}
+"#;
+    let entry = fixture_dir.join("app-role.ts");
+    std::fs::write(&entry, script).expect("stage Bun fixture entry");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/@keld/kipc/src/transport.ts"),
+        fixture_dir.join("kipc-transport.ts"),
+    )
+    .expect("stage the unchanged canonical KIPC transport");
+    let mut command = Command::new(verified_real_bun());
     command
+        .arg(entry)
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::inherit());
     let mut leader = OwnedChild(command.spawn().expect("one exact test-owned group leader"));
     let exit = leader.0.stdin.take().expect("original leader stdin pipe");
     (leader, exit)
@@ -303,11 +334,10 @@ struct NativeKgc1Host {
     current: Arc<Mutex<Option<RegisteredPrimaryGeneration>>>,
     _updates_rx: mpsc::Receiver<GuardedPrimaryUpdate>,
     _bound: BoundRoleGeneration,
-    _app: UnixStream,
 }
 
 impl NativeKgc1Host {
-    fn register(group_pid: u32) -> Self {
+    fn register(group_pid: u32, leader_input: &mut ChildStdin) -> Self {
         let (host, guardian) = UnixStream::pair().expect("actual KGC1 byte stream");
         guardian
             .set_read_timeout(Some(GENERATION_CONTROL_POLL))
@@ -353,9 +383,16 @@ impl NativeKgc1Host {
         )
         .expect("actual host-validated native generation registration");
         let app_link = String::from_utf8(prepared.payload).expect("authenticated app link");
-        let (endpoint, token) = parse_app_link(&app_link).expect("host-provisioned identity");
-        let mut app = UnixStream::connect(endpoint).expect("bind real registered app link");
-        handshake_client(&mut app, &token).expect("real role authentication");
+        assert!(
+            parse_app_link(&app_link).is_ok(),
+            "host-provisioned identity"
+        );
+        // Deliver only to the registered test-owned child. Keep the pipe open
+        // until the independent native observer releases the original exit cut.
+        serde_json::to_writer(&mut *leader_input, &app_link).expect("encode fixture input");
+        leader_input.write_all(b"\n").expect("send fixture input");
+        leader_input.flush().expect("flush fixture input");
+        drop(app_link);
         let bound = loop {
             match updates_rx
                 .recv_timeout(GUARDIAN_SHUTDOWN_DEADLINE)
@@ -372,7 +409,6 @@ impl NativeKgc1Host {
             current,
             _updates_rx: updates_rx,
             _bound: bound,
-            _app: app,
         }
     }
 
@@ -516,7 +552,8 @@ fn install_attested_signal_fence(
 
 #[test]
 fn native_attested_signal_eperm_causes_kgc1_eof_without_clearing_held_group() {
-    let (mut leader, leader_exit) = exiting_leader();
+    let fixture = tempfile::tempdir().expect("owned native fixture directory");
+    let (mut leader, mut leader_exit) = exiting_leader(fixture.path());
     let pid = leader.0.id();
     let raw = i32::try_from(pid).expect("native group identifier");
     assert!(
@@ -539,7 +576,7 @@ fn native_attested_signal_eperm_causes_kgc1_eof_without_clearing_held_group() {
     witness
         .register_child(pid)
         .expect("local pre-exec birth witness");
-    let mut host = NativeKgc1Host::register(pid);
+    let mut host = NativeKgc1Host::register(pid, &mut leader_exit);
 
     let lease = GuardedPrimaryLease {
         attempt: 1,
