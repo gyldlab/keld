@@ -70,7 +70,7 @@ FACT: Upstream documents show as “Shows and gives focus to the window.” [Bas
 
 - **Given:** A captured canonical WebContents and an unrelated window exist.
 - **When:** Look up the live owner by ID and WebContents, destroy it, and retry with the captured handle.
-- **Then:** Live lookups return the identical wrapper. Destroyed and unknown owners cannot resolve to another live window.
+- **Then:** Live lookups return the identical wrapper. Destroyed and unknown owners cannot resolve to another live window. After destruction, `BrowserWindow.fromWebContents(capturedWebContents)` returns exactly `null`.
 - **Negative control:**
   - **Single fault:** Retain the reverse mapping after the tombstone.
   - **At-risk precondition:** Keep the original WebContents object reachable after native destruction.
