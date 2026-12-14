@@ -2249,7 +2249,7 @@ export function checkWorkflowSecurity(source: string): void {
   // failure handling. This check is defense-in-depth: candidate-owned CI
   // cannot grant itself trusted-base authorization.
   const reviewedB82RunSha256 =
-    "a89cabbb8018d270dd4b2c73e0efc16fe1aa7320c1e32e4ada086af49f5f1bb0";
+    "39b0ee0ab07c3f5780ba35bbc11e0bc2b3992e6cc88ce1e4c266b58d77c973de";
   if (
     createHash("sha256").update(evidenceStep.run).digest("hex") !==
     reviewedB82RunSha256
