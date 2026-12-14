@@ -126,6 +126,7 @@ An app patch must appear in that artifact record.
 - **When:** caller cancellation or parent retirement wins before that barrier opens.
 - **Then:** no late panel appears and the original operation reaches one terminal disposition.
   After caller cancellation with the role, link, and parent generation still live, repeat AC-8's native open-and-select check on that same link and parent generation.
+  If the parent retires before presentation and the Host survives, repeat that check on the same Host using a valid replacement parent.
 - **Negative control:**
   - **Single fault:** ignore the committed tombstone at final presentation admission.
   - **At-risk precondition:** caller cancellation has committed. Parent, role, link, and queued native work remain live. Every other admission predicate passes at the final tombstone check.
@@ -369,7 +370,7 @@ native/FFI amendment precedes production calls.
 | AC-3/AC-4 | Windows UI automation over isolated file/directory/filter sentinels |
 | AC-5 | Real buttons, Enter/Escape/access keys, primitive return, native checkbox unchecked-to-checked and checked-to-unchecked, no-checkbox, invalid-label refusal; constant-false mutant must fail |
 | AC-6 | Existing WorkerLink stream over 8 KiB, mirror and listener-order witnesses |
-| AC-7 | Final presentation barrier released after observed tombstone |
+| AC-7 | Final presentation barrier released after observed tombstone; successful same-Host follow-up after queued parent retirement |
 | AC-8 | Visible panel, independently timestamped retirement, physical disappearance, and successful same-Host follow-up with the surviving link and parent or a valid newly admitted replacement link or parent, as applicable |
 | AC-9 | 257 real correlation cycles and healthy follow-up |
 | AC-10 | WebView2 callback-depth witness plus cancellation during real modal UI |
