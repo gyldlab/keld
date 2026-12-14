@@ -232,6 +232,35 @@ head before selecting any integration sequence.
   Confirm the actual required checks and owner coverage on the final immutable
   diff; this proposal grants no exception and changes no CI policy.
 
+### Published reconciliation checkpoint (2026-12-15)
+
+The preceding local checkpoint is historical. Current published staging
+[#1472](https://github.com/gyldlab/keld/pull/1472) is
+`906e05cabea57c4e3c8cd6f33bad66f083151e64`, compared with main
+`acd4f3e5ec31245a0225459bdd293b951d0438b3`. The complete 481-path census is
+recorded in [#1483](https://github.com/gyldlab/keld/pull/1483) at
+`dd29c041341aec957fcb0109a61bef6ac3e5a7fe`; the previous 451-path inventory
+remains historical evidence.
+
+The corrected document pins passed all 131 specification contract tests
+without a validator or baseline change. The Windows test-fixture correction
+retains the child-process deadline and refusal assertions; hosted Windows
+and Ubuntu TypeScript checks passed, as did CODEOWNERS/template checks.
+See the [staging qualification record](https://github.com/gyldlab/keld/pull/1472#issuecomment-7716913730).
+
+The integrated product branch now includes #1507
+`61db5235f5f96836f04ef938cc73a21029871d74` and #1510
+`981503ca5dc08e6dab99c1bf21f52e8b335c5d8a`. Their latest delta changes only
+standalone dependency lockfiles. The signed local development artifacts
+and native observations retain their actual build revision
+`61b953ae28eb49950ef95ff12e620287b8bd8c50`. They are not new signed artifacts
+at the lock-only head. The prior IPC timeout and unqualified application
+Send settlement remain open.
+
+These are evidence updates only. No independent owner decision, protected
+admission, final merge authorization, or production signing is established.
+The actual final required checks and review decisions remain authoritative.
+
 ### Historical review and evidence obligations
 
 
