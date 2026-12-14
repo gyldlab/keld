@@ -51,15 +51,16 @@ struct DesktopSnapshot {
     displays: Vec<DesktopFact>,// 1..=32, 32 KiB total encoded budget
     should_use_dark_colors: bool,
 }
-// APPEND to GH531 WindowEvent, after existing 0..6; discriminant is
-// chosen/pinned by the GH531 source owner, never guessed in this draft.
+// GH531 selected tag 7 for this variant; keep existing tags 0..6.
+// The payload limits remain proposals (Q-3).
 // WindowEvent::DesktopSnapshot { snapshot: DesktopSnapshot }
 ```
 
 There is **no new channel number**, no new role ID, no Host WINDOW grant and
 no change to GH-527 framing. GH-531 already owns the current codec and
-wire-golden-vector source; its owner appends the variant *only after both*
-GH481 approval and the amendment approval, re-running the hostile-frame,
+wire-golden-vector source. Before appending the variant, its owner must obtain
+GH481 approval and independent GH531 approval of the exact amendment.
+The owner must rerun the hostile-frame,
 drift, unknown-discriminant and complete record-order tests. A too-old host
 that cannot send a required desktop snapshot cannot report desktop-ready;
 it fails visibly instead of publishing empty data.
@@ -246,6 +247,6 @@ WindowId is used as replacement authorization.
 | Copy facts into `keld-native` under its planned `screen` module | **Reject as a second owner.** Native UI/thread/display lifetime stays with keld-wv/Host; a pure data conversion helper is permitted only with explicit ownership and no new window handles |
 | Hardcode primary Display or dark mode from environment | **Reject.** Physical multi-display/appearance and negative controls immediately refute a placeholder |
 | Add an unguarded shared `app.system.screen` authority | **Reject.** GH481 delivers passive facts only to already-admitted primary; no new manifest entry is required |
-| Extend existing `WindowEvent` with a global snapshot | **Propose, gated.** One event applier/subscription reused, but needs GH531 owner's explicit approval of the global-fact and ordered replay amendment |
+| Extend existing `WindowEvent` with a global snapshot | **Selected, implementation gated.** Q-1 records the tag and ordering decision. Reuse one subscription and applier. B-1 and B-4 remain open. |
 
 No performance/safety equivalence is inferred from mock state tests.

@@ -3,7 +3,8 @@
 Part of: [index](index.md)
 Owns: section 2
 
-Tracker context: Linear GH-481 is tracked under GitHub issue #517; KEL-102 is its reference.
+[GitHub #481](https://github.com/gyldlab/keld/issues/481) is the tracker of record under #517.
+KEL-102 is a Linear reference.
 
 ## 2. Spec refs
 
@@ -32,15 +33,20 @@ Tracker context: Linear GH-481 is tracked under GitHub issue #517; KEL-102 is it
   exact [`docs/api/screen.md`](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/screen.md),
   [`docs/api/native-theme.md`](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/native-theme.md)
   and [`docs/api/structures/display.md`](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/structures/display.md).
-- [GH477 test-only draft #1156](https://github.com/gyldlab/keld/pull/1156)
-  already has four GH481 **expected-fail**, macOS-only cells for the two getters,
-  `Display.workArea` as DIP Rectangle and dark-mode boolean (current head
-  `260974757fe92490d11bbcbf579901a263af32a4`), *not* KELD native
-  acceptance. GH-566 is the sole corpus manifest/parser/runner owner.
+- FACT: [GH477 PR #1156](https://github.com/gyldlab/keld/pull/1156) merged at
+  [`de768dee`](https://github.com/gyldlab/keld/commit/de768dee8c3a9ba512ee862fe1c409a41fac5a1f).
+  The [macOS corpus at the spec pin](https://github.com/gyldlab/keld/blob/ec29b7ce2b155a8c98f96036cbb9c54488b5c302/crates/keld-compat/fixtures/native-corpus/corpus.json#L178-L245)
+  marks four GH481 cells **expected-fail**: `getPrimaryDisplay()`,
+  `getAllDisplays()`, `Display.workArea` in DIP and `nativeTheme.shouldUseDarkColors`.
+  These cells do not prove native acceptance. GH-566 remains the sole corpus manifest/parser/runner owner.
 
 **Spec relationship:** This draft proposes extending the **same** GH-531 window
 EVENT vocabulary with *one new global desktop fact*; GH531 currently lists
 per-window event discriminants 0–6 and limits those to their owner generation.
-No production code may append discriminants or change the replay grammar until
-its exact owner approves the **narrow global-fact amendment**. Merely declaring
-GH481 approved without that independent GH531 composition review is not enough.
+The [GH531 owner decision](https://github.com/gyldlab/keld/issues/481#issuecomment-6959317402)
+selects tag 7 and snapshot-before-replay ordering. The later
+[GH446 decision](https://github.com/gyldlab/keld/issues/446#issuecomment-6962777320)
+sets the deadlines and assigns replay timeouts to GH527. The
+[GH446 clarification](https://github.com/gyldlab/keld/issues/446#issuecomment-7022543681)
+distinguishes replay expiry from HELLO rejection. These records do not authorize production changes.
+GH481 approval and independent GH531 review and approval of the exact amendment remain required.

@@ -3,7 +3,7 @@
 Status: draft
 Tracker: GH-481
 Owner: gyldlab/keld
-Updated: 2026-11-17
+Updated: 2026-12-14
 Pin: ec29b7ce2b155a8c98f96036cbb9c54488b5c302
 
 ## 1. Goal & non-goals
