@@ -25,9 +25,10 @@ Tracker context: GH-564 is tracked under #517; KEL-80 is its reference.
   `docs/specs/gh478-guarded-macos-dialog-broker/index.md`. One `dialog` grant
   through canonical keld-guard and one append-only GH508 channel table;
   no speculative numeric channel ID in this specification.
-- GH532/GH566 single conformance owner; [GH477 first expected-fail
-  cell](https://github.com/gyldlab/keld/pull/1156) is draft, hosted
-  **22/22 successful at `be42686e`**, not merged and not an implemented API.
+- GH532/GH566 single conformance owner. FACT: [GH477's first expected-fail
+  cell](https://github.com/gyldlab/keld/pull/1156) merged in
+  `crates/keld-compat/fixtures/native-corpus/corpus.json:26-39@de768dee8c3a9ba512ee862fe1c409a41fac5a1f`.
+  The `dialog.show-message-box-sync.clicked-index` baseline does not prove native support.
 - Pinned Electron **v44.4.5** tag commit
   `694f45852a0f1726cd23bfd379854de489cccb65`,
   [`docs/api/dialog.md`](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md),
@@ -229,7 +230,7 @@ The migration maps legacy S1–S13 to AC-1–AC-13 one-to-one. The acceptance me
 ### AC-10: S10 — exact draw.io integration
 
 - **Given:** The pinned unmodified draw.io main and renderer run under explicit legacy compatibility.
-- **When:** The unmodified draw.io dirty-close, Save or Discard flow runs.
+- **When:** The user chooses Cancel, Save or Discard in the unmodified draw.io dirty-close flow.
 - **Then:** On real Mac under explicit legacy,
   loading the pinned unmodified draw.io main and renderer yields:
 
@@ -247,15 +248,21 @@ The migration maps legacy S1–S13 to AC-1–AC-13 one-to-one. The acceptance me
      disk in native Mac acceptance; failed/canceled Save retains the dirty
      window and original unsaved content. Never substitute the app's boolean
      for a persistent-content receipt.
-  5. Discard returns index 2; application draft deletion is an independent
-     contract. A cross-window global `draftRemoved` acknowledgement is a
+  5. Discard returns index 2. With a draft path, draw.io awaits `deleteFile(data.draftPath)`.
+     Otherwise it waits for `draftRemoved` and validates the sender.
+     In each case, only then does draw.io call `mainWindow.destroy()`.
+     Observe exactly one `closed` event for that window and confirm its native window is gone.
+     Application draft deletion is an independent contract.
+     A cross-window global `draftRemoved` acknowledgement is a
      **pinned draw.io application-protocol defect hypothesis**, not
      permission for KELD to cross-bind Host WindowRefs or to claim durable
      draft deletion without a receipt.
 - **Negative control:**
-  - **Single fault:** Treat the app ACK as disk proof, omit immediate preventDefault, cross-bind stale Save or skip the independent file read
-  - **At-risk precondition:** The pinned unmodified draw.io main and renderer run under explicit legacy compatibility.
-  - **Expected RED:** fail
+  - **Single fault:** Suppress `mainWindow.destroy()` on the Discard branch under test.
+  - **At-risk precondition:** The user chose Discard and that branch completed its draft step.
+  - **Expected RED:** Index 2 still returns, but the same window remains open and no `closed` event arrives.
+- **Separate controls:** Omit immediate `preventDefault`, cross-bind stale Save or substitute the app ACK for the independent file read.
+  Each fault must fail its own assertion.
 
 ### AC-11: S11 — conformance lifecycle
 

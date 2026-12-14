@@ -17,8 +17,8 @@ After both required spec approvals, implementation belongs **only** in:
   not exist on the reviewed repo head. GH564 later consumes that
   broker and its approved Core/WV native ownership/permission seam,
   rather than treating an unimplemented file as a ready dependency.
-- GH477's `electron-native-v1` mapped cell and test when it is approved/
-  landed, with the implementing-ticket flip in the same source change.
+- GH477's existing `electron-native-v1` cell and mapped test. Flip only the
+  synchronous cell in the implementing change after real Mac proof.
 
 MUST NOT modify `packages/@keld/kipc/src/transport.ts`, GH527 or GH531
 specs, `crates/keld-core/src/app_session.rs` under GH824/#834 or GH449
@@ -41,7 +41,8 @@ same-link cancellation and shared interaction/cleanup clocks.
 
 - **Blocked by:** B-7
 
-The draft #1156 cell must remain expected-fail before implementation; do not add a duplicate parser/denominator or re-pin the 44.3.0 lifecycle.
+Keep the merged #1156 cell `dialog.show-message-box-sync.clicked-index` expected-fail before implementation.
+Do not duplicate the parser or denominator. Keep the 44.3.0 lifecycle pin unchanged.
 
 ### T-3: Add private connected-link sync access to the existing singleton/WorkerLink
 
@@ -92,7 +93,7 @@ when only T-3 or T-4 has a passing mock.
 | AC-6 | exact guard denial, native panel creation census zero | Remove guard before UI and denial/no-panel fails |
 | AC-7 | Kill authenticated role while real alert outstanding, panel reaped and next call works; old generation Cancel cannot close successor's panel | Drop native cancellation; typed wake still occurs but native census fails |
 | AC-9 | real clicked Cancel=1 while wrong terminal outcome is error | Treat kernel/role failure as ESC press; distinguishable witness fails |
-| AC-10 | Unmodified draw.io dirty text survives Cancel/failed Save; correlate app Save-success ACK to destruction, then independently reopen the saved file and compare modified bytes | Treat the app ACK as disk proof, omit immediate preventDefault, cross-bind stale Save or skip the independent file read: fail |
+| AC-10 | Cancel/failed Save retain dirty bytes. Correlate Save-success ACK to destruction. Independently reopen and compare saved bytes. On both Discard paths verify one `closed` and native removal for the same window after its draft step. | Skip Discard destruction: index 2 alone fails. Separately omit the veto, cross-bind stale Save or use the ACK as disk proof. |
 | AC-11 | GH566 corpus flips only on real Mac pass, frozen lifecycle unchanged | Remove mapped test/keep implementing ticket after pass; validator fails |
 | AC-12 | exact existing Host/Guardian/link limits, no global buffer growth | Inflate existing deadlines/add second link; contract and resource diff fail |
 | AC-13 | Verify current Ready/grant/parent **before** triggering dirty-close, then force an after-flag dialog error: dirty window/bytes survive, repeat Close's known blocked state is recorded as unsupported | Pretend the failed dialog clicked Cancel or score a later close as working without the source-exact recovery adapter: negative fails |
