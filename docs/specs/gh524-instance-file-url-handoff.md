@@ -77,8 +77,10 @@ Check a distinct retirement case under AC-6. Do not promise delivery for an unco
 Require successful file delivery after launch callbacks finish and before public ready.
 Run the same completion-order positive and negative checks separately through actual native URL admission.
 Retain the listener-registration requirement for both inputs.
-Under the approved Q-3 scope, separately supply a valid, within-budget file input and URL input through the OS before the app registers the respective listener.
-For each, require exactly one matching callback with the expected payload after will-finish-launching callbacks finish and before public ready.
+Under approved Q-3 scope, start each cold launch with the app stopped.
+Use a valid, within-budget OS file input to trigger one launch and a URL input to trigger the other.
+Require exactly one matching callback with the expected payload after will-finish-launching callbacks finish and before public ready.
+Keep separate pre-listener ordering controls for both inputs.
 Qualify ordinary native inputs for declared and undeclared applications under Q-3. Include the approved post-release application scope.
 Retain all applicable input admission, permission and retirement requirements.
 Check native file and URL overflow separately before public ready. Require whole-intent refusal at the approved admission bound.
@@ -103,10 +105,11 @@ Qualify each callback and its payload separately from startup delivery. Until th
 - **Given:** A handoff exceeds the approved record or byte budget. The budget includes queued and in-flight records.
 - **When:** The losing instance requests admission.
 - **Then:** Its lock verdict stays false, the primary emits no matching second-instance callback (partial or complete) for the refused handoff, and the refusal is diagnosed.
-- **Negative control:** Account for only one payload field when checking the budget.
+- **Negative control:** Omit the additionalData charge when checking the byte budget.
 - **Single fault:** Exclude additionalData from the aggregate admission calculation.
-- **At-risk precondition:** The complete encoded record exceeds the cap while one field fits.
-- **Expected RED:** Admission exceeds the cap or a matching callback is emitted for the refused handoff.
+- **At-risk precondition:** All other admission limits pass. The full charge exceeds the remaining byte budget.
+  The charge without additionalData fits within that budget.
+- **Expected RED:** Admission accepts a record that exceeds the byte budget.
 
 Also mutate prefix enqueue before full validation. The atomic-admission assertion must fail independently.
 
@@ -321,7 +324,8 @@ Do not insert a test-only sender wait for admission. Observe exactly one matchin
 Keep the existing acknowledgement timing, unconfirmed admission and replay rules unchanged.
 Record qualification against the complete applicable GH446 readiness contract.
 Record Host Ready independently. Observe will-finish-launching completion, startup native callbacks, public ready, then second-instance.
-Apply AC-2 completion-order acceptance independently to file and URL delivery, including separate OS inputs before listener registration under approved Q-3 scope.
+Apply AC-2 completion-order acceptance independently to file and URL delivery.
+Under approved Q-3 scope, qualify a separate OS-triggered cold launch for each input.
 Qualify the approved native-input scope and default-action disposition independently of instance handoff.
 Keep the record within the existing budget until its approved disposition. Qualify unconfirmed admission separately.
 
