@@ -152,8 +152,9 @@ commissioning; those remain separate T-81/AC-66 gates.
 | R3 / AC-68 | Old U1 signer unavailable. Valid signed recovery-only Host/directive, fresh consent, new root and U2 complete loss-only recovery | Missing independent recovery authority refuses before trust commit. A normal transition without U1 signature refuses under AC-61. Single-field repository-policy mutations refuse. Check current, provenance, and epoch before and after |
 
 For R2, prove every planned path absent before sealing. Exclude existing
-shared blobs. Cut after prepared-journal and pointer readback, before the
-first preparation blob, during each blob write, before successor
+shared blobs. Cut after journal readback but before pointer publication. Expire the directive. Require D-65 no-effect abort, terminal readback and fresh authorization for retry.
+Repeat after terminal readback. An unexpected object or changed binding MUST halt. Prove no pointer or intent creation, deletion or trust effect.
+For the pointer-present case, cut after pointer readback, before the first preparation blob, during each blob write, before successor
 publication and before current replacement. For present canonical
 objects, distinguish exact bytes, partial/corrupt bytes, and foreign or
 unprotected objects. Exact and partial planned objects permit bounded
