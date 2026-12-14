@@ -640,6 +640,50 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
         print(f"Native {sys.platform}: full 13 vs ordinary 7 + slices {sizes}; "
               "exact fresh union; 2 distinct ignored cases; no reuse")
 
+    def test_fresh_comparison_cli_executes_both_ordinary_scopes(self):
+        qualifier = WRAPPER.with_name("ci_validation_qualify.py")
+        destination = self.root / "target" / "fresh-comparison"
+        self.command(sys.executable, "-B", str(qualifier), "fresh-target",
+                     "--package", "tia-native-fixture", "--test", "basic",
+                     "--output", str(destination))
+        full = self.receipt(destination / "full")
+        target = self.receipt(destination / "target")
+        self.assertEqual(self.passed(full), {"tests::" + name for name in EXPECTED} | {"integration"})
+        self.assertEqual(self.passed(target), {"integration"})
+        self.assertEqual(full["outcomes"]["counts"]["ignored"], 1)
+        self.assertEqual(full["invocation"]["candidate"], target["invocation"]["candidate"])
+        self.assertEqual(full["invocation"]["candidate"]["commit"],
+                         self.command("git", "rev-parse", "HEAD").stdout.strip())
+        self.assertFalse(full["invocation"]["candidate"]["dirty"])
+        report = json.loads((destination / "qualification.json").read_text(encoding="utf-8"))
+        self.assertTrue(report["matched"])
+        self.assertEqual(report["candidate"], full["invocation"]["candidate"])
+        self.assertEqual(report["counts"], {"full_passed": 7, "target_passed": 1,
+                                            "outside_target": 6, "target_ignored": 0})
+        self.assertFalse(report["required_check_authority"])
+        self.assertFalse(report["reuse"]["admissible"])
+        self.assertEqual(self.command("git", "status", "--porcelain").stdout, "")
+
+    def test_fresh_comparison_cli_preserves_ordinary_full_failure(self):
+        qualifier = WRAPPER.with_name("ci_validation_qualify.py")
+        destination = self.root / "target" / "failed-comparison"
+        # An ordinary failing arithmetic assertion in this private fixture is
+        # sufficient to show that the second execution cannot replace the first.
+        self.write("tests/basic.rs", "#[test]\nfn integration() { assert_eq!(8 + 8, 15); }\n")
+        self.command("git", "add", "tests/basic.rs")
+        self.command("git", "commit", "-qm", "ordinary failing fixture")
+        result = self.command(sys.executable, "-B", str(qualifier), "fresh-target",
+                              "--package", "tia-native-fixture", "--test", "basic",
+                              "--output", str(destination), check=False)
+        failure = json.loads((destination / "full" / "failure.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, native_runner.process_status(failure["native_exit_code"]))
+        self.assertEqual(failure["phase"], "execution")
+        self.assertTrue(failure["execution_started"])
+        self.assertFalse((destination / "target").exists())
+        self.assertFalse((destination / "qualification.json").exists())
+        self.assertEqual(self.command("git", "status", "--porcelain").stdout, "")
+
     def test_changed_ordinary_target_matches_fresh_full_execution(self):
         # This is a measurement of an independently specified ordinary fixture.
         # Neither the old receipt nor the narrow run replaces a full run.

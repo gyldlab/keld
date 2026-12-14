@@ -50,6 +50,9 @@ class QualificationTests(unittest.TestCase):
         (self.root / "README.md").write_text(content, encoding="utf-8")
         self.git("add", "README.md")
         self.git("commit", "-qm", content)
+        return self.current_identity()
+
+    def current_identity(self):
         return {"commit": self.git("rev-parse", "HEAD"),
                 "committed_tree": self.git("rev-parse", "HEAD^{tree}"), "dirty": False}
 
@@ -501,6 +504,251 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(result["changed_tracked_paths"], ["README.md"])
         self.assertIn("candidate", result["observed_differences"])
         self.assertEqual(result["reuse"]["decision"], "fresh-required")
+
+    def test_distinct_commit_with_identical_tree_remains_advisory(self):
+        earlier = self.bundle("earlier-identical", lib=True)
+        self.git("commit", "--allow-empty", "-qm", "review metadata only")
+        identity = self.current_identity()
+        self.assertNotEqual(identity["commit"], self.identity["commit"])
+        self.assertEqual(identity["committed_tree"], self.identity["committed_tree"])
+        later = self.bundle("later-identical", lib=True, identity=identity)
+        comparison = qualify.input_comparison(self.root, earlier, later)
+        self.assertEqual(comparison["changed_tracked_paths"], [])
+        self.assertEqual(comparison["observed_differences"], ["candidate"])
+        self.assertEqual(comparison["reuse"]["decision"], "fresh-required")
+        self.assertFalse(comparison["required_check_authority"])
+
+    def test_consecutive_review_fixes_compare_actual_pair_of_trees(self):
+        first = self.bundle("before-review", lib=True)
+        second = self.bundle("first-fix", lib=True, identity=self.commit("review fix"))
+        (self.root / "notes.txt").write_text("second review fix", encoding="utf-8")
+        self.git("add", "notes.txt")
+        self.git("commit", "-qm", "second review fix")
+        third_identity = self.current_identity()
+        third = self.bundle("second-fix", lib=True, identity=third_identity)
+        for earlier, later, expected in ((first, second, ["README.md"]),
+                (second, third, ["notes.txt"]), (first, third, ["README.md", "notes.txt"])):
+            with self.subTest(expected=expected):
+                result = qualify.input_comparison(self.root, earlier, later)
+                self.assertEqual(result["changed_tracked_paths"], expected)
+                self.assertEqual(result["reuse"]["decision"], "fresh-required")
+                self.assertFalse(result["required_check_authority"])
+
+    def test_input_sequence_observes_each_supplied_revision_once(self):
+        first = self.bundle("sequence-first", lib=True)
+        second = self.bundle("sequence-second", lib=True, identity=self.commit("ordinary fix"))
+        self.git("commit", "--allow-empty", "-qm", "metadata refresh")
+        third = self.bundle("sequence-third", lib=True, identity=self.current_identity())
+        directories = [first, second, third]
+        expected = [qualify.input_comparison(self.root, a, b)
+                    for a, b in zip(directories, directories[1:])]
+        with mock.patch.object(qualify, "observation", wraps=qualify.observation) as observe:
+            result = qualify.input_sequence(self.root, directories)
+        self.assertEqual(result["role"], "fresh-input-sequence")
+        self.assertEqual(result["observation_count"], 3)
+        self.assertEqual(result["comparisons"], expected)
+        self.assertEqual(observe.call_args_list,
+                         [mock.call(self.root, directory.resolve()) for directory in directories])
+        self.assertEqual(result["reuse"], {"admissible": False, "decision": "fresh-required"})
+        self.assertFalse(result["required_check_authority"])
+
+    def test_input_sequence_cli_rejects_incomplete_last_observation(self):
+        first = self.bundle("sequence-cli-first", lib=True)
+        second = self.bundle("sequence-cli-second", lib=True, identity=self.commit("ordinary fix"))
+        third = self.bundle("sequence-cli-third", lib=True)
+        cli = [sys.executable, "-B", str(Path(qualify.__file__).resolve()), "inputs"]
+        args = [str(first), str(second), str(third)]
+        result = subprocess.run([*cli, *args], cwd=self.root, capture_output=True,
+                                text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         qualify.input_sequence(self.root, [first, second, third]))
+        (third / "receipt.json").unlink()  # only the isolated fixture receipt
+        result = subprocess.run([*cli, *args], cwd=self.root, capture_output=True,
+                                text=True, timeout=30)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("no qualification report", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_input_sequence_refuses_failed_middle_observation_before_comparison(self):
+        first = self.bundle("sequence-pass-first", lib=True)
+        middle = self.bundle("sequence-failed-middle", lib=True, identity=self.commit("ordinary fix"))
+        last = self.bundle("sequence-pass-last", lib=True, identity=self.commit("follow-up fix"))
+        path = middle / "receipt.json"
+        receipt = qualify.read_json(path)
+        receipt["native_exit_code"] = 100
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        with mock.patch.object(qualify, "_compare_observations",
+                               wraps=qualify._compare_observations) as compare:
+            with self.assertRaisesRegex(ValueError, "incomplete fresh invocation"):
+                qualify.input_sequence(self.root, [first, middle, last])
+        compare.assert_not_called()
+
+    def test_input_sequence_requires_distinct_directories_and_three_observations(self):
+        first = self.bundle("sequence-unique-first", lib=True)
+        second = self.bundle("sequence-unique-second", lib=True)
+        with self.assertRaisesRegex(ValueError, "at least three"):
+            qualify.input_sequence(self.root, [first, second])
+        with self.assertRaisesRegex(ValueError, "distinct observation directories"):
+            qualify.input_sequence(self.root, [first, second, first / "."])
+        cli = [sys.executable, "-B", str(Path(qualify.__file__).resolve()), "target",
+               str(first), str(second), str(first)]
+        result = subprocess.run(cli, cwd=self.root, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("exactly two observations", result.stderr)
+
+    def test_fresh_product_pair_runs_full_then_target_and_writes_comparison(self):
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-pair-") as temporary:
+            output = Path(temporary) / "comparison"
+            identity = native.candidate(self.root)
+            def run_fixture(root, selection, **kwargs):
+                self.assertEqual(root, self.root.resolve())
+                self.assertTrue(kwargs["serial"])
+                self.assertFalse(kwargs["xvfb"])
+                self.assertTrue(kwargs["record_build_inputs"])
+                self.assertEqual(kwargs["expected_identity"], identity)
+                self.bundle(kwargs["output"], lib=(selection[-1] == "--lib"),
+                            serial=True, identity=identity)
+                return 0
+            with mock.patch.object(native, "run", side_effect=run_fixture) as run:
+                self.assertEqual(qualify.run_fresh_target(self.root, "fixture", None, output), 0)
+            self.assertEqual([call.args[1] for call in run.call_args_list],
+                             [["--locked", "-p", "fixture"],
+                              ["--locked", "-p", "fixture", "--lib"]])
+            report = qualify.read_json(output / "qualification.json")
+            self.assertEqual(report["counts"], {"full_passed": 2, "target_passed": 1,
+                                                "outside_target": 1, "target_ignored": 0})
+            self.assertFalse(report["required_check_authority"])
+            self.assertFalse(report["reuse"]["admissible"])
+
+    def test_fresh_product_cli_uses_xvfb_for_both_scopes(self):
+        for platform, package, xvfb in (
+            ("linux", "keld-host", True), ("linux", "fixture", False),
+            ("darwin", "keld-host", False), ("win32", "keld-host", False),
+        ):
+            with self.subTest(platform=platform, package=package), tempfile.TemporaryDirectory() as temporary:
+                output = Path(temporary) / "comparison"
+                argv = ["ci-validation-qualify", "fresh-target", "--package", package,
+                        "--lib", "--output", str(output)]
+                report = {"candidate": native.candidate(self.root), "role": "fresh-target-parity",
+                          "counts": {}, "seconds": {}}
+                with (mock.patch.object(sys, "argv", argv),
+                      mock.patch.object(sys, "platform", platform),
+                      mock.patch.object(Path, "cwd", return_value=self.root),
+                      mock.patch.object(native, "run", return_value=0) as run,
+                      mock.patch.object(qualify, "target_parity", return_value=report)):
+                    self.assertEqual(qualify.main(), 0)
+                self.assertEqual([call.args[1] for call in run.call_args_list],
+                                 [["--locked", "-p", package],
+                                  ["--locked", "-p", package, "--lib"]])
+                self.assertEqual([call.kwargs.get("xvfb", False) for call in run.call_args_list],
+                                 [xvfb, xvfb], "both legs must use the ordinary display policy")
+
+    def test_fresh_product_pair_preserves_native_failure_without_report(self):
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-failure-") as temporary:
+            for label, statuses in (("full-failure", [17]), ("target-failure", [0, 23])):
+                output = Path(temporary) / label
+                with self.subTest(label=label), mock.patch.object(native, "run", side_effect=statuses) as run:
+                    self.assertEqual(qualify.run_fresh_target(self.root, "fixture", "extra", output),
+                                     statuses[-1])
+                    self.assertEqual(run.call_count, len(statuses))
+                    self.assertFalse((output / "qualification.json").exists())
+
+    def test_fresh_product_pair_requires_new_complete_reports(self):
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-missing-") as temporary:
+            output = Path(temporary) / "comparison"
+            with mock.patch.object(native, "run", return_value=0) as run:
+                with self.assertRaises(FileNotFoundError):
+                    qualify.run_fresh_target(self.root, "fixture", "extra", output)
+                self.assertEqual(run.call_count, 2)
+                self.assertFalse((output / "qualification.json").exists())
+                with self.assertRaises(FileExistsError):
+                    qualify.run_fresh_target(self.root, "fixture", "extra", output)
+                self.assertEqual(run.call_count, 2)
+
+    def test_fresh_product_cli_rejects_invalid_scope_before_execution(self):
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-cli-") as temporary:
+            output = Path(temporary) / "comparison"
+            result = subprocess.run([sys.executable, "-B", str(Path(qualify.__file__).resolve()),
+                                     "fresh-target", "--package", "bad name", "--test", "extra",
+                                     "--output", str(output)], cwd=self.root, capture_output=True,
+                                    text=True, timeout=30)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("unambiguous package and target", result.stderr)
+            self.assertFalse(output.exists())
+
+    def test_base_synchronization_observes_new_merged_content(self):
+        self.git("branch", "fixture-base")
+        self.git("checkout", "-qb", "fixture-pr")
+        earlier = self.bundle("before-sync", lib=True, identity=self.commit("PR change"))
+        self.git("checkout", "-q", "fixture-base")
+        (self.root / "base-note.txt").write_text("new base content", encoding="utf-8")
+        self.git("add", "base-note.txt")
+        self.git("commit", "-qm", "base change")
+        self.git("checkout", "-q", "fixture-pr")
+        self.git("merge", "--no-ff", "-qm", "synchronize", "fixture-base")
+        later_identity = self.current_identity()
+        later = self.bundle("after-sync", lib=True, identity=later_identity)
+        comparison = qualify.input_comparison(self.root, earlier, later)
+        self.assertEqual(comparison["changed_tracked_paths"], ["base-note.txt"])
+        self.assertIn("candidate", comparison["observed_differences"])
+        self.assertEqual(comparison["reuse"]["decision"], "fresh-required")
+
+    def test_stacked_pr_rebase_compares_only_new_base_content(self):
+        self.git("branch", "fixture-base")
+        self.git("checkout", "-qb", "fixture-lower")
+        self.commit("lower PR change")
+        self.git("checkout", "-qb", "fixture-upper")
+        (self.root / "upper.txt").write_text("upper PR change", encoding="utf-8")
+        self.git("add", "upper.txt")
+        self.git("commit", "-qm", "upper PR change")
+        earlier_identity = self.current_identity()
+        earlier = self.bundle("before-rebase", lib=True, identity=earlier_identity)
+        self.git("checkout", "-q", "fixture-base")
+        self.git("merge", "--ff-only", "fixture-lower")
+        (self.root / "base-note.txt").write_text("new base content", encoding="utf-8")
+        self.git("add", "base-note.txt")
+        self.git("commit", "-qm", "independent base change")
+        self.git("checkout", "-q", "fixture-upper")
+        self.git("rebase", "fixture-base")
+        later_identity = self.current_identity()
+        self.assertNotEqual(earlier_identity["commit"], later_identity["commit"])
+        later = self.bundle("after-rebase", lib=True, identity=later_identity)
+        comparison = qualify.input_comparison(self.root, earlier, later)
+        self.assertEqual(comparison["changed_tracked_paths"], ["base-note.txt"])
+        self.assertIn("candidate", comparison["observed_differences"])
+        self.assertEqual(comparison["reuse"]["decision"], "fresh-required")
+        self.assertFalse(comparison["required_check_authority"])
+
+    def test_failed_or_incomplete_execution_is_not_a_completed_comparison(self):
+        later = self.bundle("completed-comparison", lib=True)
+        failed = self.bundle("failed-comparison", lib=True)
+        path = failed / "receipt.json"
+        value = qualify.read_json(path)
+        value["native_exit_code"] = 100
+        path.write_text(json.dumps(value), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "incomplete fresh invocation"):
+            qualify.input_comparison(self.root, failed, later)
+        # An interrupted execution can leave discovery data without a completed receipt.
+        incomplete = self.root / "incomplete-comparison"
+        incomplete.mkdir()
+        (incomplete / "inventory.json").write_bytes((later / "inventory.json").read_bytes())
+        with self.assertRaises(FileNotFoundError):
+            qualify.input_comparison(self.root, incomplete, later)
+
+    def test_inventory_and_platform_differences_are_observed_without_tree_change(self):
+        earlier = self.bundle("before-drift", lib=True)
+        changed_case = self.bundle("changed-case", lib=True, case="gamma")
+        changed_platform = self.bundle("changed-platform", lib=True, platform="macos")
+        for later, field in ((changed_case, "inventory"), (changed_platform, "context")):
+            with self.subTest(field=field):
+                comparison = qualify.input_comparison(self.root, earlier, later)
+                self.assertEqual(comparison["changed_tracked_paths"], [])
+                self.assertIn(field, comparison["observed_differences"])
+                self.assertEqual(comparison["reuse"]["decision"], "fresh-required")
+                self.assertFalse(comparison["required_check_authority"])
 
     def test_saved_compiler_comparison_requires_path_digest_map(self):
         first = self.bundle("first-map", lib=True)
