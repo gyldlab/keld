@@ -1645,31 +1645,16 @@ fn held_recorder_capture_path_replacement_is_observed_as_object_mismatch() {
     );
     let replacement_path = replaced.path.as_ref().expect("replacement path metadata");
     assert_eq!(replacement_path.len(), 0);
-    let mut gate = child
-        .child
-        .as_mut()
-        .expect("owned held recorder")
-        .stdin
-        .take()
-        .expect("owned release pipe");
-    writeln!(gate, "RECORD").expect("release held recorder after identity proof");
-    drop(gate);
+    // Probe the missing marker while the recorder is still held, with an
+    // already-expired cutoff. This spends no additional wait budget.
     let error = child
-        .wait_for_stdout_marker("KELD669_OBJECT_ABSENT", deadline)
-        .expect_err("the released recorder cannot report through its empty replacement path");
-    let exited = error.contains("exited before marker `KELD669_OBJECT_ABSENT`");
-    let expired =
-        error.contains("recorder marker `KELD669_OBJECT_ABSENT` not observed before cutoff");
-    assert!(exited || expired, "{error}");
-    if exited {
-        assert!(error.contains("last_try_wait=Some(Ok(Some("), "{error}");
-    } else {
-        assert!(
-            error.contains("last_try_wait=Some(Ok(None))")
-                || error.contains("last_try_wait=Some(Ok(Some("),
-            "{error}"
-        );
-    }
+        .wait_for_stdout_marker("KELD669_OBJECT_ABSENT", Instant::now())
+        .expect_err("the held recorder cannot report through its empty replacement path");
+    assert!(
+        error.contains("recorder marker `KELD669_OBJECT_ABSENT` not observed before cutoff"),
+        "{error}"
+    );
+    assert!(error.contains("last_try_wait=Some(Ok(None))"), "{error}");
     let observer = format!(
         "observation pid={} program=\"/bin/sh\" cwd=None spawn_duration=",
         child.pid
@@ -1696,6 +1681,15 @@ fn held_recorder_capture_path_replacement_is_observed_as_object_mismatch() {
         "same_object=Some(false)] stderr_capture=[",
     ];
     assert!(fields.iter().all(|field| error.contains(*field)), "{error}");
+    let mut gate = child
+        .child
+        .as_mut()
+        .expect("owned held recorder")
+        .stdin
+        .take()
+        .expect("owned release pipe");
+    writeln!(gate, "RECORD").expect("release held recorder after identity proof");
+    drop(gate);
     let output = child
         .wait_for_output_until(deadline)
         .expect("bounded recorder exit");
