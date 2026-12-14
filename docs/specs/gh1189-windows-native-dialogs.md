@@ -138,6 +138,7 @@ An app patch must appear in that artifact record.
 - **Then:** the native panel closes within the applicable D-5 cleanup bound.
   Its callback cannot later publish a successful result.
   After cancellation with the link and parent generation still live, observe a second native dialog open for that link and parent, select a known item, and verify that the second call receives that exact selection.
+  If the Host survives but the original caller link or parent is retired, verify that the next valid dialog succeeds on the same Host using a valid newly admitted replacement caller link or parent, as applicable.
 - **Negative control:**
   - **Single fault:** acknowledge cancellation without issuing native dismissal.
   - **At-risk precondition:** the panel remains visible after the cancellation receipt.
@@ -369,7 +370,7 @@ native/FFI amendment precedes production calls.
 | AC-5 | Real buttons, Enter/Escape/access keys, primitive return, native checkbox unchecked-to-checked and checked-to-unchecked, no-checkbox, invalid-label refusal; constant-false mutant must fail |
 | AC-6 | Existing WorkerLink stream over 8 KiB, mirror and listener-order witnesses |
 | AC-7 | Final presentation barrier released after observed tombstone |
-| AC-8 | Visible panel, independently timestamped retirement, physical disappearance |
+| AC-8 | Visible panel, independently timestamped retirement, physical disappearance, and successful same-Host follow-up with the surviving link and parent or a valid newly admitted replacement link or parent, as applicable |
 | AC-9 | 257 real correlation cycles and healthy follow-up |
 | AC-10 | WebView2 callback-depth witness plus cancellation during real modal UI |
 | AC-11 | Native path fixtures through Host validation and actual SDK decoding |
