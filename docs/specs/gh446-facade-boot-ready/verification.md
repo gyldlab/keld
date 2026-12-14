@@ -6,25 +6,38 @@ Owns: Test mapping, regression situations, platform acceptance and performance i
 
 ### Test mapping
 
-- **AC-1, AC-2:** `schema_two_declares_no_initial_window`, `schema_two_rejects_renderer_and_unknown_fields`, `schema_one_still_requires_renderer`; unit (keld-core)
-  Anti-flake: pure parse
+- **AC-1, AC-2:** Reuse `approved_schema_two_facade_boot_accepts_no_renderer`,
+  `facade_stage_host_preflight_requires_no_renderer_file`,
+  `schema_two_strictly_rejects_renderer_auth_profile_unknown_and_duplicate_fields`
+  and `schema_one_still_requires_renderer` (keld-core). Test non-null and null
+  renderer values independently. Each must return `KELD-CORE-035`. Retain the
+  valid no-renderer control. Anti-flake: pure parse and private temp stage.
 - **AC-3:** `initial_window_none_stages_schema_two_without_renderer`, `initial_window_none_with_renderer_is_a_staging_error`; unit (keld-cli);
   `stage_is_random_owner_private_new_inode_and_byte_consistent` unchanged Anti-flake: temp dirs
 - **AC-4, AC-7:** `schema_two_ready_precedes_every_window_and_quit_is_ordered`; real macOS no-flag integration with the dedicated process-wide application-window
   observer and its hidden/untitled/different-title controls. `init_arm_alone_emits_host_initialized` (including pre-Init Opened) and
   `init_disarms_the_milestone_deadline`; keld-wv unit Anti-flake: native observation fenced at READY; unavailable is not zero; past Instant and
   constructed events; allocation-history control for any never-allocated claim
-- **AC-5, AC-6:** `schema_two_ready_waits_for_host_initialized`, `foreign_or_repeated_ready_trigger_is_fatal`; keld-core router unit Anti-flake: echo-fence
-  ordering, bounded by frames, not time
+- **AC-5:** `schema_two_ready_waits_for_host_initialized`; keld-core router unit.
+  Anti-flake: echo-fence ordering, bounded by frames, not time.
+- **AC-6:** Reuse `facade_and_renderer_ready_milestones_cannot_cross_or_repeat`
+  and the router observation. Use separate fresh fixtures for foreign-first and
+  duplicate-valid triggers, in both boot kinds. Check the existing
+  `KELD-CORE-044`, the acceptance state, Ready count and recovery admission.
+  Mutate the boot-kind and once-only checks independently. Anti-flake: no timing.
 - **AC-8:** `schema_two_successor_reads_ready_once_and_host_creates_no_window`; macOS recovery integration Anti-flake: existing recovery support; fence after
   `READY`
-- **AC-9:** cell `app.ready.recovered-generation` remains `unknown` and uncited under
-  GH-532 rule 6; no current today-test proves supervised main-process recovery. The
-  separate `app.ready.api-first-late-listener` today-test in `app-surface.test.ts`
-  protects only no-replay behavior for a listener registered after Host Ready; its NC
-  replays Ready to that late listener and expects `lateListener=0`. Eligible-survivor
-  adoption is tested separately by AC-19 / GH-531 criterion 46. Anti-flake: gh566
-  admission; observer child process, explicit listener-order markers, no timing
+- **AC-9:** Reuse the GH-532 rule 6 oracles `uncited_cells_are_unknown` and
+  `records_v1_agree_with_their_cell_and_platforms` in keld-compat's corpus registry.
+  Exercise the uncited `app.ready.recovered-generation` cell: reject a pass verdict
+  and, separately, a pass record for an otherwise valid unknown manifest.
+  The unknown/unknown control passes. No today-test proves supervised recovery.
+  Anti-flake: deterministic manifest and record validation.
+- **Separate late-listener regression:** `app.ready.api-first-late-listener`
+  in `app-surface.test.ts` checks `lateListener=0` after Host Ready.
+  Replaying cached Ready must fail that test, not the AC-9 evidence check.
+  Anti-flake: observer child process and explicit listener-order markers.
+  Adoption remains AC-19 / GH-531 criterion 46.
 - **AC-10:** the named existing tests; `lifecycle_corpus_rust_oracles_execute` Anti-flake: unchanged
 - **AC-11:** `schema_two_descriptor_is_refused_before_any_application_resource`; Linux and Windows no-flag integration (CI) Anti-flake: resource census like
   `windows_pre_ready_crash_denies_successor_before_provisioning`

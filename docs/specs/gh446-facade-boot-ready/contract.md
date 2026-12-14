@@ -52,11 +52,12 @@ The names below are proposed.
 ### AC-1: Schema 2 parses
 - **Given:** A valid schema-2 descriptor with `schema`, `name`, `entry` and `permissions`.
 - **When:** The host parses it.
-- **Then:** The parsed initial window is `InitialWindow::None`.
-- **Negative control:** Add a forbidden `renderer` key, including `null`, to the valid descriptor.
-  - **Single fault:** Add only `renderer: null`.
-  - **At-risk precondition:** The schema-2 parser accepts a closed descriptor.
-  - **Expected RED:** The parser accepts the forbidden key instead of returning `KELD-CORE-035`.
+- **Then:** The parsed initial window is `InitialWindow::None`. Independently test both
+  `renderer: "index.html"` and `renderer: null`. Each descriptor must return `KELD-CORE-035`.
+- **Negative control:** Relax the schema-2 parser to accept the forbidden `renderer` key.
+  - **Single fault:** Permit the key in schema 2, including a null value.
+  - **At-risk precondition:** Each rejection fixture differs from the valid descriptor only by the forbidden key.
+  - **Expected RED:** The rejection test fails if the parser accepts either value instead of returning `KELD-CORE-035`.
 - **Additional control:** An unknown key such as `initial_window` also returns `KELD-CORE-035`.
 
 ### AC-2: Schema 1 is unchanged
@@ -101,13 +102,18 @@ The names below are proposed.
   - **Expected RED:** The role reads `Ready` before the fence reply.
 
 ### AC-6: Exactly one trigger per boot kind
-- **Given:** Schema-1 and schema-2 coordinators with their own declared Ready trigger.
-- **When:** A coordinator receives the other boot kind's trigger, or receives a second trigger.
-- **Then:** It writes no extra `Ready` and ends the session with `KELD-CORE-044`. Schema 2 rejects `NavigationReady`. Schema 1 rejects `HostInitialized`.
-- **Negative control:** Map both events to `signal_ready`.
-  - **Single fault:** Remove the boot-kind check before `signal_ready`.
-  - **At-risk precondition:** Recovery can be armed after the first Ready.
-  - **Expected RED:** The second trigger writes a second `Ready`.
+- **Given:** Separate fresh schema-1 and schema-2 coordinators with their declared Ready triggers.
+- **When:** In one case, deliver the foreign trigger first. In another, deliver the correct trigger twice.
+- **Then:** The foreign first trigger writes no `Ready` and does not arm recovery. The duplicate
+  valid trigger writes no additional `Ready`. Both cases end the session with the existing
+  `KELD-CORE-044` error. A valid first trigger alone writes one `Ready`.
+- **Negative control:** Test the foreign first trigger independently.
+  - **Single fault:** Remove only the boot-kind check before `signal_ready`.
+  - **At-risk precondition:** No Ready has been emitted. Schema 2 receives `NavigationReady`, or schema 1 receives `HostInitialized`.
+  - **Expected RED:** The foreign first trigger succeeds instead of returning `KELD-CORE-044`.
+- **Separate duplicate control:** Remove only the once-only check. Start with one accepted valid trigger.
+  Deliver the same valid trigger again. The test fails if it succeeds rather than returning
+  `KELD-CORE-044`, even if a downstream router suppresses the second publication.
 
 ### AC-7: Only Init triggers and the UI loop serves commands
 - **Given:** The tao event sequence `Opened`, `NewEvents(StartCause::Init)`, then `NewEvents(StartCause::WaitCancelled)`.
@@ -132,16 +138,22 @@ The names below are proposed.
 ### AC-9: Recovered generation, compatibility side
 - **Given:** The `electron-app-v1` cell `app.ready.recovered-generation` on macOS.
 - **When:** The corpus records the compatibility result.
-- **Then:** The cell remains `unknown` and uncited under GH-532 rule 6. Electron has no
-  matching supervised main-process recovery contract. The existing
-  `app.ready.api-first-late-listener` today-test in `app-surface.test.ts` covers only
-  no-replay behavior for a listener registered after the API observed Host Ready. It
-  does not exercise supervised role recovery or change this cell's status.
-- **Negative control:** Replay cached Ready to a listener registered after the API observed Host Ready.
-  - **Single fault:** Deliver a cached `ready` event to a listener registered after the API has observed Host Ready.
-  - **At-risk precondition:** The API observed Host Ready before the late listener was registered.
-  - **Expected RED:** The mapped today-test observes `lateListener=1` instead of `lateListener=0`.
-- **Scope:** This cell remains unknown for supervised recovery. Eligible-survivor adoption is a separate registry invariant tested by AC-19; it is not a cap on legitimate application-created windows.
+- **Then:** The cell remains uncited with `expected_verdict: unknown` under GH-532 rule 6.
+  Every record for that cell has `result: unknown`. Electron has no matching supervised
+  main-process recovery contract. The validator accepts the otherwise valid unknown cell and record.
+- **Negative control:** Test the manifest and record independently.
+  - **Single fault:** Remove only the rule that rejects an uncited `expected_verdict: pass`.
+  - **At-risk precondition:** The otherwise valid manifest has no citation for this cell.
+  - **Expected RED:** The manifest test fails because the unsupported pass verdict is accepted.
+- **Separate record control:** Keep the valid uncited unknown manifest. Change only the
+  record to `result: pass`. Remove only the validator's rejection of that unsupported
+  result. The record test must fail because the pass result is accepted.
+- **Separate late-listener regression:** `app.ready.api-first-late-listener` in
+  `app-surface.test.ts` checks no replay after the API observes Host Ready. Its own
+  control replays cached Ready to a late listener and must fail `lateListener=0`.
+  This is not evidence of supervised recovery and cannot satisfy AC-9.
+- **Scope:** Eligible-survivor adoption is tested separately by AC-19. It does not
+  cap legitimate application-created windows.
 
 ### AC-10: Renderer boots and KEL-237 regressions
 - **Given:** The existing renderer-boot and recovered-generation regression suite.

@@ -34,10 +34,10 @@ GH-446 blob `2f53f2a3cf558c099c66ee886c935084f4e31440` and GH-531 blob
 `7b0fdeaf98c847387ea47ffdef9158f64868685b`, their SHA-256 file hashes, and content
 digest `3ebcbad966250005c6a8d4059405a8e519b02d93334fe9cbe817704ed434d4e5`.
 That record is valid historical approval for that exact candidate only. It does not
-approve this split directory or the amended GH-531 bytes at split head
-`4ff6d72612f289eb7323bf7ec1e5c5b8c333b7eb`; the split parts and amended GH-531
-document are different blobs. Therefore exact-content approval for the current split
-head is **NOT SATISFIED**.
+approve this split directory or the amended GH-531 bytes. The earlier split head
+`4ff6d72612f289eb7323bf7ec1e5c5b8c333b7eb` is historical, not the current candidate.
+The split parts and amended GH-531 document are different blobs.
+Exact-content approval for the final split head is **NOT SATISFIED**.
 
 A separate independent review of the final split commit on PR #657 is required
 before engineering relies on this specification. That review must bind the final

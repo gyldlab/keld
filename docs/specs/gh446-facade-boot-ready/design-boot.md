@@ -134,8 +134,8 @@ Reuse:
   absence oracle in AC-4; do not reinterpret an empty title match as zero windows.
 - **Error codes.** Reused: `KELD-CORE-034` (platform), `035` (descriptor), `037`
   (session startup), `040` (registry not ready, GH-531) and `KELD-CLI-047` (staging).
-  One new code, `KELD-CORE-044`, takes the next number after GH-531's reserved
-  038–043, so F02-T2 cannot collide with it.
+  Reuse the existing `KELD-CORE-044` entry for foreign or duplicate Ready.
+  Do not allocate a new code.
 
 No rewrite. Compatibility fallback: `not required`. Schema 1 stays valid and is still
 emitted for renderer boots, so no published descriptor changes meaning.

@@ -179,9 +179,9 @@ renderer navigation;" with:
 - `KELD-CORE-035`: the message reads "The private schema-1 or schema-2 boot descriptor
   is invalid", and the fix reads "Remove duplicate or unknown fields and regenerate a
   bounded strict `keld.boot.json` of schema 1 or schema 2."
-- New `KELD-CORE-044`. Crate keld-core. Message: "A UI startup milestone arrived that
-  this boot kind does not expect, or arrived twice". Fix: "This is a host defect;
-  report it with the host log, then relaunch the staged host."
+- Reuse the existing `KELD-CORE-044` entry in keld-core at the Pin. It covers a
+  foreign or repeated Ready milestone as a terminal contract failure.
+  Do not allocate a new registry entry.
 
 ### Types, platform notes, runtime seam and migration
 
