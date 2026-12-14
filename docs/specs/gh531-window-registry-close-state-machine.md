@@ -2,7 +2,7 @@
 Status: approved
 Linear: GH-531 (#517) · Owner: @0monish · Updated: 2026-10-07
 
-**Amendment:** See [GH-446](gh446-facade-boot-ready/index.md).
+**Amendment #657:** [GH-446 B-1](gh446-facade-boot-ready/provenance.md) is open. Approved status applies to historical GH-531 content only.
 
 ## 1. Goal & non-goals
 
@@ -498,7 +498,7 @@ fail. "Owner" is the implementing ticket.
     suppressing the second legitimate `Create` fails that control. *Falsifier:* a
     native build when that `Create` has an eligible adoptable survivor (with T3's
     renderer-authority matching once T3 lands), or a changed native identity of any
-    survivor. Owner: F02-T2.
+    survivor. Owner: F02-T2. Native document continuity: GH-446 AC-19.
 
 ## 4. Design
 
@@ -1324,10 +1324,9 @@ reversible, and each names the observation that reopens it.
   or native `WindowState` change; else `Create` creates. The constructor returns
   the wrapper for the replayed Host identity. The app owns navigation. *Falsifier
   and NCs:* criterion 46. (amended by #657)
-  *Approval history:* the 2026-10-07 decision above remains the historical owner
-  record. The scoped 2026-10-23 amendment in §5 explicitly qualifies the schema-2
-  document guarantee under the separate exact-content approval linked above; the
-  earlier decision is not approval of that new wording.
+  *Approval history:* the 2026-10-07 owner decision remains historical. The separate
+  2026-10-23 scoped recovery approval (§5) binds only its historical bytes.
+  The current amendment requires GH-446 B-1 (see provenance above).
 - **D5. Channel id.** F02-T2 appends the window-state channel entry under #508's rule
   (draft PR #613). This spec fixes no number. *Falsifier:* #613's approved rule
   assigns ids by a mechanism other than an appended table entry.
@@ -1538,23 +1537,19 @@ there is no `PROTOCOL_VERSION` bump. Review gates: wire protocol and public API.
 - Must not touch: the `WebEngine` trait; frame layout, `PROTOCOL_VERSION`, `HELLO`;
   `keld-guard` evaluation; keld-runtime's `RoleRegistry`; the Windows and Linux
   backends beyond exhaustive-match arms; the workspace `Cargo.toml` (no dependency).
-- **Scoped recovery decision — approved under 2026-10-23 owner delegation,
-  independent review and exact-content approval (GH #446 / PR #657, record above).**
-  Schema 1 retains native-window and document identity under the existing KEL-139
-  AC5 contract. In schema 2, every surviving native window retains its identity across
-  Bun-role recovery, whether it is eligible for constructor adoption, already claimed,
-  or still unclaimed. Its document identity remains unchanged until the recovered
-  application explicitly navigates it. This is an explicit, scoped amendment to the
-  schema-2 document-continuity guarantee; it does not relabel the historical KEL-139 or D6
-  approval as approval of the new wording. Authentication, RoleInstance generation
-  fencing, navigation generation ownership, and the existing retired FsBroker
-  quiescence prerequisite remain unchanged. No close or shutdown behavior changes.
-  *Falsifiers:* an independent native observer finds any surviving window replaced;
-  a document identity changes before the recovered app's explicit navigation; a stale
-  RoleInstance generation gains authority; or successor Ready/privileged calls become
-  observable before retired FS work quiesces. The delegated choice and owning claim
-  and separate exact-content approval are linked in the amendment provenance above.
-  Implementation acceptance remains required; the historical approval is unchanged.
+- **Scoped recovery amendment (#657): historical decision, GH-446 B-1 pending.**
+  The 2026-10-23 delegated approval binds only the historical candidate.
+  Schema 1 keeps native-window and document identity (KEL-139 AC5).
+  In schema 2, all surviving native windows retain their identity across Bun-role
+  recovery, regardless of adoption eligibility or claim. Each document remains
+  unchanged until the recovered application explicitly navigates it. Authentication,
+  RoleInstance generation fencing, navigation generation ownership and retired
+  FsBroker quiescence remain unchanged. No close or shutdown behavior changes.
+  *Falsifiers:* an independent native observer finds any survivor replaced;
+  a document identity changes without authorized navigation (GH-446 AC-19); a stale
+  RoleInstance generation gains authority; or successor Ready or privileged calls
+  precede retired FS quiescence. The provenance above binds historical approval only.
+  Implementation acceptance remains required.
 - Re-slice (amended by #657): the D6 transfer, the `Created` replay at `Subscribe`
   without `pending_close`, `adoptable`, criterion 46, `WindowResponse::Adopted`,
   `KELD-CORE-045`, and return of the wrapper for the replayed Host identity are T1.

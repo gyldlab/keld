@@ -55,10 +55,10 @@ Non-goals:
 
 The 2026-10-23 owner-delegated decision and technical approval are historical records.
 The [approval record](https://github.com/gyldlab/keld/pull/657#issuecomment-6371083658)
-binds technical head `a04e1ed889733a64cc33c1b64535e02b4afb0902` and the original
-single-file content. This directory layout is a structure repair. It preserves the
-approved technical decisions and does not claim native acceptance. The final split
-content requires its own exact-head review record before publication.
+binds technical head `a04e1ed889733a64cc33c1b64535e02b4afb0902` and the historical
+single-file GH-446 and GH-531 blobs. The directory layout preserves those decisions
+but does not claim native acceptance. The current split and amended GH-531 content
+require the separate [B-1 review](provenance.md) before engineering relies on them.
 
 ## Parts
 
@@ -107,6 +107,6 @@ destination for historical PR, issue and review references.
 - **permission model:** yes by routing only. KEL-96-D11 sends every `keld.boot.json`
   change here; no capability, policy or guard path changes.
 - **dependency:** none.
-- **wire protocol:** Ready's bytes are unchanged. The approved gh531 amendment's
-  independent review covers `Adopted = 8`, subscription admission/045 precedence
-  and replay-before-Subscribed ordering; #449 carries the implementation/vector gate.
+- **wire protocol:** Ready's bytes are unchanged. The historical GH-531 amendment
+  review covers `Adopted = 8`, subscription admission/045 precedence and replay-before-Subscribed ordering.
+  Current amendment approval remains pending under B-1. #449 owns the implementation/vector gate.

@@ -14,7 +14,7 @@ Governing:
 - `docs/specs/gh527-worker-owned-blocking-call-transport.md`: §4.6–§4.7.
 - `docs/specs/gh532-first-proof-evidence-rules.md`: rules 4–6.
 - `docs/specs/gh566-corpus-manifest-owner.md`: target admission.
-- `docs/engineering/keld-error-codes.md`: `KELD-CORE-034`, `KELD-CORE-035`, `KELD-CORE-037`.
+- `docs/engineering/keld-error-codes.md`: `KELD-CORE-034`, `KELD-CORE-035`, `KELD-CORE-037`, `KELD-CORE-044`.
 - Architecture 01 §5 (cold start). Architecture 02, no-flag primary paragraph. Architecture 05 §3 (window ownership). Architecture 06 §1 (macOS/Windows no-flag primary).
 - PANEL-P2 #419 settles close and quit only. Nothing in it concerns `Ready`.
 
@@ -23,7 +23,7 @@ Deviations, applied by the implementing change (T-1) with the exact text in §4.
 - KEL-96 gains decision row KEL-96 D-12 and amended KEL-96 AC-1, KEL-96 AC-8 and KEL-96 AC-11. It also gets amended §4.4 steps 2 and 7, a §4.5 note, and amended approval metadata and §7.
 - KEL-139 "Recovery" and AC-3 gain one scoping sentence each.
 - Architecture 02 and architecture 06 §1 change one sentence each.
-- `keld-error-codes.md` amends 034 and 035 and registers 044.
+- `keld-error-codes.md` amends 034 and 035. Reuse existing entry 044.
 
 This spec PR also amends GH-531 in place. Each change is marked "amended by #657":
 
@@ -262,6 +262,9 @@ The names below are proposed.
   - **Mutation:** Skip the adoptable-window match and fall through to native allocation (one fault).
   - **Setup:** The successor has an eligible survivor after accepted Subscribe/replay and invokes `Create` through the constructor.
   - **Failure:** The host returns `Created` instead of `Adopted`, native allocation count increases, and returned identity is not the survivor's.
+- **Document continuity:** Before role loss, record each of the two survivors' document nonces using the existing KEL-139 recovery oracle. Compare both nonces after replay and after adoption of only one survivor. Both remain unchanged. A nonce proves continuity, not authority.
+- **Additional control — document continuity:** Independently replace the adopted survivor's document during adoption or the unclaimed survivor's document during replay. Keep native identities unchanged. Each mutation must fail its own same-document assertion.
+- **Navigation control:** Use the existing authorized navigation path to navigate one survivor to a different fixture document. Only that document nonce changes. Both native identities remain unchanged. Add no navigation authority.
 - **Other controls:** Drop an unclaimed survivor, disable adoption, or enforce a global one-window cap. Each mutation must fail its own assertion.
 
 ### AC-20: Failure custody survives the new boot mode

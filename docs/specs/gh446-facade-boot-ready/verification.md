@@ -55,8 +55,11 @@ Owns: Test mapping, regression situations, platform acceptance and performance i
   awaited-ESM comparison probe Anti-flake: explicit evaluation and delivery markers, controlled fences; no generic ESM PASS from a CJS test
 - **AC-18:** `public_ready_waits_for_subscribed_replay` in #449, both Ready/Subscribe arrival orders, empty/nonempty replay and refusal Anti-flake:
   hold/release the correlated reply and inspect all three public observables
-- **AC-19:** GH-531 criterion 46 and `host_identity_does_not_alias_facade_counter`; #449 Anti-flake: host ids advanced independently, native identity
-  observation and exact allocation receipts, two legitimate creates
+- **AC-19:** GH-531 criterion 46 and `host_identity_does_not_alias_facade_counter`; #449.
+  On macOS, reuse the KEL-139 document nonce oracle for both survivors before role loss,
+  after replay and after one adoption. Exercise each document-continuity control and
+  the separate authorized navigation control. Anti-flake: independent host ids, native
+  identity and document observations, exact allocation receipts, two legitimate creates.
 - **AC-20:** `pre_init_failure_preserves_main_custody_and_stage`; child-process terminal test plus existing retained-custody regressions Anti-flake: typed
   error/exit receipt, explicit release markers; no successful-drain inference from death
 
@@ -82,7 +85,7 @@ reverted implementation is not evidence that all controls work.
 | Bun dies before first successful Ready | Startup failure, no successor provisioning | Existing pre-ready crash test; AC-14/15 |
 | Init never arrives or a wrong trigger arrives | Typed failure, no Ready/recovery; existing custody retained | AC-6/15/20 |
 | Bun dies after facade Ready with zero windows | Fresh authenticated successor, one replayed Ready, no automatic window | AC-8 |
-| Bun dies with surviving facade windows | All native identities retained; transfer/replay once; eligible Create adopts | GH-531 D-6/c30/c46, AC-18/19; ClosePending remains #450 |
+| Bun dies with surviving facade windows | All native identities retained; documents unchanged until explicit authorized navigation; transfer/replay once; eligible Create adopts | GH-531 D-6/c30/c46, AC-18/19; ClosePending remains #450 |
 | Retired generation still has filesystem work | Quiescence and authority retirement precede successor Ready and privileged work | Unchanged G2 filesystem-drain test; AC-10 |
 | Delayed old-generation EOF or stale window reference | Cannot fail/replace successor or operate its windows | AC-10 and GH-531 generation/admission tests |
 | Quit with zero windows / renderer close | Existing correlated reply, revoke, child reap, UI-exit ordering; schema-1 LastWindowClosed unchanged | AC-7/10; no unrelated shutdown change |

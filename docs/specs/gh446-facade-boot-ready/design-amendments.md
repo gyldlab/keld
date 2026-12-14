@@ -72,10 +72,10 @@ only; Windows and Linux refuse it with `KELD-CORE-034` before any application re
   > The approval source is a delegated specification-decision record, not a GitHub
   > APPROVED review by a human. It binds the historical technical candidate only.
 - **Separate final split-head review.** PR #657 MUST record a separate review of
-  the final split content. That record MUST bind the final split commit, reviewer
-  identity, review ID/source URL, review state, submission time, and the blob IDs
-  for the index and every part. The historical D12 decision record above MUST NOT
-  be treated as approval of the split content.
+  the final split content. That record MUST bind the final split commit and base,
+  reviewer identity, review ID/source URL, review state, submission time, and the
+  blob IDs for the index, every part and amended GH-531 (§10). The historical D12
+  decision record above MUST NOT be treated as approval of the split content.
 - **Separate implementation review.** The T-1 implementation PR MUST record its
   own exact-diff review: PR URL, reviewer identity, review ID/source URL, review
   state, submission time, exact reviewed commit, base, and changed-file blob IDs.
