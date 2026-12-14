@@ -60,21 +60,24 @@ FACT: Upstream documents show as “Shows and gives focus to the window.” [Bas
 
 - **Given:** The native window and web page have different titles.
 - **When:** Set empty and Unicode titles. Exercise the approved encoded-byte boundary.
-- **Then:** The native oracle and getter agree. Invalid input produces no native mutation.
+- **Then:** At the approved observation point, both the native oracle and getter equal each requested supported title. Invalid input produces no native mutation.
 - **Negative control:**
   - **Single fault:** Read the document title instead.
   - **At-risk precondition:** Keep native and document titles different while the window remains live.
   - **Expected RED:** The getter returns the page's title.
 
+Separately drop a valid write for a supported title different from the current native title.
+The requested-title check must fail even if both observations agree.
+
 ### AC-5: Resolve only a live canonical owner
 
 - **Given:** A captured canonical WebContents and an unrelated window exist.
-- **When:** Look up the live owner by ID and WebContents, destroy it, and retry with the captured handle.
-- **Then:** Live lookups return the identical wrapper. Destroyed and unknown owners cannot resolve to another live window. After destruction, `BrowserWindow.fromWebContents(capturedWebContents)` returns exactly `null`.
+- **When:** Look up the live owner by ID and WebContents. Try a valid unknown ID. Destroy the owner, then retry lookups in `closed` and after destruction.
+- **Then:** Live lookups return the identical wrapper. `BrowserWindow.fromId()` returns exactly `null` for the valid unknown and retired IDs. After destruction, `BrowserWindow.fromWebContents(capturedWebContents)` returns exactly `null`.
 - **Negative control:**
-  - **Single fault:** Retain the reverse mapping after the tombstone.
+  - **Single fault:** Return the destroyed wrapper from the captured WebContents lookup.
   - **At-risk precondition:** Keep the original WebContents object reachable after native destruction.
-  - **Expected RED:** The old window is returned in the destroyed lookup.
+  - **Expected RED:** The returned wrapper fails the exact-null assertion.
 
 ### AC-6: Keep reads local
 
@@ -98,13 +101,13 @@ FACT: Upstream documents show as “Shows and gives focus to the window.” [Bas
 
 ### AC-8: Separate invalid input from unknown effect
 
-- **Given:** A native mutation counter and an observable reply fault are available.
+- **Given:** Sender-side dispatch observations, a native mutation counter, and an observable reply fault are available.
 - **When:** Submit an invalid request. Separately drop the reply after a valid command executes.
-- **Then:** Invalid input has no effect. A reply failure cannot trigger an automatic duplicate command.
+- **Then:** Invalid input produces no native mutation. For the valid command, count exactly one attributable dispatch attempt at the sender before coalescing.
 - **Negative control:**
   - **Single fault:** Retry on missing reply.
   - **At-risk precondition:** Confirm native application before withholding the response.
-  - **Expected RED:** The native mutation counter increments twice.
+  - **Expected RED:** The sender records a second dispatch attempt for the same command, even if native state does not change.
 
 ## 4. Design
 
@@ -173,10 +176,11 @@ Bind lookups to canonical owned live wrappers, run destruction/recovery controls
 |---|---|---|
 | 1–2 | Electron binary transcript and a separate native window-state observer. Compare ordered observations for each target. | Emit restore before applying its new minimized bit, or emit a focus event for the wrong window. |
 | 3 | Request a Y below the platform's allowed top boundary. Compare actual native rect, callback read and later getter. Run two immediate disjoint-field writes. | Mirror the requested rect, or overwrite the first command's width with a stale snapshot. |
-| 4 | Keep page title and actual native title different. Include empty and multibyte strings around the byte cap. | Read document.title or measure JS code units instead of UTF-8 bytes. |
-| 5, 7 | Capture WebContents before destruction, keep a second window live, and observe fromId and fromWebContents from a reentrant closed listener. Exercise an old-incarnation fact using the same public numeric ID in a fault fixture. | Resolve solely by id, retain a tombstoned reverse mapping, or accept a lookalike. |
+| 4 | Compare each supported requested title with the native oracle and getter at the approved observation point. Keep the page title distinct and exercise the encoded-byte boundary. | Drop a valid title write, read document.title, or measure JS code units instead of UTF-8 bytes. |
+| 5 | Check live identity and exact null for valid unknown and retired IDs, including the retired ID in a reentrant `closed` listener. Check exact null for the captured WebContents in `closed` and after destruction. Keep a second window live. | Return the destroyed wrapper for the captured WebContents, or accept a lookalike. |
 | 6 | Count frames on the real app link in a quiescent window after a controlled seed barrier. Repeat with an injected getter CALL as a positive detection control. | Add one host call to isMinimized while preserving returned values. |
-| 8 | Observe typed outcome and count state mutations for an invalid request; separately drop the reply after a valid command has executed. | Cast an invalid rectangle at the OS boundary, or retry a command whose prior effect is unknown. |
+| 7 | Exercise an old-incarnation fact using the same public numeric ID in a fault fixture. | Resolve solely by ID. |
+| 8 | Observe the typed outcome and count native mutations for an invalid request. Separately withhold a valid command's reply after execution and count attributable dispatch attempts at the sender before coalescing. | Cast an invalid rectangle at the OS boundary, or retry a command whose prior effect is unknown. |
 
 Record macOS/SDK, screen configuration, scale, native window roles, app/host revisions, Electron executable and ordered events. Reconcile Electron's documented menu-bar clamp against the actual display layout. Timeouts bound failure; sleeps cannot establish order or final state. No native run has occurred for this document.
 
