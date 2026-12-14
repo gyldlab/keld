@@ -230,8 +230,9 @@ Electron has one `ready`.
 valid schema-2 descriptor with `KELD-CORE-034` before any application resource
 exists (KEL-96: "Failure in steps 1–3 leaves no application resource").
 `KELD-CORE-035` remains for invalid descriptors. Windows refusal at the historical
-Pin described pre-T2 builds; the verified Windows boot is admitted from [GH-1188
-T2](../gh1188-windows-window-adapter.md), as landed in #1389. T-1 does not reverse it.
+Pin is pre-T2 evidence. GH-1188’s opening “today” snapshot also predates T2.
+The verified Windows boot is admitted from [merged T2 (#1389)](https://github.com/gyldlab/keld/pull/1389);
+T-1 does not reverse it.
 
 No `WebEngine` trait method is added. The GH-446 first-proof run method remains
 macOS-scoped. The one new cell, `app.ready.recovered-generation`, declares macOS;

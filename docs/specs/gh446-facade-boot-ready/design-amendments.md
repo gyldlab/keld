@@ -298,9 +298,9 @@ current Pin of this split, `ec29b7ce`.
 #### Historical source reconciliation at Pin ec29b7ce
 
 The following source owners already exist at the historical index Pin. These are
-source-presence facts, not test receipts or native acceptance. Windows admission
-at that Pin predates GH-1188 T2; T-1 reuses these owners and fixes only a
-gap that a current-Pin test proves.
+source-presence facts, not test receipts or native acceptance. At that Pin,
+Windows admission was debug-test only; product admission came with GH-1188 T2.
+T-1 reuses these owners and fixes only a gap that a current-Pin test proves.
 
 | Evidence at the historical Pin | Pinned source behavior and T-1 boundary |
 |---|---|
