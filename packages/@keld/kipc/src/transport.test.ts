@@ -953,7 +953,9 @@ describe("DrainSignal / WriteQueue", () => {
         1,
         new Uint8Array(MAX_FRAME_LEN + 1),
       ),
-    ).rejects.toThrow("KELD-IPC-004");
+    ).rejects.toThrow(
+      /KELD-IPC-004: .*Shrink the payload to fit one frame\. App-link has no bulk transport\./,
+    );
     expect(writes).toBe(0);
     await expect(
       queue.writeFrame(FrameKind.Ping, 0, 0, 2, new Uint8Array()),
