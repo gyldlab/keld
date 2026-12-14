@@ -178,7 +178,7 @@ On restart, the current record determines the accepted generation. A valid unref
 Native qualification must prove each claimed crash and power-loss behavior. Source inspection alone does not prove durable replacement.
 
 Before **any** ordinary metadata mutation, the owner MUST inspect the
-fixed D-68 pending-operation pointer under the repository lease. A
+D-68 pointer and required journal census under the repository lease. A
 matching pointer delegates only to its recorded owner; ordinary refresh
 MUST refuse. A protected `current` record at sequence N is authoritative.
 An existing `generations/<N+1>.json` cannot be overwritten with different
@@ -280,7 +280,7 @@ Only then may ordinary publication or D-65 prepare N+1. Resume a retained intent
 before accepting any new root or role. An ambiguous record or reference halts.
 The three slots change from N-2/N-1/N to N-1/N/prepared N+1. Retire before each advancing root and before D-65's manual journal or D-68 pointer.
 
-For D-65 manual recovery only, a verified expired `prepared` journal,
+For D-65 object retirement only, a verified expired `prepared` journal,
 matching D-68 pending pointer, protected old `current` and terminal
 readback-verified `aborted` phase are required. The protected journal
 MUST predate all preparation writes and bind the complete expected exclusive

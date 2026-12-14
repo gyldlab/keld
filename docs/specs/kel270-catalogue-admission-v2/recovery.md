@@ -283,12 +283,10 @@ Repeat the protected owner census after each retirement, then derive the final e
 Keep the lease through plan sealing, journal and pointer readback. No ordinary writer may interleave an N+1.
 Prove successor and new exclusive-blob paths absent; exclude authenticated shared blobs.
 Bind the exact planned successor generation digest and exclusive list before writing any preparation object. A caller cannot supply or amend this plan.
-Both retirement fields are null in `prepared`. The recovery owner sets each field only at its specified step below. Each field changes from null once,
-under the protected journal writer. An `aborted` journal retains both fields after pending-pointer removal. Neither field grants deletion authority.
-Terminal `aborted` forbids trust commit. It permits only these two bounded, write-once cleanup-field updates under the original attempt and leases.
+Both retirement fields are null in `prepared`. The recovery owner sets each once at its specified step under the protected journal writer. Neither grants deletion authority.
+Terminal `aborted` forbids trust commit. Retain both fields after pointer removal. Only those bounded updates may follow under the same attempt and leases.
 
-Persist `prepared` before either store changes.
-Flush and reread the complete record at `recoveries/<attemptId>.json`.
+Persist, flush and reread `prepared` at `recoveries/<attemptId>.json` before either store changes.
 Publish and reread D-68's pending pointer before any preparation blob or
 successor-generation write. No preparation object may predate both records.
 The metadata owner's private `rebootstrap` method consumes the narrow authorization and complete verified replacement graph.
@@ -312,15 +310,14 @@ The finite LKG binding permits only the exact recorded rollback artifact.
 Failed candidate health never reverses metadata recovery or lowers either floor.
 The physical browser store and its lease identity remain unchanged throughout recovery.
 
-An expired `prepared` attempt does not gain new authorization from its old directive.
-Use abort-and-retry, never in-place replacement of the recorded directive or its journal bindings.
-Only the KEL-53 recovery owner may abort under the existing repository and installation leases.
-First verify the protected journal, pending pointer, original signature evidence, and exact installed source generation.
-Check the old epoch, provenance, policy pins, and unchanged application current/LKG and browser bindings.
-Check that the metadata current pointer still selects the old generation and no trust or activation effect occurred.
-An absent successor or a partly published set of preparation objects is
-not committed trust. A prepared transaction may commit only after every
-required object matches its journal-bound digest and length. During abort,
+An expired `prepared` grants no new authority. Abort and retry. Never replace its directive or journal bindings.
+Only the KEL-53 recovery owner may abort under the repository, installation and physical-profile leases.
+Authenticate the journal, original signature evidence and exact installed source generation. Verify unchanged epoch, provenance, policy pins, application current/LKG and browser bindings.
+Verify metadata still selects the old generation and no trust or activation effect occurred.
+With no pointer, `prepared` or no-effect `aborted` requires null retirement fields, absent intent and a protected census proving all planned and attempt-owned preparation absent.
+Persist and reread terminal `aborted` with null fields, or reverify it on restart. Never create a pointer or intent or delete objects. Halt on uncertainty. Only the fresh-attempt rule below may follow.
+For other abort cleanup, first verify the exact matching pending pointer.
+Absent or partial preparation is not committed trust. Commit requires every required object to match its journal-bound digest and length. During abort,
 no planned object is adopted; an object whose bytes are truncated or corrupt
 is cleanup-only and MAY be retired when the sealed prewrite plan and terminal
 aborted journal name its exact path, the object is a regular non-reparse file with the exact
@@ -333,7 +330,7 @@ MUST never be parsed, adopted, or selected as trust. A foreign or wrong-owner
 object, protection mismatch, reparse/directory, unlisted path, or live
 reference MUST halt cleanup and preserve the pointer, journal and established
 current for KEL-53 operator disposition.
-Any ambiguous or changed state MUST refuse abortion and preserve all evidence for diagnosis.
+Ambiguous or changed state MUST refuse abort and preserve all evidence.
 Persist and reread terminal `aborted` before any cleanup. Under the same
 metadata, installation and physical-profile leases, first publish, flush
 and read back the D-23 mode-`recovery` retirement intent. Bind its exact
@@ -344,9 +341,7 @@ Verify every present listed object is exact or partial, has the expected
 store owner and DACL on its retained handle, and is unreferenced. Refuse
 unexpected attempt-owned preparation objects, foreign ownership, protection
 mismatch, reparse/directory objects or live-referenced deletion targets.
-Compute SHA-256 over the exact readback-verified intent bytes.
-Persist and reread that digest in the aborted journal's
-`retirementIntentSha256` field BEFORE any object deletion.
+Hash the exact readback-verified intent bytes with SHA-256. Persist and reread `retirementIntentSha256` before any object deletion.
 If the journal intent digest is non-null, an existing intent MUST match
 that digest, the sealed plan, attempt and protected old state.
 If restart finds an intact intent but a null journal intent digest,
@@ -386,25 +381,17 @@ aborted journal. It MUST equal the previously bound
 `retirementIntentSha256`. Do not change any other journal field.
 Only then remove the D-23 intent and durably verify its path absent.
 
-After a crash with the intent present, resume only under that exact intent.
-If the intent is absent and both journal digests are null, cleanup has
-not started. Verify the sealed prewrite plan and every present exact-or-partial
+Resume only under the exact intent. With a matching pointer, no intent and both journal digests null, cleanup has not started. Verify the sealed prewrite plan and every present exact-or-partial
 unreferenced preparation object using the same owner/DACL and retained-handle
 checks. A planned object MAY be absent.
 Refuse unexpected attempt-owned objects, divergent candidate digest
 or foreign ownership. Leave existing authenticated shared blobs untouched.
 Recheck the journal, old state and pointer before publishing a D-23 intent.
-After a crash with the intent absent and pending pointer present, require
-both non-null journal digests to match after cleanup and the old state to remain
-authenticated and unchanged. The journal MUST bind the same attempt and
-pointer. Verify absence of the expected successor and every sealed
-exclusive-preparation blob. This completed state permits pointer-only
-cleanup, not deletion.
-Mixed or mismatched journal digests MUST refuse pointer removal
-and a fresh attempt. Do not reconstruct missing inventory or delete any
-object after the intent is absent. Remove and reread the matching pointer
-under the same lease. An interrupted removal resumes this terminal cleanup only.
-If any readback or removal fails, keep the operation blocked; never infer success from a missing response.
+After cleanup, with no intent and a pointer present, require equal non-null journal digests and authenticated unchanged old state.
+The journal MUST bind the same attempt and pointer. Verify the expected successor and every sealed exclusive blob absent.
+Permit pointer-only cleanup, never object deletion.
+Mixed or mismatched journal digests MUST block pointer removal and retry. Never reconstruct missing inventory or delete objects after intent removal.
+Remove and reread the matching pointer under the same lease. Resume interrupted removal only. Failed readback or removal blocks the operation. A missing reply is not success.
 Only after verified pointer absence MAY a new random attempt and independently signed directive enter `prepared`.
 The new attempt requires a fresh native confirmation and full source, destination, policy, epoch, and expiry verification.
 Matching desired destination state is permitted; the expired directive itself never authorizes the new attempt.
@@ -418,8 +405,9 @@ Reject a stale directive or a changed replacement without changing the establish
 | Before manual journal, no pointer, ordinary orphan, blob-only residue, intent or third committed N-2 | Complete D-24 ordinary and committed-history retirement before any manual journal or pointer. Refuse held or ambiguous objects. |
 | Initial `admitted`, pointer present or absent, restart | Require D-64's no-effect proof. Reread terminal `aborted`; clear only a matching pointer. Fresh admission uses D-24 after terminal cleanup. |
 | Initial `creation-armed` or ambiguous scaffold | Preserve the pointer and journal for KEL-53 operator disposition. Never infer no-effect from apparent absence. |
-| `prepared`, old metadata current, directive valid | Reverify authorization, all source/policy bindings and D-90's manual gates; commit or refuse. |
-| `prepared`, old metadata current, directive expired | Verify no trust or application effect. Durably mark `aborted`. Retire present exact-or-partial planned preparation only with expected owner/DACL, regular non-reparse type and no protected references under a D-23 intent. Clear the pointer after old-state verification. |
+| Manual `prepared` or no-effect `aborted`, pointer absent | Apply D-65's no-effect orphan rule. Verify terminal state before a freshly authorized attempt. |
+| `prepared`, matching pointer, old metadata current, directive valid | Reverify authorization, all source/policy bindings and D-90 manual gates. Commit or refuse. |
+| `prepared`, matching pointer, old metadata current, directive expired | Verify no trust or application effect. Durably mark `aborted`. Retire present exact-or-partial planned preparation only with expected owner/DACL, regular non-reparse type and no protected references under a D-23 intent. Clear the pointer after old-state verification. |
 | `prepared`, new metadata current | Match the recorded destination generation. Advance the journal without repeating the epoch change. |
 | `aborted`, old metadata current, intent present, both journal digests null | Verify the sealed prewrite plan, matching attempt, protected old state, pending pointer, and every listed object's owner, DACL, type and unreachability. Bind and reread the exact intent digest before deletion. |
 | `aborted`, old metadata current, intent present, intent digest non-null, completion null | Require exact intent digest, sealed plan, old state, attempt and pointer equality. Resume only D-65's guarded retirement. Persist matching completion before intent removal and pointer cleanup. |
@@ -493,7 +481,7 @@ No abandoned prepared successor at the required next sequence may remain.
 Keep current/LKG evidence after pointer removal. Do not garbage-collect reachable policy objects.
 With no pointer, census the bounded journal ledger before any repository mutation, including ordinary refresh and new admission.
 An unreferenced initial `admitted` journal requires D-64's authenticated no-effect abort. Preserve its D-9 evidence until terminal readback.
-Manual zero-effect orphan cleanup uses D-65; planned orphans use D-85/D-86. Ambiguous state halts.
+Manual no-effect orphans use D-65. Planned orphans use D-85/D-86. Ambiguous state halts.
 Keep at most one pending journal and one completed journal for diagnosis per repository.
 If cleanup fails, refuse the next attempt. Do not grow the store through repeated attempts.
 Add process-termination cuts before and after pointer publication, after terminal readback, and during pointer removal.

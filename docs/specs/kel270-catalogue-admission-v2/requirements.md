@@ -415,14 +415,16 @@ A future `ExactEmptyScaffold` positive requires separately commissioned origin p
 
 ### AC-67: An expired prepared recovery aborts durably before retry
 
-- **Given:** A `prepared` journal, sealed prewrite inventory and pending pointer. Old metadata and application state remain current.
+- **Given:** A `prepared` journal and sealed prewrite inventory. Test with the pending pointer present and absent. Old metadata and application state remain current.
 - Before that journal, D-24 MUST retire any valid ordinary N+1 orphan while no pointer exists. Hold the repository lease through retirement, absence, plan sealing and pointer publication.
 - With three committed generations, D-65 MUST retire unreferenced N-2 under D-24 before the manual journal or pointer.
 - A held or foreign N-2 MUST refuse before any new journal, pointer or deletion. Crash recovery MUST resume only its exact committed intent.
 - An ambiguous ordinary orphan or mismatched intent MUST block recovery before a new journal or pointer.
 - **When:** The process crashes, the directive expires, and the recovery owner restarts.
 - **Then:** It refuses expired trust commit and readback-verifies terminal `aborted`. It preserves established current/LKG.
-- Retire present exact-or-partial planned objects only when the exact path is a regular non-reparse file with the expected owner SID and KEL-53 DACL. It MUST be unreferenced by current/LKG/previous-LKG and every other protected owner. Validate and delete through the same retained handle. Partial bytes are cleanup-only, never trust.
+- Cut after journal readback before pointer publication. Require D-65 no-effect abort with unchanged old state and all preparation paths absent. Repeat after terminal readback.
+- Require fresh authorization for retry. An unexpected preparation object, changed binding or missing evidence MUST halt. Never create a pointer or intent or delete objects on this path.
+- With a matching pointer, retire present exact-or-partial planned objects only when the exact path is a regular non-reparse file with the expected owner SID and KEL-53 DACL. It MUST be unreferenced by current/LKG/previous-LKG and every other protected owner. Validate and delete through the same retained handle. Partial bytes are cleanup-only, never trust.
 - Terminate before the first preparation blob, during blob publication, before successor generation publication, and before current replacement. Each cut with absent, exact or partial-but-protected unreferenced objects MUST allow bounded abort. The complete protected plan MUST predate every write.
 - Before sealing, prove the successor and each listed exclusive-blob path absent under the complete owner census. Exclude existing authenticated shared blobs.
 - A partial/corrupt planned object MUST never be parsed, adopted or selected as trust. Delete it only after the durable D-23 intent and journal digest bind the same attempt and exact path, and owner/DACL, regular-file, retained-handle and unreachability checks pass.
