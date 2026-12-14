@@ -197,6 +197,7 @@ If neither is available, receipt publication fails without overwriting an existi
 Candidate checks reject index hints that can conceal tracked changes.
 Unresolved or unavailable diagnostic owners cannot add requirements to a valid current fallback.
 Native failure status survives a failure to write the failure artifact.
+Input comparisons accept ordered fresh observation sequences; results stay advisory.
 TOML path strings preserve Unicode scalar values and escape prohibited control characters.
 
 ## 5. Boundaries

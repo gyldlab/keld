@@ -921,6 +921,32 @@ class RouterFailureBoundaryTests(unittest.TestCase):
 
 
 class ProductionConsumerTests(unittest.TestCase):
+    def test_host_and_compat_package_reader_coverage(self):
+        source = Path(__file__).resolve().parent.parent
+        for path in (
+            "packages/@keld/electron/src/index.ts",
+            "packages/@keld/kipc/src/test-hooks.ts",
+        ):
+            with self.subTest(package_source=path):
+                self.assertTrue((source / path).is_file())
+                selected = ci_inputs.classify(source, [path], paths_only=True)
+                self.assertTrue(selected["input_package_keld-host"], selected)
+                self.assertFalse(selected["input_all"], selected)
+
+        for path in (
+            "crates/keld-host/tests/no_flag_linux.rs",
+            "crates/keld-host/tests/no_flag_windows.rs",
+            "crates/keld-host/tests/no_flag/windows/support/facade_fixture.rs",
+            "crates/keld-host/tests/no_flag/macos/public_fs/actual_auth_app.rs",
+            "crates/keld-compat/tests/session_web_request.rs",
+            "crates/keld-compat/tests/corpus_registry/main.rs",
+            "crates/keld-compat/tests/corpus_registry/registry.rs",
+        ):
+            with self.subTest(reader=path):
+                self.assertTrue((source / path).is_file())
+                selected = ci_inputs.classify(source, [path], paths_only=True)
+                self.assertTrue(selected["input_all"], selected)
+
     def test_gh569_shipping_host_observer_inputs_select_compat_without_fallback(self):
         source = Path(__file__).resolve().parent.parent
         host_inputs = [
