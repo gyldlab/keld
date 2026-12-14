@@ -416,7 +416,7 @@ Require-StageInventory $OutputDirectory $images 'published stage'
         # even a previously regular directory can be replaced by a junction.
         # Never traverse or delete the failed stage. Its path is a diagnostic,
         # not a safe cleanup authorization; retain it for inspection.
-        throw "KEL270-STAGE: partial stage retained for inspection at '$temporary'; automatic cleanup refused without retained filesystem identity; original failure: $failure; no release/install authority granted"
+        throw "KEL270-STAGE: partial stage retained for inspection at '$temporary'; automatic cleanup refused without retained filesystem identity;`noriginal failure:`n$failure;`nno release/install authority granted"
     }
     throw $failure
 }
