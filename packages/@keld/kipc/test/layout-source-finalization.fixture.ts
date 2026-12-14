@@ -12,6 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   LayoutCleanupError,
+  LayoutDisposalError,
+  type RetainedLayout,
   runLayout,
   withLayoutOutput,
 } from "./bundle-layout.ts";
@@ -375,6 +377,62 @@ async function pendingRead(): Promise<void> {
   }
 }
 
+async function stderrFinalizerAccessor(): Promise<void> {
+  const primary = new Error("stderr finalizer accessor failed");
+  let root = "";
+  let retained: RetainedLayout | undefined;
+  let rescueStderr: (() => Promise<void>) | undefined;
+  let nativeCancelCompleted = false;
+  try {
+    const error = await rejected(
+      runLayout(
+        {
+          deadlineMs: 1_000,
+          ready: () => false,
+          async write(dir) {
+            root = dir;
+            await Bun.write(join(dir, "stderr.ts"), "export {};\n");
+            return "stderr.ts";
+          },
+        },
+        {
+          stderrOwner(stream) {
+            const reader = stream.getReader();
+            const cancel = stream.cancel.bind(stream);
+            stream.cancel = async (reason) => {
+              await cancel(reason);
+              nativeCancelCompleted = true;
+            };
+            rescueStderr = async () => {
+              if (stream.locked) reader.releaseLock();
+              await cancel();
+            };
+            return {
+              reader,
+              get finalizeSource(): () => Promise<void> {
+                throw primary;
+              },
+            };
+          },
+        },
+      ),
+    );
+    if (error instanceof LayoutDisposalError) retained = error.retainedLayout;
+    assert(error === primary, "stderr cleanup replaced the accessor failure");
+    assert(nativeCancelCompleted, "native stderr cancellation did not finish");
+    assert.notEqual(root, "");
+    assert.equal(existsSync(root), false);
+  } finally {
+    // Emergency recovery on the unfixed runner; not evidence of its cleanup.
+    if (retained) {
+      retained.listener?.stop(true);
+      await rescueStderr?.();
+      if (retained.child) await withIoDeadline(retained.child.exited);
+      rmSync(retained.root, { recursive: true, force: true });
+    }
+  }
+}
+
 if (
   ["unowned", "cancel-eof", "owned", "retry", "pending"].includes(mode ?? "")
 ) {
@@ -389,6 +447,8 @@ if (
   await pendingRead();
 } else if (mode === "native-pipe") {
   await nativePipe();
+} else if (mode === "stderr-finalizer-accessor") {
+  await stderrFinalizerAccessor();
 } else {
   throw new Error("unknown finalization fixture mode");
 }

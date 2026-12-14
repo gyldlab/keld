@@ -15,6 +15,7 @@ for (const mode of [
   "method-owner",
   "native-pipe",
   "pending-read",
+  "stderr-finalizer-accessor",
 ]) {
   test(`layout source finalization: ${mode}`, async () => {
     const deadlineAt = performance.now() + 15_000;

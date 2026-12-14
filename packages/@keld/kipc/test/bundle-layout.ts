@@ -352,7 +352,14 @@ export async function runLayout(
     ) {
       // A native stream cancel is used at most once after a read failure.
       // Rejected source cancellation cannot be retried as proof of closure.
-      const finalize = stderrFinalizeSource ?? (() => stderrStream!.cancel());
+      const finalize =
+        stderrFinalizeSource ??
+        (() => {
+          // A throwing finalizer accessor can leave an acquired reader
+          // locked before the stderr task starts and owns that lock.
+          if (stderrTask === undefined) stderrReader?.releaseLock();
+          return stderrStream!.cancel();
+        });
       stderrFinalization = cleanupTask(Promise.resolve().then(finalize));
     }
     await boundCleanup(stderrFinalization.promise);
