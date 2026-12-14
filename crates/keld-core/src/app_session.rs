@@ -6965,6 +6965,8 @@ impl PrimaryRouterHandle {
             if self.recovery_armed.load(Ordering::Acquire) {
                 self.write_event_guarded(&LifecycleEvent::Ready)?;
                 self.window_ready.store(true, Ordering::Release);
+                #[cfg(target_os = "macos")]
+                self.flush_original_startup_open_guarded()?;
                 return Ok(());
             }
             if let Err(error) = self.write_event_guarded(&LifecycleEvent::Ready) {
@@ -6974,6 +6976,11 @@ impl PrimaryRouterHandle {
             // Publish Ready and enqueue its arm under the same transition as
             // accepted shutdown. A later tail cannot overtake this command.
             self.window_ready.store(true, Ordering::Release);
+            #[cfg(target_os = "macos")]
+            if let Err(error) = self.flush_original_startup_open_guarded() {
+                self.guardian.deny_recovery();
+                return Err(error);
+            }
             self.guardian.request_recovery_arm()
         };
         // The owner can process generation updates requiring the transition

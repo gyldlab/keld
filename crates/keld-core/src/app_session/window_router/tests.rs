@@ -1455,6 +1455,18 @@ fn native_original_reopen_uses_current_ready_owner_without_terminal_command() ->
         .peer
         .set_app_link_read_deadline(Some(Duration::from_secs(3)))?;
     fixture.ready()?;
+    // Only the initial file is retained. Reopen remains a post-Ready intent.
+    let (header, bytes) = read_frame(&mut fixture.peer)?;
+    assert_eq!(
+        (header.kind, header.channel, header.corr),
+        (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+    );
+    assert_eq!(
+        decode::<LifecycleEvent>(&bytes)?,
+        LifecycleEvent::OpenFileRequested {
+            path: "/private/tmp/a.drawio".into(),
+        }
+    );
     for (event, expected) in [
         (
             AppWindowEvent::NativeOriginalReopenRequested,
@@ -1492,6 +1504,114 @@ fn native_original_reopen_uses_current_ready_owner_without_terminal_command() ->
     let caller = fixture.caller()?;
     caller.reader_stop.store(true, Ordering::Release);
     no_intent(&mut fixture)?; // retired role must not receive intent
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn initial_native_file_is_delivered_after_both_ready_and_subscription() -> TestResult {
+    use std::io::{ErrorKind, Read as _};
+    for ready_first in [false, true] {
+        let mut fixture = Fixture::new(Some(true))?;
+        let (_stage, selection) = crate::app_session::tests::gh499_graph::original_quit_selection();
+        fixture
+            .handle
+            .windows
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .install_original_selection(selection)?;
+        fixture
+            .handle
+            .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+                path: "/private/tmp/initial.drawio".into(),
+            })?;
+        fixture
+            .handle
+            .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+                path: "/private/tmp/later.drawio".into(),
+            })?;
+        if ready_first {
+            fixture.ready()?;
+        } else {
+            fixture.subscribe()?;
+        }
+        fixture
+            .peer
+            .set_app_link_read_deadline(Some(Duration::from_millis(100)))?;
+        let mut byte = [0_u8; 1];
+        let error = fixture
+            .peer
+            .read(&mut byte)
+            .expect_err("both milestones required");
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::TimedOut | ErrorKind::WouldBlock
+        ));
+        fixture
+            .peer
+            .set_app_link_read_deadline(Some(Duration::from_secs(3)))?;
+        if ready_first {
+            fixture.subscribe()?;
+        } else {
+            fixture.ready()?;
+        }
+        let (header, bytes) = read_frame(&mut fixture.peer)?;
+        assert_eq!(
+            (header.kind, header.channel, header.corr),
+            (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+        );
+        assert_eq!(
+            decode::<LifecycleEvent>(&bytes)?,
+            LifecycleEvent::OpenFileRequested {
+                path: "/private/tmp/initial.drawio".into()
+            }
+        );
+        // Re-subscribing must not replay the initial document.
+        fixture.subscribe()?;
+        fixture
+            .peer
+            .set_app_link_read_deadline(Some(Duration::from_millis(100)))?;
+        let error = fixture
+            .peer
+            .read(&mut byte)
+            .expect_err("startup file consumed");
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::TimedOut | ErrorKind::WouldBlock
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn initial_native_file_is_discarded_on_initial_role_retirement() -> TestResult {
+    let fixture = Fixture::new(Some(true))?;
+    let (_stage, selection) = crate::app_session::tests::gh499_graph::original_quit_selection();
+    let windows = fixture.handle.windows.as_ref().unwrap();
+    windows
+        .lock()
+        .unwrap()
+        .install_original_selection(selection)?;
+    fixture
+        .handle
+        .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+            path: "/private/tmp/initial.drawio".into(),
+        })?;
+    let caller = fixture.caller()?;
+    let owner = WindowOwner::new(caller.identity, caller.attempt);
+    {
+        let _transition = fixture.handle.shutdown.transition_guard();
+        let _current = fixture.handle.current.lock().unwrap();
+        fixture.handle.retire_window_owner(owner)?;
+    }
+    let session = windows.lock().unwrap();
+    assert!(matches!(
+        session.startup_open,
+        super::StartupOpenIntent::Closed
+    ));
     Ok(())
 }
 

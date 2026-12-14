@@ -1045,10 +1045,12 @@ impl WkWebViewEngine {
                         }
                     }
                     Event::Opened { urls }
-                        if native_original_lifecycle_ready(ready_trigger, host_init_emitted, original_lifecycle_admitted) =>
+                        if native_original_open_file_selected(ready_trigger, original_lifecycle_admitted) =>
                     {
-                        // This first admitted slice accepts one local file at a
-                        // time, not remote URLs, partial batches, or early replay.
+                        // AppKit may deliver the cold file-open before Init.
+                        // Core retains one initial file and publishes only
+                        // after genuine Ready and current subscription. The
+                        // existing one-local-file grammar remains unchanged.
                         if let [url] = urls.as_slice()
                             && url.scheme() == "file"
                             && url.host_str().is_none_or(|host| host == "localhost")
@@ -1660,6 +1662,13 @@ fn pending_renderer_retirement_deadline(
 }
 
 // Installed managed-window admission is not a legacy initial-resource observation.
+fn native_original_open_file_selected(
+    ready_trigger: AppReadyTrigger,
+    original_lifecycle_admitted: bool,
+) -> bool {
+    ready_trigger == AppReadyTrigger::HostInitialized && original_lifecycle_admitted
+}
+
 fn native_original_lifecycle_ready(
     ready_trigger: AppReadyTrigger,
     host_init_emitted: bool,
@@ -1764,6 +1773,29 @@ mod startup_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cold_open_file_selection_does_not_publish_ready() {
+        use super::native_original_open_file_selected;
+        use crate::engine::AppReadyTrigger;
+        assert!(native_original_open_file_selected(
+            AppReadyTrigger::HostInitialized,
+            true
+        ));
+        assert!(!native_original_open_file_selected(
+            AppReadyTrigger::HostInitialized,
+            false
+        ));
+        assert!(!native_original_open_file_selected(
+            AppReadyTrigger::NavigationReady,
+            true
+        ));
+        assert!(!native_original_lifecycle_ready(
+            AppReadyTrigger::HostInitialized,
+            false,
+            true
+        ));
     }
 
     #[test]
