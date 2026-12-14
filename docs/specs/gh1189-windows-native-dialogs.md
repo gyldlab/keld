@@ -333,11 +333,15 @@ native/FFI amendment precedes production calls.
 ### T-1: qualify the deferred native primitive
 
 - **Blocked by:** B-5
-- Obtain separate scoped test-only approval for this mechanism fixture.
-- Use an independently scoped Windows mechanism fixture.
-- Prove callback exit, visible native UI, cancellation delivery, and subsequent healthy presentation.
-- Exercise only the native mechanism portions of AC-7, AC-8, and AC-10 without enabling product dispatch. This is not product acceptance.
-- Use that evidence to resolve Q-1 before full B-1 approval.
+- Obtain separate test-only approval. For integrated qualification, also require the committed inputs in B-4.
+- Treat standalone API or message-hook results as preliminary, even with the same binary. They cannot resolve Q-1 or B-2.
+- Use the actual Core/W2/native route and intended modal entry point. Bind the fixture, integration diff, binaries,
+  parent generation, role and profile admission, and independent observations to the accepted commits.
+- Observe WebView2 callback exit before native entry. Use Core for cancellation and retirement, not a fixture signal.
+- Exercise only the native mechanism portions of AC-7, AC-8, and AC-10. Keep product dispatch disabled.
+  Verify visible UI where applicable, physical quiescence and separate settlement of the original CALL.
+  Verify the same-Host native follow-ups in AC-7 and AC-8. Require independent witnesses for the applicable negative controls.
+- This test-only evidence may resolve Q-1 and B-2, not B-1. Obtain full B-1 approval before T-2.
 
 ### T-2: deliver guarded Open/Save end to end
 
@@ -436,7 +440,9 @@ path fails, compare a dedicated apartment with W2. Record the new handle and cra
 - **Status:** open
 - **Owner:** W2 UI-loop owner and the #1189 Windows native implementer.
 - **Impact:** T-2 and public presentation remain blocked.
-- **Check:** T-1 proves the native mechanism portions of AC-7, AC-8, and AC-10 on the exact Windows source. T-2/T-3 prove the corresponding full product cases.
+- **Check:** T-1 proves only the native mechanism portions of AC-7, AC-8, and AC-10 on the exact Windows native source and build inputs for the integrated Core/W2/native route.
+  Before T-2, verify that its native route uses the source and build inputs recorded by T-1.
+  Standalone evidence, a Cancel ACK or source presence alone cannot close B-2. T-2/T-3 prove the corresponding full product cases.
 
 ### B-3: Windows option, parent, and path oracle
 
@@ -448,10 +454,16 @@ path fails, compare a dedicated apartment with W2. Record the new handle and cra
 ### B-4: W2 and role/profile integration
 
 - **Status:** open
-- **Owner:** #1188 W2 and #1187 W6 owners.
+- **Owner:** #1188 W2, #1187 W6 and #478/#564 shared Core dialog owners.
 - **Impact:** a standalone panel cannot establish product admission, parent identity, or role teardown.
-- **Check:** accept the exact-head W2 parent and W6 profile artifacts and their approved integration interfaces before T-2.
-  T-2 produces the later real dialog integration proof. That proof is not this prerequisite.
+- **Check:** Before integrated T-1, obtain committed interfaces accepted by the W2, Core and W6 owners.
+  Record each path, commit, acceptance record and test-only bridge scope. Private or uncommitted candidates do not qualify.
+  Require W2 parent retention, generation and retirement. Require Core admission, custody, cancellation delivery and original CALL settlement.
+  T-1 may use an owner-accepted test-only admission interface. It must preserve authenticated identity, the actual Guard and custody path, and explicit refusals.
+  Record the role, profile state and refusal behavior. This does not qualify Strict or Legacy for production.
+  These inputs do not require a W5 native pass or T-2 implementation.
+  Before T-2, accept the exact-head production W2/Core/W6 interfaces and profile artifacts separately.
+  Repeat integrated qualification if admission, dispatch, lifetime, Windows native source, or native build inputs change.
 
 ### B-5: native safety and operator scope
 
