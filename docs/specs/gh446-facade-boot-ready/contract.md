@@ -83,10 +83,10 @@ The names below are proposed.
 - **Given:** A schema-2 boot whose `@keld/electron` main prints `READY` inside `app.whenReady()`.
 - **When:** The test reads `READY` on macOS.
 - **Then:** The role reads exactly one lifecycle `Ready`. It is the first application-lifecycle `EVENT` after the `HELLO` reply. A correlated control `REPLY`, including `Subscribed`, may precede it. `app.isReady()` is true. A successful process-wide native application-window census for the host PID is zero.
-- **Negative control:** Restore the host-created initial window and emit `Ready` on its `NavigationReady` event.
-  - **Single fault:** Re-enable `CreateInitialWindow` for schema 2.
-  - **At-risk precondition:** The census must detect hidden, untitled and differently titled application windows.
-  - **Expected RED:** The census reports one application window at `READY`.
+- **Negative control:** Keep the normal `HostInitialized` to `Ready` sequence and the same `READY` observation point.
+  - **Single fault:** Add one host-created native application window and retain it through the census.
+  - **At-risk precondition:** The unmodified fixture reaches `READY` with a successful zero-window census.
+  - **Expected RED:** The census reports one application window at `READY`. A failure before the census does not qualify.
 - **Census contract:** The census remains zero until this fixture's `Quit`. It separates application windows from system auxiliary windows. Observation failure reports
   unavailable, never zero. The PID selects the observed process and grants no authority. `NativeWindowObserver` remains the positive presentation
   oracle. Its empty result cannot prove absence. Hidden, untitled and differently titled positive controls each make the zero assertion fail. A
