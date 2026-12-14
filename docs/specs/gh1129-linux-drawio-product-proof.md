@@ -125,12 +125,12 @@ FACT: These GitHub source observations were retrieved on 2026-11-06. A reachable
 
 ### AC-8: Preserve the attempt census
 
-- **Given:** Independent hosted X11/Xvfb and real Wayland runs, each with its own backend evidence, source and artifact identities.
-- **When:** The corpus owner reconciles every mapped attempt and cell against the declared partition.
-- **Then:** Reject omitted, duplicated, silently retried or mislabelled attempts. Report outcomes per operation, distribution, profile, backend and artifact.
+- **Given:** One hosted X11/Xvfb run or one real Wayland run. Its record identifies the backend, source and artifact.
+- **When:** The corpus owner reconciles every mapped attempt and cell for that backend against the declared partition.
+- **Then:** Reject omitted, duplicated, silently retried or mislabelled attempts. Report outcomes per operation, distribution, profile, backend and artifact. Leave an unrun backend unknown. Qualify both backends only after observing both independently.
 - **Negative control:**
-  - **Single fault:** Replace the Wayland activation evidence with an authentic hosted X11 record from the same build.
-  - **At-risk precondition:** Both operators used the same fixture and observed an editor.
+  - **Single fault:** Present an authentic activation record in the other backend's row for the same build.
+  - **At-risk precondition:** The record otherwise matches the declared source, artifact and fixture and records a live editor.
   - **Expected RED:** The actual display backend differs from the claimed lane.
 
 ## 4. Design
@@ -210,7 +210,7 @@ File minimal adapter gaps under the existing family owner with a reproducer. Kee
 | AC-5 | Run the three choices on separately saved diagrams. On a new dirty diagram with no backing file, cancel the observed nested picker. Check the live edit and directory census. Mutate save success separately. |
 | AC-6 | Refuse an ungranted Host action, app-printed receipts, missing admission and post-revocation replay. Preserve the expected pre-retirement success. |
 | AC-7 | Retain a child deliberately in a disposable test. Include process start identity to detect PID reuse. Verify canary and saved document survive cleanup. |
-| AC-8 | Swap backend evidence, remove one attempt, and duplicate another in separate controls. Verify the same owner rejects each mutation. |
+| AC-8 | Use evidence from the other backend, omit an attempt, then duplicate an attempt in separate controls. The same owner rejects each. |
 
 An unavailable environment yields unknown. An executed and admissibly observed failure follows #532/#566 expected-fail rules. Cite the implementing issue. Missing normative citation stays unresolved under B-2.
 Do not calculate a cross-kind percentage. A matching expected failure can make a harness test green while product behavior still fails.
