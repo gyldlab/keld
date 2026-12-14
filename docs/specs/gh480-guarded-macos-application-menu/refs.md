@@ -65,13 +65,16 @@ Owns: section 2
   the target when enabled. This is native object/in-process
   dispatch evidence only, **not** real global keyboard routing,
   KELD Host guard, first responder or dirty close-veto proof.
-- [GH-477 existing DRAFT corpus #1156](https://github.com/gyldlab/keld/pull/1156)
-  contains the first-proof `Menu.buildFromTemplate`, `setApplicationMenu`,
-  role ignores-click and role-close **expected-fail** cells (current
-  head `260974757fe92490d11bbcbf579901a263af32a4`). The role-quit
-  cell belongs to [GH-563](https://github.com/gyldlab/keld/issues/563)
+- FACT: [GH-477 corpus #1156](https://github.com/gyldlab/keld/pull/1156) merged the four
+  GH-480 **expected-fail** cells and the separate role-quit cell
+  (`crates/keld-compat/fixtures/native-corpus/corpus.json:94-176@de768dee8c3a9ba512ee862fe1c409a41fac5a1f`).
+  In the later GH-565 baseline, `Menu.buildFromTemplate` and
+  `Menu.setApplicationMenu` throw `KELD-COMPAT-013`. The role-overrides-click
+  and role-close tests still check that `MenuItem` is absent
+  (`packages/@keld/electron/src/native-surface.test.ts:71-95@e50b379f12400cfcb92041ec81527d836fadaf68`).
+  The role-quit cell belongs to [GH-563](https://github.com/gyldlab/keld/issues/563)
   and **must remain expected-fail** until actual GH-563 implementation.
-  Those green Bun *absence* tests are not native menu acceptance.
+  Passing baseline tests do not prove native menu behavior.
 
 This document does **not** amend an existing approved API, channel or
 window contract by itself. Final cross-owner permission and GH-450
