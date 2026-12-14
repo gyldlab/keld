@@ -140,6 +140,14 @@ Compatibility fallback is the corresponding documented partial row. Observable a
 ## 7. Test plan & evidence
 
 Exercise crash with A focused and backgrounded. Include two controls backed by a shared process and an unrelated control. Record each impacted binding exactly once. Inject a duplicated callback and late delivery after retirement in the deterministic layer.
+
+In a separate deterministic facade case, accept one renderer-loss fact for A. Let the
+first listener destroy A, without prescribing which surface runs first. Require one
+event on A's captured webContents, one app event carrying that same object, and none
+for B. Suppressing the remaining delivery after reentry must fail this case. This fixture
+does not establish Electron's delivery order; qualify that only from a [#573][source-1]
+reference trace, or leave it unknown.
+
 For the macOS fixture terminate the actual WebContent process, record one event on each surface and call isDestroyed(). For Windows verify one attached ProcessFailed handler alongside the existing environment release barrier. For Linux record each available native cause and the missing exit code.
 Use a disposable process and event barriers. Use a bounded observation deadline only as a test kill switch. A mock can prove mapping, never OS event availability.
 
