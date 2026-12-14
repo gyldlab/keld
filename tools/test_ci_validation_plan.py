@@ -1102,8 +1102,7 @@ class PurePlanTests(unittest.TestCase):
     def test_current_error_registry_contract_lists_all_direct_source_readers(self):
         root = Path(__file__).resolve().parents[1]
         document = json.loads((root / "tools/ci-inputs.json").read_text(encoding="utf-8"))
-        contract = document["rust_test_inputs"]
-        plan.validate_contract(contract)
+        contract = plan.validate_contract(document)
         reader = contract["reader_units"]["input_registry"]
         error_registry = next(unit for unit in reader["units"]
                               if unit["target"] == {"kind": "test", "name": "error_registry"})
