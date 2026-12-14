@@ -8,7 +8,7 @@ Governing:
 
 - `docs/specs/kel96-no-flag-host-boot.md`: §4.1 (KEL-96 D-3, KEL-96 D-11), §4.2, §4.4, §4.5, §7, and KEL-96 AC-1, KEL-96 AC-8, KEL-96 AC-11, KEL-96 AC-16.
 - `docs/specs/kel139-macos-product-spine.md`: KEL-139 AC-3, KEL-139 AC-5, and "Recovery".
-- `docs/specs/kel142-macos-renderer-bridge-api.md`: KEL-142 AC-4 (`whenReady` waits for real host `Ready`).
+- [KEL-142 AC-4](../kel142-macos-renderer-bridge-api/acceptance.md#ac-4-host-lifecycle) (`whenReady` waits for real host `Ready`).
 - `docs/specs/kel75-principalized-bun-child-roles.md`: role owners table, and "`LinkBound(g)` and `Ready(g)` are deliberately separate".
 - `docs/specs/gh531-window-registry-close-state-machine.md`: criteria 13–15, criterion 30, §4.c, §4.i GH-531 D-6, the Boundaries adoption line, and §6.
 - `docs/specs/gh527-worker-owned-blocking-call-transport.md`: §4.6–§4.7.
