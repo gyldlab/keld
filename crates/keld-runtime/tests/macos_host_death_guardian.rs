@@ -5,7 +5,7 @@
 
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -36,6 +36,8 @@ static NEXT_PATH_ID: AtomicU64 = AtomicU64::new(0);
 // The integration-target test IDs and subprocess --exact selector live here.
 // Concrete role processes, independent observations and owned harness cleanup
 // are separate Rust modules; no include!-based pseudo-extraction.
+#[path = "macos_host_death_guardian/deadline_io.rs"]
+mod deadline_io;
 #[path = "macos_host_death_guardian/readiness.rs"]
 mod readiness;
 #[path = "macos_host_death_guardian/roles.rs"]
@@ -44,6 +46,7 @@ mod roles;
 mod support;
 #[path = "macos_host_death_guardian/witness.rs"]
 mod witness;
+use self::deadline_io::wait_child_before;
 use self::readiness::{ReadyState, await_ready};
 use self::roles::{run_descendant, run_guardian, run_host, run_link_peer, spawn_host};
 use self::support::{CycleCleanup, Fixture, accept_line_before, await_process_gone, kill_pid};
@@ -127,14 +130,22 @@ fn guardian_death_is_fatal_to_the_live_host_and_leaves_no_group() {
         }
     }
 
-    let mut host = cleanup.host.take().expect("live host child");
-    let host_status = host.wait().expect("wait fatal-session host");
+    let host_status = wait_child_before(
+        cleanup.host.as_mut().expect("live host child"),
+        Instant::now() + PROCESS_GONE_DEADLINE,
+    )
+    .expect("wait fatal-session host");
+    drop(cleanup.host.take());
     assert!(
         host_status.success(),
         "host failed to surface guardian death: {host_status:?}"
     );
-    let mut peer = cleanup.peer.take().expect("live app-link peer");
-    let peer_status = peer.wait().expect("wait revoked app-link peer");
+    let peer_status = wait_child_before(
+        cleanup.peer.as_mut().expect("live app-link peer"),
+        Instant::now() + PROCESS_GONE_DEADLINE,
+    )
+    .expect("wait revoked app-link peer");
+    drop(cleanup.peer.take());
     assert!(
         peer_status.success(),
         "app-link peer failed: {peer_status:?}"
@@ -170,9 +181,11 @@ fn run_host_death_cycle(listener: &UnixListener, control: &Path, leak_app_link: 
     );
     eof_witness.accept_before(Instant::now() + EVENT_DEADLINE);
 
-    let mut host = cleanup.host.take().expect("live host child");
+    let host = cleanup.host.as_mut().expect("live host child");
     host.kill().expect("SIGKILL host only");
-    let host_status = host.wait().expect("wait for killed host");
+    let host_status = wait_child_before(host, Instant::now() + PROCESS_GONE_DEADLINE)
+        .expect("wait for killed host");
+    drop(cleanup.host.take());
     assert_eq!(
         host_status.signal(),
         Some(9),
@@ -271,8 +284,12 @@ fn await_cleanup(
         std::io::ErrorKind::NotFound,
         "registered locator must be unlinked, not merely unlistened"
     );
-    let mut peer = cleanup.peer.take().expect("live app-link peer");
-    let peer_status = peer.wait().expect("wait revoked app-link peer");
+    let peer_status = wait_child_before(
+        cleanup.peer.as_mut().expect("live app-link peer"),
+        Instant::now() + PROCESS_GONE_DEADLINE,
+    )
+    .expect("wait revoked app-link peer");
+    drop(cleanup.peer.take());
     assert!(
         peer_status.success(),
         "app-link peer failed: {peer_status:?}"
