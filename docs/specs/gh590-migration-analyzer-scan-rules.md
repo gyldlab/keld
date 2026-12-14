@@ -287,7 +287,7 @@ Expected lists must not come from the scanner under test.
 | Rule and fixture | Input | Required disposition | Class |
 |---|---|---|---|
 | `import-alias-shadow` | Aliased import plus shadow parameter | Count only resolved Electron receiver | Compatibility |
-| `preload-reexport-cycle` | Literal bridge, renamed exports, cycle | Record provenance or bounded unresolved edge | Compatibility |
+| `preload-reexport-cycle` | Literal bridge through resolvable renamed exports, with a cyclic edge | Record the expected origin and each inspected edge once. Keep genuinely unresolved edges explicit and bounded. | Compatibility |
 | `computed-channel` | Computed send or registration | Unenumerable, zero grant proposal | Security |
 | `method-channel-mismatch` | Send with handle-only registration | No method-compatible candidate | Security |
 | `wrong-side-channel` | Preload send with only renderer-side on; main-side on control | Zero main-bound candidates for wrong side; valid side yields static candidate only | Security |
@@ -491,4 +491,3 @@ An omitted dependency or unsupported configuration remains a reported gap.
 UNKNOWN: worst-case parser allocation and cancellation behavior for admitted hostile inputs.
 Measure it during B-2.
 Input-byte bounds alone do not prove a hard heap or runtime bound.
-
