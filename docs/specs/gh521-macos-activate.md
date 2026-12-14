@@ -128,7 +128,8 @@ Keep macOS package launch, Ready, single-instance delivery, direct window creati
 
 ### T-2: Deliver an ordered reopen with verified window facts
 
-- **Blocked by:** T-1, B-1, and availability of the activate channel entry and per-link subscription under the #508 contract. #508 defines the table and subscription rules; it does not add the activate channel.
+- **Blocked by:** T-1, B-1
+- T-2 requires the activate channel entry and per-link subscription under the #508 contract. #508 defines the table and subscription rules; it does not add the activate channel.
 - Integrate tao, registry and the registered Host-to-app event as one vertical slice. Before claiming warm qualification, record from the existing Host registry window membership and visibility at the accepted reopen. Implement the agreed warm activation contract with AC-1, AC-2, AC-3 and AC-5.
 
 ### T-3: Qualify startup as a separate lane
