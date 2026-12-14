@@ -135,7 +135,7 @@ Compatibility fallback is the corresponding documented partial row. Observable a
 ### T-3: Qualify Windows and Linux independently
 
 - **Blocked by:** T-1, B-1
-- Add the two backend adapters through their existing owners. Run AC-1 through AC-5 for each qualified backend. Keep failing cells visible.
+- Add the two backend adapters through their existing owners. Run AC-1, AC-2, AC-4 and AC-5 on each qualified backend, with platform-specific controls. Run AC-3 on Windows only. Keep failing cells visible.
 
 ## 7. Test plan & evidence
 
