@@ -18,8 +18,8 @@ Exclude window creation by the framework, focus events, did-become-active, Windo
 - FACT: Electron v44.4.5 [documents activate][docs] with an event and a boolean. It lists first launch as a possible trigger. Retrieved 2026-11-06.
 - FACT: The [Electron delegate][delegate] passes the AppKit flag through “Activate” and returns the original value. Its didBecomeActive hook has a different target.
 - FACT: [Browser::Activate][browser] notifies observers. [App::OnActivate][emit] emits “activate”. Neither function computes window visibility.
-- FACT: The workspace selects tao 0.35.3 at Cargo.lock line 2797. Its [AppKit reopen callback][taodel] invokes AppState::reopen and returns the native flag. [AppState][taostate] sends Event::Reopen. Retrieved 2026-11-06.
-- FACT: KELD's macOS UI loop receives tao events in `crates/keld-wv/src/wkwebview/mod.rs:422`. The Core registry already controls window readiness and retirement in `crates/keld-core/src/app_session/window_registry.rs:275`.
+- FACT: The workspace selects tao 0.35.3 in `Cargo.lock:2854–2855`. Its [AppKit reopen callback][taodel] invokes AppState::reopen and returns the native flag. [AppState][taostate] sends Event::Reopen. Retrieved 2026-11-06.
+- FACT: KELD's macOS UI loop receives tao events in `crates/keld-wv/src/wkwebview/mod.rs:422`. The Core registry controls readiness in `crates/keld-core/src/app_session/window_registry.rs:275–282` and records native window retirement in `crates/keld-core/src/app_session/window_registry.rs:702–726`.
 - FACT: The [pinned draw.io handler][draw] creates a window when its application array is empty. Its handler does not compute KELD's event argument.
 
 [docs]: https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/app.md#L144-L154
@@ -44,7 +44,7 @@ Exclude window creation by the framework, focus events, did-become-active, Windo
 
 ### AC-2: Real visibility differs from live-window count
 
-- **Given:** The reference fixture can independently show, hide or minimize the sole managed window.
+- **Given:** The reference fixture can show, hide or minimize one managed window and can control two managed windows independently for the mixed visible/hidden case.
 - **When:** Run one genuine reopen for zero, one visible, hidden-only, minimized-only and mixed visible/hidden states on macOS.
 - **Then:** Zero yields false. One visible yields true. Check other states against the recorded AppKit/Electron values under B-1.
 - **Negative control:**
