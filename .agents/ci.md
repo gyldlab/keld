@@ -25,7 +25,7 @@ are source of truth; this file owns the design invariants.
   including Ubuntu WebKitGTK apt.
 - Workflow/router edits exercise every conditional lane. Each Ubuntu leg building
   GTK-linked crates, fallbacks included, installs WebKitGTK behind a 15-minute step
-  timeout and tests the full selection. MSRV stays on macOS without apt.
+  timeout and tests the full selection. MSRV: macOS (no apt), Ubuntu (shared setup).
 - Router metadata/parse failure fails the router job before outputs. It MUST NOT emit an
   empty/skipped-green selection.
 - Contract tests cover relevant, unrelated, unknown, empty, PR, and push diffs. Verify
