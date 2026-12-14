@@ -125,6 +125,7 @@ An app patch must appear in that artifact record.
 - **Given:** an admitted request waits behind a native presentation barrier.
 - **When:** caller cancellation or parent retirement wins before that barrier opens.
 - **Then:** no late panel appears and the original operation reaches one terminal disposition.
+  After caller cancellation with the role, link, and parent generation still live, repeat AC-8's native open-and-select check on that same link and parent generation.
 - **Negative control:**
   - **Single fault:** ignore the committed tombstone at final presentation admission.
   - **At-risk precondition:** caller cancellation has committed. Parent, role, link, and queued native work remain live. Every other admission predicate passes at the final tombstone check.
