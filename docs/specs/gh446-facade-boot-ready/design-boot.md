@@ -83,9 +83,9 @@ that the proposed runtime behavior has passed.
 
 - **A9: Platforms**
   - **Owner:** keld-core parser per OS
-  - **Boundary and input/output:** schema 2 on Windows/Linux → refusal
-  - **Failure mode:** hollow backend method; silent fallback
-  - **Observable:** AC-11
+  - **Boundary and input/output:** schema 2 on Linux → refusal; verified Windows schema 2 → GH-1188 T2 admission
+  - **Failure mode:** hollow backend method; silent fallback; stale refusal on admitted platform
+  - **Observable:** AC-11 (Linux); [GH-1188 AC3/AC23](../gh1188-windows-window-adapter.md#3-acceptance-criteria-binary-each-becomes-a-test) (Windows)
   - **Evidence:** FACT: KEL-96 §4.4 forbids a hollow `WebEngine` method; `KELD-CORE-034` is registered as "No-flag application boot is unavailable on this
     platform"
 

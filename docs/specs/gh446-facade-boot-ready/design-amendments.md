@@ -6,8 +6,13 @@ Owns: Exact amendment text, types, platform notes, runtime seam, migration and p
 
 ### Amendment text (exact content of the delegated decision)
 
-**KEL-96 §4.1.** Append one row inside the decision block. This changes `decision_digest`.
-Join the next two segments with one ASCII space. Do not include the line break:
+The platform sentences in the historical D12 text below record the original
+pre-T2 decision. GH-1188 governs current Windows admission; do not apply those
+sentences to reintroduce product refusal. Review any successor D12 platform
+wording separately under B-1 before recomputing a normative decision digest.
+
+**Historical KEL-96 §4.1 row, not a T-1 instruction.** For the historical record, join
+these two segments with one ASCII space, without the line break:
 
 ```text
 | `KEL-96-D12` | `keld.boot.json` schema 2 declares a boot whose app creates every window: closed fields `schema`, `name`, `entry` and `permissions`, and no `renderer`. Its `Ready` follows authenticated `HELLO` and the UI loop's `Init` turn; the host refuses window calls before that `Ready` and
@@ -24,10 +29,11 @@ calls before that `Ready` and creates no window in any generation on its own. Sc
 only; Windows and Linux refuse it with `KELD-CORE-034` before any application resource
 (GH-446).
 
-**KEL-96 approval metadata.** Apply these changes in the same T-1 documentation change.
+**KEL-96 approval metadata.** Retain the historical record below. Any T-1 decision
+and metadata update must use independently approved successor text, not the historical row.
 
-- **Header `Decision digest:`.** Recompute the header digest over the exact D1–D12
-  decision-table bytes using §4.1's LF and final-LF rule and the command in §7.
+- **Header `Decision digest:`.** After B-1 approval, recompute the header digest over the
+  approved exact D1–D12 decision-table bytes, using §4.1's LF/final-LF rule and §7.
   Keep the historical `decision_digest` in §2 unchanged at
   `sha256:053ad0c45ccdb76ae81c554e803275313dcdceca04ef8f021904bf99d64c45da`;
   it continues to identify the original D1–D11 decision set.
@@ -174,8 +180,8 @@ renderer navigation;" with:
 
 **`docs/engineering/keld-error-codes.md`.**
 
-- `KELD-CORE-034`: append to its fix, "For a schema-2 descriptor on Windows or Linux,
-  remove `initialWindow` from `keld.config.ts` to boot a renderer window."
+- `KELD-CORE-034`: on Linux, remove `initialWindow` from `keld.config.ts` to switch to
+  renderer mode, and provide `index.html` or configure an existing renderer file.
 - `KELD-CORE-035`: the message reads "The private schema-1 or schema-2 boot descriptor
   is invalid", and the fix reads "Remove duplicate or unknown fields and regenerate a
   bounded strict `keld.boot.json` of schema 1 or schema 2."
@@ -248,7 +254,7 @@ output. Its initial anchor is absent, not a fabricated native view. Under schema
 - **Capabilities and manifest:** none. `keld.permissions.jsonc` and its digest rule are unchanged.
 - **Wire:** no change to Ready (D-8). The #449 adoption and subscription-order
   amendments in GH-531 have their own explicit wire review gate.
-- **Platforms:** macOS implements. Linux and Windows refuse with 034 (D-9).
+- **Platforms:** Linux refuses schema 2. Windows admits the verified schema-2 boot from GH-1188 T2; this specification does not qualify Windows recovery (D-9).
 - **Runtime seam:** the execution owner is unchanged: keld-core owns startup, keld-wv
   owns the UI loop, and keld-host owns process exit. There are no new OS grants. The
   crash domain is unchanged; only the recovery-arm moment moves, and only for
@@ -289,13 +295,14 @@ current Pin of this split, `ec29b7ce`.
 | macOS `NativeWindowObserver` and `native_window_probe.swift` | Existing positive observation filters by title/layer. A zero-length result does not prove process-wide absence |
 | `app_session.rs`, `HostRunFailure`; `keld-host/src/main.rs` | That base retained unresolved native custody, reported by borrow and conditionally skipped dev-stage removal. T-1 must preserve this contract |
 
-#### Current source reconciliation at Pin ec29b7ce
+#### Historical source reconciliation at Pin ec29b7ce
 
-The following source owners already exist at the index Pin. These are source-presence
-facts, not test receipts or native acceptance. T-1 must reuse them and fix only a
+The following source owners already exist at the historical index Pin. These are
+source-presence facts, not test receipts or native acceptance. Windows admission
+at that Pin predates GH-1188 T2; T-1 reuses these owners and fixes only a
 gap that a current-Pin test proves.
 
-| Evidence at the current Pin | Existing source behavior and T-1 boundary |
+| Evidence at the historical Pin | Pinned source behavior and T-1 boundary |
 |---|---|
 | `crates/keld-core/src/app_session/boot_contract.rs:37-139@ec29b7ce2b155a8c98f96036cbb9c54488b5c302` | The closed schema-2 document parses to `InitialWindow::None`; schema 1 retains its renderer and optional auth path. Do not add another parser. |
 | `crates/keld-cli/src/boot.rs:380-410@ec29b7ce2b155a8c98f96036cbb9c54488b5c302` | The CLI stages schema 2 without a renderer on macOS and Windows. Linux rejects the declaration before it creates a bootable stage. |

@@ -45,7 +45,7 @@ Non-goals:
   tracked by #449).
 - Two-phase quit (F01-T3).
 - Launch-time `open-url`/`open-file` delivery (#524, F01-T8).
-- Windows and Linux emission points. Those hosts refuse the new boot kind (D9).
+- Platform emission work: Linux refuses schema 2 (D9); Windows T2 admission is owned by [GH-1188](../gh1188-windows-window-adapter.md) and is not qualified by this spec.
 - `keld migrate` writing the new config field, and `compat: { electron: true }` (architecture 04 §2 sketch).
 - The cold-start delta. It is measured under X05-T1's registered metric and is not
   an acceptance criterion here.

@@ -169,14 +169,14 @@ The names below are proposed.
   - **Expected RED:** `successor_reader_waits_for_retired_fs_drain_before_ready_and_call` fails.
 - **Additional control:** Replacing `whenReady` with `Promise.resolve()` fails the KEL-237 cell.
 
-### AC-11: Other platforms fail closed
-- **Given:** A schema-2 descriptor on Linux or Windows.
+### AC-11: Linux fails closed
+- **Given:** A valid schema-2 descriptor on Linux.
 - **When:** `keld-host` starts without a flag.
-- **Then:** It returns `KELD-CORE-034` before any endpoint, child or window exists, and makes one attempt. The detail states that schema 2 runs on macOS only and tells the user to remove `initialWindow` from `keld.config.ts`.
-- **Negative control:** Remove the platform check.
-  - **Single fault:** Allow schema 2 to enter the renderer path on Linux or Windows.
-  - **At-risk precondition:** Those hosts do not implement schema-2 startup.
-  - **Expected RED:** The no-resource assertion fails when the host attempts to start without a renderer.
+- **Then:** It returns `KELD-CORE-034` before any endpoint, child or window exists, and makes one attempt. To switch to renderer mode, remove `initialWindow` from `keld.config.ts` and provide `index.html` or configure an existing renderer file. Windows admission is governed separately by [GH-1188 AC3/AC23](../gh1188-windows-window-adapter.md#3-acceptance-criteria-binary-each-becomes-a-test).
+- **Negative control (planned):** Bypass only the early Linux platform-validation check.
+  - **Single fault:** Let Linux schema 2 pass early validation; leave the later refusal guard intact.
+  - **At-risk precondition:** The direct-session path can still return `KELD-CORE-034` later.
+  - **Expected RED:** The early-validation assertion fails even when the later guard still refuses. Keep the no-resource assertion as a separate positive check.
 
 ### AC-12: Existing compatibility cells pass unchanged
 - **Given:** `app.ready.emitted-once`, `app.when-ready.is-ready-agreement` and `app.when-ready.host-ready-gate`.
@@ -191,7 +191,7 @@ The names below are proposed.
 ### AC-13: Normative documentation and digest
 - **Given:** T-1 applies the §4.10 amendment to its owning documents.
 - **When:** The production change updates the documents.
-- **Then:** The §4.10 text lands in the same change as the Ready emission point. KEL-96's header digest equals the §4.1 recomputation in §7.
+- **Then:** The independently approved §4.10 text lands in the same change as the Ready emission point. KEL-96's header digest equals the §4.1 recomputation in §7 for that exact approved decision text, not the archived pre-T2 row.
 - **Negative control:** Omit one required normative amendment from KEL-96.
   - **Single fault:** Remove one approved §4.10 sentence from the owning document.
   - **At-risk precondition:** The digest binds the complete decision text.

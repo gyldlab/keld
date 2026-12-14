@@ -42,9 +42,9 @@ Owns: Allowed implementation paths and the ordered implementation task.
   technical-head approval does not satisfy this gate.
 
 - **Scope:** One vertical slice covers AC-1–AC-15, the host/link portion of AC-17 and AC-20. AC-16, AC-18 and AC-19 are F02-T2's tests of this spec's
-  cross-owner rules. At current Pin `ec29b7ce`, the parser, compiler, macOS
-  `HostInitialized` producer, coordinator deadline, terminal callback and Linux /
-  Windows product refusal already exist. T-1 is a reconciliation and qualification
+  cross-owner rules. At the historical Pin `ec29b7ce` the parser, compiler, macOS
+  `HostInitialized` producer, coordinator deadline and terminal callback already
+  existed. T-1 is a reconciliation and qualification
   task, not a greenfield implementation. It MUST reuse those owners. It MUST NOT add
   a parallel parser, compiler, event loop, terminal path or Ready authority.
   T-1 contains:
@@ -55,12 +55,12 @@ Owns: Allowed implementation paths and the ordered implementation task.
     add no second event loop or Ready authority;
   - verify the existing binary-owned terminal function and retained main-thread custody
     against AC-15 and AC-20;
-  - verify Linux and Windows product refusal with `KELD-CORE-034` against AC-11;
-    keep the Windows debug-only test admission out of product builds;
+  - verify Linux product refusal with `KELD-CORE-034` against AC-11; preserve
+    Windows GH-1188 T2 admission and its separate AC3/AC23 verification;
   - the `app.ready.recovered-generation` cell;
   - any missing tests and negative controls, including current-Pin failing-first proof
     for each remaining gap;
-  - the §4.10 text, the error-code entries and the recomputed KEL-96 digest.
+  - the §4.10 text and error-code entries; recompute the KEL-96 digest only for independently approved exact decision text.
 
   These parser, producer and consumer paths already exist at Pin
   `ec29b7ce2b155a8c98f96036cbb9c54488b5c302`. Their source presence is not acceptance.

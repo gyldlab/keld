@@ -226,19 +226,19 @@ Electron has one `ready`.
 
 ### D-9: Platforms
 
-**Decision.** macOS implements schema 2. On Linux and Windows, the descriptor is valid
-but the platform cannot run it, so `ResolveBoot` refuses it with `KELD-CORE-034` ("No-flag
-application boot is unavailable on this platform"). That happens before any
-application resource exists (KEL-96: "Failure in steps 1–3 leaves no application
-resource"). `KELD-CORE-035` remains for invalid descriptors.
+**Decision (current platform scope).** macOS implements schema 2. Linux refuses a
+valid schema-2 descriptor with `KELD-CORE-034` before any application resource
+exists (KEL-96: "Failure in steps 1–3 leaves no application resource").
+`KELD-CORE-035` remains for invalid descriptors. Windows refusal at the historical
+Pin described pre-T2 builds; the verified Windows boot is admitted from [GH-1188
+T2](../gh1188-windows-window-adapter.md), as landed in #1389. T-1 does not reverse it.
 
-No `WebEngine` trait method is added; the new run method exists only on
-`WkWebViewEngine`. The one new cell, `app.ready.recovered-generation`, declares macOS.
-On Windows and Linux it is an unrun lane, reported `unknown` (GH-566 D-13).
+No `WebEngine` trait method is added. The GH-446 first-proof run method remains
+macOS-scoped. The one new cell, `app.ready.recovered-generation`, declares macOS;
+Windows and Linux remain unrun for that cell, reported `unknown` (GH-566 D-13).
 
 **Rejected:**
 
-- *Implementing Windows and Linux now.* Out of the first-proof milestone, and their
-  emission points are unknown.
+- *Using Windows admission to qualify the GH-446 recovery cell.* Separate scope.
 - *A trait method with stub backends.* KEL-96 §4.4 forbids hollow methods.
 - *`KELD-CORE-035` for the refusal.* The document is valid; 035 means "invalid descriptor".

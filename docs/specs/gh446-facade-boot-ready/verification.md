@@ -39,11 +39,10 @@ Owns: Test mapping, regression situations, platform acceptance and performance i
   Anti-flake: observer child process and explicit listener-order markers.
   Adoption remains AC-19 / GH-531 criterion 46.
 - **AC-10:** the named existing tests; `lifecycle_corpus_rust_oracles_execute` Anti-flake: unchanged
-- **AC-11:** `schema_two_descriptor_is_refused_before_any_application_resource`; Linux and Windows no-flag integration (CI) Anti-flake: resource census like
-  `windows_pre_ready_crash_denies_successor_before_provisioning`
+- **AC-11:** `schema_two_descriptor_is_refused_before_any_application_resource` in Linux no-flag CI; verify no endpoint, child or window. The planned control must distinguish rejection at early validation from the later refusal guard. Windows product admission is GH-1188 AC3/AC23.
 - **AC-12:** `app.ready.emitted-once` and `app.when-ready.is-ready-agreement` (`electron-app-v1`, #656) and `app.when-ready.host-ready-gate` run unchanged;
   "before any window" is AC-4's keld-host test Anti-flake: unchanged cells
-- **AC-13:** review T-1 against §4.10. Recompute the KEL-96 header with
+- **AC-13:** review T-1 against the B-1-approved §4.10 text. Recompute the KEL-96 header over those exact decision bytes with
   `awk '/KEL96_DECISIONS_V1_START/{f=1;next}/KEL96_DECISIONS_V1_END/{f=0}f' docs/specs/kel96-no-flag-host-boot.md | shasum -a 256`;
   preserve the separately recorded original D1–D11 approval digest. Anti-flake:
   deterministic exact bytes; removing D12 or one required amendment must fail.
@@ -63,14 +62,13 @@ Owns: Test mapping, regression situations, platform acceptance and performance i
 - **AC-20:** `pre_init_failure_preserves_main_custody_and_stage`; child-process terminal test plus existing retained-custody regressions Anti-flake: typed
   error/exit receipt, explicit release markers; no successful-drain inference from death
 
-**Current-pin source reconciliation.** The original first-RED statement belongs to
-historical approval base `3503a8aa`; it is not a valid RED at the current Pin
-`ec29b7ce`. At this Pin, the strict schema-2 parser, CLI stage producer,
-`HostInitialized` coordinator, first-Init deadline and terminal callback already
-exist. Linux refuses during staging; Windows product builds refuse with
-`KELD-CORE-034`. Windows test admission is debug-only and is compiled out of product
-builds. T-1 must reuse these owners and must not expect a valid schema-2 parse to fail.
-Source presence does not prove that tests ran or that native acceptance is complete.
+**Historical-pin source reconciliation.** The original first-RED statement belongs to
+historical approval base `3503a8aa`; it is not a valid RED at source Pin `ec29b7ce`.
+At that Pin the parser, CLI stage producer, `HostInitialized` coordinator, first-Init
+deadline and terminal callback exist. Linux refuses during staging. Windows then
+refused product boots with `KELD-CORE-034` outside debug-only test admission; this
+is historical, superseded by GH-1188 T2 (#1389). Reuse the existing owners; do not
+expect a valid schema-2 parse to fail. Source presence is not native acceptance.
 
 **Failure-first receipts for remaining gaps.** For each remaining AC atom, retain the
 exact source head, command, intended failing assertion, observed RED, GREEN and
@@ -91,9 +89,9 @@ reverted implementation is not evidence that all controls work.
 | Quit with zero windows / renderer close | Existing correlated reply, revoke, child reap, UI-exit ordering; schema-1 LastWindowClosed unchanged | AC-7/10; no unrelated shutdown change |
 | Windowless session after Init | No first-window timer and no synthetic last-window event | AC-7 and D-8 |
 
-Required OS acceptance: macOS on a physical Mac; Linux and Windows AC-11 in their CI
-lanes. This design revision runs no native acceptance. Every unrun lane stays unrun
-until an actual receipt is attached.
+Required GH-446 OS acceptance: macOS on a physical Mac and Linux AC-11 in CI.
+GH-1188 owns Windows admission evidence. This revision runs no native acceptance;
+every unrun lane stays unrun until an actual receipt is attached.
 
 ## 9. Perf impact
 
@@ -104,7 +102,6 @@ until an actual receipt is attached.
   either latency delta.
   The architecture 01 §5 "cold start → first paint" row can move for facade boots; it
   is measured under X05-T1's registered metric. This spec makes no performance claim.
-- **Other consumers:** none on current platforms. INFERENCE: the KEL-270 updater
-  health gate, which requires that the app "reached application `Ready`", would mean
-  "role authenticated and host loop live" for a schema-2 boot. That gate is
-  Windows-only today, and Windows refuses schema 2.
+- **Other consumers:** INFERENCE: KEL-270's Windows updater health gate requires
+  the app to reach application `Ready`. GH-1188 T2 makes the verified schema-2 boot
+  available on Windows; this specification does not qualify the updater health gate.
