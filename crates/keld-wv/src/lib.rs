@@ -121,6 +121,12 @@ pub use media::{
 pub use profile::{ProfileError, ProfileErrorKind, ProfileIdentity, WebProfileSelection};
 #[cfg(all(feature = "profile-test-hooks", target_os = "windows"))]
 pub use webview2::TEST_WINDOWS_BARRIER_GRACE_EXPIRY_ENV;
+#[cfg(all(
+    feature = "profile-test-hooks",
+    debug_assertions,
+    target_os = "windows"
+))]
+pub use webview2::{TEST_STALL_BEFORE_INIT_ENV, TEST_WINDOWS_T2_OBSERVE_ENV};
 
 /// Identifies a webview instance owned by the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

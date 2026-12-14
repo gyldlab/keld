@@ -242,7 +242,11 @@ fn validate_renderer_relpath(renderer: &str) -> Result<&Path, DevError> {
 }
 
 fn doctor_or_err(project_root: &Path) -> Result<(), DevError> {
-    let checks = run_checks(Some(project_root));
+    report_checks(run_checks(Some(project_root)).into_iter())
+}
+
+fn report_checks(checks: impl Iterator<Item = crate::doctor::Check>) -> Result<(), DevError> {
+    let checks: Vec<_> = checks.collect();
     if all_ok(&checks) {
         return Ok(());
     }
@@ -1115,6 +1119,59 @@ mod tests {
         assert!(
             !msg.contains("bun child"),
             "must fail at doctor, not at spawn: {msg}"
+        );
+    }
+
+    /// GH-1188 D15 at T2: staged-host preflight and doctor share the admitted
+    /// facade contract. Missing renderer and invalid `initialWindow` remain errors;
+    /// no separate CLI filter may suppress a doctor finding.
+    #[cfg(windows)]
+    #[test]
+    fn staged_host_preflight_and_doctor_agree_on_windows_facade_admission() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("src")).expect("src");
+        fs::write(dir.path().join("src/main.ts"), "export {}\n").expect("main");
+        let config = dir.path().join("keld.config.ts");
+
+        fs::write(&config, "export default {}\n").expect("renderer config");
+        let msg = doctor_or_err(dir.path())
+            .expect_err("a missing renderer must fail before staging")
+            .to_string();
+        assert!(msg.contains("[FAIL] renderer"), "{msg}");
+        assert!(msg.contains(RENDERER_LOAD_CODE), "{msg}");
+
+        fs::write(
+            &config,
+            "export default { initialWindow: \"window\" } as const;\n",
+        )
+        .expect("invalid facade config");
+        let msg = doctor_or_err(dir.path())
+            .expect_err("an invalid initialWindow must fail before staging")
+            .to_string();
+        assert!(msg.contains("KELD-CLI-047"), "{msg}");
+
+        fs::write(
+            &config,
+            "export default { entry: \"src/main.ts\", initialWindow: \"none\" } as const;\n",
+        )
+        .expect("facade config");
+        if let Err(error) = doctor_or_err(dir.path()) {
+            let msg = error.to_string();
+            assert!(!msg.contains("renderer"), "{msg}");
+        }
+        let doctor = run_checks(Some(dir.path()));
+        let renderer = doctor
+            .iter()
+            .find(|check| check.label == "renderer")
+            .expect("doctor renderer check");
+        assert!(
+            renderer.ok,
+            "T2 admits the valid zero-renderer facade: {renderer:?}"
+        );
+        assert!(renderer.error.is_none());
+        assert!(
+            renderer.detail.contains("no initial renderer"),
+            "{renderer:?}"
         );
     }
 

@@ -68,14 +68,71 @@ struct Evidence {
 thread_local! {
     static EVIDENCE: RefCell<Evidence> = RefCell::new(Evidence::default());
     static COM_LIFETIME_PHASES: Cell<bool> = const { Cell::new(false) };
+    static COM_PHASE_CLOCK: Cell<Option<Instant>> = const { Cell::new(None) };
+    static COM_PUMP_COUNTS: Cell<(u64, u64, u64)> = const { Cell::new((0, 0, 0)) };
+    static COM_BROWSER_LOG: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
 }
 
 /// Flush each phase before the fixture watchdog can terminate the process.
 pub(super) fn observe_com_phase(stage: &'static str) {
     COM_LIFETIME_PHASES.with(|enabled| {
         if enabled.get() {
-            println!("KELD_COM_PHASE stage={stage}");
+            let elapsed = COM_PHASE_CLOCK.with(|clock| {
+                let start = clock.get().unwrap_or_else(|| {
+                    let now = Instant::now();
+                    clock.set(Some(now));
+                    now
+                });
+                start.elapsed()
+            });
+            let (waits, timeouts, posted) = COM_PUMP_COUNTS.with(Cell::get);
+            println!(
+                "KELD_COM_PHASE stage={stage} elapsed_ms={} waits={waits} timeouts={timeouts} posted={posted}",
+                elapsed.as_millis()
+            );
             let _ = std::io::Write::flush(&mut std::io::stdout());
+            if stage == "launch-deadline-expired" {
+                COM_BROWSER_LOG.with_borrow(|path| {
+                    if let Some(path) = path {
+                        use std::io::{Read as _, Seek as _, SeekFrom};
+                        let output = (|| -> std::io::Result<Vec<u8>> {
+                            let mut file = std::fs::File::open(path)?;
+                            let start = file.metadata()?.len().saturating_sub(65_536);
+                            file.seek(SeekFrom::Start(start))?;
+                            let mut bytes = Vec::new();
+                            file.take(65_536).read_to_end(&mut bytes)?;
+                            Ok(bytes)
+                        })();
+                        match output {
+                            Ok(bytes) => eprintln!(
+                                "KELD_COM_BROWSER_LOG_BEGIN path={}\n{}\nKELD_COM_BROWSER_LOG_END",
+                                path.display(),
+                                String::from_utf8_lossy(&bytes)
+                            ),
+                            Err(error) => eprintln!(
+                                "KELD_COM_BROWSER_LOG_UNAVAILABLE path={} error={error}",
+                                path.display()
+                            ),
+                        }
+                    }
+                });
+            }
+        }
+    });
+}
+
+/// Diagnostic counters only: never participates in the production wait decision.
+pub(super) fn observe_com_pump(timed_out: bool, posted: bool) {
+    COM_LIFETIME_PHASES.with(|enabled| {
+        if enabled.get() {
+            COM_PUMP_COUNTS.with(|counts| {
+                let (waits, timeouts, messages) = counts.get();
+                counts.set((
+                    waits + 1,
+                    timeouts + u64::from(timed_out),
+                    messages + u64::from(posted),
+                ));
+            });
         }
     });
 }
@@ -1013,6 +1070,23 @@ mod tests {
     use super::*;
 
     mod first_navigation;
+    mod profile_release;
+
+    /// The renderer-boot loop of every fixture here: Ready is the navigation milestone,
+    /// so loop entry arms no Init watch.
+    fn run_renderer_until_quit(
+        engine: WebView2Engine,
+        commands: mpsc::Receiver<crate::AppWindowCommand>,
+        events: mpsc::Sender<crate::AppWindowEvent>,
+    ) -> Result<(), WvError> {
+        engine.run_app_until_quit(
+            commands,
+            events,
+            crate::webview2::AppReadyTrigger::NavigationReady,
+            || {},
+            |_| Ok::<(), std::convert::Infallible>(()),
+        )
+    }
 
     #[test]
     fn media_http_idle_preconnect_cannot_block_page_and_release() {
@@ -1135,11 +1209,17 @@ mod tests {
         root: &Path,
         selection: crate::profile::WebProfileSelection,
     ) -> Result<WebView2Engine, WvError> {
-        profile_fixture_engine_with_options(
-            root,
-            selection,
-            CoreWebView2EnvironmentOptions::default(),
-        )
+        let options = CoreWebView2EnvironmentOptions::default();
+        if COM_LIFETIME_PHASES.with(Cell::get) {
+            let plan = super::super::windows_profile_plan(root, selection)?;
+            COM_BROWSER_LOG.with_borrow_mut(|path| {
+                *path = Some(plan.user_data_dir.join("chrome_debug.log"));
+            });
+            // Preserve production-default browser options in the acceptance case.
+            // A runtime may emit a diagnostic log on failure; reading it is optional
+            // evidence and never a prerequisite for success or permission admission.
+        }
+        profile_fixture_engine_with_options(root, selection, options)
     }
 
     fn profile_fixture_engine_with_options(
@@ -1164,7 +1244,7 @@ mod tests {
         commands_tx
             .send(crate::AppWindowCommand::Quit)
             .map_err(|_| failure("queue fixture Quit"))?;
-        engine.run_app_until_quit(commands_rx, mpsc::channel().0)
+        run_renderer_until_quit(engine, commands_rx, mpsc::channel().0)
     }
 
     fn assert_saved_media_state(
@@ -1529,7 +1609,7 @@ chrome.webview.postMessage('{nonce}:{phase}:'+prior+':resolved:{track}:'+matchin
         commands_tx
             .send(crate::AppWindowCommand::Quit)
             .map_err(|_| failure("queue saved fixture Quit"))?;
-        engine.run_app_until_quit(commands_rx, mpsc::channel().0)?;
+        run_renderer_until_quit(engine, commands_rx, mpsc::channel().0)?;
         // Signed acceptance phases share the caller's run-owned profile root
         // across camera and microphone cases. Their owner purges the exact
         // authenticated identity after both cases complete.
@@ -1551,6 +1631,7 @@ chrome.webview.postMessage('{nonce}:{phase}:'+prior+':resolved:{track}:'+matchin
 
             COM_LIFETIME_PHASES.with(|enabled| enabled.set(true));
             observe_com_phase("initial-engine-start");
+            println!("KELD_COM_RUNTIME version={}", runtime_version()?);
             let apartment = || {
                 let mut kind = APTTYPE::default();
                 let mut qualifier = APTTYPEQUALIFIER::default();
@@ -1796,7 +1877,7 @@ chrome.webview.postMessage('{nonce}:{phase}:'+prior+':resolved:{track}:'+matchin
             restart_tx
                 .send(crate::AppWindowCommand::Quit)
                 .map_err(|_| failure("queue seeded-profile Quit"))?;
-            engine.run_app_until_quit(restart_rx, mpsc::channel().0)?;
+            run_renderer_until_quit(engine, restart_rx, mpsc::channel().0)?;
 
             let mut engine =
                 profile_fixture_engine(&root, WebProfileSelection::Persistent(identity))?;
@@ -1834,7 +1915,7 @@ chrome.webview.postMessage('{nonce}:{phase}:'+prior+':resolved:{track}:'+matchin
             commands_tx
                 .send(crate::AppWindowCommand::Quit)
                 .map_err(|_| failure("queue fixture Quit"))?;
-            let result = engine.run_app_until_quit(commands_rx, mpsc::channel().0);
+            let result = run_renderer_until_quit(engine, commands_rx, mpsc::channel().0);
             if result.is_ok() {
                 std::fs::remove_dir_all(&root).map_err(failure)?;
             } else {
@@ -1909,7 +1990,7 @@ chrome.webview.postMessage('{nonce}:{phase}:'+prior+':resolved:{track}:'+matchin
     /// Child role: the engine's own `BrowserProcessExited` is swallowed after
     /// the browser really exits. The release must fail `KELD-WV-009`, name the
     /// host post-exit grace, and do so at that grace measured from its own
-    /// arming instant — never before it, never at an unrelated wall-clock
+    /// arming instant â€” never before it, never at an unrelated wall-clock
     /// bound, and never by hanging until the watchdog. The ceiling is twice
     /// the grace: a kill-switch-sized bound on the loop's wake and the
     /// engine's teardown after the fault, derived from the constant so a

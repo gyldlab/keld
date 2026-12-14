@@ -136,6 +136,8 @@ use keld_wv::WebProfileSelection;
 #[cfg(target_os = "linux")]
 use keld_wv::webkitgtk::WebKitGtkEngine;
 #[cfg(windows)]
+use keld_wv::webview2::AppReadyTrigger;
+#[cfg(windows)]
 use keld_wv::webview2::WebView2Engine;
 #[cfg(target_os = "macos")]
 use keld_wv::wkwebview::{
@@ -179,6 +181,9 @@ const GUARDIAN_OWNER_REPLY_DEADLINE: Duration = Duration::from_secs(6);
 const DEV_LEASE_ENV: &str = "KELD_DEV_LEASE";
 #[cfg(any(target_os = "macos", windows))]
 const NATIVE_WINDOW_FACADE_ENV: &str = "KELD_NATIVE_WINDOW_FACADE";
+/// Approved D16 host-only descendant: it is deliberately outside every Bun family.
+#[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
+const TEST_WINDOWS_ENVIRONMENT_DESCENDANT_ENV: &str = "KELD_TEST_WINDOWS_ENVIRONMENT_DESCENDANT";
 #[cfg(windows)]
 const WINDOWS_DEV_STAGE_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(windows)]
@@ -1336,17 +1341,57 @@ struct RetainedMacSession {
     guard: Option<GuardSnapshot>,
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
+fn facade_boot_platform_error() -> HostAppError {
+    HostAppError::new(
+        "KELD-CORE-034",
+        "facade boot platform",
+        "schema 2 is supported on macOS and Windows only",
+        "Remove initialWindow from keld.config.ts to use a renderer-declared boot on this platform.",
+    )
+}
+
+#[cfg(target_os = "linux")]
 fn ensure_initial_window_supported(initial: &InitialWindow) -> Result<(), HostAppError> {
     if matches!(initial, InitialWindow::None) {
-        return Err(HostAppError::new(
-            "KELD-CORE-034",
-            "facade boot platform",
-            "schema 2 is supported on macOS only",
-            "Remove initialWindow from keld.config.ts to use a renderer-declared boot on this platform.",
-        ));
+        return Err(facade_boot_platform_error());
     }
     Ok(())
+}
+
+/// Neither native managed-window support nor a release witness implies the other.
+#[cfg(windows)]
+const fn windows_managed_support(engine: bool, witness: bool) -> bool {
+    engine && witness
+}
+
+/// The actual retained owners used by both admission and the UI-end release call.
+/// This is a borrow of authority installed by the Host, never a reconstructed PID.
+#[cfg(windows)]
+struct WindowsSessionRelease<'a> {
+    host: &'a keld_runtime::windows_job::WindowsHostDeathJob,
+    families: &'a keld_runtime::windows_job::WindowsPrimaryFamilies,
+}
+
+#[cfg(windows)]
+impl WindowsSessionRelease<'_> {
+    fn observe(
+        &self,
+        deadline: Instant,
+    ) -> Result<(), keld_runtime::windows_job::WindowsHostJobError> {
+        self.families.observe_non_family_exit(self.host, deadline)
+    }
+}
+
+#[cfg(windows)]
+fn windows_native_support(
+    trigger: AppReadyTrigger,
+    witness: Option<&WindowsSessionRelease<'_>>,
+) -> Option<bool> {
+    (trigger == AppReadyTrigger::HostInitialized).then_some(windows_managed_support(
+        WebView2Engine::supports_managed_windows(),
+        witness.is_some(),
+    ))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1444,7 +1489,6 @@ fn validate_windows_boot_files(
     let boot_file = open_relative_file_windows(&root, Path::new(BOOT_FILE), "boot descriptor")?;
     let boot_bytes = read_bounded(boot_file, MAX_BOOT_BYTES, "boot descriptor")?;
     let parsed = parse_boot_bytes(&boot_bytes)?;
-    ensure_initial_window_supported(&parsed.initial)?;
     let entry_file = open_relative_file_windows(&root, &parsed.entry, "entry")?;
     let initial_window = match parsed.initial {
         InitialWindow::Renderer(renderer) => {
@@ -1887,7 +1931,8 @@ fn read_target(mut file: File, kind: &'static str) -> Result<Vec<u8>, HostAppErr
 /// guardian, Bun self-termination, or ordered-shutdown failure.
 pub fn run_unprivileged(
     boot: ValidatedBootSelection,
-    #[cfg(target_os = "macos")] pre_init_terminal: fn(&HostAppError) -> !,
+    #[cfg(any(target_os = "macos", windows))] pre_init_terminal: fn(&HostAppError) -> !,
+    #[cfg(windows)] host_death_job: &keld_runtime::windows_job::WindowsHostDeathJob,
 ) -> Result<(), HostRunFailure> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
@@ -1920,7 +1965,7 @@ pub fn run_unprivileged(
             permissions_digest,
         } = boot;
         drop((permissions_file, permissions_digest));
-        run_app_direct(app, None).map_err(HostRunFailure::from)
+        run_app_direct(app, None, pre_init_terminal, host_death_job).map_err(HostRunFailure::from)
     }
     #[cfg(target_os = "linux")]
     {
@@ -1946,7 +1991,8 @@ pub fn run_unprivileged(
 /// existing no-flag startup, session, window, guardian, Bun, or shutdown error.
 pub fn run_guarded(
     boot: ValidatedBootSelection,
-    #[cfg(target_os = "macos")] pre_init_terminal: fn(&HostAppError) -> !,
+    #[cfg(any(target_os = "macos", windows))] pre_init_terminal: fn(&HostAppError) -> !,
+    #[cfg(windows)] host_death_job: &keld_runtime::windows_job::WindowsHostDeathJob,
 ) -> Result<(), HostRunFailure> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
@@ -1971,7 +2017,13 @@ pub fn run_guarded(
             .map_err(HostAppError::manifest)?;
         let guard_snapshot =
             GuardSnapshot::prepare(verified).map_err(|source| HostAppError::fs_prepare(&source))?;
-        run_app_direct(app, Some(&guard_snapshot)).map_err(HostRunFailure::from)
+        run_app_direct(
+            app,
+            Some(&guard_snapshot),
+            pre_init_terminal,
+            host_death_job,
+        )
+        .map_err(HostRunFailure::from)
     }
     #[cfg(target_os = "macos")]
     {
@@ -3150,10 +3202,29 @@ struct DirectSessionInputs<'a> {
     root: &'a Path,
     name: &'a str,
     entry_path: &'a Path,
-    html: &'a str,
+    /// The initial renderer. `None` only for an admitted Windows facade boot, which
+    /// builds no window and becomes Ready on the loop's first Init turn.
+    html: Option<&'a str>,
     #[cfg(windows)]
     windows_profile_mode: WindowsProfileMode,
+    #[cfg(windows)]
+    pre_init_terminal: fn(&HostAppError) -> !,
+    #[cfg(windows)]
+    host_death_job: &'a keld_runtime::windows_job::WindowsHostDeathJob,
     guard_snapshot: Option<&'a GuardSnapshot>,
+}
+
+#[cfg(windows)]
+impl DirectSessionInputs<'_> {
+    /// The boot kind, decided once from the validated descriptor: every launch and
+    /// Ready input of the session derives from it, never from caller environment.
+    const fn ready_trigger(&self) -> AppReadyTrigger {
+        if self.html.is_some() {
+            AppReadyTrigger::NavigationReady
+        } else {
+            AppReadyTrigger::HostInitialized
+        }
+    }
 }
 
 /// What the session loop does once an application session has returned.
@@ -3351,23 +3422,28 @@ impl HandoverClock {
     }
 }
 
-/// The Bun primary command of one Windows application session. Test-only variables
-/// never reach the child: the lease-census seam hands over the host lease handle only
-/// under a live dev lease, and the session-loop seams and the keld-wv barrier fault
-/// fixture are removed from the child.
+/// The Bun primary command of one Windows application session. `native_facade` is the
+/// validated boot kind: it selects the facade subscription barrier for every Bun
+/// generation, through the environment and the one staged launch rule, so an inherited
+/// hint selects nothing. Test-only variables never reach the child: the lease-census
+/// seam hands over the host lease handle only under a live dev lease, and the
+/// session-loop seams and the keld-wv fault fixtures are removed from the child.
 #[cfg(windows)]
 fn windows_primary_config(
     root: &Path,
     entry_path: &Path,
+    native_facade: bool,
     dev_lease: Option<&WindowsDevLeaseMonitor>,
 ) -> Result<PrimaryRoleConfig, HostAppError> {
     let config = PrimaryRoleConfig::new("bun")
+        .staged_bun_launch(root, native_facade)
         .arg("run")
         .arg(root.join(entry_path))
         .current_dir(root)
-        // This boot path owns a legacy renderer; inherited Host hints cannot
-        // select the facade subscription barrier in any Bun generation.
-        .env(NATIVE_WINDOW_FACADE_ENV, "0")
+        .env(
+            NATIVE_WINDOW_FACADE_ENV,
+            if native_facade { "1" } else { "0" },
+        )
         .env_remove(DEV_LEASE_ENV)
         .env_remove(keld_runtime::windows_job::WINDOWS_LAUNCH_GATE_ENV);
     #[cfg(debug_assertions)]
@@ -3376,6 +3452,11 @@ fn windows_primary_config(
         .env_remove(TEST_WINDOWS_HANDOVER_ENV);
     #[cfg(any(feature = "profile-test-hooks", feature = "kel135-profile-test-root"))]
     let config = config.env_remove(keld_wv::TEST_WINDOWS_BARRIER_GRACE_EXPIRY_ENV);
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    let config = config
+        .env_remove(TEST_WINDOWS_ENVIRONMENT_DESCENDANT_ENV)
+        .env_remove(keld_wv::TEST_WINDOWS_T2_OBSERVE_ENV)
+        .env_remove(keld_wv::TEST_STALL_BEFORE_INIT_ENV);
     #[cfg(debug_assertions)]
     let config = if std::env::var_os("KELD_TEST_WINDOWS_LEASE_CENSUS").as_deref()
         == Some(std::ffi::OsStr::new("1"))
@@ -3400,6 +3481,23 @@ fn windows_primary_config(
     Ok(config)
 }
 
+/// Spawns only the explicit debug fixture. The Host Job retains descendants;
+/// retaining this direct Child is not a second supervisor or an admission grant.
+#[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
+fn spawn_windows_environment_descendant() -> Result<Option<std::process::Child>, HostAppError> {
+    let Some(path) = std::env::var_os(TEST_WINDOWS_ENVIRONMENT_DESCENDANT_ENV) else {
+        return Ok(None);
+    };
+    let child = std::process::Command::new(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|source| app_io("Windows environment-descendant fixture", &source))?;
+    eprintln!("KELD_T2_ENVIRONMENT_DESCENDANT pid={}", child.id());
+    Ok(Some(child))
+}
+
 /// Runs the host's application sessions: a per-process prelude, then a loop of full
 /// sessions on the main thread (KEL-53 §5 `run_app_direct`). A session ends by the
 /// application's Quit, a fatal or CLI lease loss; `next_direct_session` decides whether
@@ -3408,6 +3506,8 @@ fn windows_primary_config(
 fn run_app_direct(
     boot: AppBootSelection,
     guard_snapshot: Option<&GuardSnapshot>,
+    #[cfg(windows)] pre_init_terminal: fn(&HostAppError) -> !,
+    #[cfg(windows)] host_death_job: &keld_runtime::windows_job::WindowsHostDeathJob,
 ) -> Result<(), HostAppError> {
     let AppBootSelection {
         root,
@@ -3426,25 +3526,26 @@ fn run_app_direct(
         WindowsBootMode::DevStage => (None, None),
         WindowsBootMode::Installed { identity, active } => (Some(identity), Some(active)),
     };
-    let renderer_html = match initial_window {
-        ValidatedInitialWindow::Renderer(html) => html,
+    let html = match initial_window {
+        ValidatedInitialWindow::Renderer(html) => {
+            Some(String::from_utf8(html).map_err(|source| {
+                HostAppError::new(
+                    "KELD-CORE-036",
+                    "renderer",
+                    source.to_string(),
+                    "Regenerate the stage with UTF-8 renderer HTML.",
+                )
+            })?)
+        }
         ValidatedInitialWindow::None => {
-            return Err(HostAppError::new(
-                "KELD-CORE-034",
-                "facade boot platform",
-                "schema 2 is supported on macOS only",
-                "Remove initialWindow from keld.config.ts to use a renderer-declared boot on this platform.",
-            ));
+            #[cfg(windows)]
+            {
+                None
+            }
+            #[cfg(target_os = "linux")]
+            return Err(facade_boot_platform_error());
         }
     };
-    let html = String::from_utf8(renderer_html).map_err(|source| {
-        HostAppError::new(
-            "KELD-CORE-036",
-            "renderer",
-            source.to_string(),
-            "Regenerate the stage with UTF-8 renderer HTML.",
-        )
-    })?;
     drop(entry_file);
     // Per-process state ends below; everything a session owns is created inside
     // `run_direct_app_session`. The first session takes the CLI dev-lease monitor,
@@ -3470,9 +3571,13 @@ fn run_app_direct(
         root: &root,
         name: &name,
         entry_path: &entry_path,
-        html: &html,
+        html: html.as_deref(),
         #[cfg(windows)]
         windows_profile_mode,
+        #[cfg(windows)]
+        pre_init_terminal,
+        #[cfg(windows)]
+        host_death_job,
         guard_snapshot,
     };
     let mut session = (shutdown, dev_lease);
@@ -3539,7 +3644,22 @@ fn run_direct_app_session(
     #[cfg(target_os = "linux")]
     let config = linux_strict_primary_config(inputs.root, inputs.entry_path)?;
     #[cfg(windows)]
-    let config = windows_primary_config(inputs.root, inputs.entry_path, dev_lease.as_ref())?;
+    let ready_trigger = inputs.ready_trigger();
+    #[cfg(windows)]
+    let primary_families = keld_runtime::windows_job::WindowsPrimaryFamilies::new();
+    #[cfg(windows)]
+    let release_witness = WindowsSessionRelease {
+        host: inputs.host_death_job,
+        families: &primary_families,
+    };
+    #[cfg(windows)]
+    let config = windows_primary_config(
+        inputs.root,
+        inputs.entry_path,
+        ready_trigger == AppReadyTrigger::HostInitialized,
+        dev_lease.as_ref(),
+    )?
+    .windows_primary_families(primary_families.clone());
     LISTENER_ATTEMPTS.fetch_add(1, Ordering::AcqRel);
     CHILD_ATTEMPTS.fetch_add(1, Ordering::AcqRel);
     let supervisor = run_direct_startup_if_session_running(shutdown, || {
@@ -3618,6 +3738,8 @@ fn run_direct_app_session(
         primary_owner.handle(),
         shutdown.clone(),
         inputs.guard_snapshot,
+        #[cfg(windows)]
+        windows_native_support(ready_trigger, Some(&release_witness)),
     )?;
     primary_owner.attach_router(router.handle())?;
     let lease_errors = start_direct_dev_lease_tail(dev_lease, router.handle())?;
@@ -3636,6 +3758,12 @@ fn run_direct_app_session(
     };
     #[cfg(not(all(debug_assertions, windows)))]
     let on_ready = |_: &PrimaryRouterHandle| -> Result<(), HostAppError> { Ok(()) };
+    #[cfg(windows)]
+    let init_deadline = Arc::new(OnceLock::new());
+    #[cfg(windows)]
+    let coordinator_deadline = Arc::clone(&init_deadline);
+    #[cfg(windows)]
+    let pre_init_terminal = inputs.pre_init_terminal;
     let event_coordinator = thread::Builder::new()
         .name("keld-core-direct-app-window-events".to_owned())
         .spawn(move || {
@@ -3643,16 +3771,22 @@ fn run_direct_app_session(
                 &window_events_rx,
                 &router_handle,
                 &commands_for_events,
+                #[cfg(windows)]
+                ready_trigger,
                 on_ready,
+                #[cfg(windows)]
+                Some((&coordinator_deadline, pre_init_terminal)),
             )
         })
         .map_err(|source| app_io("direct window event coordinator", &source))?;
 
-    let spec = WebviewSpec {
+    let spec = inputs.html.map(|html| WebviewSpec {
         title: inputs.name.to_owned(),
-        initial: NavTarget::Html(inputs.html.to_owned()),
+        initial: NavTarget::Html(html.to_owned()),
         ..WebviewSpec::default()
-    };
+    });
+    #[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
+    let mut _environment_descendant = None;
     let engine = run_direct_startup_if_session_running(shutdown, || {
         #[cfg(windows)]
         let mut direct_engine = match inputs.windows_profile_mode {
@@ -3660,12 +3794,20 @@ fn run_direct_app_session(
             WindowsProfileMode::EphemeralDev => WebView2Engine::new_dev_ephemeral(),
         }
         .map_err(|source| app_detail("Windows WebView2 initialization", source.to_string()))?;
+        #[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
+        {
+            _environment_descendant = spawn_windows_environment_descendant()?;
+        }
         #[cfg(target_os = "linux")]
         let mut direct_engine = direct_engine;
-        WINDOW_ATTEMPTS.fetch_add(1, Ordering::AcqRel);
-        direct_engine
-            .create_app(&spec, window_events_tx.clone())
-            .map_err(|source| app_detail("initial direct window", source.to_string()))?;
+        // A facade boot's first window belongs to the application's later
+        // authenticated Create; a zero-window Init is the observable.
+        if let Some(spec) = &spec {
+            WINDOW_ATTEMPTS.fetch_add(1, Ordering::AcqRel);
+            direct_engine
+                .create_app(spec, window_events_tx.clone())
+                .map_err(|source| app_detail("initial direct window", source.to_string()))?;
+        }
         Ok(direct_engine)
     });
     let Some(engine) = engine else {
@@ -3703,6 +3845,33 @@ fn run_direct_app_session(
             ));
         }
     };
+    #[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
+    let observe_t2_release = std::env::var_os(keld_wv::TEST_WINDOWS_T2_OBSERVE_ENV).as_deref()
+        == Some(std::ffi::OsStr::new("1"));
+    #[cfg(windows)]
+    let window_result = engine.run_app_until_quit(
+        window_commands_rx,
+        window_events_tx,
+        ready_trigger,
+        || {
+            if ready_trigger == AppReadyTrigger::HostInitialized {
+                let _ = init_deadline.set(Instant::now() + keld_wv::INITIAL_MILESTONE_DEADLINE);
+            }
+        },
+        |deadline| {
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            if observe_t2_release {
+                eprintln!("KELD_T2_RELEASE_WITNESS entered");
+            }
+            let result = release_witness.observe(deadline);
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            if observe_t2_release {
+                eprintln!("KELD_T2_RELEASE_WITNESS completed={}", result.is_ok());
+            }
+            result
+        },
+    );
+    #[cfg(target_os = "linux")]
     let window_result = engine.run_app_until_quit(window_commands_rx, window_events_tx);
     drop(window_commands_tx);
     // A handover ended the loop: the application session is still live and ends here
@@ -3949,43 +4118,21 @@ fn linux_strict_test_flags(
         .collect()
 }
 
-/// Admits the staged hello sidecar before any Linux `--ro-bind`.
-/// `Ok(true)` binds this exact path; `Ok(false)` is `NotFound` for
-/// self-contained entries. Symlinks fail closed so
-/// `LinuxReadonlyMount::new` cannot canonicalize them to an external file.
-#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), test))]
-#[cfg(not(keld_core_native_renderer_main))]
-fn admit_kipc_transport_sidecar(path: &Path) -> Result<bool, HostAppError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(app_detail(
-            "Linux strict transport",
-            "src/kipc-transport.ts must be a regular file, not a symbolic link",
-        )),
-        Ok(metadata) if metadata.is_file() => Ok(true),
-        Ok(_) => Err(app_detail(
-            "Linux strict transport",
-            "src/kipc-transport.ts exists but is not a regular file",
-        )),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(app_io("Linux strict transport", &err)),
-    }
-}
-
-/// Binds the staged hello sidecar as its own file mount. `NotFound` stays
-/// valid for fixtures that inline a self-contained entry. A present non-file
-/// or symlink fails closed — `readonly_runtime` rejects directory-wide `/code`
-/// mounts and must not follow a sidecar symlink into `--ro-bind`.
+/// Binds the staged hello sidecar as its own file mount. Absence stays valid for
+/// fixtures that inline a self-contained entry. The one staged-launch admission
+/// refuses a present non-file or link before `LinuxReadonlyMount::new` could
+/// canonicalize it to an external file, and `readonly_runtime` rejects
+/// directory-wide `/code` mounts.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn bind_linux_kipc_transport(
     profile: LinuxStrictProfile,
     root: &Path,
 ) -> Result<LinuxStrictProfile, HostAppError> {
-    // Two-component probe matches boot.rs: a single `src/...` component then
-    // `.is_file()` can miss the sidecar on Windows; keep the same join here.
-    let sidecar = root.join("src").join("kipc-transport.ts");
-    if !admit_kipc_transport_sidecar(&sidecar)? {
+    let Some(sidecar) = keld_runtime::primary::admit_staged_transport_sidecar(root)
+        .map_err(|source| app_runtime("Linux strict transport", &source))?
+    else {
         return Ok(profile);
-    }
+    };
     profile
         .readonly_runtime(&sidecar, Path::new(LINUX_BUN_TRANSPORT))
         .map_err(|source| app_detail("Linux strict transport", source.to_string()))
@@ -4596,10 +4743,10 @@ fn await_bound_generation(
 /// Forwards the UI loop's milestones to the router; `on_ready` runs once `Ready` has
 /// been signalled and its recovery arm acknowledged (the evidence seam's handover
 /// request on the direct path; a no-op elsewhere).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 type InitTerminalWatch<'a> = Option<(&'a OnceLock<Instant>, fn(&HostAppError) -> !)>;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn initial_milestone_poll(until: Option<Instant>, now: Instant) -> Duration {
     until.map_or(APP_LINK_READER_POLL, |deadline| {
         APP_LINK_READER_POLL.min(deadline.saturating_duration_since(now))
@@ -4609,7 +4756,7 @@ fn initial_milestone_poll(until: Option<Instant>, now: Instant) -> Duration {
 /// The absolute first-Init deadline applies to successful queued receives as
 /// well as an empty queue. A genuine on-time UI first turn keeps its native
 /// timestamp even when this worker is descheduled before observing the event.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Debug, PartialEq, Eq)]
 enum InitialMilestoneReceive {
     Event(AppWindowEvent),
@@ -4618,7 +4765,7 @@ enum InitialMilestoneReceive {
     Disconnected,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn receive_initial_milestone(
     events: &Receiver<AppWindowEvent>,
     watch: Option<&OnceLock<Instant>>,
@@ -4658,40 +4805,43 @@ fn coordinate_window_events(
     events: &Receiver<AppWindowEvent>,
     router: &PrimaryRouterHandle,
     commands: &Sender<AppWindowCommand>,
-    #[cfg(target_os = "macos")] ready_trigger: AppReadyTrigger,
+    #[cfg(any(target_os = "macos", windows))] ready_trigger: AppReadyTrigger,
     mut on_ready: impl FnMut(&PrimaryRouterHandle) -> Result<(), HostAppError>,
-    #[cfg(target_os = "macos")] init_watch: InitTerminalWatch<'_>,
+    #[cfg(any(target_os = "macos", windows))] init_watch: InitTerminalWatch<'_>,
 ) -> Result<(), HostAppError> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let mut ready_signaled = false;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let init_seen = std::cell::Cell::new(false);
-    #[cfg(target_os = "macos")]
-    let mut signal_once = |observed| {
+    #[cfg(any(target_os = "macos", windows))]
+    let mut accept_ready = |observed| {
         accept_boot_ready_trigger(ready_trigger, observed, &mut ready_signaled)?;
         if observed == AppReadyTrigger::HostInitialized {
             init_seen.set(true);
         }
-        router.signal_ready().and_then(|()| on_ready(router))
+        Ok::<(), HostAppError>(())
     };
+    let mut publish_ready = || router.signal_ready().and_then(|()| on_ready(router));
     let mut process_event = |event| {
         let result = match event {
             AppWindowEvent::NavigationReady => {
                 #[cfg(target_os = "macos")]
                 {
-                    signal_once(AppReadyTrigger::NavigationReady)
+                    accept_ready(AppReadyTrigger::NavigationReady).and_then(|()| publish_ready())
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
                     if router.windows.is_none() {
-                        router.signal_ready().and_then(|()| on_ready(router))
+                        publish_ready()
                     } else {
                         Ok(())
                     }
                 }
             }
-            #[cfg(target_os = "macos")]
-            AppWindowEvent::HostInitialized { .. } => signal_once(AppReadyTrigger::HostInitialized),
+            #[cfg(any(target_os = "macos", windows))]
+            AppWindowEvent::HostInitialized { .. } => {
+                accept_ready(AppReadyTrigger::HostInitialized).and_then(|()| publish_ready())
+            }
             AppWindowEvent::LastWindowClosed if router.windows.is_none() => {
                 router.signal_last_window_closed().map(drop)
             }
@@ -4706,7 +4856,15 @@ fn coordinate_window_events(
             Ok(())
         }
     };
-    #[cfg(target_os = "macos")]
+    // A Windows renderer boot has no Init watch and keeps its blocking receive.
+    #[cfg(windows)]
+    if ready_trigger != AppReadyTrigger::HostInitialized {
+        while let Ok(event) = events.recv() {
+            process_event(event)?;
+        }
+        return router.finish_window_facts();
+    }
+    #[cfg(any(target_os = "macos", windows))]
     loop {
         if router.shutdown.reader_stop.load(Ordering::Acquire) && router.windows.is_none() {
             break;
@@ -4740,7 +4898,7 @@ fn coordinate_window_events(
         };
         process_event(event)?;
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     while let Ok(event) = events.recv() {
         process_event(event)?;
     }
@@ -4748,9 +4906,9 @@ fn coordinate_window_events(
 }
 
 /// The UI loop cannot deliver Fatal before its initial Tao turn. Its blocked
-/// main stack still owns `!Send` `AppKit`, profile and presentation resources.
+/// main stack still owns `!Send` native, profile and presentation resources.
 /// Only thread-safe, bounded authority/child owners run on this worker.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn terminate_stalled_init(router: &PrimaryRouterHandle, terminal: fn(&HostAppError) -> !) -> ! {
     let error = app_detail(
         "initial UI milestone",
@@ -4778,7 +4936,7 @@ fn terminate_stalled_init(router: &PrimaryRouterHandle, terminal: fn(&HostAppErr
     terminal(&error)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn accept_boot_ready_trigger(
     expected: AppReadyTrigger,
     observed: AppReadyTrigger,
@@ -7752,6 +7910,7 @@ impl PrimaryRouter {
         shutdown: SessionShutdownState,
         fs: Option<&GuardSnapshot>,
         #[cfg(target_os = "macos")] mac_start: MacBoundStart,
+        #[cfg(windows)] window_native_support: Option<bool>,
     ) -> Result<Self, HostAppError> {
         Self::start_bound_with_fs_setup(
             bound,
@@ -7775,9 +7934,16 @@ impl PrimaryRouter {
             // Linux/Windows have no owned macOS auth startup to move; borrow
             // the optional native-window policy instead of copying the bundle
             // by value (Clippy's needless_pass_by_value is deny-by-default).
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             &BoundSetup {
                 window_native_support: None,
+            },
+            // A Windows facade session answers its Subscribe and refuses every
+            // Create `KELD-CORE-042` until managed windows land (GH-1188 D1); a
+            // renderer boot keeps no registry, so navigation still signals Ready.
+            #[cfg(windows)]
+            &BoundSetup {
+                window_native_support,
             },
         )
     }

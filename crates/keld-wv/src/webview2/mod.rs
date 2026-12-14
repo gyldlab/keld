@@ -136,6 +136,8 @@ use windows_permissions::{Acl, LocalBox, SecurityDescriptor};
 use keld_guard::PermissionsManifest;
 
 use crate::WebviewId;
+pub use crate::engine::AppReadyTrigger;
+use crate::engine::first_host_init_turn;
 use crate::engine::{
     AppWindowCommand, AppWindowEvent, DevtoolsAction, NavTarget, Rect, WebEngine,
     WebView2EngineExt, WebviewSpec,
@@ -569,7 +571,10 @@ fn pump_message_or_handle(handles: Option<&[HANDLE]>, milliseconds: u32) -> Resu
     // SAFETY: `message` is writable and each removed message is translated
     // and dispatched once on its owning thread. Contract:
     // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-peekmessagew
-    if unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+    let posted = unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool();
+    #[cfg(all(feature = "media-acceptance", test))]
+    media_acceptance::observe_com_pump(wait == WAIT_TIMEOUT, posted);
+    if posted {
         if message.message == WM_QUIT {
             return Err(profile_failure_with(
                 ProfileErrorKind::LifecycleUnproven,
@@ -600,6 +605,8 @@ fn wait_for_launch_with_message_pump_until<T>(
 ) -> Result<T, WvError> {
     loop {
         if Instant::now() >= deadline {
+            #[cfg(all(feature = "media-acceptance", test))]
+            media_acceptance::observe_com_phase("launch-deadline-expired");
             return Err(profile_failure_with(
                 ProfileErrorKind::LifecycleUnproven,
                 LAUNCH_DEADLINE_EXPIRED,
@@ -1621,6 +1628,8 @@ fn create_environment_with_options_until(
 ) -> Result<ICoreWebView2Environment, WvError> {
     let user_data = HSTRING::from(directory.as_os_str());
     let (tx, rx) = mpsc::channel();
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    t2_test_observation::environment_requested();
 
     // SAFETY: called on the engine thread with a live STA (module note). The
     // handler is a one-shot completion callback delivered via this thread's
@@ -1716,6 +1725,10 @@ fn create_controller_observed_until(
     deadline: Instant,
 ) -> Result<ICoreWebView2Controller, ControllerCreationError> {
     let (tx, rx) = mpsc::channel();
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    t2_test_observation::controller_requested();
+    #[cfg(all(feature = "media-acceptance", test))]
+    media_acceptance::observe_com_phase("controller-call-enter");
 
     // SAFETY: `environment` was created on this thread (STA) and `hwnd` is a
     // live tao window owned by the caller for the duration of the call. The
@@ -1725,6 +1738,8 @@ fn create_controller_observed_until(
             hwnd,
             &CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
                 move |result, controller| {
+                    #[cfg(all(feature = "media-acceptance", test))]
+                    media_acceptance::observe_com_phase("controller-callback-enter");
                     let controller =
                         result.and(controller.ok_or_else(|| windows::core::Error::from(E_POINTER)));
                     tx.send(controller)
@@ -1733,6 +1748,8 @@ fn create_controller_observed_until(
             )),
         )
     };
+    #[cfg(all(feature = "media-acceptance", test))]
+    media_acceptance::observe_com_phase("controller-call-returned");
     launched.map_err(ControllerCreationError::Windows)?;
     wait_for_launch_with_message_pump_until(&rx, deadline)
         .map_err(ControllerCreationError::Pump)?
@@ -2142,6 +2159,13 @@ fn scavenge_ephemeral_profiles(
     Ok(removed)
 }
 
+/// Explicit opt-in for debug native test receipts; ordinary error output stays unchanged.
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+pub const TEST_WINDOWS_T2_OBSERVE_ENV: &str = "KELD_TEST_WINDOWS_T2_OBSERVE";
+
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+mod t2_test_observation;
+
 mod saved_media_permissions;
 #[cfg(test)]
 use saved_media_permissions::{SavedPermission, saved_media_permission_needs_deny};
@@ -2536,6 +2560,7 @@ struct ProfileReleaseWait {
     /// still unsignaled. The hang guard runs from here.
     armed_at: Cell<Option<Instant>>,
     observed: Cell<bool>,
+    normal_exit_observed_at: Cell<Option<Instant>>,
     fault: Cell<Option<ProfileReleaseFault>>,
     post_exit_deadline: Cell<Option<Instant>>,
     /// The KEL-53 §7 h9 fault fixture: a drained release event is lost instead
@@ -2544,6 +2569,13 @@ struct ProfileReleaseWait {
     #[cfg(feature = "profile-test-hooks")]
     withhold_release_event: bool,
 }
+
+/// Parks a [`AppReadyTrigger::HostInitialized`] boot's UI thread after loop setup and
+/// before the first Init turn, so the host's Init watch must end the process alone
+/// (the macOS control's name). A `profile-test-hooks` debug fixture, never in a
+/// release build; `keld-core` removes it from the Bun child's environment.
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+pub const TEST_STALL_BEFORE_INIT_ENV: &str = "KELD_T1B_STALL_BEFORE_INIT";
 
 /// `KELD_TEST_WINDOWS_BARRIER_GRACE_EXPIRY=1` makes the host site's barrier lose
 /// its `BrowserProcessExited` event under a 1 s post-exit grace, so the handover's
@@ -2595,6 +2627,7 @@ impl ProfileReleaseWait {
             hang_guard,
             armed_at: Cell::new(None),
             observed: Cell::new(false),
+            normal_exit_observed_at: Cell::new(None),
             fault: Cell::new(None),
             post_exit_deadline: Cell::new(None),
             #[cfg(feature = "profile-test-hooks")]
@@ -2651,6 +2684,7 @@ impl ProfileReleaseWait {
         }
         let Some(receiver) = self.receiver.as_ref() else {
             self.observed.set(true);
+            self.normal_exit_observed_at.set(Some(Instant::now()));
             return;
         };
         #[cfg(feature = "profile-test-hooks")]
@@ -2666,6 +2700,7 @@ impl ProfileReleaseWait {
             }
             Ok(Ok(())) => {
                 self.observed.set(true);
+                self.normal_exit_observed_at.set(Some(Instant::now()));
                 #[cfg(all(feature = "media-acceptance", test))]
                 if let Some(armed_at) = self.armed_at.get() {
                     media_acceptance::observe_barrier_released(self.site, armed_at.elapsed());
@@ -2723,6 +2758,35 @@ impl ProfileReleaseWait {
 
     fn fault(&self) -> Option<ProfileReleaseFault> {
         self.fault.get()
+    }
+
+    /// The census shares the already-started post-exit grace. A normal receipt
+    /// observed before terminal arming starts its release budget at that arming;
+    /// an already-recorded process-exit deadline is never renewed.
+    fn release_witness_deadline(&self) -> Result<Instant, WvError> {
+        let armed = self.armed_at.get().ok_or_else(|| {
+            profile_failure_with(
+                ProfileErrorKind::LifecycleUnproven,
+                "profile release was never armed",
+            )
+        })?;
+        let deadline = if let Some(deadline) = self.post_exit_deadline.get() {
+            deadline
+        } else {
+            self.normal_exit_observed_at
+                .get()
+                .unwrap_or(armed)
+                .max(armed)
+                .checked_add(self.grace)
+                .ok_or_else(|| profile_failure(ProfileErrorKind::LifecycleUnproven))?
+        };
+        if Instant::now() >= deadline {
+            return Err(profile_failure_with(
+                ProfileErrorKind::LifecycleUnproven,
+                "the existing post-exit grace expired before the host release witness completed",
+            ));
+        }
+        Ok(deadline)
     }
 
     fn exit_ready(&self, expected_pid: &AtomicU32) -> bool {
@@ -2883,6 +2947,16 @@ impl fmt::Debug for WebView2Engine {
 }
 
 impl WebView2Engine {
+    /// Whether this backend implements managed window build/close/release.
+    ///
+    /// The release-witness integration alone does not implement managed windows.
+    /// Core combines this native fact with its actual borrowed release witness.
+    /// GH1188 T3 changes it only with the complete managed-window/fault proof.
+    #[must_use]
+    pub const fn supports_managed_windows() -> bool {
+        false
+    }
+
     /// Creates the engine, its event loop, and the shared environment.
     ///
     /// Must be called on the process main thread: tao pumps the Win32 message
@@ -2913,6 +2987,8 @@ impl WebView2Engine {
     /// is not installed, so callers fail with install guidance before a window
     /// ever appears.
     pub fn new(selection: WebProfileSelection) -> Result<Self, WvError> {
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        t2_test_observation::begin();
         runtime_version()?;
         let profile_root = known_local_app_data()?;
         let selected = prepare_profile_before_event_loop(&profile_root, selection);
@@ -3016,6 +3092,9 @@ impl WebView2Engine {
         engine.browser_exit_environment = Some(browser_exit.environment);
         engine.browser_exit_token = Some(browser_exit.token);
         engine.expected_browser_pid = expected_browser_pid;
+        // The verified environment and exit observer exist before Running is
+        // durable. Zero-controller sessions must use the same stop/idle chain.
+        engine.mark_profile_running()?;
         Ok(engine)
     }
 
@@ -3122,10 +3201,22 @@ impl WebView2Engine {
     }
 
     fn finish_profile_release(&mut self, release_observed: bool) -> Result<(), WvError> {
+        // The standalone hello/media loop has no Host/Core session Job.
+        self.finish_profile_release_with(release_observed, || Ok(()))
+    }
+
+    fn finish_profile_release_with(
+        &mut self,
+        release_observed: bool,
+        witness: impl FnOnce() -> Result<(), WvError>,
+    ) -> Result<(), WvError> {
         let expected_pid = self.expected_browser_pid.load(Ordering::Acquire);
         if expected_pid != 0 && !release_observed {
             return Err(profile_failure(ProfileErrorKind::LifecycleUnproven));
         }
+        // No observer removal, profile take, Idle write, or deletion precedes
+        // the Host's retained non-family census. Error preserves Stopping.
+        witness()?;
         if let (Some(environment), Some(token)) = (
             self.browser_exit_environment.as_ref(),
             self.browser_exit_token.take(),
@@ -3202,6 +3293,14 @@ impl WebView2Engine {
     /// Commands cross tao's [`EventLoopProxy`], so I/O threads never mutate
     /// the HWND or `WebView2` controller directly. Closing the last window emits
     /// [`AppWindowEvent::LastWindowClosed`] and waits for the app's Quit.
+    /// `on_loop_entry` runs once after loop setup succeeded, before the first turn:
+    /// the host arms its external Init watch there. A
+    /// [`AppReadyTrigger::HostInitialized`] boot then emits
+    /// [`AppWindowEvent::HostInitialized`] from the loop's actual first Init turn.
+    /// `release_witness` is mandatory for every application session. Core supplies
+    /// its retained host-death Job census after this loop ends and before Idle or
+    /// deletion. It receives the remaining absolute post-exit deadline; errors are
+    /// diagnosed and returned as `KELD-WV-009`. The standalone hello loop differs.
     ///
     /// # Errors
     ///
@@ -3209,10 +3308,13 @@ impl WebView2Engine {
     /// its deadline, and [`WvError::EventLoop`] for duplicate run, fatal
     /// session command, or a non-zero tao exit.
     #[allow(clippy::too_many_lines)] // one UI loop keeps terminal intent, controller drop, and profile-release ordering contiguous
-    pub fn run_app_until_quit(
+    pub fn run_app_until_quit<E: fmt::Display>(
         mut self,
         commands: Receiver<AppWindowCommand>,
         events: Sender<AppWindowEvent>,
+        ready_trigger: AppReadyTrigger,
+        on_loop_entry: impl FnOnce(),
+        release_witness: impl FnOnce(Instant) -> Result<(), E>,
     ) -> Result<(), WvError> {
         let Some(mut event_loop) = self.event_loop.take() else {
             return Err(WvError::EventLoop(String::from(
@@ -3260,6 +3362,20 @@ impl WebView2Engine {
         let release_in_loop = Rc::clone(&release);
         let mut exit_requested = false;
         let mut first_loop_turn = true;
+        let mut host_init_emitted = false;
+        // Arm the host's external Init watch only after loop setup has succeeded.
+        // The watch is independent of Tao's pre-Init proxy availability.
+        on_loop_entry();
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        if ready_trigger == AppReadyTrigger::HostInitialized
+            && std::env::var_os(TEST_STALL_BEFORE_INIT_ENV).is_some()
+        {
+            // Private child-only failure control. The coordinator must terminate
+            // this process: the UI thread cannot service a proxy or unwind.
+            loop {
+                std::thread::park();
+            }
+        }
         let code = event_loop.run_return(move |event, _, control_flow| {
             if first_loop_turn {
                 first_loop_turn = false;
@@ -3267,6 +3383,16 @@ impl WebView2Engine {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .first_loop_turn();
+            }
+            if ready_trigger == AppReadyTrigger::HostInitialized
+                && first_host_init_turn(&event, &mut host_init_emitted)
+                && !report_host_initialized(&events)
+            {
+                fatal_in_loop.store(true, Ordering::Release);
+                commit_profile_stop(stop_in_loop.as_ref());
+                views.clear();
+                exit_requested = true;
+                release_in_loop.arm();
             }
             release_in_loop.poll();
             if release_in_loop.fault().is_some() {
@@ -3315,12 +3441,16 @@ impl WebView2Engine {
             }
             match event {
                 Event::UserEvent(WindowsLoopEvent::App(AppWindowCommand::Quit)) => {
+                    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+                    t2_test_observation::terminal("Quit");
                     commit_profile_stop(stop_in_loop.as_ref());
                     views.clear();
                     exit_requested = true;
                     release_in_loop.arm();
                 }
                 Event::UserEvent(WindowsLoopEvent::App(AppWindowCommand::Fatal)) => {
+                    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+                    t2_test_observation::terminal("Fatal");
                     fatal_in_loop.store(true, Ordering::Release);
                     commit_profile_stop(stop_in_loop.as_ref());
                     views.clear();
@@ -3378,6 +3508,8 @@ impl WebView2Engine {
             }
         });
         stop_app_wake_bridge(&stop_bridge, bridge);
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        t2_test_observation::loop_ended();
         if let Some(fault) = release.fault() {
             return Err(profile_failure_with(
                 ProfileErrorKind::LifecycleUnproven,
@@ -3392,7 +3524,15 @@ impl WebView2Engine {
         } else {
             finish_app_run_flags(&self, &navigation_timed_out, &fatal, code)
         };
-        self.finish_profile_release(release.observed.get())?;
+        self.finish_profile_release_with(release.observed.get(), || {
+            release_witness(release.release_witness_deadline()?).map_err(|error| {
+                eprintln!("KELD_WV_RELEASE_WITNESS_FAILED {error}");
+                profile_failure_with(
+                    ProfileErrorKind::LifecycleUnproven,
+                    "the host non-family process release witness failed; profile ownership is retained",
+                )
+            })
+        })?;
         scavenge_after_release(scavenge_root)?;
         app_result
     }
@@ -3402,6 +3542,18 @@ impl WebView2Engine {
             .get(&id.0)
             .ok_or(WvError::UnknownWebview { id: id.0 })
     }
+}
+
+/// Sends the first-Init milestone, sampled on the native UI owner before enqueueing:
+/// the Core receiver may be descheduled past the absolute first-Init deadline even
+/// when this genuine event happened on time. `false` means Core's receiver is gone,
+/// so nothing can ever observe Ready; the caller ends the session fatally.
+fn report_host_initialized(events: &Sender<AppWindowEvent>) -> bool {
+    events
+        .send(AppWindowEvent::HostInitialized {
+            observed_at: Instant::now(),
+        })
+        .is_ok()
 }
 
 const fn app_window_slot_available(created: bool, pending: bool, has_views: bool) -> bool {
@@ -3646,20 +3798,27 @@ impl WebEngine for WebView2Engine {
 
     fn navigate(&mut self, id: WebviewId, target: NavTarget) -> Result<(), WvError> {
         let view = self.view(id)?;
-        // The guard handler registered at create time lives for the webview's
-        // whole life, so later navigations need no new proof.
-        // SAFETY: webview lives on this thread; HSTRINGs outlive the calls.
+        let (NavTarget::Html(text) | NavTarget::Url(text)) = &target;
+        let argument = guarded_navigation::pcwstr_argument(text).ok_or_else(|| {
+            WvError::Navigate(
+                "navigation contains a NUL character; remove it before loading".into(),
+            )
+        })?;
+        // Existing media and popup handlers remain installed for this view's lifetime.
         let loaded = match target {
-            NavTarget::Html(html) => unsafe {
-                view.webview.NavigateToString(&HSTRING::from(html.as_str()))
-            },
-            NavTarget::Url(url) => unsafe { view.webview.Navigate(&HSTRING::from(url.as_str())) },
+            // SAFETY: the webview lives on this STA; argument outlives this call.
+            NavTarget::Html(_) => unsafe { view.webview.NavigateToString(&argument) },
+            // SAFETY: the same STA and argument lifetime apply to URL dispatch.
+            NavTarget::Url(_) => unsafe { view.webview.Navigate(&argument) },
         };
         loaded.map_err(|err| WvError::Navigate(err.to_string()))
     }
 
     fn eval(&mut self, id: WebviewId, script: &str) -> Result<(), WvError> {
         let view = self.view(id)?;
+        let argument = guarded_navigation::pcwstr_argument(script).ok_or_else(|| {
+            WvError::Script("script contains a NUL character; remove it before evaluation".into())
+        })?;
         // Fire-and-forget per the trait contract: the completion handler only
         // satisfies the COM signature. Result plumbing belongs to the
         // command-queue design (engine.rs module docs).
@@ -3667,7 +3826,7 @@ impl WebEngine for WebView2Engine {
         // the script completes on this same thread.
         let queued = unsafe {
             view.webview.ExecuteScript(
-                &HSTRING::from(script),
+                &argument,
                 &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
             )
         };
@@ -4675,6 +4834,25 @@ mod tests {
             }
             other => panic!("callback failure must produce typed Navigate: {other:?}"),
         }
+    }
+
+    #[test]
+    fn host_initialized_report_is_sampled_once_and_detects_a_gone_coordinator() {
+        let (events, receiver) = std::sync::mpsc::channel();
+        let before = std::time::Instant::now();
+        assert!(super::report_host_initialized(&events));
+        match receiver.try_recv() {
+            Ok(super::AppWindowEvent::HostInitialized { observed_at }) => {
+                assert!(observed_at >= before, "the UI turn samples the instant");
+            }
+            other => panic!("expected the Init milestone, got {other:?}"),
+        }
+        assert!(receiver.try_recv().is_err(), "one report is one milestone");
+        drop(receiver);
+        assert!(
+            !super::report_host_initialized(&events),
+            "a dropped coordinator can never publish Ready"
+        );
     }
 
     #[test]

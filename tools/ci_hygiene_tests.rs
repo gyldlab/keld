@@ -182,6 +182,32 @@ fn valid_workflow() -> String {
             "          rustc --edition=2024 -D warnings --test tools/product_status.rs -o target/product-status/product-status-test",
             "          target/product-status/product-status-test",
             &release_helper_step(),
+            "      - name: cargo check on MSRV toolchain",
+            "        if: needs.changes.outputs.msrv == 'true' && matrix.os != 'windows-latest'",
+            "        shell: bash",
+            "        env:",
+            "          KELD_CI_PACKAGES: ${{ needs.changes.outputs.packages }}",
+            "        run: |",
+            "          set -euo pipefail",
+            "          msrv=\"$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].rust_version')\"",
+            "          test -n \"$KELD_CI_PACKAGES\"",
+            "          rustup toolchain install \"$msrv\" --profile minimal",
+            "          for package in $KELD_CI_PACKAGES; do",
+            "            cargo +\"$msrv\" check --locked -p \"$package\" --all-targets",
+            "          done",
+            "      - name: cargo test --doc",
+            "        if: needs.changes.outputs.doctest == 'true'",
+            "        shell: bash",
+            "        env:",
+            "          KELD_CI_DOCTEST_PACKAGES: ${{ needs.changes.outputs.doctest_packages }}",
+            "        run: |",
+            "          if [ -z \"$KELD_CI_DOCTEST_PACKAGES\" ]; then",
+            "            echo \"::error::doctest lane ran with no package; check the router's doctest_packages output\"",
+            "            exit 1",
+            "          fi",
+            "          for package in $KELD_CI_DOCTEST_PACKAGES; do",
+            "            cargo test -p \"$package\" --doc",
+            "          done",
             "  windows-media:",
             "    runs-on: windows-latest",
             "    needs: changes",
@@ -212,10 +238,6 @@ fn valid_workflow() -> String {
             "          cc -shared -fPIC -Wall -Wextra -Werror -Wpedantic $(pkg-config --cflags webkit2gtk-4.1) crates/keld-wv/tests/fixtures/linux_media_interpose.c -o \"$RUNNER_TEMP/linux_media_interpose.so\" -ldl $(pkg-config --libs webkit2gtk-4.1)",
             "      - name: Xvfb GUI smoke test — title, controls, and clean close",
             "        run: xvfb-run --auto-servernum --server-args='-screen 0 1024x768x24' crates/keld-wv/tests/linux_gui_smoke.sh \"$RUNNER_TEMP/linux_media_interpose.so\" target/debug/examples/linux_media_guard ./target/release/keld-host",
-            "  msrv:",
-            "    runs-on: macos-latest",
-            "    steps:",
-            "      - run: cargo +1.99.1 check -p fixture --all-targets",
             deny_job.as_str(),
             "  secrets:",
             "    steps:",
@@ -248,6 +270,15 @@ fn valid_workflow() -> String {
             "          target/doc-placeholders/doc-placeholders-test",
             "          rustc --edition=2024 -D warnings tools/doc_placeholders.rs -o target/doc-placeholders/doc-placeholders",
             "          target/doc-placeholders/doc-placeholders check .",
+            "      - name: Spec structure contracts",
+            "        env:",
+            "          KELD_CI_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}",
+            "        run: |",
+            "          mkdir -p target/spec-structure",
+            "          rustc --edition=2024 -D warnings --test tools/spec_structure.rs -o target/spec-structure/spec-structure-test",
+            "          target/spec-structure/spec-structure-test",
+            "          rustc --edition=2024 -D warnings tools/spec_structure.rs -o target/spec-structure/spec-structure",
+            "          target/spec-structure/spec-structure check .",
             "      - name: Hello command contract",
             "        run: |",
             "          python3 -B tools/test_hello_command.py",
@@ -287,33 +318,13 @@ fn valid_workflow() -> String {
             "      - run: rustc --edition=2024 --test tools/llms_docs.rs",
             "      - run: rustc --edition=2024 tools/llms_docs.rs",
             "      - run: llms-docs check .",
-            "  doctest:",
-            "    runs-on: ${{ matrix.os }}",
-            "    needs: changes",
-            "    if: needs.changes.outputs.doctest == 'true'",
-            "    strategy:",
-            "      matrix:",
-            "        os: [macos-latest, windows-latest]",
-            "    steps:",
-            "      - name: cargo test --doc",
-            "        shell: bash",
-            "        env:",
-            "          KELD_CI_DOCTEST_PACKAGES: ${{ needs.changes.outputs.doctest_packages }}",
-            "        run: |",
-            "          if [ -z \"$KELD_CI_DOCTEST_PACKAGES\" ]; then",
-            "            echo \"::error::doctest lane ran with no package; check the router's doctest_packages output\"",
-            "            exit 1",
-            "          fi",
-            "          for package in $KELD_CI_DOCTEST_PACKAGES; do",
-            "            cargo test -p \"$package\" --doc",
-            "          done",
             "  workspace-contracts:",
             "    runs-on: ${{ matrix.os }}",
             "    needs: changes",
             "    if: needs.changes.outputs.workspace == 'true'",
             "    strategy:",
             "      matrix:",
-            "        os: [ubuntu-latest, macos-latest, windows-latest]",
+            "        os: [ubuntu-latest, windows-latest]",
             "    steps:",
             "      - name: Local workspace path and process contracts",
             "        shell: bash",
@@ -337,6 +348,44 @@ fn valid_workflow() -> String {
             "          target/mermaid-docs/mermaid-docs check .",
             "      - name: Render Mermaid docs in pinned isolated container",
             "        run: tools/mermaid_render_check.sh",
+            "  macos-router:",
+            "    needs: changes",
+            "    if: ${{ needs.changes.outputs.workspace == 'true' || needs.changes.outputs.doctest == 'true' || (needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')) }}",
+            "    name: macOS native tooling contracts",
+            "    runs-on: macos-latest",
+            "    timeout-minutes: 35",
+            "    steps:",
+            "      - name: Router and formatter-order contracts with system Bash",
+            "        if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')",
+            "        timeout-minutes: 20",
+            "        shell: bash",
+            "        run: |",
+            "          set -euo pipefail",
+            "          export PATH=\"/bin:$PATH\"",
+            "          /bin/bash tools/fmt_included.sh test",
+            "          /bin/bash tools/fmt_included.sh --check",
+            "          just --shell /bin/bash ci-router-test",
+            "      - name: Native macOS workspace path and process contracts",
+            "        if: needs.changes.outputs.workspace == 'true'",
+            "        timeout-minutes: 10",
+            "        shell: bash",
+            "        run: python3 -B tools/test_workspace.py",
+            "      # Documentation-reader-only Rust routes intentionally have a Windows",
+            "      # check matrix. Preserve the old native macOS doctest coverage here.",
+            "      - name: macOS documentation-only doctests",
+            "        if: needs.changes.outputs.doctest == 'true' && !contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')",
+            "        timeout-minutes: 30",
+            "        shell: bash",
+            "        env:",
+            "          KELD_CI_DOCTEST_PACKAGES: ${{ needs.changes.outputs.doctest_packages }}",
+            "        run: |",
+            "          if [ -z \"$KELD_CI_DOCTEST_PACKAGES\" ]; then",
+            "            echo \"::error::doctest lane ran with no package; check the router's doctest_packages output\"",
+            "            exit 1",
+            "          fi",
+            "          for package in $KELD_CI_DOCTEST_PACKAGES; do",
+            "            cargo test -p \"$package\" --doc",
+            "          done",
             "  required:",
             "    name: CI required",
             "    if: ${{ always() }}",
@@ -347,7 +396,6 @@ fn valid_workflow() -> String {
             "      - check",
             "      - bun-test",
             "      - linux-gui-smoke",
-            "      - msrv",
             "      - deny",
             "      - secrets",
             "      - hygiene",
@@ -357,8 +405,9 @@ fn valid_workflow() -> String {
             "      - codeql-actions",
             "      - dependency-review",
             "      - workspace-contracts",
-            "      - doctest",
             "      - windows-media",
+            "      - macos-gui",
+            "      - macos-router",
             "    steps:",
             "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0",
             "        with:",
@@ -371,7 +420,7 @@ fn valid_workflow() -> String {
             "          KELD_RESULT_CHECK: ${{ needs.check.result }}",
             "          KELD_RESULT_BUN: ${{ needs['bun-test'].result }}",
             "          KELD_RESULT_GUI: ${{ needs['linux-gui-smoke'].result }}",
-            "          KELD_RESULT_MSRV: ${{ needs.msrv.result }}",
+            "          KELD_RESULT_MSRV: ${{ needs.check.result }}",
             "          KELD_RESULT_DENY: ${{ needs.deny.result }}",
             "          KELD_RESULT_SECRETS: ${{ needs.secrets.result }}",
             "          KELD_RESULT_HYGIENE: ${{ needs.hygiene.result }}",
@@ -396,10 +445,16 @@ fn valid_workflow() -> String {
             "          KELD_EVENT_NAME: ${{ github.event_name }}",
             "          KELD_ROUTE_RUST_DOCUMENTATION_ONLY: ${{ needs.changes.outputs.rust_documentation_only }}",
             "          KELD_ROUTE_CHECK_OS: ${{ needs.changes.outputs.check_os }}",
-            "          KELD_RESULT_DOCTEST: ${{ needs.doctest.result }}",
+            "          KELD_RESULT_DOCTEST: ${{ needs.check.result }}",
             "          KELD_ROUTE_DOCTEST: ${{ needs.changes.outputs.doctest }}",
             "          KELD_RESULT_MEDIA: ${{ needs['windows-media'].result }}",
             "          KELD_ROUTE_MEDIA: ${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}",
+            "          KELD_MACOS_PACKAGES: ${{ needs.changes.outputs.packages }}",
+            "          KELD_RESULT_MACOS_GUI: ${{ needs['macos-gui'].result }}",
+            "          KELD_MACOS_INVENTORY_1: ${{ needs['macos-gui'].outputs.inventory_1 }}",
+            "          KELD_MACOS_INVENTORY_2: ${{ needs['macos-gui'].outputs.inventory_2 }}",
+            "          KELD_MACOS_INVENTORY_3: ${{ needs['macos-gui'].outputs.inventory_3 }}",
+            "          KELD_RESULT_MACOS_ROUTER: ${{ needs['macos-router'].result }}",
             "        run: |",
             "          tools/ci_required.sh test",
             "          tools/ci_required.sh check \\",
@@ -421,6 +476,7 @@ fn valid_workflow() -> String {
             "            \"$KELD_RESULT_DOCTEST\" \"$KELD_ROUTE_DOCTEST\" \\",
             "            \"$KELD_RESULT_MEDIA\" \"$KELD_ROUTE_MEDIA\" \\",
             "            \"$KELD_RESULT_ROUTER_CONTRACTS\"",
+            "          tools/ci_required.sh check-macos \"$KELD_ROUTE_RUST\" \"$KELD_ROUTE_CHECK_OS\" \"$KELD_MACOS_PACKAGES\" \"$KELD_RESULT_MACOS_GUI\" \"$KELD_RESULT_MACOS_ROUTER\" \"$KELD_MACOS_INVENTORY_1\" \"$KELD_MACOS_INVENTORY_2\" \"$KELD_MACOS_INVENTORY_3\" \"$KELD_ROUTE_WORKSPACE\" \"$KELD_ROUTE_DOCTEST\"",
             "",
         ]
         .join("\n")
@@ -874,6 +930,55 @@ fn doc_placeholder_and_hello_steps_run_whenever_the_hygiene_job_runs() {
 }
 
 #[test]
+fn spec_structure_step_runs_whenever_the_hygiene_job_runs() {
+    check_spec_structure_step(&valid_workflow()).expect("fixture spec step passes");
+    for (old, new, label, needle) in [
+        (
+            "      - name: Spec structure contracts\n",
+            "      - name: Removed spec step\n",
+            "missing spec step",
+            "Spec structure contracts",
+        ),
+        (
+            "      - name: Spec structure contracts\n        env:",
+            "      - name: Spec structure contracts\n        if: needs.changes.outputs.rust == 'true'\n        env:",
+            "spec step gated off the docs lane",
+            "only its `env` and `run` keys",
+        ),
+        (
+            "      - name: Spec structure contracts\n        env:\n          KELD_CI_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}\n",
+            "      - name: Spec structure contracts\n",
+            "spec step without a comparison base",
+            "only its `env` and `run` keys",
+        ),
+        (
+            "      - name: Spec structure contracts\n        env:\n          KELD_CI_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}\n",
+            "      - name: Spec structure contracts\n        env:\n          KELD_CI_BASE_REF: origin/main\n",
+            "spec step compares main with itself on push",
+            "never with itself",
+        ),
+        (
+            "          target/spec-structure/spec-structure check .",
+            "          target/spec-structure/spec-structure check . || true",
+            "suppressed spec check",
+            "without wrappers",
+        ),
+        (
+            "          target/spec-structure/spec-structure-test\n",
+            "",
+            "spec self-tests dropped",
+            "without wrappers",
+        ),
+    ] {
+        assert!(valid_workflow().contains(old), "{label}");
+        let temp = complete_fixture();
+        temp.write(WORKFLOW, &valid_workflow().replacen(old, new, 1));
+        let error = check(temp.path()).expect_err(label);
+        assert!(error.contains(needle), "{label}: {error}");
+    }
+}
+
+#[test]
 fn agents_md_runs_unconditionally_in_the_router_job() {
     for (old, new, label) in [
         (
@@ -1142,8 +1247,10 @@ fn required_result_must_observe_security_jobs() {
         "codeql-actions",
         "dependency-review",
         "workspace-contracts",
-        "doctest",
+        "check",
         "windows-media",
+        "macos-gui",
+        "macos-router",
     ] {
         let workflow = valid_workflow().replacen(&format!("      - {job}\n"), "", 1);
         let error = check_required_job(&workflow).expect_err("missing security job must fail");
@@ -1221,92 +1328,44 @@ fn check_job_os_matrix_comes_only_from_the_router() {
 }
 
 #[test]
-fn doctest_job_is_routed_two_os_and_executed() {
-    check_doctest_job(&valid_workflow()).expect("fixture doctest job passes");
-    for (old, new, label) in [
+fn embedded_doctests_preserve_native_matrix_and_mac_fallback() {
+    let workflow = valid_workflow();
+    check_doctest_job(&workflow).expect("embedded doctest contract passes");
+    for (old, new) in [
         (
-            "    if: needs.changes.outputs.doctest == 'true'\n",
-            "    if: needs.changes.outputs.rust == 'true'\n",
-            "gated on another output",
+            "      - name: cargo test --doc\n        if: needs.changes.outputs.doctest == 'true'\n",
+            "      - name: cargo test --doc\n        if: false\n",
         ),
         (
-            "    if: needs.changes.outputs.doctest == 'true'\n",
-            "",
-            "ungated",
-        ),
-        (
-            "    runs-on: ${{ matrix.os }}\n    needs: changes\n    if: needs.changes.outputs.doctest == 'true'\n",
-            "    runs-on: macos-latest\n    needs: changes\n    if: needs.changes.outputs.doctest == 'true'\n",
-            "fixed runner runs every matrix row on macOS",
-        ),
-        (
-            "    runs-on: ${{ matrix.os }}\n    needs: changes\n    if: needs.changes.outputs.doctest == 'true'\n",
-            "    needs: changes\n    if: needs.changes.outputs.doctest == 'true'\n",
-            "missing runner",
-        ),
-        (
-            "        os: [macos-latest, windows-latest]\n    steps:\n      - name: cargo test --doc\n",
-            "        os: [macos-latest]\n    steps:\n      - name: cargo test --doc\n",
-            "macOS alone never compiles a cfg(windows) doctest",
-        ),
-        (
-            "        os: [macos-latest, windows-latest]\n    steps:\n      - name: cargo test --doc\n",
-            "        os: [windows-latest]\n    steps:\n      - name: cargo test --doc\n",
-            "Windows alone skips the ungated doctests' macOS proof",
-        ),
-        (
-            "        os: [macos-latest, windows-latest]\n    steps:\n      - name: cargo test --doc\n",
-            "        os: [ubuntu-latest, macos-latest, windows-latest]\n    steps:\n      - name: cargo test --doc\n",
-            "Ubuntu runner needs GTK apt",
-        ),
-        (
-            "    if: needs.changes.outputs.doctest == 'true'\n    strategy:\n      matrix:\n        os: [macos-latest, windows-latest]\n    steps:\n      - name: cargo test --doc\n",
-            "    if: needs.changes.outputs.doctest == 'true'\n    env:\n      NOTE: 'os: [macos-latest, windows-latest]'\n    strategy:\n      matrix:\n        os: [macos-latest]\n    steps:\n      - name: cargo test --doc\n",
-            "single-OS matrix with the two-OS text elsewhere",
-        ),
-        (
-            "    if: needs.changes.outputs.doctest == 'true'\n    strategy:\n      matrix:\n        os: [macos-latest, windows-latest]\n    steps:\n      - name: cargo test --doc\n",
-            "    if: needs.changes.outputs.doctest == 'true'\n    steps:\n      - name: cargo test --doc\n",
-            "no matrix",
+            "      - name: cargo test --doc\n",
+            "      - name: skipped doctests\n",
         ),
         (
             "          KELD_CI_DOCTEST_PACKAGES: ${{ needs.changes.outputs.doctest_packages }}\n",
             "          KELD_CI_DOCTEST_PACKAGES: ${{ needs.changes.outputs.packages }}\n",
-            "unfiltered package list includes bin-only packages",
         ),
         (
-            "            cargo test -p \"$package\" --doc\n",
-            "            cargo test -p \"$package\" --doc || true\n",
-            "suppressed failure",
+            r#"cargo test -p "$package" --doc"#,
+            r#"cargo test -p "$package" --doc || true"#,
         ),
         (
             "            exit 1\n          fi\n          for package in $KELD_CI_DOCTEST_PACKAGES",
             "            exit 0\n          fi\n          for package in $KELD_CI_DOCTEST_PACKAGES",
-            "empty selection passes",
         ),
         (
-            "      - name: cargo test --doc\n        shell: bash\n",
-            "      - name: cargo test --doc\n        if: false\n        shell: bash\n",
-            "skipped step",
+            "      - name: macOS documentation-only doctests\n",
+            "      - name: missing Mac doctests\n",
         ),
-        ("  doctest:\n", "  doctests:\n", "renamed job"),
-        (
-            "    runs-on: ${{ matrix.os }}\n    needs: changes\n    if: needs.changes.outputs.doctest == 'true'\n",
-            "    runs-on: ${{ matrix.os }}\n    if: needs.changes.outputs.doctest == 'true'\n",
-            "missing router dependency",
-        ),
-        (
-            "    runs-on: ${{ matrix.os }}\n    needs: changes\n    if: needs.changes.outputs.doctest == 'true'\n",
-            "    runs-on: ${{ matrix.os }}\n    needs: fmt\n    if: needs.changes.outputs.doctest == 'true'\n",
-            "wrong dependency",
-        ),
+        (MAC_DOCTEST_ROUTE, "false"),
+        (MAC_TOOLING_ROUTE, "${{ false }}"),
     ] {
-        assert!(valid_workflow().contains(old), "{label}");
-        let temp = complete_fixture();
-        temp.write(WORKFLOW, &valid_workflow().replacen(old, new, 1));
-        let error = check(temp.path()).expect_err(label);
-        assert!(error.contains("doctest"), "{label}: {error}");
+        assert!(workflow.contains(old), "{old}");
+        let altered = workflow.replacen(old, new, 1);
+        let error = check_doctest_job(&altered).expect_err(old);
+        assert!(error.contains("doctest"), "{error}");
     }
+    let extra = format!("{workflow}\n  doctest:\n    runs-on: macos-latest\n");
+    assert!(check_doctest_job(&extra).is_err());
 }
 
 #[test]
@@ -1324,7 +1383,7 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
             "ungated",
         ),
         (
-            "        os: [ubuntu-latest, macos-latest, windows-latest]\n    steps:\n      - name: Local workspace",
+            "        os: [ubuntu-latest, windows-latest]\n    steps:\n      - name: Local workspace",
             "        os: [ubuntu-latest]\n    steps:\n      - name: Local workspace",
             "single OS",
         ),
@@ -1361,10 +1420,26 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
             "missing runner",
         ),
         (
-            "    if: needs.changes.outputs.workspace == 'true'\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest, windows-latest]\n",
-            "    if: needs.changes.outputs.workspace == 'true'\n    env:\n      NOTE: 'os: [ubuntu-latest, macos-latest, windows-latest]'\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n",
-            "single-OS matrix with the three-OS text elsewhere",
+            "    if: needs.changes.outputs.workspace == 'true'\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n",
+            "    if: needs.changes.outputs.workspace == 'true'\n    env:\n      NOTE: 'os: [ubuntu-latest, windows-latest]'\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n",
+            "single-OS matrix with the two-OS text elsewhere",
         ),
+        (
+            "      - name: Native macOS workspace path and process contracts\n",
+            "      - name: missing Mac workspace contracts\n",
+            "missing native Mac workspace step",
+        ),
+        (
+            "      - name: Native macOS workspace path and process contracts\n        if: needs.changes.outputs.workspace == 'true'\n",
+            "      - name: Native macOS workspace path and process contracts\n        if: false\n",
+            "skipped native Mac workspace step",
+        ),
+        (
+            MAC_TOOLING_ROUTE,
+            "${{ false }}",
+            "missing shared Mac route",
+        ),
+        (MAC_RUST_ROUTE, "false", "skipped native Mac router proof"),
     ] {
         assert!(valid_workflow().contains(old), "{label}");
         let temp = complete_fixture();
@@ -1960,22 +2035,32 @@ fn fuzz_workspace_step_must_run_the_exact_stable_check() {
 }
 
 #[test]
-fn msrv_must_not_apt_get_on_ubuntu() {
-    let temp = complete_fixture();
-    temp.write(
-        WORKFLOW,
-        &valid_workflow().replacen(
-            "    runs-on: macos-latest\n",
-            "    runs-on: ubuntu-latest\n    steps:\n      - run: sudo apt-get update\n",
-            1,
+fn embedded_msrv_preserves_version_gate_and_reuses_reviewed_dependencies() {
+    let workflow = valid_workflow();
+    check_embedded_msrv(&workflow).expect("embedded minimum-toolchain gate passes");
+    for (old, new) in [
+        (
+            "      - name: cargo check on MSRV toolchain\n",
+            "      - name: missing MSRV\n",
         ),
-    );
-    let error = check(temp.path()).expect_err("MSRV apt-get must fail hygiene");
-    assert!(error.contains("msrv"), "{error}");
-    assert!(
-        error.contains("macos-latest") || error.contains("apt-get"),
-        "{error}"
-    );
+        (
+            "needs.changes.outputs.msrv == 'true' && matrix.os != 'windows-latest'",
+            "false",
+        ),
+        (r#"test -n "$KELD_CI_PACKAGES""#, "true"),
+        (
+            r#"rustup toolchain install "$msrv" --profile minimal"#,
+            "sudo apt-get update",
+        ),
+        (
+            r#"cargo +"$msrv" check --locked -p "$package" --all-targets"#,
+            "echo passed",
+        ),
+    ] {
+        assert!(workflow.contains(old), "{old}");
+        let error = check_embedded_msrv(&workflow.replacen(old, new, 1)).expect_err(old);
+        assert!(error.contains("msrv"), "{error}");
+    }
 }
 
 #[test]
@@ -1985,7 +2070,9 @@ fn deleting_the_bun_lane_fails() {
     let start = workflow
         .find("  bun-test:")
         .expect("fixture has the Bun lane");
-    let end = workflow.find("  msrv:").expect("fixture has the MSRV lane");
+    let end = workflow
+        .find("  linux-gui-smoke:")
+        .expect("fixture has the Linux GUI lane");
     let mut without_lane = workflow.clone();
     without_lane.replace_range(start..end, "");
     temp.write(WORKFLOW, &without_lane);
@@ -2917,6 +3004,11 @@ fn empty_mermaid_manifest_skips_docker_and_render_output() {
         include_str!("mermaid_docs.rs"),
     )
     .expect("copy the canonical block parser");
+    fs::write(
+        checkout.join("tools/markdown_paths.rs"),
+        include_str!("markdown_paths.rs"),
+    )
+    .expect("copy canonical Markdown classifier");
     assert!(
         Command::new("git")
             .args(["add", "README.md", "tools/mermaid_docs.rs"])
@@ -3117,6 +3209,11 @@ fn write_msys_renderer_fixture(
         include_str!("mermaid_docs.rs"),
     )
     .expect("copy canonical Mermaid parser");
+    fs::write(
+        checkout.join("tools/markdown_paths.rs"),
+        include_str!("markdown_paths.rs"),
+    )
+    .expect("copy canonical Markdown classifier");
     fs::write(checkout.join(MERMAID_CONFIG), "{}\n").expect("renderer config");
     temp.write("renderer.sh", include_str!("mermaid_render_check.sh"));
     temp.write("bin/docker", docker);
@@ -3786,16 +3883,20 @@ fn channel_allocations_step_must_bind_the_comparison_base() {
     let env_line = "          KELD_CI_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}\n";
     assert!(workflow.contains(env_line), "fixture binds the base");
     check_channel_allocations_step(&workflow).expect("fixture step passes");
+    let head =
+        "      - name: Check this checkout\n        if: needs.changes.outputs.hygiene == 'true'\n";
+    let step = format!("{head}        env:\n{env_line}");
+    assert!(workflow.contains(&step), "fixture step binds the base");
     let mutations = [
-            ("removed env", workflow.replacen(&format!("        env:\n{env_line}"), "", 1), "only its `if`, `env` and `run`"),
+            ("removed env", workflow.replacen(&step, head, 1), "only its `if`, `env` and `run`"),
             (
                 "PR base only",
-                workflow.replacen(" || github.event.before", "", 1),
+                workflow.replacen(&step, &format!("{head}        env:\n{}", env_line.replacen(" || github.event.before", "", 1)), 1),
                 "never with itself",
             ),
             (
                 "default base",
-                workflow.replacen("${{ github.event.pull_request.base.sha || github.event.before }}", "origin/main", 1),
+                workflow.replacen(&step, &format!("{head}        env:\n          KELD_CI_BASE_REF: origin/main\n"), 1),
                 "never with itself",
             ),
             (
@@ -3956,4 +4057,20 @@ fn job_level_keys_after_steps_are_found_and_nested_if_is_ignored() {
     );
     let nested_only = "  job:\n    steps:\n      - name: one\n        if: ${{ nested }}\n";
     assert_eq!(workflow_job_level_if(nested_only), None);
+}
+
+#[test]
+fn missing_mermaid_shared_classifier_freshness_fails() {
+    let temp = complete_fixture();
+    temp.write(
+        MERMAID_RENDERER,
+        &read(temp.path(), MERMAID_RENDERER)
+            .expect("renderer fixture")
+            .replace(
+                r#" || "$workspace/tools/markdown_paths.rs" -nt "$mermaid_docs""#,
+                "",
+            ),
+    );
+    let error = check(temp.path()).expect_err("stale shared classifier must fail");
+    assert!(error.contains("markdown_paths.rs"), "{error}");
 }
