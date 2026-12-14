@@ -126,7 +126,7 @@ observed with `file:../kipc`; normal and frozen installs and source namespace/cl
 Compatibility fallback: source development uses the local declared dependency. No performance improvement is claimed.
 
 Caller-directory reproducibility: Bun writes a caller-relative source-path comment into the bundled Worker, so the stamped bytes and their SHA-256 would depend on the producer's
-working directory. `buildReleaseTransport` therefore runs `process.chdir` to the canonical KIPC directory and restores the caller's directory in `finally`. Rejected alternative:
+working directory. `buildReleaseTransport` therefore invokes the pinned Bun executable in the canonical KIPC directory without changing the caller's process directory. Rejected alternative:
 `Bun.build`'s `root:` option does not fix the comment. A Bun 1.4.4 probe on 2026-10-31 with `root` set to the KIPC directory still emitted `//
 ../../…/packages/@keld/kipc/src/transport.ts` from a scratch directory and `// Users/…/src/transport.ts` from `/`; only a build run from the KIPC directory emitted `//
 src/transport.ts`.

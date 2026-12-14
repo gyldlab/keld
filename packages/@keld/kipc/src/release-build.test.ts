@@ -30,6 +30,35 @@ describe("a release build of the transport strips the WorkerLink test hooks", ()
     expect(TEST_HOOK_NAMES.filter((name) => !text.includes(name))).toEqual([]);
   });
 
+  test("concurrent release builds preserve caller cwd and canonical bytes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "keld-rel-cwd-"));
+    try {
+      const kipc = join(import.meta.dir, "..");
+      const producer = pathToFileURL(join(kipc, "scripts/package-artifacts.ts"));
+      const probe = `
+        import assert from "node:assert/strict";
+        import { realpathSync } from "node:fs";
+        import { buildReleaseTransport } from ${JSON.stringify(producer.href)};
+        const callerCwd = process.cwd();
+        assert.notEqual(realpathSync(callerCwd), realpathSync(${JSON.stringify(kipc)}));
+        const first = buildReleaseTransport();
+        const during = process.cwd();
+        const [a, b] = await Promise.all([first, buildReleaseTransport()]);
+        assert.deepEqual({ during, after: process.cwd() }, { during: callerCwd, after: callerCwd });
+        assert.equal(a, b);
+      `;
+      const run = Bun.spawnSync([process.execPath, "-e", probe], {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 10_000,
+      });
+      expect(run.exitCode, new TextDecoder().decode(run.stderr)).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
   test("the release build runs as a staged kipc-transport file", async () => {
     const dir = mkdtempSync(join(tmpdir(), "keld-rel-"));
     try {

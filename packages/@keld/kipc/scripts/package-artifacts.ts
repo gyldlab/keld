@@ -41,31 +41,34 @@ export const TEST_HOOK_NAMES: readonly string[] = Object.freeze([
  * ships this output, and `src/release-build.test.ts` checks the same build;
  * `release: false` omits only the constant, for that test's negative control.
  *
- * Bun emits caller-relative source comments, and its `root` option does not
- * change them, so the build runs from the KIPC directory and restores the
- * caller's. Identical source and toolchain inputs then produce identical
- * bytes from any caller directory. A failed build throws Bun's AggregateError.
+ * Bun emits caller-relative source comments. Use the same Bun executable
+ * with the canonical KIPC cwd so overlapping builds never change the caller's
+ * process cwd. Without an output directory, Bun emits one bundle to stdout
+ * and refuses builds with multiple outputs.
  */
 export async function buildReleaseTransport(release = true): Promise<string> {
-  const callerCwd = process.cwd();
-  let built: Awaited<ReturnType<typeof Bun.build>>;
-  try {
-    process.chdir(kipc);
-    built = await Bun.build({
-      entrypoints: [join(kipc, "src/transport.ts")],
-      target: "node",
-      format: "esm",
-      minify: { syntax: true },
-      ...(release ? { define: { KELD_KIPC_RELEASE: "true" } } : {}),
-    });
-  } finally {
-    process.chdir(callerCwd);
-  }
-  if (built.outputs.length !== 1)
+  const build = Bun.spawn(
+    [
+      process.execPath,
+      "build",
+      join(kipc, "src/transport.ts"),
+      "--target=node",
+      "--format=esm",
+      "--minify-syntax",
+      ...(release ? ["--define", "KELD_KIPC_RELEASE=true"] : []),
+    ],
+    { cwd: kipc, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+  );
+  const [transport, diagnostic, exit] = await Promise.all([
+    new Response(build.stdout).text(),
+    new Response(build.stderr).text(),
+    build.exited,
+  ]);
+  if (exit !== 0 || !transport)
     throw new Error(
-      `KIPC release build emitted ${built.outputs.length} files; expected one self-Worker transport file`,
+      `KIPC transport build did not emit one bundle (exit ${exit}): ${diagnostic}`,
     );
-  return built.outputs[0].text();
+  return transport;
 }
 
 if (import.meta.main) await pack(process.argv[2]);
