@@ -225,8 +225,8 @@ The existing initializer owns subsequent provenance, baseline, and current publi
 Advance the admission phase only after the corresponding native durable operation succeeds.
 
 A restart of a nonterminal effectful phase requires the same authenticated inputs, user, root, and exact package.
-Before `bootstrap-owned`, recovery reacquires fresh admission for the exact target. Withdrawal or changed bytes refuses substitution.
-When `admitted` is the last durable phase, the owner MAY complete a terminal no-effect abort.
+Before `bootstrap-owned`, restart MUST NOT refresh with a pending initial attempt. Use the no-effect abort below.
+When `admitted` is the last durable phase, terminate only after the following no-effect proof.
 Authenticate the journal and any pointer. Prove `creation-armed` never committed; census derived objects through retained parents.
 For `FreshAbsent`, prove no scaffold or installation-specific effect exists.
 For separately qualified `ExactEmptyScaffold`, reauthenticate its independent origin proof and unchanged D-48 root, owner, DACL and empty contents.
@@ -416,7 +416,7 @@ Reject a stale directive or a changed replacement without changing the establish
 |---|---|
 | No journal, no pointer, no ordinary orphan or intent, and no unreferenced blobs | Established state remains authoritative. No retirement is needed. |
 | Before manual journal, no pointer, ordinary orphan, blob-only residue, intent or third committed N-2 | Complete D-24 ordinary and committed-history retirement before any manual journal or pointer. Refuse held or ambiguous objects. |
-| Initial `admitted`, pointer present or absent, target withdrawn | Require D-64's no-effect proof for `FreshAbsent`, or separately provenance-qualified `ExactEmptyScaffold`. Reread terminal `aborted`; clear only a matching pointer. |
+| Initial `admitted`, pointer present or absent, restart | Require D-64's no-effect proof. Reread terminal `aborted`; clear only a matching pointer. Fresh admission uses D-24 after terminal cleanup. |
 | Initial `creation-armed` or ambiguous scaffold | Preserve the pointer and journal for KEL-53 operator disposition. Never infer no-effect from apparent absence. |
 | `prepared`, old metadata current, directive valid | Reverify authorization, all source/policy bindings and D-90's manual gates; commit or refuse. |
 | `prepared`, old metadata current, directive expired | Verify no trust or application effect. Durably mark `aborted`. Retire present exact-or-partial planned preparation only with expected owner/DACL, regular non-reparse type and no protected references under a D-23 intent. Clear the pointer after old-state verification. |
@@ -482,8 +482,8 @@ Publish and reread the pointer before the first installation effect or manual tr
 An existing different pointer refuses another operation. A matching pointer permits only the recorded attempt's recovery or terminal abort cleanup.
 Every ordinary metadata open and admission checks this fixed pointer under the repository lease.
 Pending state blocks unrelated refresh, admission, update, and launch selection. Diagnosis may read the recorded state.
-The initial recovery path may refresh the same exact target before `bootstrap-owned`, as D-64 requires.
-It must update the admission revision before discarding any superseded evidence. Manual recovery follows D-66 instead.
+Before fresh initial admission, finish D-64's no-effect abort and verify pointer absence. Then refresh under D-24.
+Select the same exact target only through a new permit and journal. Withdrawal or changed bytes cannot resume the old attempt.
 
 Keep every generation and object needed by the pending operation. Refuse a new mutation if the retention cap cannot hold them.
 Clear the pointer only after protected readback proves `complete` or `aborted` and coherent current application state.

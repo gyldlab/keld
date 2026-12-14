@@ -198,7 +198,7 @@ The review addenda are new planned coverage, not retroactive passes for any of t
 For initial admission, cut after `admitted` plus pointer, before the
 durable `creation-armed` fence. Withdraw the target, prove no native
 installation effect, abort and clear the pointer, then admit a different
-valid target. As a refusal control, create one scaffold before its durable
+valid target. Also test fresh admission of the same target across bounded generation rollover after no-effect abort (AC-60). As a refusal control, create one scaffold before its durable
 receipt. Restart MUST keep the pointer and refuse to delete that object.
 In this profile, inject a canonical empty root created before `admitted` and crash without any record.
 Matching owner/DACL and empty contents MUST NOT authorize `ExactEmptyScaffold`; expect `PartialOrUncertain` refusal.
@@ -228,7 +228,7 @@ The fixture and review files are in `docs/engineering/evidence/kel270-catalogue-
 
 - **Run:** `python3 -B docs/engineering/evidence/kel270-catalogue-admission-v2/verify_spec_evidence.py --check`
   and `just spec-structure` in the owning repository.
-- **n:** 94 identity cases, nine evidence-capacity cases, three isolated checker
+- **n:** 100 identity cases (including six SemVer component bounds), nine evidence-capacity cases, three isolated checker
   negative controls, and 23 receipt-readiness negative controls. The compact receipt pins both report digests.
 - **Environment:** A verified local Mac worktree. The check does not modify
   tracked source. Complete historical output remains archived in research.
@@ -446,9 +446,9 @@ No design approval or release approval is recorded by this draft.
 - **Status:** open
 - **Owner:** Repository CI/security maintainer with the trusted-base authority.
 - **Impact:** The standalone non-mutating evidence check and its negative
-  controls recorded in E-80 pass locally. They cannot become a hosted required
-  CI gate through this normal specification PR. CI provenance prohibits
-  edits to `.github/workflows/ci.yml`, `justfile` and CI executors.
+  controls recorded in E-80 pass locally. Hosted integration still requires B-82 authorization.
+  The protected-path provenance denial is diagnostic under the [retirement policy](../../engineering/keld-verisentry-rollout.md#ordinary-maintenance-after-retirement).
+  Required CI and independent review protections remain in force.
   Its 15 published SHA-256 values come from a receipt in the incoming
   branch. They prove source and receipt consistency, not independent
   security-owner authorization. A coordinated source and receipt update
@@ -462,8 +462,8 @@ No design approval or release approval is recorded by this draft.
   Bind any claimed approved source to an independent trusted-base
   source SHA or receipt digest, with a security-owner publication decision.
   Protect that authority against coordinated source/receipt repinning.
-  Verify all required native workflow-security tests and protected
-  CI provenance at the new base. Keep this PR `do-not-merge` until
+  Verify all required native workflow-security tests at the new base. Record the
+  trusted provenance diagnostic separately. Keep this PR `do-not-merge` until
   the owner records that authorization and its exact check evidence.
 
 No unresolved design choice may be hidden as a release gate.

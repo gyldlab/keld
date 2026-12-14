@@ -258,6 +258,7 @@ Before N+1 (including D-65), hold the exclusive lease; authenticate N, the estab
 Genesis (N=1): require null previous digest and generation bytes matching current and the anchor's initial digest; no generation 0.
 For N>1 authenticate N-1 against N's previous digest. Missing or mismatched history halts; never re-enroll.
 Refuse any fourth generation, D-68 pointer, foreign intent, prepared N+1 or foreign file; no deletion.
+Initial admission restart follows D-64/D-68 terminal cleanup before ordinary refresh. Do not waive this pointer rule.
 At N>=3 retire a present N-2 first. For new retirement authenticate N-2; prove it is not current,
 predecessor, pending or held by active LKG recovery or another live owner. Live holds block deletion;
 historical digests alone do not (D-88, [integration](integration.md)).
