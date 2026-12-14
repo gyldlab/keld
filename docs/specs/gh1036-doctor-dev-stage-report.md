@@ -235,7 +235,7 @@ nearest-owner authorization; it cannot be hidden inside a diagnostic convenience
 
 ### T-1: Add the non-mutating stage metadata seam
 
-- **Blocked by:** none
+- **Blocked by:** B-1, Q-1
 
 Extract the shared read-only metadata and nonce-shape predicate. Add the `dev-stage` finding with real absent, empty, ordinary and unexpected-entry fixtures. Prove that existing stage production stays unchanged.
 
