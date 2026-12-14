@@ -319,8 +319,8 @@ for extension in md markdown MD; do
     expect_exact_output "$input reaches the spec checker" docs true "$routed"
     expect_exact_output "$input does not become a GUI source" gui false "$routed"
 done
-expect_exact_output "a Rust source is not classified as Markdown" docs false \
-    "$(result_for_paths crates/keld-ipc/src/codec.rs)"
+rust_source_only="$(result_for_paths crates/keld-ipc/src/codec.rs)"
+expect_exact_output "a Rust source is not classified as Markdown" docs false "$rust_source_only"
 # Negative control: the same directory with a Rust source extension selects
 # the Rust analysis, so the docs-only result is not a constant.
 docs_rust_source="$(result_for_paths docs/specs/gh532-first-proof-evidence-rules.md docs/specs/example.rs)"
@@ -396,7 +396,8 @@ unknown_codeql="$(result_for_paths some-future-dir/thing.bin)"
 expect_flags "unknown path selects every lane" "$all_true" "$unknown_codeql"
 expect_codeql "unknown path selects every CodeQL language" "$codeql_all" "$unknown_codeql"
 # (Negative control: docs_only_pr above is a known path that selects none.)
-for input in tools/ci_changes.sh tools/ci_required.sh tools/ci_inputs.py tools/ci-inputs.json; do
+for input in tools/ci_changes.sh tools/ci_required.sh tools/ci_inputs.py tools/ci-inputs.json \
+    tools/ci_validation_plan.py tools/test_ci_validation_plan.py; do
     expect_codeql "router owner $input selects every CodeQL language" "$codeql_all" "$(result_for_paths "$input")"
 done
 
@@ -417,7 +418,6 @@ for input in docs/specs/gh566-corpus-manifest-owner.md docs/specs/.spec-baseline
 done
 # Negative control: a Rust source change selects neither docs nor hygiene, so
 # the hygiene job (and its placeholder step) is not selected for it.
-rust_source_only="$(result_for_paths crates/keld-ipc/src/codec.rs)"
 expect_exact_output "Rust source alone skips the docs lane" docs false "$rust_source_only"
 expect_exact_output "Rust source alone skips the hygiene lane" hygiene false "$rust_source_only"
 # #1321: a baseline drain edits the spec checker. Like the other hygiene checkers it
@@ -498,7 +498,7 @@ expect_exact_output "unknown path runs on every OS" check_os "$check_os_all" "$u
 
 # #632: doctests run for exactly the selected packages that have a library
 # target; bin-only packages have none and `cargo test --doc` rejects them.
-ipc_doctest="$(result_for_paths crates/keld-ipc/src/codec.rs)"
+ipc_doctest="$rust_source_only"
 expect_exact_output "IPC source selects the doctest lane" doctest true "$ipc_doctest"
 expect_output_package_token "IPC source doctests keld-ipc" doctest_packages keld-ipc "$ipc_doctest"
 expect_output_package_token "IPC source doctests its library dependent keld-cli" doctest_packages keld-cli "$ipc_doctest"
@@ -532,7 +532,7 @@ expect_flags "audit checker selects documentation and policy-reader hygiene with
 audit_prose_classification="$(result_for_paths docs/audits/README.md docs/audits/evidence/example.json)"
 expect_flags "audit prose and evidence without a checker change select only documentation" "$docs_only" "$audit_prose_classification"
 
-hygiene_classification="$(result_for_paths .github/CODEOWNERS)"
+hygiene_classification="$codeowners_codeql"
 expect_flags "hygiene input runs only hygiene contract" "$hygiene_only" "$hygiene_classification"
 
 atomic_checker_classification="$(result_for_paths tools/atomic_protocol.rs)"
@@ -586,7 +586,7 @@ ipc_fixture_classification="$(result_for_paths crates/keld-ipc/tests/fixtures/re
 expect_flags "shared IPC fixture change runs the Bun lane" "$ipc_fixture_flags" "$ipc_fixture_classification"
 expect_output_package_token "shared IPC fixture change selects its consuming Bun suite" ts_packages packages/@keld/electron "$ipc_fixture_classification"
 
-ts_classification="$(result_for_paths packages/@keld/electron/src/link.ts)"
+ts_classification="$ts_codeql"
 expect_flags "TypeScript package change runs the Bun lane and its Rust consumer only" "$ts_flags" "$ts_classification"
 expect_output_package_token "TypeScript package change selects its Bun suite root" ts_packages packages/@keld/electron "$ts_classification"
 expect_package_token "TypeScript package change re-runs the crate that spawns its fixtures" keld-compat "$ts_classification"
@@ -644,12 +644,12 @@ unknown_classification="$(result_for_paths packages/new-package/index.ts)"
 expect_flags "packages path that no package.json owns fails safe" "$all_true" "$unknown_classification"
 expect_package_token "unowned packages path selects all workspace packages" keld-host "$unknown_classification"
 
-unknown_root_classification="$(result_for_paths some-future-dir/thing.bin)"
+unknown_root_classification="$unknown_codeql"
 expect_flags "unknown input fails safe" "$all_true" "$unknown_root_classification"
 expect_package_token "unknown input selects all workspace packages" keld-host "$unknown_root_classification"
 expect_output_package_token "unknown input still exercises the Bun lane" ts_packages packages/@keld/electron "$unknown_root_classification"
 
-workflow_classification="$(result_for_paths .github/workflows/ci.yml)"
+workflow_classification="$workflow_codeql"
 expect_flags "workflow input exercises all jobs, with Ubuntu WebKitGTK apt" "$workflow_all" "$workflow_classification"
 expect_output_package_token "workflow input exercises the Bun lane over every suite" ts_packages packages/@keld/electron "$workflow_classification"
 
@@ -670,7 +670,19 @@ expect_flags "router test edit still exercises all jobs" "$workflow_all" "$route
 required_script_classification="$(result_for_paths tools/ci_required.sh)"
 expect_flags "required-result evaluator edit still exercises all jobs" "$workflow_all" "$required_script_classification"
 expect_mermaid_flag "router and required-result changes run the full Mermaid lane" true "$router_script_classification"
-for input in tools/ci_inputs.py tools/ci_local.py tools/test_ci_local.py tools/ci-inputs.json; do
+for input in tools/ci_inputs.py tools/ci_local.py tools/test_ci_local.py tools/ci-inputs.json \
+    tools/ci_validation_plan.py tools/test_ci_validation_plan.py \
+    tools/ci_validation_receipt.py tools/test_ci_validation_receipt.py \
+    tools/ci_validation_run.py tools/test_ci_validation_run.py \
+    tools/ci_validation_observe.py tools/test_ci_validation_observe.py \
+    tools/ci_validation_execute.py tools/test_ci_validation_execute.py \
+    tools/ci_validation_hosted.py tools/test_ci_validation_hosted.py \
+    tools/ci_validation_qualify.py tools/test_ci_validation_qualify.py \
+    tools/ci_validation_build_inputs.py tools/test_ci_validation_build_inputs.py \
+    tools/ci_validation_hosted_receipt.py tools/test_ci_validation_hosted_receipt.py \
+    tools/ci_validation_impact.py tools/test_ci_validation_impact.py tools/ci_validation_bun_inputs.ts \
+    tools/ci_validation_partitions.py tools/test_ci_validation_partitions.py \
+    tools/test_ci_validation_native.py; do
     helper_classification="$(result_for_paths "$input")"
     expect_flags "router owner $input selects every job, with Ubuntu WebKitGTK apt" "$workflow_all" "$helper_classification"
 done
@@ -696,6 +708,8 @@ git -C "$temp_dir" config maintenance.auto false
 git -C "$temp_dir" config user.email ci-router@example.invalid
 git -C "$temp_dir" config user.name ci-router-test
 mkdir -p "$temp_dir/crates/keld-runtime/src" "$temp_dir/fake-bin" "$temp_dir/tools"
+mkdir -p "$temp_dir/crates/keld-host"
+printf '[package]\nname = "keld-host"\nversion = "0.1.0"\n' >"$temp_dir/crates/keld-host/Cargo.toml"
 mkdir -p "$temp_dir/packages/@fake/bootstrap/src"
 printf '{"name":"@fake/bootstrap"}\n' >"$temp_dir/packages/@fake/bootstrap/package.json"
 printf 'import { test } from "bun:test";\n' >"$temp_dir/packages/@fake/bootstrap/src/unit.test.ts"
@@ -712,12 +726,13 @@ import ci_inputs
 native = next(consumer for consumer in ci_inputs.load(source)["consumers"]
               if consumer["owner"] == "Native JavaScript formatting")
 shutil.copyfile(source / "tools/ci_inputs.py", fixture / "tools/ci_inputs.py")
-reader = {"patterns": ["tools/ci_inputs.py"]}
+shutil.copyfile(source / "tools/ci_validation_plan.py", fixture / "tools/ci_validation_plan.py")
+reader = {"patterns": ["tools/ci_inputs.py", "tools/ci_validation_plan.py"]}
 contract = {"schema": ci_inputs.SCHEMA, "known_inputs": ["*"],
             "reader_sets": {native["reader_set"]: reader}, "consumers": [native]}
 (fixture / "tools/ci-inputs.json").write_text(json.dumps(contract) + "\n", encoding="utf-8")
 PY
-git -C "$temp_dir" add README.md .gitignore tools/ci-inputs.json tools/ci_inputs.py packages
+git -C "$temp_dir" add README.md .gitignore tools/ci-inputs.json tools/ci_inputs.py tools/ci_validation_plan.py packages crates/keld-host/Cargo.toml
 git -C "$temp_dir" commit -qm base
 base_sha="$(git -C "$temp_dir" rev-parse HEAD)"
 real_jq="$(command -v jq)"
@@ -732,11 +747,12 @@ printf '%s\n' \
     '#!/usr/bin/env bash' \
     'set -euo pipefail' \
     'root="$(git rev-parse --show-toplevel)"' \
+    'printf "%s\n" "$*" >>"$root/fake-bin/metadata-calls"' \
     'literal_package=""' \
     'case "$root" in' \
     '  /*)' \
     '    json_unix_root="${root//\\/\\\\}"' \
-    '    literal_package=",{\"name\":\"keld-literal\",\"manifest_path\":\"${json_unix_root}/crates/literal\\\\component/Cargo.toml\",\"dependencies\":[]}"' \
+    '    literal_package=",{\"name\":\"keld-literal\",\"manifest_path\":\"${json_unix_root}/crates/literal\\\\component/Cargo.toml\",\"dependencies\":[],\"targets\":[{\"kind\":[\"bin\"]}]}"' \
     '    ;;' \
     'esac' \
     'case "$root" in' \
@@ -746,7 +762,7 @@ printf '%s\n' \
     '    ;;' \
     '  *) root="${root//\\/\\\\}" ;;' \
     'esac' \
-    'printf "{\\\"packages\\\":[{\\\"name\\\":\\\"keld-host\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-host/Cargo.toml\\\",\\\"dependencies\\\":[{\\\"name\\\":\\\"keld-core\\\",\\\"path\\\":\\\"%s/crates/keld-core\\\"}]},{\\\"name\\\":\\\"keld-core\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-core/Cargo.toml\\\",\\\"dependencies\\\":[{\\\"name\\\":\\\"keld-ipc\\\",\\\"path\\\":\\\"%s/crates/keld-ipc\\\"}]},{\\\"name\\\":\\\"keld-ipc\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-ipc/Cargo.toml\\\",\\\"dependencies\\\":[]},{\\\"name\\\":\\\"keld-runtime\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-runtime/Cargo.toml\\\",\\\"dependencies\\\":[],\\\"targets\\\":[{\\\"kind\\\":[\\\"lib\\\"]}]}%s]}\\n" "$root" "$root" "$root" "$root" "$root" "$root" "$literal_package"' \
+    'printf "{\\\"packages\\\":[{\\\"name\\\":\\\"keld-host\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-host/Cargo.toml\\\",\\\"dependencies\\\":[{\\\"name\\\":\\\"keld-core\\\",\\\"path\\\":\\\"%s/crates/keld-core\\\"}],\\\"targets\\\":[{\\\"kind\\\":[\\\"bin\\\"]}]},{\\\"name\\\":\\\"keld-core\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-core/Cargo.toml\\\",\\\"dependencies\\\":[{\\\"name\\\":\\\"keld-ipc\\\",\\\"path\\\":\\\"%s/crates/keld-ipc\\\"}],\\\"targets\\\":[{\\\"kind\\\":[\\\"bin\\\"]}]},{\\\"name\\\":\\\"keld-ipc\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-ipc/Cargo.toml\\\",\\\"dependencies\\\":[],\\\"targets\\\":[{\\\"kind\\\":[\\\"bin\\\"]}]},{\\\"name\\\":\\\"keld-runtime\\\",\\\"manifest_path\\\":\\\"%s/crates/keld-runtime/Cargo.toml\\\",\\\"dependencies\\\":[],\\\"targets\\\":[{\\\"kind\\\":[\\\"lib\\\"]}]}%s]}\\n" "$root" "$root" "$root" "$root" "$root" "$root" "$literal_package" | jq -c ".packages |= map(.id = .name) | .workspace_members = [.packages[].id]"' \
     >"$temp_dir/fake-bin/cargo"
 chmod +x "$temp_dir/fake-bin/cargo"
 
@@ -760,11 +776,27 @@ printf '%s\n' \
     >"$temp_dir/fake-bin/jq"
 chmod +x "$temp_dir/fake-bin/jq"
 
+# Count external cargo process invocations, not shell helper calls. Each router
+# invocation must consume one metadata snapshot even across nested substitutions.
+metadata_calls="$temp_dir/fake-bin/metadata-calls"
+expect_metadata_once() {
+    local label="$1" calls
+    calls="$(tr -d '\r' <"$metadata_calls")"
+    if [[ "$calls" != 'metadata --no-deps --format-version 1' ]]; then
+        echo "FAIL: $label must invoke cargo metadata exactly once" >&2
+        printf '%s\n' "$calls" >&2
+        exit 1
+    fi
+    echo "ok: $label invokes cargo metadata once"
+}
+
 printf 'runtime\n' >"$temp_dir/crates/keld-runtime/src/lib.rs"
 git -C "$temp_dir" add crates/keld-runtime/src/lib.rs
 git -C "$temp_dir" commit -qm runtime
 runtime_sha="$(git -C "$temp_dir" rev-parse HEAD)"
+: >"$metadata_calls"
 pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github)"
+expect_metadata_once "pull-request classification"
 fake_runtime_flags=$'rust=true\ndocs=false\nhygiene=false\ngui=false\nmsrv=true\ndeny=false\nts=false\nwebkitgtk=false'
 expect_flags "pull-request base/head classifies the actual diff" "$fake_runtime_flags" "$pr_result"
 expect_package_token "pull-request base/head selects changed package" keld-runtime "$pr_result"
@@ -773,9 +805,130 @@ expect_exact_output "pull-request Rust change selects the doctest lane" doctest 
 expect_exact_output "pull-request Rust change doctests its library package" doctest_packages keld-runtime "$pr_result"
 # Push mode: a Rust change selects doctests; the docs-only push below is the
 # negative control, and so is this push's own no-library case further down.
+: >"$metadata_calls"
 push_rust_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=push KELD_CI_BEFORE_SHA="$base_sha" GITHUB_SHA="$runtime_sha" "$router" github)"
+expect_metadata_once "push classification"
 expect_exact_output "push Rust change selects the doctest lane" doctest true "$push_rust_result"
 expect_exact_output "push Rust change doctests its library package" doctest_packages keld-runtime "$push_rust_result"
+
+# Repeated changed paths exercise separate package-owner reads while retaining
+# the same independently asserted package selection.
+: >"$metadata_calls"
+repeated_runtime_result="$(cd "$temp_dir" && printf '%s\0' crates/keld-runtime/src/lib.rs crates/keld-runtime/src/lib.rs | PATH="$temp_dir/fake-bin:$PATH" "$router" classify)"
+expect_metadata_once "repeated package-owner classification"
+expect_exact_output "repeated package owner retains its package set" packages keld-runtime "$repeated_runtime_result"
+
+# Two independent roots: IPC has transitive dependents while runtime has none.
+# The batched closure must retain the union, without adding the unrelated
+# literal-path package or inventing a GTK dependency.
+: >"$metadata_calls"
+mixed_roots_result="$(cd "$temp_dir" && printf '%s\0' crates/keld-ipc/src/lib.rs crates/keld-runtime/src/lib.rs crates/keld-ipc/src/lib.rs | PATH="$temp_dir/fake-bin:$PATH" "$router" classify)"
+expect_metadata_once "mixed package-owner classification"
+expect_exact_output "mixed package owners retain the transitive union" packages 'keld-core keld-host keld-ipc keld-runtime' "$mixed_roots_result"
+expect_exact_output "mixed package owners preserve the non-GTK union" nongtk_packages 'keld-core keld-host keld-ipc keld-runtime' "$mixed_roots_result"
+expect_exact_output "mixed package owners preserve library-only doctests" doctest_packages keld-runtime "$mixed_roots_result"
+
+# A valid named host and its known normal dependencies must remain visible.
+fixture_host_dirs="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" "$router" host-dirs)"
+if [[ "$fixture_host_dirs" != $'crates/keld-host\ncrates/keld-core\ncrates/keld-ipc' ]]; then
+    echo "FAIL: named fixture host metadata did not produce the host closure" >&2
+    printf '%s\n' "$fixture_host_dirs" >&2
+    exit 1
+fi
+echo "ok: named fixture host metadata produces the host closure"
+
+# A failed cargo may have emitted valid JSON before returning nonzero. Neither
+# that output, malformed JSON, nor no JSON may publish a router selection.
+failed_metadata_dir="$temp_dir/target/failed-metadata"
+mkdir -p "$failed_metadata_dir"
+for metadata_fault in command-failed malformed-json missing-json wrong-shape multiple-json nameless-package empty-package-name nonstring-package-name missing-targets empty-targets invalid-target-kind missing-host; do
+    case "$metadata_fault" in
+        command-failed)
+            printf '%s\n' '#!/usr/bin/env bash' \
+                "\"$temp_dir/fake-bin/cargo\" \"\$@\"" 'exit 7' >"$failed_metadata_dir/cargo"
+            ;;
+        malformed-json)
+            printf '%s\n' '#!/usr/bin/env bash' 'printf "{\n"' >"$failed_metadata_dir/cargo"
+            ;;
+        missing-json)
+            printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$failed_metadata_dir/cargo"
+            ;;
+        wrong-shape)
+            cat >"$failed_metadata_dir/cargo" <<'METADATA_FIXTURE'
+#!/usr/bin/env bash
+printf '%s\n' '{"packages":{}}'
+METADATA_FIXTURE
+            ;;
+        multiple-json)
+            printf '%s\n' '#!/usr/bin/env bash' \
+                "\"$temp_dir/fake-bin/cargo\" \"\$@\"" \
+                "\"$temp_dir/fake-bin/cargo\" \"\$@\"" >"$failed_metadata_dir/cargo"
+            ;;
+        nameless-package | empty-package-name | nonstring-package-name | missing-targets | empty-targets | invalid-target-kind | missing-host)
+            # Change one field or package in the otherwise valid positive fixture.
+            case "$metadata_fault" in
+                nameless-package) name_fault='del(.packages[0].name)' ;;
+                empty-package-name) name_fault='.packages[0].name = ""' ;;
+                nonstring-package-name) name_fault='.packages[0].name = 17' ;;
+                missing-targets) name_fault='del(.packages[] | select(.name == "keld-runtime") | .targets)' ;;
+                empty-targets) name_fault='(.packages[] | select(.name == "keld-runtime") | .targets) = []' ;;
+                invalid-target-kind) name_fault='(.packages[] | select(.name == "keld-runtime") | .targets[0].kind) = "lib"' ;;
+                missing-host) name_fault='del(.packages[] | select(.name == "keld-host"))' ;;
+            esac
+            printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' \
+                "\"$temp_dir/fake-bin/cargo\" \"\$@\" | \"$real_jq\" '$name_fault'" >"$failed_metadata_dir/cargo"
+            ;;
+    esac
+    chmod +x "$failed_metadata_dir/cargo"
+    host_error="$failed_metadata_dir/$metadata_fault-host-error"
+    if failed_host_dirs="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" "$router" host-dirs 2>"$host_error")"; then
+        echo "FAIL: $metadata_fault metadata accepted by host-dirs" >&2
+        exit 1
+    fi
+    if [[ -n "$failed_host_dirs" ]] || ! grep -Fq 'ci router: cannot load workspace metadata' "$host_error"; then
+        echo "FAIL: $metadata_fault metadata did not fail host-dirs before output" >&2
+        exit 1
+    fi
+    metadata_output="$failed_metadata_dir/$metadata_fault-output"
+    if failed_metadata="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$metadata_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github 2>&1)"; then
+        echo "FAIL: $metadata_fault metadata published a router selection" >&2
+        exit 1
+    fi
+    if grep -q '^rust=' <<<"$failed_metadata" || [[ -e "$metadata_output" ]]; then
+        echo "FAIL: $metadata_fault metadata wrote router outputs" >&2
+        exit 1
+    fi
+    if ! grep -Fq 'ci router: cannot load workspace metadata' <<<"$failed_metadata"; then
+        echo "FAIL: $metadata_fault metadata did not report its input failure" >&2
+        printf '%s\n' "$failed_metadata" >&2
+        exit 1
+    fi
+    echo "ok: $metadata_fault metadata fails before any selection"
+done
+
+# A catalog with matching package/member IDs can still be missing the shipping
+# Host that exists in the checkout. Exercise that specific check in both entrypoints.
+missing_host_fault='(.packages[] | select(.name == "keld-host") | .id) as $host_id
+    | del(.packages[] | select(.id == $host_id))
+    | .workspace_members |= map(select(. != $host_id))'
+printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' \
+    "\"$temp_dir/fake-bin/cargo\" \"\$@\" | \"$real_jq\" '$missing_host_fault'" >"$failed_metadata_dir/cargo"
+chmod +x "$failed_metadata_dir/cargo"
+for router_mode in host-dirs github; do
+    missing_host_error="$failed_metadata_dir/$router_mode-required-host-error"
+    missing_host_output="$failed_metadata_dir/$router_mode-required-host-output"
+    if missing_host_result="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$missing_host_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" "$router_mode" 2>"$missing_host_error")"; then
+        echo "FAIL: $router_mode accepted a catalog missing the required Host" >&2
+        exit 1
+    fi
+    if [[ -n "$missing_host_result" || -e "$missing_host_output" ]] || \
+        ! grep -Fq 'cargo metadata must contain the shipping host package exactly once' "$missing_host_error"; then
+        echo "FAIL: $router_mode did not reject the missing Host before output" >&2
+        cat "$missing_host_error" >&2
+        exit 1
+    fi
+    echo "ok: $router_mode rejects a consistent catalog missing the required Host before output"
+done
 
 # Fail closed: a library-target read that fails must stop the router before it
 # publishes, even though github mode clears errexit inside its substitution.
@@ -784,7 +937,7 @@ expect_exact_output "push Rust change doctests its library package" doctest_pack
 failing_jq_dir="$temp_dir/target/failing-jq"
 mkdir -p "$failing_jq_dir"
 printf '%s\n' '#!/usr/bin/env bash' \
-    'for arg in "$@"; do case "$arg" in *proc-macro*) exit 7 ;; esac; done' \
+    'for arg in "$@"; do case "$arg" in *"select(any(.targets[]?;"*) exit 7 ;; esac; done' \
     "exec \"$temp_dir/fake-bin/jq\" \"\$@\"" >"$failing_jq_dir/jq"
 chmod +x "$failing_jq_dir/jq"
 rm -f "$temp_dir/target/failed-library-output"
@@ -803,6 +956,29 @@ if ! grep -Fq "ci router: cannot list library packages from cargo metadata" <<<"
     exit 1
 fi
 echo "ok: a failed library-target read fails the router before any output"
+# Ordinary dependency-query errors must not publish a partial selection.
+printf '%s\n' '#!/usr/bin/env bash' \
+    'query=false; last=""' \
+    'for arg in "$@"; do last="$arg"; case "$arg" in *"def local_dependents("* ) query=true ;; esac; done' \
+    'if [[ "$query" == true && "$last" == "$KELD_FIXTURE_FAIL_ROOT" ]]; then exit 7; fi' \
+    "exec \"$temp_dir/fake-bin/jq\" \"\$@\"" >"$failing_jq_dir/jq"
+for graph_root in keld-runtime keld-wv; do
+    case "$graph_root" in
+        keld-runtime) expected_error="cannot expand workspace package dependents" ;;
+        keld-wv) expected_error="cannot derive WebKitGTK package dependents" ;;
+    esac
+    graph_output="$temp_dir/target/failed-graph-$graph_root"
+    if failed_graph="$(cd "$temp_dir" && PATH="$failing_jq_dir:$temp_dir/fake-bin:$PATH" KELD_FIXTURE_FAIL_ROOT="$graph_root" GITHUB_OUTPUT="$graph_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github 2>&1)"; then
+        echo "FAIL: a failed dependency query published a router selection" >&2
+        exit 1
+    fi
+    if grep -q '^rust=' <<<"$failed_graph" || [[ -e "$graph_output" ]] || ! grep -Fq "$expected_error" <<<"$failed_graph"; then
+        echo "FAIL: failed dependency query did not retain its failure" >&2
+        printf '%s\n' "$failed_graph" >&2
+        exit 1
+    fi
+    echo "ok: a failed dependency query for $graph_root refuses router output"
+done
 # Negative control: the same invocation with a working jq publishes doctests.
 rm -f "$temp_dir/target/library-output"
 (cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$temp_dir/target/library-output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github >/dev/null)
@@ -1018,7 +1194,9 @@ printf 'import { test } from "bun:test"; // %s\n' "$fixture_path" >"$temp_dir/pa
 git -C "$temp_dir" add packages
 git -C "$temp_dir" commit -qm packages
 ts_sha="$(git -C "$temp_dir" rev-parse HEAD)"
+: >"$metadata_calls"
 ts_pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$untested_sha" KELD_CI_HEAD_SHA="$ts_sha" "$router" github)"
+expect_metadata_once "TypeScript classification"
 fake_ts_flags=$'rust=false\ndocs=false\nhygiene=true\ngui=false\nmsrv=false\ndeny=false\nts=true\nwebkitgtk=false'
 expect_flags "pull-request TypeScript-only diff runs the Bun lane with no Rust consumer" "$fake_ts_flags" "$ts_pr_result"
 expect_output_package_token "pull-request TypeScript-only diff selects the changed Bun suite" ts_packages 'packages/@fake/pkg' "$ts_pr_result"
@@ -1039,7 +1217,9 @@ expect_mermaid_flag "same push base/head skips Mermaid" false "$empty_result"
 expect_codeql "an empty push still analyses every CodeQL language" "$codeql_all" "$empty_result"
 
 git -C "$temp_dir" update-ref refs/remotes/origin/main "$ts_sha"
+: >"$metadata_calls"
 local_plain_markdown="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_BASE_REF="$ts_sha" "$router" local)"
+expect_metadata_once "local classification"
 expect_mermaid_flag "local clean/source-only state skips unchanged Mermaid blocks" false "$local_plain_markdown"
 printf '# Untracked prose only\n' >"$temp_dir/local.md"
 local_untracked_prose="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_BASE_REF="$ts_sha" "$router" local)"
@@ -1074,7 +1254,9 @@ if grep -q '^rust=' <<<"$failed_diff"; then
 fi
 echo "ok: tracked diff failure cannot publish a skipped-green plan"
 
+: >"$metadata_calls"
 unknown_base_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=push KELD_CI_BEFORE_SHA=0000000000000000000000000000000000000000 GITHUB_SHA="$docs_sha" "$router" github)"
+expect_metadata_once "missing-base fallback"
 fake_all_true=$'rust=true\ndocs=true\nhygiene=true\ngui=true\nmsrv=true\ndeny=true\nts=true\nwebkitgtk=true'
 expect_flags "missing comparison base fails safe" "$fake_all_true" "$unknown_base_result"
 expect_mermaid_flag "missing comparison base runs the full Mermaid lane" true "$unknown_base_result"
@@ -1094,7 +1276,7 @@ if empty_metadata_output="$(cd "$temp_dir" && PATH="$temp_dir/empty-bin:$PATH" K
     printf '%s\n' "$empty_metadata_output" >&2
     exit 1
 fi
-if ! grep -Fq "ci router: Rust checks selected no Ubuntu packages" <<<"$empty_metadata_output"; then
+if ! grep -Fq "ci router: cannot load workspace metadata" <<<"$empty_metadata_output"; then
     echo "FAIL: empty Ubuntu package selection did not report the fail-closed router error" >&2
     printf '%s\n' "$empty_metadata_output" >&2
     exit 1
@@ -1109,3 +1291,15 @@ case "$(uname -s)" in
     *) python_command=python3 ;;
 esac
 "$python_command" -B "$repo_root/tools/test_ci_local.py" InputContractTests ProductionConsumerTests RouterFailureBoundaryTests SelectionTests TempRepositoryMaintenanceTests FmtIncludedBashCompatibilityTests
+"$python_command" -B "$repo_root/tools/test_ci_validation_plan.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_receipt.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_run.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_observe.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_execute.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_hosted.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_qualify.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_build_inputs.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_hosted_receipt.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_impact.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_partitions.py"
+"$python_command" -B "$repo_root/tools/test_typescript_full.py"
