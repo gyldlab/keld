@@ -56,7 +56,7 @@ Exclude window creation by the framework, focus events, did-become-active, Windo
 
 - **Given:** A live app has an activate listener, a normal focus listener and a native reopen observer.
 - **When:** Alternate focus without reopen, then issue two distinct reopens with unchanged visibility.
-- **Then:** Pure focus produces zero activate events. Each delivered native reopen produces exactly one activate on its original link in accepted order.
+- **Then:** Pure focus produces zero activate events. Each native reopen delivers exactly one activate in accepted order to its compatible, subscribed original link.
 - **Negative control:**
   - **Single fault:** Translate didBecomeActive into activate as well as translating reopen.
   - **At-risk precondition:** A refocus trace changes foreground status without a reopen callback.
@@ -76,7 +76,7 @@ Exclude window creation by the framework, focus events, did-become-active, Windo
 
 - **Given:** A valid reopen has an associated Host session, app-link generation and a visibility snapshot at the same ordering point.
 - **When:** Next, hide or destroy the window before facade delivery. Separately terminate and replace the primary before delivery.
-- **Then:** A still-live original link receives the captured boolean. A successor link receives no event from the retired link.
+- **Then:** The still-live, compatible, subscribed original link receives the captured boolean. A successor link receives no event from the retired link.
 - **Negative control:**
   - **Single fault:** Recompute visibility at delayed JavaScript delivery.
   - **At-risk precondition:** Native visibility changes after the accepted reopen and before listener dispatch.
@@ -123,13 +123,13 @@ Keep macOS package launch, Ready, single-instance delivery, direct window creati
 ### T-1: Commit and run the Electron reference cells
 
 - **Blocked by:** none
-- After exact-spec approval, add conformance entries at the pinned Electron version. Run the macOS recorder with clean process and app identities.
+- Before exact-spec approval, record the pinned Electron reference cells with clean process and app identities to resolve or narrow B-1 and B-2. If a witness is missing, keep that decision open. Add conformance entries only after exact-spec approval.
 - Address AC-1 through AC-4. Record unknown for an unavailable reference lane. Keep the first-launch cell unknown until the exact trace exists.
 
 ### T-2: Deliver an ordered reopen with verified window facts
 
-- **Blocked by:** T-1, B-1
-- Integrate tao, registry and generated Host event as one vertical slice. Implement the agreed warm activation contract with AC-1, AC-2, AC-3 and AC-5.
+- **Blocked by:** T-1, B-1, and availability of the activate channel entry and per-link subscription under the #508 contract. #508 defines the table and subscription rules; it does not add the activate channel.
+- Integrate tao, registry and the registered Host-to-app event as one vertical slice. Before claiming warm qualification, record from the existing Host registry window membership and visibility at the accepted reopen. Implement the agreed warm activation contract with AC-1, AC-2, AC-3 and AC-5.
 
 ### T-3: Qualify startup as a separate lane
 
@@ -147,6 +147,10 @@ Use a deterministic test to reorder a committed window state before vs. after a 
 Run a second control with event delivery paused over primary restart. Verify the successor does not receive the original link's event.
 A blocked cold-start test must report the first missing witness. Record the first window count before and after whenReady, including accidental double creation.
 
+Map these observations to the acceptance criteria: AC-1, native last-window close with a stale facade list yields one `false` event; AC-2, the visibility cells match the reference; AC-3, focus yields none and distinct reopens arrive once in order on the subscribed original link;
+AC-4, Finder and Dock match the reference startup sequence; AC-5, delayed delivery retains the captured value on the original link and delivers nothing to its successor.
+For warm delivery, verify an admitted unsubscribed link receives no event.
+
 ### E-1: Reopen source and ownership trace
 
 - **Run:** Read the pinned Electron delegate, Browser observer, Electron app emitter and tao 0.35.3 callback. Inspect the KELD event loop and registry.
@@ -156,7 +160,7 @@ A blocked cold-start test must report the first missing witness. Record the firs
 
 ## 8. Review gates triggered
 
-Implementation affects the generated wire event and the Electron-facing event contract. Require wire and public API review.
+Implementation affects the registered Host-to-app wire event and the Electron-facing event contract. Require wire and public API review.
 The reused safe tao event needs no new native unsafe grant. Review any actual additional unsafe operation with the relevant owner before implementation.
 No permission expansion or dependency addition is proposed.
 
@@ -171,11 +175,11 @@ No idle polling. Take one registry snapshot per actual reopen. Record peak deliv
 - **Status:** open
 - **Owner:** #449 window registry and #521 macOS conformance.
 - **Impact:** Warm reopen qualification requires an authoritative event-time snapshot matching native semantics for each claimed case.
-- **Check:** Capture native flag, window membership and verified visibility in zero, visible, hidden, minimized and auxiliary-panel cases.
+- **Check:** Use T-1 reference observations to settle expected native behavior for zero, visible, hidden, minimized and auxiliary-panel cases. Pair those values with the KELD Host registry observations in T-2 before qualifying the corresponding warm cases.
 
 ### B-2: First-launch reference
 
 - **Status:** open
 - **Owner:** #521 working with the X01-T2 Electron recorder and #446 startup owner.
 - **Impact:** Cold activation and relation to ready remain unqualified. Warm reopen work can proceed when B-1 clears.
-- **Check:** Produce the v44.4.5 Finder and Dock traces with input provenance, listener registration checkpoint and first-window counts.
+- **Check:** Use T-1 to produce the v44.4.5 Finder and Dock traces with input provenance, listener registration checkpoint and first-window counts.
