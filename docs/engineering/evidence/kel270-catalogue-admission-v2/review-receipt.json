@@ -88,15 +88,15 @@
     "docs/engineering/evidence/kel270-catalogue-admission-v2/verify_evidence_capacity.py": "2e27f7b616f14cf413ffc069b9267ead84a991955e5a156d8539a1f9630c4ebb",
     "docs/engineering/evidence/kel270-catalogue-admission-v2/verify_identity_vectors.py": "16a8c757f37a392e75701f7092572b79504b41b6c790ac84f071ef644e7d9222",
     "docs/engineering/evidence/kel270-catalogue-admission-v2/verify_spec_evidence.py": "600daae16bd36a5251496cf240e113d9e176f7b29637a8e028e407108c44c432",
-    "docs/specs/kel270-catalogue-admission-v2/identity.md": "1bd70dc1f7aeb245760174d323ca3f57815a8e62b33f1239d1336634d702085e",
+    "docs/specs/kel270-catalogue-admission-v2/identity.md": "09a4c9ea31ae5ae671706934b4da5b34ac86ec3317971515479d5ecd6679b333",
     "docs/specs/kel270-catalogue-admission-v2/implementation.md": "ca733d442356c5174ee2f4b7c6dbe4f47eff9d3bf6bdc9deb8ad5548d48cddf9",
     "docs/specs/kel270-catalogue-admission-v2/index.md": "7ec2367b463f9d862d62255cb76c2997671dbe75c151c0add6d82918abc3d686",
     "docs/specs/kel270-catalogue-admission-v2/integration.md": "77c3eadf087f5922dcfcda8a8e85994d2efe8a0ee2e5cda379040d0ba98e7f3d",
     "docs/specs/kel270-catalogue-admission-v2/metadata.md": "8a1e37f2eaf49589bef39a6441872bc56a2b4d5756c3dcc22613fc0ec219e489",
-    "docs/specs/kel270-catalogue-admission-v2/qualification.md": "58c0b690c3c3e122318e40717880a8f39d5ba764fa158311618c37a471845bae",
+    "docs/specs/kel270-catalogue-admission-v2/qualification.md": "69c08bc3832357fc302705457f5767ab16d46d7b61532057c1740fc862fd16d7",
     "docs/specs/kel270-catalogue-admission-v2/recovery.md": "6b9da051aa49e0b51ad0069150f46e00a6bc77c4b3b2a1661b70f78918d4b56e",
     "docs/specs/kel270-catalogue-admission-v2/requirements.md": "3fd62df918e855968dd4c42f6e61dadd654b7a31b5864ac9ae9056b92701b33d",
-    "docs/specs/kel270-catalogue-admission-v2/windows.md": "f95de55f11287efc4778fde4c3ab45d7dbf52c3d55082aa37e4c17f6f626144d"
+    "docs/specs/kel270-catalogue-admission-v2/windows.md": "980aa8375865fba6ffc8e57305335d13c9340ffbad00414e4ab02546369eb485"
   },
   "reproduction": {
     "command": "python3 -B docs/engineering/evidence/kel270-catalogue-admission-v2/verify_spec_evidence.py --check",

@@ -803,7 +803,7 @@ test("tree census rechecks a 300-file count after enumeration", async () => {
 const trustedKEL270ReceiptPath =
   "docs/engineering/evidence/kel270-catalogue-admission-v2/review-receipt.json";
 const trustedKEL270ReceiptSha256 =
-  "b8b9fbc0d7ef88f4d3811cd5b572522138b8ca61ec83099118fefa919c20870e";
+  "caa0f5739ec9d2c0e2b184914db12b8e673eed576175500beb0193965fad0ea8";
 const trustedKEL270VerifierPath =
   "docs/engineering/evidence/kel270-catalogue-admission-v2/verify_spec_evidence.py";
 const trustedKEL270VerifierSha256 =

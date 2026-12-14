@@ -1001,7 +1001,7 @@ jobs:
           receipt_path=docs/engineering/evidence/kel270-catalogue-admission-v2/review-receipt.json
           require_checkout_file "$receipt_path"
           if ! printf '%s  %s\n' \
-            'b8b9fbc0d7ef88f4d3811cd5b572522138b8ca61ec83099118fefa919c20870e' \
+            'caa0f5739ec9d2c0e2b184914db12b8e673eed576175500beb0193965fad0ea8' \
             "$receipt_path" | sha256sum --check --status; then
             echo "KEL-270 B-82 trusted receipt SHA-256 mismatch" >&2
             exit 1
