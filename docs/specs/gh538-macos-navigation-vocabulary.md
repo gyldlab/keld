@@ -1,7 +1,12 @@
 # Spec: Full macOS navigation event vocabulary
-Status: draft
-Linear: GH-538 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-538
+- Owner: @0monish (approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Linear: GH-538 (#517)
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -29,63 +34,106 @@ cannot establish trusted navigation authority.
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Run alternative negative faults independently.
 
-Given the pinned macOS top-level navigation oracle, when a document loads, then start/provisional/commit/DOM/finish/stop events
-match its recorded order and frame scope.
+### AC-1: Preserve navigation order
 
-Independent negative control: Derive did-navigate from finish or reorder commit after DOM readiness.
+- **Given:** the pinned macOS top-level navigation oracle
+- **When:** a document loads
+- **Then:** start/provisional/commit/DOM/finish/stop events match its recorded order and frame
+  scope.
+- **Negative control:**
+  - **Single fault:** Derive did-navigate from finish or reorder commit after DOM readiness.
+  - **At-risk precondition:** Record the complete actual event order and scope from the pinned
+    navigation oracle.
+  - **Expected RED:** The reordering or wrong native signal disagrees with the source order.
 
-### AC2
+### AC-2: Preserve same-document identity
 
-Given pushState or hash change proven same-document, when reporting occurs, then did-navigate-in-page is emitted while the
-existing host navigation identity stays unchanged.
+- **Given:** pushState or hash change proven same-document
+- **When:** reporting occurs
+- **Then:** did-navigate-in-page is emitted while the existing host navigation identity stays
+  unchanged.
+- **Negative control:**
+  - **Single fault:** Mint a new generation for a same-document reporter event.
+  - **At-risk precondition:** Observe a same-document update after the document identity is
+    already established.
+  - **Expected RED:** The identity changes or the same-document event is omitted.
 
-Independent negative control: Mint a new generation for a same-document reporter event.
+### AC-3: Settle matching load failure
 
-### AC3
+- **Given:** a failed matching load
+- **When:** the native failure arrives
+- **Then:** did-fail-load carries the approved error mapping and the same loadURL Promise rejects
+  once.
+- **Negative control:**
+  - **Single fault:** Emit an error but leave the request pending, or reject a newer unrelated
+    attempt.
+  - **At-risk precondition:** A matching load fails while a separate unrelated attempt has its own
+    pending result.
+  - **Expected RED:** The matching result stays pending, settles twice, or the unrelated result is
+    rejected.
 
-Given a failed matching load, when the native failure arrives, then did-fail-load carries the approved error mapping and the same
-loadURL Promise rejects once.
+### AC-4: Ignore retired-attempt observations
 
-Independent negative control: Emit an error but leave the request pending, or reject a newer unrelated attempt.
+- **Given:** a cancelled/stopped/superseded attempt
+- **When:** its late native signals arrive
+- **Then:** the current attempt's loading state, URL and Promise remain correct.
+- **Negative control:**
+  - **Single fault:** Use a single uncorrelated global isLoading flag.
+  - **At-risk precondition:** A fresh current attempt exists when an earlier cancelled or
+    superseded observation arrives.
+  - **Expected RED:** State or settlement for the current attempt changes incorrectly.
 
-### AC4
+### AC-5: Observe the current title
 
-Given a cancelled/stopped/superseded attempt, when its late native signals arrive, then the current attempt's loading state, URL
-and Promise remain correct.
+- **Given:** page-title updates
+- **When:** a current qualified report arrives
+- **Then:** getTitle and page-title-updated reflect it; a stale report cannot overwrite the new
+  document title.
+- **Negative control:**
+  - **Single fault:** Accept old-document title callbacks after navigation identity changes.
+  - **At-risk precondition:** A newer document and title are already observed when the old title
+    callback arrives.
+  - **Expected RED:** The obsolete title replaces the current document's title.
 
-Independent negative control: Use a single uncorrelated global isLoading flag.
+### AC-6: Preserve the current document binding
 
-### AC5
+- **Given:** forged app-world DOM/same-document data
+- **When:** received
+- **Then:** it may be rejected but cannot rebind privileged source identity, restore revoked
+  authority or choose a window.
+- **Negative control:**
+  - **Single fault:** Use a payload generation to authorize the sender.
+  - **At-risk precondition:** Use the original source-ineligible reporting case with independently
+    observed current document ownership.
+  - **Expected RED:** The report changes document authority or target association.
 
-Given page-title updates, when a current qualified report arrives, then getTitle and page-title-updated reflect it; a stale report
-cannot overwrite the new document title.
+### AC-7: Reuse the navigation owner
 
-Independent negative control: Accept old-document title callbacks after navigation identity changes.
+- **Given:** loadFile, reload and stop
+- **When:** invoked
+- **Then:** they reuse the existing guarded navigation/attempt owner and terminate prior pending
+  work according to the approved contract.
+- **Negative control:**
+  - **Single fault:** Create a separate unguarded reload path or leave cancelled work retained.
+  - **At-risk precondition:** The existing attempt owner has pending work when each documented
+    operation runs.
+  - **Expected RED:** An operation does not use the documented route or leaves prior work
+    retained.
 
-### AC6
+### AC-8: Require real backend delivery
 
-Given forged app-world DOM/same-document data, when received, then it may be rejected but cannot rebind privileged source
-identity, restore revoked authority or choose a window.
-
-Independent negative control: Use a payload generation to authorize the sender.
-
-### AC7
-
-Given loadFile, reload and stop, when invoked, then they reuse the existing guarded navigation/attempt owner and terminate prior
-pending work according to the approved contract.
-
-Independent negative control: Create a separate unguarded reload path or leave cancelled work retained.
-
-### AC8
-
-Given a new engine hook, when it lands, then a live macOS backend and consumer are present in the same change; unsupported engines
-remain explicit.
-
-Independent negative control: Add a default empty hook that allows tests to pass without native delivery.
+- **Given:** a new engine hook
+- **When:** it lands
+- **Then:** a live macOS backend and consumer are present in the same change; unsupported engines
+  remain explicit.
+- **Negative control:**
+  - **Single fault:** Add a default empty hook that allows tests to pass without native delivery.
+  - **At-risk precondition:** Exercise the consuming path on the declared live macOS backend.
+  - **Expected RED:** A qualified result is reported without the matching native observation.
 
 ## 4. Design
 
@@ -134,27 +182,38 @@ not change navigation guard semantics, invent a second transport or enable unsup
 This publication changes only `docs/specs/gh538-macos-navigation-vocabulary.md` and grouped-PR/issue metadata. Shared policies,
 architecture, generated schemas, code and unrelated work remain with their existing owners.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+### T-1: Pin the evidence and owner decisions
+
+- **Blocked by:** none
 
 - [ ] Pin GH537 oracle signatures/order and GH542 trusted classification contract; record per-event pending cells.
 
-### T2
+
+### T-2: Implement the first bounded slice
+
+- **Blocked by:** T-1
 
 - [ ] Implement correlated live native signal production and the shared completion/state consumer with old-attempt negative
 controls.
 
-### T3
+
+### T-3: Complete the specified behaviors
+
+- **Blocked by:** T-2
 
 - [ ] Add constrained app-world DOM/same-document reporting and loadFile/reload/stop facade routing through existing guards.
 
-### T4
+
+### T-4: Qualify actual backend behavior
+
+- **Blocked by:** T-3
 
 - [ ] Run real native success/failure/redirect/hash/subframe/title/destruction fixtures and update only evidenced vocabulary
 cells.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-538;
 preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
@@ -184,7 +243,9 @@ navigation; no first-paint or throughput claim.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following decisions block implementation.
 
 1. Approve complete GH537 order/error/frame mappings and stop/supersession behavior.
 2. Qualify trusted native classification and app-world reporter provenance/lifetime.
@@ -192,4 +253,3 @@ No numerical product performance claim is made without a reproducible pinned wor
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
 acceptance gap, not evidence of a completed feature.
-

@@ -1,7 +1,12 @@
 # Spec: Developer-tools facade with truthful native state
-Status: draft
-Linear: GH-536 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-536
+- Owner: @0monish (approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Linear: GH-536 (#517)
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -30,49 +35,82 @@ draft keeps release behavior closed until that owner approves it.
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Run alternative negative faults independently.
 
-Given a qualified keld dev window, when openDevTools is called, then the actual inspector opens and isDevToolsOpened becomes true
-only from the approved native observation.
+### AC-1: Observe inspector opening
 
-Independent negative control: Set the mirror true immediately after the Open command returns.
+- **Given:** a qualified keld dev window
+- **When:** openDevTools is called
+- **Then:** the actual inspector opens and isDevToolsOpened becomes true only from the approved
+  native observation.
+- **Negative control:**
+  - **Single fault:** Set the mirror true immediately after the Open command returns.
+  - **At-risk precondition:** The Open command returns before the observer can confirm native
+    visibility.
+  - **Expected RED:** The facade reports true without a corresponding open observation.
 
-### AC2
+### AC-2: Observe native inspector closure
 
-Given an actually opened inspector, when it closes or is closed by the user, then the mirror becomes false and one corresponding
-closed event is emitted.
+- **Given:** an actually opened inspector
+- **When:** it closes or is closed by the user
+- **Then:** the mirror becomes false and one corresponding closed event is emitted.
+- **Negative control:**
+  - **Single fault:** Track only facade closeDevTools calls and ignore native user closure.
+  - **At-risk precondition:** The inspector is open. Close it through the native user control
+    rather than the facade.
+  - **Expected RED:** The mirror remains true or omits the native closed event.
 
-Independent negative control: Track only facade closeDevTools calls and ignore native user closure.
+### AC-3: Preserve release refusal
 
-### AC3
+- **Given:** a release build without an approved grant
+- **When:** any open/toggle/inspect path is called
+- **Then:** it performs no inspector-opening action, emits the documented diagnostic and reports
+  false.
+- **Negative control:**
+  - **Single fault:** Allow inspectElement or toggle to bypass the release check.
+  - **At-risk precondition:** Exercise each documented entry point in a release fixture with no
+    approved grant.
+  - **Expected RED:** The native observer detects an inspector-opening action.
 
-Given a release build without an approved grant, when any open/toggle/inspect path is called, then it performs no
-inspector-opening action, emits the documented diagnostic and reports false.
+### AC-4: Refuse stale views
 
-Independent negative control: Allow inspectElement or toggle to bypass the release check.
+- **Given:** a destroyed or stale view
+- **When:** a command or callback arrives
+- **Then:** it has the existing typed lifetime failure and cannot affect a new view.
+- **Negative control:**
+  - **Single fault:** Rebind by a recycled numeric ID alone.
+  - **At-risk precondition:** Retire the original view while keeping the observed replacement
+    identity distinct.
+  - **Expected RED:** The old command or callback affects the replacement or lacks the existing
+    typed failure.
 
-### AC4
+### AC-5: Separate inspectability from visibility
 
-Given a destroyed or stale view, when a command or callback arrives, then it has the existing typed lifetime failure and cannot
-affect a new view.
+- **Given:** isInspectable is available but no open/close observation exists
+- **When:** the backend qualifies support
+- **Then:** it reports only inspectability and does not claim opened events or true open state.
+- **Negative control:**
+  - **Single fault:** Treat isInspectable=true as evidence a window opened.
+  - **At-risk precondition:** The backend exposes inspectability, but an independent open or close
+    observation is absent.
+  - **Expected RED:** The facade reports true open state or a corresponding native event without
+    evidence.
 
-Independent negative control: Rebind by a recycled numeric ID alone.
+### AC-6: Qualify coordinate inspection
 
-### AC5
-
-Given isInspectable is available but no open/close observation exists, when the backend qualifies support, then it reports only
-inspectability and does not claim opened events or true open state.
-
-Independent negative control: Treat isInspectable=true as evidence a window opened.
-
-### AC6
-
-Given inspectElement coordinates, when the qualified backend supports the operation, then it inspects the requested approved
-coordinate space; otherwise a typed unsupported outcome preserves policy.
-
-Independent negative control: Silently map inspectElement to open-at-default or accept invalid coordinates.
+- **Given:** inspectElement coordinates
+- **When:** the qualified backend supports the operation
+- **Then:** it inspects the requested approved coordinate space; otherwise a typed unsupported
+  outcome preserves policy.
+- **Negative control:**
+  - **Single fault:** Silently map inspectElement to open-at-default or accept invalid
+    coordinates.
+  - **At-risk precondition:** Run the supported coordinate fixture and the invalid or unsupported
+    control separately.
+  - **Expected RED:** The inspector receives the wrong location or the unsupported call produces a
+    native effect.
 
 ## 4. Design
 
@@ -114,25 +152,36 @@ grant web.devtools implicitly or alter other debug facilities.
 This publication changes only `docs/specs/gh536-devtools-facade.md` and grouped-PR/issue metadata. Shared policies, architecture,
 generated schemas, code and unrelated work remain with their existing owners.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+### T-1: Pin the evidence and owner decisions
+
+- **Blocked by:** none
 
 - [ ] Resolve GH397's current OS/source/observation matrix and record pending/divergent cells per member.
 
-### T2
+
+### T-2: Implement the first bounded slice
+
+- **Blocked by:** T-1
 
 - [ ] Implement shared dev-mode admission and real open/close observations with native user-closure controls.
 
-### T3
+
+### T-3: Complete the specified behaviors
+
+- **Blocked by:** T-2
 
 - [ ] Implement toggle/inspect only where qualified, with lifetime and coordinate tests and truthful unsupported outcomes.
 
-### T4
+
+### T-4: Qualify actual backend behavior
+
+- **Blocked by:** T-3
 
 - [ ] Run dev and release binaries against real inspector visibility and event receipts; update supported rows individually.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-536;
 preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
@@ -161,7 +210,9 @@ after repeated open/close/destroy; no performance benefit claimed.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following decisions block implementation.
 
 1. Qualify native open/close/inspect and reliable state observations under GH397.
 2. Keep any release grant blocked until the permission owner approves exact semantics.
@@ -169,4 +220,3 @@ No numerical product performance claim is made without a reproducible pinned wor
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
 acceptance gap, not evidence of a completed feature.
-

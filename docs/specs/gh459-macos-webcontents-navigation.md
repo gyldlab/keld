@@ -1,7 +1,12 @@
 # Spec: macOS webContents identity and load completion
-Status: draft
-Linear: GH-459 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-459
+- Owner: @0monish (approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Linear: GH-459 (#517)
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -34,63 +39,101 @@ whole-app acceptance remain open.
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Run alternative negative faults independently.
 
-Given two host registry windows, when their webContents.id values are read, then they differ and each equals its own host-minted
-webview identity.
+### AC-1: Real webContents identity
 
-Independent negative control: Replace host identity with a facade-local counter; assert equality against native readback.
+- **Given:** two host registry windows
+- **When:** their webContents.id values are read
+- **Then:** they differ and each equals its own host-minted webview identity.
+- **Negative control:**
+  - **Single fault:** Replace host identity with a facade-local counter; assert equality against
+    native readback.
+  - **At-risk precondition:** Two real native identity observations differ from a local sequential
+    fixture.
+  - **Expected RED:** At least one exposed ID disagrees with its corresponding Host identity.
 
-### AC2
+### AC-2: Finish precedes settlement
 
-Given an admitted file load, when the matching native finish arrives, then did-finish-load listeners run once before the
-associated Promise resolves.
+- **Given:** an admitted file load
+- **When:** the matching native finish arrives
+- **Then:** did-finish-load listeners run once before the associated Promise resolves.
+- **Negative control:**
+  - **Single fault:** Resolve on command admission or commit rather than matching finish.
+  - **At-risk precondition:** Observe command admission and commit first. Withhold the matching
+    finish until separately observed.
+  - **Expected RED:** The Promise settles before the matching finish listener.
 
-Independent negative control: Resolve on command admission or commit rather than matching finish.
+### AC-3: Document and hash identity
 
-### AC3
+- **Given:** a cross-document commit followed by a hash change
+- **When:** events arrive
+- **Then:** only the commit emits did-navigate and the hash change preserves navigation identity.
+- **Negative control:**
+  - **Single fault:** Mint another generation or emit did-navigate on the hash change.
+  - **At-risk precondition:** Record the committed document identity before issuing the
+    same-document observation.
+  - **Expected RED:** An extra did-navigate appears or the document identity changes.
 
-Given a cross-document commit followed by a hash change, when events arrive, then only the commit emits did-navigate and the hash
-change preserves navigation identity.
+### AC-4: Destroy ends pending work
 
-Independent negative control: Mint another generation or emit did-navigate on the hash change.
+- **Given:** destruction while a load is pending
+- **When:** the host releases the webview
+- **Then:** destroyed fires once, isDestroyed is true and pending work terminates once with the
+  registered destroyed outcome.
+- **Negative control:**
+  - **Single fault:** Keep the old completion callback alive and resolve it after destruction.
+  - **At-risk precondition:** The load remains pending when the existing native owner releases the
+    view.
+  - **Expected RED:** A released view settles new success or records more than one terminal
+    outcome.
 
-### AC4
+### AC-5: Ignore stale load observations
 
-Given destruction while a load is pending, when the host releases the webview, then destroyed fires once, isDestroyed is true and
-pending work terminates once with the registered destroyed outcome.
+- **Given:** stale caller, old attempt or retired document completion
+- **When:** it arrives
+- **Then:** it cannot settle the current load or restore prior authority.
+- **Negative control:**
+  - **Single fault:** Match only webview ID and ignore attempt/document/role correlation.
+  - **At-risk precondition:** A current load is pending while an unrelated or retired observation
+    arrives from the existing owner.
+  - **Expected RED:** The observation settles the wrong load or changes its eligibility.
 
-Independent negative control: Keep the old completion callback alive and resolve it after destruction.
+### AC-6: Draw.io finish listener
 
-### AC5
+- **Given:** the draw.io finish-listener fixture
+- **When:** it sets zoomFactor=1 and awaits setVisualZoomLevelLimits(1,1)
+- **Then:** it completes under explicitly recorded registration-safe divergences.
+- **Negative control:**
+  - **Single fault:** Remove the stub or falsely report nondefault zoom was applied.
+  - **At-risk precondition:** Use the pinned draw.io finish listener and separate nondefault zoom
+    observation.
+  - **Expected RED:** The listener cannot finish or a nondefault engine change is claimed without
+    evidence.
 
-Given stale caller, old attempt or retired document completion, when it arrives, then it cannot settle the current load or restore
-prior authority.
+### AC-7: Registration-safe divergence
 
-Independent negative control: Match only webview ID and ignore attempt/document/role correlation.
+- **Given:** registered future-policy/new-window handlers
+- **When:** a page calls window.open before that feature is qualified
+- **Then:** registration succeeds but no window is created and no allow-all handler is installed.
+- **Negative control:**
+  - **Single fault:** Install an unconditional native new-window handler.
+  - **At-risk precondition:** Use the original registration-safe, unqualified new-window case.
+  - **Expected RED:** The independent window census records a new window.
 
-### AC6
+### AC-8: Distinct generated requests
 
-Given the draw.io finish-listener fixture, when it sets zoomFactor=1 and awaits setVisualZoomLevelLimits(1,1), then it completes
-under explicitly recorded registration-safe divergences.
-
-Independent negative control: Remove the stub or falsely report nondefault zoom was applied.
-
-### AC7
-
-Given registered future-policy/new-window handlers, when a page calls window.open before that feature is qualified, then
-registration succeeds but no window is created and no allow-all handler is installed.
-
-Independent negative control: Install an unconditional native new-window handler.
-
-### AC8
-
-Given the shared CreateWithPreload and LoadUrl schema candidates, when independent vectors are decoded by Rust and TypeScript,
-then both variants remain distinct and all existing vectors retain their meaning.
-
-Independent negative control: Assign both requests the same numeric tag; both decoders' discriminant controls must fail.
+- **Given:** the shared CreateWithPreload and LoadUrl schema candidates
+- **When:** independent vectors are decoded by Rust and TypeScript
+- **Then:** both variants remain distinct and all existing vectors retain their meaning.
+- **Negative control:**
+  - **Single fault:** Assign both requests the same numeric tag; both decoders' discriminant
+    controls must fail.
+  - **At-risk precondition:** Each independent Rust and TypeScript decoder receives both approved
+    request shapes.
+  - **Expected RED:** The schema conflates the requests or changes an existing vector.
 
 ## 4. Design
 
@@ -147,28 +190,39 @@ navigation adapter. Do not introduce a new WebEngine method for this first slice
 This publication changes only `docs/specs/gh459-macos-webcontents-navigation.md` and grouped-PR/issue metadata. Shared policies,
 architecture, generated schemas, code and unrelated work remain with their existing owners.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+### T-1: Pin the evidence and owner decisions
+
+- **Blocked by:** none
 
 - [ ] Reconcile N1's exact shared schema with the later scoped D1 policy/Host-pair adoption; record pending
 identity/order/registration cells without reopening approved scoped choices.
 
-### T2
+
+### T-2: Implement the first bounded slice
+
+- **Blocked by:** T-1
 
 - [ ] Implement authenticated load admission and one correlated completion record through the current native seam, including
 terminal failures.
 
-### T3
+
+### T-3: Complete the specified behaviors
+
+- **Blocked by:** T-2
 
 - [ ] Add the permanent facade members and registration-safe divergences with independent decoder/identity/order controls.
 
-### T4
+
+### T-4: Qualify actual backend behavior
+
+- **Blocked by:** T-3
 
 - [ ] Run real native unchanged-original file navigation, resource/CSP negatives and destruction/stale-attempt races; update only
 proved cells.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-459;
 preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
@@ -198,7 +252,9 @@ failure/navigation churn; no startup or paint timing claim.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following decisions block implementation.
 
 1. Approve the shared request-tag ledger without collision.
 2. Reconcile the current published source and packed Host/provider pair with the later D1 scoped adoption; complete remaining
@@ -207,4 +263,3 @@ independent mutation/whole-app qualification for this load path.
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
 acceptance gap, not evidence of a completed feature.
-
