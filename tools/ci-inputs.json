@@ -501,6 +501,8 @@
         "crates/keld-compat/tests/lifecycle_corpus.rs",
         "crates/keld-compat/tests/lifecycle_evidence_report.rs",
         "crates/keld-compat/tests/electron_lifecycle.rs",
+        "crates/keld-compat/tests/session_web_request.rs",
+        "crates/keld-compat/tests/corpus_registry/*",
         "crates/keld-core/src/app_session/tests/worker_link_e2e.rs",
         "crates/keld-compat/tests/support/corpus_manifest.rs",
         "crates/keld-compat/tests/support/corpus_admission.rs",
@@ -512,7 +514,10 @@
         "crates/keld-runtime/tests/windows_lpac_app_link.rs",
         "crates/keld-runtime/tests/windows_primary_generation.rs",
         "crates/keld-host/tests/no_flag/linux/support/project.rs",
+        "crates/keld-host/tests/no_flag_linux.rs",
+        "crates/keld-host/tests/no_flag_windows.rs",
         "crates/keld-host/tests/no_flag/windows/support/product.rs",
+        "crates/keld-host/tests/no_flag/windows/support/facade_fixture.rs",
         "crates/keld-host/tests/no_flag/macos/support/product.rs",
         "crates/keld-host/tests/no_flag/macos/renderer_bridge.rs",
         "crates/keld-host/tests/no_flag_macos.rs",
@@ -533,6 +538,7 @@
         "crates/keld-cli/tests/channel_id_feature.rs",
         "crates/keld-cli/tests/support/rust_source_scan.rs",
         "tools/llms_docs.rs",
+        "crates/keld-host/tests/no_flag/macos/public_fs/actual_auth_app.rs",
         "crates/keld-host/tests/no_flag/macos/public_fs/project.rs",
         "crates/keld-host/tests/no_flag/macos/public_fs.rs",
         "crates/keld-core/src/app_session/window_router/authenticated_tests.rs",
@@ -606,7 +612,8 @@
     "keld-host": [
       "crates/keld-cli/templates/*",
       "packages/@keld/api/*",
-      "packages/@keld/kipc/src/transport.ts"
+      "packages/@keld/electron/src/*",
+      "packages/@keld/kipc/src/*"
     ],
     "keld-compat": [
       "packages/@keld/electron/*",
@@ -733,9 +740,9 @@
         ],
         "ownership": {
           "status": "unresolved",
-          "evidence": "KEL-313: The six handover cases are active on Ubuntu and Windows. The package-local raw reader app_session::tests::keld_core_source_holds_no_authenticode_ffi is active on all three platforms. Retained hosted run 47691069179, tested merge ffd0c9e65ccc5251e82f96fb3fe431e239b339a7, reconciles complete core lib inventories: Ubuntu 221, macOS 267, Windows 230 cases, including every pinned ignored identity and all three target digests. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
+          "evidence": "KEL-313: The six handover cases are active on Ubuntu and Windows. The package-local raw reader app_session::tests::keld_core_source_holds_no_authenticode_ffi is active on all three platforms. Retained hosted run 47691069179, tested merge ffd0c9e65ccc5251e82f96fb3fe431e239b339a7, reconciled complete core lib inventories: Ubuntu 221, macOS 267, Windows 230 cases. Main run 49022896691 at cc10bf659ab1958c11d8e868ce8b3f118f2f58d9 reconciles the same target digests and ignored identities in normalized package logs; the guard pin binds the refreshed registry candidate. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval. Post-8155a78 current-candidate macOS nextest discovery reconfirmed the same 267-case lib inventory and digest 13aaba5f49171cb694f69da56b7157fa8bbf5e9f60643188b2fa05190a180b3a; the main update changed guarded source but added no Core lib test identities. This remains inventory discovery, not a new test execution. Exact 688b candidate guard observation: candidate 688b556b745cfe4df0a4f6ec8a1498eab4864568 digest 6d2cf3ea5332e6027c74412c83a930a8f6df860a889b3c71d6f43f82fa0f919e; base 8155a78dd101e31e653630f306d8add80b6134e0 digest d26180590b82eef125b0c5db0986849b4f3a505851e4fc954a65b761a5df9281. This PR changes guarded workflow/tooling paths, so the base mismatch intentionally keeps full-package fallback. The digest refresh is derived metadata only: ownership remains unresolved and does not authorize T3 narrowing. After this PR lands, the base can match the candidate pin; independent family-owner approval and reader closure are still required."
         },
-        "guard_inventory_sha256": "52dd7a061b54ef9c0b28e1275f9f3ce9cc6aee210143c5f170e58fe7fbd7b001",
+        "guard_inventory_sha256": "6d2cf3ea5332e6027c74412c83a930a8f6df860a889b3c71d6f43f82fa0f919e",
         "dependency_packages": [
           "keld-compat",
           "keld-core",
@@ -839,8 +846,8 @@
               "profile": "ci",
               "platforms": {
                 "windows-latest": {
-                  "case_count": 309,
-                  "sha256": "ccfceb4baf4b5846db858e218719968150af5907f10bc9b6159ce66c270571e3"
+                  "case_count": 311,
+                  "sha256": "d16a187217834347ec7a5a6d00be3455cbc9577a52d4d556c2031b3f4a07d6ac"
                 }
               }
             }
@@ -848,9 +855,9 @@
         ],
         "ownership": {
           "status": "unresolved",
-          "evidence": "KEL-313: The Windows-only test module has four owned identities: two active parent tests, one intentionally ignored prepared-environment parent, and one intentionally ignored subprocess helper. Retained hosted job 146213723838 in run 47691069179 reconciles the complete Windows lib inventory of 309 cases, including 31 ignored identities and the pinned target digest. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
+          "evidence": "KEL-313: The Windows-only test module has four owned identities: two active parent tests, one intentionally ignored prepared-environment parent, and one intentionally ignored subprocess helper. Retained hosted job 146213723838 in run 47691069179 reconciled the previous Windows lib inventory of 309 cases, including 31 ignored identities. Main run 49022896691, job 150788634484, at cc10bf659ab1958c11d8e868ce8b3f118f2f58d9 reconciles 311 cases with the same ignored identities; the target pin reflects this observation; the guard pin binds the refreshed registry candidate. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval. Exact 688b candidate guard observation: candidate 688b556b745cfe4df0a4f6ec8a1498eab4864568 digest 12da6f4d3b9573948c061961c1d13de9312a20a9cf018f1987f04596b13aba01; base 8155a78dd101e31e653630f306d8add80b6134e0 digest 65d0eabca06cb1c5c43ed0bc4f737d6bb39cb98c55a9b5b5d8d354616849c42b. This PR changes guarded workflow/tooling paths, so the base mismatch intentionally keeps full-package fallback. The digest refresh is derived metadata only: ownership remains unresolved and does not authorize T3 narrowing. After this PR lands, the base can match the candidate pin; independent family-owner approval and reader closure are still required."
         },
-        "guard_inventory_sha256": "58f182a27e87aba8d55f2b550f9a8008727b0ead3d2a77f8d8cc891c048219b7",
+        "guard_inventory_sha256": "12da6f4d3b9573948c061961c1d13de9312a20a9cf018f1987f04596b13aba01",
         "dependency_packages": [
           "keld-compat",
           "keld-core",
@@ -928,8 +935,8 @@
               "profile": "ci",
               "platforms": {
                 "macos-latest": {
-                  "case_count": 10,
-                  "sha256": "42fcb9b222aa88a45fa4c86b69f889f8dea2b135ea3bfa917d4459bec32c1d27"
+                  "case_count": 14,
+                  "sha256": "e93f94f9d25932f5df2e31d0a6e5cf77d0d58b63f90fe45094914f7316722f84"
                 }
               }
             }
@@ -937,9 +944,9 @@
         ],
         "ownership": {
           "status": "unresolved",
-          "evidence": "KEL-313: The macOS-only integration target has ten exact cases. Retained hosted job 146213723864 in run 47691069179 reconciles all ten active cases and the pinned target digest. Independent review still requires bounded harness behavior and mutation evidence. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. These retained observations establish the previous tested inventory, not final-candidate execution or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval."
+          "evidence": "KEL-313: The macOS-only integration target currently has 14 active native cases: ten witness-family identities and four separate deadline_io helper identities. Exact synchronized-candidate discovery produced 14/14 active, zero ignored, digest e93f94f9d25932f5df2e31d0a6e5cf77d0d58b63f90fe45094914f7316722f84. The four deadline_io tests are outside this witness family and remain covered by full-package fallback when that helper changes; the witness-family selection remains the ten declared identities. Retained hosted jobs 146213723864 and 150788634501 observed the earlier ten-case inventory, not this expanded candidate inventory. Independent review still requires bounded harness behavior and mutation evidence. Guard roots include the checkout-local Cargo owner dependency closure and known source-reader crate roots. Discovery is not a test execution, final-candidate hosted receipt, or reuse authority. Ownership remains unresolved pending exact final-candidate independent review and provenance approval. Post-8155a78 current-candidate macOS nextest discovery reconfirmed 14/14 active, zero ignored, with the same digest e93f94f9d25932f5df2e31d0a6e5cf77d0d58b63f90fe45094914f7316722f84. This remains inventory discovery, not a new test execution. Exact 688b candidate guard observation: candidate 688b556b745cfe4df0a4f6ec8a1498eab4864568 digest d1d97f2df28ad89e12abeefa32cd90ac791f0d01d4c444e600a69ee9bdbcb9f4; base 8155a78dd101e31e653630f306d8add80b6134e0 digest b5dc3def033c13053a52cbf42973de670a5b6bb708f76041397b1d20a2917d97. This PR changes guarded workflow/tooling paths, so the base mismatch intentionally keeps full-package fallback. The digest refresh is derived metadata only: ownership remains unresolved and does not authorize T3 narrowing. After this PR lands, the base can match the candidate pin; independent family-owner approval and reader closure are still required."
         },
-        "guard_inventory_sha256": "d81769891155d1bc321581dfaa8d5f7d994905a59a45d1a0e89909a015029cbb",
+        "guard_inventory_sha256": "d1d97f2df28ad89e12abeefa32cd90ac791f0d01d4c444e600a69ee9bdbcb9f4",
         "dependency_packages": [
           "keld-compat",
           "keld-core",
@@ -969,12 +976,18 @@
             ],
             "required_test_cases": {
               "ubuntu-latest": [
+                "api_emitter_is_scanned_without_a_rust_shadow",
+                "electron_emitter_is_scanned_without_a_rust_shadow",
                 "scanned_source_codes_match_registry"
               ],
               "macos-latest": [
+                "api_emitter_is_scanned_without_a_rust_shadow",
+                "electron_emitter_is_scanned_without_a_rust_shadow",
                 "scanned_source_codes_match_registry"
               ],
               "windows-latest": [
+                "api_emitter_is_scanned_without_a_rust_shadow",
+                "electron_emitter_is_scanned_without_a_rust_shadow",
                 "scanned_source_codes_match_registry"
               ]
             },
@@ -989,16 +1002,16 @@
               "profile": "ci",
               "platforms": {
                 "ubuntu-latest": {
-                  "case_count": 9,
-                  "sha256": "60f09c883c585d33510d288ce5f706dbb5c84ce6e88da004e7dc15731bfa47a2"
+                  "case_count": 10,
+                  "sha256": "9b560f1ad682104b37c039203d2f057cb819b5bfddc1177370d2db8b00f3a531"
                 },
                 "macos-latest": {
-                  "case_count": 9,
-                  "sha256": "3e5aaeed55d2294397613b357b8121feb1fe9628c6d4873a90867930bbe53733"
+                  "case_count": 10,
+                  "sha256": "5ec5721f78624fa092207eec6ce3803494e6add2ec6ee0a585a3b77cb53be3ae"
                 },
                 "windows-latest": {
-                  "case_count": 9,
-                  "sha256": "6da980ff2df4e468f0fe1997ba0a89aeb92f4161d350d98964dad610c1784634"
+                  "case_count": 10,
+                  "sha256": "0caad6cff44c6272d920ee910eb10cbb438961bb363e0bb2c315be0c34c57f7a"
                 }
               }
             }
@@ -1077,7 +1090,7 @@
         ],
         "ownership": {
           "status": "unresolved",
-          "evidence": "KEL-313: error_registry::scanned_source_codes_match_registry directly reads crates/keld-core/src and crates/keld-update/src on all platforms. channel_table_scan::load_scan_inputs walks crate src and IPC fuzz trees except directories named tests, then follows production module and include declarations to a fixed point; production_view lexes every loaded file and uses its discovered file graph to compute test-only exclusions, so a test-only module declaration in lpac_probe.rs can change the scanner's exclusion graph. Nine real-source/control tests are required on all platforms. channel_id_feature reads Cargo metadata only; manifest changes are family guards and force package fallback. Both direct source-reader targets are retained in rust-readers so changes to reader implementation semantics invalidate precision. Independent incoming-reader review remains pending. Retained run 47691069179 reconciles 27 channel_table_scan case-platform obligations from the normalized hosted package receipts. The registry requires 30 reader case-platform obligations in total, including three error_registry obligations. Final-candidate independent review remains pending; these observations do not admit reuse."
+          "evidence": "KEL-313: error_registry::scanned_source_codes_match_registry directly reads the registered Rust, TypeScript and tooling source roots on all platforms. The api_emitter_is_scanned_without_a_rust_shadow and electron_emitter_is_scanned_without_a_rust_shadow controls read the real API and Electron production emitters independently of Rust copies. All three source-reader cases are required on each platform; the full ten-case target remains unchanged. channel_table_scan::load_scan_inputs walks crate src and IPC fuzz trees except directories named tests, then follows production module and include declarations to a fixed point; production_view lexes every loaded file and uses its discovered file graph to compute test-only exclusions, so a test-only module declaration in lpac_probe.rs can change the scanner's exclusion graph. Nine real-source/control tests are required on all platforms. channel_id_feature reads Cargo metadata only; manifest changes are family guards and force package fallback. Both direct source-reader targets are retained in rust-readers so changes to reader implementation semantics invalidate precision. Independent incoming-reader review remains pending. Retained run 47691069179 reconciled 27 channel_table_scan case-platform obligations. Main run 49022896691 at cc10bf659ab1958c11d8e868ce8b3f118f2f58d9 reconciles all 30 required case-platform obligations in normalized hosted package logs. The channel_table_scan target inventories remain unchanged; error_registry grows from nine to ten cases on each platform, with no ignored-case changes. Final-candidate independent review remains pending; these observations do not admit reuse."
         }
       }
     }
