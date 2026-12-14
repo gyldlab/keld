@@ -969,12 +969,18 @@
             ],
             "required_test_cases": {
               "ubuntu-latest": [
+                "api_emitter_is_scanned_without_a_rust_shadow",
+                "electron_emitter_is_scanned_without_a_rust_shadow",
                 "scanned_source_codes_match_registry"
               ],
               "macos-latest": [
+                "api_emitter_is_scanned_without_a_rust_shadow",
+                "electron_emitter_is_scanned_without_a_rust_shadow",
                 "scanned_source_codes_match_registry"
               ],
               "windows-latest": [
+                "api_emitter_is_scanned_without_a_rust_shadow",
+                "electron_emitter_is_scanned_without_a_rust_shadow",
                 "scanned_source_codes_match_registry"
               ]
             },
@@ -1077,7 +1083,7 @@
         ],
         "ownership": {
           "status": "unresolved",
-          "evidence": "KEL-313: error_registry::scanned_source_codes_match_registry directly reads crates/keld-core/src and crates/keld-update/src on all platforms. channel_table_scan::load_scan_inputs walks crate src and IPC fuzz trees except directories named tests, then follows production module and include declarations to a fixed point; production_view lexes every loaded file and uses its discovered file graph to compute test-only exclusions, so a test-only module declaration in lpac_probe.rs can change the scanner's exclusion graph. Nine real-source/control tests are required on all platforms. channel_id_feature reads Cargo metadata only; manifest changes are family guards and force package fallback. Both direct source-reader targets are retained in rust-readers so changes to reader implementation semantics invalidate precision. Independent incoming-reader review remains pending. Retained run 47691069179 reconciled 27 channel_table_scan case-platform obligations. Main run 49022896691 at cc10bf659ab1958c11d8e868ce8b3f118f2f58d9 reconciles all 30 required case-platform obligations in normalized hosted package logs. The channel_table_scan target inventories remain unchanged; error_registry grows from nine to ten cases on each platform, with no ignored-case changes. Final-candidate independent review remains pending; these observations do not admit reuse."
+          "evidence": "KEL-313: error_registry::scanned_source_codes_match_registry directly reads the registered Rust, TypeScript and tooling source roots on all platforms. The api_emitter_is_scanned_without_a_rust_shadow and electron_emitter_is_scanned_without_a_rust_shadow controls read the real API and Electron production emitters independently of Rust copies. All three source-reader cases are required on each platform; the full ten-case target remains unchanged. channel_table_scan::load_scan_inputs walks crate src and IPC fuzz trees except directories named tests, then follows production module and include declarations to a fixed point; production_view lexes every loaded file and uses its discovered file graph to compute test-only exclusions, so a test-only module declaration in lpac_probe.rs can change the scanner's exclusion graph. Nine real-source/control tests are required on all platforms. channel_id_feature reads Cargo metadata only; manifest changes are family guards and force package fallback. Both direct source-reader targets are retained in rust-readers so changes to reader implementation semantics invalidate precision. Independent incoming-reader review remains pending. Retained run 47691069179 reconciled 27 channel_table_scan case-platform obligations. Main run 49022896691 at cc10bf659ab1958c11d8e868ce8b3f118f2f58d9 reconciles all 30 required case-platform obligations in normalized hosted package logs. The channel_table_scan target inventories remain unchanged; error_registry grows from nine to ten cases on each platform, with no ignored-case changes. Final-candidate independent review remains pending; these observations do not admit reuse."
         }
       }
     }

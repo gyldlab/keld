@@ -1099,6 +1099,24 @@ class GitFixtureIsolationTests(unittest.TestCase):
 
 
 class PurePlanTests(unittest.TestCase):
+    def test_current_error_registry_contract_lists_all_direct_source_readers(self):
+        root = Path(__file__).resolve().parents[1]
+        document = json.loads((root / "tools/ci-inputs.json").read_text(encoding="utf-8"))
+        contract = document["rust_test_inputs"]
+        plan.validate_contract(contract)
+        reader = contract["reader_units"]["input_registry"]
+        error_registry = next(unit for unit in reader["units"]
+                              if unit["target"] == {"kind": "test", "name": "error_registry"})
+        expected = [
+            "api_emitter_is_scanned_without_a_rust_shadow",
+            "electron_emitter_is_scanned_without_a_rust_shadow",
+            "scanned_source_codes_match_registry",
+        ]
+        self.assertEqual(reader["ownership"]["status"], "unresolved")
+        self.assertEqual(error_registry["required_test_cases"], {
+            platform: expected for platform in plan.PLATFORMS
+        })
+
     def test_fixed_guard_inventory_has_stable_serialization(self):
         tree = {"src": ("040000", "tree", "0" * 40),
                 "src/a": ("100644", "blob", "1" * 40),
