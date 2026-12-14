@@ -26,6 +26,12 @@ existing authority, generation, filesystem-quiescence and native-custody guarant
 This is a new KEL-139 amendment. It supersedes the previous proposal's claim that no
 amendment was needed and resolves its parked owner-choice question.
 
+**Successor recovery wording, exact review pending.** The [2026-12-14 delegated
+scope decision](https://github.com/gyldlab/keld/issues/446#issuecomment-7706154999)
+proposes that recovery and adoption preserve each schema-2 survivor's native
+identity without replacing its document. Otherwise-authorized page or app
+navigation follows existing policy. This is not formal exact-content approval,
+a change to schema-1, or implementation acceptance.
 **Historical exact-content decision; current split-head gate pending.** The
 [delegated-approval record](https://github.com/gyldlab/keld/pull/657#issuecomment-6371083658)
 approves technical head `a04e1ed889733a64cc33c1b64535e02b4afb0902` against base

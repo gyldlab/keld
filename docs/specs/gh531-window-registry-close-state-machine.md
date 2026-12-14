@@ -1537,19 +1537,19 @@ there is no `PROTOCOL_VERSION` bump. Review gates: wire protocol and public API.
 - Must not touch: the `WebEngine` trait; frame layout, `PROTOCOL_VERSION`, `HELLO`;
   `keld-guard` evaluation; keld-runtime's `RoleRegistry`; the Windows and Linux
   backends beyond exhaustive-match arms; the workspace `Cargo.toml` (no dependency).
-- **Scoped recovery amendment (#657): historical decision, GH-446 B-1 pending.**
-  The 2026-10-23 delegated approval binds only the historical candidate.
+- **Scoped recovery amendment (#657): GH-446 B-1 pending.**
+  The 2026-10-23 approval binds only the historical candidate.
   Schema 1 keeps native-window and document identity (KEL-139 AC5).
-  In schema 2, all surviving native windows retain their identity across Bun-role
-  recovery, regardless of adoption eligibility or claim. Each document remains
-  unchanged until the recovered application explicitly navigates it. Authentication,
-  RoleInstance generation fencing, navigation generation ownership and retired
-  FsBroker quiescence remain unchanged. No close or shutdown behavior changes.
-  *Falsifiers:* an independent native observer finds any survivor replaced;
-  a document identity changes without authorized navigation (GH-446 AC-19); a stale
-  RoleInstance generation gains authority; or successor Ready or privileged calls
-  precede retired FS quiescence. The provenance above binds historical approval only.
-  Implementation acceptance remains required.
+  Schema 2 recovery retains every survivor's native identity, claimed or not.
+  Recovery, replay and adoption do not replace its document; authorized page
+  or app navigation keeps its policy. Authentication, RoleInstance generation fencing,
+  navigation ownership and retired FsBroker quiescence remain unchanged.
+  No close or shutdown behavior changes.
+  *Falsifiers:* a survivor is replaced; recovery/replay/adoption replaces a
+  document (GH-446 AC-19); a stale RoleInstance gains authority; or successor Ready
+  or privileged calls precede retired FS quiescence. Historical approval
+  does not cover this successor wording.
+  Implementation acceptance remains required. Compare both survivor documents with ordinary navigation absent; an independent observer ties both nonces to the initial native IDs.
 - Re-slice (amended by #657): the D6 transfer, the `Created` replay at `Subscribe`
   without `pending_close`, `adoptable`, criterion 46, `WindowResponse::Adopted`,
   `KELD-CORE-045`, and return of the wrapper for the replayed Host identity are T1.

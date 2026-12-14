@@ -39,7 +39,7 @@ Owns: Test mapping, regression situations, platform acceptance and performance i
   Anti-flake: observer child process and explicit listener-order markers.
   Adoption remains AC-19 / GH-531 criterion 46.
 - **AC-10:** the named existing tests; `lifecycle_corpus_rust_oracles_execute` Anti-flake: unchanged
-- **AC-11:** `schema_two_descriptor_is_refused_before_any_application_resource` in Linux no-flag CI; verify no endpoint, child or window. The planned control must distinguish rejection at early validation from the later refusal guard. Windows product admission is GH-1188 AC3/AC23.
+- **AC-11:** `schema_two_descriptor_is_refused_before_any_application_resource` in Linux no-flag CI; verify no endpoint, child or window. The planned control must distinguish rejection at early validation from the later refusal guard. GH-1188 defines separate Windows product admission criteria.
 - **AC-12:** `app.ready.emitted-once` and `app.when-ready.is-ready-agreement` (`electron-app-v1`, #656) and `app.when-ready.host-ready-gate` run unchanged;
   "before any window" is AC-4's keld-host test Anti-flake: unchanged cells
 - **AC-13:** review T-1 against the B-1-approved §4.10 text. Recompute the KEL-96 header over those exact decision bytes with
@@ -55,9 +55,9 @@ Owns: Test mapping, regression situations, platform acceptance and performance i
 - **AC-18:** `public_ready_waits_for_subscribed_replay` in #449, both Ready/Subscribe arrival orders, empty/nonempty replay and refusal Anti-flake:
   hold/release the correlated reply and inspect all three public observables
 - **AC-19:** GH-531 criterion 46 and `host_identity_does_not_alias_facade_counter`; #449.
-  On macOS, reuse the KEL-139 document nonce oracle for both survivors before role loss,
-  after replay and after one adoption. Exercise each document-continuity control and
-  the separate authorized navigation control. Anti-flake: independent host ids, native
+  On macOS, compare both KEL-139 document nonces before role loss, after replay and
+  after one adoption, with ordinary navigation absent. Run each continuity control
+  and the separate navigation control. Anti-flake: independent host ids, native
   identity and document observations, exact allocation receipts, two legitimate creates.
 - **AC-20:** `pre_init_failure_preserves_main_custody_and_stage`; child-process terminal test plus existing retained-custody regressions Anti-flake: typed
   error/exit receipt, explicit release markers; no successful-drain inference from death
@@ -83,7 +83,7 @@ reverted implementation is not evidence that all controls work.
 | Bun dies before first successful Ready | Startup failure, no successor provisioning | Existing pre-ready crash test; AC-14/15 |
 | Init never arrives or a wrong trigger arrives | Typed failure, no Ready/recovery; existing custody retained | AC-6/15/20 |
 | Bun dies after facade Ready with zero windows | Fresh authenticated successor, one replayed Ready, no automatic window | AC-8 |
-| Bun dies with surviving facade windows | All native identities retained; documents unchanged until explicit authorized navigation; transfer/replay once; eligible Create adopts | GH-531 D-6/c30/c46, AC-18/19; ClosePending remains #450 |
+| Bun dies with surviving facade windows | Retain all native identities; recovery/replay/adoption do not replace documents; existing navigation policy; transfer/replay once; eligible Create adopts | GH-531 D-6/c30/c46, AC-18/19; ClosePending remains #450 |
 | Retired generation still has filesystem work | Quiescence and authority retirement precede successor Ready and privileged work | Unchanged G2 filesystem-drain test; AC-10 |
 | Delayed old-generation EOF or stale window reference | Cannot fail/replace successor or operate its windows | AC-10 and GH-531 generation/admission tests |
 | Quit with zero windows / renderer close | Existing correlated reply, revoke, child reap, UI-exit ordering; schema-1 LastWindowClosed unchanged | AC-7/10; no unrelated shutdown change |

@@ -172,8 +172,8 @@ The names below are proposed.
 ### AC-11: Linux fails closed
 - **Given:** A valid schema-2 descriptor on Linux.
 - **When:** `keld-host` starts without a flag.
-- **Then:** It returns `KELD-CORE-034` before any endpoint, child or window exists, and makes one attempt. To switch to renderer mode, remove `initialWindow` from `keld.config.ts` and provide `index.html` or configure an existing renderer file. Windows admission is governed separately by [GH-1188 AC3/AC23](../gh1188-windows-window-adapter.md#3-acceptance-criteria-binary-each-becomes-a-test).
-- **Negative control (planned):** Bypass only the early Linux platform-validation check.
+- **Then:** It returns `KELD-CORE-034` before any endpoint, child or window exists, and makes one attempt. To switch to renderer mode, remove `initialWindow` from `keld.config.ts` and provide `index.html` or configure an existing renderer file. Windows admission is governed separately by [GH-1188](../gh1188-windows-window-adapter.md#3-acceptance-criteria-binary-each-becomes-a-test).
+- **Negative control:** Planned: bypass only the early Linux platform-validation check.
   - **Single fault:** Let Linux schema 2 pass early validation; leave the later refusal guard intact.
   - **At-risk precondition:** The direct-session path can still return `KELD-CORE-034` later.
   - **Expected RED:** The early-validation assertion fails even when the later guard still refuses. Keep the no-resource assertion as a separate positive check.
@@ -262,9 +262,9 @@ The names below are proposed.
   - **Mutation:** Skip the adoptable-window match and fall through to native allocation (one fault).
   - **Setup:** The successor has an eligible survivor after accepted Subscribe/replay and invokes `Create` through the constructor.
   - **Failure:** The host returns `Created` instead of `Adopted`, native allocation count increases, and returned identity is not the survivor's.
-- **Document continuity:** Before role loss, record each of the two survivors' document nonces using the existing KEL-139 recovery oracle. Compare both nonces after replay and after adoption of only one survivor. Both remain unchanged. A nonce proves continuity, not authority.
+- **Document continuity:** In a fixture with no ordinary navigation, record both survivors' nonces before role loss and compare them after replay and after adopting one survivor. Both stay unchanged. A nonce proves continuity, not authority.
 - **Additional control — document continuity:** Independently replace the adopted survivor's document during adoption or the unclaimed survivor's document during replay. Keep native identities unchanged. Each mutation must fail its own same-document assertion.
-- **Navigation control:** Use the existing authorized navigation path to navigate one survivor to a different fixture document. Only that document nonce changes. Both native identities remain unchanged. Add no navigation authority.
+- **Navigation control:** Separately use an existing authorized navigation path to change one fixture document. Only its nonce changes; both native identities remain. Page and app navigation keep their existing policy. Add no navigation authority.
 - **Other controls:** Drop an unclaimed survivor, disable adoption, or enforce a global one-window cap. Each mutation must fail its own assertion.
 
 ### AC-20: Failure custody survives the new boot mode

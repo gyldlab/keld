@@ -147,10 +147,10 @@ Owns: Startup failure, generation recovery, lifecycle wire and platform support 
     it is recorded as a ▲ divergence (cell `app.window.adopted-survivor`, #449).
   - **Scoped recovery amendment.** Renderer-declared schema-1 recovery preserves its
     existing native-window and document-state contract. In schema 2, every surviving
-    native window keeps its identity; its document remains unchanged until recovered
-    application code explicitly navigates that window. Adoption does not itself
-    navigate or discard the document. Existing navigation authorization, generation
-    isolation and retired-filesystem quiescence remain required.
+    native window keeps its identity. Recovery and adoption do not replace its
+    document. Otherwise-authorized page or app navigation follows existing policy.
+    Navigation authority, generation isolation and retired-filesystem quiescence
+    remain required.
 
   Transfer, the `Created` replay at `Subscribe` (criterion 30 without `pending_close`),
   `adoptable`, criterion 46, `WindowResponse::Adopted` and `KELD-CORE-045` have
@@ -203,8 +203,8 @@ presence does not establish first-window or recovery acceptance under #449.
 - The independent native identity observer sees any retained survivor replaced,
   including one the successor has not adopted. A facade-local id that happens to equal
   a host id is not that evidence (AC-19).
-- A survivor's document changes without an explicit authorized application navigation,
-  or schema-1 document continuity changes (§4.10).
+- Recovery, replay or adoption replaces a survivor's document, or schema-1
+  document continuity changes (§4.10).
 - GH-531 D-6's own falsifier: a successor cannot safely adopt a window it did not create.
 
 ### D-8: Wire

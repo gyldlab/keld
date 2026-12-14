@@ -144,17 +144,17 @@ and metadata update must use independently approved successor text, not the hist
 
 > Renderer-declared schema-1 recovery continues to preserve both native-window identity
 > and document state. In a schema-2 facade boot (GH-446), each surviving native window
-> retains its identity under GH-531 D-6. Its document remains unchanged until the
-> recovered application explicitly navigates that window. Old-generation authority
-> retirement and filesystem-broker quiescence still precede successor Ready and
-> privileged work. The host owns native allocation and lifetime; the application
+> retains its identity under GH-531 D-6. Recovery and adoption do not replace its
+> document; otherwise-authorized page or app navigation follows existing policy.
+> Old-generation authority retirement and filesystem-broker quiescence still precede
+> successor Ready and privileged work. The host owns native allocation and lifetime; the application
 > requests creation and navigation. Registry `Create` adoption (#449) prevents an
 > extra allocation when an eligible survivor exists, without restricting legitimate
-> later creates. This is a new scoped amendment recorded under the 2026-10-23
-> owner delegation in #657; it does not rewrite the original approval's scope.
+> later creates. This is the proposed successor wording under the current GH-446
+> delegation. It does not amend or extend historical approval.
 
-Falsifiers: any survivor loses native identity; a document changes without explicit
-authorized navigation; a `Create` allocates while an eligible survivor exists; or
+Falsifiers: any survivor loses native identity; recovery, replay or adoption replaces
+its document; a `Create` allocates while an eligible survivor exists; or
 schema-1 continuity changes. A legitimate extra application `Create` after eligibility
 is exhausted is not a failure of this contract.
 

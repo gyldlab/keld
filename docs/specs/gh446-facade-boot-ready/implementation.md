@@ -56,7 +56,7 @@ Owns: Allowed implementation paths and the ordered implementation task.
   - verify the existing binary-owned terminal function and retained main-thread custody
     against AC-15 and AC-20;
   - verify Linux product refusal with `KELD-CORE-034` against AC-11; preserve
-    Windows GH-1188 T2 admission and its separate AC3/AC23 verification;
+    Windows GH-1188 T2 admission and its separate admission verification;
   - the `app.ready.recovered-generation` cell;
   - any missing tests and negative controls, including current-Pin failing-first proof
     for each remaining gap;
