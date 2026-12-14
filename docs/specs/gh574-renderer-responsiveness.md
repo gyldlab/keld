@@ -45,7 +45,7 @@ Deliver supported renderer-hang transitions to the affected BrowserWindow and we
 
 ### AC-2: Suppress duplicate and unmatched edges
 
-- **Given:** An attached renderer has a known current property level.
+- **Given:** The renderer is responsive at attachment. The first `true` below is its initial property sample.
 - **When:** Feed true, false, false, true, true through the native result adapter.
 - **Then:** Publish exactly one down edge and one up edge. A healthy baseline or duplicate notification emits no recovery.
 - **Negative control:**
