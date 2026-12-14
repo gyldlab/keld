@@ -104,7 +104,7 @@ Do not require or claim an event receipt when delivery is unavailable. Do not co
 - **Then:** Validation rejects the call before the host commits terminal state or destroys windows.
 - **Negative control:**
   - **Single fault:** Coerce `NaN` into an accepted exit code.
-  - **At-risk precondition:** The app submits `NaN` or a fractional/out-of-range value.
+  - **At-risk precondition:** An otherwise exit-eligible app submits literal `NaN`.
   - **Expected RED:** The host accepts an invalid code and begins terminal teardown.
 
 ### AC-7: Exit and Quit commit only one terminal decision

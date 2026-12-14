@@ -43,12 +43,13 @@ boundary and approves none of those changes.
 
 - **Given:** The current menu owner is qualified. The GH451 implementation is approved. No Quit transaction is active.
 - **When:** The user selects Quit from the installed native menu.
-- **Then:** One intent reaches the app coordinator. `before-quit` runs once for the new transaction. Repeated intents follow AC-6.
+- **Then:** The installed role adapter dispatches exactly one intent to GH451. The menu callback makes no direct native terminate call.
+  `before-quit` runs once for the new transaction. Repeated intents follow AC-6.
   For a clean multiwindow attempt, observe each GH531 close and the approved GH451 completion order.
 - **Negative control:** Call native terminate directly from the menu callback.
 - **Single fault:** Replace the coordinator dispatch with direct native termination.
 - **At-risk precondition:** A valid menu Quit activation occurs while the app can still veto.
-- **Expected RED:** The coordinator misses before-quit or the native process terminates before the veto.
+- **Expected RED:** The route assertion fails even if the veto runs and the window and app survive.
 
 Check the clean menu and Cmd+Q paths separately with two eligible windows. Reuse GH451 AC-2's close and receipt observations.
 
@@ -70,11 +71,12 @@ Check a separate committed Exit in a distinct case. Attribute cleanup and proces
 
 - **Given:** The same unsaved-window fixture has the installed native role-Quit item.
 - **When:** The user presses Cmd+Q.
-- **Then:** The key equivalent dispatches the installed role-Quit item. Apply the AC-2 veto and separate-winner conditions unchanged.
+- **Then:** Cmd+Q activates the installed role-Quit item. Its adapter dispatches exactly one intent to GH451.
+  The key callback makes no direct native terminate call. Apply the AC-2 veto and separate-winner conditions unchanged.
 - **Negative control:** Let the key equivalent bypass the role adapter.
 - **Single fault:** Route the Cmd+Q key callback directly to native termination.
 - **At-risk precondition:** The installed menu and active dirty window admit a real key-equivalent activation. No separate terminal operation has committed.
-- **Expected RED:** Cmd+Q terminates or closes the window even though the menu-click veto succeeds.
+- **Expected RED:** The route assertion fails even if the veto runs and the window and app survive.
 
 ### AC-4: Refuse stale menu activations
 
@@ -201,8 +203,8 @@ Shared policies, architecture, generated schemas, code and unrelated work remain
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-563.
 Preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
 
-A facade call or synthetic JS event does not prove AppKit menu routing. Capture actual menu/key-equivalent source, before-quit,
-close/veto, native window survival and process state. Check the separate terminal winner in AC-2 and AC-3.
+A facade call or synthetic JS event does not prove AppKit menu routing. Capture actual menu/key-equivalent source, installed role adapter dispatches,
+and direct native terminate calls. Observe before-quit, close/veto, native window survival and process state. Check the separate terminal winner in AC-2 and AC-3.
 Check delayed repeats and distinct post-veto requests under AC-6. Keep Dock acceptance separate under GH451.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
