@@ -440,7 +440,8 @@ path fails, compare a dedicated apartment with W2. Record the new handle and cra
 - **Status:** open
 - **Owner:** W2 UI-loop owner and the #1189 Windows native implementer.
 - **Impact:** T-2 and public presentation remain blocked.
-- **Check:** T-1 proves only the native mechanism portions of AC-7, AC-8, and AC-10 on the exact integrated Core/W2/native route.
+- **Check:** T-1 proves only the native mechanism portions of AC-7, AC-8, and AC-10 on the exact Windows native source and build inputs for the integrated Core/W2/native route.
+  Before T-2, verify that its native route uses the source and build inputs recorded by T-1.
   Standalone evidence, a Cancel ACK or source presence alone cannot close B-2. T-2/T-3 prove the corresponding full product cases.
 
 ### B-3: Windows option, parent, and path oracle
@@ -462,7 +463,7 @@ path fails, compare a dedicated apartment with W2. Record the new handle and cra
   Record the role, profile state and refusal behavior. This does not qualify Strict or Legacy for production.
   These inputs do not require a W5 native pass or T-2 implementation.
   Before T-2, accept the exact-head production W2/Core/W6 interfaces and profile artifacts separately.
-  Repeat integrated qualification if admission, dispatch or lifetime changes.
+  Repeat integrated qualification if admission, dispatch, lifetime, Windows native source, or native build inputs change.
 
 ### B-5: native safety and operator scope
 
