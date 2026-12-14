@@ -34,7 +34,21 @@ impl Drop for AttestedTestGroup {
 
 // Fixture owns the genuine Guardian command and already-verified real Bun
 // binary. It does not observe or assert a product authorization outcome.
-fn post_s_guardian_command(preexec: &Path, marker: &Path, case: &str) -> Command {
+fn post_s_guardian_fixture(
+    root: &Path,
+    denial: HostDenial,
+) -> (Command, UnixListener, std::path::PathBuf) {
+    let preexec_socket = root.join("preexec.sock");
+    let no_bun_marker = root.join("forbidden-bun-exec");
+    let listener = UnixListener::bind(&preexec_socket).expect("owned pre-exec reporter socket");
+    listener
+        .set_nonblocking(true)
+        .expect("bounded reporter accept");
+    let case = match denial {
+        HostDenial::OrderlyS => "orderly-s",
+        HostDenial::WithoutS => POST_DENIAL_WITHOUT_S,
+        HostDenial::AcceptedQuit => POST_DENIAL_BY_QUIT,
+    };
     let bun = verified_real_bun();
     let mut command = Command::new("/bin/sh");
     command
@@ -45,14 +59,14 @@ fn post_s_guardian_command(preexec: &Path, marker: &Path, case: &str) -> Command
         ])
         .arg(std::env::current_exe().expect("actual native unit executable"))
         .args(["--exact", ROLE_TEST, "--nocapture"])
-        .env(ROLE_ENV, marker)
+        .env(ROLE_ENV, &no_bun_marker)
         .env(VERIFIED_BUN_ENV, bun)
         .env(POST_S_SPAWN_DENIAL_ENV, case)
-        .env("KELD_TEST_GUARDIAN_PREEXEC_GATE", preexec)
+        .env("KELD_TEST_GUARDIAN_PREEXEC_GATE", preexec_socket)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    command
+    (command, listener, no_bun_marker)
 }
 
 /// Which host decision wins the race with the held Guardian reporter.
@@ -124,18 +138,7 @@ fn run_post_denial_spawn(
     std::process::ExitStatus,
 ) {
     let temp = tempfile::tempdir().expect("owned after-S registration witness");
-    let preexec_socket = temp.path().join("preexec.sock");
-    let no_bun_marker = temp.path().join("forbidden-bun-exec");
-    let listener = UnixListener::bind(&preexec_socket).expect("owned pre-exec reporter socket");
-    listener
-        .set_nonblocking(true)
-        .expect("bounded reporter accept");
-    let case = match denial {
-        HostDenial::OrderlyS => "orderly-s",
-        HostDenial::WithoutS => POST_DENIAL_WITHOUT_S,
-        HostDenial::AcceptedQuit => POST_DENIAL_BY_QUIT,
-    };
-    let command = post_s_guardian_command(&preexec_socket, &no_bun_marker, case);
+    let (command, listener, no_bun_marker) = post_s_guardian_fixture(temp.path(), denial);
     let pending = GuardianBootstrap::spawn_supervised(command).expect("real KGC1 Guardian role");
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::channel();
