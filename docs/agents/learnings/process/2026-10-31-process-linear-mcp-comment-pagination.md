@@ -13,10 +13,10 @@ related: []
 
 ## Fact
 
-The workflow requires a re-fetch of issue comments before the first edit. The Linear MCP connector does not return a whole thread in one call.
+The workflow requires a re-fetch of issue comments before the first edit. `list_comments` can return only part of a thread.
 
 - In this observation, `list_comments` returned one page; results were newest-first. A missing ID on page one does not prove the comment is absent.
-- Choose a stable order and keep it for the walk. Follow `pageInfo` with the returned cursor until the target appears or the response indicates there is no next page. Page size and default ordering can vary by connector version.
+- Choose a stable order and keep it for the walk. Until the target appears, pass the returned `cursor` to `list_comments` while `hasNextPage` is true. Page size and default ordering can vary by connector version.
 - In this observation, an oversized response moved to a file that contained one JSON object on one line. Inspect the actual format before parsing.
 - On 2026-10-31, `get_issue` truncated one long description and appended "(truncated, use get_issue for full description)" even with `fields: ["description"]`. Quote the comment thread or a landed artifact instead, and label the citation as secondary.
 
