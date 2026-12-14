@@ -167,6 +167,32 @@ its actual base, include every changed path, and apply the current ownership
 and check requirements. Preserve the historical rows rather than treating a
 new count as an approval or changing any protected admission policy.
 
+### Published staging checkpoint (2026-12-15)
+
+The earlier 478-path local checkpoint above remains historical. The current
+published #1472 candidate is [906e05cabe](https://github.com/gyldlab/keld/commit/906e05cabea57c4e3c8cd6f33bad66f083151e64)
+against main `acd4f3e5ec31245a0225459bdd293b951d0438b3`.
+
+- Exact tree: `a263a5a8347bfd0817b0a188b1c0fa59e7db68d2`.
+- Exact changed-path count: 481.
+- Ordered path output SHA-256: `c451bad110951949f28b9d2b46d98eda16d57922b7faf51c29a5c86b83b1b642`.
+- Raw no-rename, unabbreviated Git diff output SHA-256:
+  `f582753a439abebb8f092498c0c328b40fa57425292c628befc2309ebd339da2`.
+- The complete ordered current census is in [current-a.md](current-a.md) and
+  [current-b.md](current-b.md). It does not replace any of the historical 451 rows.
+
+The spec comparison pins were corrected without changing the validator or
+the baseline; the unchanged baseline reproduces byte for byte.
+The staging candidate's Windows and Ubuntu hosted TypeScript and
+CODEOWNERS/template checks passed. See [the qualification record](https://github.com/gyldlab/keld/pull/1472#issuecomment-7716913730).
+The earlier combined native qualification retains its original attribution;
+it is not a fresh full run at the documentation and test-harness-only follow-up.
+
+Independent review and protected provenance/VeriSentry clearance remain open.
+This current path census does not transfer historical owner assignments to the
+new diff or grant permission to merge. Verify the final base/head and actual
+required decisions before relying on it.
+
 ### Historical immutable source and coverage receipts
 
 

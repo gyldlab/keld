@@ -25,6 +25,8 @@ waiver, a historical-secret decision, or an accepted signed application. The sep
 | [review.md](review.md) | 2. Spec refs; 3. Acceptance criteria; 4. Design; 5. Boundaries; 6. Tasks; 7. Test plan and evidence | Reviewing the census and proposed staging |
 | [inventory-a.md](inventory-a.md) | 7. Historical path allocation, first part | Reviewing historical rows 1–225 |
 | [inventory-b.md](inventory-b.md) | 7. Historical path allocation, second part | Reviewing historical rows 226–451 |
+| [current-a.md](current-a.md) | 7. Published staging path census, first part | Reviewing current paths 1–240 |
+| [current-b.md](current-b.md) | 7. Published staging path census, second part | Reviewing current paths 241–481 |
 | [disposition.md](disposition.md) | 9. Perf impact; 10. Blockers | Recording review disposition |
 
 ## Current blockers
