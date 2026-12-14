@@ -12,7 +12,7 @@ Extend the shared dialog owner with a Windows native adapter. The adapter return
 role and current parent. It suppresses late presentation and proves physical cleanup.
 
 FACT: the document pin tested the absence of synchronous Message, Open, and Save exports. At reviewed main `743d550976e7b29b161ae23d3bf49443a6e2142e`,
-these exports exist and return typed `KELD-COMPAT-013` refusals; see `packages/@keld/electron/src/dialog.test.ts:105-125` at that revision.
+these exports exist and return typed `KELD-COMPAT-013` refusals; see `packages/@keld/electron/src/dialog.test.ts:105-125@743d550976e7b29b161ae23d3bf49443a6e2142e`.
 The candidate macOS implementation is in #1306/#1308. This document creates no Windows implementation or acceptance result.
 
 Non-goals:
