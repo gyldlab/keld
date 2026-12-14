@@ -1,42 +1,63 @@
-# GH-1404 — proposed trusted CI integration sequence
+# Spec: GH-1404 integration review and evidence sequence
 
-Status: **PROPOSED — REQUIRES INDEPENDENT MAINTAINER AND SECURITY REVIEW**.
+- Status: draft
+- Tracker: GH-1404
+- Owner: @0monish
+- Updated: 2026-12-15
+- Pin: acd4f3e5ec31245a0225459bdd293b951d0438b3
+
+## 1. Goal & non-goals
+
+Review the integration of GH-1404 against its current main-based diff.
+This draft does not change product behavior or CI policy. It does not authorize a merge.
+
 Tracking: [GH-1404](https://github.com/gyldlab/keld/issues/1404).
 Original implementation: [draft PR #1447](https://github.com/gyldlab/keld/pull/1447).
 Source candidate: [draft PR #1469](https://github.com/gyldlab/keld/pull/1469).
 Full-history CI evidence: [draft PR #1472](https://github.com/gyldlab/keld/pull/1472).
-Companion [single-graph amendment](macos-original-single-graph-amendment.md)
+Companion [single-graph amendment](gh1404-proposed-original-entry-amendment.md)
 is also **not approved for signed release**.
 
 This is a sequencing and decision document, **not** a CI policy update,
 authorization to merge, or exception to provenance, Gitleaks, CODEOWNERS,
 native signing or historical credential handling.
 
-## Current reconciliation checkpoint (2026-12-15)
+## 2. Spec refs
 
-The numbered sections below preserve the original proposal and its November
-observations. They do not describe current approval, branch protection, or
-current-head CI status. Reassess their assumptions against the actual base and
-head before selecting any integration sequence.
+- [Proposed original-entry amendment](gh1404-proposed-original-entry-amendment.md).
+- [Maintainer responsibilities](../../MAINTAINERS.md).
+- [CI guidance](../../.agents/ci.md).
+- [Spec standard](../../.agents/specs.md).
 
-- Current main: `acd4f3e5ec31245a0225459bdd293b951d0438b3`.
-- Published #1472 head: `b7de8dacb6ca3b72c7ee0caf2f27fdb18eed3846`.
-- Local reconciliation candidate: `f9d253b366a9991e789af1792dfd712d5ddf8da7`,
-  with the two preceding commits as parents. All five merge conflicts are
-  reconciled; formatting, locked workspace compilation and warning-denied
-  Clippy pass. Full native qualification remains separate.
-- The candidate changes 478 paths relative to current main. The historical
-  451-path allocation below is not the current coverage census.
-- Integrated child #1510 at `d4a2a297aed0f8585ae903078048f4b535138324`
-  passed 2,264 native tests and 1,099 TypeScript tests. Bounded installed-app
-  observations are recorded on #1510; they do not establish the separate
-  application-level Send settlement or qualify #1472 for signed release.
-- Current independent maintainer and security decisions remain outstanding.
-  A review request, local test pass, or historical receipt is not approval.
-  Confirm the actual required checks and owner coverage on the final immutable
-  diff; this proposal grants no exception and changes no CI policy.
+## 3. Acceptance criteria
 
-## 1. Verified baseline and failures
+### AC-1: Review evidence matches the candidate
+
+- **Given:** A candidate and its actual base and head.
+- **When:** Reviewers assess the integration evidence.
+- **Then:** The record identifies exact revisions, coverage, checks and missing evidence.
+- **Negative control:**
+  - **Single fault:** Substitute the November census for the current diff.
+  - **At-risk precondition:** The head has changed since the census.
+  - **Expected RED:** The exact-head review refuses the stale evidence.
+
+### AC-2: Preserve independent decisions
+
+- **Given:** A candidate with outstanding owner decisions or required checks.
+- **When:** Reviewers assess readiness.
+- **Then:** The readiness record identifies the outstanding decisions. The draft grants no exception.
+- **Negative control:**
+  - **Single fault:** Treat a review request as an approval.
+  - **At-risk precondition:** Independent approval is outstanding.
+  - **Expected RED:** The readiness record remains incomplete.
+
+## 4. Design
+
+No boundary change. The following material records the original November proposal.
+Its counts, workflow descriptions and proposed sequence are historical, not current policy.
+
+### Historical baseline and failures
+
 
 The original #1447 remains a draft and its history is preserved. Its
 historical ancestor `69ce0730` includes a generic-api-key match in a test
@@ -60,7 +81,7 @@ test is already migrated with all lifecycle assertions preserved; the
 original controlled file remains dirty in another worktree.
 
 The full-history main-based #1472 includes 451 changed paths against main.
-The existing trusted [CI provenance workflow](../../.github/workflows/ci-provenance.yml)
+The existing trusted CI provenance workflow (`.github/workflows/ci-provenance.yml`)
 refuses PRs with 300 or more changed files because GitHub's immutable
 compare result may truncate file enumeration. It also unconditionally
 refuses protected CI authority inputs, regardless of PR size. VeriSentry
@@ -69,7 +90,8 @@ The main-based full-history CI also correctly reports the historical
 Gitleaks finding and the old Windows test failure. These are **distinct**
 failures; retrying the same head cannot resolve them.
 
-## 2. Exact protected authority surface
+### Historical authority census
+
 
 A read-only enumeration of #1472 relative to main, at head `03545b27`,
 found **451 changed files: 16 protected CI/configuration authority inputs
@@ -100,7 +122,8 @@ Only the authorized trusted-base maintainers can design and approve a
 revocation-aware policy update, or another explicitly trusted staged
 integration path, **before** protected-input changes enter main.
 
-## 3. Proposed dependency-aware review stages
+### Historical proposed sequence
+
 
 Each stage MUST be independently reviewable, under the then-current
 provenance limit, and must pass all required checks against its own
@@ -160,7 +183,57 @@ filename count alone.
    Gitleaks, provenance, CODEOWNERS, Rust, Bun, and aggregate
    `CI required` can be called merge-ready.
 
-## 4. Immutable review/evidence obligations
+## 5. Boundaries
+
+This PR changes only the two draft review documents. It does not change source,
+CI policy, permissions, owner assignments, branch protection or release status.
+The accountable maintainer remains responsible for the review process.
+
+## 6. Tasks
+
+### T-1: Reconcile the immutable review record
+
+- **Blocked by:** none
+
+Record the actual candidate revisions and separate historical evidence from current results.
+
+### T-2: Obtain independent decisions
+
+- **Blocked by:** T-1, B-1
+
+Apply the existing review process to the exact final diff. Do not infer approval from test results.
+
+## 7. Test plan & evidence
+
+Check AC-1 against the actual base and head. Check AC-2 against recorded reviews and checks.
+
+### Current reconciliation checkpoint (2026-12-15)
+
+
+The numbered sections below preserve the original proposal and its November
+observations. They do not describe current approval, branch protection, or
+current-head CI status. Reassess their assumptions against the actual base and
+head before selecting any integration sequence.
+
+- Current main: `acd4f3e5ec31245a0225459bdd293b951d0438b3`.
+- Published #1472 head: `b7de8dacb6ca3b72c7ee0caf2f27fdb18eed3846`.
+- Local reconciliation candidate: `f9d253b366a9991e789af1792dfd712d5ddf8da7`,
+  with the two preceding commits as parents. All five merge conflicts are
+  reconciled; formatting, locked workspace compilation and warning-denied
+  Clippy pass. Full native qualification remains separate.
+- The candidate changes 478 paths relative to current main. The historical
+  451-path allocation below is not the current coverage census.
+- Integrated child #1510 at `d4a2a297aed0f8585ae903078048f4b535138324`
+  passed 2,264 native tests and 1,099 TypeScript tests. Bounded installed-app
+  observations are recorded on #1510; they do not establish the separate
+  application-level Send settlement or qualify #1472 for signed release.
+- Current independent maintainer and security decisions remain outstanding.
+  A review request, local test pass, or historical receipt is not approval.
+  Confirm the actual required checks and owner coverage on the final immutable
+  diff; this proposal grants no exception and changes no CI policy.
+
+### Historical review and evidence obligations
+
 
 For each stage, record the exact source commit SHA, parent/merge ancestry,
 changed-file count, changed protected inputs, CI run IDs, failed job links,
@@ -176,7 +249,26 @@ check nor its rejected provenance check can be described as a
 temporary infrastructure error or treated as approved just because
 a narrower source-only bootstrap test passes.
 
-## 5. Decisions requested
+## 8. Review gates triggered
+
+Independent maintainer, security and original-app review remain required for the relevant implementation.
+This draft does not authorize adoption or a policy change.
+
+## 9. Perf impact
+
+None. This is a review document.
+
+## 10. Open questions, blockers & unknowns
+
+### B-1: Independent decisions remain outstanding
+
+- **Status:** open
+- **Owner:** Keld maintainers and designated security and product reviewers
+- **Impact:** No final integration or release approval is established.
+- **Check:** Record each accountable decision and the exact final-head required checks.
+
+### Historical decisions requested
+
 
 - **Security owner:** classify the historical test token privately and
   prescribe compliant credential and repository-history handling.

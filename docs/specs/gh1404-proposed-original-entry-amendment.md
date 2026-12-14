@@ -1,16 +1,49 @@
-# GH-1404 proposed original-graph entry bootstrap amendment
+# Spec: proposed original application entry amendment
 
-Status: **PROPOSED — NOT APPROVED FOR SIGNED RELEASE** (2026-11-10).
+- Status: draft
+- Tracker: GH-1404
+- Owner: @0monish
+- Updated: 2026-12-15
+- Pin: acd4f3e5ec31245a0225459bdd293b951d0438b3
+
+## 1. Goal & non-goals
+
+Retain the original entry proposal for independent review. No approval for changed launch semantics is claimed.
+The November proposal below must be reconciled against the actual integrated implementation before adoption.
+
 Tracking: [GH-1404](https://github.com/gyldlab/keld/issues/1404).
 Source review: [draft PR #1469](https://github.com/gyldlab/keld/pull/1469).
 
 This is an amendment proposal, not a replacement for the exact-content
-approvals of [macOS local packaging](macos-local-app-packaging.md) and
-[installed graph source](macos-installed-graph-source.md). Any adoption of
+approvals of [macOS local packaging](https://github.com/gyldlab/keld/tree/f8b6c3e03791f0349013db4b39bda66e6eac5b21/docs/specs/gh1404-macos-local-app-packaging) and
+[installed graph source](https://github.com/gyldlab/keld/blob/f8b6c3e03791f0349013db4b39bda66e6eac5b21/docs/specs/gh1404-macos-installed-graph-source.md). Any adoption of
 changed launch semantics REQUIRES fresh security, CODEOWNERS, and original-app
 compatibility approval. Earlier approvals do not apply automatically.
 
-## 1. Problem and evidence
+## 2. Spec refs
+
+- [Integration review plan](gh1404-ci-trust-integration-plan.md).
+- [Current review evidence on PR #1510](https://github.com/gyldlab/keld/pull/1510).
+
+## 3. Acceptance criteria
+
+### AC-1: Preserve actual application compatibility evidence
+
+- **Given:** An exact signed installed-app candidate and its documented acceptance contract.
+- **When:** The independent reviewer assesses its original entry behavior.
+- **Then:** The reviewer records observed entry behavior, native workflows, and missing coverage against that candidate.
+- **Negative control:**
+  - **Single fault:** Substitute a component fixture result for installed-app evidence.
+  - **At-risk precondition:** The required installed-app observation is absent.
+  - **Expected RED:** Original-app acceptance remains incomplete.
+
+## 4. Design
+
+The following is the historical November proposal. It is not an adopted contract.
+Do not replace the current reviewed implementation or extend its scope on this draft alone.
+
+### Historical problem and evidence
+
 
 The reviewed original-graph Guardian launches pinned Bun with the immutable
 installed launch-facts preload, the graph-verified API runtime-facts preload,
@@ -36,7 +69,8 @@ passed hosted Windows in [run 42827682061](https://github.com/gyldlab/keld/actio
 the real packed test entered the original after Init/ACK on one link and
 received Ready. The two old CLI dual-phase preload tests remained failed.
 
-## 2. Proposed source and custody
+### Historical source and custody proposal
+
 
 The installed original graph SHALL have a **fourth Core-owned generated
 file**, `keld-installed-runtime-entry.mjs`, at the signed app root. For an
@@ -74,7 +108,8 @@ authentication source, global capability registry, retry, fake Ready, or
 relaxed I/O deadline is introduced. The trust boundary remains the signed
 Host, its retained boot and graph, the Guardian, and the actual KIPC token.
 
-## 3. Module and path compatibility
+### Historical module and path compatibility proposal
+
 
 Running a private bootstrap as Bun main **changes the imported original's**
 `import.meta.main`, `Bun.main`, and `process.argv[1]`. The approved original
@@ -105,7 +140,29 @@ pre-sign producer, with runtime physical identity check against the Host
 argument. This is a **compatibility limitation requiring approval**, not a
 claim that all graph-v1 names are supported.
 
-## 4. Mandatory regression and acceptance gates
+## 5. Boundaries
+
+This draft changes no implementation, CI rule, permissions, or signed artifact.
+The existing exact-content approvals and independent review requirements remain intact.
+
+## 6. Tasks
+
+### T-1: Reconcile the entry proposal
+
+- **Blocked by:** none
+
+Compare the historical proposal with the current implementation and actual installed-app evidence.
+
+### T-2: Obtain the adoption decision
+
+- **Blocked by:** T-1, B-1
+
+Record the accountable review decision before claiming adoption.
+
+## 7. Test plan & evidence
+
+Check AC-1 against the actual final candidate. The following historical acceptance proposal remains unapproved.
+
 
 1. **Pure source tests:** assert precisely four Core-generated owner leaves
    and byte-for-byte identity, including the fourth root bootstrap. Confirm
@@ -144,7 +201,26 @@ claim that all graph-v1 names are supported.
    scanner exclusion, hidden secret, history rewrite or forged green status
    is permitted.
 
-## 5. Approval and disposition
+## 8. Review gates triggered
+
+Original-app compatibility, native packaging, security, public API, and applicable CODEOWNERS review.
+This draft alone changes none of those authorities.
+
+## 9. Perf impact
+
+No measured performance claim. This PR changes documentation only.
+
+## 10. Open questions, blockers & unknowns
+
+### B-1: Exact-candidate independent approval
+
+- **Status:** open
+- **Owner:** Keld maintainers and the designated original-app and security reviewers
+- **Impact:** Adoption and signed-release qualification are not established.
+- **Check:** Record the final reviewed contract and actual installed-app acceptance evidence.
+
+### Historical approval and disposition
+
 
 The source candidate SHALL stay in a draft, unmerged PR until the required
 independent security and signed-original owners approve its exact final
