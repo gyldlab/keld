@@ -79,11 +79,11 @@ class TestDiffGuard(unittest.TestCase):
                          guard.violations(self.repo, base, head))
 
     def test_visibility_qualified_multiline_import_keeps_exact_added_line(self):
-        self.put(EXISTING, "pub(crate) use super::{named};\n")
+        self.put(EXISTING, "pub(crate) use super::{\n    named,\n};\n")
         base = self.commit()
-        self.put(EXISTING, "pub(crate) use super::{named, *};\n")
+        self.put(EXISTING, "pub(crate) use super::{\n    named,\n    *,\n};\n")
         head = self.commit()
-        self.assertEqual([(EXISTING, 1)], guard.violations(self.repo, base, head))
+        self.assertEqual([(EXISTING, 3)], guard.violations(self.repo, base, head))
         self.assertEqual({1, 2, 3}, guard.active_glob_lines(
             "pub(in crate::tests)\nuse super::{\n    named, *};\n"))
 
@@ -144,9 +144,9 @@ class TestDiffGuard(unittest.TestCase):
             "pub(crate) use super::{left, right};\n"
             "pub(in crate::tests) use crate::support::helper;\n"
             "// pub(super) use super::*;\n"
-            "/* pub(self) use self::*; */\n"
-            'const S: &str = "pub(crate) use super::*;";\n'
-            'const RAW: &str = r##"pub(in crate::tests) use super::*;"##;\n'
+            "/*\npub(self) use self::*;\n*/\n"
+            'const S: &str = "\npub(crate) use super::*;\n";\n'
+            'const RAW: &str = r##"\npub(in crate::tests) use super::*;\n"##;\n'
         ))
         head = self.commit()
         self.assertEqual(set(), guard.active_glob_lines(
