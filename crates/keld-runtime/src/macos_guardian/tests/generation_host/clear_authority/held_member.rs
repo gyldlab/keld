@@ -200,6 +200,13 @@ fn observe_healthy_clear_and_successor(
     );
 }
 
+fn assert_group_retired(signals: &AtomicUsize, group: Pid) {
+    let raw = group.as_raw();
+    assert_eq!(signals.load(Ordering::SeqCst), 1);
+    assert_eq!(getpgid(Some(group)), Err(Errno::ESRCH));
+    assert_eq!(kill(Pid::from_raw(-raw), None), Err(Errno::ESRCH));
+}
+
 fn run_clear_session(hold_member: bool) {
     let fixture = tempfile::tempdir().expect("owned held-member fixture root");
     let (mut leader, mut member, birth) = owned_group(fixture.path());
@@ -296,14 +303,10 @@ fn run_clear_session(hold_member: bool) {
         )
         .expect("healthy worker join")
         .expect("healthy authenticated KGC1 session exits cleanly");
-        assert_eq!(signals.load(Ordering::SeqCst), 1);
-        assert_eq!(getpgid(Some(group)), Err(Errno::ESRCH));
-        assert_eq!(kill(Pid::from_raw(-raw), None), Err(Errno::ESRCH));
+        assert_group_retired(&signals, group);
         return;
     }
-    assert_eq!(signals.load(Ordering::SeqCst), 1);
-    assert_eq!(getpgid(Some(group)), Err(Errno::ESRCH));
-    assert_eq!(kill(Pid::from_raw(-raw), None), Err(Errno::ESRCH));
+    assert_group_retired(&signals, group);
     lock_recovery(&recovery).deny();
     drop(bound);
     drop(guardian);
