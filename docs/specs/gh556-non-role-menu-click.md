@@ -146,11 +146,11 @@ FACT: [GH556](https://github.com/gyldlab/keld/issues/556) is the tracker. [GH135
 ### AC-12: Exercise the actual application consumer
 
 - **Given:** An approved Zettlr build uses its pinned macOS Save item. Two documents contain distinct dirty markers in separate live windows.
-- **When:** Press Cmd+S with A focused. Follow the app's original callback and renderer save route.
+- **When:** Press Cmd+S with A focused. Verify focus is within A's target editor when the renderer handles the shortcut. Follow the app's original callback and save route.
 - **Then:** Observe one shortcut for A and the expected change in A's selected file. Verify B's file remains unchanged.
 - **Negative control:**
   - **Single fault:** Remove the genuine Save callback registration while leaving its visible item and accelerator intact.
-  - **At-risk precondition:** The native selection reaches the handler boundary. The app has a writable target, a unique dirty marker and no alternate save trigger.
+  - **At-risk precondition:** A's target editor retains focus. The native selection reaches the handler boundary. The app has a writable target, a unique dirty marker and no alternate save trigger.
   - **Expected RED:** A's required file effect is absent. A visible checkmark, matched key or synthetic renderer response cannot satisfy the app oracle.
 
 ## 4. Design
@@ -162,7 +162,7 @@ FACT: These immutable upstream sources were inspected on 2026-11-06. They establ
 | Source | Inspected behavior |
 |---|---|
 | [Zettlr macOS menu](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/service-providers/menu/menu.darwin.ts#L214-L219) | `Cmd+S` uses the supplied focused window to send the Save shortcut. |
-| [Zettlr editor](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/win-main/MainEditor.vue#L113-L119) | The `save-file` listener calls the document provider. GH1354 owns the full product outcome. |
+| [Zettlr editor](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/win-main/MainEditor.vue#L110-L120) | The `save-file` listener calls the document provider only if its editor has focus within it. GH1354 owns the full product outcome. |
 | [draw.io checkbox](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js#L1954-L1962) | The original callback reads the current item's checked value before updating a preference. |
 | [draw.io installation](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js#L2063-L2073) | Disabling updates removes the update items before installation. Do not manufacture a checkbox for that run. |
 | [MenuItem options](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/menu-item.md#L18-L24) | The options callback is `click(menuItem, window, event)`. A declared role takes precedence. |
