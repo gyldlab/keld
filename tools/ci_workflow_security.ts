@@ -2206,8 +2206,8 @@ export function checkWorkflowSecurity(source: string): void {
     "windows-media":
       "17c132fd49bd4b9039f17b9125275bf270bbf931fd54d7eb3709de9cc8a87249",
     // Preserve the required full-package loop; the exact TIA fresh-target
-    // diagnostic is additive and cannot authorize package omission or reuse.
-    check: "25803568f22a7eca8826387cd4837e5b38b77b95d77c1d4ff3ada33a8f205c4f",
+    // diagnostics are additive and cannot authorize package omission or reuse.
+    check: "b55becc9dc25be007b39883806772807d6f3d81f397e02116fa0ab79f1ca4897",
     "codeql-rust":
       "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
     "codeql-javascript-typescript":

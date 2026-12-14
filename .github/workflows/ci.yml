@@ -446,6 +446,20 @@ jobs:
           # Additive diagnostic only; the required full-package execution above remains intact.
           unset GITHUB_OUTPUT
           "$python_command" -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test error_registry --output "$RUNNER_TEMP/keld-tia-fresh-product"
+      - name: KELD TIA Ubuntu Core parity
+        if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-core')
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GITHUB_OUTPUT
+          python3 -B tools/ci_validation_qualify.py fresh-target --package keld-core --lib --output "$RUNNER_TEMP/keld-tia-fresh-core"
+      - name: KELD TIA Windows Update parity
+        if: matrix.os == 'windows-latest' && contains(needs.changes.outputs.packages, 'keld-update')
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GITHUB_OUTPUT
+          python -B tools/ci_validation_qualify.py fresh-target --package keld-update --lib --output "$RUNNER_TEMP/keld-tia-fresh-update"
       - name: Real Linux foreign-owner refusal (KEL-167)
         if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
         shell: bash
