@@ -374,7 +374,10 @@ def target_parity(root: Path, full_dir: Path, target_dir: Path):
 
 def input_comparison(root: Path, earlier: Path, later: Path):
     """Compare recorded facts from two complete observations, never admit a result."""
-    a, b = observation(root, earlier), observation(root, later)
+    return _compare_observations(root, observation(root, earlier), observation(root, later))
+
+
+def _compare_observations(root: Path, a, b):
     paths = planner._git(root, "diff", "--no-renames", "--name-only", "-z",
                          a["candidate"]["commit"], b["candidate"]["commit"], "--")
     changed = sorted(name.decode("utf-8", "strict") for name in paths.split(b"\0") if name)
@@ -397,15 +400,92 @@ def input_comparison(root: Path, earlier: Path, later: Path):
     return result
 
 
+def input_sequence(root: Path, directories):
+    """Compare adjacent supplied observations, verifying each exactly once.
+
+    The caller supplies their order. This report makes no claim about provider
+    chronology, unobserved runs, or independent execution origin.
+    """
+    directories = [Path(directory).resolve() for directory in directories]
+    if len(directories) < 3:
+        raise ValueError("an input sequence requires at least three observations")
+    if len(set(directories)) != len(directories):
+        raise ValueError("an input sequence requires distinct observation directories")
+    observations = [observation(root, directory) for directory in directories]
+    comparisons = [_compare_observations(root, earlier, later)
+                   for earlier, later in zip(observations, observations[1:])]
+    return {"schema": SCHEMA, "role": "fresh-input-sequence",
+            "observation_count": len(observations),
+            "comparisons": comparisons,
+            "required_check_authority": False,
+            "reuse": {"admissible": False, "decision": "fresh-required"},
+            "limits": "Adjacent observations in supplied order only; no claim of provider "
+                      "chronology, omitted runs, authenticated origin or safe omission."}
+
+
+def run_fresh_target(root: Path, package: str, test_target: str | None,
+                     output: Path | None = None) -> int:
+    """Execute both ordinary scopes freshly; never replace required CI work."""
+    full_selection = ["--locked", "-p", package]
+    target_selection = [*full_selection, *(["--lib"] if test_target is None
+                                            else ["--test", test_target])]
+    if not native.build_once_selection(target_selection):
+        raise ValueError("fresh comparison requires one unambiguous package and target")
+    root = root.resolve()
+    identity = native.candidate(root)
+    if identity["dirty"] is not False:
+        raise ValueError("fresh product comparison requires a clean checkout")
+    # Use the ordinary Linux package display policy for both fresh runs.
+    xvfb = sys.platform == "linux" and execution.ordinary_invocation(
+        package, "ubuntu-latest", hosted_ordinary=False)["xvfb"]
+    destination = native.allocate_output(root, output)
+    for name, selection in (("full", full_selection), ("target", target_selection)):
+        status = native.run(root, selection, output=destination / name, xvfb=xvfb,
+                            serial=True, record_build_inputs=True, expected_identity=identity)
+        if status != 0:
+            return status
+    report = target_parity(root, destination / "full", destination / "target")
+    if report["candidate"] != identity or native.candidate(root) != identity:
+        raise ValueError("checkout changed during fresh product comparison")
+    native.write_json(destination / "qualification.json", report)
+    # Keep the detailed native documents together; emit a compact observation
+    # for hosted logs without introducing a new required-check verdict.
+    print(json.dumps({"role": report["role"], "candidate": report["candidate"],
+                      "package": package, "target": test_target or "lib",
+                      "counts": report["counts"], "seconds": report["seconds"],
+                      "required_check_authority": False, "reuse": {"admissible": False}},
+                     sort_keys=True), flush=True)
+    native.announce_receipt(destination / "qualification.json")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("target", "inputs"))
-    parser.add_argument("earlier", type=Path)
-    parser.add_argument("later", type=Path)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    for mode in ("target", "inputs"):
+        comparison = modes.add_parser(mode)
+        comparison.add_argument("earlier", type=Path)
+        comparison.add_argument("later", type=Path)
+        comparison.add_argument("additional", nargs="*", type=Path,
+                                help="Additional complete observations in supplied order (inputs only)")
+    fresh = modes.add_parser("fresh-target", help="Execute a fresh full package and explicit target")
+    fresh.add_argument("--package", required=True)
+    scope = fresh.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--lib", action="store_true")
+    scope.add_argument("--test")
+    fresh.add_argument("--output", type=Path)
     args = parser.parse_args()
-    function = target_parity if args.mode == "target" else input_comparison
+    root = Path.cwd().resolve()
     try:
-        result = function(Path.cwd().resolve(), args.earlier.resolve(), args.later.resolve())
+        if args.mode == "fresh-target":
+            return run_fresh_target(root, args.package, args.test, args.output)
+        if args.additional:
+            if args.mode != "inputs":
+                raise ValueError("target comparison requires exactly two observations")
+            result = input_sequence(root, [args.earlier, args.later, *args.additional])
+        else:
+            function = target_parity if args.mode == "target" else input_comparison
+            result = function(root, args.earlier.resolve(), args.later.resolve())
     except (KeyError, TypeError, ValueError, OSError, IndexError, subprocess.CalledProcessError) as error:
         print(f"ci-validation-qualify: {error}; no qualification report", file=sys.stderr)
         return 1

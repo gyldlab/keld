@@ -1960,6 +1960,56 @@ test("native check rejects unreviewed steps or environment writers before Clippy
   expect(() => check(changed)).toThrow("native check reviewed step inventory");
 });
 
+test("KELD TIA native adapter validates compiler input observations on every OS", () => {
+  const f = fixture();
+  const selected = step(f, "check", "KELD TIA native adapter fixtures");
+  expect(selected.shell).toBe("bash");
+  expect(selected.run).toBe(
+    [
+      "set -euo pipefail",
+      "python_command=python3",
+      'if [ "${{ matrix.os }}" = windows-latest ]; then',
+      "  python_command=python",
+      "fi",
+      '"$python_command" -B tools/test_ci_validation_native.py',
+      '"$python_command" -B tools/test_ci_validation_build_inputs.py',
+      "",
+    ].join("\n"),
+  );
+});
+
+test("KELD TIA fresh product parity is an exact additive diagnostic", () => {
+  const f = fixture();
+  const steps = f.jobs.check!.steps;
+  const selected = step(f, "check", "KELD TIA fresh product parity");
+  expect(selected.if).toBe(
+    "(matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')) || (matrix.os != 'ubuntu-latest' && contains(needs.changes.outputs.packages, 'keld-cli'))",
+  );
+  expect(selected.shell).toBe("bash");
+  expect(selected.run).toBe(
+    [
+      "set -euo pipefail",
+      "python_command=python3",
+      'if [ "${{ matrix.os }}" = windows-latest ]; then',
+      "  python_command=python",
+      "fi",
+      "# Additive diagnostic only; the required full-package execution above remains intact.",
+      "unset GITHUB_OUTPUT",
+      '\"$python_command\" -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test error_registry --output \"$RUNNER_TEMP/keld-tia-fresh-product\"',
+      "",
+    ].join("\n"),
+  );
+  expect(steps.indexOf(selected)).toBeGreaterThan(
+    steps.findIndex((candidate) => candidate.name === "test"),
+  );
+  expect(steps.indexOf(selected)).toBeLessThan(
+    steps.findIndex(
+      (candidate) =>
+        candidate.name === "Real Linux foreign-owner refusal (KEL-167)",
+    ),
+  );
+});
+
 test("native jobs reject missing, duplicate or delayed reviewed Nextest installers", () => {
   for (const jobName of ["check", "windows-media"] as const) {
     for (const kind of ["missing", "duplicate", "delayed"] as const) {
