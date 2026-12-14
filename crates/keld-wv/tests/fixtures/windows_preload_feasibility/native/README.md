@@ -34,8 +34,12 @@ pin. It is not an approved production trust root or a main/preload pair policy.
 
 ## Build evidence
 
-The compact evidence-index.json binds the final executable to exact source and
-lock hashes. Raw build logs, the original compile/format failures, historical
+`evidence-index.json` records a historical build and its source, lock, and
+executable hashes. Its `src/runner.rs` hash matches the 5,986-byte file at
+`dee340ce`, not the 7,515-byte revision introduced in `843ef5e0`. A build
+of the revised runner needs a separate receipt.
+
+Raw build logs, the original compile/format failures, historical
 Cargo metadata, and byte-verified custody receipts are retained under the common
 Git directory at keld-closeout/chatgpt-w1-feasibility-20261105/native-build.
 They are not source files for the proposed PR. Native runs remain separately
