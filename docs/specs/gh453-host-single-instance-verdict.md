@@ -2,7 +2,7 @@
 - Status: draft
 - Tracker: GH-453
 - Owner: @0monish (draft owner, approval pending)
-- Updated: 2026-12-14
+- Updated: 2026-12-15
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 The original draft was dated 2026-11-06. GH-453 is the tracker of record under #517.
@@ -75,13 +75,15 @@ Do not claim broad application parity from these selected cases.
 ### AC-3: An undeclared app receives the typed migration error
 - **Given:** The compiled boot declaration has no single-instance entry.
 - **When:** The app calls `requestSingleInstanceLock()`.
-- **Then:** A registered typed compatibility error names the missing declaration and points to the approved manual correction.
+- **Then:** The call synchronously throws a registered typed KELD-COMPAT error that names the missing declaration and points to the approved manual correction. No normal return qualifies.
   Qualify the typed error and the hand-authored first proof (#499) without requiring a generated fix-it.
   Do not present the reserved `keld migrate` command as available in the reviewed baseline.
 - **Negative control:**
-  - **Single fault:** Return false silently for an undeclared app.
+  - **Single fault:** Return false normally for an undeclared app, even if a diagnostic is emitted.
   - **At-risk precondition:** The app has no compiled lock declaration.
-  - **Expected RED:** The typed-error and manual-correction assertion fails.
+  - **Expected RED:** The call-site synchronous throw assertion fails, even if the diagnostic names the missing declaration.
+
+Catch the synchronous typed error at the call site. Check the missing declaration and approved manual correction. Reject every normal return.
 
 Qualify the automatic fix-it separately under #591 with the real KEL-17 command and the resulting approved declaration.
 The generated fix-it remains pending until that qualification passes; it does not block the manual first proof.

@@ -2,7 +2,7 @@
 - Status: draft
 - Tracker: GH-451
 - Owner: @0monish (delegated design choices recorded, joint approval pending)
-- Updated: 2026-12-11
+- Updated: 2026-12-15
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 Tracking: GH-451 (#517). Documentation only, do not merge.
@@ -44,16 +44,17 @@ GH451-side selection does not authorize joint contract, schema or permission cha
 
 ### AC-1: Before-quit veto
 
-- **Given:** An eligible new direct Quit call and a before-quit listener that vetoes.
+- **Given:** One live clean window, eligible new direct Quit, a before-quit veto listener, no competing terminal winner.
 - **When:** The facade starts the attempt.
-- **Then:** The listener runs once before return. Cancellation fulfills the Promise with no `close` event, window destruction or terminal Host action.
+- **Then:** Listener runs once before return. Promise fulfills; no `close`, window destruction or terminal Host action.
   A separate terminal winner retains its own cause and cleanup.
-- **Negative control:** Remove the before-quit veto branch. Assert the first native-close counter becomes nonzero.
+- **Negative control:** Remove veto branch.
   - **Single fault:** Remove the before-quit veto branch.
-  - **At-risk precondition:** A before-quit listener vetoes. Quit is requested.
-  - **Expected RED:** The first native-close counter becomes nonzero despite the veto.
+  - **At-risk precondition:** Live clean window, vetoed Quit, no competing terminal winner.
+  - **Expected RED:** First native-close counter becomes nonzero.
 
-Check listener throw separately with the same fulfillment outcome. A later eligible call gets a fresh Promise and callback.
+An otherwise identical unvetoed control must increment that counter; vetoed Quit must leave it zero.
+Check listener throw for the same fulfillment; next eligible call gets fresh Promise and callback.
 Apply the pinned refusal and no-replay baseline. If adopted, qualify the pending-Bind refinement in T-2.
 
 ### AC-2: Two clean windows and physical close receipts
