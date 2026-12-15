@@ -682,6 +682,17 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
         replay = self.command(sys.executable, "-B", str(qualifier), "target",
                               str(recovered / "full"), str(recovered / "target"))
         self.assertEqual(json.loads(replay.stdout), report)
+        verified = json.loads(self.command(
+            sys.executable, "-B", str(qualifier), "verify-fresh", str(recovered),
+            "--commit", report["candidate"]["commit"]).stdout)
+        self.assertTrue(verified["comparison_reproduced"])
+        self.assertEqual(verified["candidate"], report["candidate"])
+        self.assertEqual(verified["counts"], report["counts"])
+        self.assertEqual(set(verified["files"]), expected)
+        self.assertFalse(verified["required_check_authority"])
+        self.assertFalse(verified["reuse"]["admissible"])
+        for name in expected:
+            self.assertEqual(verified["files"][name]["sha256"], native_runner.digest(destination / name))
         self.assertEqual(self.command("git", "status", "--porcelain").stdout, "")
 
     def test_fresh_comparison_cli_preserves_ordinary_full_failure(self):

@@ -677,6 +677,52 @@ class QualificationTests(unittest.TestCase):
                     self.assertEqual((recovered / name).read_bytes(), (output / name).read_bytes(), name)
                 self.assertEqual(qualify.target_parity(self.root, recovered / "full", recovered / "target"),
                                  qualify.read_json(output / "qualification.json"))
+                verified = qualify.verify_retained_fresh(self.root, recovered, identity["commit"])
+                self.assertTrue(verified["comparison_reproduced"])
+                self.assertEqual(verified["candidate"], identity)
+                self.assertEqual(set(verified["files"]), set(qualify.FRESH_FILES))
+                self.assertFalse(verified["required_check_authority"])
+                self.assertFalse(verified["reuse"]["admissible"])
+                for name in qualify.FRESH_FILES:
+                    self.assertEqual(verified["files"][name]["sha256"], native.digest(output / name))
+                with self.assertRaisesRegex(ValueError, "expected tested commit"):
+                    qualify.verify_retained_fresh(self.root, recovered, "0" * 40)
+                with self.assertRaisesRegex(ValueError, "full Git object ID"):
+                    qualify.verify_retained_fresh(self.root, recovered, identity["commit"][:12])
+
+                # Verification must compare both invocation copies and the
+                # stored report, rather than merely recover the archive.
+                for name, replacement, error in (
+                    ("target/invocation.json", b"{}", "invocation copy"),
+                    ("qualification.json", b"{}", "comparison report"),
+                ):
+                    with self.subTest(verification_file=name):
+                        path = recovered / name
+                        original = path.read_bytes()
+                        try:
+                            path.write_bytes(replacement)
+                            with self.assertRaisesRegex(ValueError, error):
+                                qualify.verify_retained_fresh(
+                                    self.root, recovered, identity["commit"])
+                        finally:
+                            path.write_bytes(original)
+                extra = recovered / "unexpected.txt"
+                extra.write_bytes(b"fixture")
+                try:
+                    with self.assertRaisesRegex(ValueError, "unexpected retained comparison files"):
+                        qualify.verify_retained_fresh(self.root, recovered, identity["commit"])
+                finally:
+                    extra.unlink()
+                path = recovered / "target/inventory.json"
+                original = path.read_bytes()
+                try:
+                    path.unlink()
+                    with self.assertRaisesRegex(ValueError, "unexpected retained comparison files"):
+                        qualify.verify_retained_fresh(self.root, recovered, identity["commit"])
+                finally:
+                    path.write_bytes(original)
+                self.assertEqual(qualify.verify_retained_fresh(self.root, recovered, identity["commit"]),
+                                 verified)
                 with self.assertRaises(FileExistsError):
                     qualify.recover_fresh_evidence(self.root, log, "fixture", None, recovered)
 

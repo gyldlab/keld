@@ -488,6 +488,59 @@ def target_parity(root: Path, full_dir: Path, target_dir: Path):
     return result
 
 
+def verify_retained_fresh(root: Path, directory: Path, expected_commit: str):
+    """Reproduce retained ordinary evidence without claiming its origin."""
+    if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", expected_commit) is None:
+        raise ValueError("expected tested commit must be a full Git object ID")
+    directory = directory.resolve()
+
+    def snapshot():
+        if {path.name for path in directory.iterdir()} != {"qualification.json", "full", "target"}:
+            raise ValueError("unexpected retained comparison files")
+        for side in ("full", "target"):
+            leg = directory / side
+            if (not leg.is_dir() or leg.resolve() != leg
+                    or {path.name for path in leg.iterdir()}
+                    != {name.split("/", 1)[1] for name in FRESH_FILES if name.startswith(side + "/")}):
+                raise ValueError("unexpected retained comparison files")
+        files = {}
+        remaining = FRESH_LOG_LIMIT
+        for name in FRESH_FILES:
+            path = directory / name
+            if not path.is_file() or path.resolve() != path:
+                raise ValueError("retained comparison file missing: " + name)
+            with path.open("rb") as source:
+                raw = source.read(remaining + 1)
+            remaining -= len(raw)
+            if remaining < 0:
+                raise ValueError("retained comparison exceeds verification bound")
+            files[name] = raw
+        return files
+
+    before = snapshot()
+    for side in ("full", "target"):
+        receipt = outcomes._inventory_json(before[side + "/receipt.json"])
+        if outcomes._inventory_json(before[side + "/invocation.json"]) != receipt["invocation"]:
+            raise ValueError("retained invocation copy differs from receipt: " + side)
+    report = target_parity(root, directory / "full", directory / "target")
+    if report["candidate"]["commit"] != expected_commit:
+        raise ValueError("retained comparison differs from expected tested commit")
+    if "".join(native.json_record_chunks(report)).encode("utf-8") != before["qualification.json"]:
+        raise ValueError("retained comparison report differs from reproduced report")
+    if snapshot() != before:
+        raise ValueError("retained comparison changed during verification")
+    return {
+        "schema": SCHEMA, "role": "retained-fresh-verification",
+        "candidate": report["candidate"], "counts": report["counts"],
+        "scope": report["scope"], "comparison_reproduced": True,
+        "files": {name: {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+                  for name, raw in sorted(before.items())},
+        "required_check_authority": False, "reuse": {"admissible": False},
+        "limits": "Offline ordinary evidence verification only; provider execution origin, "
+                  "admission and authorization must be established separately.",
+    }
+
+
 def input_comparison(root: Path, earlier: Path, later: Path):
     """Compare recorded facts from two complete observations, never admit a result."""
     return _compare_observations(root, observation(root, earlier), observation(root, later))
@@ -606,6 +659,9 @@ def main():
     scope.add_argument("--lib", action="store_true")
     scope.add_argument("--test")
     recover.add_argument("--output", type=Path, required=True)
+    verify = modes.add_parser("verify-fresh", help="Reproduce and verify retained ordinary comparison files")
+    verify.add_argument("directory", type=Path)
+    verify.add_argument("--commit", required=True, help="Exact expected tested Git commit")
     args = parser.parse_args()
     root = Path.cwd().resolve()
     try:
@@ -616,7 +672,9 @@ def main():
             destination = recover_fresh_evidence(root, args.log, args.package, args.test, args.output)
             print(f"Recovered ordinary comparison files: {destination}", flush=True)
             return 0
-        if args.additional:
+        if args.mode == "verify-fresh":
+            result = verify_retained_fresh(root, args.directory, args.commit)
+        elif args.additional:
             if args.mode != "inputs":
                 raise ValueError("target comparison requires exactly two observations")
             result = input_sequence(root, [args.earlier, args.later, *args.additional])
