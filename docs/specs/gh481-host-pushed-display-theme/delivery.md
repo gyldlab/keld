@@ -109,8 +109,10 @@ GH446 final implementation integration is a dependent review, not a license for 
 
 ### Test D4: actual OS work areas
 
-- **Positive:** Paired pinned Electron 44.4.5 and KELD results agree for physical primary and negative-offset secondary workArea.
-- **Negative control:** Leave AppKit's bottom-left y-coordinate unchanged. The paired comparison fails.
+- **Positive:** On the same Mac, use a physical primary and negative-offset secondary with distinct observed scale factors.
+  Compare each display's reported scale factor and DIP workArea against its own paired Electron 44.4.5 result.
+- **Negative control:** Leave AppKit's bottom-left y-coordinate unchanged. The paired comparison fails. In a separate trial,
+  report the primary scale factor for the secondary display. The per-display comparison must fail.
 
 ### Test D5: effective appearance
 
