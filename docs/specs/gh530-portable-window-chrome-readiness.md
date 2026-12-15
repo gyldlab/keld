@@ -1,7 +1,11 @@
 # Spec: Windows and Linux window chrome and hidden readiness
-Status: draft
-Linear: GH-530 (#517) · Owner: @0monish (exact contract approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+- Status: draft
+- Tracker: GH-530
+- Owner: @0monish
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Program reference: GH-517. Exact contract approval is pending.
 Publication: grouped future implementation pack; documentation only, do not merge.
 
 ## 1. Goal & non-goals
@@ -39,73 +43,102 @@ native qualification before tiering.
 The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
 predecessor approval.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+### AC-1: Observe approved native chrome options
 
-Given the approved per-engine option table, when frame/titleBarStyle/titleBarOverlay are requested, then each supported
-combination produces its specified native state and unsupported combinations fail honestly before partial success.
+- **Given:** The approved per-engine option table.
+- **When:** The caller requests `frame`, `titleBarStyle` or `titleBarOverlay`.
+- **Then:** Each supported combination produces its specified native state. Unsupported combinations fail before partial success.
+- **Negative control:**
+  - **Single fault:** Accept every option into the JS mirror while leaving the decorated native window unchanged.
+  - **At-risk precondition:** Use an approved option combination that requires a native change.
+  - **Expected RED:** The native observer still reports the unchanged decorated window.
 
-Independent negative control: Accept every option into a JS mirror while retaining an unchanged decorated native window.
+### AC-2: Observe theme and geometry changes
 
-### AC2
+- **Given:** A qualified overlay and the original Zettlr theme update.
+- **When:** One or more approved overlay fields change: `color`, `symbolColor` or `height`.
+- **Then:** Each changed field produces its approved effects on visible controls and exposed geometry through the existing native owner. No changed field is silently ignored.
 
-Given a qualified overlay and the original Zettlr theme update, when color/symbolColor/height change, then visible controls
-and exposed geometry change through the existing native owner without silently ignoring a field.
+Where approved, test a window resize and a display-scale change separately. Keep the theme fixed. Choose a transition
+that changes the expected overlay geometry. Native, page CSS and app observations must match the expected geometry
+under the frozen mapping.
 
-Independent negative control: Update only stored option values or only background color while the symbol/geometry observer
-remains unchanged.
+- **Negative control:**
+  - **Single fault:** Update only stored option values or only background color in separate trials. In each transition trial, keep the old overlay geometry.
+  - **At-risk precondition:** Choose a supported change for which the native symbol or geometry observer must see a different result.
+  - **Expected RED:** The symbol or geometry observation remains unchanged. In each transition trial, the comparison with the expected result must fail.
 
-### AC3
+### AC-3: Target the correct native window
 
-Given native caption, resize and drag controls, when actual pointer/keyboard operations occur, then they target the correct
-Host window and preserve existing close veto, focus, maximize/restore and accessibility behavior.
+- **Given:** Native caption, resize and drag controls.
+- **When:** Actual pointer or keyboard operations occur.
+- **Then:** They target the correct Host window. They preserve existing close-veto, focus, maximize/restore and accessibility behavior.
+- **Negative control:**
+  - **Single fault:** Add a page hit region that swallows a close-veto route or reports drag success without moving the real window. Test these separately.
+  - **At-risk precondition:** Exercise the close-veto route or drag the live native window for the respective trial.
+  - **Expected RED:** The close-veto route is lost or the native window does not move despite reported drag success.
 
-Independent negative control: Add page hit regions that swallow a close-veto route or report drag success without moving the
-real window.
+### AC-4: Create without exposing a hidden window
 
-### AC4
+- **Given:** `show:false`.
+- **When:** The native window and engine controller are created.
+- **Then:** The window server or compositor observes no visible flash or activation before an explicit show.
+- **Negative control:**
+  - **Single fault:** Create visible, paint once and hide.
+  - **At-risk precondition:** Arm the window-server or compositor observer before creation.
+  - **Expected RED:** The observer detects the intermediate exposure.
 
-Given show:false, when the native window and engine controller are created, then the window server/compositor never observes
-a visible flash or activation before an explicit show.
+### AC-5: Suppress readiness with hidden painting disabled
 
-Independent negative control: Create visible, paint once and hide; an observer armed before creation must detect the
-intermediate exposure.
+- **Given:** `paintWhenInitiallyHidden:false`.
+- **When:** Loading completes.
+- **Then:** `ready-to-show` never fires for that window lifetime.
+- **Negative control:**
+  - **Single fault:** Emit readiness unconditionally from native load-finished.
+  - **At-risk precondition:** Let a window with hidden painting disabled finish loading.
+  - **Expected RED:** The listener observes a readiness event despite the disabled option.
 
-### AC5
+### AC-6: Emit readiness once and reveal the native window
 
-Given paintWhenInitiallyHidden:false, when loading completes, then ready-to-show never fires for that window lifetime.
+- **Given:** Default hidden painting, the owner-selected source and the actual Zettlr-style show listener.
+- **When:** A valid hidden readiness observation occurs.
+- **Then:** At most one `ready-to-show` event is emitted per Host window lifetime. The listener reveals that window.
+- **Negative control:**
+  - **Single fault:** In separate trials, reset the latch on navigation, use a false page callback, or change only the mirror without native visibility.
+  - **At-risk precondition:** Exercise the owner-selected source and the real show listener. Navigate without replacing the native window for the latch trial.
+  - **Expected RED:** The observer detects a repeated event, an event without a valid source observation, or no native reveal after the listener.
 
-Independent negative control: Emit readiness unconditionally from native load-finished.
+### AC-7: Ignore reporter events outside the current document
 
-### AC6
+- **Given:** A reporter event from a retired or foreign document.
+- **When:** The event is received.
+- **Then:** It cannot emit readiness, select another window or mint a new navigation identity.
+- **Negative control:**
+  - **Single fault:** Trust page-supplied window and generation fields instead of the existing native source binding.
+  - **At-risk precondition:** The reporter event comes from a retired or foreign document.
+  - **Expected RED:** The observer detects readiness, a different selected window or a new navigation identity from that event.
 
-Given default hidden painting and the owner-selected source, when a valid hidden readiness observation occurs, then at most
-one ready-to-show event is emitted per Host window lifetime and the actual Zettlr-style show listener reveals that window.
+### AC-8: Keep fallback evidence distinct from measured first paint
 
-Independent negative control: Reset the readiness latch on navigation, fake a callback in the page, or change only the mirror
-without native visibility.
+- **Given:** A selected load-finished or rendering-opportunity fallback.
+- **When:** Evidence is published.
+- **Then:** It records the exact timing divergence. It does not infer a composited-frame or benchmark first-paint PASS.
+- **Negative control:**
+  - **Single fault:** Label double `requestAnimationFrame` or load-finished as a measured composited frame in separate trials.
+  - **At-risk precondition:** Use fallback observations that contain no composited-frame measurement.
+  - **Expected RED:** The evidence check detects the mismatched source class.
 
-### AC7
+### AC-9: Qualify native lanes separately
 
-Given a reporter event from a retired or foreign document, when received, then it cannot emit readiness, select another
-window or mint a new navigation identity.
-
-Independent negative control: Trust page-supplied window/generation fields instead of the existing native source binding.
-
-### AC8
-
-Given a selected load-finished or rendering-opportunity fallback, when evidence is published, then the exact timing
-divergence is recorded; no composited-frame or benchmark first-paint PASS is inferred.
-
-Independent negative control: Label double requestAnimationFrame or load-finished as a measured composited frame.
-
-### AC9
-
-Given Windows, Linux X11 and Linux Wayland lanes, when support is declared, then each has its own actual native/compositor
-input and visibility receipts; an unavailable lane remains unqualified.
-
-Independent negative control: Copy a hosted X11 or macOS result into the Wayland/Windows cell.
+- **Given:** Windows, Linux X11 and Linux Wayland lanes.
+- **When:** Support is declared.
+- **Then:** Each lane has its own actual native or compositor input and visibility receipts. An unavailable lane remains unqualified.
+- **Negative control:**
+  - **Single fault:** Copy a hosted X11 or macOS result into a Wayland or Windows cell.
+  - **At-risk precondition:** The destination lane has no matching independent native receipt.
+  - **Expected RED:** The evidence check rejects the platform mismatch.
 
 ## 4. Design
 
@@ -168,30 +201,41 @@ native dependency or unsafe scope is authorized by this draft.
 This publication changes only `docs/specs/gh530-portable-window-chrome-readiness.md` and related grouped-PR/issue handoffs.
 Shared architecture, policy, generated contracts, implementations and other owners' documents are not edited.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+Keep the listed delivery order and independent review scopes. The draft and section 10 approval gates still apply.
+
+### T-1: Freeze the owner and per-engine option table
+
+- **Blocked by:** none
 
 - [ ] Resolve residual per-concern tracker ownership, current primary SDK/runtime semantics and GH395/GH394 mechanism/tier choices; freeze a per-engine option/readiness table with pending cells.
 
-### T2
+### T-2: Deliver one approved chrome slice
+
+- **Blocked by:** T-1
 
 - [ ] Implement a single approved chrome option slice through the existing native adapter and actual Zettlr caller, including native input/geometry and unsupported-combination controls.
 
-### T3
+### T-3: Deliver hidden creation and one-shot readiness
+
+- **Blocked by:** T-2
 
 - [ ] Implement hidden creation and the selected one-shot readiness source without flashes or fabricated paint, preserving the paintWhenInitiallyHidden:false arm and all lifecycle hooks.
 
-### T4
+### T-4: Qualify each native lane
+
+- **Blocked by:** T-2, T-3
 
 - [ ] Qualify Windows, X11 and Wayland independently across scale/theme/input and close/navigation/recovery, then publish supported/divergent/unqualified rows with exact receipts.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-AC1/2 compare original caller options and method results with independent native and page geometry observers. AC3 uses real
-pointer/keyboard action, a vetoing close listener and visible state changes. AC4 arms the window-server observer before
-construction. AC5/6 independently vary hidden-paint policy and explicit show while preserving the same page. AC7 holds an old
-reporter across navigation/destruction. AC8 distinguishes source classes. AC9 requires actual compositor/OS evidence; no fake
+AC-1 and AC-2 compare original caller options and method results with independent native and page geometry observers. Check
+native, page CSS and app overlay geometry after each approved resize or display-scale transition. AC-3 uses real
+pointer/keyboard action, a vetoing close listener and visible state changes. AC-4 arms the window-server observer before
+construction. AC-5 and AC-6 independently vary hidden-paint policy and explicit show while preserving the same page. AC-7 holds an old
+reporter across navigation/destruction. AC-8 distinguishes source classes. AC-9 requires actual compositor/OS evidence; no fake
 signal or cross-platform transfer is accepted.
 
 Each acceptance criterion has its own observable and negative control above. Documentation verification covers all ten
@@ -217,7 +261,9 @@ No steady-state polling is selected. Measure script injection and mutation costs
 hidden-readiness evidence is not a first-paint benchmark result. Bound reporter and callback state by existing native window
 lifetimes.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following questions block implementation.
 
 1. GH395 must approve the actual Windows/Linux chrome tier and exact field/geometry support after current native
 documentation and device evidence.
