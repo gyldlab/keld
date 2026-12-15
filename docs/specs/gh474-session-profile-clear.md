@@ -66,9 +66,9 @@ The first caller is Zettlr's main-window close handler. Keep path-selected store
 
 ### AC-4: Clear precisely the selected types
 
-- **Given:** A quiescent admitted store contains cookies, local storage, unselected IndexedDB data and a custom-scheme origin where supported.
-- **When:** Run Zettlr's three-name clear, then await its promise in the test harness.
-- **Then:** Selected cookies and local storage disappear. Unselected IndexedDB survives. shadercache has an explicit partial-compatibility row.
+- **Given:** Before each case, seed and verify fresh cookie, local storage and IndexedDB markers in a quiescent admitted store. Include a custom-scheme origin where supported.
+- **When:** For each of `clearStorageData` and `clearData`, test cookies alone, local storage alone and both together using the names in D-2. Run Zettlr's three-name clear separately. Await each promise in the test harness.
+- **Then:** Every selected marker disappears. Every unselected marker, including IndexedDB, remains unchanged. shadercache has an explicit partial-compatibility row.
 - **Negative control:**
   - **Single fault:** Implement selective clear with allWebsiteDataTypes.
   - **At-risk precondition:** Seed and verify the IndexedDB canary in the same store before clearing.
