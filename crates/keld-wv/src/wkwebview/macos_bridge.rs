@@ -1908,6 +1908,41 @@ mod compat_ingress_tests {
         r#"{"v":1,"kind":"call-finished","document":"0123456789abcdef0123456789abcdef","call":2}"#;
 
     #[test]
+    fn occupied_send_credit_refuses_exact_current_caller_without_fake_app_response() {
+        let document = "0123456789abcdef0123456789abcdef";
+        let script = local_send_refusal(document, 17, "native send credit occupied")
+            .expect("typed local refusal")
+            .expect("one current terminal script");
+        let encoded = script
+            .strip_prefix("globalThis.__keldAppNativeTerminal(")
+            .and_then(|value| value.strip_suffix(");"))
+            .expect("only the private terminal entry point");
+        let receipt: serde_json::Value =
+            serde_json::from_str(encoded).expect("valid private terminal");
+        assert_eq!(receipt["document"], document);
+        assert_eq!(receipt["message"], 17);
+        assert_eq!(receipt["kind"], "send-result");
+        assert_eq!(receipt["disposition"]["status"], "refused");
+        assert_eq!(receipt["disposition"]["code"], "KELD-WV-011");
+        assert_eq!(
+            receipt["disposition"]["message"],
+            "native send credit occupied"
+        );
+        assert_eq!(receipt["localBeforeEnqueue"], true);
+        assert!(!script.contains("mainResp"));
+        assert!(!script.contains("__keldAppNativeRefusal"));
+        let next = local_send_refusal(
+            document,
+            18,
+            "original send was not dispatched: renderer endpoint unavailable",
+        )
+        .expect("typed endpoint refusal")
+        .expect("next message remains separately addressed");
+        assert!(next.contains(r#""message":18"#));
+        assert!(!next.contains(r#""message":17"#));
+    }
+
+    #[test]
     fn typed_app_terminal_receipts_use_only_the_frame_gate() {
         let frame_checks = std::cell::Cell::new(0);
         for (input, consumed) in [(CONSUMED, true), (FINISHED, false)] {
@@ -3082,6 +3117,21 @@ fn compat_send_terminal_script(
     Ok(format!("globalThis.__keldAppNativeTerminal({json});"))
 }
 
+// A refused authenticated Send owns no Core request or pending native slot.
+// Settle only its current document/message copy, not the original app's
+// response map or any already-accepted Send. A later valid Send keeps its turn.
+fn local_send_refusal(
+    document: &str,
+    message: u32,
+    reason: &'static str,
+) -> Result<Option<String>, WvError> {
+    let disposition = crate::wv_link::WvTerminalDisposition::Refused {
+        code: String::from("KELD-WV-011"),
+        message: String::from(reason),
+    };
+    compat_send_terminal_script(document, message, &disposition, true).map(Some)
+}
+
 fn send_compat_message(
     handler: &KeldScriptMessageHandler,
     app: &SharedAppState,
@@ -3128,7 +3178,10 @@ fn send_compat_message(
         })
         .ok_or_else(|| bridge_error("app send lacks its current original-function admission"))?;
     if state.pending_send.is_some() {
-        return Err(bridge_error("native send credit occupied"));
+        // This current caller failed before enqueue. The previously admitted
+        // Send keeps its exact pending credit; the refusal settles only this
+        // caller's copied callbacks in the authenticated document.
+        return local_send_refusal(document, message.get(), "native send credit occupied");
     }
     let lease = active.lease.clone();
     let mut request = request_for_lease(
@@ -3145,13 +3198,11 @@ fn send_compat_message(
         // No request reached Core. Return the private local refusal on the
         // same authenticated document, without taking a pending send slot.
         // The existing call completion owns separate preflight retirement.
-        let disposition = crate::wv_link::WvTerminalDisposition::Refused {
-            code: String::from("KELD-WV-011"),
-            message: String::from(
-                "original send was not dispatched: renderer endpoint unavailable",
-            ),
-        };
-        return compat_send_terminal_script(document, message.get(), &disposition, true).map(Some);
+        return local_send_refusal(
+            document,
+            message.get(),
+            "original send was not dispatched: renderer endpoint unavailable",
+        );
     }
     state.pending_send = Some(PendingAppSend {
         id: message.get(),
