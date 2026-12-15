@@ -27,6 +27,7 @@ waiver, a historical-secret decision, or an accepted signed application. The sep
 | [inventory-b.md](inventory-b.md) | 7. Historical path allocation, second part | Reviewing historical rows 226–451 |
 | [current-a.md](current-a.md) | 7. Published staging path census, first part | Reviewing current paths 1–240 |
 | [current-b.md](current-b.md) | 7. Published staging path census, second part | Reviewing current paths 241–481 |
+| [current-authority.md](current-authority.md) | 7. Trusted-base protected-input inventory | Reviewing current protected CI paths |
 | [disposition.md](disposition.md) | 9. Perf impact; 10. Blockers | Recording review disposition |
 
 ## Current blockers
