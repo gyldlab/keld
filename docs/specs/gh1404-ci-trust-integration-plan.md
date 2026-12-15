@@ -267,10 +267,11 @@ The actual final required checks and review decisions remain authoritative.
 The current published staging head is
 [`fd48cb38e7a4cc4de77ca591f901180084a8947c`](https://github.com/gyldlab/keld/commit/fd48cb38e7a4cc4de77ca591f901180084a8947c).
 The previous `906e05cabe` qualification checkpoint is historical and remains
-attributed to its original revision. The complete current path census is
+attributed to its original revision. The historical path census is
 [recorded by #1483](https://github.com/gyldlab/keld/pull/1483)
-at `dd29c041341aec957fcb0109a61bef6ac3e5a7fe` with its pending
-follow-up current-head annotation.
+at `dd29c041341aec957fcb0109a61bef6ac3e5a7fe` for `906e05cabe`.
+The follow-up annotation for the current `fd48cb38` head was published
+at [`768b16ef15e29577919478e17c0d0c9f1873f8c8`](https://github.com/gyldlab/keld/commit/768b16ef15e29577919478e17c0d0c9f1873f8c8).
 
 The staging change since `906e05cabe` is confined to three Core test
 files. Focused dialog-custody and publication tests passed 17/17 and
