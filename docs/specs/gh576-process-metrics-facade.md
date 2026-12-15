@@ -189,6 +189,9 @@ Use injected independent numeric samples for exact unit/math controls and a boun
 qualification. Do not assert exact live memory or CPU numbers. Test 0, 1023, 1024, 5 GiB and invalid ranges, plus simultaneous
 calls to the separate app-metrics API.
 
+For a qualified Linux AC-5 mapping, use a fixture sample with distinct expected KiB values for `free` and `available`.
+Verify each field against its own expected value. Copying `free` into `available` must fail even when all keys are present.
+
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
 belongs to the exact published head; a documentation-only green run does not prove platform behavior.
