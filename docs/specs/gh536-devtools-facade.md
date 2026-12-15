@@ -41,10 +41,10 @@ Run alternative negative faults independently.
 
 ### AC-1: Observe inspector opening
 
-- **Given:** a qualified keld dev window
+- **Given:** a qualified keld dev window with its inspector closed
 - **When:** openDevTools is called
 - **Then:** the actual inspector opens and isDevToolsOpened becomes true only from the approved
-  native observation.
+  native observation. One corresponding `devtools-opened` event is emitted for that native opening.
 - **Negative control:**
   - **Single fault:** Set the mirror true immediately after the Open command returns.
   - **At-risk precondition:** The Open command returns before the observer can confirm native
@@ -188,6 +188,8 @@ preserve pending-fail/unknown status until the actual implementing commit passes
 
 Observe the actual native inspector and user close action; a mocked command counter cannot prove open state. Exercise every entry
 point in a release binary. Record OS/API availability, view lifetime and native callback teardown.
+
+For AC-1, subscribe before calling openDevTools. Verify one `devtools-opened` event for the actual native opening.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
