@@ -261,6 +261,27 @@ These are evidence updates only. No independent owner decision, protected
 admission, final merge authorization, or production signing is established.
 The actual final required checks and review decisions remain authoritative.
 
+### Current staging checks and source-diff checkpoint (2026-12-15)
+
+The current published staging head is
+[`fd48cb38e7a4cc4de77ca591f901180084a8947c`](https://github.com/gyldlab/keld/commit/fd48cb38e7a4cc4de77ca591f901180084a8947c).
+The previous `906e05cabe` qualification checkpoint is historical and remains
+attributed to its original revision. The complete current path census is
+[recorded by #1483](https://github.com/gyldlab/keld/pull/1483)
+at `dd29c041341aec957fcb0109a61bef6ac3e5a7fe` with its pending
+follow-up current-head annotation.
+
+The staging change since `906e05cabe` is confined to three Core test
+files. Focused dialog-custody and publication tests passed 17/17 and
+warning-denied Clippy passed. The new CodeQL result
+[reports zero new alerts](https://github.com/gyldlab/keld/runs/152117110168).
+Hosted Windows and Ubuntu Rust tests, both platform TypeScript suites, and
+CODEOWNERS/templates passed. These results do **not** authorize treating
+the previous 33 historical test-fixture annotations as approved security
+dispositions, and do not establish signed-release or application-level Send
+acceptance. Provenance and VeriSentry are still blocked. The independent
+maintainer/security and original-app review requests remain open.
+
 ### Historical review and evidence obligations
 
 
