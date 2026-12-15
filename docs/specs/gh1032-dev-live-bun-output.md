@@ -1,7 +1,11 @@
 # Spec: Bounded live Bun output in the dev terminal
-Status: draft
-Linear: GH-1032 (#517) · Owner: @0monish (exact contract approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+- Status: draft
+- Tracker: GH-1032
+- Owner: @0monish
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Program reference: GH-517. Exact contract approval is pending.
 Publication: grouped future implementation pack; documentation only, do not merge.
 
 ## 1. Goal & non-goals
@@ -34,77 +38,108 @@ on macOS. This drafting session did not qualify an OS terminal-write adapter.
 The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
 predecessor approval.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+### AC-1: Show live output before Quit
 
-Given shipping keld dev and a post-Ready fixture parked before Quit, when it emits unique stdout/stderr markers, then both
-appear at the selected terminal sink before Quit and within the issue's one-second deadline.
+- **Given:** Shipping keld dev and a post-Ready fixture parked before Quit.
+- **When:** It emits unique stdout/stderr markers.
+- **Then:** Both appear at the selected terminal sink before Quit and within the issue's one-second deadline.
+- **Negative control:**
+  - **Single fault:** Disable only the live sink.
+  - **At-risk precondition:** Use the same post-Ready fixture parked before Quit and retain the existing capture path.
+  - **Expected RED:** Capture retains the markers, but pre-Quit terminal visibility fails.
 
-Independent negative control: Disable only the live sink; the same current capture path must retain the markers but fail
-pre-Quit terminal visibility.
+### AC-2: Show the exiting generation's stderr tail
 
-### AC2
+- **Given:** Same-window recovery.
+- **When:** Generation one writes a unique stderr tail and exits.
+- **Then:** That tail is visible before successor Ready or within one second of the first exit.
+- **Negative control:**
+  - **Single fault:** Forward only at final supervision outcome.
+  - **At-risk precondition:** Observe same-window recovery after the first generation emits the unique stderr tail.
+  - **Expected RED:** The pre-successor or exit-time observation fails.
 
-Given same-window recovery, when generation one writes a unique stderr tail and exits, then that tail is visible before
-successor Ready or within one second of the first exit.
+### AC-3: Observe the selected platform stream routes
 
-Independent negative control: Forward only at final supervision outcome; the pre-successor/exit-time observation must fail.
+- **Given:** Linux/Windows or macOS.
+- **When:** Separate stream markers are emitted.
+- **Then:** Linux/Windows map stdout to stdout and stderr to stderr, while macOS maps both to stderr and emits no Bun
+  bytes into guardian stdout.
+- **Negative control:**
+  - **Single fault:** Route one macOS Bun marker through stdout.
+  - **At-risk precondition:** Run the macOS mapping arm with distinct stdout and stderr markers.
+  - **Expected RED:** The independent control-channel byte reader detects the misrouted marker.
 
-### AC3
+### AC-4: Keep shutdown bounded when terminal output stalls
 
-Given Linux/Windows or macOS, when separate stream markers are emitted, then Linux/Windows map stdout to stdout and stderr to
-stderr, while macOS maps both to stderr and emits no Bun bytes into guardian stdout.
+- **Given:** An undrained or closed terminal pipe.
+- **When:** The child floods output and Quit is requested.
+- **Then:** The sink disables or drops promptly, capture still drains/retains under existing bounds and all existing
+  shutdown tests pass unchanged.
+- **Negative control:**
+  - **Single fault:** Use a blocking write or final blocking drop-summary print. Exercise the alternatives separately.
+  - **At-risk precondition:** Flood output in the controlled subprocess until the open terminal pipe is full. Keep it
+    undrained, then request Quit.
+  - **Expected RED:** The controlled subprocess fails bounded shutdown.
 
-Independent negative control: Route one macOS Bun marker through stdout; the independent control-channel byte reader must
-detect it.
+### AC-5: Preserve the existing retention contract
 
-### AC4
+- **Given:** Output exceeding retention and compaction boundaries across generations.
+- **When:** Capture is inspected.
+- **Then:** The original retention constants, stderr-tail selection and elision meaning remain unchanged.
+- **Negative control:**
+  - **Single fault:** Change capture capacity or skip capture when terminal delivery fails. Exercise the alternatives
+    separately.
+  - **At-risk precondition:** Inspect capture across the existing retention and compaction boundaries, including the
+    terminal-failure arm.
+  - **Expected RED:** The existing retention tests fail without editing their expectations.
 
-Given an undrained or closed terminal pipe, when the child floods output and Quit is requested, then the sink disables or
-drops promptly, capture still drains/retains under existing bounds and all existing shutdown tests pass unchanged.
+### AC-6: Account accurately for a partial sink write
 
-Independent negative control: Use a blocking write or final blocking drop-summary print; the controlled full-pipe subprocess
-must fail bounded shutdown.
+- **Given:** A partial sink write followed by refusal.
+- **When:** Bytes are accounted.
+- **Then:** Delivered prefix and undelivered remainder are counted without duplicating output or treating the
+  unattempted remainder as delivered.
+- **Negative control:**
+  - **Single fault:** Retry the whole chunk after a partial write or count requested length as completed. Exercise the
+    alternatives separately.
+  - **At-risk precondition:** Observe a partial sink write followed by refusal.
+  - **Expected RED:** Terminal output is duplicated or counts incorrectly include the undelivered remainder.
 
-### AC5
+### AC-7: Keep terminal text separate from readiness
 
-Given output exceeding retention and compaction boundaries across generations, when capture is inspected, then the original
-retention constants, stderr-tail selection and elision meaning remain unchanged.
+- **Given:** Stdout text resembling a readiness marker but no authenticated HELLO.
+- **When:** Startup runs.
+- **Then:** It still fails with the existing startup contract.
+- **Negative control:**
+  - **Single fault:** Use log contents to admit Ready.
+  - **At-risk precondition:** Use the existing no-HELLO fixture that emits a readiness-like marker.
+  - **Expected RED:** The fixture exposes false admission instead of the existing startup failure.
 
-Independent negative control: Change capture capacity or skip capture when terminal delivery fails; the existing retention
-tests must fail without editing their expectations.
+### AC-8: Keep cleanup with the existing lifecycle owner
 
-### AC6
+- **Given:** CLI death, Host-only death, inherited pipe writers and ordered Quit.
+- **When:** The existing lifecycle owner retires the session.
+- **Then:** No added thread/process survives and the native stage census returns to baseline.
+- **Negative control:**
+  - **Single fault:** Detach a live sink worker or wait for descendant-held EOF rather than the existing retirement
+    boundary. Exercise the alternatives separately.
+  - **At-risk precondition:** The existing lifecycle owner retires the session in the corresponding cleanup arm.
+  - **Expected RED:** The native stage census does not return to baseline or retirement misses its existing boundary.
 
-Given a partial sink write followed by refusal, when bytes are accounted, then delivered prefix and undelivered remainder are
-counted without duplicating output or treating the unattempted remainder as delivered.
+### AC-9: Keep live and completion output distinct
 
-Independent negative control: Retry the whole chunk after a partial write or count requested length as completed.
-
-### AC7
-
-Given stdout text resembling a readiness marker but no authenticated HELLO, when startup runs, then it still fails with the
-existing startup contract.
-
-Independent negative control: Use log contents to admit Ready; the no-HELLO fixture must expose the false admission.
-
-### AC8
-
-Given CLI death, Host-only death, inherited pipe writers and ordered Quit, when the existing lifecycle owner retires the
-session, then no added thread/process survives and the native stage census returns to baseline.
-
-Independent negative control: Detach a live sink worker or wait for descendant-held EOF rather than the existing retirement
-boundary.
-
-### AC9
-
-Given a healthy terminal and later session completion, when terminal output is reviewed, then live-delivered bytes are not
-blindly emitted a second time; retained transcript/crash reporting remains separately available and any dropped-byte notice
-is bounded best effort.
-
-Independent negative control: Replay the complete retained transcript after already delivering every byte live, or block
-completion to force a notice into a closed pipe.
+- **Given:** A healthy terminal and later session completion.
+- **When:** Terminal output is reviewed.
+- **Then:** Live-delivered bytes are not blindly emitted a second time; retained transcript/crash reporting remains
+  separately available and any dropped-byte notice is bounded best effort.
+- **Negative control:**
+  - **Single fault:** Replay the complete retained transcript after already delivering every byte live, or block
+    completion to force a notice into a closed pipe. Exercise the alternatives separately.
+  - **At-risk precondition:** Observe the live-delivered markers or close the terminal in the respective completion
+    arm.
+  - **Expected RED:** Live markers occur twice or completion stops being bounded.
 
 ## 4. Design
 
@@ -168,30 +203,43 @@ Existing unsafe allowances do not authorize new terminal operations.
 This publication changes only `docs/specs/gh1032-dev-live-bun-output.md` and related grouped-PR/issue handoffs. Shared
 architecture, policy, generated contracts, implementations and other owners' documents are not edited.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+Keep the listed delivery order and independent review scopes. The draft and section 10 approval gates still apply.
+
+### T-1: Qualify and approve the bounded output adapter
+
+- **Blocked by:** none
 
 - [ ] Qualify one finite try-write adapter per actual OS/sink kind, freeze its bounded failure behavior and terminal-completion policy, and obtain exact-content/runtime approval; preserve unsupported lanes as blockers.
 
-### T2
+### T-2: Connect the live sink to the existing capture owner
+
+- **Blocked by:** T-1
 
 - [ ] Wire the optional sink into existing capture readers and terminal owners, with current-tree pre-Quit failure and full-pipe/partial-write controls; keep retention tests unchanged.
 
-### T3
+### T-3: Qualify output and cleanup on each real platform
+
+- **Blocked by:** T-2
 
 - [ ] Run shipping dev and recovery fixtures plus unchanged lifecycle/host-death/stage-cleanup tests on each real OS, then exercise one human interval-log/Ctrl+C run per lane.
 
-### T4
+### T-4: Update the owning docs only after qualification
+
+- **Blocked by:** T-3
 
 - [ ] Update the owning architecture/README behavior and generated documentation only with actual implemented mapping and receipts; coordinate GH1033 prose ownership.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-AC1–3 use real shipping keld dev, unique non-ready markers, a controller that reads both terminal pipes and explicit
-park/recovery barriers. AC4/6 deliberately stop draining, close or inject partial sink completion in isolated subprocesses.
-AC5 reuses unedited retention tests at zero, exact bound, bound+1 and multi-generation cases. AC7 preserves the no-HELLO
-control. AC8 reuses native cleanup and inherited-writer fixtures. AC9 counts exact marker occurrences and verifies bounded
+AC-1 through AC-3 use real shipping keld dev, unique non-ready markers, a controller that reads both terminal pipes and explicit
+park/recovery barriers. For each source, use two distinct markers observed in separate capture chunks. Compare each source's
+capture order with terminal readback. Do not use terminal arrival to release the second marker. A reversed pair must fail
+even when routing and counts match. Do not assert cross-source order.
+AC-4 and AC-6 deliberately stop draining, close or inject partial sink completion in isolated subprocesses.
+AC-5 reuses unedited retention tests at zero, exact bound, bound+1 and multi-generation cases. AC-7 preserves the no-HELLO
+control. AC-8 reuses native cleanup and inherited-writer fixtures. AC-9 counts exact marker occurrences and verifies bounded
 completion with the terminal closed. None of these native tests ran in this session.
 
 Each acceptance criterion has its own observable and negative control above. Documentation verification covers all ten
@@ -217,7 +265,9 @@ Offer at most one bounded attempt per captured chunk, no second retained byte qu
 syscall/copy cost and shutdown latency on the actual adapter before an implementation claim. Existing capture bounds remain
 independent of output throughput.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following questions block implementation.
 
 1. Qualify the real nonblocking adapter for every OS/sink kind, especially Windows inherited handles, within the adopted
 no-new-thread/process constraint.

@@ -1,7 +1,11 @@
 # Spec: Bounded renderer request liveness and fair admission
-Status: draft
-Linear: GH-1097 (#517) · Owner: @0monish (exact contract approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+- Status: draft
+- Tracker: GH-1097
+- Owner: @0monish
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Program reference: GH-517. Exact contract approval is pending.
 Publication: grouped future implementation pack; documentation only, do not merge.
 
 ## 1. Goal & non-goals
@@ -34,86 +38,125 @@ proposed WV-012/WV-013 meanings are not inferred to be shipping from the presenc
 The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
 predecessor approval.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+### AC-1: Settle a held request by its bounded deadline
 
-Given a runnable live document and a Bun handler held after entry, when its Host deadline expires, then exactly one
-unknown-outcome terminal reaches the page within the approved deadline plus qualified native-delivery bound.
+- **Given:** A runnable live document and a Bun handler held after entry.
+- **When:** Its Host deadline expires.
+- **Then:** Exactly one unknown-outcome terminal reaches the page within the approved deadline plus qualified
+  native-delivery bound.
+- **Negative control:**
+  - **Single fault:** Disable the deadline while keeping the same held handler and observer.
+  - **At-risk precondition:** Keep the handler held after entry in a live runnable document.
+  - **Expected RED:** The original pending call remains visible past the bound.
 
-Independent negative control: Disable the deadline while keeping the same held handler and observer; the original pending
-call must remain visible and fail the bound.
+### AC-2: Keep an unrelated window eligible for service
 
-### AC2
+- **Given:** One hung call from window A and an admitted request from B.
+- **When:** The fair dispatcher runs.
+- **Then:** B obtains service or a truthful bounded pre-dispatch refusal under the frozen policy; A cannot
+  indefinitely own the dispatcher.
+- **Negative control:**
+  - **Single fault:** Keep today's blocking receive loop or let A reinsert ahead of all other documents. Exercise the
+    alternatives separately.
+  - **At-risk precondition:** A holds one call while B has an admitted request under the same frozen policy.
+  - **Expected RED:** B's independent admission and terminal census fails.
 
-Given one hung call from window A and an admitted request from B, when the fair dispatcher runs, then B obtains service or a
-truthful bounded pre-dispatch refusal under the frozen policy; A cannot indefinitely own the dispatcher.
+### AC-3: Keep an attempted dispatch outcome unknown
 
-Independent negative control: Keep today's blocking receive loop or let A reinsert ahead of all other documents; B's
-independent admission/terminal census must fail.
+- **Given:** The Host attempted a CALL write.
+- **When:** Timeout, navigation or link loss wins the terminal race.
+- **Then:** The result is GH1095's unknown class and the handler execution count for that logical action is at most
+  one across generations.
+- **Negative control:**
+  - **Single fault:** Record the dispatch-attempt bit only after a fully successful write, classify a partial-write
+    failure as definitely-not-dispatched, or replay the request on a successor. Exercise each fault separately.
+  - **At-risk precondition:** Exercise the attempted dispatch and the corresponding terminal race.
+  - **Expected RED:** The wrong outcome class or repeated handler entry fails the independent check.
 
-### AC3
+### AC-4: Prove a queued expiry occurred before dispatch
 
-Given the Host attempted a CALL write, when timeout, navigation or link loss wins the terminal race, then the result is
-GH1095's unknown class and the handler execution count for that logical action is at most one across generations.
+- **Given:** A request expires while still queued before any write attempt.
+- **When:** Refused.
+- **Then:** Its classification reflects that proof and no Bun handler ran.
+- **Negative control:**
+  - **Single fault:** Dispatch a deadline-expired queue item after sending its pre-dispatch refusal.
+  - **At-risk precondition:** The queued request expired before any write attempt.
+  - **Expected RED:** The independent Bun handler census detects the forbidden execution.
 
-Independent negative control: Record the dispatch-attempt bit only after a fully successful write, classify a partial-write
-failure as definitely-not-dispatched, or replay the request on a successor.
+### AC-5: Select the correct terminal exactly once
 
-### AC4
+- **Given:** A valid reply and a deadline.
+- **When:** Exercise both strictly ordered Host observations under the frozen timing policy.
+- **Then:** The Host settles the caller exactly once. A valid reply observed before expiry produces the reply
+  terminal. If expiry comes first, the deadline terminal wins. The losing event cannot overwrite the result or release
+  a reservation twice.
+- **Negative control:**
+  - **Single fault:** Select the deadline terminal despite an on-time valid reply.
+  - **At-risk precondition:** Observe the valid reply before the Host deadline under the frozen timing policy.
+  - **Expected RED:** The expected-terminal assertion must fail even if settlement count is one.
 
-Given a request expires while still queued before any write attempt, when refused, then its classification reflects that
-proof and no Bun handler ran.
+In a separate trial, use unsynchronized timeout/reply completion paths; assert duplicate settlements or negative capacity.
 
-Independent negative control: Dispatch a deadline-expired queue item after sending its pre-dispatch refusal; the independent
-Bun handler census must detect the forbidden execution.
+### AC-6: Keep late replies with their original request
 
-### AC5
+- **Given:** A late reply after retirement, a reused page request number, navigation or a new Bun generation.
+- **When:** Delivery is attempted.
+- **Then:** No result reaches the wrong document or newer request.
+- **Negative control:**
+  - **Single fault:** Match only page-local request id or numeric PID and omit Host generation/correlation/document
+    lifetime. Exercise the alternatives separately.
+  - **At-risk precondition:** Attempt delivery for a late reply after its original request or document is no longer
+    current.
+  - **Expected RED:** A result reaches the wrong document or newer request.
 
-Given reply and deadline are released in either order, when they race, then one terminal latch wins and the other cannot
-overwrite it or release a reservation twice.
+### AC-7: Keep physical work charged after caller timeout
 
-Independent negative control: Use separate unsynchronized timeout/reply completion paths; assert duplicate settlements or
-negative capacity.
+- **Given:** A timeout whose handler may still be running.
+- **When:** Caller state is retired.
+- **Then:** Physical in-flight capacity remains accounted until a reply or confirmed generation retirement; repeated
+  timeouts cannot grow retained work without bound.
+- **Negative control:**
+  - **Single fault:** Release all capacity on Promise rejection while the native/Bun work remains live.
+  - **At-risk precondition:** Repeat timeouts while the physical work remains live.
+  - **Expected RED:** The independent retained-work census exceeds the approved bound.
 
-### AC6
+### AC-8: Keep retirement with the existing owner
 
-Given a late reply after retirement, a reused page request number, navigation or a new Bun generation, when delivery is
-attempted, then no result reaches the wrong document or newer request.
+- **Given:** The selected terminal-retirement policy.
+- **When:** A stuck generation cannot release bounded work.
+- **Then:** The existing supervisor/recovery owner performs bounded retirement or a documented terminal failure; no ad
+  hoc signal or successor replay is used.
+- **Negative control:**
+  - **Single fault:** Clear correlation state and start new work without native/link retirement evidence, or kill a
+    PID outside the retained owner. Exercise the alternatives separately.
+  - **At-risk precondition:** Exercise the selected policy while a stuck generation cannot release bounded work.
+  - **Expected RED:** New work starts without the required retirement evidence, or retirement occurs outside the
+    retained owner.
 
-Independent negative control: Match only page-local request id or numeric PID and omit Host generation/correlation/document
-lifetime.
+### AC-9: Separate Host timing from page observation
 
-### AC7
+- **Given:** A temporarily non-runnable page event loop.
+- **When:** The Host deadline passes.
+- **Then:** Host terminal timing and delayed page observation are reported separately; no fabricated page-settled
+  timestamp is accepted.
+- **Negative control:**
+  - **Single fault:** Use the Host timeout timestamp as if the JavaScript Promise callback had actually run.
+  - **At-risk precondition:** The page event loop is temporarily non-runnable when the Host deadline passes.
+  - **Expected RED:** Host terminal timing is reported as the actual page observation even though the callback has not
+    run.
 
-Given a timeout whose handler may still be running, when caller state is retired, then physical in-flight capacity remains
-accounted until a reply or confirmed generation retirement; repeated timeouts cannot grow retained work without bound.
+### AC-10: Qualify each hosted macOS arm
 
-Independent negative control: Release all capacity on Promise rejection while the native/Bun work remains live, then repeat
-until the independent retained-work census exceeds the approved bound.
-
-### AC8
-
-Given the selected terminal-retirement policy, when a stuck generation cannot release bounded work, then the existing
-supervisor/recovery owner performs bounded retirement or a documented terminal failure; no ad hoc signal or successor replay
-is used.
-
-Independent negative control: Clear correlation state and start new work without native/link retirement evidence, or kill a
-PID outside the retained owner.
-
-### AC9
-
-Given a temporarily non-runnable page event loop, when the Host deadline passes, then Host terminal timing and delayed page
-observation are reported separately; no fabricated page-settled timestamp is accepted.
-
-Independent negative control: Use the Host timeout timestamp as if the JavaScript Promise callback had actually run.
-
-### AC10
-
-Given each qualified macOS hosted arm, when published, then at least ten real runs print handler count, terminal count,
-native document identity and capacity/retirement observations, with separate negative mutations.
-
-Independent negative control: Publish a model-only or mock-host result as native liveness qualification.
+- **Given:** Each qualified macOS hosted arm.
+- **When:** Published.
+- **Then:** At least ten real runs print handler count, terminal count, native document identity and
+  capacity/retirement observations, with separate negative mutations.
+- **Negative control:**
+  - **Single fault:** Publish a model-only or mock-host result as native liveness qualification.
+  - **At-risk precondition:** The arm under review requires real hosted macOS observations.
+  - **Expected RED:** The evidence check cannot establish the required real native runs.
 
 ## 4. Design
 
@@ -188,31 +231,42 @@ renderer-minted identity, arbitrary process kill, broader permission or wire can
 This publication changes only `docs/specs/gh1097-renderer-request-liveness.md` and related grouped-PR/issue handoffs. Shared
 architecture, policy, generated contracts, implementations and other owners' documents are not edited.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+Keep the listed delivery order and independent review scopes. The draft and section 10 approval gates still apply.
+
+### T-1: Freeze the existing joint ownership and policies
+
+- **Blocked by:** none
 
 - [ ] Resolve GH546 tracker/authority and freeze the joint finite capacity/fairness contract, deadline policy, native-delivery assumptions and generation-retirement choice; preserve GH1095 r2 exact approval.
 
-### T2
+### T-2: Deliver one Host request terminal owner
+
+- **Blocked by:** T-1
 
 - [ ] Add independent current-tree failure fixtures, then implement one Host request terminal owner with deadline-versus-reply races, dispatch-proof classification and bounded correlation retention.
 
-### T3
+### T-3: Integrate fair dispatch and existing retirement
+
+- **Blocked by:** T-2
 
 - [ ] Integrate fair dispatch and existing generation retirement with independent caller/physical-work accounting, navigation and healthy follow-up controls.
 
-### T4
+### T-4: Qualify the real hosted macOS arms
+
+- **Blocked by:** T-3
 
 - [ ] Run ten-or-more real hosted macOS repetitions per arm, publish raw censuses and negative mutations, and qualify any later engine separately.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-AC1/5 use a trusted controllable Host clock and explicit entered/reply/release barriers, plus a real elapsed hosted bound.
-AC2 holds A while B proceeds or receives its specifically documented bounded refusal; all-B-busy forever cannot pass. AC3/4
-count actual handler entry and irreversible sentinel effects independently of error text. AC6 releases old replies into a
-newly created document with reused page ids. AC7/8 observe both live work and retirement, not just pending Promise count. AC9
-deliberately blocks page execution. AC10 carries real native receipts; no hosted tests ran here.
+AC-1 and AC-5 use a trusted controllable Host clock and explicit entered/reply/release barriers, plus a real elapsed hosted bound.
+For the two race arms, prove the order of Host observation and expiry. Assert the expected terminal as well as its count.
+AC-2 holds A while B proceeds or receives its specifically documented bounded refusal; all-B-busy forever cannot pass. AC-3 and AC-4
+count actual handler entry and irreversible sentinel effects independently of error text. AC-6 releases old replies into a
+newly created document with reused page ids. AC-7 and AC-8 observe both live work and retirement, not just pending Promise count. AC-9
+deliberately blocks page execution. AC-10 carries real native receipts; no hosted tests ran here.
 
 Each acceptance criterion has its own observable and negative control above. Documentation verification covers all ten
 sections, source-versus-proposal wording, file limits and exact GitHub readback. GitHub CI belongs to the exact published
@@ -238,7 +292,9 @@ Bound admission queue, active calls and retired-but-live reservations using the 
 deadline structure owned by the current dispatcher, not a thread/timer per request. Measure total retained work and fairness
 latency under a hung handler; no measured guarantee is asserted.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following questions block implementation.
 
 1. Resolve GH546's authority/tracker conflict and approve the single shared finite credit/fairness policy before
 queue/concurrency changes.
