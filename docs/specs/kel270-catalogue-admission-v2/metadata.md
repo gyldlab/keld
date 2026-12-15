@@ -178,7 +178,7 @@ On restart, the current record determines the accepted generation. A valid unref
 Native qualification must prove each claimed crash and power-loss behavior. Source inspection alone does not prove durable replacement.
 
 Before **any** ordinary metadata mutation, the owner MUST inspect the
-fixed D-68 pending-operation pointer under the repository lease. A
+D-68 pointer and required journal census under the repository lease. A
 matching pointer delegates only to its recorded owner; ordinary refresh
 MUST refuse. A protected `current` record at sequence N is authoritative.
 An existing `generations/<N+1>.json` cannot be overwritten with different
@@ -258,6 +258,7 @@ Before N+1 (including D-65), hold the exclusive lease; authenticate N, the estab
 Genesis (N=1): require null previous digest and generation bytes matching current and the anchor's initial digest; no generation 0.
 For N>1 authenticate N-1 against N's previous digest. Missing or mismatched history halts; never re-enroll.
 Refuse any fourth generation, D-68 pointer, foreign intent, prepared N+1 or foreign file; no deletion.
+Initial admission restart follows D-64/D-68 terminal cleanup before ordinary refresh. Do not waive this pointer rule.
 At N>=3 retire a present N-2 first. For new retirement authenticate N-2; prove it is not current,
 predecessor, pending or held by active LKG recovery or another live owner. Live holds block deletion;
 historical digests alone do not (D-88, [integration](integration.md)).
@@ -279,7 +280,7 @@ Only then may ordinary publication or D-65 prepare N+1. Resume a retained intent
 before accepting any new root or role. An ambiguous record or reference halts.
 The three slots change from N-2/N-1/N to N-1/N/prepared N+1. Retire before each advancing root and before D-65's manual journal or D-68 pointer.
 
-For D-65 manual recovery only, a verified expired `prepared` journal,
+For D-65 object retirement only, a verified expired `prepared` journal,
 matching D-68 pending pointer, protected old `current` and terminal
 readback-verified `aborted` phase are required. The protected journal
 MUST predate all preparation writes and bind the complete expected exclusive

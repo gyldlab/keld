@@ -8,7 +8,7 @@ Owns: Definition and native evidence, performance limits, and open release or ap
 ### E-1: Definition-only vectors
 
 - **Run:** `python3 -B docs/engineering/evidence/kel270-catalogue-admission-v2/verify_identity_vectors.py --check`.
-- **n:** 94 definition checks. The exact output digest is in the compact review receipt.
+- **n:** 100 definition checks. The exact output digest is in the compact review receipt.
 - **Environment:** Python 3.10 or newer with test-only `cryptography`.
   Local qualification used 46.0.5. The B-82 candidate workflow pins 50.0.2
   and verifies its wheel hashes. Its hosted run is evidence, not trusted-base
@@ -85,7 +85,7 @@ All rows below are NOT_RUN. Source inspection is not native test evidence. Each 
 | Managed discovery | Present valid managed provenance with valid direct candidate | Zero feed requests and no direct-writer handle |
 | Release-channel eligibility (D-89) | Inject a same-policy sibling, another channel or incomplete census | No new authority or protected publication; retained state and fences unchanged |
 | Established loss | Remove generation while retaining anchor | CorruptOrMissing, no embedded-root bootstrap |
-| Enrollment crash | Kill after every anchor/generation publication boundary | Pending or matching established state, never false first use |
+| Enrollment crash | Kill after every enrollment publication boundary, including first generation before current and current before established anchor | Both named cuts are EnrollmentPending: explicit recovery only, no normal acquisition or reseeding. Inconsistent evidence refuses. Matching established readback permits normal refresh. |
 | Stale permit | Advance generation before admission lock succeeds | Old permit cannot create any installation-specific parent |
 | Expiry wait | Hold lease past monotonic deadline | Refusal before first creation |
 | Role expiry within deadline | Advance OS UTC past a signed role expiry while its lease wait remains within 120 seconds | Fresh role-expiry refusal before creation, despite an open monotonic deadline |
@@ -152,8 +152,9 @@ commissioning; those remain separate T-81/AC-66 gates.
 | R3 / AC-68 | Old U1 signer unavailable. Valid signed recovery-only Host/directive, fresh consent, new root and U2 complete loss-only recovery | Missing independent recovery authority refuses before trust commit. A normal transition without U1 signature refuses under AC-61. Single-field repository-policy mutations refuse. Check current, provenance, and epoch before and after |
 
 For R2, prove every planned path absent before sealing. Exclude existing
-shared blobs. Cut after prepared-journal and pointer readback, before the
-first preparation blob, during each blob write, before successor
+shared blobs. Cut after journal readback but before pointer publication. Expire the directive. Require D-65 no-effect abort, terminal readback and fresh authorization for retry.
+Repeat after terminal readback. An unexpected object or changed binding MUST halt. Prove no pointer or intent creation, deletion or trust effect.
+For the pointer-present case, cut after pointer readback, before the first preparation blob, during each blob write, before successor
 publication and before current replacement. For present canonical
 objects, distinguish exact bytes, partial/corrupt bytes, and foreign or
 unprotected objects. Exact and partial planned objects permit bounded
@@ -198,7 +199,7 @@ The review addenda are new planned coverage, not retroactive passes for any of t
 For initial admission, cut after `admitted` plus pointer, before the
 durable `creation-armed` fence. Withdraw the target, prove no native
 installation effect, abort and clear the pointer, then admit a different
-valid target. As a refusal control, create one scaffold before its durable
+valid target. Also test fresh admission of the same target across bounded generation rollover after no-effect abort (AC-60). As a refusal control, create one scaffold before its durable
 receipt. Restart MUST keep the pointer and refuse to delete that object.
 In this profile, inject a canonical empty root created before `admitted` and crash without any record.
 Matching owner/DACL and empty contents MUST NOT authorize `ExactEmptyScaffold`; expect `PartialOrUncertain` refusal.
@@ -228,7 +229,7 @@ The fixture and review files are in `docs/engineering/evidence/kel270-catalogue-
 
 - **Run:** `python3 -B docs/engineering/evidence/kel270-catalogue-admission-v2/verify_spec_evidence.py --check`
   and `just spec-structure` in the owning repository.
-- **n:** 94 identity cases, nine evidence-capacity cases, three isolated checker
+- **n:** 100 identity cases (including six SemVer component bounds), nine evidence-capacity cases, three isolated checker
   negative controls, and 23 receipt-readiness negative controls. The compact receipt pins both report digests.
 - **Environment:** A verified local Mac worktree. The check does not modify
   tracked source. Complete historical output remains archived in research.
@@ -380,7 +381,9 @@ UNKNOWN: This inspection does not establish full TUF 1.0.37 conformance or all d
 - **Status:** open
 - **Owner:** Guard and existing Windows acceptance owners.
 - **Impact:** The proposed path cannot receive production or release disposition.
-- **Check:** AC-40 through AC-46 and the joined migration cell have exact-source native receipts.
+- **Check:** AC-40 through AC-46 have exact-source native receipts. A release claiming v1-to-v2 migration
+  also requires the joined migration receipt under B-2 and D-83. Without it, that cell remains unavailable;
+  fresh-install receipts do not qualify migration. All other release and authority requirements remain.
 
 ### B-41: Commissioned policy
 - **Status:** open
@@ -444,9 +447,9 @@ No design approval or release approval is recorded by this draft.
 - **Status:** open
 - **Owner:** Repository CI/security maintainer with the trusted-base authority.
 - **Impact:** The standalone non-mutating evidence check and its negative
-  controls recorded in E-80 pass locally. They cannot become a hosted required
-  CI gate through this normal specification PR. CI provenance prohibits
-  edits to `.github/workflows/ci.yml`, `justfile` and CI executors.
+  controls recorded in E-80 pass locally. Hosted integration still requires B-82 authorization.
+  The protected-path provenance denial is diagnostic under the [retirement policy](../../engineering/keld-verisentry-rollout.md#ordinary-maintenance-after-retirement).
+  Required CI and independent review protections remain in force.
   Its 15 published SHA-256 values come from a receipt in the incoming
   branch. They prove source and receipt consistency, not independent
   security-owner authorization. A coordinated source and receipt update
@@ -460,8 +463,8 @@ No design approval or release approval is recorded by this draft.
   Bind any claimed approved source to an independent trusted-base
   source SHA or receipt digest, with a security-owner publication decision.
   Protect that authority against coordinated source/receipt repinning.
-  Verify all required native workflow-security tests and protected
-  CI provenance at the new base. Keep this PR `do-not-merge` until
+  Verify all required native workflow-security tests at the new base. Record the
+  trusted provenance diagnostic separately. Keep this PR `do-not-merge` until
   the owner records that authorization and its exact check evidence.
 
 No unresolved design choice may be hidden as a release gate.

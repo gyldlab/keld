@@ -290,7 +290,7 @@ Managed refusal creates no shared ancestor, acquisition object, or installation 
 - **Given:** Valid inputs and a blocked metadata lease acquisition.
 - **When:** The generation changes or the 120-second admission deadline expires during the wait.
 - **Then:** No installation-specific parent, scaffold, lock, or stage is created.
-D-44 acquisition provisioning does not authorize those objects.
+Report no effect only after verification. D-44 acquisition provisioning does not authorize those objects.
 - **Negative control:**
   - **Single fault:** Omit the post-wait generation or deadline recheck in its separate control.
   - **At-risk precondition:** Keep every unrelated signature, path, and ownership check valid.
@@ -300,6 +300,8 @@ D-44 acquisition provisioning does not authorize those objects.
 - **Given:** A valid admitted baseline transaction.
 - **When:** A child process terminates at each publication boundary, including after provenance publication.
 - **Then:** Restart reports incomplete, committed, or recovery-required state from protected readback.
+For a refusal at D-46's post-lock discovery recheck after creation, preserve incomplete state. Report recovery as required by D-64/D-47.
+An uncertain commit stays unknown until protected readback.
 - **Negative control:**
   - **Single fault:** Return success before final protected readback.
   - **At-risk precondition:** Interrupt after a partial or uncertain publication.
@@ -321,11 +323,10 @@ Start the creation census at retained LocalAppData, above GYLDLAB, including cle
 
 - **Given:** A `FreshAbsent` root and a valid, leased metadata revision.
 - **When:** The admitting process terminates at each persisted boundary.
-- **Then:** The next admitted worker completes the exact attempt or refuses unrelated bytes.
-  A durable `admitted` record with no `creation-armed` fence permits terminal
-  `aborted` only after independent no-effect proof. A changed or withdrawn
-  target must not strand that proven no-effect pointer. Ambiguous effects
-  retain the pointer for the KEL-53 operator.
+- **Then:** After `bootstrap-owned`, complete only the recorded attempt.
+  Before ownership, a durable `admitted` record permits terminal `aborted` only with independent no-effect proof.
+  Clear the matching pointer before fresh admission. A changed or withdrawn target cannot resume the old attempt.
+  Armed or ambiguous effects retain the pointer for the KEL-53 operator.
 - **Negative control:**
   - **Single fault:** Create the installation scaffold before the admission record becomes durable.
   - **At-risk precondition:** Termination occurs immediately after the first scaffold creation.
@@ -333,6 +334,8 @@ Start the creation census at retained LocalAppData, above GYLDLAB, including cle
 
 Run `FreshAbsent` positives after `admitted`, before and after pointer publication.
 Withdraw the target before `creation-armed`; require finite abort and a healthy new admission.
+Also keep the exact target valid across generation rollover. After no-effect abort and pointer absence, require successful fresh admission under D-24. Retain the three-generation cap and all live references.
+For an armed or ambiguous attempt, require operator disposition without refresh or retirement of live references.
 An empty root without independent pre-attempt creator provenance MUST refuse as `PartialOrUncertain`.
 The adverse cut creates an apparently valid empty canonical root before `admitted`, then crashes without a journal or pointer.
 Restart MUST refuse despite matching owner/DACL, without adopting or deleting the root.
@@ -412,14 +415,16 @@ A future `ExactEmptyScaffold` positive requires separately commissioned origin p
 
 ### AC-67: An expired prepared recovery aborts durably before retry
 
-- **Given:** A `prepared` journal, sealed prewrite inventory and pending pointer. Old metadata and application state remain current.
+- **Given:** A `prepared` journal and sealed prewrite inventory. Test with the pending pointer present and absent. Old metadata and application state remain current.
 - Before that journal, D-24 MUST retire any valid ordinary N+1 orphan while no pointer exists. Hold the repository lease through retirement, absence, plan sealing and pointer publication.
 - With three committed generations, D-65 MUST retire unreferenced N-2 under D-24 before the manual journal or pointer.
 - A held or foreign N-2 MUST refuse before any new journal, pointer or deletion. Crash recovery MUST resume only its exact committed intent.
 - An ambiguous ordinary orphan or mismatched intent MUST block recovery before a new journal or pointer.
 - **When:** The process crashes, the directive expires, and the recovery owner restarts.
 - **Then:** It refuses expired trust commit and readback-verifies terminal `aborted`. It preserves established current/LKG.
-- Retire present exact-or-partial planned objects only when the exact path is a regular non-reparse file with the expected owner SID and KEL-53 DACL. It MUST be unreferenced by current/LKG/previous-LKG and every other protected owner. Validate and delete through the same retained handle. Partial bytes are cleanup-only, never trust.
+- Cut after journal readback before pointer publication. Require D-65 no-effect abort with unchanged old state and all preparation paths absent. Repeat after terminal readback.
+- Require fresh authorization for retry. An unexpected preparation object, changed binding or missing evidence MUST halt. Never create a pointer or intent or delete objects on this path.
+- With a matching pointer, retire present exact-or-partial planned objects only when the exact path is a regular non-reparse file with the expected owner SID and KEL-53 DACL. It MUST be unreferenced by current/LKG/previous-LKG and every other protected owner. Validate and delete through the same retained handle. Partial bytes are cleanup-only, never trust.
 - Terminate before the first preparation blob, during blob publication, before successor generation publication, and before current replacement. Each cut with absent, exact or partial-but-protected unreferenced objects MUST allow bounded abort. The complete protected plan MUST predate every write.
 - Before sealing, prove the successor and each listed exclusive-blob path absent under the complete owner census. Exclude existing authenticated shared blobs.
 - A partial/corrupt planned object MUST never be parsed, adopted or selected as trust. Delete it only after the durable D-23 intent and journal digest bind the same attempt and exact path, and owner/DACL, regular-file, retained-handle and unreachability checks pass.

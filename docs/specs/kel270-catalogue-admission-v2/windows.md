@@ -135,11 +135,13 @@ D-METADATA exclusively owns anchor bytes, generation bytes, integrity checks, an
 | State | Required observation | Permitted operation |
 |---|---|---|
 | NeverEnrolled | Anchor and store absent, and no discovered installation references enrollment | Start authenticated enrollment |
-| EnrollmentPending | Durable pending anchor, incomplete first generation | Explicit enrollment recovery only |
-| Established | Matching anchor, current generation, descriptors, and retained identities | Normal validated refresh |
+| EnrollmentPending | Valid pending anchor and consistent enrollment evidence, before or after first generation and current publication | Explicit enrollment recovery only |
+| Established | Matching established anchor, current generation, descriptors, and retained identities | Normal validated refresh |
 | CorruptOrMissing | Any established reference lacks required state, or validation fails | Refuse normal refresh and installation |
 
-First enrollment writes a pending anchor before publishing its first accepted generation. It then commits established enrollment and rereads every required record. A crash leaves pending enrollment or established state. It cannot create NeverEnrolled.
+First enrollment follows D-24: publish the pending anchor, first generation, current record, then established anchor.
+A valid pending anchor remains EnrollmentPending even after first generation or current publication. No normal acquisition or reseeding is permitted.
+Only verified established enrollment permits normal refresh. Inconsistent evidence is CorruptOrMissing. A crash cannot create NeverEnrolled.
 Missing established generations never trigger bootstrap from the embedded root. Automatic deletion, regeneration, or fallback to a lower generation is forbidden. Process-local caches cannot override protected readback.
 
 The `ReadyRevision` receipt includes repository ID, initial-generation digest, sequence, generation digest, and retained generation identity. The initial-generation digest identifies enrollment. D-METADATA owns its exact representation.
@@ -195,7 +197,7 @@ The global order is metadata admission lease, installation bootstrap/update leas
 Hold the metadata lease while consuming the permit, creating its scaffold, and exclusively creating the existing KEL-53 bootstrap lock. Recheck discovery under the new bootstrap lock. Do not create a second installer mutex.
 Existing installations acquire their existing update lease after the metadata lease. Never refresh while holding installation or profile leases. Use the selected refresh's 120-second monotonic deadline.
 Each lock attempt shares that deadline and has no automatic retry after expiry. After any lock wait, recheck generation, expiry, caller, owner, roots, and source custody. If revalidation fails, release installation/profile leases before a new refresh.
-The new refresh must independently select the same exact bytes to reuse their verification. Withdrawn or replaced selection refuses or restarts complete selection and verification.
+The new refresh must independently select the same exact bytes to reuse their verification. Withdrawn or replaced selection refuses or restarts complete selection and verification. If an initial attempt is pending, D-64/D-68 govern terminal cleanup before refresh.
 
 Consume the permit on the admitted worker before the first installation-tree effect. Under the metadata lease, publish and reread D-RECOVERY's bound admission record before any installation-tree creation.
 That first effect includes an installation-specific parent, Keld/v2, legacy root, scaffold, bootstrap file, or stage creation.
@@ -220,13 +222,15 @@ Process-kill evidence does not prove physical power-loss durability.
 
 Reuse `WindowsTokenError`, `WindowsAuthenticodeError`, and `UpdateError` ownership. New error variants require the existing error registry and exact message tests in the implementation PR. The internal refusal class and effect state are distinct:
 
-| Refusal class | Required effect statement |
+| Verified effect state | Required effect statement |
 |---|---|
-| Caller, identity, policy, discovery, metadata, custody, or lease refusal | No installation-tree effect |
-| Creation or publication failure before provenance | Incomplete installation preserved |
-| Provenance published but reread or reply uncertain | Commit state unknown until protected reread |
+| Verified no-effect refusal before first installation-tree effect, consistent with D-64 | No installation-tree effect |
+| Verified incomplete installation before provenance | Incomplete installation preserved; D-64 governs recovery |
+| Uncertain creation or phase before provenance | Recovery required under D-64 |
+| Provenance publication, reread or reply uncertain | Commit state unknown until protected reread |
 | Successful final reread | Exact baseline committed |
 
+Apply this classification to every refusal class, including the discovery recheck under the bootstrap lock.
 Do not return success after a partial write or label ambiguous commit state unchanged. Error text includes the failing owner, operation, native status where applicable, and safe next action. It does not expose private key material or suggest bypassing verification.
 
 ### D-48: Serializable native observations
