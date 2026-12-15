@@ -121,7 +121,11 @@ unqualified as stated; no source-only result flips full compatibility.
   Cancel relay, restrict UI dispatch to default-mode only or synthesize clicked Cancel: visible
   panel/handle or wrong result fails
 
-- **AC-9 positive:** real clicked Cancel=1 while wrong terminal outcome is error
+- **AC-9 positive:** With the exact draw.io options, reuse the real Cancel
+  click from AC-1 and press Escape in a separate trial. Both return `1`.
+  In a disposable native panel with neutral labels `['First', 'Second', 'Third']`,
+  set `defaultId=0` and `cancelId=2`. A real Escape press returns `2`.
+  A terminal failure remains an error.
   **Independent negative control:** Treat kernel/role failure as ESC press; distinguishable witness fails
 
 - **AC-10 positive:** Unmodified draw.io dirty text survives Cancel/failed Save; correlate app Save-success ACK to destruction, then independently reopen the saved file and compare modified bytes
