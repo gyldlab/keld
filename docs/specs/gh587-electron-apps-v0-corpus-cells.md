@@ -104,7 +104,7 @@ Rejected alternatives: treating console output as source of truth; accepting app
 
 | Operation and kind | Controlled stimulus | Independent positive observation | One explicit RED mutation |
 |---|---|---|---|
-| `install` / `install` | Install an actual KEL-141 built distribution in a fresh OS-owned namespace | Installer exit and OS package/application registration plus digest of the installed image equal the selected prebuilt artifact | Substitute a `.keld/dev` staged Host; install remains unknown |
+| `install` / `install` | Install an actual KEL-141 built distribution in a fresh OS-owned namespace | For a genuine KEL-141 fixture, observe installer success and OS registration. Independently verify installed contents match the selected distribution's payload. A package digest alone is insufficient. Without a fixture, `unknown`. | Substitute a `.keld/dev` staged Host; install remains unknown |
 | `activation` / `activation` | Start the pinned app without a previously opened app window | Host observes the app's own first loaded document, live admitted role and completed application initialization; no fatal evaluation | Replace the app document with a healthy blank test page; activation cannot pass |
 | `open` / `primary_workflow` | Open a controlled file from the real app action | App's document model/visible content bound to that exact file identity and contents | Dialog success but file not loaded; test fails |
 | `edit` / `primary_workflow` | Make a unique in-document edit | Different model/visible content before and after actual app input, bound to the active document | Emit a fake keystroke/edited event with no state change; test fails |
