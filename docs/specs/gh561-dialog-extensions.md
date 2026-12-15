@@ -1,7 +1,11 @@
 # Spec: Synchronous file dialogs and native error and trust-dialog extensions
-Status: draft
-Linear: GH-561 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-561
+- Owner: @0monish (specification coordination, approval pending)
+- Updated: 2026-12-15
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -22,128 +26,162 @@ application-specific code. The first qualified platform is macOS.
 - [Shared blocking transport](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh527-worker-owned-blocking-call-transport.md)
 - [Architecture 03](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/03-security.md)
 - [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md)
-- [Pinned dialog contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md)
+- [Pinned Open contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md#L59)
+- [Pinned Save contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md#L226)
+- [Pinned certificate dialog contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md#L429)
 - [Pinned facade argument handling](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/lib/browser/api/dialog.ts)
-- [Pinned native sync-dialog binding](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/api/electron_api_dialog.cc)
-- [Pinned macOS Save cancellation](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/ui/file_dialog_mac.mm)
-- [Pinned macOS certificate completion](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/ui/certificate_trust_mac.mm)
+- [Pinned native sync-dialog binding](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/api/electron_api_dialog.cc#L72-L76)
+- [Pinned macOS Save cancellation](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/ui/file_dialog_mac.mm#L447-L459)
+- [Pinned macOS certificate completion](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/ui/certificate_trust_mac.mm#L70-L79)
 - [Zettlr directory caller](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/service-providers/windows/dialog/ask-directory.ts)
 - [Zettlr save caller](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/service-providers/windows/dialog/save-dialog.ts)
 
-Verified source and limits: Electron's pinned Open cancel result is undefined. For sync Save, docs say empty string, but the same pin's macOS implementation
-returns an empty optional on Cancel and its native binding returns no JS value: source implies undefined. This session did not
-run that oracle. Do not import the async {canceled,filePath} shape or claim that this docs/source conflict is settled. The macOS
-certificate promise resolves in the dialog-did-end callback, while the docs say shown. GH478 already admits openDirectory in its
-scoped proposal but leaves createDirectory unsupported; Zettlr uses both through the async API. Existing GH478 native work
-remains separately owned.
+FACT (E-1): The pinned Electron document specifies undefined for Open Cancel and an empty string for Save Cancel. The
+pinned macOS Save implementation returns an empty optional on Cancel. The JS binding returns a value only for a present path.
+The certificate promise resolves in the native did-end callback. The same document says it resolves when shown.
+
+INFERRED: The macOS Save source implies undefined on Cancel. B-1 keeps the conflicting exact value open until a runtime
+oracle and owner decision. B-4 keeps the certificate completion decision open. Do not import the asynchronous Save result shape.
+
+FACT: The scoped GH478 proposal admits openDirectory but leaves createDirectory unsupported. Zettlr's pinned async caller
+uses both. The existing GH478 native work remains separately owned.
 
 All proposed API, schema, ownership and permission changes below are future contracts.
 This documentation PR changes no runtime boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+### AC-1: Synchronous Open result
 
-Given an admitted current legacy-profile caller, when showOpenDialogSync selects one or multiple paths, then it returns string[]
-synchronously; actual native Cancel returns undefined.
+- **Given:** A current caller is admitted under the legacy profile.
+- **When:** Call `showOpenDialogSync` for one selected path, multiple selected paths, and native Cancel in separate runs.
+- **Then:** Selection returns the chosen paths as `string[]` immediately. Native Cancel returns `undefined`.
+- **Negative control:**
+  - **Single fault:** Return a Promise instead of the immediate selection result.
+  - **At-risk precondition:** An admitted call completes with a real selection.
+  - **Expected RED:** The immediate array assertion fails without awaiting a value.
 
-Independent negative control: Return a Promise or {canceled,filePaths}; the immediate return-shape test fails without awaiting it.
+As a separate control, substitute the async `{canceled,filePaths}` object. The same assertion must fail.
 
-### AC2
+### AC-2: Synchronous Save result and file preservation
 
-Given the source-faithful macOS proposal and its separately verified pinned-runtime oracle, when showSaveDialogSync selects a
-target, then it returns its path synchronously; native Cancel returns undefined. An approval choosing the documented
-empty-string contract must instead record an explicit divergence and amend this criterion. Selection alone does not
-create/truncate the target.
+- **Given:** The source-faithful macOS proposal and the separately verified pinned runtime oracle in B-1.
+- **When:** Select a target with `showSaveDialogSync`. Use native Cancel in a separate run.
+- **Then:** Selection returns its path immediately. Native Cancel returns `undefined` under this proposal. Selection alone does not create or truncate the target.
+- **Negative control:**
+  - **Single fault:** Return the unselected alternate Cancel value.
+  - **At-risk precondition:** The native Save panel reports cancellation.
+  - **Expected RED:** The exact-value assertion fails.
 
-Independent negative control: Return an async-shaped object or the unselected alternate cancellation value; exact-value assertions fail. Independently
-creating/truncating the selected sentinel before an app write fails the filesystem check.
+An approval choosing the documented empty-string contract must record the divergence and amend AC-2. Test an async-shaped result independently. Also test creation or truncation of the selected sentinel before an app write. The immediate shape and filesystem assertions must fail in their respective cases.
 
-### AC3
+### AC-3: Native directory creation
 
-Given openDirectory plus createDirectory on macOS, when the native panel creates and selects a new fixture directory, then the
-result is that actual directory and the same option contract works through async and sync entry points.
+- **Given:** A macOS request includes `openDirectory` and `createDirectory` under the shared option contract in B-2.
+- **When:** Create and select a fixture directory in the actual native panel through each entry point.
+- **Then:** Each async and sync result names the directory that the panel created and selected.
+- **Negative control:**
+  - **Single fault:** Ignore `createDirectory` in the shared option handling.
+  - **At-risk precondition:** The fixture needs the native create action before it can select the new directory.
+  - **Expected RED:** The test cannot observe the native create action and the resulting selected path.
 
-Independent negative control: Silently discard createDirectory or implement an arbitrary Host mkdir outside the panel; native button/action and resulting path
-observations fail.
+As a separate control, an out-of-panel directory creation must fail the native action assertion even if the path exists.
 
-### AC4
+### AC-4: Mixed macOS selection
 
-Given openFile plus openDirectory on macOS, when each kind is selected in separate runs and jointly where multiselection is
-admitted, then both remain selectable and ordered results match the native selection.
+- **Given:** A macOS panel admits both `openFile` and `openDirectory`.
+- **When:** Select each kind separately and both together where multiselection is admitted.
+- **Then:** Both kinds remain selectable. Result order matches the native selection.
+- **Negative control:**
+  - **Single fault:** Apply Windows/Linux directory precedence to the macOS panel.
+  - **At-risk precondition:** Both options are enabled and the fixture selects an ordinary file.
+  - **Expected RED:** The ordinary-file case cannot return the selected file.
 
-Independent negative control: Copy Windows/Linux directory-precedence semantics into Mac; the ordinary-file arm fails.
+### AC-5: Refusal before native effects
 
-### AC5
+- **Given:** Separate requests represent denied authority, a wrong role, a stale or recycled parent, and unsupported Strict path return.
+- **When:** Deliver each request to the Host. Submit an admitted request separately.
+- **Then:** Each invalid request gets a typed refusal before panel or capability creation. The admitted request succeeds.
+- **Negative control:**
+  - **Single fault:** Use a stale public WindowId without its owner generation. In a separate trial, omit the final shared guard.
+  - **At-risk precondition:** The stale and current parents have the same public WindowId. The separate guard trial reaches the final shared guard with a request that it must refuse.
+  - **Expected RED:** The native allocation or parent-identity assertion fails.
 
-Given denied dialog authority, wrong role, stale/recycled parent or unsupported Strict path-return mode, when a request reaches
-the Host, then it receives a typed refusal before any panel or capability creation; a valid call still works.
+Check the final shared guard separately. A changed admission result must not be hidden by a later failure to present the panel.
 
-Independent negative control: Use a stale public WindowId without its owner generation or bypass the final shared guard; native allocation/parent identity
-fails.
+### AC-6: Native retirement and synchronous settlement
 
-### AC6
+- **Given:** A synchronous call is parked in a real native panel.
+- **When:** Exercise timeout, cancellation, and role retirement in independent cases.
+- **Then:** GH478 panel retirement and quiescence, and GH527 settlement, all occur under their separately approved bounds. Late callbacks do not complete a successor call.
+- **Negative control:**
+  - **Single fault:** Settle the caller exception without retiring the panel.
+  - **At-risk precondition:** The panel is visible at the cancellation barrier.
+  - **Expected RED:** The native handle or healthy-follow-up assertion fails even though the caller settled.
 
-Given a sync call parked in a real native panel, when it times out, is canceled or its role retires, then GH478's actual panel
-retirement/quiescence and GH527 settlement both occur under their separately approved bounds; later callbacks cannot complete a
-successor.
+### AC-7: Eligible startup error display
 
-Independent negative control: Settle only the caller exception and leave the panel visible; independent native handle/healthy-follow-up controls fail.
+- **Given:** B-3 approves a pre-Ready route and the caller is current and eligible.
+- **When:** Call `showErrorBox(title,content)` before Ready.
+- **Then:** A real modal error displays both supplied values. Do not quit, fabricate Ready, or bypass startup policy.
+- **Negative control:**
+  - **Single fault:** Refuse solely because public Ready is false.
+  - **At-risk precondition:** The caller satisfies the approved startup prerequisites before Ready.
+  - **Expected RED:** The startup fixture observes no native error panel.
 
-### AC7
+Test a return without native presentation independently. A separate unauthorized caller must still cause zero panels.
 
-Given the approved pre-Ready error-display route and a current eligible caller, when showErrorBox(title,content) runs, then a
-real modal error is displayed with the supplied values and no application quit, fabricated Ready or startup-policy bypass.
+### AC-8: No certificate authority by default
 
-Independent negative control: Refuse solely because public Ready is false, or return void without native presentation; the early-startup fixture fails. A
-separate unauthorized caller must still cause zero panel.
+- **Given:** The selected contract does not expressly authorize a certificate trust dialog.
+- **When:** Call `showCertificateTrustDialog`, including with a general dialog grant.
+- **Then:** Return a typed unsupported or denied result before UI or trust-store mutation. A general dialog grant does not authorize certificate installation.
+- **Negative control:**
+  - **Single fault:** Treat the request as an ordinary message dialog that returns success.
+  - **At-risk precondition:** The caller has ordinary dialog authority but no certificate-specific authority.
+  - **Expected RED:** The certificate-specific refusal or no-effect assertion fails.
 
-### AC8
+### AC-9: Decline and certificate dialog completion
 
-Given certificate trust is not expressly authorized by the selected contract, when showCertificateTrustDialog is called, then it
-is typed unsupported/denied before UI or trust-store mutation. A general dialog grant alone cannot grant certificate
-installation.
+- **Given:** B-4 approves the macOS certificate-display profile and records its pinned runtime oracle.
+- **When:** Present the native trust dialog and decline it.
+- **Then:** The `Promise<void>` stays pending until the qualified did-end completion. No certificate becomes trusted.
+- **Negative control:**
+  - **Single fault:** Resolve the promise when the dialog is merely queued or shown.
+  - **At-risk precondition:** The native dialog has not ended at the pre-dismissal barrier.
+  - **Expected RED:** The promise is already settled at that barrier.
 
-Independent negative control: Route it as an ordinary message dialog and return successful completion; certificate-specific admission/no-effect assertions
-fail.
+As a separate control, treating dismissal as consent must fail the trust-store observation. Do not use a real user trust store.
 
-### AC9
+### AC-10: Original consumers share the option contract
 
-Given the approved macOS certificate-display profile and its pinned-runtime oracle, when an actual native trust dialog is
-presented and the user declines, then Promise<void> remains pending until the qualified did-end completion and no certificate
-becomes trusted.
-
-Independent negative control: Resolve when merely queued/shown, or treat native dismissal as trust consent; the pre-dismissal promise barrier and trust-store
-observations fail independently.
-
-### AC10
-
-Given the unmodified pinned Zettlr async directory/save helpers and separate sync oracle fixtures, when their supported option
-sets run, then real selection/cancel values propagate through the original callers; unsupported cross-platform options receive
-an explicit disposition.
-
-Independent negative control: Change the shared broker only for the new sync facade and leave async createDirectory refused; the actual Zettlr directory
-action fails.
+- **Given:** Use the unmodified pinned Zettlr async directory and save helpers and separate synchronous oracle fixtures.
+- **When:** Run their supported option sets with real selection and cancellation.
+- **Then:** The original callers receive the correct results. Record an explicit disposition for unsupported cross-platform options.
+- **Negative control:**
+  - **Single fault:** Add `createDirectory` only to the sync adapter and keep the async path unchanged.
+  - **At-risk precondition:** The original async directory helper requests the newly supported option.
+  - **Expected RED:** The original Zettlr directory action fails.
 
 ## 4. Design
 
-### 4.1 One native operation owner
+### D-1: One native operation owner
 
 GH478 owns dialog nonce, guarded channel, role/window validation, admission capacity, UI command, original/cancel correlations
 and native retirement. GH527 owns the one blocking-call transport. Add thin synchronous result adapters over the same Open/Save
 operations; do not add synchronous native duplicates or route through sendSync. Returned paths remain data, not grant tokens.
 
-### 4.2 Exact shapes and options
+### D-2: Exact shapes and options
 
 Open success is string[] and Cancel undefined. For Save, the source-backed macOS proposal is string | undefined:
 file_dialog_mac.mm returns {} on Cancel, and electron_api_dialog.cc calls args->Return only for a present path. Pinned dialog.md
-instead says empty string. Preserve both references; T1 must run the actual pinned build and bind the selected
+instead says empty string. Preserve both references. T-1 must run the actual pinned build and bind the selected
 contract/divergence before implementation approval. Never normalize the conflict silently. Preserve omission versus explicit
 undefined, defaults, filters and array order through the facade oracle. Add createDirectory through the shared parser/native
 property, preserving already-admitted openDirectory and combined openFile behavior. Selection is not permission to
 create/truncate a save file.
 
-### 4.3 Sync return and cancellation
+### D-3: Sync return and cancellation
 
 Use callBlocking only where GH527 is qualified; source facts apply before return, user callbacks after the parked continuation.
 Timeout/abandon is not native cancellation. Consume GH478's existing Cancel-on-new-correlation/tombstone/physical-retirement
@@ -151,7 +189,7 @@ design and its separately approved bounds. Original reply, Cancel acknowledgemen
 four distinct observables; none substitutes for another. No second UI loop, sleep synchronization or retry of possibly executed
 work.
 
-### 4.4 Early showErrorBox
+### D-4: Early showErrorBox
 
 Electron documents availability before app Ready. Existing normal broker readiness alone cannot satisfy this. The
 Core/GH446/native owners must approve one early authenticated route using captured startup policy and the same native
@@ -159,7 +197,7 @@ error-display owner. State the earliest admissible boot phase, no-window behavio
 startup failure before enabling it. No unauthenticated emergency channel or global guard bypass. Preserve any existing lifecycle
 do-not-quit handler contract; this API reports an error, it does not decide process termination.
 
-### 4.5 Certificate trust is a separate authority
+### D-5: Certificate trust is a separate authority
 
 A trust dialog can offer certificate import/trust and is materially different from ordinary message display. Preserve typed
 unsupported until the security/native owners approve the exact consent, certificate validation, allowed store/scope and request
@@ -167,7 +205,7 @@ admission, including whether a new capability is needed. Do not allocate a permi
 qualification, the Host invokes native UI; app-supplied certificate data never directly changes trust. Resolve only at the
 source-qualified milestone and do not equate showing/closing a dialog with successful trust installation.
 
-### 4.6 OS and source distinctions
+### D-6: OS and source distinctions
 
 Mac first. Electron labels createDirectory as macOS; Windows/Linux mixed-file/directory behavior differs. The certificate
 method's macOS implementation resolves its promise in panelDidEnd, after native dismissal; this is distinct from the docs' shown
@@ -175,7 +213,7 @@ wording. Prefer that source-faithful completion proposal and qualify it with the
 message/window options and needs its own receipt. showErrorBox on Linux before Ready is documented stderr-only, a separate lane.
 No unsupported platform returns a successful Cancel or empty path as a placeholder.
 
-### 4.7 Migration, memory and reuse
+### D-7: Migration, memory and reuse
 
 Extend the existing generated option/request families only through their owners; retain current tag/field compatibility and
 error allocation rules. Existing request/reply/path/active-operation bounds apply; new certificate bytes and option fields need
@@ -189,43 +227,48 @@ Future edits belong to GH478 native/Core/API/Electron owners with separate coord
 GH446 retain transport, parent and startup authority. Publication touches only this spec and issue/PR metadata. Existing
 PR1306/1308 and #478 claim6681875758, private candidates and native validation remain untouched.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+### T-1: Verify references and record decisions
 
-- [ ] Freeze per-method shapes, option/platform table, early error route, certificate-specific security/milestone decision and current
-GH478/GH527 dependencies; add pending source-backed tests.
+- **Blocked by:** none
+- Record per-method results, platform options and pinned runtime observations. Reconcile the current GH478/GH527 dependencies.
+- Prepare the early ErrorBox and certificate-specific decisions for the existing owners. Keep the planned tests pending until executed.
 
-### T2
+### T-2: Deliver shared Open/Save behavior
 
-- [ ] Add sync Open/Save adapters and shared createDirectory native option in one reviewed vertical slice, with separate cancellation
-values and unchanged async consumers.
+- **Blocked by:** T-1, B-1, B-2
+- Add sync Open and Save over the shared broker. Add the shared `createDirectory` option.
+- Preserve the existing async consumers and the separate Cancel results. Run AC-1 through AC-6.
 
-### T3
+### T-3: Deliver only approved display subsets
 
-- [ ] Integrate only approved early ErrorBox and certificate-dialog subsets with existing native lifetime/guard owners; unsupported
-operations retain typed refusal.
+- **Blocked by:** T-1
+- The early ErrorBox subset waits for B-3. The certificate subset waits for the separate B-4 decision.
+- Use the existing native lifetime and guard owners. Preserve typed refusal for unsupported operations. Run AC-7 and AC-8.
+- Run AC-9 only for the authorized profile. A decision to keep it unsupported does not qualify certificate display.
 
-### T4
+### T-4: Record native and original-consumer evidence
 
-- [ ] Run real Mac selection/cancel/modal-retirement and healthy-follow-up fixtures plus original Zettlr helpers; bind exact source/OS
-evidence before conformance cells pass.
+- **Blocked by:** T-2
+- Run the macOS selection, cancellation, modal retirement and healthy follow-up fixtures for the admitted methods.
+- Run the original Zettlr helpers for AC-10. Qualify a T-3 subset only after that approved implementation lands.
+- Record the exact source revision and OS evidence before any conformance cell passes.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-AC1–AC4 compare immediate values and real panel behavior against the pinned reference. AC5 observes zero native effects on
-denied admission. AC6 uses deterministic before/after presentation barriers, actual handle census and a subsequent real call.
-AC7 covers the actual pre-Ready phase separately from ordinary post-Ready panels. AC8–AC9 keep display, consent and trust-store
-effect independent; use disposable test certificates and stores in future qualification. AC10 runs original async callers to
-catch split option implementations.
+AC-1 through AC-4 compare immediate values and real panel behavior against the pinned reference. AC-5 observes zero native effects on denied admission. AC-6 uses deterministic before and after presentation barriers, a native handle census, and a subsequent real call.
 
-Every acceptance criterion has an independently observable outcome and named negative control.
-Record source commit, pinned reference, exact platform/runtime and raw receipt for every claimed result.
-Documentation validation covers immutable source/readback, ten sections, controls and file limits.
-Runtime, native and original-app tests are planned, not executed by this drafting session.
-GitHub documentation CI cannot establish platform acceptance. Local `just ci`, hooks and machine
-closeout were not run: the user restricted this work to GitHub. Official upstream GitHub sources
-were read within that restriction; no Context7 query or external-machine evidence is claimed.
+AC-7 covers the actual pre-Ready phase separately from ordinary post-Ready panels. AC-8 and AC-9 keep display, consent and trust-store effects independent. Use disposable test certificates and stores for future qualification. AC-10 exercises the original async callers and separate sync oracles.
+
+Record the source commit, pinned reference, exact platform and runtime, and raw receipt for every claimed result. The original drafting pass used GitHub sources only. It did not run local CI, hooks, native applications, or product tests. Documentation validation cannot qualify a platform.
+
+### E-1: Pinned source comparison only
+
+- **Run:** Read the three native source files and the dialog API document linked in section 2.
+- **n:** One pinned Electron source revision. Zero runtime runs.
+- **Environment:** Immutable GitHub sources at `694f45852a0f1726cd23bfd379854de489cccb65`, read on 2026-12-15 UTC.
+- **Limits:** Static source cannot settle native Cancel, dialog completion timing, or product behavior. The pinned runtime and native qualification remain open.
 
 ## 8. Review gates triggered
 
@@ -241,17 +284,36 @@ Draft publication does not approve an upstream dependency or change a parked imp
 Measure synchronous park duration, native operation/cancel latency, aggregate request/reply retention and actual handle
 retirement. Reuse existing capacity and deadlines; neither this draft nor a typed caller timeout authorizes widening them.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
 
-1. Resolve the pinned docs/source conflict for sync Save cancellation with an actual oracle, then approve the selected exact
-value/divergence and current GH478/GH527 profile composition.
+### B-1: Save cancellation and shared transport contract
 
-2. Approve shared createDirectory options and platform-specific compatibility/error behavior with native observations.
+- **Status:** open
+- **Owner:** GH-561 spec owner with the GH478 broker and GH527 transport owners.
+- **Impact:** Blocks the synchronous product contract and implementation in T-2. Source inspection does not settle the Save Cancel value.
+- **Check:** Capture the actual pinned macOS Electron Cancel result, then record the approved exact value or divergence and the current GH478/GH527 profile composition.
 
-3. Approve the earliest safe authenticated ErrorBox boot phase and its modal return/cleanup contract.
+### B-2: Shared directory options and platform behavior
 
-4. Select certificate permission/store/consent policy and byte limits, and qualify the source-backed did-end promise milestone
-against the conflicting shown wording, or retain the method unsupported.
+- **Status:** open
+- **Owner:** GH-561 spec owner with the GH478 dialog owner and the affected backend owners.
+- **Impact:** Blocks the shared option contract in T-2. The macOS proposal does not qualify Windows or Linux behavior.
+- **Check:** Record reference native observations and the approved option and error matrix. Qualify the product behavior separately in T-4.
 
-Independent review must refute or fix concrete findings on the published revision. Platform gaps
-remain explicit; no unexecuted acceptance test is reported as passed.
+### B-3: Authenticated ErrorBox startup route
+
+- **Status:** open
+- **Owner:** Core, GH446 and the native error-display owner.
+- **Impact:** Blocks enabling the early ErrorBox subset in T-3.
+- **Check:** Record the approved earliest startup phase, no-window behavior, return or blocking contract, and startup-failure cleanup. Use the captured startup policy.
+
+### B-4: Certificate consent, scope and completion
+
+- **Status:** open
+- **Owner:** The existing security and native dialog owners.
+- **Impact:** Blocks enabling the certificate subset in T-3. Ordinary dialog authority does not change this.
+- **Check:** Record approved consent, validation, store scope and byte limits. Test the pinned did-end milestone against the documentation's shown wording. Otherwise retain typed unsupported.
+
+### U-1: Product platform evidence
+
+Independent review must refute or fix concrete findings on the published revision. No platform result or contract approval follows from this draft. The tests in section 7 are planned, not executed.

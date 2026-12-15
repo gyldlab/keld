@@ -1,7 +1,12 @@
 # Spec: Generation-bound Tray and ordered popup menu lifecycle
-Status: draft
-Linear: GH-557 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-557
+- Owner: @0monish (approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Related tracking: #517.
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -40,84 +45,128 @@ claiming the original popup caller passed.
 All proposed API, schema, ownership and permission changes below are future contracts.
 This documentation PR changes no runtime boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+### AC-1: Admit exactly one native Tray incarnation
 
-Given a current authenticated role with tray authority and an admitted resource image, when the supported Tray constructor
-completes, then one native icon and one Host-owned incarnation exist; no raw native pointer or app-selected authority crosses
-the link.
+- **Given:** A current authenticated role with tray authority and an admitted resource image.
+- **When:** The supported Tray constructor completes.
+- **Then:** One native icon and one Host-owned incarnation exist; no raw native pointer or app-selected
+  authority crosses the link.
+- **Negative control:**
+  - **Single fault:** Construct native UI before checking the tray grant.
+  - **At-risk precondition:** Run a denied Tray constructor with the native icon and handle census in place.
+  - **Expected RED:** The denied-call icon/handle census fails.
 
-Independent negative control: Construct native UI before checking the tray grant; the denied-call icon/handle census fails.
+### AC-2: Observe native Tray changes and genuine clicks
 
-### AC2
+- **Given:** The qualified Tray subset.
+- **When:** Tooltip/image/context-menu values change.
+- **Then:** The same native incarnation reflects them; a genuine click reaches the captured live callback once
+  with the reference-qualified event fields.
+- **Negative control:**
+  - **Single fault:** Update only facade state, or synthesize a JavaScript click in a separate trial.
+  - **At-risk precondition:** Run the native tooltip, image or context-menu update, or the genuine-click
+    witness, for the respective trial.
+  - **Expected RED:** The independent native appearance or action witness fails.
 
-Given the qualified Tray subset, when tooltip/image/context-menu values change, then the same native incarnation reflects them;
-a genuine click reaches the captured live callback once with the reference-qualified event fields.
+### AC-3: Retire a Tray without reaching its successor
 
-Independent negative control: Update only facade state or synthesize a JS click; the independent native appearance/action witness fails.
+- **Given:** A live Tray.
+- **When:** `destroy` or role retirement occurs.
+- **Then:** Native teardown and callback quiescence complete exactly once; stale/recycled IDs cannot reach a
+  successor. Dropping a JS reference alone is not the declared lifetime owner.
+- **Negative control:**
+  - **Single fault:** Keep the native icon after retiring only the Bun wrapper, or accept the old incarnation
+    after ID reuse in a separate trial.
+  - **At-risk precondition:** Observe native teardown in the wrapper-retirement trial. Exercise the recycled
+    identity in the stale-incarnation trial.
+  - **Expected RED:** The native census or callback assertion fails independently.
 
-### AC3
+### AC-4: Preserve the selected popup callback order
 
-Given a live Tray, when destroy or role retirement occurs, then native teardown and callback quiescence complete exactly once;
-stale/recycled IDs cannot reach a successor. Dropping a JS reference alone is not the declared lifetime owner.
+- **Given:** An admitted macOS popup with one selectable normal item.
+- **When:** It is shown and selected.
+- **Then:** The trace is menu-will-show, menu-will-close, that item's click, then the final popup callback, once
+  each.
+- **Negative control:**
+  - **Single fault:** Emit the click before menu-will-close, or run the final callback before the click in a
+    separate trial.
+  - **At-risk precondition:** Show the admitted popup and select its normal item.
+  - **Expected RED:** The literal ordered transcript fails.
 
-Independent negative control: Keep the native icon after retiring only the Bun wrapper, or accept the old incarnation after ID reuse; native census and
-callback assertions fail separately.
+### AC-5: Complete each unselected popup close without a click
 
-### AC4
+- **Given:** The same popup with no selection.
+- **When:** The user cancels or closePopup targets its original window.
+- **Then:** `will-close` and the final callback occur once with zero item click; closing again creates no
+  synthetic selection.
+- **Negative control:**
+  - **Single fault:** Reuse the last selected item on Cancel, or settle the popup callback twice in a separate
+    trial.
+  - **At-risk precondition:** Cancel an admitted popup without selecting an item, with a previous selected item
+    available for the Cancel trial. Check settlement separately.
+  - **Expected RED:** The counters and order checks fail independently.
 
-Given an admitted macOS popup with one selectable normal item, when it is shown and selected, then the trace is menu-will-show,
-menu-will-close, that item's click, then the final popup callback, once each.
+### AC-6: Retain the original window and menu
 
-Independent negative control: Emit click before menu-will-close or run the final callback before click; the literal ordered transcript fails.
+- **Given:** A popup bound to window A and menu incarnation M.
+- **When:** Focus shifts to B or M is replaced before deferred delivery.
+- **Then:** The existing admitted lifetime rules prevent retargeting to B or successor menu callbacks.
+- **Negative control:**
+  - **Single fault:** Resolve the current focused window or the current menu by public item ID at delivery, one
+    fault per trial.
+  - **At-risk precondition:** Focus moves to B or menu M is replaced before deferred delivery. The B or
+    successor menu callback is distinguishable.
+  - **Expected RED:** The callback observation identifies the wrong owner.
 
-### AC5
+### AC-7: Retire a popup without losing effects
 
-Given the same popup with no selection, when the user cancels or closePopup targets its original window, then will-close and the
-final callback occur once with zero item click; closing again creates no synthetic selection.
+- **Given:** Callback reentrancy, role loss, native presentation failure or event pressure.
+- **When:** The popup transaction retires.
+- **Then:** Existing bounded delivery/cancel rules release native custody, preserve already executed effects and
+  allow a healthy later popup.
+- **Negative control:**
+  - **Single fault:** Hold a registry lock across user code, replay a possibly executed click, or release the
+    reservation before native teardown. Inject one fault per trial.
+  - **At-risk precondition:** Run the reentrant callback, the possibly executed click, or the not-yet-quiescent
+    native teardown for the respective trial.
+  - **Expected RED:** The independent reentrancy, effect or resource assertion fails.
 
-Independent negative control: Reuse the last selected item on Cancel or settle callback twice; counters and order fail independently.
+### AC-8: Refuse unsupported inputs before native effects
 
-### AC6
+- **Given:** Invalid coordinates, unsupported frame/option, malformed badge or an unapproved GUID.
+- **When:** Construction/popup occurs.
+- **Then:** Typed refusal precedes native effect; no value is silently dropped to manufacture compatibility.
+- **Negative control:**
+  - **Single fault:** Ignore the supplied GUID or unsupported option and return success, one fault per trial.
+  - **At-risk precondition:** Submit the unapproved GUID or unsupported option from the relevant construction or
+    popup case.
+  - **Expected RED:** The argument-to-effect or typed-diagnostic assertion fails.
 
-Given a popup bound to window A and menu incarnation M, when focus shifts to B or M is replaced before deferred delivery, then
-the existing admitted lifetime rules prevent retargeting to B or successor menu callbacks.
+### AC-9: Keep original unsupported Zettlr callers visible
 
-Independent negative control: Resolve the current focused window or current menu by public item ID at delivery; a distinct B/M2 callback identifies the wrong
-owner.
+- **Given:** The original pinned Zettlr Tray call containing its UUID and popup call containing frame.
+- **When:** Coverage is reported under the current unsupported contracts.
+- **Then:** Both cells remain blocked/unsupported with their exact caller conflicts; edited UUID-free/frame-free
+  clones cannot count as original-app acceptance.
+- **Negative control:**
+  - **Single fault:** Delete the conflicting argument only in the harness and mark the unmodified caller as
+    passing.
+  - **At-risk precondition:** The pinned original Tray or popup caller still supplies the conflicting argument.
+  - **Expected RED:** The source-equality and coverage checks fail.
 
-### AC7
+### AC-10: Observe the native macOS badge without altering authority
 
-Given callback reentrancy, role loss, native presentation failure or event pressure, when the popup transaction retires, then
-existing bounded delivery/cancel rules release native custody, preserve already executed effects and allow a healthy later
-popup.
-
-Independent negative control: Hold a registry lock across user code, replay a possibly executed click, or release reservation before native teardown;
-reentrancy/effect/resource controls fail separately.
-
-### AC8
-
-Given invalid coordinates, unsupported frame/option, malformed badge or an unapproved GUID, when construction/popup occurs, then
-typed refusal precedes native effect; no value is silently dropped to manufacture compatibility.
-
-Independent negative control: Ignore the supplied GUID or unsupported option and return success; argument-to-effect/diagnostic assertions fail.
-
-### AC9
-
-Given the original pinned Zettlr Tray call containing its UUID and popup call containing frame, when coverage is reported under
-the current unsupported contracts, then both cells remain blocked/unsupported with their exact caller conflicts; edited
-UUID-free/frame-free clones cannot count as original-app acceptance.
-
-Independent negative control: Delete the conflicting argument only in the harness and mark its unmodified caller passing; source-equality and coverage checks
-fail.
-
-### AC10
-
-Given the approved macOS badge subset and supported OS version, when a MenuItem badge changes while its popup uses the existing
-menu projection, then the native badge matches the admitted value without changing item callback authority.
-
-Independent negative control: Retain badge only on the Bun object or use badge text as an identity; native display and identity controls fail independently.
+- **Given:** The approved macOS badge subset and supported OS version.
+- **When:** A MenuItem badge changes while its popup uses the existing menu projection.
+- **Then:** The native badge matches the admitted value without changing item callback authority.
+- **Negative control:**
+  - **Single fault:** Retain the badge only on the Bun object, or use badge text as an identity in a separate
+    trial.
+  - **At-risk precondition:** Change an admitted badge on a supported macOS version while observing native
+    display and item callback identity.
+  - **Expected RED:** The native-display or callback-identity assertion fails independently.
 
 ## 4. Design
 
@@ -188,34 +237,40 @@ Future implementation stays with existing native/menu/Core/API/Electron and gene
 contracts are changed by this publication. GH480/GH556 menu, GH531 window identity and GH451 quit decisions remain separate
 dependencies; unapproved drafts are not promoted.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+Ordered, each independently reviewable.
 
+### T-1: Freeze the Tray, popup and badge contracts
+
+- **Blocked by:** none
 - [ ] Freeze the exact Tray/popup/badge/platform table, source oracles, bounds and GUID caller-conflict disposition; add pending
 conformance cells while leaving implementation parked.
 
-### T2
+### T-2: Implement the guarded Tray subset
 
+- **Blocked by:** T-1
 - [ ] Implement the guarded generation-bound Tray subset and admitted resource-image path under the existing native owner, with
 deny/teardown/late-callback controls.
 
-### T3
+### T-3: Extend shared popup projection and delivery
 
+- **Blocked by:** T-2
 - [ ] Extend one shared menu projection/delivery path with popup ordering, close/cancel, replacement, approved badge and bounded
 callback retirement; preserve GH556 state-before-click.
 
-### T4
+### T-4: Qualify real macOS and Zettlr fixtures
 
+- **Blocked by:** T-3
 - [ ] After the product schedule and contract gates permit it, run real macOS native controls and the exact approved Zettlr
 migration/original fixture; document remaining unsupported members.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-AC1–AC3 need actual native icon/handle/action witnesses and independently injected stale identities. AC4–AC7 record literal
+AC-1–AC-3 need actual native icon/handle/action witnesses and independently injected stale identities. AC-4–AC-7 record literal
 event order under real Cocoa menu tracking, programmatic close, replacement and role loss; a JavaScript emitter mock is
-insufficient. AC8 validates every accepted option and refusal before effects. AC9 binds tested caller bytes to the actual source
-and prevents an edited fixture from claiming original-app parity. AC10 requires the supported OS/version badge witness. Do not
+insufficient. AC-8 validates every accepted option and refusal before effects. AC-9 binds tested caller bytes to the actual source
+and prevents an edited fixture from claiming original-app parity. AC-10 requires the supported OS/version badge witness. Do not
 alter the user's menu bar or run native UI in this GitHub-only authoring session.
 
 For a popup closed without selection, independently observe that the native popup appears before each close path.
@@ -243,16 +298,24 @@ Draft publication does not approve an upstream dependency or change a parked imp
 Measure native image copies, active/retiring handles, callback queue bytes and menu-open/close tail independently. No
 performance claim, numeric pressure limit or permanent background poll is introduced by this draft.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
 
-1. Approve the bounded subset and exact native option/event/badge behavior; qualify each claimed macOS version.
+### Q-1: Approve the exact supported native contract
 
-2. Resolve the observed Zettlr UUID/no-app-GUID and frame/Writing Tools caller conflicts with existing
+Approve the bounded subset and exact native option/event/badge behavior; qualify each claimed macOS version.
+
+### Q-2: Resolve the original Zettlr caller conflicts
+
+Resolve the observed Zettlr UUID/no-app-GUID and frame/Writing Tools caller conflicts with existing
 product/security/webContents owners.
 
-3. Approve shared schema/admission/aggregate limits and native callback-quiescence handling without replacing existing owners.
+### Q-3: Approve shared limits and callback quiescence
 
-4. Schedule the parked Zettlr implementation tranche and bind the exact approved predecessor revisions before implementation.
+Approve shared schema/admission/aggregate limits and native callback-quiescence handling without replacing existing owners.
+
+### Q-4: Schedule the parked tranche and bind predecessors
+
+Schedule the parked Zettlr implementation tranche and bind the exact approved predecessor revisions before implementation.
 
 Independent review must refute or fix concrete findings on the published revision. Platform gaps
 remain explicit; no unexecuted acceptance test is reported as passed.
