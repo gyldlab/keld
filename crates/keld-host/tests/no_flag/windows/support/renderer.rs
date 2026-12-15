@@ -236,8 +236,10 @@ impl HeldRendererRequest {
         let (connected_tx, connected) = mpsc::channel();
         let (release, release_rx) = mpsc::channel::<()>();
         let worker = thread::spawn(move || {
+            // Tuple fields drop in order, even when the worker exits before accepting.
+            let resources = (listener, connected_tx);
             let accepted = loop {
-                match listener.accept() {
+                match resources.0.accept() {
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         // The release channel wakes an idle accept immediately; the poll
                         // only bounds observation of a newly queued connection.
@@ -249,9 +251,9 @@ impl HeldRendererRequest {
                     result => break result,
                 }
             };
-            let _ = connected_tx.send(accepted.is_ok());
+            let _ = resources.1.send(accepted.is_ok());
             let _ = release_rx.recv();
-            drop((accepted, listener));
+            drop((accepted, resources));
         });
         Self {
             port,
@@ -331,23 +333,20 @@ mod held_renderer_tests {
     use super::HeldRendererRequest;
     use std::{
         io::Read,
-        net::{TcpListener, TcpStream},
+        net::TcpStream,
+        sync::mpsc,
         time::Duration,
     };
 
     #[test]
     fn dropping_before_connection_releases_listener() {
-        let held = HeldRendererRequest::bind();
-        let address = ("127.0.0.1", held.port);
+        let mut held = HeldRendererRequest::bind();
+        let connected = std::mem::replace(&mut held.connected, mpsc::channel().1);
         drop(held);
-        let rebound = TcpListener::bind(address);
-        if rebound.is_err() {
-            // Rescue the old detached accept so the negative control does not leak it.
-            let _ = TcpStream::connect(address);
-        }
-        assert!(
-            rebound.is_ok(),
-            "held listener remained bound after drop: {rebound:?}"
+        assert_eq!(
+            connected.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected),
+            "held renderer worker still owns its listener witness after drop"
         );
     }
 
