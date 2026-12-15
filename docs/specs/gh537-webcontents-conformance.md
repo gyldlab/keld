@@ -200,7 +200,7 @@ cells, permission grants, native callback retirement, historical recordings or p
 | 3 | Four distinct stimuli; emit will-navigate on loadURL, ignore veto, or conflate in-page |
 | 4 | Native observed sequence; delete did-navigate or swap two per-process rows |
 | 5 | Native window census plus events; allow invalid handler output or emit canceled child |
-| 6 | Title/payload and load-failure assertions; preserve promise result but delete the event |
+| 6 | Check title payload and load-failure event and settlement. Require the exact `did-navigate-in-page` URL and `isMainFrame` in both frame cases. Delete the load-failure event without changing settlement, or flip only the child-frame flag; each fault must fail. |
 | 7 | Skip app hook only when Host guard denies: exactly-one-hook and one allowed broker request must fail independently of zero denied native effects; double-invoke and force-hook-allow mutations; healthy granted follow-up |
 | 8 | Exact platform records; copy macOS result onto an unexecuted Windows/Linux lane |
 | 9 | Fixture/golden/receipt hash join; remove input, mutate one byte or substitute another cell |
