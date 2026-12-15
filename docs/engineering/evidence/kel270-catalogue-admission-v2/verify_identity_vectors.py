@@ -103,6 +103,8 @@ def primitive(kind):
             require(type(v) is int and 1 <= v <= 9007199254740991, kind)
         elif kind == "version":
             require(isinstance(v, str) and 1 <= len(v) <= 255 and re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", v), kind)
+            core = v.split("+", 1)[0].split("-", 1)[0]
+            require(all(int(component) <= 0xffffffffffffffff for component in core.split(".")), kind)
             if "-" in v.split("+")[0]:
                 pre = v.split("+")[0].split("-",1)[1]
                 require(all(not x.isdigit() or x == "0" or not x.startswith("0") for x in pre.split(".")), kind)
@@ -286,6 +288,13 @@ def build(output_dir: Path | None = None):
                 continue
             raise AssertionError(f"accepted invalid profile OID: {bad!r}")
     case("v2 rejects newline and non-ASCII profile OIDs",reject_profile_oid_variants)
+    for index, name in enumerate(("major", "minor", "patch")):
+        for value, expected in ((0xffffffffffffffff, True), (0x10000000000000000, False)):
+            components = ["0", "0", "0"]
+            components[index] = str(value)
+            version = ".".join(components)
+            label = "u64 maximum" if expected else "u64 overflow"
+            case("SemVer " + name + " " + label, lambda version=version: primitive("version")(version), expected)
     for kind,value in fixtures.items():
         b=canonical(value)
         case(kind+" canonical shape",lambda kind=kind,b=b:json_validate(kind,b))
