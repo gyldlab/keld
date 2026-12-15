@@ -89,9 +89,9 @@ The original owner and required observable remain explicit below.
 
 - **Given:** A proposed `corpus.json` and matching denominator are committed.
 - **When:** The existing checksum owner compares actual committed manifest bytes.
-- **Then:** `artifact_digest: manifest_bytes` and denominator `corpus_sha256` = exact committed `corpus.json` bytes. mutate one byte or substitute Host/Bun/app-source SHA and validator rejects
+- **Then:** Use `artifact_digest: manifest_bytes`. The denominator's `corpus_sha256` must equal the SHA-256 of the exact committed `corpus.json` bytes. Reject a changed byte or a substituted Host, Bun or app-source digest.
 - **Negative control:**
-  - **Single fault:** Change one byte of committed `corpus.json` without updating its denominator.
+  - **Single fault:** Append one ASCII space after the closing `}` of `corpus.json` without updating the denominator. The JSON must still parse to the same value.
   - **At-risk precondition:** The owning GH-532 admission or scoring gate is exercised on the proposed corpus.
   - **Expected RED:** The changed manifest byte must fail checksum comparison; the original committed byte set still passes.
 
@@ -384,7 +384,7 @@ Historical T4 scope: GH-589 (separate owner) performs final native product scori
 | AC | Test owner and independent negative control |
 |---|---|
 | AC-1 through AC-3 | Existing `Corpus::load`/v1 registry parser + new three case mappings; mixed kind, duplicate/missing cell, fake test path/name and physical ID alias RED |
-| AC-4 and AC-5 | Existing GH-532/GH-566 pinned manifest/denominator validators; single manifest byte flip, wrong pin, wrong engine, undeclared Windows lane RED |
+| AC-4 and AC-5 | Existing GH-532/GH-566 pinned manifest/denominator validators; a one-byte whitespace change with unchanged JSON value must fail the digest check. Test wrong pin, wrong engine and undeclared Windows lane separately. |
 | AC-6 and AC-7 | #499 prepared source/effective runtime identity fixture; change webapp gitlink, lock, allowed source hunk or actual executable version while keeping record self-consistent => admission RED |
 | AC-8 and AC-9 | Existing GH-532 citation/expected verdict cases; uncited app-only `fail`/`pass`, wrong quote/pinned source or `source_receipt` field RED |
 | AC-10 | GH-566 registered targets/runner; fictitious test name, uncompiled case, invariant-free stub or wrong target path RED |
