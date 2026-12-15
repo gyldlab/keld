@@ -89,9 +89,10 @@ fails. A second window/file with a distinct marker stays unchanged.
 ### AC7 — Three dirty-close outcomes
 
 Given a new dirty edit after a successful save, when native Close requests the application's asynchronous dialog, the
-original window remains until a decision. In independent reset runs: Yes saves and closes; No closes with the last saved
-bytes unchanged; Cancel keeps the dirty window and unchanged saved file. Observe the actual prompt and final disk/window
-state. Immediate close, swapped button mapping or a test-owned imitation prompt fails.
+original window remains until a decision. In independent reset runs: Yes saves before closing; No closes with the last saved
+bytes unchanged; Cancel keeps the dirty window and unchanged saved file. In the Yes run, hold save completion and verify
+the original window stays open while the save is pending. Observe the actual prompt and final disk/window state in all three
+runs. Closing before the decision or Yes save completion, swapped button mapping or a test-owned imitation prompt fails.
 
 ### AC8 — Close listeners and quit re-entry
 
