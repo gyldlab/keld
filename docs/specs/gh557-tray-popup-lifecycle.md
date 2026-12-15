@@ -85,7 +85,7 @@ This documentation PR changes no runtime boundary and approves none of those cha
 
 ### AC-4: Preserve the selected popup callback order
 
-- **Given:** An admitted macOS popup with one selectable normal item.
+- **Given:** An admitted macOS popup with one selectable normal item. Its captured transaction stays live through delivery.
 - **When:** It is shown and selected.
 - **Then:** The trace is menu-will-show, menu-will-close, that item's click, then the final popup callback, once
   each.
@@ -97,8 +97,8 @@ This documentation PR changes no runtime boundary and approves none of those cha
 
 ### AC-5: Complete each unselected popup close without a click
 
-- **Given:** The same popup with no selection.
-- **When:** The user cancels or closePopup targets its original window.
+- **Given:** The same popup with no selection. Its captured transaction stays live through delivery.
+- **When:** In separate trials, the user cancels or closePopup targets the original window.
 - **Then:** `will-close` and the final callback occur once with zero item click; closing again creates no
   synthetic selection.
 - **Negative control:**
@@ -123,15 +123,17 @@ This documentation PR changes no runtime boundary and approves none of those cha
 ### AC-7: Retire a popup without losing effects
 
 - **Given:** Callback reentrancy, role loss, native presentation failure or event pressure.
-- **When:** The popup transaction retires.
+- **When:** The popup transaction retires. For the role-loss case, observe menu-will-close first. In separate trials, cross
+  the retirement fence before the selected click starts and before the unselected close's final callback starts.
 - **Then:** Existing bounded delivery/cancel rules release native custody, preserve already executed effects and
-  allow a healthy later popup.
+  allow a healthy later popup. The unstarted work is dropped with a terminal disposition. It does not run on the
+  retired transaction or on a successor.
 - **Negative control:**
-  - **Single fault:** Hold a registry lock across user code, replay a possibly executed click, or release the
-    reservation before native teardown. Inject one fault per trial.
-  - **At-risk precondition:** Run the reentrant callback, the possibly executed click, or the not-yet-quiescent
-    native teardown for the respective trial.
-  - **Expected RED:** The independent reentrancy, effect or resource assertion fails.
+  - **Single fault:** Hold a registry lock across user code, replay a possibly executed click, release the
+    reservation before native teardown, or start a pending callback after its retirement fence. Inject one fault per trial.
+  - **At-risk precondition:** Run the reentrant callback, the possibly executed click, the not-yet-quiescent
+    native teardown, or a pre-start retirement trial for the respective fault.
+  - **Expected RED:** The independent reentrancy, effect, resource or retirement-cutoff assertion fails.
 
 ### AC-8: Refuse unsupported inputs before native effects
 
@@ -195,9 +197,10 @@ authority. Quiesce native callback sources before releasing/reusing an identity.
 ### 4.4 Popup transaction
 
 Capture eligible parent WindowRef, menu installation/incarnation, callback, item command binding and coordinate inputs at
-admission. Use GH480/GH556 validation/state-before-click rules and GH531 window identity. On macOS native close first commits
-will-close, then the selected GH556 click, then final popup completion; post completion so it cannot delete native controller
-state before selection processing. Cancel has no selected click. Hold no internal lock while invoking user code.
+admission. Use GH480/GH556 validation/state-before-click rules and GH531 window identity. If the macOS transaction stays
+live, native close first commits will-close, then the selected GH556 click, then final popup completion. Post completion so
+it cannot delete native controller state before selection processing. Cancel has no selected click. Hold no internal lock
+while invoking user code.
 
 ### 4.5 Deferred ordering and replacement
 
@@ -272,6 +275,11 @@ event order under real Cocoa menu tracking, programmatic close, replacement and 
 insufficient. AC-8 validates every accepted option and refusal before effects. AC-9 binds tested caller bytes to the actual source
 and prevents an edited fixture from claiming original-app parity. AC-10 requires the supported OS/version badge witness. Do not
 alter the user's menu bar or run native UI in this GitHub-only authoring session.
+
+Run the ordinary live AC-4 and AC-5 trials separately from the AC-7 retirement trials. In AC-7, use the existing
+retirement fence after observed menu-will-close and before the specified callback starts. Record the terminal drop,
+absence of that callback on both the original and successor, and preservation of earlier effects. Observe native
+custody release and a healthy follow-up separately. Do not infer native dismissal from callback delivery.
 
 For a popup closed without selection, independently observe that the native popup appears before each close path.
 Verify physical dismissal after user cancellation and after `closePopup` in separate trials. The check fails if

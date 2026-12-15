@@ -138,13 +138,13 @@ This documentation PR changes no runtime boundary and approves none of those cha
 
 ### AC-10: Qualify the real Zettlr consumer separately
 
-- **Given:** Separately approved and qualified GH1356 subscription support lets the unmodified pinned macOS Zettlr appearance provider complete its initial systemPreferences.subscribeNotification call, and appearance mode='system'.
-- **When:** An actual Host theme observation changes and a window moves between displays.
-- **Then:** The original updated listener changes application darkMode and the persisted display selection follows the supported contract.
+- **Given:** Separately approved and qualified GH1356 subscription support lets the unmodified pinned macOS Zettlr appearance provider complete its initial systemPreferences.subscribeNotification call. Appearance uses system mode. Initialize darkMode to the old shouldUseDarkColors value.
+- **When:** Observe an actual Host theme transition that changes shouldUseDarkColors. Move a window between displays in a separate trial.
+- **Then:** The original nativeTheme.updated listener sets darkMode to the new shouldUseDarkColors value. In the movement trial, the original window provider persists the display selection under the supported contract.
 - **Negative control:**
   - **Single fault:** Remove the actual provider’s nativeTheme listener while leaving synthetic theme events.
-  - **At-risk precondition:** The original provider has separately qualified GH1356 subscription support and uses system appearance.
-  - **Expected RED:** The application-visible refresh assertion fails.
+  - **At-risk precondition:** Keep qualified GH1356 subscription support and system mode. Observe the actual Boolean transition from the recorded initial value.
+  - **Expected RED:** The new Boolean is observed, but the application's darkMode stays at its initial value.
 
 ## 4. Design
 
@@ -239,7 +239,8 @@ Ordered, each independently reviewable.
 AC-1–AC-4 require paired physical multi-display/coordinate fixtures, with source snapshots for deterministic tie/boundary cases.
 AC-5–AC-7 separately witness native appearance and WKWebView CSS; controlled fixture overrides must not change the user's global
 settings. AC-8–AC-9 use explicit writer/reply/retirement barriers and a healthy follow-up. AC-10 executes the real application
-consumer with the qualified GH1356 subscription precondition. A stubbed or omitted systemPreferences subscription can support
+consumer with the qualified GH1356 subscription precondition. Record the old and new shouldUseDarkColors values and the
+original listener's update of darkMode. Observe display selection separately. A stubbed or omitted systemPreferences subscription can support
 only a narrower GH558 fixture; it cannot pass AC-10 or count as original-Zettlr evidence. Do not block standalone GH558
 implementation on the later product-composition receipt. Qualify theme notifications against the pinned Electron build before
 making an exact unchanged-value event claim.
