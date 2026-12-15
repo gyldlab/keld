@@ -58,12 +58,13 @@ The original owner and required observable remain explicit below.
 ### AC-1: M01 Single-kind schema (GH-566)
 
 - **Given:** Three proposed physical corpus manifests are presented.
-- **When:** The existing GH-566 corpus parser validates each proposed manifest.
-- **Then:** Exactly three physical `keld.compat.corpus/v1` manifests, with one top-level `kind` per manifest. a mixed install/activation/workflow file or per-cell kind override rejects
+- **When:** GH-566 validates each manifest. The GH-500 T-1 test checks operation membership against §4.2.
+- **Then:** The three physical `keld.compat.corpus/v1` manifests have one top-level `kind` each.
+  The v1 schema rejects per-cell `kind` overrides. The T-1 test requires exactly the operation IDs listed for each corpus.
 - **Negative control:**
   - **Single fault:** Place an activation cell in the install manifest.
-  - **At-risk precondition:** The owning GH-566 admission or scoring gate is exercised on the proposed corpus.
-  - **Expected RED:** The mixed-kind mutant must fail corpus admission while valid single-kind manifests still pass.
+  - **At-risk precondition:** The fixture passes the existing schema, denominator and mapped-target checks.
+  - **Expected RED:** The GH-500 T-1 membership test rejects the misplaced cell. All three correctly grouped fixtures still pass.
 
 ### AC-2: M02 Fixed identity (GH-500)
 
@@ -250,7 +251,7 @@ native citation/mapped-test evidence instead of fabricating a citation or weaken
 | Atom (one owner) | Inputs -> output | First falsifier and relation |
 |---|---|---|
 | Complete source / #499 | Approved immutable app-id→desktop+webapp+lock/patch closure -> reproducibly prepared files | Alter upstream gitlink or hidden extra hunk; do not mint runtime authority |
-| Static manifest / GH-566 + #500 | Code-owned registered product IDs, v1 parser, exact committed bytes -> 3 physical validated `Corpus` objects | Mixed kind, duplicate key, phantom target or altered byte refused; source digest distinct |
+| Static manifest / GH-566 + #500 | Code-owned registered product IDs, v1 parser, exact committed bytes -> 3 physical validated `Corpus` objects | GH-566 rejects schema errors, duplicate keys, phantom targets and altered bytes. GH-500 T-1 rejects misplaced operations. The source digest stays distinct. |
 | Red/unknown citation / GH-532 | Electron 44.4.5 immutable documentation and actual conformance -> cited expected verdict | Forged/app-only citation or unjustified `fail` rejected; exact normative behavior separate from app workflow |
 | Actual Host/GUI / GH-588 and GH-541/#552/#542 | Verified profile + active role/WebView/document and independent OS effect -> authenticated product-cell receipt | Child spoof, stale role/page or late G1 operation refuses; parser cannot invent this |
 | Scoreboard / KEL-74 and GH-589 | Qualified physically kind-compatible records + denominator + attempts + reviewed registration -> honest per-partition score | Partial/cherry-picked/uncommitted score withheld; no global cross-kind percentage |
@@ -359,7 +360,9 @@ Historical T0 scope: Publish this GH-500 *specification* in a managed worktree a
 
 - **Blocked by:** T-0
 
-Historical T1 scope: Add failing-first actual registered test/case mappings and negative controls for three physical partitions, preserving GH-532/GH-566 v1 test support and exact pin; no no-op/mocked product success. Resolve any app-only citation contract gap under its existing owner before claiming a cited `pass` or `fail`.
+Historical T1 scope: Add failing-first actual registered test/case mappings and negative controls for three physical partitions, preserving GH-532/GH-566 v1 test support and exact pin; no no-op/mocked product success.
+Use the GH-500 T-1 test to assert the exact `operation_id` set listed for each §4.2 `corpus_id`.
+Resolve any app-only citation contract gap under its existing owner before claiming a cited `pass` or `fail`.
 
 ### T-2: Commit exact immutable physical corpus manifests
 
@@ -383,7 +386,8 @@ Historical T4 scope: GH-589 (separate owner) performs final native product scori
 
 | AC | Test owner and independent negative control |
 |---|---|
-| AC-1 through AC-3 | Existing `Corpus::load`/v1 registry parser + new three case mappings; mixed kind, duplicate/missing cell, fake test path/name and physical ID alias RED |
+| AC-1 | Existing `Corpus::load`/v1 registry parser checks schema and kind. The GH-500 T-1 test checks exact §4.2 operation membership. A misplaced operation is RED in that test. |
+| AC-2 and AC-3 | Existing v1 registry parser and the three case mappings; duplicate/missing cell, fake test path/name and physical ID alias RED |
 | AC-4 and AC-5 | Existing GH-532/GH-566 pinned manifest/denominator validators; a one-byte whitespace change with unchanged JSON value must fail the digest check. Test wrong pin, wrong engine and undeclared Windows lane separately. |
 | AC-6 and AC-7 | #499 prepared source/effective runtime identity fixture; change webapp gitlink, lock, allowed source hunk or actual executable version while keeping record self-consistent => admission RED |
 | AC-8 and AC-9 | Existing GH-532 citation/expected verdict cases; uncited app-only `fail`/`pass`, wrong quote/pinned source or `source_receipt` field RED |
@@ -443,8 +447,11 @@ do not invent a product PASS or silently waive the criterion.
 
 - **Status:** open
 - **Owner:** GH-499 application preparation, GH-589 product scoring and KEL-141 distribution
-- **Impact:** The install partition and whole-product completion percentage remain UNKNOWN without a verified OS-installed image. This does not prevent GH-589 from scoring a separately qualified activation or workflow partition.
-- **Check:** Verify an OS-installed image before an install PASS or whole-product completion claim. GH-589 may independently score qualified activation or workflow partitions while install stays UNKNOWN. Each scored partition requires its complete attempt set. GH-500 T-2 may register UNKNOWN-only manifests and tests.
+- **Impact:** Install remains UNKNOWN without a verified OS-installed image. Do not publish cross-kind percentages, even after install passes.
+  This does not prevent GH-589 from scoring a separately qualified activation or workflow partition.
+- **Check:** Verify an OS-installed image before an install PASS or a nonnumeric whole-product completion claim.
+  That claim must also pass the existing evidence and publication gates. GH-589 may independently score qualified activation or workflow partitions while install stays UNKNOWN.
+  Each scored partition requires its complete attempt set. GH-500 T-2 may register UNKNOWN-only manifests and tests.
 
 ### Q-1: Decide citations for app-only workflow behavior
 
