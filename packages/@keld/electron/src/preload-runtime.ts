@@ -805,6 +805,7 @@ export function installApp(
   };
   w.__keldAppNativeTerminal = (value) => {
     if (value.document !== credential) return;
+    let matchedLiveRequest = false;
     if (value.disposition.status === "route-retired")
       w.__keldAppRouteState?.(value.document, false);
     else if (value.disposition.status !== "consumed") {
@@ -817,6 +818,7 @@ export function installApp(
           (!record.active && !localRefusal)
         )
           continue;
+        matchedLiveRequest = true;
         record.active = false;
         // No response can retire this wrapper-owned copy, even if route
         // deactivation already marked it inactive. Leave original maps alone.
@@ -833,7 +835,9 @@ export function installApp(
         break;
       }
     }
-    if (value.disposition.status === "refused")
+    // A stale, foreign or duplicate terminal has no matching live Send.
+    // It must not look like a second refusal delivered to the caller.
+    if (value.disposition.status === "refused" && matchedLiveRequest)
       console.error(
         (value.disposition.code ?? "KELD-COMPAT-103") +
           ": " +

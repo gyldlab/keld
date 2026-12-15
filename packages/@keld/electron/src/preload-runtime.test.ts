@@ -931,6 +931,9 @@ describe("original preload runtime only", () => {
       expect(released).not.toContain(other.call);
       terminal(local);
       expect(released).toEqual([refused.call]);
+      // A duplicate private terminal is neither a second callback cleanup
+      // nor a second observable refusal. The original response map is intact.
+      expect(errors).toHaveLength(2);
 
       setRoute(token, true);
       request();
