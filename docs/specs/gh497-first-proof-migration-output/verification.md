@@ -19,7 +19,7 @@ T1 in the original draft. Future X02-T8 writer implements read-only analysis/rep
 
 ### T-3: Implement the guarded write path
 
-- **Blocked by:** T-1, T-2
+- **Blocked by:** T-1, T-2, B-1
 
 T2 in the original draft. Future X02-T8 write path implements exact owned outputs only after #452/#453/#491/#502/#541/#588 schema/permission admission gates, separate Legacy consent, rollback receipt and conflict tests. Declaration writes do not complete installed/launch qualification. The external admission
 gates remain in B-1.
@@ -28,8 +28,7 @@ gates remain in B-1.
 
 - **Blocked by:** T-1
 
-T3 in the original draft. #499 consumes the approved contract to author and qualify pinned draw.io output, including M15/M16 graph/configuration evidence, #593's M18 launch prerequisite and M17 actual layout/transport delivery; #589 independently runs the real Mac app/OS gates. The qualification prerequisites
-remain in B-1.
+T3 in the original draft. #499 consumes the approved contract to author and qualify pinned draw.io output, including M15/M16 graph/configuration evidence, #593's M18 launch prerequisite and M17 actual layout/transport delivery; #589 independently runs the real Mac app/OS gates. The authored fixture can proceed after T-1. Do not mark qualification complete until B-2 closes.
 
 ## 7. Test plan & evidence
 
@@ -59,7 +58,7 @@ remain in B-1.
   - **Independent oracle and planned negative control:** Real pinned draw.io entry/layout with required relative modules, preload and webapp assets; remove one sibling/asset and require failure. Observe actual SDK import/preload transport identity and early capture; a distinct copy with equal bytes must fail
     the canonical transport/Source qualification
 - B10.1 source-field mapping
-  - **Independent oracle and planned negative control:** Two explicit table rows identify `windows.<w>.preload` and `web` source, **no live reader**, owning issue, independent consumer IDs, **NOT WRITTEN**, and separately **BLOCKED** M17 delivery. Removing a row, inventing `keld.config.ts.web` , promoting
+  - **Independent oracle and planned negative control:** Two explicit records in the output mapping identify `windows.<w>.preload` and `web` source, **no live reader**, owning issue, independent consumer IDs, **NOT WRITTEN**, and separately **BLOCKED** M17 delivery. Omitting either record, inventing `keld.config.ts.web`, promoting
     either to WRITTEN or confusing `windows.web.csp` with a web asset is RED; this docs check is not a live M17 pass
 - B10.2 dynamic window identity
   - **Independent oracle and planned negative control:** On a real read-only analyzer, a literal window key remains a static finding; a function/computed key with a file-marker or child-launch side effect is **UNRESOLVED / NOT WRITTEN**, includes source file:line, and causes zero marker, child or file
@@ -84,15 +83,20 @@ None measured or claimed by this documentation-only change. Future analyzer and 
 
 ## 10. Open questions, blockers & unknowns
 
-No open contract decision remains in this approved scope; exact984 approval and its historical baseline are recorded above. The implementation blockers below remain separate and unchanged.
+No open contract decision remains in this approved scope; the historical approvals are recorded in the [index](index.md). The implementation blockers below remain separate and unchanged.
 
-### B-1: Implementation ownership and qualification
+### B-1: Write-path admission
 
 - **Status:** open
-- **Owner:** the source, Host, and native qualification owners named below
-- **Impact:** T-3 and T-4 cannot claim their affected outputs or product acceptance.
-- **Check:** verify the named owner evidence and fail-closed controls before admitting each affected path.
+- **Owner:** the schema and permission owners for #452, #453, #491, #502, #541, and #588
+- **Impact:** T-3 cannot implement the owned writes before these admission gates are satisfied.
+- **Check:** Verify role-env grammar and session admission (#452), single-instance schema (#453), the updater adapter (#491), the single package entry (#502), grant admission (#541), and effective Legacy admission (#588).
 
-**Implementation blockers rather than discretionary new keys:** #452 role-env grammar/session admission, #453 single-instance schema, #491 updater adapter, #502 single package entry, #499 installed graph/effective-configuration qualification, #593 launch enforcement/no-runtime-auto-install, actual CLI/package
-delivery and canonical transport/Source qualification, #541/#552 grants and #542 real document generation, #588 effective Legacy admission, and #589's authentic original-app Mac receipt. Current #446/#449 facade source is available; complete app/OS acceptance still needs its own evidence. The spec can be
-approved without fabricating these implementations, but T2/T3 must fail closed until the respective owners produce and verify them.
+### B-2: Installed and native qualification
+
+- **Status:** open
+- **Owner:** the #499 artifact owner, #593 Host role-launch owner, existing CLI/package and transport owners, #541/#552/#542 admission owners, and #589 native acceptance owner
+- **Impact:** T-4 may author the fixture, but cannot claim the affected launch or product results.
+- **Check:** Verify the installed graph and effective configuration (#499), launch and no-auto-install enforcement (#593), actual CLI/package delivery and canonical transport/Source qualification, #541/#552 grants and #542 document generation, and #589's authentic original-app Mac receipt.
+
+Current #446/#449 facade source is available. Complete app/OS acceptance still needs its own evidence. Source-contract approval does not prove implementation. Both tasks must preserve each affected owner's fail-closed rules.

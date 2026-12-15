@@ -9,7 +9,7 @@ Owns: Output ownership, trust, and launch boundaries.
 their listed owners. Scanning source is not an OS receipt. Filesystem changes require explicit `--write` , an immutable preimage manifest, conflict detection before edits, bounded atomic writes, a complete per-file diff and a reversible rollback plan; a partial write must be reported as failure, never
 success.
 
-**Normative output mapping (planned, not automatically valid on current main).** Each row names one existing or future parser/admission owner and the earliest relevant consumer/negative-test identifier. A missing implementation means **BLOCKED**, not permission to make up a key.
+**Normative output mapping (planned, not automatically valid on current main).** Each record names one existing or future parser/admission owner and the earliest relevant consumer/negative-test identifier. A missing implementation means **BLOCKED**, not permission to make up a key.
 
 - `keld.config.ts` root `name`
   - **Sole owner and reader:** existing `keld-core::hello` reader
@@ -71,7 +71,7 @@ success.
   - **First-proof status:** Proposed static report only; no installed/launch or corpus claim by default
 
 **B10 source-field disposition.** These two reported fields are input/delivery facts, not new migration-owned output keys. In particular, the illustrative `keld.permissions.jsonc` `windows.<w>.web.csp` in architecture 03 is a prospective **security policy**, not an asset-root field or evidence that its parser
-is live; it cannot stand in for the source `web` directory. The table states no approved/live reader for either proposed Keld config key. GH-499 must report both as **NOT WRITTEN** with source path, owner, reader absence, test and blocked delivery rather than silently omit them. The existing approved M07/M08
+is live; it cannot stand in for the source `web` directory. The output mapping records no approved/live reader for either proposed Keld config key. GH-499 must report both as **NOT WRITTEN** with source path, owner, reader absence, test and blocked delivery rather than silently omit them. The existing approved M07/M08
 and their distinct admission owners are unchanged. This amendment specifies only the GH497 static report/write decisions. M17 delivery, implementation and real Host/OS qualification remain separately owned gates, not prerequisites for review of this docs-only contract delta.
 
 The following are **qualification prerequisites, not additional migrate-written keys or a new receipt schema**:

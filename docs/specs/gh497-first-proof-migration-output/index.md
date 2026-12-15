@@ -33,6 +33,7 @@ The previous source decisions are historical. This structural migration is not a
 ## Current blockers
 
 - B-1
+- B-2
 
 ## 8. Review gates triggered
 
