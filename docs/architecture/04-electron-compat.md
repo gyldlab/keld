@@ -88,7 +88,7 @@ preload and assets and the qualified canonical SDK/KIPC transport instance. The
 dev stage is nested under the project, so upward package lookup remains part of
 admission; entry-only staging does not supply arbitrary sibling files. Equal
 transport bytes do not prove import/preload identity or early capture. These
-remain implementation gates in the [GH497 output contract](../specs/gh497-first-proof-migration-output.md),
+remain implementation gates in the [GH497 output contract](../specs/gh497-first-proof-migration-output/index.md),
 separate from declaration edits and documentation approval.
 
 ## 3. How the shim works (layers)
@@ -159,9 +159,11 @@ resolver with one self-contained entry for ESM/default/CommonJS forms.
 The current package exports a `BrowserWindow` subset backed by the
 macOS Host-owned native window registry for creation/adoption, selected
 geometry and state, close/destroy, and recovery events. Linux currently
-refuses facade-window subscription. A Windows product build refuses a
-schema-2 facade boot, and Windows answers no window `Create` yet; this is
-not a cross-platform native window backend. Broader Electron behavior and surfaces (`ipcMain`,
+refuses facade-window subscription. Windows admits schema-2 zero-window boots
+through Host Ready and the retained-family release witness (GH-1188 T2).
+Windows still refuses managed window `Create` with `KELD-CORE-042`: its native
+managed-window support remains false until T3. This is not a cross-platform
+native window backend. Broader Electron behavior and surfaces (`ipcMain`,
 preload/`contextBridge`, …) remain later slices. `keld migrate` is not live.
 
 ### 3.1 `utilityProcess` and `MessageChannelMain` stay facades
