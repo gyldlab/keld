@@ -2010,7 +2010,7 @@ test("KELD TIA fresh product parity is an exact additive diagnostic", () => {
   );
 });
 
-test("KELD TIA library parity stays additive and platform-specific", () => {
+test("KELD TIA additional parity stays additive and platform-specific", () => {
   const cases = [
     {
       name: "KELD TIA Ubuntu Core parity",
@@ -2026,6 +2026,13 @@ test("KELD TIA library parity stays additive and platform-specific", () => {
       command:
         'python -B tools/ci_validation_qualify.py fresh-target --package keld-update --lib --output "$RUNNER_TEMP/keld-tia-fresh-update"',
     },
+    {
+      name: "KELD TIA Ubuntu channel reader parity",
+      condition:
+        "matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')",
+      command:
+        'python3 -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test channel_table_scan --output "$RUNNER_TEMP/keld-tia-fresh-channel-reader"',
+    },
   ];
   for (const { name, condition, command } of cases) {
     const f = fixture();
@@ -2039,6 +2046,7 @@ test("KELD TIA library parity stays additive and platform-specific", () => {
     expect(steps.indexOf(selected)).toBeGreaterThan(
       steps.findIndex((candidate) => candidate.name === "test"),
     );
+    expect(() => check(f)).not.toThrow();
     steps.splice(steps.indexOf(selected), 1);
     expect(() => check(f)).toThrow("native check reviewed step inventory");
   }
