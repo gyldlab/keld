@@ -401,12 +401,7 @@ mod tests;
 #[cfg(all(test, debug_assertions))]
 mod held_renderer_tests {
     use super::HeldRendererRequest;
-    use std::{
-        io::Read,
-        net::TcpStream,
-        sync::mpsc,
-        time::Duration,
-    };
+    use std::{io::Read, net::TcpStream, sync::mpsc, time::Duration};
 
     #[test]
     fn dropping_before_connection_releases_listener() {
