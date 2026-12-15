@@ -161,6 +161,9 @@ A fresh private working copy may exercise an explicitly scoped single-writer cel
 
 ## 7. Test plan & evidence
 
+For AC-1, observe file mutations throughout default analysis and a canceled preview, in addition to comparing final
+snapshots. A temporary write that is cleaned up before the final snapshot still fails AC-1.
+
 | Criterion | Independent observable |
 | --- | --- |
 | AC-1, AC-2 | Compare real project and recovery directory snapshots. Test cancel, missing consent, changed content, changed plan, no change and successful explicit consent. |
