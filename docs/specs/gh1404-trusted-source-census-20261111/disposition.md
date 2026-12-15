@@ -24,10 +24,10 @@ None. This draft changes the review documentation only.
   document deliberately contains no credential value or incident finding and never waives scanner or changes
   history. A normal passing exact-head Gitleaks scan remains mandatory.
 2. **Trusted-base maintainers:** Decide the implementation of revocation-aware, immutable base/head and
-  complete-file-census approval for each of the 16 CI authority paths. Default-branch `ci-provenance.yml` currently
-  denies both 300+ files and any protected CI authority change. A feature PR may not authenticate its own protected
-  edits. Record the decision and evidence on the owning trust/security tracker, then re-run it against each stage's
-  actual refs.
+  complete-file-census approval for each of the 16 historical CI authority paths. The historical file-count
+  rejection is not a statement of the current limit. Apply the current trusted-base requirements unchanged.
+  A feature PR may not authenticate its own protected edits. Record the decision and evidence on the owning
+  trust/security tracker, then verify it against each stage's actual refs.
 3. **Independent `@gyldlab/keld-maintainers` reviewers:** Review the 40 changed CODEOWNERS paths, their tests and
   source consumers in the exact final stages. Root Cargo, Guard and IPC need the repository-designated single
   writer. Check unsafe, public API, permission model, dependency addition and wire protocol gates with named
