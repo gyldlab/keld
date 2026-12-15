@@ -276,7 +276,7 @@ Do not edit unrelated owners.
 
 - Pack and install actual tarballs offline.
 - Execute Bun import/require, root/internal identity and missing-edge controls.
-- Typecheck installed declarations.
+- Typecheck an import from the API root and each of the three internal entry points in the packed consumer. Verify that each resolves its expected declaration in the installed API package. Removing one required declaration must fail its corresponding import.
 - Compare two builds.
 - Run generated checks and source suites.
 - Exercise installed Worker against a private socket.
