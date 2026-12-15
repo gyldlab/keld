@@ -38,7 +38,7 @@ Deliver supported renderer-hang transitions to the affected BrowserWindow and we
 - **Given:** Two views are attached and initially responsive. Only A’s renderer enters a controlled stall.
 - **When:** Observe A’s GTK property become false. Check both surfaces before the external test controller releases the stall.
   After release, observe the property become true.
-- **Then:** Each A surface receives one unresponsive after the false observation. Neither receives responsive while the property remains false.
+- **Then:** Each A surface receives exactly one unresponsive after the false observation and before release. Neither receives responsive while the property remains false.
   Each receives one responsive only after the true observation. B receives zero when its renderer remains responsive.
 - **Negative control:**
   - **Single fault:** Disconnect the property subscription while preserving the initial state read.
@@ -58,8 +58,10 @@ Deliver supported renderer-hang transitions to the affected BrowserWindow and we
 ### AC-3: Keep Windows recovery unclaimed
 
 - **Given:** A WebView2 main-frame renderer raises ProcessFailed with kind RenderProcessUnresponsive.
-- **When:** The same live binding receives repeated hang notifications, followed by silence.
-- **Then:** Both target surfaces emit one unresponsive. Emit zero responsive and zero render-process-gone. Impose no elapsed-time threshold for recovery.
+- **When:** The same live binding receives its first hang notification, then repeats, then silence. In the controlled
+  fixture, check both surfaces after the first notification and before delivering any repeat.
+- **Then:** Each surface emits one unresponsive for the first notification and no additional unresponsive for repeats.
+  Emit zero responsive and zero render-process-gone throughout. Impose no elapsed-time threshold for recovery.
 - **Negative control:**
   - **Single fault:** Treat the absence of another notification as recovery after a timer.
   - **At-risk precondition:** The renderer remains stalled or its notification pump is suspended. Set a known timer duration in the fault fixture and advance its clock past that deadline while notifications remain silent.
@@ -72,6 +74,10 @@ Deliver supported renderer-hang transitions to the affected BrowserWindow and we
   On Linux, then reuse the AC-1 stall to observe the successor’s own GTK false transition.
 - **Then:** The successor starts with a fresh baseline. Neither surface receives recovery or hang from the retired binding.
   The successor’s own GTK false transition yields one unresponsive on each successor surface.
+  While the Linux successor’s GTK property remains false, deliver A’s true sample queued before retirement. Neither successor surface receives an event.
+  Only after observing the successor’s own GTK true does each of those same surfaces receive one responsive.
+  On Windows, after the retired-callback silence check, the qualified replacement native binding's first real
+  main-frame `RenderProcessUnresponsive` yields exactly one `unresponsive` on each successor surface and no `responsive`.
 - **Negative control:**
   - **Single fault:** Index state only by the reused numeric window ID.
   - **At-risk precondition:** On Linux, queue a GTK false sample on A before retirement. Deliver it after a healthy successor binds the same numeric ID, but before the successor's own GTK false transition.
@@ -139,14 +145,23 @@ Compatibility fallback is the corresponding documented partial row. Observable a
 ## 7. Test plan & evidence
 
 Drive a disposable renderer with a bounded blocking task and an external release mechanism. Keep the GTK UI loop and controller running. For each backend record real source changes, per-target deliveries, duplicate events, window identity and teardown.
-For Linux AC-1, record the native false and true observations and each delivery in one ordered trace. Check neither surface receives responsive during the stall. Check recovery only after observing true.
+For Linux AC-1, record the native false and true observations and each delivery in one ordered trace.
+Before releasing the stall, confirm each A surface has received exactly one unresponsive and zero responsive. Check recovery only after observing true.
 
 For AC-2, check each sample's output before feeding the next. In the Linux attachment control, first sample false. Observe true before the deferred hang is delivered. Check that each original, still-live surface receives one unresponsive before one responsive.
 Replay deterministic duplicates and reversed delivery orders against the shared adapter. Hold a stale callback across destruction. On Windows leave an active renderer stalled across repeated notifications, then release it. Its silence is insufficient evidence for responsive.
+For the AC-3 controlled sequence, record one unresponsive on each surface before delivering any repeat. Verify that
+repeats add no unresponsive and that both surfaces emit zero responsive and zero render-process-gone throughout.
 For the AC-3 fault control, keep the fixture silent past the injected timer's known deadline. This is not a production recovery threshold.
 
 Test a listener that closes its own window. In AC-4, check both successor surfaces receive no event from the retired callback. In the Linux ID-only fault control, release A's queued false sample through the adapter after the healthy successor binds, before its own stall.
 Then reuse the Linux AC-1 stall to verify one unresponsive on each successor surface for its own observed hang.
+In that same Linux trial, deliver A's GTK true sample queued before retirement during the successor's own stall. Verify zero events from A's sample.
+Release the successor's stall and verify one responsive on each same surface only after the successor's own GTK true.
+
+For Windows AC-4, use a qualified new native binding, not a document navigation or reload. After checking silence
+from the retired callback, record the successor's first real main-frame hang: one `unresponsive` per surface and zero `responsive`.
+
 Report mocked/cooperative controls separately from OS observation. Confirm registration without claiming macOS emission.
 
 ### E-1: Pinned contract review
