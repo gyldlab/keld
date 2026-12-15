@@ -1,7 +1,12 @@
 # Spec: Screen selection, display events and native theme extensions
-Status: draft
-Linear: GH-558 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-558
+- Owner: @0monish (approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Related tracking: #517.
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -34,95 +39,112 @@ macOS snapshot and the later Windows recovery-policy decision are distinct. Elec
 pixel (DIP) point. Zettlr persists getDisplayMatching(window.getBounds()).id and owns nativeTheme changes in its appearance
 provider. On macOS that provider unconditionally calls systemPreferences.subscribeNotification before registering its
 nativeTheme.updated listener. GH1356 owns that separate subscription; its approval and qualification are prerequisites for
-the original-consumer AC10 only. Standalone GH558 fixtures and implementation retain their own dependency graph.
+the original-consumer AC-10 only. Standalone GH558 fixtures and implementation retain their own dependency graph.
 
 All proposed API, schema, ownership and permission changes below are future contracts.
 This documentation PR changes no runtime boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+### AC-1: Match the pinned display oracle
 
-Given a current admitted macOS desktop snapshot with two displays and negative desktop offsets, when getDisplayMatching and
-getDisplayNearestPoint run on fixed non-tie rectangles/points, then they synchronously return the same display IDs as the pinned
-Electron oracle and cause zero new frames across 1,000 reads each.
+- **Given:** A current admitted macOS desktop snapshot with two displays and negative desktop offsets.
+- **When:** Run getDisplayMatching and getDisplayNearestPoint on fixed non-tie rectangles/points.
+- **Then:** They synchronously return the same display IDs as the pinned Electron oracle and cause zero new frames across 1,000 reads each.
+- **Negative control:**
+  - **Single fault:** Replace the matcher with the primary display constant.
+  - **At-risk precondition:** The input is unambiguously on the secondary display.
+  - **Expected RED:** The display ID assertion fails.
 
-Independent negative control: Replace the matcher with the primary display constant; choose an input unambiguously on the secondary display so the ID
-assertion fails.
+### AC-2: Apply display state before events
 
-### AC2
+- **Given:** A real display addition, removal or one-metric change.
+- **When:** The Host commits the next qualified observation.
+- **Then:** One corresponding event carries the correct current or removed Display, and changedMetrics names only bounds, workArea, scaleFactor or rotation that actually changed.
+- **Negative control:**
+  - **Single fault:** Dispatch before applying the snapshot.
+  - **At-risk precondition:** A listener immediately reads getAllDisplays/getDisplayMatching.
+  - **Expected RED:** The immediate read disagrees with the new observation and fails.
 
-Given a real display addition, removal or one-metric change, when the Host commits the next qualified observation, then one
-corresponding event carries the correct current or removed Display, and changedMetrics names only bounds, workArea, scaleFactor
-or rotation that actually changed.
+### AC-3: Keep replay silent
 
-Independent negative control: Dispatch before applying the snapshot; a listener's immediate getAllDisplays/getDisplayMatching read must disagree and fail.
+- **Given:** An identical repeated native observation and a recovery replay.
+- **When:** Each is applied.
+- **Then:** Getters are initialized without replaying historical display-added/removed or updated callbacks. A new actual change still emits.
+- **Negative control:**
+  - **Single fault:** Treat every replay snapshot as a newly added display.
+  - **At-risk precondition:** Apply the repeated observation, recovery replay and positive live change.
+  - **Expected RED:** The callback census fails while the positive live change remains observable.
 
-### AC3
+### AC-4: Query live cursor position in DIP
 
-Given an identical repeated native observation and a recovery replay, when each is applied, then getters are initialized without
-replaying historical display-added/removed or updated callbacks. A new actual change still emits.
+- **Given:** A supported live cursor query on macOS.
+- **When:** The pointer is moved to two independently witnessed positions including the secondary display.
+- **Then:** The `getCursorScreenPoint` call returns current absolute DIP coordinates synchronously.
+- **Negative control:**
+  - **Single fault:** Return the last desktop snapshot’s cursor or, in a separate trial, raw hardware pixels.
+  - **At-risk precondition:** The pointer movement and scale make the two coordinate errors observable.
+  - **Expected RED:** The movement/scale-sensitive coordinate assertion fails.
 
-Independent negative control: Treat every replay snapshot as a newly added display; the callback census must fail while the positive live change remains
-observable.
+### AC-5: Witness a dark override separately
 
-### AC4
+- **Given:** System/light appearance and themeSource='system'.
+- **When:** Set themeSource to 'dark'.
+- **Then:** The immediate shouldUseDarkColors read is true and exactly one updated callback for that qualified transition follows. Repeating an unchanged qualified transition does not invent another event.
+- **Negative control:**
+  - **Single fault:** Set only a Bun bool while suppressing the Host mutation.
+  - **At-risk precondition:** A qualified dark transition reaches the independent native appearance check.
+  - **Expected RED:** The native appearance witness fails even if the bool test passes.
 
-Given a supported live cursor query on macOS, when the pointer is moved to two independently witnessed positions including the
-secondary display, then getCursorScreenPoint returns current absolute DIP coordinates synchronously.
+### AC-6: Return native and WebView appearance to system
 
-Independent negative control: Return the last desktop snapshot's cursor or raw hardware pixels; a movement/scale-sensitive coordinate assertion fails.
+- **Given:** A dark app override and an independently observed system appearance that stays dark.
+- **When:** Select light and then system in separate barriers.
+- **Then:** The app's native UI and WKWebView prefers-color-scheme must both switch to light, then back to system dark. An unavailable engine mapping yields typed unsupported behavior before a fake pass.
+- **Negative control:**
+  - **Single fault:** Change only native window decoration while retaining the old webview media-query result.
+  - **At-risk precondition:** The native UI and CSS witnesses run at the separate light and system barriers.
+  - **Expected RED:** The independent CSS witness fails.
 
-### AC5
+### AC-7: Verify supported accessibility values
 
-Given system/light appearance and themeSource='system', when themeSource becomes 'dark', then the immediate shouldUseDarkColors
-read is true and exactly one updated callback for that qualified transition follows. Repeating an unchanged qualified transition
-does not invent another event.
+- **Given:** A native appearance accessibility property supported by the claimed platform.
+- **When:** Its actual value is sampled.
+- **Then:** The named getter matches the independent native/reference observation. Unsupported or unavailable fields are explicitly refused, never fabricated as false.
+- **Negative control:**
+  - **Single fault:** Hardcode one qualifying boolean to false.
+  - **At-risk precondition:** Run its existing true fixture.
+  - **Expected RED:** That property fails independently of dark-mode tests.
 
-Independent negative control: Set only a Bun bool while suppressing the Host mutation; the separate native appearance witness fails even if the bool test
-passes.
+### AC-8: Keep existing update and reply order
 
-### AC6
+- **Given:** A desktop update before a parked GH527 reply and a second update after that reply.
+- **When:** The caller resumes.
+- **Then:** It sees only the appropriate applied epoch before user listeners dispatch; old-role requests and callbacks cannot mutate or target a successor.
+- **Negative control:**
+  - **Single fault:** Invoke updated inside the state applier or, in a separate trial, accept a role-bound stale completion.
+  - **At-risk precondition:** Exercise the existing parked-reply ordering and retired-role cases separately.
+  - **Expected RED:** The independent reentrancy or generation assertion fails.
 
-Given dark override, when light and then system are selected in separate barriers, then the app's native UI and WKWebView
-prefers-color-scheme reflect each qualified selection; system follows the real OS observation. An unavailable engine mapping
-yields typed unsupported behavior before a fake pass.
+### AC-9: Refuse invalid operations without effects
 
-Independent negative control: Change only native window decoration while retaining the old webview media-query result; the independent CSS witness fails.
+- **Given:** Invalid themeSource, malformed coordinates, missing readiness/admission or over-budget update.
+- **When:** Submitted.
+- **Then:** A stable typed refusal precedes native effects and retains the last valid snapshot; a subsequent valid operation succeeds.
+- **Negative control:**
+  - **Single fault:** Coerce an unknown theme to system or, in a separate trial, accept nonfinite geometry.
+  - **At-risk precondition:** The existing theme or geometry refusal case runs.
+  - **Expected RED:** The refusal/no-effect assertion fails.
 
-### AC7
+### AC-10: Qualify the real Zettlr consumer separately
 
-Given a native appearance accessibility property supported by the claimed platform, when its actual value is sampled, then the
-named getter matches the independent native/reference observation. Unsupported or unavailable fields are explicitly refused,
-never fabricated as false.
-
-Independent negative control: Hardcode one qualifying boolean to false and run its true fixture; that property fails independently of dark-mode tests.
-
-### AC8
-
-Given a desktop update before a parked GH527 reply and a second update after that reply, when the caller resumes, then it sees
-only the appropriate applied epoch before user listeners dispatch; old-role requests and callbacks cannot mutate or target a
-successor.
-
-Independent negative control: Invoke updated inside the state applier, or accept a role-bound stale completion; independent reentrancy and generation
-assertions fail.
-
-### AC9
-
-Given invalid themeSource, malformed coordinates, missing readiness/admission or over-budget update, when submitted, then a
-stable typed refusal precedes native effects and retains the last valid snapshot; a subsequent valid operation succeeds.
-
-Independent negative control: Coerce an unknown theme to system or accept nonfinite geometry; the refusal/no-effect assertion fails.
-
-### AC10
-
-Given separately approved and qualified GH1356 subscription support lets the unmodified pinned macOS Zettlr appearance
-provider complete its initial systemPreferences.subscribeNotification call, and appearance mode='system', when an actual
-Host theme observation changes and a window moves between displays, then the original updated listener changes application
-darkMode and the persisted display selection follows the supported contract.
-
-Independent negative control: Remove the actual provider's nativeTheme listener while leaving synthetic theme events; the application-visible refresh
-assertion must fail.
+- **Given:** Separately approved and qualified GH1356 subscription support lets the unmodified pinned macOS Zettlr appearance provider complete its initial systemPreferences.subscribeNotification call, and appearance mode='system'.
+- **When:** An actual Host theme observation changes and a window moves between displays.
+- **Then:** The original updated listener changes application darkMode and the persisted display selection follows the supported contract.
+- **Negative control:**
+  - **Single fault:** Remove the actual provider’s nativeTheme listener while leaving synthetic theme events.
+  - **At-risk precondition:** The original provider has separately qualified GH1356 subscription support and uses system appearance.
+  - **Expected RED:** The application-visible refresh assertion fails.
 
 ## 4. Design
 
@@ -184,35 +206,41 @@ Future implementation is limited to the existing GH481 provider/mirror and GH531
 screen/nativeTheme facade, and mapped compatibility tests. Current publication changes only this spec and handoff/PR metadata.
 Do not edit active desktop/native worktrees, shared schema or architecture in this draft.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+Ordered, each independently reviewable.
 
+### T-1: Freeze desktop and appearance oracles
+
+- **Blocked by:** none
 - [ ] Freeze the member/platform table, exact event/geometry oracles, cursor/setter admission, theme-to-WKWebView mapping and GH481
-dependency revisions; record pending cells before implementation.
+  dependency revisions; record pending cells before implementation.
 
-### T2
+### T-2: Extend the existing desktop provider and mirror
 
+- **Blocked by:** T-1
 - [ ] Extend the one desktop provider/mirror with geometry events and qualified appearance properties, including replay/parked/update
-negative controls and zero-frame read proof.
+  negative controls and zero-frame read proof.
 
-### T3
+### T-3: Integrate cursor and app-local appearance
 
+- **Blocked by:** T-2
 - [ ] Integrate the jointly approved current cursor and app-local theme operations with native effects, synchronous barriers, bounded
-failure and independent CSS/native witnesses.
+  failure and independent CSS/native witnesses.
 
-### T4
+### T-4: Qualify macOS fixtures and original consumers
 
+- **Blocked by:** T-3
 - [ ] Run paired macOS fixtures. Run the original Zettlr appearance/window consumers only after GH1356's subscription support is
-separately approved and qualified; flip only evidenced members and leave other engines/platforms unknown.
+  separately approved and qualified; flip only evidenced members and leave other engines/platforms unknown.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-AC1–AC4 require paired physical multi-display/coordinate fixtures, with source snapshots for deterministic tie/boundary cases.
-AC5–AC7 separately witness native appearance and WKWebView CSS; controlled fixture overrides must not change the user's global
-settings. AC8–AC9 use explicit writer/reply/retirement barriers and a healthy follow-up. AC10 executes the real application
+AC-1–AC-4 require paired physical multi-display/coordinate fixtures, with source snapshots for deterministic tie/boundary cases.
+AC-5–AC-7 separately witness native appearance and WKWebView CSS; controlled fixture overrides must not change the user's global
+settings. AC-8–AC-9 use explicit writer/reply/retirement barriers and a healthy follow-up. AC-10 executes the real application
 consumer with the qualified GH1356 subscription precondition. A stubbed or omitted systemPreferences subscription can support
-only a narrower GH558 fixture; it cannot pass AC10 or count as original-Zettlr evidence. Do not block standalone GH558
+only a narrower GH558 fixture; it cannot pass AC-10 or count as original-Zettlr evidence. Do not block standalone GH558
 implementation on the later product-composition receipt. Qualify theme notifications against the pinned Electron build before
 making an exact unchanged-value event claim.
 
@@ -238,18 +266,25 @@ Preserve zero IPC for cached geometry/appearance reads. Measure native observer 
 call latency and setter UI tail separately. No performance gain is claimed; new event payload limits and aggregate pressure
 disposition require the existing owners' approval.
 
-## 10. Open questions (block implementation)
-
-1. Approve exact geometry ties/invalid inputs, event order/coalescing, replay suppression and per-field native availability.
-
-2. Approve cursor/setter request admission and the single schema/transport extension; no new capability or numeric allocation is
-assumed.
-
-3. Select and qualify macOS native plus WKWebView appearance behavior and synchronous setter failure semantics.
-
-4. Bind the current approved GH481/GH531/GH446 composition and resolve any claimed platform's recovery-policy fork before
-implementation.
+## 10. Open questions, blockers & unknowns
 
 Independent review must refute or fix concrete findings on the published revision. Platform gaps
 remain explicit; no unexecuted acceptance test is reported as passed.
 
+### Q-1: Geometry, events and availability
+
+Approve exact geometry ties/invalid inputs, event order/coalescing, replay suppression and per-field native availability.
+
+### Q-2: Cursor and setter contract
+
+Approve cursor/setter request admission and the single schema/transport extension; no new capability or numeric allocation is
+assumed.
+
+### Q-3: Appearance and setter qualification
+
+Select and qualify macOS native plus WKWebView appearance behavior and synchronous setter failure semantics.
+
+### Q-4: Desktop dependencies and recovery policy
+
+Bind the current approved GH481/GH531/GH446 composition and resolve any claimed platform's recovery-policy fork before
+implementation.
