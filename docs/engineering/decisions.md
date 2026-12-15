@@ -98,6 +98,13 @@ multiple restart cycles, `crates/keld-runtime/src/lib.rs`
 (`sh -c` / `cmd /C`) compile under both `cfg`s but only the Windows path was executed
 here — Linux/macOS re-verification is still open.
 
+**Superseded for shipping `keld dev` (2026-12-15, KEL-96/T2 and platform
+follow-ups).** The CLI now stages and launches the no-flag host; the host
+owns the window and Bun supervision. The caller-owned hello window remains
+a diagnostic/test path. Compare `run_dev_host` and `run_dev_with_window` in
+[`dev.rs`](../../crates/keld-cli/src/dev.rs) and see
+[architecture 06 §1](../architecture/06-runtime-and-tooling.md).
+
 **Update (2026-08-17, KEL-69).** ACL fixtures (KEL-45) proved the matcher but not that a
 privileged `Call` is denied on the wire without its handler running — Unique #4 was
 advisory. Added `keld_ipc::guard_dispatch::dispatch_privileged(manifest, principal,

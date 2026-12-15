@@ -29,13 +29,17 @@ Three principal classes, with host-minted instances inside each class:
    host-owned supervised primary-child echo slice with restart/backoff/output capture
    co-lived with the hello window (KEL-30), plus KEL-96's macOS, Windows, and Linux no-flag
    `keld-host` owner with a strict staged boot descriptor, one multiplexed
-   echo/lifecycle link, native window, ordered Quit cleanup, and a shipping
-   `keld dev` launcher that owns only staging, logs, the host process handle,
-   and a private stdin-v1 liveness writer,
-   plus KEL-75 T1b/T2 Unix authenticated role generations: the host binds an
-   accepted link to a principal and mints a fresh role generation on restart. It
-   does not yet preserve a live renderer through restart, implement window-bound
-   roles, or attach per-role grants.
+   echo/lifecycle link, native window and ordered Quit cleanup. The shipping
+   `keld dev` launcher stages the app, passes through host output and holds
+   the host process handle and private stdin-v1 liveness writer. On Windows
+   it also owns the outer attempt Job, pins launch directories through startup
+   and releases the cleanup sentinel after host exit
+   (`crates/keld-cli/src/dev.rs`: `run_dev_host`, `finish_windows_dev_host`;
+   `crates/keld-cli/src/boot.rs`: `DevBootStage`). KEL-75 T1b/T2 adds Unix
+   authenticated role generations: the host binds an accepted link to a
+   principal and mints a fresh role generation on restart. The no-flag primary
+   can recover in the same window (architecture 02 §7); this does not establish
+   renderer continuity, window binding or per-role grants for arbitrary roles.
 3. **Webviews** (system or pinned engine): untrusted UI documents. Talk to the host over
    the native bridge; talk to the app process only through host-mediated routed channels.
 

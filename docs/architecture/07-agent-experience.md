@@ -80,16 +80,23 @@ docs      https://keld.dev/e/KELD-<area><nnn> (task-oriented page, works in llms
 
 ## 4. Official Keld MCP server
 
-Ships with the CLI (`keld mcp serve`, stdio transport; part of `@keld/cli`). Small,
-task-level, namespaced toolset — not an endpoint wrapper. v1 tools:
+**Today:** `keld mcp serve` exposes three read-only tools over stdio.
+The [v1 spec](../specs/keld-mcp-server-v1.md) and the
+[tools/list snapshot test](../../crates/keld-cli/tests/doctor_mcp.rs)
+fix this set. See `crates/keld-cli/src/mcp/server.rs` for the handlers.
+
+| v1 tool | Does |
+|---|---|
+| `keld_doctor` | checks the local environment and project |
+| `keld_docs_search` | searches the embedded docs and error registry |
+| `keld_permissions_explain` | explains a permission decision and proposes a manifest patch without applying it |
+
+**Follow-up targets, not v1 tools:**
 
 | Tool | Does | Notes |
 |---|---|---|
-| `keld_docs_search` | search docs/API/error registry; returns titled chunks + URLs | Context7/Stripe pattern: docs live in the same surface as actions |
 | `keld_scaffold_app` | run create-keld with template/features; returns file map + next steps | idempotent into an empty dir |
 | `keld_migrate_analyze` | run the Electron analyzer; returns compat report (score, per-API status, fix list) | read-only |
-| `keld_doctor` | env/native-module/permission/web-baseline checks; structured findings, each with a `fix` | wraps `keld doctor --json` |
-| `keld_permissions_explain` | why a call was denied + the exact manifest patch that would grant it | reads recorder output (dev) |
 | `keld_dev_inspect` | running dev app: windows (id, title, url, state), app-process status, recent restarts | dev-mode only |
 | `keld_ipc_trace` | recent kipc frames on a channel, decoded, summarized; `sample_limit`/`channel` filters | dev-mode only; JSON debug codec |
 | `keld_logs_search` | query unified log (host/app/renderer, principal-tagged) by pattern/severity/time | `search`, never `read_all` |
@@ -101,10 +108,10 @@ size-bounded with truncation hints ("narrow `channel` or lower `sample_limit`");
 tool descriptions state cross-tool order ("call `keld_dev_inspect` to get `window_id`
 before `keld_ipc_trace`").
 
-Security: runtime-introspection tools (`keld_dev_inspect`, `keld_ipc_trace`,
-`keld_logs_search`) bind to the local dev session only — they ride the same dev-mode
-channel as `keld dev --inspect-ipc` and do not exist against release builds. The MCP
-server holds no elevated authority: it can do exactly what the CLI can do.
+Security target: runtime-introspection tools (`keld_dev_inspect`, `keld_ipc_trace`,
+`keld_logs_search`) must bind only to the local dev session over the planned
+`keld dev --inspect-ipc` channel, never to release builds. The MCP server must
+not gain more authority than the CLI.
 
 ## 5. Agent-eval harness (CI metric: one-shot buildability)
 
@@ -164,9 +171,13 @@ covered:
 Every `keld` verb: non-interactive by default when flags suffice (`--yes` where a
 prompt would exist), `--json` on anything with output worth parsing, stable exit codes
 (0 ok · 1 failure · 2 misuse · 3 environment), errors in the §2 shape, and no TTY
-tricks in `--json` mode. `keld dev` centralizes host/app/renderer logs into one
-principal-tagged stream (the thing agents actually read). The CLI is the de-facto MCP
-for agents that don't speak MCP; both surfaces wrap the same internals.
+tricks in `--json` mode. **Today:** `keld dev` passes through host output;
+the demo's captured Bun output appears at shutdown
+(`crates/keld-cli/src/dev.rs`: `run_dev_host`; `crates/keld-host/src/main.rs`:
+`run_supervised_guardian`; `crates/keld-core/src/app_session.rs`:
+`forward_direct_primary_output`). **Target:** one principal-tagged stream
+combining host, app and renderer logs (architecture 06 §5). The CLI is the
+de-facto MCP for agents that don't speak MCP; both surfaces wrap the same internals.
 Spec-named verbs that are not in this binary (`build`, `migrate`, `gen`, `ext`)
 are `KELD-CLI-045` (exit 2): tracking issue plus the Phase 2 workaround — never a
 bare "unknown command" or "not implemented". Garbage verbs are `KELD-CLI-046`
@@ -177,9 +188,10 @@ bare "unknown command" or "not implemented". Garbage verbs are `KELD-CLI-046`
 
 - Phase 1: §2 error standard wired into crates as they gain real errors; CLI `--json`
   from the first verb; docs skeleton adopts §3 structure.
-- Phase 2: MCP server v1 (docs/doctor/permissions tools + dev inspect/trace on the
-  dev-mode channel); llms.txt pipeline with docs-site seed; eval harness v0 (scaffold
-  + migrate scenarios) beside the corpus harness.
+- Phase 2: MCP server v1 (docs/doctor/permissions tools); dev inspect/trace
+  are follow-ups once the dev-mode channel exists. The phase also targets the
+  llms.txt pipeline with docs-site seed and eval harness v0 (scaffold + migrate
+  scenarios) beside the corpus harness.
 - Phase 3: attack-mode doctor; `create-keld`-emitted AGENTS.md; eval pass rate becomes
   a release gate.
 
