@@ -2031,7 +2031,7 @@ test("KELD TIA additional parity stays additive and platform-specific", () => {
       condition:
         "matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')",
       command:
-        'python3 -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test channel_table_scan --output "$RUNNER_TEMP/keld-tia-fresh-channel-reader"',
+        'python3 -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test channel_table_scan --output "$RUNNER_TEMP/keld-tia-fresh-channel-reader" --retain-log-evidence',
     },
   ];
   for (const { name, condition, command } of cases) {

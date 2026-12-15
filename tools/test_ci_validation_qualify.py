@@ -1,5 +1,9 @@
 """Independent Git and native-report fixtures for qualification comparisons."""
 
+import base64
+import contextlib
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 import xml.etree.ElementTree as ET
+import zipfile
 
 import ci_validation_qualify as qualify
 import ci_validation_receipt as outcomes
@@ -623,6 +628,136 @@ class QualificationTests(unittest.TestCase):
             self.assertFalse(report["required_check_authority"])
             self.assertFalse(report["reuse"]["admissible"])
 
+    def test_hosted_fresh_pair_log_roundtrip_preserves_files_and_reproduces_parity(self):
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-retention-") as temporary:
+            scratch = Path(temporary)
+            output = scratch / "comparison"
+            identity = native.candidate(self.root)
+
+            def run_fixture(root, selection, **kwargs):
+                directory = self.bundle(kwargs["output"], lib=(selection[-1] == "--lib"),
+                                        serial=True, identity=identity)
+                receipt_path = directory / "receipt.json"
+                receipt = qualify.read_json(receipt_path)
+                inventory = qualify.read_json(directory / "inventory.json")
+                compiler = {"schema": qualify.build_inputs.SCHEMA,
+                            "reuse": {"admissible": False},
+                            "suites": {key: {
+                                "package": suite["package-name"], "kind": suite["kind"],
+                                "binary_name": suite["binary-name"], "status": "unavailable",
+                                "direct_inputs": {"status": "unavailable", "tracked_inputs": {}}}
+                                for key, suite in inventory["rust-suites"].items()}}
+                native.write_json(directory / "build-inputs.json", compiler)
+                receipt["invocation"]["build_input_observation"] = True
+                receipt["artifacts"]["build-inputs.json"] = native.digest(directory / "build-inputs.json")
+                receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+                native.write_json(directory / "invocation.json", receipt["invocation"])
+                (directory / "not-evidence.txt").write_text("must not be retained", encoding="utf-8")
+                return 0
+
+            stdout = io.StringIO()
+            with (mock.patch.object(native, "run", side_effect=run_fixture),
+                  mock.patch.object(qualify, "FRESH_LOG_CHUNK", 64),
+                  contextlib.redirect_stdout(stdout)):
+                self.assertEqual(qualify.run_fresh_target(
+                    self.root, "fixture", None, output, retain_log_evidence=True), 0)
+                records = [line for line in stdout.getvalue().splitlines()
+                           if line.startswith(qualify.FRESH_LOG_PREFIX + " ")]
+                self.assertGreater(len(records), 1)
+                log = scratch / "job.log"
+                log.write_text("\n".join("2026-12-15T08:00:00Z " + line
+                                         for line in stdout.getvalue().splitlines()) + "\n",
+                               encoding="utf-8")
+                recovered = qualify.recover_fresh_evidence(
+                    self.root, log, "fixture", None, scratch / "recovered")
+                self.assertEqual(
+                    {path.relative_to(recovered).as_posix() for path in recovered.rglob("*")
+                     if path.is_file()}, set(qualify.FRESH_FILES))
+                for name in qualify.FRESH_FILES:
+                    self.assertEqual((recovered / name).read_bytes(), (output / name).read_bytes(), name)
+                self.assertEqual(qualify.target_parity(self.root, recovered / "full", recovered / "target"),
+                                 qualify.read_json(output / "qualification.json"))
+                with self.assertRaises(FileExistsError):
+                    qualify.recover_fresh_evidence(self.root, log, "fixture", None, recovered)
+
+                # Retention failure is separate from the successful native
+                # comparison; keep its report and propagate the retention error.
+                stderr = io.StringIO()
+                failed_output = scratch / "retention-failure"
+                with (mock.patch.object(qualify, "emit_fresh_evidence",
+                                        side_effect=ValueError("fixture retention error")),
+                      contextlib.redirect_stderr(stderr)):
+                    self.assertEqual(qualify.run_fresh_target(
+                        self.root, "fixture", None, failed_output,
+                        retain_log_evidence=True), 1)
+                self.assertTrue(qualify.read_json(failed_output / "qualification.json")["matched"])
+                self.assertIn("comparison passed but log retention failed", stderr.getvalue())
+                self.assertNotIn("no qualification report", stderr.getvalue())
+
+                corrupt = records[0].split()
+                corrupt[-1] = ("A" if corrupt[-1][0] != "A" else "B") + corrupt[-1][1:]
+                for label, lines, error in (
+                    ("missing", records[1:], "incomplete"),
+                    ("duplicate", [*records, records[0]], "inconsistent"),
+                    ("corrupt", [" ".join(corrupt), *records[1:]], "digest mismatch"),
+                ):
+                    with self.subTest(label=label):
+                        damaged = scratch / (label + ".log")
+                        damaged.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                        destination = scratch / label
+                        with self.assertRaisesRegex(ValueError, error):
+                            qualify.recover_fresh_evidence(self.root, damaged, "fixture", None, destination)
+                        self.assertFalse(destination.exists())
+                # A valid transport digest does not establish the claimed file
+                # membership or association with this comparison.
+                for label, changes, error in (
+                    ("unexpected-member", {"extra.txt": b"unexpected"}, "archive contents"),
+                    ("wrong-scope", {"qualification.json": json.dumps({
+                        **qualify.read_json(output / "qualification.json"),
+                        "scope": {**qualify.read_json(output / "qualification.json")["scope"],
+                                  "package": "other"}}).encode()}, "archive scope"),
+                ):
+                    with self.subTest(label=label):
+                        archive = io.BytesIO()
+                        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                            files = {name: (output / name).read_bytes() for name in qualify.FRESH_FILES}
+                            for name, raw in {**files, **changes}.items():
+                                bundle.writestr(name, raw)
+                        raw = archive.getvalue()
+                        encoded = base64.b64encode(raw).decode("ascii")
+                        pieces = [encoded[i:i + 64] for i in range(0, len(encoded), 64)]
+                        log = scratch / (label + ".log")
+                        log.write_text("\n".join(
+                            f"{qualify.FRESH_LOG_PREFIX} fixture lib {i}/{len(pieces)} "
+                            f"{hashlib.sha256(raw).hexdigest()} {piece}"
+                            for i, piece in enumerate(pieces, 1)) + "\n", encoding="utf-8")
+                        destination = scratch / label
+                        with self.assertRaisesRegex(ValueError, error):
+                            qualify.recover_fresh_evidence(self.root, log, "fixture", None, destination)
+                        self.assertFalse(destination.exists())
+
+    def test_fresh_log_retention_refuses_unexpected_output_or_missing_bytes(self):
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-retention-") as temporary:
+            root = Path(temporary)
+            for name in qualify.FRESH_FILES:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"<testsuites/>" if name.endswith("/junit.xml") else b"{}")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                with mock.patch.object(qualify, "FRESH_LOG_LIMIT", 8):
+                    with self.assertRaisesRegex(ValueError, "retention bound"):
+                        qualify.emit_fresh_evidence(root, "fixture", None)
+                (root / "target/junit.xml").write_bytes(
+                    b"<testsuites><testsuite><system-out>synthetic output</system-out>"
+                    b"</testsuite></testsuites>")
+                with self.assertRaisesRegex(ValueError, "non-metadata content"):
+                    qualify.emit_fresh_evidence(root, "fixture", None)
+                (root / "target/junit.xml").unlink()
+                with self.assertRaisesRegex(ValueError, "file missing"):
+                    qualify.emit_fresh_evidence(root, "fixture", None)
+            self.assertEqual(stdout.getvalue(), "")
+
     def test_fresh_product_cli_uses_xvfb_for_both_scopes(self):
         for platform, package, xvfb in (
             ("linux", "keld-host", True), ("linux", "fixture", False),
@@ -650,11 +785,15 @@ class QualificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="keld-fresh-failure-") as temporary:
             for label, statuses in (("full-failure", [17]), ("target-failure", [0, 23])):
                 output = Path(temporary) / label
-                with self.subTest(label=label), mock.patch.object(native, "run", side_effect=statuses) as run:
-                    self.assertEqual(qualify.run_fresh_target(self.root, "fixture", "extra", output),
+                with (self.subTest(label=label),
+                      mock.patch.object(native, "run", side_effect=statuses) as run,
+                      mock.patch.object(qualify, "emit_fresh_evidence") as emit):
+                    self.assertEqual(qualify.run_fresh_target(
+                        self.root, "fixture", "extra", output, retain_log_evidence=True),
                                      statuses[-1])
                     self.assertEqual(run.call_count, len(statuses))
                     self.assertFalse((output / "qualification.json").exists())
+                    emit.assert_not_called()
 
     def test_fresh_product_pair_requires_new_complete_reports(self):
         with tempfile.TemporaryDirectory(prefix="keld-fresh-missing-") as temporary:
