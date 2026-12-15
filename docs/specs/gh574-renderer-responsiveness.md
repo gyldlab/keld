@@ -134,8 +134,9 @@ Compatibility fallback is the corresponding documented partial row. Observable a
 
 ### T-2: Implement one real Linux edge-pair
 
-- **Blocked by:** T-1, B-1, and the qualified Linux facade boot and native window path owned by [GH-1125](https://github.com/gyldlab/keld/issues/1125).
-- Verify that the selected Linux backend can boot the facade and create a real BrowserWindow with its canonical webContents before accepting end-to-end evidence.
+- **Blocked by:** T-1, B-1
+- Before starting T-2, require [GH-1125](https://github.com/gyldlab/keld/issues/1125) qualification of the selected Linux backend's facade boot and native window path.
+  Verify that the selected backend can boot the facade and create a real BrowserWindow with its canonical webContents before accepting end-to-end evidence.
 - Deliver the GTK property change end to end using existing handles. Run AC-1, AC-2 and AC-4 with real Linux evidence.
 
 ### T-3: Qualify Windows hang and macOS registration
@@ -189,6 +190,7 @@ Keep constant state per attached view with no steady-state polling. Use existing
 - **Owner:** #573, #449, #459 and #508 maintainers, plus each native backend owner.
 - **Impact:** #573 conformance, #449/#459 paired facade objects and #508 generated event ownership. Shared Windows ProcessFailed registration requires agreement with #488.
 - **Check:** Attach accepted versions, mapped red cases and actual native subscription ownership to the implementation claim. Reject any parallel event registry.
+  For T-2 only, include evidence of the GH-1125 Linux facade and native-window qualification.
 
 ### U-1: Native acceptance
 
