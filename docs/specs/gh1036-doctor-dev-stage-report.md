@@ -258,7 +258,8 @@ Wire the shared finding through CLI and MCP, error registry and onboarding guida
 | AC-1 through AC-3 | Real temporary paths with exact expected names/kinds; constant-empty result fails |
 | AC-4 | Outside sentinel plus deterministic parent/child substitution; removing no-follow fails |
 | AC-5 | Owner/mode fixture plus before/after metadata; calling preparation/chmod fails |
-| AC-6 and AC-7 | Injected observation failure and fixed clock plus real missing entry; success/zero fallback fails |
+| AC-6 | Injected observation failure and a real missing entry; reporting complete empty success must fail. |
+| AC-7 | With a fixed clock, unreadable or future modification times must not report zero. Separately, use two equal valid modification times and advance the fixture clock beyond display precision after its first read. Both ages must match the initial sample; reading the clock per entry must fail. |
 | AC-8 | Existing doctor CLI/MCP harness; omit the finding in either consumer and parity fails |
 | AC-9 | Attributed operation audit and controlled manifest, excluding access time; content access or explicit mutation fails |
 | AC-10 | Real per-OS dev session and scan-release control; stopping a session or leaking handles fails |
