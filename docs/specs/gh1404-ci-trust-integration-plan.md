@@ -199,9 +199,10 @@ Record the actual candidate revisions and separate historical evidence from curr
 
 ### T-2: Obtain independent decisions
 
-- **Blocked by:** T-1, B-1
+- **Blocked by:** T-1
 
 Apply the existing review process to the exact final diff. Do not infer approval from test results.
+B-1 remains open until reviewers record all accountable decisions and the required final-head checks.
 
 ## 7. Test plan & evidence
 
@@ -294,10 +295,11 @@ one exact file. Do not mutate signed .app/DMG artifacts or native GUI state
 without the native owner's approval.
 
 The current staged draft #1472 intentionally preserves complete history
-and remains **blocked, not ready to merge**. Neither its failed Gitleaks
-check nor its rejected provenance check can be described as a
-temporary infrastructure error or treated as approved just because
-a narrower source-only bootstrap test passes.
+and remains **blocked, not ready to merge**. The Gitleaks failure belongs
+to historical evidence. The current published head fd48cb38 has a passing
+Gitleaks check, but the historical security disposition remains open.
+Provenance and VeriSentry still fail. A narrower source-only bootstrap
+test does not establish approval.
 
 ## 8. Review gates triggered
 
