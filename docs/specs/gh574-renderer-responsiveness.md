@@ -62,8 +62,8 @@ Deliver supported renderer-hang transitions to the affected BrowserWindow and we
 - **Then:** Both target surfaces emit one unresponsive. Emit zero responsive and zero render-process-gone. Impose no elapsed-time threshold for recovery.
 - **Negative control:**
   - **Single fault:** Treat the absence of another notification as recovery after a timer.
-  - **At-risk precondition:** Silence occurs during a still-stalled renderer or a suspended notification pump.
-  - **Expected RED:** A recovery appears without a trustworthy positive witness.
+  - **At-risk precondition:** The renderer remains stalled or its notification pump is suspended. Set a known timer duration in the fault fixture and advance its clock past that deadline while notifications remain silent.
+  - **Expected RED:** The injected timer emits a recovery without a trustworthy positive witness.
 
 ### AC-4: Revoke old bindings
 
@@ -74,8 +74,8 @@ Deliver supported renderer-hang transitions to the affected BrowserWindow and we
   The successor’s own GTK false transition yields one unresponsive on each successor surface.
 - **Negative control:**
   - **Single fault:** Index state only by the reused numeric window ID.
-  - **At-risk precondition:** The successor shares the numeric ID while the queued old callback is delivered.
-  - **Expected RED:** The successor receives prior state or a stale transition, or its own observed hang is suppressed.
+  - **At-risk precondition:** On Linux, queue a GTK false sample on A before retirement. Deliver it after a healthy successor binds the same numeric ID, but before the successor's own GTK false transition.
+  - **Expected RED:** Either successor surface emits a hang for the old sample or fails to emit its own hang after the successor's GTK false transition.
 
 ### AC-5: Preserve portable listener registration
 
@@ -143,8 +143,10 @@ For Linux AC-1, record the native false and true observations and each delivery 
 
 For AC-2, check each sample's output before feeding the next. In the Linux attachment control, first sample false. Observe true before the deferred hang is delivered. Check that each original, still-live surface receives one unresponsive before one responsive.
 Replay deterministic duplicates and reversed delivery orders against the shared adapter. Hold a stale callback across destruction. On Windows leave an active renderer stalled across repeated notifications, then release it. Its silence is insufficient evidence for responsive.
+For the AC-3 fault control, keep the fixture silent past the injected timer's known deadline. This is not a production recovery threshold.
 
-Test a listener that closes its own window. In AC-4, check both successor surfaces receive no event from the retired callback. Then reuse the Linux AC-1 stall to verify one unresponsive on each successor surface for its own observed hang.
+Test a listener that closes its own window. In AC-4, check both successor surfaces receive no event from the retired callback. In the Linux ID-only fault control, release A's queued false sample through the adapter after the healthy successor binds, before its own stall.
+Then reuse the Linux AC-1 stall to verify one unresponsive on each successor surface for its own observed hang.
 Report mocked/cooperative controls separately from OS observation. Confirm registration without claiming macOS emission.
 
 ### E-1: Pinned contract review
