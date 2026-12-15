@@ -218,6 +218,10 @@ insufficient. AC8 validates every accepted option and refusal before effects. AC
 and prevents an edited fixture from claiming original-app parity. AC10 requires the supported OS/version badge witness. Do not
 alter the user's menu bar or run native UI in this GitHub-only authoring session.
 
+For a popup closed without selection, independently observe that the native popup appears before each close path.
+Verify physical dismissal after user cancellation and after `closePopup` in separate trials. The check fails if
+no dismissal is observed, even if the callback trace is correct.
+
 Every acceptance criterion has an independently observable outcome and named negative control.
 Record source commit, pinned reference, exact platform/runtime and raw receipt for every claimed result.
 Documentation validation covers immutable source/readback, ten sections, controls and file limits.
