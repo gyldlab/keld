@@ -89,7 +89,7 @@ fix this set. See `crates/keld-cli/src/mcp/server.rs` for the handlers.
 |---|---|
 | `keld_doctor` | checks the local environment and project |
 | `keld_docs_search` | searches the embedded docs and error registry |
-| `keld_permissions_explain` | explains a permission decision and proposes a manifest patch without applying it |
+| `keld_permissions_explain` | explains a permission decision; an applicable denial can include a suggested manifest patch, which is never applied automatically |
 
 **Follow-up targets, not v1 tools:**
 
@@ -172,10 +172,12 @@ Every `keld` verb: non-interactive by default when flags suffice (`--yes` where 
 prompt would exist), `--json` on anything with output worth parsing, stable exit codes
 (0 ok · 1 failure · 2 misuse · 3 environment), errors in the §2 shape, and no TTY
 tricks in `--json` mode. **Today:** `keld dev` passes through host output;
-the demo's captured Bun output appears at shutdown
-(`crates/keld-cli/src/dev.rs`: `run_dev_host`; `crates/keld-host/src/main.rs`:
+on normal shutdown, the demo's captured Bun output is forwarded rather than
+streamed. On macOS, a guardian error (such as a crash loop) skips that output
+forwarding. See `crates/keld-cli/src/dev.rs`: `run_dev_host`;
+`crates/keld-host/src/main.rs`:
 `run_supervised_guardian`; `crates/keld-core/src/app_session.rs`:
-`forward_direct_primary_output`). **Target:** one principal-tagged stream
+`forward_direct_primary_output`. **Target:** one principal-tagged stream
 combining host, app and renderer logs (architecture 06 §5). The CLI is the
 de-facto MCP for agents that don't speak MCP; both surfaces wrap the same internals.
 Spec-named verbs that are not in this binary (`build`, `migrate`, `gen`, `ext`)
