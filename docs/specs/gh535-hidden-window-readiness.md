@@ -1,7 +1,12 @@
 # Spec: Hidden-window presentation and qualified readiness
-Status: draft
-Linear: GH-535 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-535
+- Owner: @0monish (approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Related tracking: #517.
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -29,48 +34,67 @@ from first paint; neither a load callback nor a requested visibility boolean pro
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+### AC-1: Hidden creation before explicit show
 
-Given show:false, when the native window is built and navigates, then the window server observes it as hidden until an explicit
-show.
+- **Given:** The window is configured with show:false.
+- **When:** The native window is built and navigates.
+- **Then:** The window server observes it as hidden until an explicit show.
+- **Negative control:**
+  - **Single fault:** Order the window front during construction and then hide it afterward.
+  - **At-risk precondition:** The test can observe native visibility throughout hidden construction.
+  - **Expected RED:** The check fails if the window is visible before the explicit show.
 
-Independent negative control: Order the window front during construction and then hide it afterward.
+### AC-2: Disabled hidden painting suppresses readiness
 
-### AC2
+- **Given:** The window is configured with paintWhenInitiallyHidden:false.
+- **When:** A hidden page finishes loading.
+- **Then:** Ready-to-show is not emitted.
+- **Negative control:**
+  - **Single fault:** Emit readiness unconditionally from load-finished.
+  - **At-risk precondition:** The hidden page finishes loading with hidden painting disabled.
+  - **Expected RED:** The check fails if ready-to-show is emitted.
 
-Given paintWhenInitiallyHidden:false, when a hidden page finishes loading, then ready-to-show is not emitted.
+### AC-3: First qualified readiness and no duplicate
 
-Independent negative control: Emit readiness unconditionally from load-finished.
+- **Given:** The approved hidden-paint source and default hidden painting.
+- **When:** The first valid readiness observation arrives before the window has been shown.
+- **Then:** ready-to-show is emitted. It is emitted at most once for that window lifetime.
+- **Negative control:**
+  - **Single fault:** Suppress ready-to-show for the valid first observation before the window has been shown. In a separate trial, reset the once flag on each navigation.
+  - **At-risk precondition:** A persistent listener counts events from before the first valid observation through navigation. A fresh valid observation follows for the same window and its current document.
+  - **Expected RED:** The check fails if the first valid observation yields no event, or if the lifetime count exceeds one.
 
-### AC3
+### AC-4: Native visibility after listener show
 
-Given the approved hidden-paint source and default hidden painting, when its first valid readiness observation arrives, then
-ready-to-show is emitted at most once for that window lifetime.
+- **Given:** A Zettlr-style listener that calls show from ready-to-show.
+- **When:** The qualified event fires.
+- **Then:** Native visibility changes through the existing UI owner and is observed, not assumed.
+- **Negative control:**
+  - **Single fault:** Update the mirror immediately without applying native show.
+  - **At-risk precondition:** The qualified event reaches the listener, which calls show.
+  - **Expected RED:** The check fails if the mirror reports visibility but the native window remains hidden.
 
-Independent negative control: Reset the once flag on each navigation.
+### AC-5: Invalid reporter cannot emit readiness
 
-### AC4
+- **Given:** A stale, duplicate or foreign-document reporter event.
+- **When:** It arrives.
+- **Then:** It cannot emit readiness for a new window/document or mint navigation authority.
+- **Negative control:**
+  - **Single fault:** Accept a renderer-supplied window or generation field as authoritative.
+  - **At-risk precondition:** The existing invalid-event case reaches the readiness check.
+  - **Expected RED:** The check fails if the event emits readiness for a new window/document or mints navigation authority.
 
-Given a Zettlr-style listener that calls show from ready-to-show, when the qualified event fires, then native visibility changes
-through the existing UI owner and is observed, not assumed.
+### AC-6: Record fallback timing divergence
 
-Independent negative control: Update the mirror immediately without applying native show.
-
-### AC5
-
-Given a stale, duplicate or foreign-document reporter event, when it arrives, then it cannot emit readiness for a new
-window/document or mint navigation authority.
-
-Independent negative control: Accept a renderer-supplied window or generation field as authoritative.
-
-### AC6
-
-Given a selected load-finished fallback, when evidence is published, then the cell explicitly records its timing divergence and
-does not claim first composited frame parity.
-
-Independent negative control: Label a load-finished or double-rAF proxy as measured composited paint.
+- **Given:** A selected load-finished fallback.
+- **When:** Evidence is published.
+- **Then:** The cell explicitly records its timing divergence and does not claim first composited frame parity.
+- **Negative control:**
+  - **Single fault:** Label a load-finished or double-rAF proxy as measured composited paint.
+  - **At-risk precondition:** The evidence row claims timing for a load-finished or double-rAF proxy.
+  - **Expected RED:** The evidence check fails if that proxy is labeled measured composited paint.
 
 ## 4. Design
 
@@ -118,27 +142,33 @@ alter performance metric definitions or claim other engines share macOS hidden-p
 This publication changes only `docs/specs/gh535-hidden-window-readiness.md` and grouped-PR/issue metadata. Shared policies,
 architecture, generated schemas, code and unrelated work remain with their existing owners.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+Ordered, each independently reviewable.
 
+### T-1: Resolve and qualify the readiness source
+
+- **Blocked by:** none
 - [ ] Resolve GH394 with exact source/OS qualification and approve the conditional readiness contract.
 
-### T2
+### T-2: Hidden native construction and observed visibility
 
+- **Blocked by:** T-1
 - [ ] Implement hidden native construction and observed show/hide through the existing window owner, with a no-flash negative
-control.
+  control.
 
-### T3
+### T-3: Readiness wiring and lifetime
 
+- **Blocked by:** T-2
 - [ ] Wire the approved readiness source, once-per-window lifetime and false-option exception with stale-source tests.
 
-### T4
+### T-4: Native and original-app fixtures
 
+- **Blocked by:** T-3
 - [ ] Run native window-server and original Zettlr-style startup fixtures; publish parity/divergence rows separately from paint
-metrics.
+  metrics.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-535;
 preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
@@ -146,6 +176,10 @@ preserve pending-fail/unknown status until the actual implementing commit passes
 Observe native visibility continuously across construction, not just after a test pause. Use explicit source callbacks and
 destruction barriers; cover early explicit show, repeated navigation and false-option suppression. Device/OS-qualified evidence is
 mandatory for a hidden-paint claim.
+
+Attach a persistent counting listener before driving the qualified source. Keep the test window hidden and retain the count
+across navigation. Verify one event from the first valid observation. After navigation, drive the qualified source for a fresh
+valid observation for the current document of the same window. Verify the count remains one after that observation is processed.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
@@ -168,12 +202,19 @@ and compositor/paint claims distinct.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
-## 10. Open questions (block implementation)
-
-1. Select and qualify the GH394 source and its exact divergence wording.
-2. Approve callback lifetime and authenticated source binding for that mechanism.
-3. Confirm native hidden creation causes no temporary visible window before assigning a supported row.
+## 10. Open questions, blockers & unknowns
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
 acceptance gap, not evidence of a completed feature.
 
+### Q-1: Readiness source and divergence wording
+
+Select and qualify the GH394 source and its exact divergence wording.
+
+### Q-2: Callback lifetime and source binding
+
+Approve callback lifetime and authenticated source binding for that mechanism.
+
+### Q-3: Native hidden-creation evidence
+
+Confirm native hidden creation causes no temporary visible window before assigning a supported row.

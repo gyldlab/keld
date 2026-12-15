@@ -1,7 +1,12 @@
 # Spec: macOS native window chrome and capability options
-Status: draft
-Linear: GH-456 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-456
+- Owner: @0monish (approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Related tracking: #517.
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -29,49 +34,67 @@ that no backend has any chrome option is not used as a current inventory.
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+### AC-1: Native hiddenInset layout
 
-Given titleBarStyle hiddenInset and a trafficLightPosition, when a native window is built, then introspection reports full-size
-content, hidden title visibility and the requested close-button origin in the approved coordinate space.
+- **Given:** The constructor requests hiddenInset as titleBarStyle and sets a trafficLightPosition.
+- **When:** A native window is built.
+- **Then:** Introspection reports full-size content, hidden title visibility and the requested close-button origin in the approved coordinate space.
+- **Negative control:**
+  - **Single fault:** Populate readback from the constructor options while removing the native style change.
+  - **At-risk precondition:** The requested layout and close-button position can be distinguished from the native defaults.
+  - **Expected RED:** Native introspection fails to confirm the requested layout or close-button position.
 
-Independent negative control: Populate readback from the constructor options while removing the native style change.
+### AC-2: Pre-frame background color
 
-### AC2
+- **Given:** The constructor requests backgroundColor.
+- **When:** The window is constructed.
+- **Then:** Both native window and webview backgrounds are applied before the first visible frame and read back from their actual owners.
+- **Negative control:**
+  - **Single fault:** Apply color only after navigation finish or, in a separate trial, only to a JS mirror.
+  - **At-risk precondition:** A non-default color is requested. The first visible frame and each actual owner can be observed.
+  - **Expected RED:** At least one owner or the first visible frame shows the requested color was not applied in time.
 
-Given backgroundColor, when the window is constructed, then both native window and webview backgrounds are applied before the
-first visible frame and read back from their actual owners.
+### AC-3: False capability options
 
-Independent negative control: Apply color only after navigation finish or only to a JS mirror.
+- **Given:** For each supported boolean capability, request false.
+- **When:** The window is built and exercised.
+- **Then:** Native style/behavior and its reported capability both reflect the requested false value.
+- **Negative control:**
+  - **Single fault:** Ignore closable:false.
+  - **At-risk precondition:** The window requests closable:false and receives a native user-close probe.
+  - **Expected RED:** The native probe exposes that closable:false was ignored.
 
-### AC3
+### AC-4: Observed window level
 
-Given each supported boolean capability set false, when the window is built and exercised, then native style/behavior and its
-reported capability agree.
+- **Given:** The window has the alwaysOnTop option and its setter.
+- **When:** The requested level changes.
+- **Then:** A UI-owned observation confirms the native level before the mirror reports success.
+- **Negative control:**
+  - **Single fault:** Optimistically update the mirror before the native action can fail.
+  - **At-risk precondition:** A setter request reaches its UI owner and the native action can fail.
+  - **Expected RED:** The mirror reports success before the UI owner confirms the native level.
 
-Independent negative control: Ignore closable:false; a native user-close capability probe must expose the mismatch.
+### AC-5: Titlebar option validation
 
-### AC4
+- **Given:** A frameless window and invalid/conflicting titlebar options.
+- **When:** Validation runs.
+- **Then:** The approved precedence or typed refusal is deterministic and no partially configured window escapes.
+- **Negative control:**
+  - **Single fault:** Allow option application order to silently decide conflicting requests.
+  - **At-risk precondition:** The frameless window requests invalid or conflicting titlebar options.
+  - **Expected RED:** Option application order changes the outcome, or a partially configured window escapes.
 
-Given alwaysOnTop and its setter, when the requested level changes, then a UI-owned observation confirms the native level before
-the mirror reports success.
+### AC-6: Per-option platform evidence
 
-Independent negative control: Optimistically update the mirror before the native action can fail.
-
-### AC5
-
-Given a frameless window and invalid/conflicting titlebar options, when validation runs, then the approved precedence or typed
-refusal is deterministic and no partially configured window escapes.
-
-Independent negative control: Allow option application order to silently decide conflicting requests.
-
-### AC6
-
-Given the platform matrix, when evidence is published, then each option has its own cited row; transparent remains unsupported and
-unqualified Windows/Linux overlays remain unknown.
-
-Independent negative control: Mark titleBarOverlay pass from a macOS screenshot or a constructor echo.
+- **Given:** The platform matrix.
+- **When:** Evidence is published.
+- **Then:** Each option has its own cited row; transparent remains unsupported and unqualified Windows/Linux overlays remain unknown.
+- **Negative control:**
+  - **Single fault:** Mark titleBarOverlay pass from a macOS screenshot or, in a separate trial, a constructor echo.
+  - **At-risk precondition:** A titleBarOverlay row has only a macOS screenshot or constructor echo as evidence.
+  - **Expected RED:** The acceptance check fails if the row records a pass without qualifying evidence for that option and platform.
 
 ## 4. Design
 
@@ -119,26 +142,32 @@ Do not rewrite security preferences or alter app-wide policy to fake one window 
 This publication changes only `docs/specs/gh456-macos-window-chrome.md` and grouped-PR/issue metadata. Shared policies,
 architecture, generated schemas, code and unrelated work remain with their existing owners.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+Ordered, each independently reviewable.
 
+### T-1: Pending conformance rows and decisions
+
+- **Blocked by:** none
 - [ ] Create per-option pending conformance rows from pinned Electron options and approve conflict/coordinate/skipTaskbar
-behavior.
+  behavior.
 
-### T2
+### T-2: Native constructor slice
 
+- **Blocked by:** T-1, Q-1, Q-2, Q-3
 - [ ] Implement one vertical constructor slice for titlebar/frame/color with native readback and partial-build cleanup controls.
 
-### T3
+### T-3: Capability and window-level slices
 
+- **Blocked by:** T-2
 - [ ] Implement capability and window-level slices through the same owner with setter failure and stale-window controls.
 
-### T4
+### T-4: Native and original-app fixtures
 
+- **Blocked by:** T-3
 - [ ] Run real native introspection and original Zettlr/draw.io window fixtures; update only individually proved option rows.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-456;
 preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
@@ -168,12 +197,19 @@ No unmeasured improvement claim.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
-## 10. Open questions (block implementation)
-
-1. Approve exact option precedence and coordinate conventions.
-2. Qualify per-window skipTaskbar and every public API/OS availability before assigning pass.
-3. Approve create-schema fields with the current owner; Windows/Linux remain outside this contract.
+## 10. Open questions, blockers & unknowns
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
 acceptance gap, not evidence of a completed feature.
 
+### Q-1: Option precedence and coordinates
+
+Approve exact option precedence and coordinate conventions.
+
+### Q-2: Option and platform qualification
+
+Qualify per-window skipTaskbar and every public API/OS availability before assigning pass.
+
+### Q-3: Create-schema fields
+
+Approve create-schema fields with the current owner; Windows/Linux remain outside this contract.
