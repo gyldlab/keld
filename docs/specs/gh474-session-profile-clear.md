@@ -180,6 +180,9 @@ No rewrite of profile admission, no partition creation and no silent widening of
 ## 7. Test plan & evidence
 
 Run identity and negative-intake tests with multiple windows, invalid partition options and a reused numeric link identifier. Verify denial counters at the real native boundary.
+For AC-1, repeat the four-reference identity test in separate persistent and ephemeral dev runs.
+Read the selected store’s persistence from the native backend independently of the Session wrapper.
+For each reference, assert that `isPersistent()` matches that readback: `true` for the verified persistent store and `false` in dev.
 Use separate real profiles for control and target runs. Seed each marker before clear. Suspend page writers while observing removal. A concurrent writer may legitimately recreate data after completion.
 Verify cookies and local storage independently on the same live store. Verify custom-scheme storage if that backend supports it. Check canaries in an unrelated data type and application.
 Seed sibling subdomains, distinct ports, different schemes and third-party data. Positive or negative tests must assert both the requested target and protected neighbor. Seeded controls must survive when clearing is disabled.
