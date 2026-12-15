@@ -86,7 +86,7 @@ All rows below are NOT_RUN. Source inspection is not native test evidence. Each 
 | Release-channel eligibility (D-89) | Inject a same-policy sibling, another channel or incomplete census | No new authority or protected publication; retained state and fences unchanged |
 | Established loss | Remove generation while retaining anchor | CorruptOrMissing, no embedded-root bootstrap |
 | Enrollment crash | Kill after every enrollment publication boundary, including first generation before current and current before established anchor | Both named cuts are EnrollmentPending: explicit recovery only, no normal acquisition or reseeding. Inconsistent evidence refuses. Matching established readback permits normal refresh. |
-| Stale permit | Advance generation before admission lock succeeds | Old permit cannot create any installation-specific parent |
+| Stale permit (AC-20) | Advance generation before admission lock succeeds; keep the same target valid and unexpired | The stale revision refuses before any installation effect; a fresh revision remains eligible. Check target withdrawal separately |
 | Expiry wait | Hold lease past monotonic deadline | Refusal before first creation |
 | Role expiry within deadline | Advance OS UTC past a signed role expiry while its lease wait remains within 120 seconds | Fresh role-expiry refusal before creation, despite an open monotonic deadline |
 | Source replacement | Attempt rename, hardlink, reparse, or writable competing open | OS refusal or identity refusal, original object consumed |
@@ -95,7 +95,7 @@ All rows below are NOT_RUN. Source inspection is not native test evidence. Each 
 | Concurrent installers | Synchronize two valid requests at first creation | One committed baseline, loser cannot repair or reset |
 | Crash cuts | Kill worker at each listed baseline cut | No false receipt and exact protected restart classification |
 | Lost response | Kill after committed provenance before response | Readback finds one committed installation, no duplicate seed |
-| Joined migration | Changed SPKI and U key, existing browser data, failed candidate | Correct profile, provenance, retained floor and authorized LKG together |
+| Joined migration | Changed SPKI and U key, existing browser data, failed candidate | Correct profile, provenance, retained floor and authorized LKG together. Under AC-4 both views resolve to and contend on the same retained physical lease; check launch refusal separately |
 
 Use subprocess barriers and OS-visible observations, not sleeps or log messages alone. Native logs record actual SID/token facts, file identities, exact source/artifact hashes, and child exit states. Do not publish a blanket refusal as proof that a deeper check works.
 
@@ -149,7 +149,7 @@ commissioning; those remain separate T-81/AC-66 gates.
 |---|---|---|
 | R1 / AC-66 | Genuinely independent recovery signer accepted under pinned durable profile/issuer, including a renewed leaf with a different SPKI | Ordinary application signer, recovery signer on an ordinary candidate, or a dual-profile leaf with valid Authenticode and directive must fail the role-specific signer predicate; record zero trust mutations |
 | R2 / AC-67 | Expired prepared abort with absent, exact and partial planned objects. Retire only protected, unreferenced objects before retry. | Foreign, unprotected, unlisted or referenced objects halt. See AC-67 and the R2 crash cuts below. |
-| R3 / AC-68 | Old U1 signer unavailable. Valid signed recovery-only Host/directive, fresh consent, new root and U2 complete loss-only recovery | Missing independent recovery authority refuses before trust commit. A normal transition without U1 signature refuses under AC-61. Single-field repository-policy mutations refuse. Check current, provenance, and epoch before and after |
+| R3 / AC-68 | Old U1 signer unavailable. Valid signed recovery-only Host/directive, fresh consent, new root and U2 complete loss-only recovery | Missing independent recovery authority refuses before trust commit. Under AC-61, refuse without entering recovery or changing trust. Single-field repository-policy mutations refuse. Check current, provenance, and epoch before and after |
 
 For R2, prove every planned path absent before sealing. Exclude existing
 shared blobs. Cut after journal readback but before pointer publication. Expire the directive. Require D-65 no-effect abort, terminal readback and fresh authorization for retry.
