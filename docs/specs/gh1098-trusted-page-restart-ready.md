@@ -1,7 +1,12 @@
 # Spec: Trusted-page notification after Bun restart readiness
-Status: draft
-Linear: GH-1098 (#517) · Owner: @0monish (exact contract approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-1098
+- Owner: @0monish (exact contract approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Related tracking: #517.
 Publication: grouped future implementation pack; documentation only, do not merge.
 
 ## 1. Goal & non-goals
@@ -32,85 +37,109 @@ source baseline.
 The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
 predecessor approval.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Where a negative control lists alternatives, run one fault per trial.
 
-Given an eligible trusted document surviving a Bun replacement, when the new generation reaches the approved
-communication-Ready barrier, then exactly one native notification is delivered and each currently registered listener is
-invoked once with zero arguments.
+### AC-1: Deliver exactly once after Ready
 
-Independent negative control: Trigger on process spawn or HELLO alone while the existing readiness barrier is held; any early
-callback fails.
+- **Given:** An eligible trusted document surviving a Bun replacement.
+- **When:** The new generation reaches the approved communication-Ready barrier.
+- **Then:** Exactly one native notification is delivered and each currently registered listener is invoked once with zero arguments.
+- **Negative control:**
+  - **Single fault:** Trigger on process spawn or HELLO alone while the existing readiness barrier is held; any early callback fails.
+  - **At-risk precondition:** Hold the existing Ready barrier while process spawn and HELLO can occur.
+  - **Expected RED:** A notification before release or a non-unit delivery count fails.
 
-### AC2
+### AC-2: Notify the trusted document only
 
-Given one trusted and one untrusted/external document, when the same replacement becomes Ready, then only the trusted
-document receives the notice.
+- **Given:** One trusted and one untrusted/external document.
+- **When:** The same replacement becomes Ready.
+- **Then:** Only the trusted document receives the notice.
+- **Negative control:**
+  - **Single fault:** Authorize by page URL string, a page-provided flag, or the mere presence of window.keld; the external negative must observe zero native delivery.
+  - **At-risk precondition:** Pair the real approved-source document with an external document and observe native delivery separately.
+  - **Expected RED:** Any native delivery to the external document fails.
 
-Independent negative control: Authorize by page URL string, a page-provided flag, or the mere presence of window.keld; the
-external negative must observe zero native delivery.
+### AC-3: Keep the public notification empty
 
-### AC3
+- **Given:** The published public notification.
+- **When:** Inspected at the page boundary and its transport serializer.
+- **Then:** The argument list/data is empty and contains no id, token, key, generation, counter or outcome field.
+- **Negative control:**
+  - **Single fault:** Add the current generation number or original request id; literal schema/byte inspection must fail.
+  - **At-risk precondition:** Inspect both callback arguments and the literal published payload.
+  - **Expected RED:** A nonempty argument list or added field fails the exact-shape check.
 
-Given the published public notification, when inspected at the page boundary and its transport serializer, then the argument
-list/data is empty and contains no id, token, key, generation, counter or outcome field.
+### AC-4: Keep the surviving page loaded
 
-Independent negative control: Add the current generation number or original request id; literal schema/byte inspection must
-fail.
+- **Given:** A page nonce and load-event count recorded before restart.
+- **When:** The notice arrives.
+- **Then:** The nonce is unchanged and no new load or initial-ready event is synthesized.
+- **Negative control:**
+  - **Single fault:** Reload the page or dispatch a fake page-load event to signal recovery.
+  - **At-risk precondition:** Record the page nonce and load count before restart.
+  - **Expected RED:** A changed nonce or new page-load marker fails.
 
-### AC4
+### AC-5: Keep earlier request outcomes and handler counts
 
-Given a page nonce and load-event count recorded before restart, when the notice arrives, then the nonce is unchanged and no
-new load or initial-ready event is synthesized.
+- **Given:** Pending requests with unknown or definitely-not-dispatched outcomes.
+- **When:** Restart readiness is announced.
+- **Then:** Each retains its own result and handler count; the framework performs zero automatic resends.
+- **Negative control:**
+  - **Single fault:** Resolve an old Promise as success or enqueue its payload on the new generation.
+  - **At-risk precondition:** Hold old requests with unknown and definitely-not-dispatched outcomes before the Ready edge.
+  - **Expected RED:** A changed old outcome or an extra handler entry fails.
 
-Independent negative control: Reload the page or dispatch a fake page-load event to signal recovery.
+### AC-6: Deduplicate the same generation and document
 
-### AC5
+- **Given:** Duplicate Ready observations for one generation/document.
+- **When:** Processed.
+- **Then:** Only one notice crosses that native document boundary.
+- **Negative control:**
+  - **Single fault:** Deduplicate by event queue position only or reset the latch on each Subscribe callback.
+  - **At-risk precondition:** Present the duplicate Ready observations with the same generation and document.
+  - **Expected RED:** A second native crossing for that pair fails.
 
-Given pending requests with unknown or definitely-not-dispatched outcomes, when restart readiness is announced, then each
-retains its own result and handler count; the framework performs zero automatic resends.
+### AC-7: Drop notices whose lifetime ended before delivery
 
-Independent negative control: Resolve an old Promise as success or enqueue its payload on the new generation.
+- **Given:** Navigation/destruction or another restart before native delivery.
+- **When:** An old notice is dequeued.
+- **Then:** The authoritative lifetime/readiness recheck drops it and records that internal disposition without notifying a successor document.
+- **Negative control:**
+  - **Single fault:** Match only the native window id or deliver an old queued notice into a new page with the same URL.
+  - **At-risk precondition:** Force navigation, destruction or another restart while the original notice is queued.
+  - **Expected RED:** A stale delivery or a missing internal disposition fails.
 
-### AC6
+### AC-8: Do not replay historical readiness
 
-Given duplicate Ready observations for one generation/document, when processed, then only one notice crosses that native
-document boundary.
+- **Given:** Initial boot, a failed restart that never reaches Ready, or a document admitted after the relevant Ready edge.
+- **When:** Callbacks are observed.
+- **Then:** No historical restart event is replayed.
+- **Negative control:**
+  - **Single fault:** Emit on initial Ready, replay an old notice to a late subscriber, or keep an unbounded list of retired notices without delivering them.
+  - **At-risk precondition:** Observe initial boot, failed recovery and late admission separately. For retention, drive successive replacements through the existing retirement barrier and inspect retained notices after each retirement.
+  - **Expected RED:** An unexpected restart event fails the delivery check. A growing history of retired notices fails the separate retention check even with no unexpected callbacks.
 
-Independent negative control: Deduplicate by event queue position only or reset the latch on each Subscribe callback.
+### AC-9: Preserve listener removal and failure isolation
 
-### AC7
+- **Given:** Registered, removed, repeated and throwing listeners.
+- **When:** One valid notice is delivered.
+- **Then:** Existing listener semantics are deterministic, removal works and one throwing listener cannot corrupt native ownership or another listener.
+- **Negative control:**
+  - **Single fault:** Keep removed listeners alive across navigation or abort native delivery cleanup on a user exception.
+  - **At-risk precondition:** Observe the removed and throwing listener cases under the existing facade behavior.
+  - **Expected RED:** A removed listener call, lost independent callback or missing cleanup fails.
 
-Given navigation/destruction or another restart before native delivery, when an old notice is dequeued, then the
-authoritative lifetime/readiness recheck drops it and records that internal disposition without notifying a successor
-document.
+### AC-10: Keep native evidence scoped to the qualified engine
 
-Independent negative control: Match only the native window id or deliver an old queued notice into a new page with the same
-URL.
-
-### AC8
-
-Given initial boot, a failed restart that never reaches Ready, or a document admitted after the relevant Ready edge, when
-callbacks are observed, then no historical restart event is replayed.
-
-Independent negative control: Emit on every initial Ready, retain an unbounded historical notification list, or replay it to
-a late subscriber.
-
-### AC9
-
-Given registered, removed, repeated and throwing listeners, when one valid notice is delivered, then existing listener
-semantics are deterministic, removal works and one throwing listener cannot corrupt native ownership or another listener.
-
-Independent negative control: Keep removed listeners alive across navigation or abort native delivery cleanup on a user
-exception.
-
-### AC10
-
-Given each engine whose bridge and trust predicate are qualified, when results are published, then at least ten real hosted
-runs per arm include both positive and independent negative evidence; other platforms remain unqualified.
-
-Independent negative control: Promote a macOS result to Windows/Linux or replace native delivery with a fabricated DOM event.
+- **Given:** Each engine whose bridge and trust predicate are qualified.
+- **When:** Results are published.
+- **Then:** At least ten real hosted runs per arm include both positive and independent negative evidence; other platforms remain unqualified.
+- **Negative control:**
+  - **Single fault:** Promote a macOS result to Windows/Linux or replace native delivery with a fabricated DOM event.
+  - **At-risk precondition:** Record distinct positive and negative native evidence for each engine arm claimed.
+  - **Expected RED:** A promoted or fabricated receipt fails the evidence census.
 
 ## 4. Design
 
@@ -173,31 +202,37 @@ publication changes no runtime or policy.
 This publication changes only `docs/specs/gh1098-trusted-page-restart-ready.md` and related grouped-PR/issue handoffs. Shared
 architecture, policy, generated contracts, implementations and other owners' documents are not edited.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+Ordered, each independently reviewable.
 
+### T-1: Freeze readiness, trust and the empty public event
+
+- **Blocked by:** none
 - [ ] Freeze the exact trusted-page predicate, communication-Ready barrier, empty public API shape and eligible/superseded delivery rule with navigation, GH1095 and transport owners.
 
-### T2
+### T-2: Add the native delivery latches and empty route
 
+- **Blocked by:** T-1
 - [ ] Add native generation/document latches and one generated empty event route with duplicate, stale, initial-boot and failed-recovery controls.
 
-### T3
+### T-3: Integrate the existing listener lifecycle
 
+- **Blocked by:** T-2
 - [ ] Implement listener lifecycle through the existing facade owner and prove original page continuity and unchanged request outcomes.
 
-### T4
+### T-4: Qualify each supported native engine arm
 
+- **Blocked by:** T-3
 - [ ] Run ten-or-more native positive/negative repetitions per qualified engine and publish per-platform results without promoting unavailable bridge lanes.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-AC1 uses an explicit Host Ready hold; delivery before release is failure. AC2 pairs a real approved-source page with an
-external page and directly observes native delivery. AC3 inspects exact public serialized payload and callback arguments. AC4
-preserves an independently recorded page nonce and load count. AC5 separately counts actual handler entries. AC6/7 force
-duplicate Ready and navigation/restart ordering with barriers, not sleeps. AC8/9 cover absence/release and listener
-exceptions. No real engine was exercised in this drafting session.
+AC-1 uses an explicit Host Ready hold; delivery before release is failure. AC-2 pairs a real approved-source page with an
+external page and directly observes native delivery. AC-3 inspects exact public serialized payload and callback arguments. AC-4
+preserves an independently recorded page nonce and load count. AC-5 separately counts actual handler entries. AC-6 and AC-7 force
+duplicate Ready and navigation/restart ordering with barriers, not sleeps. AC-8 checks absent callbacks and retained restart history separately.
+AC-9 checks listener removal and exceptions. No real engine was exercised in this drafting session.
 
 Each acceptance criterion has its own observable and negative control above. Documentation verification covers all ten
 sections, source-versus-proposal wording, file limits and exact GitHub readback. GitHub CI belongs to the exact published
@@ -221,17 +256,25 @@ gates.
 One bounded private pending notice/latch per eligible document, without retaining restart history or request payloads. No new
 polling loop, log channel or performance claim.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
 
-1. Approve the exact trust predicate for each selected origin/profile/engine and preserve any earlier owner's adopted source
+### Q-1: Exact trust predicate
+
+Approve the exact trust predicate for each selected origin/profile/engine and preserve any earlier owner's adopted source
 decision.
 
-2. Approve the public name/signature, generated event kind, zero-data encoding and version rule.
+### Q-2: Public name and empty encoding
 
-3. Approve the eligible-through-delivery rule, late-subscriber behavior and stale-notice suppression so exactly-once does not
+Approve the public name/signature, generated event kind, zero-data encoding and version rule.
+
+### Q-3: Eligibility through delivery
+
+Approve the eligible-through-delivery rule, late-subscriber behavior and stale-notice suppression so exactly-once does not
 imply stale readiness.
 
-4. Complete the prerequisite bridge/readiness implementation and native ten-run arms before enabling or claiming this
+### Q-4: Bridge and native qualification
+
+Complete the prerequisite bridge/readiness implementation and native ten-run arms before enabling or claiming this
 notification.
 
 Independent review must cover the final published revision. Every remaining owner/native gate stays explicit; this document

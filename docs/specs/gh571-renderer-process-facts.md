@@ -1,7 +1,12 @@
 # Spec: Host-sourced renderer process facts for Zettlr
-Status: draft
-Linear: GH-571 (#517) · Owner: @0monish (exact contract approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+
+- Status: draft
+- Tracker: GH-571
+- Owner: @0monish (exact contract approval pending)
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Related tracking: #517.
 Publication: grouped future implementation pack; documentation only, do not merge.
 
 ## 1. Goal & non-goals
@@ -34,70 +39,89 @@ identity; GH452's partially approved facts do not automatically approve these ad
 The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
 predecessor approval.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Where a negative control lists alternatives, run one fault per trial.
 
-Given two independently supplied Host fact fixtures, when the actual admitted bundled preload runs, then
-platform/version/arch equal the corresponding approved Host payload values and change when that payload changes.
+### AC-1: Match the independently supplied Host facts
 
-Independent negative control: Hardcode any renderer-side value; the fixture with a different Host value must fail the exact
-equality oracle.
+- **Given:** Two independently supplied Host fact fixtures.
+- **When:** The actual admitted bundled preload runs.
+- **Then:** Platform/version/arch equal the corresponding approved Host payload values and change when that payload changes.
+- **Negative control:**
+  - **Single fault:** Hardcode any renderer-side value; the fixture with a different Host value must fail the exact equality oracle.
+  - **At-risk precondition:** Use two distinct Host fact payloads with the actual bundled preload.
+  - **Expected RED:** A hardcoded renderer value fails the exact equality assertion on the differing fixture.
 
-### AC2
+### AC-2: Return the system version synchronously
 
-Given an admitted window's document-start initialization, when the original preload evaluates its process exposure, then
-getSystemVersion() returns a qualified non-empty string synchronously and the page's exported value matches that string.
+- **Given:** An admitted window's document-start initialization.
+- **When:** The original preload evaluates its process exposure.
+- **Then:** GetSystemVersion() returns a qualified non-empty string synchronously and the page's exported value matches that string.
+- **Negative control:**
+  - **Single fault:** Remove the method, return a Promise, or replace the preload with a manually constructed process object; each must fail the original-call observation.
+  - **At-risk precondition:** Observe the original preload's document-start method call and exported page value.
+  - **Expected RED:** A missing, asynchronous or synthetic-only result fails the original-call observation.
 
-Independent negative control: Remove the method, return a Promise, or replace the preload with a manually constructed process
-object; each must fail the original-call observation.
+### AC-3: Use the approved elapsed clock and epoch
 
-### AC3
+- **Given:** The actual exported uptime function.
+- **When:** Called at two Host-observed elapsed instants.
+- **Then:** It returns finite nonnegative seconds under the approved epoch/clock mapping without a synchronous cross-process wait.
+- **Negative control:**
+  - **Single fault:** Return a frozen initial uptime or reset its epoch after an unrelated Bun restart; the independently bracketed elapsed-time check must fail.
+  - **At-risk precondition:** Bracket two calls by the independent Host monotonic observer and use the unrelated Bun-restart control.
+  - **Expected RED:** The frozen or incorrectly reset result fails the elapsed-time bracket check.
 
-Given the actual exported uptime function, when called at two Host-observed elapsed instants, then it returns finite
-nonnegative seconds under the approved epoch/clock mapping without a synchronous cross-process wait.
+### AC-4: Keep the environment empty in both realms
 
-Independent negative control: Return a frozen initial uptime or reset its epoch after an unrelated Bun restart; the
-independently bracketed elapsed-time check must fail.
+- **Given:** Process.env in the preload and its copied page object.
+- **When:** Inspected.
+- **Then:** Both have zero own keys and no KELD_* value is reachable.
+- **Negative control:**
+  - **Single fault:** Copy the Bun environment or add one of the five deferred Zettlr env names without its trigger and approval.
+  - **At-risk precondition:** Inspect own keys in both the actual preload object and the copied page object.
+  - **Expected RED:** An added KELD_* value or other own key fails the empty-environment assertion.
 
-### AC4
+### AC-5: Use the emitted artifact for import diagnostics
 
-Given process.env in the preload and its copied page object, when inspected, then both have zero own keys and no KELD_* value
-is reachable.
+- **Given:** The selected emitted bundle and its source map/build receipt.
+- **When:** Import diagnostics run.
+- **Then:** Erased type-only imports produce no runtime unsupported-import diagnostic; unresolved runtime imports remain typed refusals.
+- **Negative control:**
+  - **Single fault:** Scan the TypeScript source instead of the emitted artifact and diagnose an erased type import.
+  - **At-risk precondition:** Use the selected bundle with an erased type-only import and a separate unresolved runtime import.
+  - **Expected RED:** Diagnosing the erased import, or failing to refuse the runtime import, fails the distinction.
 
-Independent negative control: Copy the Bun environment or add one of the five deferred Zettlr env names without its trigger
-and approval.
+### AC-6: Refuse missing or malformed facts before publication
 
-### AC5
+- **Given:** A missing, malformed or unsupported required Host fact.
+- **When:** Initializing the preload.
+- **Then:** Initialization fails with the shared typed diagnostic before falsely publishing a complete process surface.
+- **Negative control:**
+  - **Single fault:** Fill missing version/systemVersion with host executable metadata, userAgent parsing, an empty string or a guessed constant.
+  - **At-risk precondition:** Withhold or invalidate a required Host fact in the initialization fixture.
+  - **Expected RED:** A guessed or empty substitute fails the typed-refusal/no-publication assertion.
 
-Given the selected emitted bundle and its source map/build receipt, when import diagnostics run, then erased type-only
-imports produce no runtime unsupported-import diagnostic; unresolved runtime imports remain typed refusals.
+### AC-7: Keep current-document routing and authority separate
 
-Independent negative control: Scan the TypeScript source instead of the emitted artifact and diagnose an erased type import.
+- **Given:** Navigation, destruction or another window.
+- **When:** A previously exposed method is used.
+- **Then:** Current-document routing and teardown follow the existing bridge owner; stale functions cannot gain new Host authority.
+- **Negative control:**
+  - **Single fault:** Reuse the old window/document's authenticated fact channel without adding an operation. In a separate trial, attach a new Host operation to the public page wrapper.
+  - **At-risk precondition:** Observe the existing bridge owner after navigation or destruction and in the other-window case. Check the routed document/channel separately from the permitted operations.
+  - **Expected RED:** Use of a retired route or delivery to the wrong document fails even if authority is unchanged. The wrapper trial fails if it gains a new Host operation, even if routing is correct.
 
-### AC6
+### AC-8: Record each real engine observation separately
 
-Given a missing, malformed or unsupported required Host fact, when initializing the preload, then initialization fails with
-the shared typed diagnostic before falsely publishing a complete process surface.
-
-Independent negative control: Fill missing version/systemVersion with host executable metadata, userAgent parsing, an empty
-string or a guessed constant.
-
-### AC7
-
-Given navigation, destruction or another window, when a previously exposed method is used, then current-document routing and
-teardown follow the existing bridge owner; stale functions cannot gain new Host authority.
-
-Independent negative control: Reuse an old window/document's authenticated fact channel or attach a new Host operation to the
-public page wrapper.
-
-### AC8
-
-Given a supported engine lane, when conformance is published, then the actual bundled preload, original callable
-registration, page publication and these five values each have separate recorded results.
-
-Independent negative control: Mark all process rows PASS from a synthetic app-world object or a static page wrapper while
-original preload execution is suppressed.
+- **Given:** A supported engine lane.
+- **When:** Conformance is published.
+- **Then:** The actual bundled preload, original callable registration, page publication and these five values each have separate recorded results.
+- **Negative control:**
+  - **Single fault:** Mark all process rows PASS from a synthetic app-world object or a static page wrapper while original preload execution is suppressed.
+  - **At-risk precondition:** Observe actual bundled preload and original callable registration separately from the page wrapper.
+  - **Expected RED:** A wrapper-only success cannot satisfy the missing original-preload evidence.
 
 ## 4. Design
 
@@ -121,7 +145,7 @@ Proposed mapping: the existing Host/window owner records the renderer/document u
 preload, then exposes elapsed seconds through its qualified engine clock. The method must advance and never use wall-clock
 jumps. A new document has the owner-approved reset semantics; replacing the Bun main does not silently change a surviving
 renderer's epoch. Cross-process monotonic clocks must not be subtracted without a qualified mapping. Exact epoch, suspend
-behavior and Electron divergence remain T1 approval gates.
+behavior and Electron divergence remain T-1 approval gates.
 
 ### 4.4 Wrapper and bundle reuse
 
@@ -152,31 +176,44 @@ unrelated Zettlr compatibility surface.
 This publication changes only `docs/specs/gh571-renderer-process-facts.md` and related grouped-PR/issue handoffs. Shared
 architecture, policy, generated contracts, implementations and other owners' documents are not edited.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+Ordered, each independently reviewable.
 
+### T-1: Freeze fact provenance and the approved clock contract
+
+- **Blocked by:** none
 - [ ] Freeze field-by-field Host provenance, process.version meaning, uptime epoch/clock and exact predecessor revisions; amend only the owning facts/preload contracts and add pending conformance rows.
 
-### T2
+### T-2: Capture stable facts and verify the original bundle
 
+- **Blocked by:** T-1
 - [ ] Implement stable fact capture and typed missing/malformed refusal through that existing transport; exercise two different Host snapshots with the real unmodified bundle.
 
-### T3
+### T-3: Integrate synchronous version and advancing uptime
 
+- **Blocked by:** T-2
 - [ ] Implement and qualify the synchronous system-version method and advancing uptime function, then verify real original page publication through the existing approved bridge route.
 
-### T4
+### T-4: Qualify emitted artifacts and each claimed engine
 
+- **Blocked by:** T-3
 - [ ] Run emitted-bundle import diagnostics and per-engine native/conformance evidence, keeping env empty and unsupported lanes explicit.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-AC1/6 are exact independent Host-payload comparisons. AC2/8 observe both actual original preload execution and the page's
-exported string/method identity; suppressing preload must fail even if a static wrapper is visible. AC3 brackets calls with
-an external Host monotonic observer and approved tolerance, not fixed sleeps or a copied clock formula. AC4 checks both
-realms. AC5 uses the emitted artifact. AC7 uses native navigation/destruction barriers. Use an explicit call and completion
-beacon rather than treating navigation completion as proof of preload success.
+AC-1 and AC-6 are exact independent Host-payload comparisons. AC-2 and AC-8 observe both actual original preload execution and the page's
+exported string/method identity; suppressing preload must fail even if a static wrapper is visible. AC-3 brackets calls with
+an external Host monotonic observer and approved tolerance, not fixed sleeps or a copied clock formula. AC-4 checks both
+realms. AC-5 uses the emitted artifact. AC-7 uses native navigation/destruction barriers and checks the route separately from added authority.
+Use an explicit call and completion beacon rather than treating navigation completion as proof of preload success.
+
+In a separate isolated uptime fixture, take an initial sample, then jump only
+the supplied wall clock in the same epoch while the monotonic reference
+advances normally. Choose a jump that puts a wall-clock-derived result outside
+the full monotonic bracket with the approved tolerance. Uptime must remain
+within that bracket; the wall-clock-derived case must fail. Do not change the
+host system clock.
 
 Each acceptance criterion has its own observable and negative control above. Documentation verification covers all ten
 sections, source-versus-proposal wording, file limits and exact GitHub readback. GitHub CI belongs to the exact published
@@ -200,18 +237,26 @@ gates.
 Stable facts are captured once per admitted document and remain bounded by the existing launch-fact budget. Uptime has no
 per-call IPC or background sampler. No startup-speed claim or measured timing result is made.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
 
-1. GH452/GH570 owners must approve missing platform/version/arch fields, exact version meaning and their transport without
+### Q-1: Host facts and exact version semantics
+
+GH452/GH570 owners must approve missing platform/version/arch fields, exact version meaning and their transport without
 expanding previous partial approvals.
 
-2. Approve and qualify the renderer uptime epoch, clock mapping and suspension semantics on each claimed engine; do not
+### Q-2: Clock and suspension qualification
+
+Approve and qualify the renderer uptime epoch, clock mapping and suspension semantics on each claimed engine; do not
 invent an Electron-compatible clock.
 
-3. GH484/GH467 and platform owners must approve actual Zettlr preload registration/page publication beyond the current
+### Q-3: Preload registration and publication
+
+GH484/GH467 and platform owners must approve actual Zettlr preload registration/page publication beyond the current
 draw.io subset.
 
-4. Obtain the selected emitted bundle and immutable build receipt, then run its original callers on a real engine;
+### Q-4: Emitted bundle and real engine evidence
+
+Obtain the selected emitted bundle and immutable build receipt, then run its original callers on a real engine;
 configuration alone is insufficient.
 
 Independent review must cover the final published revision. Every remaining owner/native gate stays explicit; this document
