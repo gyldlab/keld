@@ -31,7 +31,7 @@ Non-goals: no app-side migration output (#497/#499), root workspace changes, new
 |---|---|---|
 | R01 | All five public specifiers in a disposable installed consumer resolve through the aliased package to exactly **one physical entry file** | Route `./utility` to a second file; target identity test RED |
 | R02 | Each of five specifiers × ESM default, ESM named `app`, ESM namespace and CJS require × caller in app or real installed dependency resolves to the same `app` instance, on actual macOS Bun and Node 26 | Make `require` and `import` conditions point to different modules; exact identity RED |
-| R03 | Default's enumerable Electron member keys exactly match the facade's public ESM named exports (excluding `default` itself) | Remove ESM `default`, or retain named-only `isCallError`/version helpers: export-set test RED |
+| R03 | At initial load, default's enumerable Electron member keys match the public ESM names except `default`. Each matched member has the same value in both forms. | Remove ESM `default` or keep named-only `isCallError`/version helpers: export-set test RED. Change only default's `BrowserWindow` value: value parity test RED. |
 | R04 | Fresh installed `require('electron')` synchronously returns the facade; no top-level await in the **resolved dependency graph** | Insert top-level await or unresolved TypeScript in the graph; require fails with a concrete error |
 | R05 | A packed install, with the repository source tree unavailable, resolves imports within the packed package or *declared installed* runtime dependencies (`@keld/api`, `@keld/kipc` where required) | Leave `../../api`/`../../kipc` relative source escapes or omit a required dependency; isolated install fails |
 | R06 | Cached imports of one canonical entry are accepted; a distinct second entry evaluation **within the same role/realm** refuses with typed `KELD-COMPAT-*` code, first and second observed locations, and corrective guidance | Explicitly evaluate two distinct genuine Keld entry URLs in the permitted duplicate fixture; typed refusal required. A competing configuration is independently rejected by R08 |
@@ -111,7 +111,12 @@ X02-T3, not GH-502, installs the `"electron": "npm:@keld/electron@<approved-pinn
 
 ## 7. Test plan
 
-R01–R04: create a **disposable installed** package fixture outside the source checkout with immutable alias/lock. Run five specifiers × four import forms × two call sites on each real selected Bun/Node binary; compare `app` reference identity across every result, not just truthiness of import. Enumerate `Object.keys(default)` versus actual named namespace keys, excluding `default`. Mutations: remove default, redirect one subpath, split import/require, insert top-level await.
+R01–R04: create a **disposable installed** package fixture outside the source checkout with immutable alias/lock.
+Run five specifiers × four import forms × two call sites on each real selected Bun/Node binary. Compare `app` reference identity
+across every result, not just truthiness of import. For R03, compare `Object.keys(default)` with the actual named namespace keys,
+excluding `default` from the namespace. At initial load, check `Object.is` for each default member and its matching named export.
+Mutations: remove default, redirect one subpath, split import/require, or insert top-level await in separate cases.
+For R03's value control, keep the keys and shared `app`. Give default a different `BrowserWindow` value from the named export.
 
 R05: pack/install the exact files plus declared dependencies without sibling repo source packages, then assert every real resolved path is inside its declared installed package; a relative `../../api` escape must turn RED. Retain the exact packed artifact, producer/consumer commands, lock/cache inputs and per-file byte identity before evaluating its entry. The 2026-10-28 GH-589 research fixtures using an unchanged SDK directory `file:` dependency, both default and `--install-links=true`, stopped offline on uncached `@types/bun` metadata before any SDK import; these are tool-input failures, not passing packed-package closure or executed runtime failures. Do not remove SDK devDependencies, invent siblings or substitute a repository alias to turn those fixtures green. The implementing owner must qualify a real artifact and its required package-manager inputs independently.
 
