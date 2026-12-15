@@ -193,6 +193,33 @@ This current path census does not transfer historical owner assignments to the
 new diff or grant permission to merge. Verify the final base/head and actual
 required decisions before relying on it.
 
+### Follow-up staging security-check checkpoint (2026-12-15)
+
+The preceding checkpoint at `906e05cabea57c4e3c8cd6f33bad66f083151e64` remains immutable historical evidence.
+The published follow-up head is
+[`fd48cb38e7a4cc4de77ca591f901180084a8947c`](https://github.com/gyldlab/keld/commit/fd48cb38e7a4cc4de77ca591f901180084a8947c), with the
+same main base `acd4f3e5ec31245a0225459bdd293b951d0438b3`.
+
+- Exact tree: `6b4baa0c960f6e4803fdd1b88c5e7a6a95a8f418`.
+- The complete ordered set of 481 paths is **unchanged**, SHA-256 `c451bad110951949f28b9d2b46d98eda16d57922b7faf51c29a5c86b83b1b642`.
+- The new raw, no-rename, unabbreviated diff SHA-256 is `da1606f878dcf7985ae460fca9c3b6c0a5c31d7e821355732f605040c8d6fdb5`.
+- Only three Core dialog test files changed since the earlier staging head;
+  production code, baseline, validator and the 451 original historical rows
+  remain unchanged.
+- Existing custody/publication test-only changes retain original tests
+  and strengthen operation-sequence assertions. Focused Core tests 17/17
+  and warning-denied Clippy passed locally.
+- The current-head CodeQL check
+  [reports zero new alerts](https://github.com/gyldlab/keld/runs/152117110168).
+  Hosted Ubuntu and Windows Rust checks, both platform TypeScript checks and
+  CODEOWNERS/templates passed. None of these are independent code-owner or
+  security approvals.
+
+Protected CI provenance and VeriSentry remain blocked. A security reviewer
+must independently disposition the historical 33 test-fixture annotations
+and the entire final implementation diff under existing authority.
+This review inventory neither transfers ownership nor approves merging.
+
 ### Historical immutable source and coverage receipts
 
 

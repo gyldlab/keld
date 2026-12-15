@@ -8,6 +8,9 @@ Owns: Exact published staging path census
 Base: [current main](https://github.com/gyldlab/keld/commit/acd4f3e5ec31245a0225459bdd293b951d0438b3).
 Head: [published #1472 candidate](https://github.com/gyldlab/keld/commit/906e05cabea57c4e3c8cd6f33bad66f083151e64).
 
+The latest head is [fd48cb38e7a4](https://github.com/gyldlab/keld/commit/fd48cb38e7a4cc4de77ca591f901180084a8947c); its exact 481-path set is unchanged.
+See [review.md](review.md) for the new tree and raw-diff identities.
+
 These are exact path identities, not a new review allocation or approval.
 Reviewers must inspect the actual immutable content and current owner requirements.
 
