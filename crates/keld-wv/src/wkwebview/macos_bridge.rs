@@ -1940,6 +1940,22 @@ mod compat_ingress_tests {
         .expect("next message remains separately addressed");
         assert!(next.contains(r#""message":18"#));
         assert!(!next.contains(r#""message":17"#));
+        let already_forwarded =
+            local_send_refusal(document, 19, "original function already forwarded its Send")
+                .expect("typed same-admission refusal")
+                .expect("a second forwarded Send has its own terminal script");
+        let encoded = already_forwarded
+            .strip_prefix("globalThis.__keldAppNativeTerminal(")
+            .and_then(|script| script.strip_suffix(");"))
+            .expect("no direct original callback result");
+        let receipt: serde_json::Value =
+            serde_json::from_str(encoded).expect("valid second terminal");
+        assert_eq!(receipt["document"], document);
+        assert_eq!(receipt["message"], 19);
+        assert_eq!(receipt["disposition"]["code"], "KELD-WV-011");
+        assert_eq!(receipt["disposition"]["status"], "refused");
+        assert_eq!(receipt["localBeforeEnqueue"], true);
+        assert!(!already_forwarded.contains("mainResp"));
     }
 
     #[test]
@@ -3169,7 +3185,6 @@ fn send_compat_message(
         .filter(|active| {
             active.credential == document
                 && active.channel.as_deref() == Some(&channel)
-                && !active.send_forwarded
                 && active.lease.is_current()
                 && active
                     .role_witness
@@ -3178,10 +3193,20 @@ fn send_compat_message(
         })
         .ok_or_else(|| bridge_error("app send lacks its current original-function admission"))?;
     if state.pending_send.is_some() {
-        // This current caller failed before enqueue. The previously admitted
-        // Send keeps its exact pending credit; the refusal settles only this
-        // caller's copied callbacks in the authenticated document.
+        // A forwarded first Send must not make the same currently admitted
+        // caller lose its private terminal on a second Send. The earlier
+        // pending credit is neither displaced nor counted as a new request.
         return local_send_refusal(document, message.get(), "native send credit occupied");
+    }
+    if active.send_forwarded {
+        // The first Send already consumed this original-function admission.
+        // A later Send from the same authenticated function is still locally
+        // settled; no second Core request or synthetic application reply.
+        return local_send_refusal(
+            document,
+            message.get(),
+            "original function already forwarded its Send",
+        );
     }
     let lease = active.lease.clone();
     let mut request = request_for_lease(
