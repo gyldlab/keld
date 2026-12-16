@@ -1,7 +1,11 @@
 # Spec: Harness-run receipt and KEL74 record producer
-Status: draft
-Linear: GH-663 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+- Status: draft
+- Tracker: GH-663
+- Owner: @0monish
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Program reference: GH-517. Approval is pending.
 Publication: proposed GH566 amendment; documentation only, do not merge.
 
 ## 1. Goal & non-goals
@@ -30,38 +34,127 @@ Non-goals: a second validator, product receipts (GH587), differential Electron r
 No production boundary change. The proposed receipt is a new owner-managed document contract
 and requires explicit approval before implementation.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-1. Given an approved GH566 amendment, one existing owner parses the closed harness receipt,
-   verifies its exact raw bytes and joins it to records before scoring. Unknown fields, duplicate
-   keys, bad paths and a missing or mismatched receipt fail closed; there is no second validator.
-2. Given one producer invocation, all output names one actual platform/architecture, immutable
-   tested Keld commit, exact Bun revision and registered corpus. Any mixed commit, runtime,
-   receipt or platform inside its run is rejected.
-3. Given a host-declared cell, the producer writes a record only after the owner returns its
-   exact intended admitted passing case and validated runner evidence. Missing, skipped,
-   ignored, cfg-gated, ambiguous or failed cases produce no successful run artifact.
-4. Given admitted mapped tests, each record's result equals its manifest expected_verdict,
-   including expected fail or unknown. A passing regression is never automatically relabeled
-   conformance pass. Missing or extra declared-host cells fail the receipt/record join.
-5. Given an undeclared-host cell, the receipt records it as unrun and the producer emits unknown
-   for that cell. That is not a successful execution. Cross-platform records never borrow a
-   macOS host identity or imply that another engine ran.
-6. Given every record, authority_profile is legacy_sandbox_off, oracle revision is the corpus
-   pin, artifact.sha256 is exact manifest bytes and revisions name tested Keld/Bun/engine.
-   evidence_uri equals the SHA-256 of the committed raw receipt bytes.
-7. Given one byte changed in a receipt, every record still referencing its former hash fails.
-   Re-serializing or recomputing only a record digest cannot bypass the other identity/case checks.
-8. Given the registered electron-app-v1 corpus, one real macOS run produces its complete macOS
-   receipt and records; actual Linux/Windows producer-accounting runs may emit their unknown
-   rows. Until those runs exist, the report preserves missing/unknown coverage and GH445 AC4
-   is not declared complete.
-9. Given committed evidence, existing committed-runs validation groups by platform/architecture
-   and now enforces one complete current receipt/run identity per group. Mixed old/new records,
-   duplicates, unreferenced receipt substitution and unexpected missing records fail.
-10. Given a failed or interrupted producer, staged output never replaces the last committed
-    complete set. Successful publication includes receipt, records, owner validation and
-    provenance together; no filesystem or CI success claim is inferred from this draft.
+Each binary criterion becomes a test. Keep separate negative trials independent.
+
+### AC-1: One owner validates a closed receipt
+
+- **Given:** an approved GH566 amendment.
+- **When:** Join the receipt with records before scoring.
+- **Then:** one existing owner parses the closed harness receipt, verifies its exact raw bytes and joins it to
+  records before scoring. Unknown fields, duplicate keys, bad paths and a missing or mismatched receipt fail
+  closed; there is no second validator.
+- **Negative control:**
+  - **Single fault:** Supply an unknown receipt field.
+  - **At-risk precondition:** The existing owner requires a closed shape under the approved amendment.
+  - **Expected RED:** The receipt fails its closed-shape check.
+
+### AC-2: One exact run identity
+
+- **Given:** one producer invocation.
+- **When:** Check platform, runtime and revision for all records.
+- **Then:** all output names one actual platform/architecture, immutable tested Keld commit, exact Bun revision
+  and registered corpus. Any mixed commit, runtime, receipt or platform inside its run is rejected.
+- **Negative control:**
+  - **Single fault:** Substitute a different tested commit in one record.
+  - **At-risk precondition:** The original records share the one declared run identity.
+  - **Expected RED:** The mixed group is rejected.
+
+### AC-3: Intended passing case required
+
+- **Given:** a host-declared cell.
+- **When:** Admit the owner result for the declared host cell.
+- **Then:** the producer writes a record only after the owner returns its exact intended admitted passing case
+  and validated runner evidence. Missing, skipped, ignored, cfg-gated, ambiguous or failed cases produce no
+  successful run artifact.
+- **Negative control:**
+  - **Single fault:** Omit the intended mapped case.
+  - **At-risk precondition:** The host is declared and only the intended passing test is eligible.
+  - **Expected RED:** No successful run artifact is emitted.
+
+### AC-4: Expected verdict remains independent of test success
+
+- **Given:** admitted mapped tests.
+- **When:** Derive the result from the admitted mapped tests.
+- **Then:** each record's result equals its manifest expected_verdict, including expected fail or unknown. A
+  passing regression is never automatically relabeled conformance pass. Missing or extra declared-host cells
+  fail the receipt/record join.
+- **Negative control:**
+  - **Single fault:** Change an expected-fail record to pass because the regression test passed.
+  - **At-risk precondition:** The admitted regression is mapped to an expected conformance failure.
+  - **Expected RED:** The derived result or receipt/record join fails validation.
+
+### AC-5: Undeclared host stays unrun and unknown
+
+- **Given:** an undeclared-host cell.
+- **When:** Account for the cell on the actual host.
+- **Then:** the receipt records it as unrun and the producer emits unknown for that cell. That is not a
+  successful execution. Cross-platform records never borrow a macOS host identity or imply that another engine
+  ran.
+- **Negative control:**
+  - **Single fault:** Emit a passing result for the undeclared-host cell.
+  - **At-risk precondition:** The original mapping does not declare the host.
+  - **Expected RED:** The cell stays unrun/unknown and does not count as a pass.
+
+### AC-6: Exact identity and artifact bindings
+
+- **Given:** every record.
+- **When:** Join record fields to owner-derived evidence.
+- **Then:** authority_profile is legacy_sandbox_off, oracle revision is the corpus pin, artifact.sha256 is exact
+  manifest bytes and revisions name tested Keld/Bun/engine. evidence_uri equals the SHA-256 of the committed raw
+  receipt bytes.
+- **Negative control:**
+  - **Single fault:** Substitute a different manifest digest.
+  - **At-risk precondition:** The existing evidence binds the exact manifest bytes.
+  - **Expected RED:** The record does not match its owner-derived manifest hash.
+
+### AC-7: Raw receipt hash is exact
+
+- **Given:** one byte changed in a receipt.
+- **When:** Check all records still pointing to the previous receipt hash.
+- **Then:** every record still referencing its former hash fails. Re-serializing or recomputing only a record
+  digest cannot bypass the other identity/case checks.
+- **Negative control:**
+  - **Single fault:** Change one receipt byte without updating the records.
+  - **At-risk precondition:** The records retain their former receipt references.
+  - **Expected RED:** Each stale reference fails.
+
+### AC-8: Real macOS evidence and separate unknown accounting
+
+- **Given:** the registered electron-app-v1 corpus.
+- **When:** Evaluate actual per-platform execution and producer observations.
+- **Then:** one real macOS run produces its complete macOS receipt and records; actual Linux/Windows
+  producer-accounting runs may emit their unknown rows. Until those runs exist, the report preserves
+  missing/unknown coverage and GH-445 AC-4 is not declared complete.
+- **Negative control:**
+  - **Single fault:** Substitute a synthetic result for the required macOS execution receipt.
+  - **At-risk precondition:** The actual macOS app-v1 run has not been observed.
+  - **Expected RED:** Coverage remains missing or unknown.
+
+### AC-9: One complete current receipt per platform group
+
+- **Given:** committed evidence.
+- **When:** Validate the committed record grouping.
+- **Then:** existing committed-runs validation groups by platform/architecture and now enforces one complete
+  current receipt/run identity per group. Mixed old/new records, duplicates, unreferenced receipt substitution
+  and unexpected missing records fail.
+- **Negative control:**
+  - **Single fault:** Combine records from two individually valid runs.
+  - **At-risk precondition:** The two receipt groups have distinct run identities.
+  - **Expected RED:** The mixed platform/architecture group fails validation.
+
+### AC-10: Failed staging preserves committed output
+
+- **Given:** a failed or interrupted producer.
+- **When:** Observe the failed or interrupted producer result.
+- **Then:** staged output never replaces the last committed complete set. Successful publication includes
+  receipt, records, owner validation and provenance together; no filesystem or CI success claim is inferred from
+  this draft.
+- **Negative control:**
+  - **Single fault:** Replace the committed output after interrupted staging.
+  - **At-risk precondition:** A last complete group was independently valid before the interrupted attempt.
+  - **Expected RED:** The last complete committed group must remain valid and unchanged.
 
 ## 4. Design
 
@@ -205,20 +298,42 @@ reader tests and new per-corpus receipt/record outputs. This publication creates
 Do not change KEL74 record fields, product GH587 receipts, Electron goldens, frozen lifecycle-v0,
 unrelated corpus policies, runtime implementations or existing pending PR ownership.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-- [ ] T1 Obtain approval for the exact GH566 receipt amendment, GH1162 admission policy and
+The tasks are ordered and independently reviewable.
+
+### T-1: Obtain approval for the receipt amendment and inputs
+
+- **Blocked by:** none
+
+- [ ] Obtain approval for the exact GH566 receipt amendment, GH1162 admission policy and
   limits; reconcile current registered corpora and all frozen compatibility checks.
-- [ ] T2 Extend existing owner admission results and receipt parser/join with independent
+### T-2: Extend existing owner validation
+
+- **Blocked by:** T-1
+
+- [ ] Extend existing owner admission results and receipt parser/join with independent
   malformed, identity, skipped-case and hash controls; retain one validator and score path.
-- [ ] T3 Implement staged producer derivation with real tested-revision capture, complete
+### T-3: Implement staged producer derivation
+
+- **Blocked by:** T-2
+
+- [ ] Implement staged producer derivation with real tested-revision capture, complete
   set checks, bounded process/output ownership and failure-safe publication.
-- [ ] T4 Execute one real macOS app-v1 run; commit exact receipt/records and negative-control
+### T-4: Qualify the real macOS receipt
+
+- **Blocked by:** T-3
+
+- [ ] Execute one real macOS app-v1 run; commit exact receipt/records and negative-control
   evidence, then independently validate the committed bytes.
-- [ ] T5 Run actual Linux/Windows producer accounting for unknown coverage, verify complete
+### T-5: Verify unknown-coverage accounting
+
+- **Blocked by:** T-4
+
+- [ ] Run actual Linux/Windows producer accounting for unknown coverage, verify complete
   platform groups and hand the exact results to GH445/GH448 without claiming native execution.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 | AC | Independent test and falsifier |
 |---|---|
@@ -250,7 +365,9 @@ No measured cost. One existing target execution per distinct target, bounded rec
 storage and one score call are the intended design. Measure actual size/runtime at qualification;
 do not skip a required target or silently truncate evidence to fit a budget.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following questions block implementation.
 
 - Approve exact receipt shape, owner API, size bounds and atomic publication behavior.
 - GH1162 must settle supported canonical identities and the claimed producer trust model.

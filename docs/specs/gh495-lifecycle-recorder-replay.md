@@ -1,7 +1,11 @@
 # Spec: Lifecycle recorder and offline differential replay
-Status: draft
-Linear: GH-495 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+- Status: draft
+- Tracker: GH-495
+- Owner: @0monish
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Program reference: GH-517. Approval is pending.
 Publication: future implementation proposal; documentation only, do not merge.
 
 ## 1. Goal & non-goals
@@ -33,37 +37,123 @@ behavior, creating product corpus receipts, enabling GH585, or refreshing frozen
 No runtime boundary change in this publication. Future recording consumes the approved GH494
 amendment; this file does not independently define a corpus shape or a second receipt validator.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-1. Given a missing, mismatched or wrong-platform Electron archive, record mode fails before
-   publishing a golden; a verified installed archive launches directly and reports Electron
-   `44.4.5`, the selected architecture and main-process API identity.
-2. Given `ELECTRON_RUN_AS_NODE=1` in the parent environment, the child-only policy removes it
-   or refuses recording; a deliberately unfiltered control fails startup identity. Parent
-   environment and unrelated OS settings remain unchanged.
-3. Given the lifecycle fixture set, record mode captures quit order, before-ready behavior,
-   window-all-closed control and first-launch activate relative to ready. Listeners exist
-   before the first await. Recordings state the actual first-launch observation.
-4. Given a packaged CommonJS preload and static page, the shared recorder retains renderer
-   rows with their logical process identity. This does not admit a Keld renderer replay claim.
-5. Given a committed lifecycle golden for the actual host lane, replay runs offline and compares
-   every mapped main-process fixture. An unqualified or absent lane contributes unknown coverage,
-   never a silent skip, copied macOS pass or guessed golden.
-6. Given a row-order mutation or undeclared varying field, replay fails deterministically with
-   the selected existing diagnostic and offending cell/field. A one-byte manifest mutation
-   fails its raw-byte receipt binding even when the fixture-set artifact digest is unchanged.
-7. Given a completed replay, records retain `legacy_sandbox_off`, declared engine token at
-   tested revision and Electron tag commit; the receipt also binds exact archive, manifest,
-   fixture set and golden bytes. An uncited matched cell remains `unknown`.
-8. Given one family fixture that cannot link a Keld named export, its arm fails with a KELD
-   diagnostic and every independent fixture still receives an observation or explicit failure.
-   A link failure cannot vanish behind an empty transcript or a green aggregate.
-9. Given timeout, output overflow, parse rejection, abnormal exit or unwinding, each spawned
-   child and owned descendant is terminated as necessary and reaped before return. A negative
-   control that removes the cleanup path must expose a surviving process and fail.
-10. Given a proposed golden refresh, review sees raw observations, runtime identity, fixture
-    digest, normalization receipts, exact expected status and independent negative controls.
-    The PR route only replays; no recorder runs automatically or uses Keld output as the oracle.
+Each binary criterion becomes a test. Keep separate negative trials independent.
+
+### AC-1: Verified recorder executable
+
+- **Given:** a missing, mismatched or wrong-platform Electron archive.
+- **When:** Start the recorder from the selected archive.
+- **Then:** record mode fails before publishing a golden; a verified installed archive launches directly and
+  reports Electron `44.4.5`, the selected architecture and main-process API identity.
+- **Negative control:**
+  - **Single fault:** Permit a wrong-identity archive to produce a golden.
+  - **At-risk precondition:** The archive fails the existing platform, digest or runtime identity check.
+  - **Expected RED:** Recording refuses the archive before any golden is published.
+
+### AC-2: Child-only environment policy
+
+- **Given:** `ELECTRON_RUN_AS_NODE=1` in the parent environment.
+- **When:** Launch the recorder child.
+- **Then:** the child-only policy removes it or refuses recording; a deliberately unfiltered control fails
+  startup identity. Parent environment and unrelated OS settings remain unchanged.
+- **Negative control:**
+  - **Single fault:** Keep the parent Node-mode setting in the child environment.
+  - **At-risk precondition:** The parent has ELECTRON_RUN_AS_NODE set to 1.
+  - **Expected RED:** The unfiltered control fails the recorder startup identity.
+
+### AC-3: Original lifecycle observations
+
+- **Given:** the lifecycle fixture set.
+- **When:** Record the actual four lifecycle fixtures.
+- **Then:** record mode captures quit order, before-ready behavior, window-all-closed control and first-launch
+  activate relative to ready. Listeners exist before the first await. Recordings state the actual first-launch
+  observation.
+- **Negative control:**
+  - **Single fault:** Move the early listener after the first await.
+  - **At-risk precondition:** The lifecycle fixture has an early observable event.
+  - **Expected RED:** The resulting observation fails the declared lifecycle fixture.
+
+### AC-4: Renderer process identity
+
+- **Given:** a packaged CommonJS preload and static page.
+- **When:** Record the packaged preload and static page.
+- **Then:** the shared recorder retains renderer rows with their logical process identity. This does not admit a
+  Keld renderer replay claim.
+- **Negative control:**
+  - **Single fault:** Disable renderer observation.
+  - **At-risk precondition:** The actual packaged renderer produces its expected recorder rows.
+  - **Expected RED:** The required renderer rows are missing.
+
+### AC-5: Offline replay for a qualified host
+
+- **Given:** a committed lifecycle golden for the actual host lane.
+- **When:** Replay committed evidence on the actual host lane.
+- **Then:** replay runs offline and compares every mapped main-process fixture. An unqualified or absent lane
+  contributes unknown coverage, never a silent skip, copied macOS pass or guessed golden.
+- **Negative control:**
+  - **Single fault:** Treat an absent native lane as a passing recorded run.
+  - **At-risk precondition:** The current host does not have the required qualified lane.
+  - **Expected RED:** Coverage stays unknown rather than borrowing a pass.
+
+### AC-6: Order variation and manifest-byte binding
+
+- **Given:** a row-order mutation or undeclared varying field.
+- **When:** Compare replay output and binding receipts.
+- **Then:** replay fails deterministically with the selected existing diagnostic and offending cell/field. A
+  one-byte manifest mutation fails its raw-byte receipt binding even when the fixture-set artifact digest is
+  unchanged.
+- **Negative control:**
+  - **Single fault:** Swap the before-quit and will-quit rows.
+  - **At-risk precondition:** The fixture has an ordered observed lifecycle sequence.
+  - **Expected RED:** The replay oracle rejects the wrong lifecycle order.
+
+### AC-7: Exact replay identity and verdict
+
+- **Given:** a completed replay.
+- **When:** Join the replay record and its receipt.
+- **Then:** records retain `legacy_sandbox_off`, declared engine token at tested revision and Electron tag
+  commit; the receipt also binds exact archive, manifest, fixture set and golden bytes. An uncited matched cell
+  remains `unknown`.
+- **Negative control:**
+  - **Single fault:** Substitute another archive identity in the receipt.
+  - **At-risk precondition:** The comparison is pinned to one qualified archive and tested lane.
+  - **Expected RED:** The original receipt and record do not join.
+
+### AC-8: Per-fixture module-link failure
+
+- **Given:** one family fixture that cannot link a Keld named export.
+- **When:** Replay the failing fixture beside a healthy fixture.
+- **Then:** its arm fails with a KELD diagnostic and every independent fixture still receives an observation or
+  explicit failure. A link failure cannot vanish behind an empty transcript or a green aggregate.
+- **Negative control:**
+  - **Single fault:** Hide the failed arm behind an empty transcript.
+  - **At-risk precondition:** One fixture has a missing named export and another remains runnable.
+  - **Expected RED:** The failure is missing from the observation set.
+
+### AC-9: Reap owned processes at every terminal path
+
+- **Given:** timeout, output overflow, parse rejection, abnormal exit or unwinding.
+- **When:** Observe cleanup through the actual return.
+- **Then:** each spawned child and owned descendant is terminated as necessary and reaped before return. A
+  negative control that removes the cleanup path must expose a surviving process and fail.
+- **Negative control:**
+  - **Single fault:** Remove the existing fixture cleanup path.
+  - **At-risk precondition:** A terminal-path fixture leaves an owned descendant running before cleanup.
+  - **Expected RED:** The process-tree census detects a survivor.
+
+### AC-10: Reviewed refresh and offline PR replay
+
+- **Given:** a proposed golden refresh.
+- **When:** Review the proposed fixture, golden and receipt update.
+- **Then:** review sees raw observations, runtime identity, fixture digest, normalization receipts, exact
+  expected status and independent negative controls. The PR route only replays; no recorder runs automatically
+  or uses Keld output as the oracle.
+- **Negative control:**
+  - **Single fault:** Run the recorder in the ordinary PR route.
+  - **At-risk precondition:** The ordinary route is validating committed evidence.
+  - **Expected RED:** The recorder invocation violates the offline-only route.
 
 ## 4. Design
 
@@ -181,20 +271,42 @@ GH494/GH566-owned receipt/shape amendment and narrowly reviewed developer comman
 This publication adds this file only. Preserve frozen v0, existing v1 manifests, runtime app/quit
 semantics, renderer replay, product receipts, dependency manifests and CI schedules.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-- [ ] T1 Land GH411 evidence and obtain exact GH494/GH566 plus this spec approval, including
+The tasks are ordered and independently reviewable.
+
+### T-1: Obtain exact evidence and owner approvals
+
+- **Blocked by:** none
+
+- [ ] Land GH411 evidence and obtain exact GH494/GH566 plus this spec approval, including
   run limits, existing diagnostics and real macOS owner.
-- [ ] T2 Build verified record mode with environment/runtime witnesses and cleanup controls;
+### T-2: Qualify recording and process cleanup
+
+- **Blocked by:** T-1
+
+- [ ] Build verified record mode with environment/runtime witnesses and cleanup controls;
   capture a plain main fixture and renderer-capable recorder control on macOS arm64.
-- [ ] T3 Add the four lifecycle fixtures, citations and first-launch observation; commit the
+### T-3: Capture the original lifecycle evidence
+
+- **Blocked by:** T-2
+
+- [ ] Add the four lifecycle fixtures, citations and first-launch observation; commit the
   complete raw/golden/receipt bindings through the one owner.
-- [ ] T4 Add offline Keld main-process replay with per-fixture failures and independent sequence,
+### T-4: Add main-process offline replay
+
+- **Blocked by:** T-3
+
+- [ ] Add offline Keld main-process replay with per-fixture failures and independent sequence,
   digest, unknown and declared-status controls.
-- [ ] T5 Qualify the PR replay route and publish exact platform coverage; leave additional
+### T-5: Qualify the offline replay route
+
+- **Blocked by:** T-4
+
+- [ ] Qualify the PR replay route and publish exact platform coverage; leave additional
   Electron recorder platforms and scheduled runs to GH585.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 | AC | Test and decisive negative control |
 |---|---|
@@ -225,7 +337,9 @@ No measurements or production cost claim. Qualification records per-arm elapsed 
 captured bytes and process count under the same fixture. Preserve finite limits and cleanup;
 do not trade away a required lane or increase retries to make measurements green.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following questions block implementation.
 
 - Missing GH411 receipt and raw checksum/npm qualification remain blocking inputs.
 - Approve GH494's differential shape and the GH566 recording-receipt extension.

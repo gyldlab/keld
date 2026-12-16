@@ -1,7 +1,11 @@
 # Spec: Parked Electron oracle drift lane
-Status: draft
-Linear: GH-585 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+- Status: draft
+- Tracker: GH-585
+- Owner: @0monish
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Program reference: GH-517. Approval is pending.
 Publication: parked design only; no schedule activated, do not merge.
 
 ## 1. Goal & non-goals
@@ -27,28 +31,97 @@ retry-based green results, user messaging, or making this lane a first-proof dep
 No boundary change or workflow edit in this publication. Upstream source demonstrates macOS
 preparation and Linux virtual-display usage, not successful Keld hosted qualification.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-1. Given no approved pull condition, GH585 stays parked and no automatic schedule is enabled.
-   Activation requires GH495 plus exact spec and workflow-owner approval.
-2. Given a scheduled invocation, each lane resolves one immutable Keld source and corpus pin,
-   verifies its platform archive and runs the approved recorder once under qualified display/
-   environment preparation. No lane silently upgrades the pin or downloads an unverified binary.
-3. Given a deliberately altered committed golden, the named oracle-drift job fails and retains
-   raw comparison evidence tied to run/job, source, fixture, golden, receipt and runtime identity.
-   No commit, PR update or baseline rewrite occurs.
-4. Given any retry or rerun count above zero at workflow, command or harness level, routing
-   review fails. A transient failure remains a failed attempt with its original evidence.
-5. Given failure, timeout or cancellation, child cleanup completes within the approved bound
-   and diagnostic upload is attempted independently. Missing diagnostic upload remains visible;
-   it cannot turn the original failure into success.
-6. Given a proposed new baseline, only a reviewed ordinary PR may update fixture/golden/receipt/
-   cell bindings or mark the affected cell unknown. Green scheduled output is never auto-admitted.
-7. Given an unqualified platform or display setup, the lane reports qualification failure/unknown
-   coverage, never a recorded pass. Activation cannot claim a three-OS lane until all three run.
-8. Given ordinary first-proof or offline replay PRs, no scheduled recorder is invoked and no
-   dependency on this parked lane is introduced. Any future workflow/router edit has its own
-   exact changed-path and required-check verification.
+Each binary criterion becomes a test. Keep separate negative trials independent.
+
+### AC-1: Park until pull condition and owner approval
+
+- **Given:** no approved pull condition.
+- **When:** Review whether schedule activation is permitted.
+- **Then:** GH585 stays parked and no automatic schedule is enabled. Activation requires GH495 plus exact spec
+  and workflow-owner approval.
+- **Negative control:**
+  - **Single fault:** Enable the schedule while the issue remains parked.
+  - **At-risk precondition:** The required pull condition and exact approval are absent.
+  - **Expected RED:** The schedule cannot be enabled.
+
+### AC-2: Exact one-shot recorder inputs
+
+- **Given:** a scheduled invocation.
+- **When:** Observe the scheduled lane's identity-bound invocation.
+- **Then:** each lane resolves one immutable Keld source and corpus pin, verifies its platform archive and runs
+  the approved recorder once under qualified display/ environment preparation. No lane silently upgrades the pin
+  or downloads an unverified binary.
+- **Negative control:**
+  - **Single fault:** Replace its declared source pin.
+  - **At-risk precondition:** The run is bound to one immutable source and corpus pin.
+  - **Expected RED:** The changed identity cannot qualify the run.
+
+### AC-3: Drift evidence is read only
+
+- **Given:** a deliberately altered committed golden.
+- **When:** Compare the altered committed golden against the existing oracle.
+- **Then:** the named oracle-drift job fails and retains raw comparison evidence tied to run/job, source,
+  fixture, golden, receipt and runtime identity. No commit, PR update or baseline rewrite occurs.
+- **Negative control:**
+  - **Single fault:** Hide the altered golden as a successful comparison.
+  - **At-risk precondition:** The golden contains the deliberate difference.
+  - **Expected RED:** The drift job must fail and retain the comparison evidence.
+
+### AC-4: No hidden retries
+
+- **Given:** any retry or rerun count above zero at workflow, command or harness level.
+- **When:** Review the workflow, command and harness routing.
+- **Then:** routing review fails. A transient failure remains a failed attempt with its original evidence.
+- **Negative control:**
+  - **Single fault:** Set a helper-level retry count to one.
+  - **At-risk precondition:** The routing audit includes the helper invocation.
+  - **Expected RED:** Routing review rejects the nonzero retry count.
+
+### AC-5: Cleanup and failure evidence are separate
+
+- **Given:** failure, timeout or cancellation.
+- **When:** Observe cleanup and the independent upload attempt.
+- **Then:** child cleanup completes within the approved bound and diagnostic upload is attempted independently.
+  Missing diagnostic upload remains visible; it cannot turn the original failure into success.
+- **Negative control:**
+  - **Single fault:** Treat upload failure as a successful original run.
+  - **At-risk precondition:** The original attempt already failed and upload independently fails.
+  - **Expected RED:** The failed original status remains visible.
+
+### AC-6: Reviewed ordinary baseline changes only
+
+- **Given:** a proposed new baseline.
+- **When:** Review the proposed fixture and evidence update.
+- **Then:** only a reviewed ordinary PR may update fixture/golden/receipt/ cell bindings or mark the affected
+  cell unknown. Green scheduled output is never auto-admitted.
+- **Negative control:**
+  - **Single fault:** Make an automatic baseline commit from the scheduled output.
+  - **At-risk precondition:** No reviewed ordinary PR approved the evidence update.
+  - **Expected RED:** The scheduled output cannot update the baseline.
+
+### AC-7: Unqualified lanes stay unknown
+
+- **Given:** an unqualified platform or display setup.
+- **When:** Review qualification of the actual platform and display.
+- **Then:** the lane reports qualification failure/unknown coverage, never a recorded pass. Activation cannot
+  claim a three-OS lane until all three run.
+- **Negative control:**
+  - **Single fault:** Report a pass without the display qualification witness.
+  - **At-risk precondition:** The selected platform or display setup is unqualified.
+  - **Expected RED:** The result is failed qualification or unknown, not pass.
+
+### AC-8: First-proof and replay have no scheduled dependency
+
+- **Given:** ordinary first-proof or offline replay PRs.
+- **When:** Verify ordinary PR routing.
+- **Then:** no scheduled recorder is invoked and no dependency on this parked lane is introduced. Any future
+  workflow/router edit has its own exact changed-path and required-check verification.
+- **Negative control:**
+  - **Single fault:** Invoke the scheduled recorder from ordinary offline replay.
+  - **At-risk precondition:** The PR route is the existing ordinary first-proof or replay path.
+  - **Expected RED:** The scheduled invocation must not appear.
 
 ## 4. Design
 
@@ -149,18 +222,36 @@ artifact reporting. This publication changes this file only.
 Do not activate a cron job, change GH585 milestone, auto-update repository content, run corpus-app
 product smoke, edit runtime behavior, or make first-proof completion depend on this parked design.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-- [ ] T1 Confirm the pull condition, obtain exact spec approval and designate the CI writer;
+The tasks are ordered and independently reviewable.
+
+### T-1: Confirm pull condition and owner decisions
+
+- **Blocked by:** none
+
+- [ ] Confirm the pull condition, obtain exact spec approval and designate the CI writer;
   approve cadence, artifact retention and all-platform qualification ownership.
-- [ ] T2 Qualify one-shot record/compare/cleanup on all three actual hosted lanes with the
+### T-2: Qualify the one-shot recorder lanes
+
+- **Blocked by:** T-1
+
+- [ ] Qualify one-shot record/compare/cleanup on all three actual hosted lanes with the
   approved archive/environment/display identities and visible failed-attempt controls.
-- [ ] T3 Implement the read-only failure sink and artifact lifecycle, with altered-golden,
+### T-3: Integrate read-only diagnostic evidence
+
+- **Blocked by:** T-2
+
+- [ ] Implement the read-only failure sink and artifact lifecycle, with altered-golden,
   upload-failure, cancellation and hidden-retry negative controls.
-- [ ] T4 Independently review the routing/schedule change, then enable only the approved lane;
+### T-4: Review routing and activation
+
+- **Blocked by:** T-3
+
+- [ ] Independently review the routing/schedule change, then enable only the approved lane;
   document the ordinary reviewed PR process for any subsequent drift resolution.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 | AC | Proof and single decisive mutation |
 |---|---|
@@ -190,7 +281,9 @@ Recurring hosted resource use is unmeasured. Qualification records lane wall tim
 peak output/artifact bytes and retention cost before cadence is approved. Finite deadlines and
 zero retries are part of correctness; do not omit a platform to reduce measured cost silently.
 
-## 10. Open questions (block activation)
+## 10. Open questions, blockers & unknowns
+
+The following questions block activation.
 
 - The issue is parked; confirm a real pull condition and owner approval.
 - Approve weekly cadence, 14-day artifact retention and exact concurrency behavior.

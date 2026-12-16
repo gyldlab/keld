@@ -1,7 +1,11 @@
 # Spec: Two-arm Electron differential oracle harness
-Status: draft
-Linear: GH-494 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+- Status: draft
+- Tracker: GH-494
+- Owner: @0monish
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Program reference: GH-517. Approval is pending.
 Publication: future implementation proposal; documentation only, do not merge.
 
 ## 1. Goal & non-goals
@@ -28,37 +32,127 @@ This draft does not supply the missing GH411 nondeterminism receipt.
 No shipped runtime boundary changes in this publication. Section 4 proposes a future corpus
 format amendment under GH532/GH566; the currently approved v1 contract remains unchanged.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-1. Given a packaged fixture, both arms use its identical committed JavaScript and assets; ESM
-   main listeners register before any await, and a renderer fixture has a CommonJS `.cjs`
-   preload and static page. A missing family export fails that fixture without hiding others.
-2. Given a record invocation, the selected executable comes from the matching verified archive
-   outside the fixture tree; missing archive, wrong digest or wrong runtime identity fails
-   before any golden is accepted. Tag, npm and archive identities are recorded separately.
-3. Given parsed rows, each process has contiguous increasing sequence numbers and a declared
-   stable identity; invalid kinds, duplicate sequence numbers and malformed arguments fail.
-4. Given two transcripts, comparison preserves per-process event order and declared causal
-   edges, with timestamps ignored only as diagnostic fields. Swapped names/order or a violated
-   edge fails even if all observed events remain present.
-5. Given a normalizer, it is cell-local and names the GH411 raw observation that justifies it.
-   Without that receipt the normalizer set is empty. Event name, kind, order, Error.message and
-   exit status are never normalized; an undeclared varying field fails deterministically.
-6. Given fixture bytes, one shared KEL77-compatible digest owner computes the length-framed
-   set digest. The KEL77 caller migrates to it with byte-identical historical results and no
-   second framing implementation. Rename/content-shuffle and length mutations are rejected.
-7. Given a future differential corpus, its admitted shape declares `fixture_set`; records
-   and denominator bind that set, while a separate exact manifest digest binds receipt policy.
-   Existing v0/v1 corpora retain `manifest_bytes`; a v1 manifest requesting `fixture_set` fails.
-8. Given a completed arm, timeout, parse failure or parent unwinding, owned children are killed
-   when necessary and reaped before return. An output limit also terminates the arm. A fixture
-   module-link failure is a failed observation carrying the selected existing KELD diagnostic.
-9. Given an uncited observation, emitted KEL74 verdict is `unknown` even when transcripts match.
-   A documented pending cell retains its implementing owner and declared expected failure.
-   Ladder labels never become record verdicts; an arm failure never becomes silent success.
-10. Given ordinary PR validation, it replays committed evidence offline without downloading or
-    starting Electron. Recording is an explicit developer command; changed evidence enters
-    through one reviewed fixture/golden/receipt/cell update, never a Keld-generated baseline.
+Each binary criterion becomes a test. Keep separate negative trials independent.
+
+### AC-1: Identical package inputs and listeners
+
+- **Given:** a packaged fixture.
+- **When:** Run the two existing fixture arms.
+- **Then:** both arms use its identical committed JavaScript and assets; ESM main listeners register before any
+  await, and a renderer fixture has a CommonJS `.cjs` preload and static page. A missing family export fails
+  that fixture without hiding others.
+- **Negative control:**
+  - **Single fault:** Register the main listener after its first await.
+  - **At-risk precondition:** The ESM main fixture depends on the early listener and both arms use the same
+    package.
+  - **Expected RED:** The fixture fails its early-listener event observation.
+
+### AC-2: Verified recorder archive
+
+- **Given:** a record invocation.
+- **When:** Start the explicit record invocation.
+- **Then:** the selected executable comes from the matching verified archive outside the fixture tree; missing
+  archive, wrong digest or wrong runtime identity fails before any golden is accepted. Tag, npm and archive
+  identities are recorded separately.
+- **Negative control:**
+  - **Single fault:** Use an archive with the wrong digest.
+  - **At-risk precondition:** The selected archive is compared with its pinned identity.
+  - **Expected RED:** No golden is accepted.
+
+### AC-3: Row sequence and shape
+
+- **Given:** parsed rows.
+- **When:** Validate the parsed process transcript.
+- **Then:** each process has contiguous increasing sequence numbers and a declared stable identity; invalid
+  kinds, duplicate sequence numbers and malformed arguments fail.
+- **Negative control:**
+  - **Single fault:** Duplicate one sequence number in a process.
+  - **At-risk precondition:** The transcript contains two rows attributed to the same declared process.
+  - **Expected RED:** Row validation rejects the duplicate sequence.
+
+### AC-4: Order and causal edges
+
+- **Given:** two transcripts.
+- **When:** Compare the two transcripts.
+- **Then:** comparison preserves per-process event order and declared causal edges, with timestamps ignored only
+  as diagnostic fields. Swapped names/order or a violated edge fails even if all observed events remain present.
+- **Negative control:**
+  - **Single fault:** Reverse one declared causal edge while keeping both events present.
+  - **At-risk precondition:** The fixture has a declared edge with both endpoints observed.
+  - **Expected RED:** Comparison fails despite both events being present.
+
+### AC-5: Cell-local normalization
+
+- **Given:** a normalizer.
+- **When:** Review a proposed normalization rule.
+- **Then:** it is cell-local and names the GH411 raw observation that justifies it. Without that receipt the
+  normalizer set is empty. Event name, kind, order, Error.message and exit status are never normalized; an
+  undeclared varying field fails deterministically.
+- **Negative control:**
+  - **Single fault:** Omit its GH411 receipt.
+  - **At-risk precondition:** The cell proposes a nonempty normalizer without the required raw observation.
+  - **Expected RED:** The undeclared normalization is not accepted.
+
+### AC-6: Single digest owner and historical framing
+
+- **Given:** fixture bytes.
+- **When:** Compute the set digest with the shared owner.
+- **Then:** one shared KEL77-compatible digest owner computes the length-framed set digest. The KEL77 caller
+  migrates to it with byte-identical historical results and no second framing implementation.
+  Rename/content-shuffle and length mutations are rejected.
+- **Negative control:**
+  - **Single fault:** Remove length framing.
+  - **At-risk precondition:** The existing KEL77 vectors distinguish the framing.
+  - **Expected RED:** The historical digest equivalence check fails.
+
+### AC-7: Versioned fixture and manifest bindings
+
+- **Given:** a future differential corpus.
+- **When:** Validate the proposed corpus and receipt bindings.
+- **Then:** its admitted shape declares `fixture_set`; records and denominator bind that set, while a separate
+  exact manifest digest binds receipt policy. Existing v0/v1 corpora retain `manifest_bytes`; a v1 manifest
+  requesting `fixture_set` fails.
+- **Negative control:**
+  - **Single fault:** Request fixture_set in a v1 manifest.
+  - **At-risk precondition:** The admitted corpus shape is the existing v1 shape.
+  - **Expected RED:** The validator rejects the v1 manifest.
+
+### AC-8: Owned child cleanup
+
+- **Given:** a completed arm, timeout, parse failure or parent unwinding.
+- **When:** Observe the arm's return and child-process census.
+- **Then:** owned children are killed when necessary and reaped before return. An output limit also terminates
+  the arm. A fixture module-link failure is a failed observation carrying the selected existing KELD diagnostic.
+- **Negative control:**
+  - **Single fault:** Omit child cleanup on the timeout path.
+  - **At-risk precondition:** An owned fixture child is still live when the timeout path starts.
+  - **Expected RED:** The post-return census finds a surviving owned child.
+
+### AC-9: Uncited verdict and failed arms
+
+- **Given:** an uncited observation.
+- **When:** Record the KEL74 result for the observed cell.
+- **Then:** emitted KEL74 verdict is `unknown` even when transcripts match. A documented pending cell retains
+  its implementing owner and declared expected failure. Ladder labels never become record verdicts; an arm
+  failure never becomes silent success.
+- **Negative control:**
+  - **Single fault:** Turn an uncited matched cell into pass.
+  - **At-risk precondition:** The arms agree but the cell lacks a citation.
+  - **Expected RED:** The result must remain unknown rather than pass.
+
+### AC-10: Offline PR replay
+
+- **Given:** ordinary PR validation.
+- **When:** Validate the committed evidence in the ordinary PR route.
+- **Then:** it replays committed evidence offline without downloading or starting Electron. Recording is an
+  explicit developer command; changed evidence enters through one reviewed fixture/golden/receipt/cell update,
+  never a Keld-generated baseline.
+- **Negative control:**
+  - **Single fault:** Invoke the recorder during PR replay.
+  - **At-risk precondition:** The fixture is an ordinary offline PR replay with committed evidence.
+  - **Expected RED:** The recorder invocation violates the offline route.
 
 ## 4. Design
 
@@ -92,7 +186,7 @@ must have an explicitly reviewed tagged encoding, never lossy string coercion.
 
 An Error projection retains exact name/message and any contract-relevant code. A dynamic numeric
 argument, PID or platform string cannot be discarded simply because it differs. Prefer fixtures
-that avoid irrelevant volatile fields. Any transformation still needs the receipt in AC5.
+that avoid irrelevant volatile fields. Any transformation still needs the receipt in AC-5.
 
 Causal edges name two exact logical-row identities and the fixture operation that causes them,
 for example a request observation preceding its correlated reply. Compare each process sequence
@@ -190,19 +284,41 @@ Do not modify runtime behavior, product corpus receipts, frozen v0, existing v1 
 CI schedules, dependency manifests or architecture policy without the separate applicable gate.
 Root owns catalog edits; other family authors own their fixture implementations.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-- [ ] T1 Complete GH411 execution receipt and checksum/npm identity receipt; qualify macOS prep
+The tasks are ordered and independently reviewable.
+
+### T-1: Collect owner evidence and approval
+
+- **Blocked by:** none
+
+- [ ] Complete GH411 execution receipt and checksum/npm identity receipt; qualify macOS prep
   and independent normalizer controls, then obtain exact spec/owner-amendment approval.
-- [ ] T2 Promote the digest helper with KEL77 byte-equivalence and collision-framing controls;
-  admit only the reviewed new differential shape through GH566, preserving all old corpora.
-- [ ] T3 Implement package/row/edge validation and comparator with malformed, order and
-  undeclared-field controls; feed existing evidence validation.
-- [ ] T4 Integrate GH495 process ownership and developer recording with identity, cleanup and
-  per-fixture failure controls; qualify one real macOS fixture.
-- [ ] T5 Add offline PR replay and atomic evidence-update review, keeping GH585 parked.
+### T-2: Reuse the digest and admit the reviewed corpus shape
 
-## 7. Test plan
+- **Blocked by:** T-1
+
+- [ ] Promote the digest helper with KEL77 byte-equivalence and collision-framing controls;
+  admit only the reviewed new differential shape through GH566, preserving all old corpora.
+### T-3: Validate packages records and comparisons
+
+- **Blocked by:** T-2
+
+- [ ] Implement package/row/edge validation and comparator with malformed, order and
+  undeclared-field controls; feed existing evidence validation.
+### T-4: Integrate existing process ownership and recording
+
+- **Blocked by:** T-3
+
+- [ ] Integrate GH495 process ownership and developer recording with identity, cleanup and
+  per-fixture failure controls; qualify one real macOS fixture.
+### T-5: Qualify ordinary offline replay
+
+- **Blocked by:** T-4
+
+- [ ] Add offline PR replay and atomic evidence-update review, keeping GH585 parked.
+
+## 7. Test plan & evidence
 
 | AC | Independent positive and negative proof |
 |---|---|
@@ -233,7 +349,9 @@ No measured change. Proposed work adds test processes and bounded transcript sto
 Record raw run time, peak retained rows and artifact size during qualification; do not claim an
 improvement or relax a production budget. Output/fixture limits must be chosen before approval.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following questions block implementation.
 
 - GH411 raw repeated-run/renderer receipt, including any allowed normalizer, is still absent.
 - Approve the explicit DifferentialV2/digest amendment and the shared test-source location.

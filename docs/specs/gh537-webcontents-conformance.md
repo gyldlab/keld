@@ -1,7 +1,11 @@
 # Spec: WebContents conformance fixtures and recorded observations
-Status: draft
-Linear: GH-537 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+- Status: draft
+- Tracker: GH-537
+- Owner: @0monish
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Program reference: GH-517. Approval is pending.
 Publication: future conformance proposal; documentation only, do not merge.
 
 ## 1. Goal & non-goals
@@ -35,36 +39,116 @@ separate cells.
 No production boundary change. Current source/doc inspection supplies design inputs only; no
 golden, native execution, conformance record or compatibility percentage is created here.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-1. Given a documented cell, its manifest carries the exact pinned sentence, snapshot and quote
-   digests required by GH532; the mapped test asserts that statement and its declared status.
-   A source change, fabricated quotation or unsupported status fails admission.
-2. Given an observed-only cell, its fixture, Electron golden and receipt are committed together
-   through GH495. Its label is recorded, its evidence verdict is unknown and its provenance
-   includes the verified darwin-arm64 archive. Transcript agreement cannot promote it to pass.
-3. Given navigation stimuli, separate cells distinguish programmatic loadURL, page/user
-   navigation, preventDefault veto and same-document navigation. Deleting or adding the wrong
-   event makes the mapped behavioral assertion fail.
-4. Given a top-level recorded load sequence, comparison uses observed event names and their
-   per-process order, with no timestamp comparison. Removing did-navigate fails the sequence
-   oracle even if the other lifecycle events remain.
-5. Given popup handler denial or an unrecognized return, creation is prevented; the latter
-   also produces its documented console-error observation. A canceled creation does not emit
-   did-create-window. Tests independently observe native creation count and emitted events.
-6. Given title, load failure and in-page stimuli, cells assert their pinned payload/settlement
-   contracts. A test cannot substitute a successful promise alone for an event and its arguments.
-7. Given guard-denied page navigation and non-granted popup attempts with an installed hook,
-   the GH460/GH461 application hook still runs exactly once, and a hook's allow cannot widen
-   Host authority. A hook that requests separately authorized shell.openExternal causes exactly
-   one observable GH479 broker invocation; denied navigation commits zero times and the denied
-   popup mints zero native children. Skipping the hook only on guard denial fails the hook-count
-   check even while the denied-effect check remains green; a granted follow-up stays usable.
-8. Given Windows or Linux coverage, unqualified cells remain unknown with explicit platform
-   rows. A macOS receipt or headless stub cannot manufacture a pass for another native engine.
-9. Given a recorded cell with its committed fixture removed, renamed without rebinding, or
-   mutated without an updated recording, provenance validation fails. Independent controls
-   and a healthy follow-up accompany each cell before any claimed family exit.
+Each binary criterion becomes a test. Keep separate negative trials independent.
+
+### AC-1: Pinned documented statement and status
+
+- **Given:** a documented cell.
+- **When:** Validate the recorded manifest and its mapped assertion.
+- **Then:** its manifest carries the exact pinned sentence, snapshot and quote digests required by GH532; the
+  mapped test asserts that statement and its declared status. A source change, fabricated quotation or
+  unsupported status fails admission.
+- **Negative control:**
+  - **Single fault:** Corrupt one pinned quote digest.
+  - **At-risk precondition:** The cell uses the exact cited sentence and its snapshot.
+  - **Expected RED:** Evidence admission rejects the altered quote binding.
+
+### AC-2: Observed-only results stay unknown
+
+- **Given:** an observed-only cell.
+- **When:** Review the committed observed result and receipt.
+- **Then:** its fixture, Electron golden and receipt are committed together through GH495. Its label is
+  recorded, its evidence verdict is unknown and its provenance includes the verified darwin-arm64 archive.
+  Transcript agreement cannot promote it to pass.
+- **Negative control:**
+  - **Single fault:** Mark an uncited recorded cell as pass.
+  - **At-risk precondition:** The receipt records an observed-only cell without a documented assertion.
+  - **Expected RED:** The result must remain unknown.
+
+### AC-3: Distinct navigation classes
+
+- **Given:** navigation stimuli.
+- **When:** Run the separately mapped navigation cases.
+- **Then:** separate cells distinguish programmatic loadURL, page/user navigation, preventDefault veto and
+  same-document navigation. Deleting or adding the wrong event makes the mapped behavioral assertion fail.
+- **Negative control:**
+  - **Single fault:** Conflate the in-page and top-level observations.
+  - **At-risk precondition:** The fixture distinguishes same-document and top-level navigation.
+  - **Expected RED:** The mapped event assertion fails.
+
+### AC-4: Per-process navigation sequence
+
+- **Given:** a top-level recorded load sequence.
+- **When:** Compare the observed top-level load sequence.
+- **Then:** comparison uses observed event names and their per-process order, with no timestamp comparison.
+  Removing did-navigate fails the sequence oracle even if the other lifecycle events remain.
+- **Negative control:**
+  - **Single fault:** Omit did-navigate from the observed sequence.
+  - **At-risk precondition:** The fixture recorded did-navigate as part of the sequence.
+  - **Expected RED:** The order and membership oracle fails.
+
+### AC-5: Popup denial has no creation event
+
+- **Given:** popup handler denial or an unrecognized return.
+- **When:** Observe the independent native and event results.
+- **Then:** creation is prevented; the latter also produces its documented console-error observation. A canceled
+  creation does not emit did-create-window. Tests independently observe native creation count and emitted
+  events.
+- **Negative control:**
+  - **Single fault:** Emit did-create-window for a canceled creation.
+  - **At-risk precondition:** The fixture independently verifies that the creation was canceled.
+  - **Expected RED:** The unexpected event fails the oracle.
+
+### AC-6: Title failure and in-page payloads
+
+- **Given:** title, load failure and in-page stimuli.
+- **When:** Inspect the event payload and settlement evidence.
+- **Then:** cells assert their pinned payload/settlement contracts. A test cannot substitute a successful
+  promise alone for an event and its arguments.
+- **Negative control:**
+  - **Single fault:** Omit the load-failure event without changing settlement.
+  - **At-risk precondition:** The fixture observes both the load-failure event and the completed settlement.
+  - **Expected RED:** The event/payload assertion fails despite the retained settlement.
+
+### AC-7: Denied action still runs the application hook
+
+- **Given:** guard-denied page navigation and non-granted popup attempts with an installed hook.
+- **When:** Compare the existing application hook and native-effect witnesses separately.
+- **Then:** the GH460/GH461 application hook still runs exactly once, and a hook's allow cannot widen Host
+  authority. A hook that requests separately authorized shell.openExternal causes exactly one observable GH479
+  broker invocation; denied navigation commits zero times and the denied popup mints zero native children.
+  Skipping the hook only on guard denial fails the hook-count check even while the denied-effect check remains
+  green; a granted follow-up stays usable.
+- **Negative control:**
+  - **Single fault:** Omit the application hook only on guard denial.
+  - **At-risk precondition:** The existing denied case records the hook witness independently of denied native
+    effects.
+  - **Expected RED:** The hook-count check fails even when the zero-effect check passes.
+
+### AC-8: Platform-qualified evidence only
+
+- **Given:** Windows or Linux coverage.
+- **When:** Review the platform-specific result records.
+- **Then:** unqualified cells remain unknown with explicit platform rows. A macOS receipt or headless stub
+  cannot manufacture a pass for another native engine.
+- **Negative control:**
+  - **Single fault:** Substitute a macOS result for an unexecuted Windows or Linux lane.
+  - **At-risk precondition:** The target engine lane is unqualified.
+  - **Expected RED:** The target lane remains unknown rather than passing.
+
+### AC-9: Recorded fixture provenance
+
+- **Given:** a recorded cell with its committed fixture removed, renamed without rebinding, or mutated without
+  an updated recording.
+- **When:** Validate the committed fixture, golden and receipt bindings.
+- **Then:** provenance validation fails. Independent controls and a healthy follow-up accompany each cell before
+  any claimed family exit.
+- **Negative control:**
+  - **Single fault:** Remove the committed fixture.
+  - **At-risk precondition:** The record still refers to the original fixture.
+  - **Expected RED:** Provenance validation refuses the record.
 
 ## 4. Design
 
@@ -177,21 +261,43 @@ shared recorder/comparator only through GH494/GH495 ownership. This draft change
 Do not alter navigation policy, runtime implementations, GH542 generation cells, GH488 crash
 cells, permission grants, native callback retirement, historical recordings or product scores.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-- [ ] T1 Obtain exact spec approval and GH494/GH495 evidence prerequisites; resolve dependent
+The tasks are ordered and independently reviewable.
+
+### T-1: Reconcile exact evidence and approvals
+
+- **Blocked by:** none
+
+- [ ] Obtain exact spec approval and GH494/GH495 evidence prerequisites; resolve dependent
   policy approvals and choose nonoverlapping registered CellKeys with GH566.
-- [ ] T2 Add documented navigation/failure/title cells with pinned snapshots, expected statuses
+### T-2: Map documented navigation failure and title cases
+
+- **Blocked by:** T-1
+
+- [ ] Add documented navigation/failure/title cells with pinned snapshots, expected statuses
   and independent controls that expose missing behavior without changing runtime code.
-- [ ] T3 Build and record the five observed-only fixtures on macOS arm64; bind their raw/golden
+### T-3: Record the observed-only fixtures
+
+- **Blocked by:** T-2
+
+- [ ] Build and record the five observed-only fixtures on macOS arm64; bind their raw/golden
   evidence and retain unknown verdicts.
-- [ ] T4 Add popup and authority cells with native effect, actual hook-call and broker-request
+### T-4: Add existing policy and popup evidence
+
+- **Blocked by:** T-3
+
+- [ ] Add popup and authority cells with native effect, actual hook-call and broker-request
   witnesses, skip-hook-on-denied negative control and healthy follow-ups; consume the adopted
   GH460/GH461 guard/application policy without changing it.
-- [ ] T5 Run shared admission/receipt checks, publish exact platform coverage and hand pending
+### T-5: Validate and report exact platform coverage
+
+- **Blocked by:** T-4
+
+- [ ] Run shared admission/receipt checks, publish exact platform coverage and hand pending
   behavior to its implementing ticket. Windows/Linux remain unknown until separately qualified.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 | AC | Test and independent falsifier |
 |---|---|
@@ -221,7 +327,9 @@ No production cost change or measurement claim. Record fixture process/window co
 completion, output size and elapsed time during qualification. A slower oracle does not justify
 dropping a required event, using a timestamp tolerance or converting unknown to pass.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following questions block implementation.
 
 - GH411 receipt and approved GH494/GH495 recorder are prerequisites for recorded cells.
 - Exact recorded sequences, message details and native macOS evidence are not yet available.

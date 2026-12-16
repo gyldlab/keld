@@ -1,7 +1,11 @@
 # Spec: Session, protocol and online-state conformance cells
-Status: draft
-Linear: GH-554 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+- Status: draft
+- Tracker: GH-554
+- Owner: @0monish
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Program reference: GH-517. Approval is pending.
 Publication: future conformance proposal; documentation only, do not merge.
 
 ## 1. Goal & non-goals
@@ -30,35 +34,117 @@ net.request/fetch/WebSocket implementation and persistent partition support are 
 No production boundary change in this publication. The pinned docs and issue policies were read;
 no native behavior, storage clear, network state, recorder or conformance test was executed.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-1. Given every cited cell, the exact pinned sentence and reviewed snapshot hashes are present,
-   the declared expected verdict has the correct implementing/divergence owner, and its mapped
-   test asserts current behavior. Flipping only the expected verdict fails.
-2. Given registerSchemesAsPrivileged calls, separate before-ready, after-ready and repeated-call
-   cells test the documented timing/once rules. Keld's static-name check and privilege divergence
-   remain GH471 policy; no native privilege is inferred from an accepted name.
-3. Given protocol.handle, controlled requests preserve the documented Request/Response contract
-   or the explicitly declared unsupported part. No handler result bypasses host resource binding,
-   navigation generation, byte bounds or authority checks.
-4. Given a non-standard scheme, relative URL and storage restrictions have separate per-engine
-   cells, with a real macOS observation and provenance before any claim. Engine differences are
-   reported as approved divergence or unknown, not silently treated as Electron compatibility.
-5. Given session lookup, persistent-prefix, in-memory and empty/default cases are separate,
-   including repeated identity and isPersistent. Tests preserve GH474's single-profile/dev
-   divergence and never claim persistent partitions because Electron supports them.
-6. Given clearStorageData, exact documented storage names and completion semantics are tested.
-   Unsupported backend storage remains declared divergence; resolution is checked against real
-   completed clearing, not just dispatch or an immediately fulfilled promise.
-7. Given net.online/isOnline, false and true retain their documented asymmetric meaning.
-   A true value is never accepted as proof that an arbitrary remote connection succeeds.
-   Before-ready and strict-profile unknown behavior stay visible under GH555.
-8. Given macOS, Windows or Linux coverage, only an executed declared engine lane can contribute
-   a pass/fail record; unqualified Windows/Linux and uncited engine observations stay unknown.
-   A real machine receipt cannot be replaced by a mock that returns expected values.
-9. Given an implementing change, assertion, expected status, ownership metadata, denominator and
-   records change together. Matching cited behavior may become pass; approved permanent
-   divergence retains fail/intentional_divergence. The producer consumes actual admitted tests.
+Each binary criterion becomes a test. Keep separate negative trials independent.
+
+### AC-1: Exact citation and approved status
+
+- **Given:** every cited cell.
+- **When:** Check the pinned cell and its owner metadata.
+- **Then:** the exact pinned sentence and reviewed snapshot hashes are present, the declared expected verdict
+  has the correct implementing/divergence owner, and its mapped test asserts current behavior. Flipping only the
+  expected verdict fails.
+- **Negative control:**
+  - **Single fault:** Flip only its expected verdict.
+  - **At-risk precondition:** The implementation and independent assertion are unchanged.
+  - **Expected RED:** The altered verdict is rejected.
+
+### AC-2: Separate registration timing cases
+
+- **Given:** registerSchemesAsPrivileged calls.
+- **When:** Observe before-ready, after-ready and repeated calls separately.
+- **Then:** separate before-ready, after-ready and repeated-call cells test the documented timing/once rules.
+  Keld's static-name check and privilege divergence remain GH471 policy; no native privilege is inferred from an
+  accepted name.
+- **Negative control:**
+  - **Single fault:** Allow a repeated registration contrary to the documented rule.
+  - **At-risk precondition:** The source-qualified repeated-call fixture has already registered once.
+  - **Expected RED:** The once-only witness fails.
+
+### AC-3: Request and response conformance
+
+- **Given:** protocol.handle.
+- **When:** Compare the controlled handler's public request and response.
+- **Then:** controlled requests preserve the documented Request/Response contract or the explicitly declared
+  unsupported part. No handler result bypasses host resource binding, navigation generation, byte bounds or
+  authority checks.
+- **Negative control:**
+  - **Single fault:** Alter the declared response contract.
+  - **At-risk precondition:** The fixture independently observes the documented request and response.
+  - **Expected RED:** The response assertion disagrees with the approved contract.
+
+### AC-4: Separate engine restrictions
+
+- **Given:** a non-standard scheme.
+- **When:** Record qualified observations for relative URL and storage behavior.
+- **Then:** relative URL and storage restrictions have separate per-engine cells, with a real macOS observation
+  and provenance before any claim. Engine differences are reported as approved divergence or unknown, not
+  silently treated as Electron compatibility.
+- **Negative control:**
+  - **Single fault:** Relabel an observed engine mismatch as compatibility pass.
+  - **At-risk precondition:** The actual engine result differs from the approved comparator.
+  - **Expected RED:** The evidence is divergence or unknown, not a substituted pass.
+
+### AC-5: Honest session identities and persistence
+
+- **Given:** session lookup.
+- **When:** Observe the selected session lookup cases repeatedly.
+- **Then:** persistent-prefix, in-memory and empty/default cases are separate, including repeated identity and
+  isPersistent. Tests preserve GH474's single-profile/dev divergence and never claim persistent partitions
+  because Electron supports them.
+- **Negative control:**
+  - **Single fault:** Report persistent identity where the existing dev behavior is not persistent.
+  - **At-risk precondition:** The selected case exercises the declared single-profile or dev divergence.
+  - **Expected RED:** The persistence assertion disagrees with actual behavior.
+
+### AC-6: Actual storage clear completion
+
+- **Given:** clearStorageData.
+- **When:** Compare the seeded storage before and after completion.
+- **Then:** exact documented storage names and completion semantics are tested. Unsupported backend storage
+  remains declared divergence; resolution is checked against real completed clearing, not just dispatch or an
+  immediately fulfilled promise.
+- **Negative control:**
+  - **Single fault:** Resolve before the required clearing has happened.
+  - **At-risk precondition:** The independent read can still observe the seeded requested storage.
+  - **Expected RED:** Completion is reported while the requested storage remains.
+
+### AC-7: Online status is not a remote success witness
+
+- **Given:** net.online/isOnline.
+- **When:** Evaluate the existing online-state observation.
+- **Then:** false and true retain their documented asymmetric meaning. A true value is never accepted as proof
+  that an arbitrary remote connection succeeds. Before-ready and strict-profile unknown behavior stay visible
+  under GH555.
+- **Negative control:**
+  - **Single fault:** Interpret true as proof of arbitrary remote reachability.
+  - **At-risk precondition:** The fixture observes a true status without a remote connection observation.
+  - **Expected RED:** The test rejects the unsupported reachability claim.
+
+### AC-8: Executed engine evidence only
+
+- **Given:** macOS, Windows or Linux coverage.
+- **When:** Admit the platform-specific results.
+- **Then:** only an executed declared engine lane can contribute a pass/fail record; unqualified Windows/Linux
+  and uncited engine observations stay unknown. A real machine receipt cannot be replaced by a mock that returns
+  expected values.
+- **Negative control:**
+  - **Single fault:** Substitute a mock for the native machine receipt.
+  - **At-risk precondition:** The actual declared platform execution receipt is absent.
+  - **Expected RED:** The mock cannot count as native pass/fail evidence.
+
+### AC-9: Coherent implementation and evidence update
+
+- **Given:** an implementing change.
+- **When:** Review the actual implementing revision and its joint evidence.
+- **Then:** assertion, expected status, ownership metadata, denominator and records change together. Matching
+  cited behavior may become pass; approved permanent divergence retains fail/intentional_divergence. The
+  producer consumes actual admitted tests.
+- **Negative control:**
+  - **Single fault:** Mark a pending or intentionally divergent cell pass without the implementing change.
+  - **At-risk precondition:** The independent assertion and implementing evidence have not changed.
+  - **Expected RED:** The status-only update fails admission.
 
 ## 4. Design
 
@@ -172,20 +258,42 @@ family test targets and doc snapshots. This publication creates only this file.
 Do not implement protocol handlers, partitions, profile clearing, network APIs, permissions,
 DownloadItem, grant vocabulary or runtime bridges under this issue.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-- [ ] T1 Approve this spec and reconcile exact GH471/GH474/GH555 policy versions; choose
+The tasks are ordered and independently reviewable.
+
+### T-1: Reconcile the existing policy and approvals
+
+- **Blocked by:** none
+
+- [ ] Approve this spec and reconcile exact GH471/GH474/GH555 policy versions; choose
   registered CellKeys and pending-versus-permanent divergence without changing their owners.
-- [ ] T2 Add pinned protocol and session citations plus current-behavior regression cells,
+### T-2: Map protocol and session evidence
+
+- **Blocked by:** T-1
+
+- [ ] Add pinned protocol and session citations plus current-behavior regression cells,
   including timing, storage names and rejected partition cases.
-- [ ] T3 Add online-state cells with independent false/true and before-ready controls, preserving
+### T-3: Map online-state cases
+
+- **Blocked by:** T-2
+
+- [ ] Add online-state cells with independent false/true and before-ready controls, preserving
   strict unknown and the selected legacy policy.
-- [ ] T4 Execute real macOS engine restriction and clear-completion fixtures with isolated
+### T-4: Qualify native restrictions and completion
+
+- **Blocked by:** T-3
+
+- [ ] Execute real macOS engine restriction and clear-completion fixtures with isolated
   profile data and negative controls; retain other platforms as unknown.
-- [ ] T5 Produce approved GH663 receipt/records from admitted executions; update a cell to pass
+### T-5: Produce only approved receipt evidence
+
+- **Blocked by:** T-4
+
+- [ ] Produce approved GH663 receipt/records from admitted executions; update a cell to pass
   only in the actual implementing change and keep divergence counts separate.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 | AC | Positive and independent negative evidence |
 |---|---|
@@ -214,7 +322,9 @@ No production cost or benchmark claim. Measure fixture runtime, retained respons
 profile cleanup during real qualification. Keep native/backend bounds from their owners;
 conformance assertions cannot relax them to make a corpus green.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following questions block implementation.
 
 - Exact after-ready Electron error text needs a verified pinned run.
 - Confirm each approved implementing policy and pending/divergence owner before cell admission.

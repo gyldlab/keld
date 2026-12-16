@@ -1,7 +1,11 @@
 # Spec: Intended Bun case identity and runner evidence provenance
-Status: draft
-Linear: GH-1162 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+- Status: draft
+- Tracker: GH-1162
+- Owner: @0monish
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Program reference: GH-517. Approval is pending.
 Bun source receipt: 1.4.4 at `38afee6c84fcf48c0edb2466aa4b27d287a59c30`
 Publication: proposed GH566 amendment; documentation only, do not merge.
 
@@ -31,41 +35,140 @@ No production boundary change. The issue's original Bun 1.4.2 reference stays hi
 draft explicitly reasons from current 1.4.4 source. Source inspection is not native reproduction.
 The Windows measurements remain attributed to their author; no fresh Bun execution occurred here.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-1. Given the declared Bun executable, the owner captures exact revision, invocation, target,
-   working directory and allowlisted nonsecret settings. Unsupported revisions or behavior-
-   changing reporter/config overrides fail qualification instead of silently changing admission.
-2. Given a mapped Bun identity, it contains registered file, ordered enclosing named scopes
-   and exact leaf. Exactly one corresponding executed result is required; a matching leaf in
-   another scope/file, duplicate identity or missing intended case fails CaseNotAdmitted.
-3. Given a mapping Bun cannot represent injectively, registration rejects it before admission:
-   unnamed/empty scope, omitted scope beyond the 64-name limit, control-character loss, unnamed
-   test or duplicate full identity. A unique XML row alone cannot prove that no collision occurred.
-4. Given a structured report, the owner reads nested suite structure and exact file/leaf after
-   bounded XML decoding. It never recovers scopes by splitting classname on a delimiter.
-   Malformed, partial, unknown-shape or conflicting status output fails closed.
-5. Given process success with missing, stale, unwritable, substituted, symlinked or truncated
-   report, admission fails. A fresh invocation-bound regular artifact, successful termination
-   and completed validated report are all independently necessary.
-6. Given arbitrary stdout/stderr text resembling a runner pass, it cannot create an admitted
-   result. A fresh report path or SHA-256 hash is not claimed to authenticate a producer against
-   malicious code with the same privileges; that stronger claim requires an approved mechanism.
-7. Given ordinary passing assertions of an expected error, admission requires the intended
-   contract assertion to pass. A .failing test's generic pass after any exception cannot prove
-   the intended error and is excluded from mapped conformance admission in the proposed policy.
-8. Given fail, skip, todo, ignored/missing or unknown status, no passing admitted case is emitted.
-   A nonzero process exit rejects the invocation even if the intended row looks passing.
-   A passing regression may still map to expected conformance fail or unknown under GH532.
-9. Given fresh child processes with AGENT/CLAUDECODE/REPL_ID/verbose/reporter combinations,
-   qualification distinguishes display visibility from report identity/provenance. Parent
-   environment is unchanged; console suppression cannot become success or a source-text fallback.
-10. Given a cell declared for the host, missing intended evidence is CaseNotAdmitted. A cell
-    not declaring the host remains in the unknown list. GH663 consumes only the approved
-    admission object and cannot strengthen its trust by serializing it.
-11. Given migration to this policy, a reviewed GH566 amendment and explicit registration opt-in
-    preserve frozen v0/history and GH1158's status controls. Every control has a healthy unique
-    positive follow-up; no new timing allowance, silent skip or global test weakening is added.
+Each binary criterion becomes a test. Keep separate negative trials independent.
+
+### AC-1: Declared runtime identity
+
+- **Given:** the declared Bun executable.
+- **When:** Qualify the pinned runner invocation.
+- **Then:** the owner captures exact revision, invocation, target, working directory and allowlisted nonsecret
+  settings. Unsupported revisions or behavior- changing reporter/config overrides fail qualification instead of
+  silently changing admission.
+- **Negative control:**
+  - **Single fault:** Use the wrong runner revision.
+  - **At-risk precondition:** The intended version and invocation are independently pinned.
+  - **Expected RED:** The invocation is not admitted.
+
+### AC-2: Uniquely mapped test identity
+
+- **Given:** a mapped Bun identity.
+- **When:** Join the mapped case to the structured report.
+- **Then:** it contains registered file, ordered enclosing named scopes and exact leaf. Exactly one
+  corresponding executed result is required; a matching leaf in another scope/file, duplicate identity or
+  missing intended case fails CaseNotAdmitted.
+- **Negative control:**
+  - **Single fault:** Leave the intended case absent while a leaf with the same name passes in another scope.
+  - **At-risk precondition:** The report and registered mapping identify the distinct scopes or files.
+  - **Expected RED:** The intended case fails CaseNotAdmitted.
+
+### AC-3: Injective identity representation
+
+- **Given:** a mapping Bun cannot represent injectively.
+- **When:** Validate whether the source identity can be registered.
+- **Then:** registration rejects it before admission: unnamed/empty scope, omitted scope beyond the 64-name
+  limit, control-character loss, unnamed test or duplicate full identity. A unique XML row alone cannot prove
+  that no collision occurred.
+- **Negative control:**
+  - **Single fault:** Treat an unnamed scope as representable.
+  - **At-risk precondition:** The proposed identity includes an unnamed scope.
+  - **Expected RED:** Registration refuses the mapping before admission.
+
+### AC-4: Nested suite decoding
+
+- **Given:** a structured report.
+- **When:** Read the existing structured reporter result.
+- **Then:** the owner reads nested suite structure and exact file/leaf after bounded XML decoding. It never
+  recovers scopes by splitting classname on a delimiter. Malformed, partial, unknown-shape or conflicting status
+  output fails closed.
+- **Negative control:**
+  - **Single fault:** Split the flattened classname instead of reading the nested suite structure.
+  - **At-risk precondition:** A qualified suite name contains the delimiter text.
+  - **Expected RED:** The recovered identity does not match the structured report.
+
+### AC-5: Fresh complete report
+
+- **Given:** process success with missing, stale, unwritable, substituted, symlinked or truncated report.
+- **When:** Evaluate an otherwise successful runner invocation.
+- **Then:** admission fails. A fresh invocation-bound regular artifact, successful termination and completed
+  validated report are all independently necessary.
+- **Negative control:**
+  - **Single fault:** Treat an earlier report as current.
+  - **At-risk precondition:** The successful invocation does not supply its own completed report.
+  - **Expected RED:** Admission fails for the stale report.
+
+### AC-6: Console text is not structured evidence
+
+- **Given:** arbitrary stdout/stderr text resembling a runner pass.
+- **When:** Evaluate evidence for the invocation.
+- **Then:** it cannot create an admitted result. A fresh report path or SHA-256 hash is not claimed to
+  authenticate a producer against malicious code with the same privileges; that stronger claim requires an
+  approved mechanism.
+- **Negative control:**
+  - **Single fault:** Accept console text as an admitted result.
+  - **At-risk precondition:** The text resembles a passing runner result but is not admitted structured
+    evidence.
+  - **Expected RED:** A passing result is incorrectly admitted from console text alone.
+
+### AC-7: Exact expected-error assertion
+
+- **Given:** ordinary passing assertions of an expected error.
+- **When:** Assess the asserted expected error.
+- **Then:** admission requires the intended contract assertion to pass. A .failing test's generic pass after any
+  exception cannot prove the intended error and is excluded from mapped conformance admission in the proposed
+  policy.
+- **Negative control:**
+  - **Single fault:** Accept a generic .failing pass as the intended error observation.
+  - **At-risk precondition:** The alternative throws a different error instead of exercising the ordinary
+    exact-error assertion.
+  - **Expected RED:** The generic .failing outcome does not establish the expected error.
+
+### AC-8: Status and process completion
+
+- **Given:** fail, skip, todo, ignored/missing or unknown status.
+- **When:** Admit structured test status and process termination.
+- **Then:** no passing admitted case is emitted. A nonzero process exit rejects the invocation even if the
+  intended row looks passing. A passing regression may still map to expected conformance fail or unknown under
+  GH532.
+- **Negative control:**
+  - **Single fault:** Accept a passing row despite a nonzero process exit.
+  - **At-risk precondition:** The intended row looks passing while the process exits nonzero.
+  - **Expected RED:** The invocation is rejected despite the apparent pass row.
+
+### AC-9: Visibility is not provenance
+
+- **Given:** fresh child processes with AGENT/CLAUDECODE/REPL_ID/verbose/reporter combinations.
+- **When:** Compare qualified reporter options and display modes.
+- **Then:** qualification distinguishes display visibility from report identity/provenance. Parent environment
+  is unchanged; console suppression cannot become success or a source-text fallback.
+- **Negative control:**
+  - **Single fault:** Use console visibility as a fallback for structured evidence.
+  - **At-risk precondition:** The fresh-child environment matrix produces visibility differences.
+  - **Expected RED:** Console visibility does not establish report identity or admission.
+
+### AC-10: Declared and undeclared hosts
+
+- **Given:** a cell declared for the host.
+- **When:** Join the host mapping to the admitted result.
+- **Then:** missing intended evidence is CaseNotAdmitted. A cell not declaring the host remains in the unknown
+  list. GH663 consumes only the approved admission object and cannot strengthen its trust by serializing it.
+- **Negative control:**
+  - **Single fault:** Mark a declared-host case with missing evidence as merely unrun.
+  - **At-risk precondition:** The mapped case declares the host but its intended evidence is absent.
+  - **Expected RED:** The missing declared-host case is CaseNotAdmitted, not unknown.
+
+### AC-11: Opt-in preserves frozen behavior
+
+- **Given:** migration to this policy.
+- **When:** Review the proposed registry migration.
+- **Then:** a reviewed GH566 amendment and explicit registration opt-in preserve frozen v0/history and GH1158's
+  status controls. Every control has a healthy unique positive follow-up; no new timing allowance, silent skip
+  or global test weakening is added.
+- **Negative control:**
+  - **Single fault:** Remove GH1158 status-collision protection.
+  - **At-risk precondition:** The existing status-collision control remains part of the compatibility checks.
+  - **Expected RED:** The preserved status control fails.
 
 ## 4. Design
 
@@ -226,20 +329,42 @@ mapped-identity metadata and narrowly reviewed runner reporter options. This dra
 Do not edit GH1158's held work, frozen lifecycle corpus, Electron pin, KEL74 schema, product
 permission labels, global environment or unrelated test assertions.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-- [ ] T1 Approve the intended trust scope, structured identity/census representation and exact
+The tasks are ordered and independently reviewable.
+
+### T-1: Reconcile the owner scope and qualification
+
+- **Blocked by:** none
+
+- [ ] Approve the intended trust scope, structured identity/census representation and exact
   GH566 migration; record version/CLI/config qualification without changing existing behavior.
-- [ ] T2 Add owner-level identity/representability controls, including same leaf in another
+### T-2: Qualify registered identity controls
+
+- **Blocked by:** T-1
+
+- [ ] Add owner-level identity/representability controls, including same leaf in another
   scope, delimiter names, unnamed scopes, C0 loss, duplicates and 63/64/65 named levels.
-- [ ] T3 Qualify structured reporter parsing and artifact lifecycle with fresh/stale/missing/
+### T-3: Qualify reporter and artifact lifecycle
+
+- **Blocked by:** T-2
+
+- [ ] Qualify structured reporter parsing and artifact lifecycle with fresh/stale/missing/
   unwritable/substituted/truncated reports and console-spoof controls.
-- [ ] T4 Enforce ordinary expected-error semantics and full status rules; qualify fresh-process
+### T-4: Qualify result and environment handling
+
+- **Blocked by:** T-3
+
+- [ ] Enforce ordinary expected-error semantics and full status rules; qualify fresh-process
   environment/reporter combinations and preserve GH1158 regression controls.
-- [ ] T5 Migrate only explicitly approved registrations, return provenance-bearing admission to
+### T-5: Migrate only approved registrations
+
+- **Blocked by:** T-4
+
+- [ ] Migrate only explicitly approved registrations, return provenance-bearing admission to
   GH663 and independently validate one real producer run without rewriting historical receipts.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 | AC | Positive and decisive negative control |
 |---|---|
@@ -272,7 +397,9 @@ No measured claim. One runner per registered target remains the goal; parsing/ar
 is bounded. Measure report size, parse time and retained bytes on actual targets. Do not trade
 identity completeness or required case execution for a faster green admission.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following questions block implementation.
 
 - Approve trusted-fixture scope, or demonstrate protected producer authenticity before stronger claims.
 - Select the exact GH566 tuple/census representation and enforceable supported-source subset.
