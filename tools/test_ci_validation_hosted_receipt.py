@@ -19,6 +19,51 @@ import ci_validation_hosted_receipt as hosted
 
 
 class HostedFormatTests(unittest.TestCase):
+    def test_original_ipc_report_replays_only_exact_receipt(self):
+        import test_ci_validation_receipt as fixture
+
+        raw = fixture.JUNIT.encode()
+        _, inventory, result = hosted.outcomes.reconcile_details(json.dumps(fixture.native_inventory()).encode(), raw, 0)
+        value = {"inventory": inventory, "receipt": {"outcomes": result, "artifacts": {
+            "junit.xml": hashlib.sha256(raw).hexdigest()}}}
+        encoded = hosted.retain_junit(raw, value)
+        self.assertEqual(base64.b64decode(encoded), raw)
+        value["junit_base64"] = encoded
+        hosted.replay_junit(value)
+        for invalid in (None, "", "bad", encoded + "!", base64.b64encode(raw + b" ").decode()):
+            with self.subTest(invalid=str(invalid)[:10]), self.assertRaises(ValueError):
+                hosted.replay_junit(dict(value, junit_base64=invalid))
+        for changed in (raw.replace(b"alpha", b"other"), raw.replace(b"beta", b"alpha")):
+            value["receipt"]["artifacts"]["junit.xml"] = hashlib.sha256(changed).hexdigest()
+            with self.assertRaises(ValueError):
+                hosted.replay_junit(dict(value, junit_base64=base64.b64encode(changed).decode()))
+
+    def test_report_retention_excludes_output_and_oversize(self):
+        import test_ci_validation_receipt as fixture
+
+        for content in (b"<system-out>output</system-out>", b"<system-err/>",
+                        b"<!--comment-->", b"<?other detail?>", b" " * 262145):
+            raw = fixture.JUNIT.encode().replace(b"</testsuites>", content + b"</testsuites>")
+            self.assertIsNone(hosted.retain_junit(raw, {}))
+
+    def test_unexpected_report_metadata_never_enters_log(self):
+        import test_ci_validation_receipt as fixture
+
+        for before, after in (("nextest-run", "private-value"), ("nextest-run", 'nextest-run" uuid="private'),
+                              ("nextest-run", 'nextest-run" xmlns:extra="urn:private'),
+                              ("0.002", "unexpected"), ("2026-12-05T00:00:00Z", "private")):
+            raw = fixture.JUNIT.replace(before, after).encode()
+            self.assertIsNone(hosted.retain_junit(raw, {}))
+
+    def test_ipc_dependency_observation_is_scoped(self):
+        with mock.patch("ci_validation_local_reuse.dependency_key", return_value="a"*64) as key:
+            for package, platform in (("keld-host", "macos-latest"), ("keld-ipc", "windows-latest")):
+                self.assertIsNone(hosted.ipc_dependencies(Path.cwd(), package, platform))
+            key.assert_not_called()
+            self.assertEqual(hosted.ipc_dependencies(Path.cwd(), "keld-ipc", "macos-latest"), "a"*64)
+            key.assert_called_once_with(Path.cwd())
+
+
     def test_case_plan_partitions_the_existing_route_without_authorizing_reuse(self):
         record = {"packages": ["keld-host"], "platform": "macos-latest",
                   "architecture": "arm64", "candidate": {"dirty": False},
@@ -892,6 +937,14 @@ class HostedReceiptTests(unittest.TestCase):
         if not prepare_only:
             hosted.complete(root, directory, environment, "fixture")
         return root, directory, environment
+
+    def test_changed_dependency_graph_prevents_completion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root, directory, env = self._producer_completed(Path(temporary).resolve(), prepare_only=True)
+            with mock.patch.object(hosted, "ipc_dependencies", return_value="b"*64):
+                with self.assertRaisesRegex(ValueError, "dependency observation changed"):
+                    hosted.complete(root, directory, env, "fixture")
+            self.assertFalse((directory / "fixture" / "receipt.json").exists())
 
     def test_missing_decision_prevents_receipt(self):
         with tempfile.TemporaryDirectory(prefix="hosted-missing-decision-") as temporary:

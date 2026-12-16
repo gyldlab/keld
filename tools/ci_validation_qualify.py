@@ -738,6 +738,8 @@ def verify_hosted_job(root, job_id, commit, base):
             "source": run["head_sha"], "job_id": job_id, "run_id": run["id"],
             "attempt": run["run_attempt"], "platform": record["platform"],
             "verified_tracked_sources": verify_tracked_sources(root, tree, observation["packages"]),
+            "replayed_junit_packages": [name for name, value in observation["packages"].items()
+                                        if "junit_base64" in value],
             "log_sha256": hashlib.sha256(raw).hexdigest(), "packages": record["packages"],
             "origin_authenticated": False, "required_check_authority": False,
             "reuse": {"admissible": False, "decision": "fresh-required"}}
