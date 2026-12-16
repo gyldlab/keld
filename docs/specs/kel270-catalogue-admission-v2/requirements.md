@@ -123,7 +123,7 @@ D-89 requires sole-channel positives and zero-effect sibling, wrong-channel and 
 - **Negative control:**
   - **Single fault:** Give the new logical identity a different lease for the retained physical store.
   - **At-risk precondition:** Run old and new launch attempts while the transition owns the installation lease.
-  - **Expected RED:** The oracle detects concurrent ownership of one store.
+  - **Expected RED:** The old and new views resolve to different physical-store leases, even if both launches refuse. Independently verify that both correct views resolve to the retained physical lease and contend on it. Check launch refusal separately.
 
 ## 3. Acceptance criteria: Metadata
 
@@ -134,8 +134,8 @@ D-89 requires sole-channel positives and zero-effect sibling, wrong-channel and 
 - **Then:** The store returns a private admission revision under its lease. Expired, replaced, incomplete, or corrupt state refuses.
 - **Negative control:**
   - **Single fault:** Remove the current-generation comparison.
-  - **At-risk precondition:** A second refresh withdraws the target before the first worker obtains its lease.
-  - **Expected RED:** The first worker creates an installation object. The test must detect that object.
+  - **At-risk precondition:** A second refresh advances the generation before the first worker obtains its lease, while the same target remains valid and unexpired.
+  - **Expected RED:** The stale revision is accepted or produces any installation effect. On the correct path the stale revision refuses before any installation effect, and a fresh revision for the same target remains eligible. Test target withdrawal separately.
 
 ### AC-21: Root progress and authorized counter reset survive interruption
 
@@ -349,7 +349,7 @@ A future `ExactEmptyScaffold` positive requires separately commissioned origin p
 - **Negative control:**
   - **Single fault:** Route missing-signature errors to recovery.
   - **At-risk precondition:** All other metadata and candidate checks pass.
-  - **Expected RED:** A caller replaces the update key without independent recovery authorization.
+  - **Expected RED:** The normal request enters recovery, even if a later check refuses replacement. On the correct path the request does not enter recovery, and trust state remains unchanged. AC-68 remains the separately authorized positive.
 
 ### AC-62: Recovery authority is independent and exact
 
