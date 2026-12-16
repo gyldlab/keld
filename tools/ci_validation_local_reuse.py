@@ -3,6 +3,12 @@
 With --package, run every other IPC test fresh and reconcile both sets. No CI
 authority, imported receipts or persistent cache. The caller owns the checkout
 between requests. Each request rebuilds the route and discovers the native binary.
+
+Use --root CHECKOUT on a clean Apple silicon Mac checkout. Send one JSON object
+per line with event, base and tested (full commit IDs). For pull_request also
+supply source_head and check out the merge with the ordered base and source
+parents. A completed result expires after five minutes in this process.
+Package requests still launch Nextest for all remaining cases.
 """
 import argparse
 from contextlib import redirect_stdout

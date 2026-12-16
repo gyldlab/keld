@@ -842,6 +842,36 @@ def build_plan(root: Path, *, base: str, tested: str, event: str,
             "result_reuse": "unsupported"}
 
 
+def hosted_decision(record: dict, package: str, inspected: dict) -> dict:
+    """Partition a validated Nextest inventory before the hosted runner starts.
+
+    The current hosted route supplies no authenticated prior execution. Keep
+    every active case fresh. Ignored cases and separately routed GUI suites
+    must never be counted as either passed or reused here.
+    """
+    if (package not in record["packages"] or record["platform"] not in PLATFORMS
+            or record["candidate"]["dirty"] is not False
+            or record["required_check_authority"] is not False
+            or record["reuse"].get("admissible") is not False):
+        raise ValueError("unsupported hosted decision context")
+    fresh, ignored = inspected["selected"], inspected["ignored"]
+    identities = {(row["binary_id"], row["test_name"]) for row in fresh + ignored}
+    if (inspected["filtered"] or len(identities) != len(fresh) + len(ignored)
+            or len(identities) != inspected["discovered_count"]):
+        raise ValueError("hosted inventory is filtered, overlapping or incomplete")
+    deferred = inspected["undiscovered_suites"]
+    if deferred and (package != "keld-host" or record["platform"] != "macos-latest"
+                     or len(deferred) != 1):
+        raise ValueError("unexpected deferred hosted suite")
+    # The adapter validates the exact omitted binary against native metadata.
+    return {"schema": "keld.hosted-case-decision/v1", "candidate": record["candidate"],
+            "platform": record["platform"], "architecture": record["architecture"],
+            "origin": record["origin"], "package": package,
+            "fresh": fresh, "fresh_reason": "no-authenticated-prior-execution",
+            "reused": [], "ignored": ignored, "deferred_suites": deferred,
+            "required_check_authority": False}
+
+
 def local_target_plan(plan: dict, target: str, completed_origin: str | None) -> dict:
     """Schedule just the local codec request. Never rewrite a package or hosted plan."""
     if (target != "keld-ipc::echo_unicode" or plan["router_source"] != "existing-router"

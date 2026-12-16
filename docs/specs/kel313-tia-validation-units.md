@@ -379,24 +379,6 @@ plan. AC-7 needs compatible and invalidated historical-unit receipts before acti
 full router outputs. Run the existing routing, hygiene, formatting, Clippy, and workspace gates. Independent review covers the complete
 implementation diff and required-check changes.
 
-### Opt-in local IPC reuse on Apple silicon
-
-Run `python3 -B tools/ci_validation_local_reuse.py --root CHECKOUT --package` from the tool checkout.
-Use a clean candidate checkout with an applicable macOS IPC route. Send one JSON object per line on standard input.
-Each request supplies `event`, `base` and `tested` with full commit IDs. For `pull_request`, also supply `source_head`
-and check out the merge commit with the base and source as its ordered parents. Without `--package`, the command
-requests only the two Unicode codec tests. Run the opt-in regression suite with
-`KELD_LOCAL_ECHO_ROOT=CHECKOUT python3 -B tools/test_ci_validation_local_reuse.py` on a qualifying push candidate.
-
-The first request runs fresh. A single process can retain its own completed success for up to five minutes.
-The local planner checks the tree, base, routed units, reviewed IPC sources and lockfile, platform, toolchain,
-profile, binary bytes and discovered membership. It reconciles the original reports before reuse.
-In package mode, only `keld-ipc::echo_unicode` can be omitted. Nextest still launches for the remaining cases,
-including shutdown tests. The active identities must form a disjoint partition and ignored identities must match.
-The summary keeps the original receipt digest separate from the current invocation. A changed or missing receipt
-at admission requires fresh execution. A failed request clears the session. Drift during execution invalidates
-the result. This experiment cannot supply a required check or authorize hosted result reuse.
-
 ### E-1: Source reconciliation
 
 - **Run:** Compare audit baseline `7eef7049` with implementation pin using Git and the current GitHub source.
