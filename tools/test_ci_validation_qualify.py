@@ -1177,6 +1177,76 @@ class QualificationFixtureIsolationTests(unittest.TestCase):
             self.assertEqual(list(worktree.iterdir()), [])
 
 
+class HostedJobTests(unittest.TestCase):
+    def setUp(self):
+        self.commit = "1" * 40
+        self.tree = "2" * 40
+        self.source = "3" * 40
+        self.base = "4" * 40
+        self.job = dict(id=17, run_id=11, run_attempt=2, head_sha=self.source,
+                        status="completed", conclusion="success", name="clippy + test (macos-latest)")
+        self.run = dict(id=11, run_attempt=2, event="pull_request", head_sha=self.source,
+                        path=".github/workflows/ci.yml", status="completed", conclusion="success",
+                        repository={"full_name": "gyldlab/keld"}, head_repository={"full_name": "gyldlab/keld"})
+        self.record = dict(platform="macos-latest", candidate=dict(commit=self.commit,
+                           committed_tree=self.tree, dirty=False), origin=dict(
+                               GITHUB_RUN_ID="11", GITHUB_RUN_ATTEMPT="2", GITHUB_JOB="check",
+                               GITHUB_REPOSITORY="gyldlab/keld"))
+
+    def check(self):
+        return qualify.check_job_binding(self.job, self.run, self.record, self.commit, self.tree,
+                                         [self.base, self.source], self.base)
+
+    def test_provider_lookup_uses_original_attempt_and_never_grants_authority(self):
+        log = b"original job log"
+        with (mock.patch.object(qualify.planner, "_revision"),
+              mock.patch.object(qualify.planner, "_git",
+                                return_value=f"{self.tree} {self.base} {self.source}".encode()),
+              mock.patch.object(subprocess, "check_output", side_effect=[
+                  json.dumps(self.job).encode(), json.dumps(self.run).encode(), log]) as fetch,
+              mock.patch("ci_validation_hosted_receipt.logged_execution",
+                         return_value={"job": dict(self.record, packages=["keld-ipc"])}) as verify):
+            report = qualify.verify_hosted_job(Path.cwd(), 17, self.commit, self.base)
+        self.assertEqual([call.args[0][-1] for call in fetch.call_args_list], [
+            "repos/gyldlab/keld/actions/" + path for path in
+            ("jobs/17", "runs/11/attempts/2", "jobs/17/logs")])
+        verify.assert_called_once_with(log.decode())
+        self.assertEqual(report["log_sha256"], hashlib.sha256(log).hexdigest())
+        self.assertFalse(report["origin_authenticated"])
+        self.assertFalse(report["required_check_authority"])
+        self.assertEqual(report["reuse"], {"admissible": False, "decision": "fresh-required"})
+
+    def test_preview_and_push_are_distinct(self):
+        self.check()
+        self.run.update(event="push", head_branch="main")
+        with self.assertRaises(ValueError):
+            self.check()
+        self.run["head_sha"] = self.job["head_sha"] = self.commit
+        self.check()
+
+    def test_successful_job_cannot_rescue_failed_or_cancelled_attempt(self):
+        for conclusion in ("failure", "cancelled", "skipped", None):
+            with self.subTest(conclusion=conclusion), self.assertRaises(ValueError):
+                qualify.check_job_binding(self.job, dict(self.run, conclusion=conclusion), self.record,
+                                          self.commit, self.tree, [self.base, self.source], self.base)
+
+    def test_rejects_wrong_origin_or_checkout(self):
+        for target, key, value in (
+                (self.job, "run_attempt", 1), (self.job, "run_id", 99), (self.job, "name", "other"),
+                (self.job, "status", "in_progress"), (self.run, "head_sha", self.commit),
+                (self.run, "path", "other.yml"), (self.run, "event", "workflow_dispatch"),
+                (self.run, "head_repository", {"full_name": "fork/keld"}),
+                (self.record["origin"], "GITHUB_RUN_ATTEMPT", "1"),
+                (self.record["candidate"], "dirty", True),
+                (self.record["candidate"], "committed_tree", self.source)):
+            with self.subTest(key=key), mock.patch.dict(target, {key: value}), self.assertRaises(ValueError):
+                self.check()
+        for parents in ([self.source, self.base], [self.tree, self.source], [self.base]):
+            with self.subTest(parents=parents), self.assertRaises(ValueError):
+                qualify.check_job_binding(self.job, self.run, self.record, self.commit, self.tree,
+                                          parents, self.base)
+
+
 class PureQualificationTests(unittest.TestCase):
     def test_recovery_bounds_reads_and_drains_long_unrelated_lines(self):
         class MeasuredLog(io.StringIO):

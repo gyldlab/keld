@@ -666,6 +666,64 @@ def run_fresh_target(root: Path, package: str, test_target: str | None,
     return 0
 
 
+def check_job_binding(job, run, record, commit, tree, parents, base):
+    """Correlate provider facts with one already reconciled ordinary observation."""
+    repository = "gyldlab/keld"
+    for item in (job, run):
+        if item["status"] != "completed" or item["conclusion"] != "success":
+            raise ValueError("both original job and workflow attempt must have succeeded")
+    if (run["repository"]["full_name"] != repository or run["head_repository"]["full_name"] != repository
+            or run["path"] != ".github/workflows/ci.yml"
+            or run["id"] != job["run_id"] or run["run_attempt"] != job["run_attempt"]
+            or run["head_sha"] != job["head_sha"]
+            or job["name"] != f'clippy + test ({record["platform"]})'
+            or record["origin"] != {"GITHUB_REPOSITORY": repository, "GITHUB_JOB": "check",
+                                    "GITHUB_RUN_ID": str(run["id"]),
+                                    "GITHUB_RUN_ATTEMPT": str(run["run_attempt"])}):
+        raise ValueError("ordinary execution differs from the provider job or run attempt")
+    candidate = record["candidate"]
+    if (candidate["dirty"] is not False or candidate["commit"] != commit
+            or candidate["committed_tree"] != tree):
+        raise ValueError("ordinary execution differs from the requested Git candidate")
+    if run["event"] == "pull_request":
+        if parents != [base, run["head_sha"]]:
+            raise ValueError("tested preview has different base or source parents")
+    elif (run["event"] != "push" or run["head_branch"] != "main"
+          or run["head_sha"] != commit or not parents or parents[0] != base):
+        raise ValueError("expected a main push with the specified first parent")
+
+
+def verify_hosted_job(root, job_id, commit, base):
+    """Read original provider records directly. Job output is still candidate-controlled."""
+    import ci_validation_hosted_receipt as hosted
+
+    def fetch(path):
+        return subprocess.check_output(
+            ["gh", "api", "--hostname", "github.com", "--allow-escape-sequences",
+             "repos/gyldlab/keld/actions/" + path], cwd=root, timeout=90)
+
+    planner._revision(root, base)
+    planner._revision(root, commit)
+    tree, *parents = planner._git(root, "show", "-s", "--format=%T %P", commit).decode().split()
+    if type(job_id) is not int or job_id <= 0:
+        raise ValueError("expected a positive GitHub job ID")
+    job = outcomes._inventory_json(fetch(f"jobs/{job_id}"))
+    if job["id"] != job_id or any(type(job[k]) is not int or job[k] <= 0
+                                  for k in ("run_id", "run_attempt")):
+        raise ValueError("unexpected GitHub job identity")
+    run = outcomes._inventory_json(fetch(f'runs/{job["run_id"]}/attempts/{job["run_attempt"]}'))
+    raw = fetch(f"jobs/{job_id}/logs")
+    record = hosted.logged_execution(raw.decode("utf-8", errors="replace"))["job"]
+    check_job_binding(job, run, record, commit, tree, parents, base)
+    return {"schema": SCHEMA, "role": "provider-job-comparison",
+            "commit": commit, "tree": tree, "base": base, "event": run["event"],
+            "source": run["head_sha"], "job_id": job_id, "run_id": run["id"],
+            "attempt": run["run_attempt"], "platform": record["platform"],
+            "log_sha256": hashlib.sha256(raw).hexdigest(), "packages": record["packages"],
+            "origin_authenticated": False, "required_check_authority": False,
+            "reuse": {"admissible": False, "decision": "fresh-required"}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -693,6 +751,10 @@ def main():
     verify = modes.add_parser("verify-fresh", help="Reproduce and verify retained ordinary comparison files")
     verify.add_argument("directory", type=Path)
     verify.add_argument("--commit", required=True, help="Exact expected tested Git commit")
+    job = modes.add_parser("verify-hosted-job", help="Compare an original GitHub job with a tested commit")
+    job.add_argument("--job", type=int, required=True)
+    job.add_argument("--commit", required=True)
+    job.add_argument("--base", required=True)
     args = parser.parse_args()
     root = Path.cwd().resolve()
     try:
@@ -703,7 +765,9 @@ def main():
             destination = recover_fresh_evidence(root, args.log, args.package, args.test, args.output)
             print(f"Recovered ordinary comparison files: {destination}", flush=True)
             return 0
-        if args.mode == "verify-fresh":
+        if args.mode == "verify-hosted-job":
+            result = verify_hosted_job(root, args.job, args.commit, args.base)
+        elif args.mode == "verify-fresh":
             result = verify_retained_fresh(root, args.directory, args.commit)
         elif args.additional:
             if args.mode != "inputs":
@@ -712,7 +776,7 @@ def main():
         else:
             function = target_parity if args.mode == "target" else input_comparison
             result = function(root, args.earlier.resolve(), args.later.resolve())
-    except (KeyError, TypeError, ValueError, OSError, IndexError, subprocess.CalledProcessError,
+    except (KeyError, TypeError, ValueError, OSError, IndexError, subprocess.SubprocessError,
             zipfile.BadZipFile) as error:
         print(f"ci-validation-qualify: {error}; no qualification report", file=sys.stderr)
         return 1

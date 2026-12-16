@@ -378,6 +378,10 @@ plan. AC-7 needs compatible and invalidated historical-unit receipts before acti
 full router outputs. Run the existing routing, hygiene, formatting, Clippy, and workspace gates. Independent review covers the complete
 implementation diff and required-check changes.
 
+Run `python3 -B tools/ci_validation_qualify.py verify-hosted-job --job ID --commit TESTED --base BASE` with GitHub CLI read access.
+Use full commit IDs. PR previews require ordered base and source parents. Main pushes require the first parent as BASE.
+Only the original successful job and attempt qualify for comparison. Candidate output cannot authorize reuse.
+
 ### E-1: Source reconciliation
 
 - **Run:** Compare audit baseline `7eef7049` with implementation pin using Git and the current GitHub source.
