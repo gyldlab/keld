@@ -1590,7 +1590,7 @@ impl MacRendererBridge {
                 ..
             } => {
                 if state.pending_send.as_ref().is_none_or(|send| {
-                    send.id != request
+                    send.trace.message != request
                         || u64::from(send.lease.stamp().observed_generation()) != navigation
                 }) {
                     return Ok(());
@@ -1603,13 +1603,22 @@ impl MacRendererBridge {
                         bridge_error("terminal result has no current app binding")
                     })?;
                     let script = compat_send_terminal_script(token, request, &disposition, false)?;
+                    let outcome =
+                        if matches!(disposition, crate::wv_link::WvTerminalDisposition::Consumed) {
+                            SendOutcome::Consumed
+                        } else {
+                            SendOutcome::OtherRemote
+                        };
                     drop(state);
                     evaluate_owned(
                         webview,
                         world,
                         &script,
                         app.clone(),
-                        EvaluationPurpose::Control,
+                        EvaluationPurpose::Send {
+                            trace: send.trace,
+                            outcome,
+                        },
                     );
                 }
                 Ok(())
@@ -2944,7 +2953,7 @@ fn handle_compat_envelope(
             channel,
             payload,
         } => {
-            if let Some(script) =
+            if let Some((script, trace, outcome)) =
                 send_compat_message(handler, app, &document, message, channel, payload, facts)?
             {
                 evaluate_owned(
@@ -2952,7 +2961,7 @@ fn handle_compat_envelope(
                     &ivars.world,
                     &script,
                     app.clone(),
-                    EvaluationPurpose::Control,
+                    EvaluationPurpose::Send { trace, outcome },
                 );
             }
         }
@@ -3156,7 +3165,7 @@ fn send_compat_message(
     channel: String,
     payload: Vec<u8>,
     facts: Option<NativeMessageFacts>,
-) -> Result<Option<String>, WvError> {
+) -> Result<Option<(String, SendTrace, SendOutcome)>, WvError> {
     let ivars = handler.ivars();
     if ivars.role != HandlerRole::App {
         return Err(bridge_error("trusted world cannot send app topics"));
@@ -3192,19 +3201,30 @@ fn send_compat_message(
                     .is_some_and(|role| state.role_current(role))
         })
         .ok_or_else(|| bridge_error("app send lacks its current original-function admission"))?;
+    let stamp = active.lease.stamp();
+    let trace = SendTrace {
+        view: stamp.view(),
+        generation: stamp.observed_generation(),
+        call: active.id,
+        message: message.get(),
+        renderer_request: channel == "rendererReq",
+    };
+    let refuse = |outcome, reason| {
+        local_send_refusal(document, message.get(), reason)
+            .map(|script| script.map(|script| (script, trace, outcome)))
+    };
     if state.pending_send.is_some() {
         // A forwarded first Send must not make the same currently admitted
         // caller lose its private terminal on a second Send. The earlier
         // pending credit is neither displaced nor counted as a new request.
-        return local_send_refusal(document, message.get(), "native send credit occupied");
+        return refuse(SendOutcome::Occupied, "native send credit occupied");
     }
     if active.send_forwarded {
         // The first Send already consumed this original-function admission.
         // A later Send from the same authenticated function is still locally
         // settled; no second Core request or synthetic application reply.
-        return local_send_refusal(
-            document,
-            message.get(),
+        return refuse(
+            SendOutcome::AlreadyForwarded,
             "original function already forwarded its Send",
         );
     }
@@ -3219,20 +3239,20 @@ fn send_compat_message(
         payload,
     );
     request.native_facts = facts;
-    if state.requests.try_send(request).is_err() {
+    if let Err(error) = state.requests.try_send(request) {
         // No request reached Core. Return the private local refusal on the
         // same authenticated document, without taking a pending send slot.
         // The existing call completion owns separate preflight retirement.
-        return local_send_refusal(
-            document,
-            message.get(),
+        let outcome = match error {
+            TrySendError::Full(_) => SendOutcome::Full,
+            TrySendError::Disconnected(_) => SendOutcome::Disconnected,
+        };
+        return refuse(
+            outcome,
             "original send was not dispatched: renderer endpoint unavailable",
         );
     }
-    state.pending_send = Some(PendingAppSend {
-        id: message.get(),
-        lease,
-    });
+    state.pending_send = Some(PendingAppSend { trace, lease });
     if let Some(active) = state.active_call.as_mut() {
         active.send_forwarded = true;
     }
@@ -3479,8 +3499,43 @@ struct ActiveAppCall {
     role_witness: Option<RendererRoleWitness>,
 }
 struct PendingAppSend {
-    id: u32,
+    trace: SendTrace,
     lease: super::MacNativeDocumentLease,
+}
+// Scalar observations only. These never authorize a call, change the one-way
+// disposition or participate in credit release.
+#[derive(Clone, Copy)]
+struct SendTrace {
+    view: WebviewId,
+    generation: u32,
+    call: u32,
+    message: u32,
+    renderer_request: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SendOutcome {
+    Full,
+    Disconnected,
+    Occupied,
+    AlreadyForwarded,
+    Consumed,
+    OtherRemote,
+}
+impl SendTrace {
+    fn report(self, outcome: SendOutcome, completed: bool, released: bool) {
+        if std::env::var_os("KELD_KEL142_ACCEPTANCE_REPORT").is_some() {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "KELD_KEL142_SEND webview={} navigation={} call={} message={} renderer_request={} outcome={outcome:?} completed={completed} released={released}",
+                self.view.0,
+                self.generation,
+                self.call,
+                self.message,
+                self.renderer_request
+            );
+        }
+    }
 }
 struct PendingAppEvent {
     id: u32,
@@ -3494,6 +3549,10 @@ struct PendingAppEvent {
 #[derive(Clone)]
 enum EvaluationPurpose {
     Control,
+    Send {
+        trace: SendTrace,
+        outcome: SendOutcome,
+    },
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     FixtureReplay,
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -3977,6 +4036,17 @@ struct NativeControlFailure {
     count: u32,
 }
 
+// A successful evaluation by itself also covers stale and duplicate
+// terminals. A value is returned only for the exact caller whose private
+// wrapper copy was released. No application callback or acknowledgement.
+fn evaluation_source(script: &str, purpose: &EvaluationPurpose) -> Retained<NSString> {
+    if let EvaluationPurpose::Send { trace, .. } = purpose {
+        let entry = script.trim_end_matches(';');
+        return NSString::from_str(&format!("{entry} === {} ? true : void 0;", trace.call));
+    }
+    NSString::from_str(script)
+}
+
 /// Evaluate in this native `WebView`'s main frame and the explicit private world.
 /// No `WKFrameInfo` is captured: original/control callback entry must compare its
 /// private native document credential before work. The actual public WK
@@ -4000,7 +4070,7 @@ fn evaluate_owned(
         }
         state.evaluations += 1;
     }
-    let source = NSString::from_str(script);
+    let source = evaluation_source(script, &purpose);
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     let control_kind = control_observation_kind(script);
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -4008,16 +4078,28 @@ fn evaluate_owned(
         app.borrow_mut().fixture.observe_send_terminal(script);
     }
     let completion = block2::RcBlock::new(
-        move |_value: *mut objc2::runtime::AnyObject, error: *mut objc2_foundation::NSError| {
+        move |value: *mut objc2::runtime::AnyObject, error: *mut objc2_foundation::NSError| {
             let receipt = NativeEvaluationReceipt {
                 purpose: purpose.clone(),
                 completed: error.is_null(),
             };
+            let released = receipt.completed && !value.is_null();
+            if let EvaluationPurpose::Send { trace, outcome } = &purpose {
+                trace.report(*outcome, receipt.completed, released);
+            }
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             {
                 let mut state = app.borrow_mut();
                 state.fixture.actual_completions += 1;
-                if !error.is_null() && matches!(&receipt.purpose, EvaluationPurpose::Control) {
+                state
+                    .fixture
+                    .observe_terminal_completion(&receipt, released);
+                if !error.is_null()
+                    && matches!(
+                        &receipt.purpose,
+                        EvaluationPurpose::Control | EvaluationPurpose::Send { .. }
+                    )
+                {
                     // SAFETY: WebKit supplies this nonnull NSError for the actual
                     // completion block and keeps it live throughout the callback.
                     // Read only its scalar code here; no handle or data escapes.
@@ -4039,7 +4121,7 @@ fn evaluate_owned(
                 }
                 if !receipt.completed {
                     let index = match &receipt.purpose {
-                        EvaluationPurpose::Control => 0,
+                        EvaluationPurpose::Control | EvaluationPurpose::Send { .. } => 0,
                         EvaluationPurpose::Call { .. } => 1,
                         EvaluationPurpose::Event { .. } => 2,
                         EvaluationPurpose::FixtureReplay => 3,
@@ -4088,6 +4170,8 @@ fn evaluate_owned(
 #[derive(Default)]
 struct PreloadFixtureState {
     send_terminals: u32,
+    queue_full_releases: u32,
+    terminals_without_local_release: u32,
     last_refused_message: Option<u64>,
     last_consumed_message: Option<u64>,
     refused_before_entry: u32,
@@ -4115,6 +4199,16 @@ struct PreloadFixtureState {
 }
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 impl PreloadFixtureState {
+    fn observe_terminal_completion(&mut self, receipt: &NativeEvaluationReceipt, released: bool) {
+        if let EvaluationPurpose::Send { outcome, .. } = &receipt.purpose {
+            if released && *outcome == SendOutcome::Full {
+                self.queue_full_releases += 1;
+            } else if receipt.completed && !released {
+                self.terminals_without_local_release += 1;
+            }
+        }
+    }
+
     // Count every terminal presented to WebKit, even a malformed or contradictory
     // one. Retain only the message IDs. The page observes retirement separately.
     fn observe_send_terminal(&mut self, script: &str) {
@@ -4159,7 +4253,7 @@ fn complete_evaluation(app: &SharedAppState, receipt: NativeEvaluationReceipt) {
     };
     state.evaluations = remaining;
     match receipt.purpose {
-        EvaluationPurpose::Control => {}
+        EvaluationPurpose::Control | EvaluationPurpose::Send { .. } => {}
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         EvaluationPurpose::FixtureReplay => {
             state.fixture.replay_wk_completed = Some(receipt.completed);
@@ -4379,6 +4473,15 @@ impl MacRendererBridge {
             )
         })
     }
+    pub(super) fn fixture_terminal_completions(&self) -> (u32, u32) {
+        self.app.as_ref().map_or((0, 0), |app| {
+            let state = app.borrow();
+            (
+                state.fixture.queue_full_releases,
+                state.fixture.terminals_without_local_release,
+            )
+        })
+    }
     pub(super) fn fixture_diagnostics(&self) -> serde_json::Value {
         let Some(app) = &self.app else {
             return serde_json::json!({"app_runtime":false});
@@ -4399,7 +4502,7 @@ impl MacRendererBridge {
             "local_queue_records":state.local_calls.len(),"local_retained_records":state.local_budget.records,"local_retained_bytes":state.local_budget.bytes,
             "pending_call":state.pending_call.as_ref().map(|call|serde_json::json!({"id":call.queued.invocation.id,"lease_current":call.queued.invocation.lease.is_current(),"locals_before":call.locals_before,"admission":format!("{:?}",call.admission)})),
             "active_call":state.active_call.as_ref().map(|call|serde_json::json!({"id":call.id,"lease_current":call.lease.is_current(),"function_finished":call.function_finished,"evaluation_finished":call.evaluation_finished,"send_forwarded":call.send_forwarded})),
-            "pending_send":state.pending_send.as_ref().map(|send|serde_json::json!({"id":send.id,"lease_current":send.lease.is_current()})),
+            "pending_send":state.pending_send.as_ref().map(|send|serde_json::json!({"id":send.trace.message,"lease_current":send.lease.is_current()})),
             "pending_event":state.pending_event.as_ref().map(|event|serde_json::json!({"id":event.id,"lease_current":event.lease.is_current(),"consumed_sent":event.consumed_sent,"quiesced":event.quiesced,"quiesced_sent":event.quiesced_sent}))
         })
     }

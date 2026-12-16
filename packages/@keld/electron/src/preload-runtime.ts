@@ -44,7 +44,7 @@ interface RuntimeWindow extends Window {
     message: number;
     localBeforeEnqueue?: true;
     disposition: { status: string; code?: string; message?: string };
-  }) => void;
+  }) => number | undefined;
   __keldPageReady?: (ready: boolean) => void;
   __keldPageRelease?: (call: number) => void;
 }
@@ -806,6 +806,7 @@ export function installApp(
   w.__keldAppNativeTerminal = (value) => {
     if (value.document !== credential) return;
     let matchedLiveRequest = false;
+    let releasedCall: number | undefined;
     if (value.disposition.status === "route-retired")
       w.__keldAppRouteState?.(value.document, false);
     else if (value.disposition.status !== "consumed") {
@@ -825,12 +826,15 @@ export function installApp(
         if (localRefusal) {
           requests.delete(id);
           charged -= record.bytes;
-          if (record.watchPath) {
+          const owned = callProxies.has(record.call);
+          if (record.watchPath !== undefined) {
             retireIdleWatchRoute(record.watchPath);
             retireUnownedWatch(record.call);
           } else {
             releaseCall(record.call);
           }
+          if (owned && !callProxies.has(record.call))
+            releasedCall = record.call;
         }
         break;
       }
@@ -844,6 +848,8 @@ export function installApp(
           (value.disposition.message ?? "one-way send refused"),
       );
     // A terminal one-way result never fabricates mainResp or deletes original maps.
+    // Only the private WebKit evaluation can observe this local copy's release.
+    return releasedCall;
   };
   w.__keldAppNativeCall = (call) => {
     if (

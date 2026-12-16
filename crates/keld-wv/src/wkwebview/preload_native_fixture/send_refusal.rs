@@ -70,6 +70,7 @@ impl PreloadFixture<'_> {
             || native["active_call"]["send_forwarded"] != false
             || !native["pending_send"].is_null()
             || native["refused_before_entry"] != 0
+            || bridge.fixture_terminal_completions() != (1, 0)
             || bridge.fixture_send_terminals() != (1, Some(1), None)
         {
             return Err(failure(
@@ -193,9 +194,11 @@ impl PreloadFixture<'_> {
                 let bridge = self.platform.bridge(id)?;
                 let state = bridge.fixture_diagnostics();
                 let terminals = bridge.fixture_send_terminals();
+                let completions = bridge.fixture_terminal_completions();
                 if page != json!({"released":[1,2],"callbacks":[["second",false]]})
                     || bridge.fixture_finished_calls() != self.progress.base_calls + 2
                     || terminals != (2, Some(1), Some(2))
+                    || completions != (1, 1)
                     || state["consumed_receipts"] != 1
                     || state["control_fault"] != false
                     || state["actual_control_errors"] != json!([])
@@ -212,6 +215,8 @@ impl PreloadFixture<'_> {
                     "preflight_aborts":self.burst.aborted_count,"effectful_sends":self.burst.send_count,
                     "terminal_count":terminals.0,"code":"KELD-WV-011",
                     "refused_message":terminals.1,"consumed_message":terminals.2,
+                    "queue_full_releases":completions.0,
+                    "terminals_without_local_release":completions.1,
                     "pending_evaluations":state["evaluations"],
                     "authenticated_host_bun_preflight_proved":false
                 }));
