@@ -2010,6 +2010,48 @@ test("KELD TIA fresh product parity is an exact additive diagnostic", () => {
   );
 });
 
+test("KELD TIA additional parity stays additive and platform-specific", () => {
+  const cases = [
+    {
+      name: "KELD TIA Ubuntu Core parity",
+      condition:
+        "matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-core')",
+      command:
+        'python3 -B tools/ci_validation_qualify.py fresh-target --package keld-core --lib --output "$RUNNER_TEMP/keld-tia-fresh-core"',
+    },
+    {
+      name: "KELD TIA Windows Update parity",
+      condition:
+        "matrix.os == 'windows-latest' && contains(needs.changes.outputs.packages, 'keld-update')",
+      command:
+        'python -B tools/ci_validation_qualify.py fresh-target --package keld-update --lib --output "$RUNNER_TEMP/keld-tia-fresh-update"',
+    },
+    {
+      name: "KELD TIA Ubuntu channel reader parity",
+      condition:
+        "matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')",
+      command:
+        'python3 -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test channel_table_scan --output "$RUNNER_TEMP/keld-tia-fresh-channel-reader" --retain-log-evidence',
+    },
+  ];
+  for (const { name, condition, command } of cases) {
+    const f = fixture();
+    const steps = f.jobs.check!.steps;
+    const selected = step(f, "check", name);
+    expect(selected.if).toBe(condition);
+    expect(selected.shell).toBe("bash");
+    expect(selected.run).toBe(
+      ["set -euo pipefail", "unset GITHUB_OUTPUT", command, ""].join("\n"),
+    );
+    expect(steps.indexOf(selected)).toBeGreaterThan(
+      steps.findIndex((candidate) => candidate.name === "test"),
+    );
+    expect(() => check(f)).not.toThrow();
+    steps.splice(steps.indexOf(selected), 1);
+    expect(() => check(f)).toThrow("native check reviewed step inventory");
+  }
+});
+
 test("native jobs reject missing, duplicate or delayed reviewed Nextest installers", () => {
   for (const jobName of ["check", "windows-media"] as const) {
     for (const kind of ["missing", "duplicate", "delayed"] as const) {

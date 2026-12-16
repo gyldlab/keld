@@ -196,13 +196,14 @@ def prepare(root, directory, environment, package):
     actual = executor._package_inventory(raw, inspected, spec["omitted_binary"])
     if set(actual) - {package}:
         raise ValueError("native discovery returned an unexpected package")
+    native.write_json(dest / "decision.json", planner.hosted_decision(record, package, inspected))
     native.write_json(dest / "build-inputs.json",
                       build_inputs._observe_validated(root, raw, inspected, tracked=tracked))
     checked_route(root, directory, environment)
     native.write_json(dest / "prepared.json", {
         "artifacts": {
             **{name: native.digest(dest / name) for name in (
-                "invocation.json", "reporting.toml", "build-inputs.json")},
+                "invocation.json", "reporting.toml", "build-inputs.json", "decision.json")},
             "inventory.json": hashlib.sha256(inventory).hexdigest()},
         "discovery_seconds": elapsed, "prepared_at": time.monotonic()})
     # The shell passes this one quoted argument to the literal Nextest command.
@@ -250,7 +251,7 @@ def complete(root, directory, environment, package):
     dest = directory / package
     prepared = read(dest / "prepared.json")
     snapshots = {}
-    for name in ("invocation.json", "inventory.json", "reporting.toml", "build-inputs.json"):
+    for name in ("invocation.json", "inventory.json", "reporting.toml", "build-inputs.json", "decision.json"):
         snapshots[name] = (dest / name).read_bytes()
         if hashlib.sha256(snapshots[name]).hexdigest() != prepared["artifacts"][name]:
             raise ValueError("prepared evidence changed during native execution")
@@ -265,6 +266,17 @@ def complete(root, directory, environment, package):
     before = outcomes._inventory_json(snapshots["build-inputs.json"])
     junit = (dest / "junit.xml").read_bytes()
     raw, normalized, verified = outcomes.reconcile_details(inventory, junit, 0, allow_empty=True)
+    spec = executor.ordinary_invocation(package, record["platform"], hosted_ordinary=True)
+    if set(executor._package_inventory(raw, normalized, spec["omitted_binary"])) - {package}:
+        raise ValueError("native outcomes returned an unexpected package")
+    # The decision and its recorded digest are mutable during the native run.
+    # Recompute from the reconciled inventory, then require actual case identities.
+    decision = planner.hosted_decision(record, package, normalized)
+    if (native.json_record_digest(decision) != prepared["artifacts"]["decision.json"]
+            or decision["fresh"] != verified["passed"]
+            or decision["ignored"] != verified["ignored"]
+            or decision["deferred_suites"] != verified["undiscovered_suites"]):
+        raise ValueError("hosted decision differs from current inventory or outcomes")
     after = build_inputs._observe_validated(root, raw, normalized, tracked=tracked)
     if before != after:
         raise ValueError("observed binary/input bytes changed during native execution")

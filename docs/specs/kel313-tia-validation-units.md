@@ -3,7 +3,7 @@
 - Status: implementing
 - Tracker: KEL-313
 - Owner: Monish Khandelwal
-- Updated: 2026-12-05
+- Updated: 2026-12-16
 - Pin: 6906db678d3088c7bc8082dc596c54fde089f230
 
 ## 1. Goal & non-goals
@@ -169,8 +169,7 @@ No initial outcome receipt alone authorizes cross-commit reuse.
 
 The initial production change loads router metadata once without changing its selection.
 The planner is callable through `just ci-validation-plan`; it reports Rust Nextest units only.
-All initial family and reader ownership records remain unresolved.
-Their targets are diagnostic candidates; current package execution remains authoritative.
+Hosted execution and registry edits retain package scope.
 The existing router contract entry point runs the plan, receipt, and invocation tests on hosted CI.
 
 On a clean checkout, the operator supplies the actual base and tested commit:
@@ -357,7 +356,7 @@ grant no required-check authority. The explicit full-versus-target experiment al
 challenges the proposed ownership set against every observed direct reader of the changed files. A missing observed owner, unavailable compiler
 observation or inconsistent suite identity prevents a completed target comparison. This is a positive falsification check, not proof that
 transitive, external, generated or runtime readers are absent. The hosted loop and default executor retain the existing package scope, including
-when the planner describes reviewed targets. No production family is marked reviewed by the executor. Local package aggregation and target
+when the planner describes reviewed targets. The planner consumes the reviewed registry only when both guard inventories match. Local package aggregation and target
 qualification consume the same verified receipt digest and native documents, rather than re-reading them after reconciliation. The
 full-versus-routed experiment hashes the plan bytes it parses and still verifies that the retained plan did not change. These changes reduce
 repeated verification work, not required test coverage.
@@ -421,7 +420,8 @@ tracked descendant file, including additions and deletions, while excluding the 
 represented by a missing sentinel, so a later root/config creation invalidates the pin. The contract file `tools/ci-inputs.json` is excluded to
 avoid self-reference and is separately required to be byte-identical between the comparison base and tested commit. The executor compares the
 pinned digest against both trees, not only the current diff; a guard change merged in an earlier PR therefore still blocks precision until the
-ownership contract is reviewed and repinned. Any guard mismatch or unknown path retains the complete existing package route.
+ownership contract is reviewed and repinned. Leaf-only diffs select direct families and active readers. A sibling leaf still invalidates a selected
+family’s pin, even on simultaneous edits. Mixed and guard-only diffs check all matching guards. A selected guard mismatch or unknown path keeps package scope.
 
 The root `.gitignore` is a guard because candidate cleanliness uses checkout-owned ignore rules only; mutable `.git/info/exclude` and global
 excludes must not hide untracked source inputs.
@@ -453,19 +453,9 @@ The hosted ordinary CI job retains its complete existing package scope. Reviewed
 path until a separately approved trusted-base policy and authenticated evidence path exist. It grants no required-check authority and no
 result-reuse admission.
 
-Retained ordinary run 47691069179 (tested merge `ffd0c9e65ccc5251e82f96fb3fe431e239b339a7`,
-ordered base/source parents `9e0f5394fe53c1e1ff97481f073fa7fa762bb1d8` and
-`93cbc69531af842137bdc56dc6773dab0ceafff9`) reconciled original inventories in jobs
-146213723776 (Ubuntu), 146213723838 (Windows), 146213723864 (macOS): Core 221/230/267,
-Windows Update 309, Runtime ten, error_registry nine/OS, channel_table_scan sixteen/OS.
-Both reader targets had no ignored cases. All 27 channel-table and three error-registry
-required outcomes were present.
-
-Main `cc10bf659ab1958c11d8e868ce8b3f118f2f58d9`, run 49022896691, refreshes the 11 inventories
-and 30 required reader outcomes: Update 311, error_registry ten/OS, seven unchanged digests,
-all ignored identities unchanged. Run 49029423237 confirms 11 target pins and 30 reader outcomes
-on the rebased candidate. Guard pins bind the updated tree. Logs remain non-authorizing
-observations; ownership unresolved, hosted precision and reuse inactive.
+Historical runs 47691069179, 49022896691 and 49029423237 covered 30 reader obligations.
+For PR #1653 at `f9350fd1`, the council reviewed three families and two CLI readers.
+Run 49757457463 covered 27 active family and 36 reader obligations. Two Update cases remain ignored.
 
 ## 9. Perf impact
 

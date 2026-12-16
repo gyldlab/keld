@@ -547,16 +547,16 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
     failures, units, matched = [], [], []
     by_path = {path: family for family in families for path in family["paths"]}
     covered = [path for path in changed if path in by_path]
-    family_ids = set()
-    for family in families:
-        if any(path in family["paths"] for path in changed) or any(
-            path != authority
-            and path not in family["paths"]
-            and any(path == guard or path.startswith(guard + "/")
-                    for guard in family["guards"])
-            for path in changed
-        ):
-            family_ids.add(family["id"])
+    # A leaf can be inside another family's dependency root. Validate the
+    # families being selected, leaving their own full guard checks intact.
+    # Mixed and guard-only diffs still collect all guard matches.
+    family_ids = {by_path[path]["id"] for path in covered}
+    if len(covered) != len(changed):
+        for family in families:
+            if any(path != authority and path not in family["paths"]
+                   and any(path == guard or path.startswith(guard + "/") for guard in family["guards"])
+                   for path in changed):
+                family_ids.add(family["id"])
     reader_outputs = _active_reader_outputs(selected)
     # A removed candidate family still cannot silently drop a base-reviewed obligation.
     if family_ids or authority in changed:
@@ -840,6 +840,48 @@ def build_plan(root: Path, *, base: str, tested: str, event: str,
             "router_source": "existing-router" if _router is None else "internal-fixture",
             "preserved_router": dict(sorted(router.items())),
             "result_reuse": "unsupported"}
+
+
+def hosted_decision(record: dict, package: str, inspected: dict) -> dict:
+    """Partition a validated Nextest inventory before the hosted runner starts.
+
+    The current hosted route supplies no authenticated prior execution. Keep
+    every active case fresh. Ignored cases and separately routed GUI suites
+    must never be counted as either passed or reused here.
+    """
+    if (package not in record["packages"] or record["platform"] not in PLATFORMS
+            or record["candidate"]["dirty"] is not False
+            or record["required_check_authority"] is not False
+            or record["reuse"].get("admissible") is not False):
+        raise ValueError("unsupported hosted decision context")
+    fresh, ignored = inspected["selected"], inspected["ignored"]
+    identities = {(row["binary_id"], row["test_name"]) for row in fresh + ignored}
+    if (inspected["filtered"] or len(identities) != len(fresh) + len(ignored)
+            or len(identities) != inspected["discovered_count"]):
+        raise ValueError("hosted inventory is filtered, overlapping or incomplete")
+    deferred = inspected["undiscovered_suites"]
+    if deferred and (package != "keld-host" or record["platform"] != "macos-latest"
+                     or len(deferred) != 1):
+        raise ValueError("unexpected deferred hosted suite")
+    # The adapter validates the exact omitted binary against native metadata.
+    return {"schema": "keld.hosted-case-decision/v1", "candidate": record["candidate"],
+            "platform": record["platform"], "architecture": record["architecture"],
+            "origin": record["origin"], "package": package,
+            "fresh": fresh, "fresh_reason": "no-authenticated-prior-execution",
+            "reused": [], "ignored": ignored, "deferred_suites": deferred,
+            "required_check_authority": False}
+
+
+def local_target_plan(plan: dict, target: str, completed_origin: str | None) -> dict:
+    """Schedule just the local codec request. Never rewrite a package or hosted plan."""
+    if (target != "keld-ipc::echo_unicode" or plan["router_source"] != "existing-router"
+            or plan["mode"] != "packages" or not any(
+                unit["package"] == "keld-ipc" and "macos-latest" in unit["platforms"]
+                for unit in plan["units"])):
+        raise ValueError("unsupported local reuse request")
+    return {"candidate": plan["candidate"], "target": target, "required_check_authority": False,
+            "result_reuse": "reused" if completed_origin is not None else "fresh",
+            "pending_targets": [] if completed_origin is not None else [target]}
 
 
 def conservative_plan(plan: dict) -> dict:
