@@ -27,7 +27,7 @@ macOS arm64 keld-ipc echo_unicode cases. Keep all other cases and live checks fr
 
 import argparse
 import base64
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
@@ -688,11 +688,17 @@ def run_fresh_target(root: Path, package: str, test_target: str | None,
 
 
 def provider_timestamp(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value):
+    """Compare UTC seconds and fractional digits without rounding sub-microsecond timestamps."""
+    pattern = (r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+               r"(?:[.]([0-9]+))?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
+    match = re.fullmatch(pattern, value) if isinstance(value, str) else None
+    if not match:
         raise ValueError("invalid provider timing")
+    seconds, fraction, offset = match.groups()
     try:
-        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
-    except ValueError as error:
+        instant = datetime.fromisoformat(seconds + ("+00:00" if offset == "Z" else offset))
+        return instant.astimezone(timezone.utc), (fraction or "").rstrip("0")
+    except (ValueError, OverflowError) as error:
         raise ValueError("invalid provider timing") from error
 
 

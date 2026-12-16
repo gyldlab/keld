@@ -1266,6 +1266,20 @@ class HostedJobTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check(**change)
 
+    def test_provider_offsets_preserve_fractional_order(self):
+        parse = qualify.provider_timestamp
+        self.assertEqual(parse("2020-01-20T09:42:40.000-08:00"), parse("2020-01-20T17:42:40Z"))
+        self.assertEqual(parse("2020-01-21T00:12:40.1200+06:30"), parse("2020-01-20T17:42:40.12Z"))
+        self.assertLess(parse("2020-01-20T17:42:40.0000001Z"), parse("2020-01-20T09:42:40.0000002-08:00"))
+        for suffix in ("", ".Z", "+24:00", "+00:60", ".001", "Zjunk"):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "provider timing"):
+                parse("2020-01-20T17:42:40" + suffix)
+        self.job.update(started_at="2026-12-16T09:45:11.000-08:00")
+        self.check()
+        self.job.update(started_at="2026-12-16T09:45:10.9999999-08:00")
+        with self.assertRaisesRegex(ValueError, "provider timing"):
+            self.check()
+
     def test_reject_inherited_job_even_with_matching_attempt_labels(self):
         for start in ("2026-12-16T17:34:48Z", "2026-12-16T17:55:01Z", None, "bad", "2026-12-16"):
             with self.subTest(start=start), mock.patch.dict(self.job, started_at=start):
