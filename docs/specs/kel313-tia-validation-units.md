@@ -169,8 +169,9 @@ No initial outcome receipt alone authorizes cross-commit reuse.
 
 The initial production change loads router metadata once without changing its selection.
 The planner is callable through `just ci-validation-plan`; it reports Rust Nextest units only.
-All initial family and reader ownership records remain unresolved.
-Their targets are diagnostic candidates; current package execution remains authoritative.
+The initial implementation left all four ownership records unresolved.
+The delegated review in PR #1653 covers the three whole-file families and the shared reader set.
+The hosted route retains package execution. Registry changes themselves require package fallback.
 The existing router contract entry point runs the plan, receipt, and invocation tests on hosted CI.
 
 On a clean checkout, the operator supplies the actual base and tested commit:
@@ -357,7 +358,7 @@ grant no required-check authority. The explicit full-versus-target experiment al
 challenges the proposed ownership set against every observed direct reader of the changed files. A missing observed owner, unavailable compiler
 observation or inconsistent suite identity prevents a completed target comparison. This is a positive falsification check, not proof that
 transitive, external, generated or runtime readers are absent. The hosted loop and default executor retain the existing package scope, including
-when the planner describes reviewed targets. No production family is marked reviewed by the executor. Local package aggregation and target
+when the planner describes reviewed targets. The planner consumes the reviewed registry only when both guard inventories match. Local package aggregation and target
 qualification consume the same verified receipt digest and native documents, rather than re-reading them after reconciliation. The
 full-versus-routed experiment hashes the plan bytes it parses and still verifies that the retained plan did not change. These changes reduce
 repeated verification work, not required test coverage.
@@ -465,7 +466,12 @@ Main `cc10bf659ab1958c11d8e868ce8b3f118f2f58d9`, run 49022896691, refreshes the 
 and 30 required reader outcomes: Update 311, error_registry ten/OS, seven unchanged digests,
 all ignored identities unchanged. Run 49029423237 confirms 11 target pins and 30 reader outcomes
 on the rebased candidate. Guard pins bind the updated tree. Logs remain non-authorizing
-observations; ownership unresolved, hosted precision and reuse inactive.
+observations. Ownership was unresolved at that checkpoint.
+
+At source f9350fd1c1f4e8066769ae14fbf7bc670b0c54ee the council reviewed Core handover, Windows Update LPAC,
+macOS Runtime witness and both CLI reader targets. Run 49757457463 exercised 27 active family obligations
+and 36 reader obligations across the three platforms. The two ignored Update cases stay ignored.
+These observations describe that run only. No hosted reuse or job reduction follows from this decision.
 
 ## 9. Perf impact
 

@@ -1111,7 +1111,13 @@ class PurePlanTests(unittest.TestCase):
             "electron_emitter_is_scanned_without_a_rust_shadow",
             "scanned_source_codes_match_registry",
         ]
-        self.assertEqual(reader["ownership"]["status"], "unresolved")
+        self.assertEqual(reader["ownership"]["status"], "reviewed")
+        self.assertEqual({family["id"]: family["ownership"]["status"]
+                          for family in contract["families"]}, {
+            "core-handover-quit-deadline": "reviewed",
+            "update-lpac-test-helper": "reviewed",
+            "runtime-macos-witness": "reviewed",
+        })
         self.assertEqual(error_registry["required_test_cases"], {
             platform: expected for platform in plan.PLATFORMS
         })
