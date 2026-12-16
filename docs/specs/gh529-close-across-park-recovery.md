@@ -1,7 +1,11 @@
 # Spec: Window close across a parked or recovered app role
-Status: draft
-Linear: GH-529 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+- Status: draft
+- Tracker: GH-529
+- Owner: @0monish
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Program reference: GH-517. Approval is pending.
 Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
@@ -29,49 +33,73 @@ recovery. Its product acceptance is not established by this draft.
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Each binary criterion becomes a test. Run alternative negative faults independently.
 
-Given Bun is parked, when the native close button is used, then the same window remains open and its single close event is
-delivered in existing transport sequence after unpark.
+### AC-1: Deliver one ordered close after unpark
 
-Independent negative control: Drop the close event while the facade thread is parked.
+- **Given:** Bun is parked.
+- **When:** The native close button is used.
+- **Then:** The same window remains open and its single close event is delivered in existing transport sequence after
+  unpark.
+- **Negative control:**
+  - **Single fault:** Drop the close event while the facade thread is parked.
+  - **At-risk precondition:** Exercise native close while Bun is parked and observe the same window through unpark.
+  - **Expected RED:** The expected single close event is missing after unpark.
 
-### AC2
+### AC-2: Keep one pending request and one diagnostic
 
-Given one unanswered close request, when the user repeats native close, then the request is not duplicated and one bounded
-diagnostic is emitted for that pending attempt.
+- **Given:** One unanswered close request.
+- **When:** The user repeats native close.
+- **Then:** The request is not duplicated and one bounded diagnostic is emitted for that pending attempt.
+- **Negative control:**
+  - **Single fault:** Emit a diagnostic or enqueue a new request on every repeated click.
+  - **At-risk precondition:** Repeat native close at least twice while the same request stays unanswered. Exercise each fault separately.
+  - **Expected RED:** The repeat creates another request or more than one diagnostic for the pending attempt.
 
-Independent negative control: Emit a diagnostic or enqueue a new request on every repeated click.
+### AC-3: Cancel pending close on recoverable role loss
 
-### AC3
+- **Given:** Recoverable role loss with a pending close.
+- **When:** Retirement runs.
+- **Then:** That request has one terminal cancellation disposition, the same native window survives and the successor
+  receives no old CloseRequested.
+- **Negative control:**
+  - **Single fault:** Replay the request into the new role or destroy the window on recoverable loss.
+  - **At-risk precondition:** Retire the recoverable role with a pending request and observe its successor and the original native window. Exercise each fault separately.
+  - **Expected RED:** The successor receives the old request or the original native window does not survive.
 
-Given recoverable role loss with a pending close, when retirement runs, then that request has one terminal cancellation
-disposition, the same native window survives and the successor receives no old CloseRequested.
+### AC-4: Keep old replies from settling a successor request
 
-Independent negative control: Replay the request into the new role or destroy the window on recoverable loss.
+- **Given:** An old reply arrives after retirement.
+- **When:** The new role is authenticated.
+- **Then:** The old reply cannot close or veto a new request.
+- **Negative control:**
+  - **Single fault:** Compare only window identity and omit role/request correlation.
+  - **At-risk precondition:** Observe a new pending close on the same window after the new role is authenticated. Use the earlier reply as the negative input.
+  - **Expected RED:** The old reply closes or vetoes the new request.
 
-### AC4
+### AC-5: Distinguish caller timeout from native retirement
 
-Given an old reply arrives after retirement, when the new role is authenticated, then the old reply cannot close or veto a new
-request.
+- **Given:** Native work has not returned.
+- **When:** The caller deadline expires.
+- **Then:** Its local request terminates once but recovery does not claim native quiescence or provision a successor
+  early.
+- **Negative control:**
+  - **Single fault:** Use local timeout as proof the old native call and handles are gone.
+  - **At-risk precondition:** Observe the caller deadline while original native work is still pending.
+  - **Expected RED:** Recovery treats caller timeout as proof of native quiescence, or provisions a successor before actual native retirement.
 
-Independent negative control: Compare only window identity and omit role/request correlation.
+### AC-6: Release window and request on fatal termination
 
-### AC5
-
-Given native work has not returned, when the caller deadline expires, then its local request terminates once but recovery does not
-claim native quiescence or provision a successor early.
-
-Independent negative control: Use local timeout as proof the old native call and handles are gone.
-
-### AC6
-
-Given fatal session termination rather than recoverable loss, when cleanup runs, then the existing terminal owner releases the
-window and request once without applying the recoverable keep-window rule.
-
-Independent negative control: Keep windows alive after the session has selected fatal termination.
+- **Given:** Fatal session termination rather than recoverable loss.
+- **When:** Cleanup runs.
+- **Then:** The existing terminal owner releases the window and request once without applying the recoverable
+  keep-window rule.
+- **Negative control:**
+  - **Single fault:** Keep windows alive after the session has selected fatal termination.
+  - **At-risk precondition:** Observe fatal cleanup with a pending request and its live native window.
+  - **Expected RED:** The original window survives fatal cleanup.
 
 ## 4. Design
 
@@ -119,26 +147,36 @@ shorten timeout policy, add force-close semantics or bypass native retirement.
 This publication changes only `docs/specs/gh529-close-across-park-recovery.md` and grouped-PR/issue metadata. Shared policies,
 architecture, generated schemas, code and unrelated work remain with their existing owners.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+The tasks are ordered and independently reviewable.
+
+### T-1: Reconcile the three owning contracts
+
+- **Blocked by:** none
 
 - [ ] Reconcile the approved GH531/GH527/KEL143 current contracts and add pending-close disposition tests.
 
-### T2
+### T-2: Deliver ordered Close across park
+
+- **Blocked by:** T-1
 
 - [ ] Implement ordered close delivery across park plus repeated-request diagnostic suppression in the existing owners.
 
-### T3
+### T-3: Handle role loss and stale replies through the current owners
+
+- **Blocked by:** T-2
 
 - [ ] Implement generation retirement/stale-reply refusal while retaining the same window, with fatal-versus-recoverable controls.
 
-### T4
+### T-4: Qualify real blocking-call and recovery cases
+
+- **Blocked by:** T-3
 
 - [ ] Run real blocking-call and recovery fixtures, recording window identity, link generation, pending outcome and actual native
 retirement.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-529;
 preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
@@ -168,7 +206,9 @@ backlog pressure; no claim that blocked OS work becomes preemptible.
 
 No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following questions block implementation.
 
 1. Approve the exact terminal disposition mapping against current GH531/GH527 records.
 2. Confirm the qualified KEL143 implementation and same-window acceptance source before enabling this integration.
