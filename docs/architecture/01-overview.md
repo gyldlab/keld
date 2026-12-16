@@ -32,8 +32,8 @@ Three principal classes, with host-minted instances inside each class:
    echo/lifecycle link, native window and ordered Quit cleanup. The shipping
    `keld dev` launcher stages the app, passes through host output and holds
    the host process handle and private stdin-v1 liveness writer. On Windows
-   it also owns the outer attempt Job, pins launch directories through startup
-   and releases the cleanup sentinel after host exit
+   it also owns the outer attempt Job, holds the launch directory pins until it
+   sends the Host start token, and releases the cleanup sentinel after host exit
    (`crates/keld-cli/src/dev.rs`: `run_dev_host`, `finish_windows_dev_host`;
    `crates/keld-cli/src/boot.rs`: `DevBootStage`). KEL-75 T1b/T2 adds Unix
    authenticated role generations: the host binds an accepted link to a

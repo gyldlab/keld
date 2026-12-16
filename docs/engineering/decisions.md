@@ -566,10 +566,10 @@ does not operate.
 
 **Specified vs shipped.** Architecture 07 §4 lists a larger destination toolset
 (`keld_scaffold_app`, migrate analyze, dev inspect/trace, logs, build errors).
-Architecture 07 §8 puts “MCP server v1 (docs/doctor/permissions **+** dev
-inspect/trace)” in an AX Phase 2 that is **not** the same numbering as Linear
-Phase 2 (see [`linear-roadmap-mapping.md`](./linear-roadmap-mapping.md)). What runs
-today is the three-tool stdio slice.
+The three-tool stdio MCP v1 (docs/doctor/permissions) is the AX Phase 2
+slice. Dev inspect/trace remain follow-ups once the dev-mode channel exists.
+AX Phase 2 is **not** Linear Phase 2 (see
+[`linear-roadmap-mapping.md`](./linear-roadmap-mapping.md)).
 
 ### `$VARS`
 

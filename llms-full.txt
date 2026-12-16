@@ -1073,8 +1073,8 @@ Three principal classes, with host-minted instances inside each class:
    echo/lifecycle link, native window and ordered Quit cleanup. The shipping
    `keld dev` launcher stages the app, passes through host output and holds
    the host process handle and private stdin-v1 liveness writer. On Windows
-   it also owns the outer attempt Job, pins launch directories through startup
-   and releases the cleanup sentinel after host exit
+   it also owns the outer attempt Job, holds the launch directory pins until it
+   sends the Host start token, and releases the cleanup sentinel after host exit
    (`crates/keld-cli/src/dev.rs`: `run_dev_host`, `finish_windows_dev_host`;
    `crates/keld-cli/src/boot.rs`: `DevBootStage`). KEL-75 T1b/T2 adds Unix
    authenticated role generations: the host binds an accepted link to a
@@ -5099,10 +5099,10 @@ does not operate.
 
 **Specified vs shipped.** Architecture 07 §4 lists a larger destination toolset
 (`keld_scaffold_app`, migrate analyze, dev inspect/trace, logs, build errors).
-Architecture 07 §8 puts “MCP server v1 (docs/doctor/permissions **+** dev
-inspect/trace)” in an AX Phase 2 that is **not** the same numbering as Linear
-Phase 2 (see [`linear-roadmap-mapping.md`](./linear-roadmap-mapping.md)). What runs
-today is the three-tool stdio slice.
+The three-tool stdio MCP v1 (docs/doctor/permissions) is the AX Phase 2
+slice. Dev inspect/trace remain follow-ups once the dev-mode channel exists.
+AX Phase 2 is **not** Linear Phase 2 (see
+[`linear-roadmap-mapping.md`](./linear-roadmap-mapping.md)).
 
 ### `$VARS`
 
