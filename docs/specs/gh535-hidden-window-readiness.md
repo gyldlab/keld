@@ -25,6 +25,7 @@ Non-goals: Windows/Linux hidden painting, performance first-paint claims and unq
 - [Engine rules](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/AGENTS.md).
 - [Electron ready-to-show contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/browser-window.md).
 - [Hidden paint decision owner](https://github.com/gyldlab/keld/issues/394).
+- [GH533 conformance cell owner](https://github.com/gyldlab/keld/issues/533#issuecomment-6026125554).
 - [Implementation owner](https://github.com/gyldlab/keld/issues/535).
 
 Verified baseline: Pinned Electron docs say ready-to-show never fires when paintWhenInitiallyHidden is false. The issue's
@@ -48,13 +49,15 @@ boundary and approves none of those changes.
 
 ### AC-2: Disabled hidden painting suppresses readiness
 
-- **Given:** The window is configured with paintWhenInitiallyHidden:false.
-- **When:** A hidden page finishes loading.
-- **Then:** Ready-to-show is not emitted.
+- **Given:** The window starts hidden with paintWhenInitiallyHidden:false. Attach a counting listener before navigation.
+- **When:** Finish the hidden load. Explicitly show the same window, process the later source and navigation checkpoints, and
+  then destroy the window.
+- **Then:** The lifetime ready-to-show count is zero, including after explicit show and later navigation.
 - **Negative control:**
-  - **Single fault:** Emit readiness unconditionally from load-finished.
-  - **At-risk precondition:** The hidden page finishes loading with hidden painting disabled.
-  - **Expected RED:** The check fails if ready-to-show is emitted.
+  - **Single fault:** Emit readiness unconditionally from load-finished. In a separate trial, emit it only after explicit show.
+  - **At-risk precondition:** A persistent listener observes the same window from before load through destruction. The fixture
+    observes the relevant checkpoints rather than ending at load-finished.
+  - **Expected RED:** The listener sees any ready-to-show event.
 
 ### AC-3: First qualified readiness and no duplicate
 
@@ -124,9 +127,12 @@ bridge capability or user-grant policy is widened to manufacture the event.
 
 ### 4.5 Migration and evidence
 
-Add only the chosen source and its consumer together. Keep runtime cells unknown or divergent until native hidden-window evidence
-exists. Record the correction to the older unconditional issue text in the implementing handoff; do not silently rewrite
-historical observation.
+Add only the chosen source and its consumer together. Use GH533's existing readiness and show/hide cells. The runner checks their
+expected statuses. A cited, mapped cell pending this implementation keeps expected `fail` and its F02-T9 implementing key.
+Its mapped test asserts today's behavior and passes. Use `unknown` for uncited, observed-only or unrun coverage without a mapped
+pending expectation. Record a qualified load-finished fallback as a timing divergence, not first-paint parity.
+
+Record the correction to the older unconditional issue text in the implementing handoff. Do not rewrite historical observations.
 
 ### 4.6 Evidence and implementation admission
 
@@ -149,7 +155,8 @@ Ordered, each independently reviewable.
 ### T-1: Resolve and qualify the readiness source
 
 - **Blocked by:** none
-- [ ] Resolve GH394 with exact source/OS qualification and approve the conditional readiness contract.
+- [ ] Resolve GH394 with exact source/OS qualification and approve the conditional readiness contract. Confirm GH533 supplies
+  the readiness and show/hide cells and their runner assertions before their implementation tasks start.
 
 ### T-2: Hidden native construction and observed visibility
 
@@ -180,6 +187,12 @@ mandatory for a hidden-paint claim.
 Attach a persistent counting listener before driving the qualified source. Keep the test window hidden and retain the count
 across navigation. Verify one event from the first valid observation. After navigation, drive the qualified source for a fresh
 valid observation for the current document of the same window. Verify the count remains one after that observation is processed.
+
+For AC-2, keep the counting listener attached through load, explicit show, processed later checkpoints and destruction. Compare
+with AC-3's enabled control. Use completion barriers, not a fixed observation sleep.
+
+Check the GH533 cells through the existing runner. In separate trials, remove the pending cell's implementing key or relabel a
+cited, mapped pending cell as unknown. Each trial fails the status or owner check.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status

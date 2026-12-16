@@ -25,6 +25,8 @@ retain explicit divergence rows until qualified.
 - [Native managed windows](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/wkwebview/managed_windows.rs).
 - [Engine snapshots](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/engine.rs).
 - [Electron constructor options](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/structures/base-window-options.md).
+- Electron v44.4.5 methods: [setAlwaysOnTop](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/base-window.md#L952) and
+  [setTitleBarOverlay](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/base-window.md#L1557).
 - [Chrome owner issue](https://github.com/gyldlab/keld/issues/456).
 
 Verified baseline: Main's facade currently diagnoses backgroundColor/icon as accepted without application. The engine already has
@@ -40,21 +42,27 @@ boundary and approves none of those changes.
 
 - **Given:** The constructor requests hiddenInset as titleBarStyle and sets a trafficLightPosition.
 - **When:** A native window is built.
-- **Then:** Introspection reports full-size content, hidden title visibility and the requested close-button origin in the approved coordinate space.
+- **Then:** Native introspection confirms full-size content, hidden title visibility and the requested close-button origin in the
+  approved coordinate space. The native titlebar is transparent. This does not require whole-window transparency.
 - **Negative control:**
-  - **Single fault:** Populate readback from the constructor options while removing the native style change.
-  - **At-risk precondition:** The requested layout and close-button position can be distinguished from the native defaults.
-  - **Expected RED:** Native introspection fails to confirm the requested layout or close-button position.
+  - **Single fault:** Populate readback from the constructor options while removing the native style change. In a separate
+    trial, leave the titlebar opaque while retaining the other requested native changes.
+  - **At-risk precondition:** Native observations distinguish the requested layout, button position and titlebar transparency from
+    the unapplied values. The transparency trial applies the other requested values.
+  - **Expected RED:** Native introspection contradicts the constructor echo, or it shows an opaque titlebar in the separate trial.
 
 ### AC-2: Pre-frame background color
 
 - **Given:** The constructor requests backgroundColor.
 - **When:** The window is constructed.
-- **Then:** Both native window and webview backgrounds are applied before the first visible frame and read back from their actual owners.
+- **Then:** Both native owners apply the requested background before the first paint, even if the window paints while hidden.
+  Read back the native window and webview backgrounds before that paint.
 - **Negative control:**
-  - **Single fault:** Apply color only after navigation finish or, in a separate trial, only to a JS mirror.
-  - **At-risk precondition:** A non-default color is requested. The first visible frame and each actual owner can be observed.
-  - **Expected RED:** At least one owner or the first visible frame shows the requested color was not applied in time.
+  - **Single fault:** Delay one owner's update until after first paint. In the hidden trial, apply it before explicit show.
+    In a separate trial, apply the color only to a JS mirror.
+  - **At-risk precondition:** Request a non-default color and observe first paint independently of visibility. Read back each
+    native owner's value. In the hidden trial, keep the window hidden through the first paint.
+  - **Expected RED:** At least one native owner fails to report the requested color before first paint.
 
 ### AC-3: False capability options
 
@@ -88,13 +96,17 @@ boundary and approves none of those changes.
 
 ### AC-6: Per-option platform evidence
 
-- **Given:** The platform matrix.
-- **When:** Evidence is published.
-- **Then:** Each option has its own cited row; transparent remains unsupported and unqualified Windows/Linux overlays remain unknown.
+- **Given:** The platform matrix and the required KEL-74 option cells.
+- **When:** The runner checks the cells and evidence is published.
+- **Then:** Each listed option and method has its own cell, with a pinned Electron v44.4.5 statement and an expected status.
+  The runner asserts each cell's status. Vibrancy and visualEffectState remain divergent until qualified. Transparent remains
+  unsupported. The Windows and Linux rows for titleBarOverlay and setTitleBarOverlay remain unknown and cite F02-A6.
 - **Negative control:**
-  - **Single fault:** Mark titleBarOverlay pass from a macOS screenshot or, in a separate trial, a constructor echo.
-  - **At-risk precondition:** A titleBarOverlay row has only a macOS screenshot or constructor echo as evidence.
-  - **Expected RED:** The acceptance check fails if the row records a pass without qualifying evidence for that option and platform.
+  - **Single fault:** Remove one required option's status assertion. In separate trials, mark titleBarOverlay pass from a macOS
+    screenshot or from a constructor echo.
+  - **At-risk precondition:** The expected option inventory is independent of the assertions. The overlay trial has no qualifying
+    evidence for that option and platform.
+  - **Expected RED:** The coverage check detects the missing assertion. The overlay check rejects the unsupported pass.
 
 ## 4. Design
 
@@ -106,8 +118,8 @@ existing failed-build outcome and releases partial native resources.
 
 ### 4.2 Concrete mapping proposal
 
-Use public native style/full-size-content/title visibility/background/window-level/capability controls, with availability pinned
-in the implementing source. hidden and hiddenInset are separate observable layouts; frame:false does not imply transparency.
+Use public native style/full-size-content/titlebar transparency/title visibility/background/window-level/capability controls.
+Pin API availability in the implementing source. hidden and hiddenInset are separate observable layouts; frame:false does not imply transparency.
 trafficLightPosition uses a documented logical-point content coordinate convention and requires scale/inset roundtrip fixtures.
 
 ### 4.3 Coupled capability behavior
@@ -149,8 +161,8 @@ Ordered, each independently reviewable.
 ### T-1: Pending conformance rows and decisions
 
 - **Blocked by:** none
-- [ ] Create per-option pending conformance rows from pinned Electron options and approve conflict/coordinate/skipTaskbar
-  behavior.
+- [ ] Before native implementation, create the KEL-74 cells with pinned Electron statements and declared expected statuses.
+  Use the existing runner to assert each status. Approve conflict, coordinate and skipTaskbar behavior separately.
 
 ### T-2: Native constructor slice
 
@@ -175,6 +187,10 @@ preserve pending-fail/unknown status until the actual implementing commit passes
 Use native introspection plus a real interaction where a style flag alone is insufficient. Cover 1x/2x scale,
 hidden/hiddenInset/frameless combinations and cleanup on each failed build stage. Screenshots supplement but do not replace native
 property and lifetime receipts.
+
+For AC-2, compare each owner's readback with a qualified first-paint observation. Neither navigation finish nor show proves
+paint. Use the hidden arm only when GH394 and GH535 supply a qualified hidden-paint witness. Keep that evidence unqualified
+if they establish only a readiness proxy. Visible-window evidence does not cover the hidden arm.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status

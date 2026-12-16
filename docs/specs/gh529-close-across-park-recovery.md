@@ -39,14 +39,18 @@ Each binary criterion becomes a test. Run alternative negative faults independen
 
 ### AC-1: Deliver one ordered close after unpark
 
-- **Given:** Bun is parked.
-- **When:** The native close button is used.
-- **Then:** The same window remains open and its single close event is delivered in existing transport sequence after
-  unpark.
+- **Given:** Bun is parked, with a listener for one distinguishable state fact and a close listener on the same window.
+- **When:** The host queues that fact, then queues one request from the native close button while Bun is still parked.
+- **Then:** The same native window stays open through delivery of the close event while the listener's decision is pending.
+  After the caller finishes its synchronous continuation, the listeners observe the fact once and then the close once on that
+  window. Neither listener runs earlier.
 - **Negative control:**
-  - **Single fault:** Drop the close event while the facade thread is parked.
-  - **At-risk precondition:** Exercise native close while Bun is parked and observe the same window through unpark.
-  - **Expected RED:** The expected single close event is missing after unpark.
+  - **Single fault:** Drop the queued close. In separate trials, dispatch the close before the fact or destroy the native
+    window after unpark but before close delivery.
+  - **At-risk precondition:** The host queues both records before the blocking call returns. Observe both listeners through
+    the continuation and dispatch. Observe the original native window before the listener decides.
+  - **Expected RED:** The window no longer stays open through close delivery, or the listeners do not observe the fact and
+    close once in that order after the continuation.
 
 ### AC-2: Keep one pending request and one diagnostic
 
@@ -184,6 +188,10 @@ preserve pending-fail/unknown status until the actual implementing commit passes
 Use explicit park/unpark/native-return barriers. A local cancellation receipt and native completion are separate assertions.
 Exercise close-before-park, during-park, after-unpark and retirement races, then one new close after successor admission. Reuse
 existing deadline fixtures instead of inventing timing sleeps.
+
+For AC-1, use GH527's continuation and listener dispatch barriers. Record the one fact listener and the one close listener.
+Observe the original native window from park through close-listener entry, before the listener decides. A callback alone
+does not prove that the native window stays open. Do not count the earlier state applier's update as listener delivery.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
