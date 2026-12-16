@@ -9348,7 +9348,7 @@ fn read_primary_frames(
                 }
                 #[cfg(target_os = "macos")]
                 if entry.id() == keld_ipc::channel_table::COMPAT_CONTROL.id() {
-                    return GuardedCallAdmission::Admit;
+                    return handle.compat_call_admission(caller, corr);
                 }
                 #[cfg(target_os = "macos")]
                 if entry.id() == keld_ipc::channel_table::DIALOG.id() {

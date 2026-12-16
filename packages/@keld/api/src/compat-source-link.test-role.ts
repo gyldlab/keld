@@ -3,6 +3,41 @@ import assert from "node:assert/strict";
 import { LifecycleLink } from "./link.ts";
 
 const outcome = process.argv[2];
+async function checkDeliveryTerminals(link: LifecycleLink): Promise<void> {
+  const send = (value: number) => {
+    const request = {
+      variant: "DeliverToOriginalDocument" as const,
+      webview: 1,
+      navigation: 2,
+      topic: "result",
+      payload: Uint8Array.of(value),
+    };
+    const sent = link.callCompat(request, () => true);
+    // A later mutation cannot change which operation owns this terminal.
+    if (value === 2)
+      Object.assign(request, { variant: "DeliverToCurrentMain" });
+    return sent;
+  };
+  // NoListener, Stale, Refused and both retirement certainties are not ACKs.
+  const expected = [
+    ["KELD-COMPAT-103", "NoListener"],
+    ["KELD-COMPAT-103", "Stale"],
+    ["KELD-COMPAT-101", "Refused"],
+    ["KELD-CORE-043", "NotDispatched"],
+    ["KELD-CORE-043", "OutcomeUnknown"],
+  ] as const;
+  for (const [index, [code, detail]] of expected.entries()) {
+    await assert.rejects(send(index + 1), {
+      code,
+      message: new RegExp(`^(?!.*private-text).*${detail}`),
+    });
+  }
+  await assert.rejects(send(6), { code: "KELD-IPC-005" });
+  assert.deepEqual(await send(7), {
+    variant: "Deliver",
+    disposition: { variant: "Consumed" },
+  });
+}
 let connected: LifecycleLink | undefined;
 let complete!: () => void;
 let fail!: (error: unknown) => void;
@@ -17,6 +52,10 @@ const session = await LifecycleLink.connect(process.env.KELD_APP_LINK!, {
   onReady() {
     try {
       assert(connected);
+      if (outcome === "terminals") {
+        void checkDeliveryTerminals(connected).then(complete, fail);
+        return;
+      }
       // Capture directly in Ready: all ordered replay facts must already apply.
       connected
         .sendToCurrentWindow(

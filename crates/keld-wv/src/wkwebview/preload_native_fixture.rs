@@ -19,6 +19,8 @@ use tao::event_loop::ControlFlow;
 use tao::platform::run_return::EventLoopExtRunReturn;
 use wry::WebViewExtMacOS;
 
+mod send_refusal;
+
 fn failure(detail: impl Into<String>) -> WvError {
     WvError::EventLoop(format!("preload native fixture: {}", detail.into()))
 }
@@ -108,6 +110,7 @@ pub(super) fn run(source: &Arc<AdmittedWebAppSource>, case: &str) -> Result<Valu
         "preload-origin"
             | "preload-preflight-facts"
             | "preload-postbind-burst"
+            | "preload-send-refusal-recovery"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -392,6 +395,9 @@ impl<'a> PreloadFixture<'a> {
         let Some(id) = self.selected else {
             return Ok(());
         };
+        if self.case == "preload-send-refusal-recovery" && !self.release_full_receiver(id)? {
+            return Ok(());
+        }
         self.consume_renderer_requests(id)?;
         if self.ending.terminal {
             return Ok(());
@@ -400,6 +406,7 @@ impl<'a> PreloadFixture<'a> {
             "preload-attempt-hook-denied" | "preload-attempt-hook-reentrant" => {}
             "preload-control-error" => self.advance_control(id)?,
             "preload-preflight-facts" => self.advance_preflight(id)?,
+            "preload-send-refusal-recovery" => self.advance_send_refusal(id)?,
             "preload-postbind-burst"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
@@ -434,13 +441,7 @@ impl<'a> PreloadFixture<'a> {
                 }
             }
             Event::UserEvent(WkUserEvent::RendererCustody) => {
-                for (id, bridge) in &self.platform.bridges {
-                    if let Some(view) = self.platform.views.get(id) {
-                        bridge.service_original_calls(&view.webview.webview())?;
-                    } else {
-                        bridge.flush_controls();
-                    }
-                }
+                self.service_bridges()?;
             }
             Event::UserEvent(WkUserEvent::PreloadFixtureSnapshot {
                 view,
@@ -597,6 +598,25 @@ impl<'a> PreloadFixture<'a> {
                 return Err(failure("foreign native request view"));
             }
             match request.operation() {
+                RendererBridgeOperation::Preflight { .. }
+                    if self.case == "preload-send-refusal-recovery" =>
+                {
+                    if self.accept_request_preflight(id, request)? {
+                        // The original preflight occupies the single slot until
+                        // the actual WebKit call and its terminal have finished.
+                        return Ok(());
+                    }
+                }
+                RendererBridgeOperation::Send { .. }
+                    if self.case == "preload-send-refusal-recovery" =>
+                {
+                    self.accept_followup(id, &request)?;
+                }
+                RendererBridgeOperation::PreflightAborted
+                    if self.case == "preload-send-refusal-recovery" =>
+                {
+                    self.observe_aborted_preflight(id, &request)?;
+                }
                 RendererBridgeOperation::Preflight { channel }
                     if self.case == "preload-preflight-facts" =>
                 {
@@ -669,12 +689,16 @@ impl<'a> PreloadFixture<'a> {
                 }
             }
             // Real removal from this one bounded test receiver supplies capacity.
-            for (id, bridge) in &self.platform.bridges {
-                if let Some(view) = self.platform.views.get(id) {
-                    bridge.service_original_calls(&view.webview.webview())?;
-                } else {
-                    bridge.flush_controls();
-                }
+            self.service_bridges()?;
+        }
+        Ok(())
+    }
+    fn service_bridges(&self) -> Result<(), WvError> {
+        for (id, bridge) in &self.platform.bridges {
+            if let Some(view) = self.platform.views.get(id) {
+                bridge.service_original_calls(&view.webview.webview())?;
+            } else {
+                bridge.flush_controls();
             }
         }
         Ok(())
@@ -1222,6 +1246,10 @@ impl<'a> PreloadFixture<'a> {
         Ok(())
     }
     fn observe_burst_page(&mut self, id: WebviewId) -> Result<(), WvError> {
+        self.snapshot_burst_page(id)?;
+        self.check_burst_page(id)
+    }
+    fn snapshot_burst_page(&mut self, id: WebviewId) -> Result<(), WvError> {
         if !self.page.inflight && self.page.value.is_none() {
             self.page.inflight = true;
             let wake = self.proxy.clone();
@@ -1245,6 +1273,9 @@ impl<'a> PreloadFixture<'a> {
                 )
                 .map_err(|error| failure(error.to_string()))?;
         }
+        Ok(())
+    }
+    fn check_burst_page(&mut self, id: WebviewId) -> Result<(), WvError> {
         if let Some(page) = self.page.value.take() {
             let refused = matches!(
                 self.case,

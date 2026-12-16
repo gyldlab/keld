@@ -157,6 +157,14 @@ impl CompatLedger {
         self.data[direction.index()].is_some()
     }
 
+    fn pending_delivery(&self, caller: &PrimaryCallerContext, correlation: CorrelationId) -> bool {
+        self.data[Direction::MainToRenderer.index()]
+            .as_ref()
+            .is_some_and(|charge| {
+                charge.owned_by(caller) && charge.pending_reply == Some(correlation)
+            })
+    }
+
     /// The real `WorkerLink` must have advanced `R_BYTES` and `R_RECS` first.
     /// True only for the first receipt for this retained charge.
     fn consumer_released(
@@ -399,6 +407,52 @@ impl CompatSession {
         }
         Ok(())
     }
+    // Under the transition, current-generation and ledger locks. The primary
+    // reader can reach this cut after both receipts but before the native
+    // dispatcher reacquires current. Only one of them may settle this key.
+    fn write_completed_native_event(
+        &mut self,
+        active: &mut ActivePrimaryGeneration,
+        caller: &PrimaryCallerContext,
+        key: NativeRouteKey,
+        failed: &mut Option<u32>,
+    ) -> Result<(), HostAppError> {
+        let Some(charge) = &mut self.ledger.data[Direction::MainToRenderer.index()] else {
+            return Ok(());
+        };
+        if charge.key != key
+            || !charge.owned_by(caller)
+            || !charge.consumer_done
+            || !charge.native_done
+        {
+            return Ok(());
+        }
+        let Some(correlation) = charge.pending_reply else {
+            return Ok(());
+        };
+        let Some(disposition) = charge.terminal.clone() else {
+            return Ok(());
+        };
+        let payload = compat_control::encode_response(&CompatControlResponse::Deliver {
+            disposition: terminal(disposition),
+        })
+        .map_err(|source| app_ipc("compat response", &source))?;
+        match write_response_frame(active, correlation, &payload) {
+            Ok(()) => {
+                charge.pending_reply = None;
+                self.release_completed_native_event(key)
+            }
+            Err(source) => {
+                if matches!(source, IpcError::Io(_) | IpcError::Timeout) {
+                    // A partially written terminal must never be retried by retirement.
+                    charge.pending_reply = None;
+                    *failed = Some(active.attempt);
+                }
+                Err(app_ipc("compat response writer", &source))
+            }
+        }
+    }
+
     fn subscribed_to(&self, caller: &PrimaryCallerContext) -> bool {
         caller.identity.is_primary()
             && !caller.reader_stop.load(Ordering::Acquire)
@@ -1274,6 +1328,28 @@ impl PrimaryRouterHandle {
         Ok(true)
     }
 
+    /// Only deferred replies retain a CALL correlation across reader turns.
+    /// Renderer messages use a separate namespace. A fresh control CALL must
+    /// remain decodable even when both DATA directions are occupied.
+    pub(super) fn compat_call_admission(
+        &self,
+        caller: &PrimaryCallerContext,
+        correlation: CorrelationId,
+    ) -> keld_ipc::link::GuardedCallAdmission {
+        use keld_ipc::link::GuardedCallAdmission;
+        let Some(compat) = &self.compat else {
+            return GuardedCallAdmission::RejectSession;
+        };
+        let Ok(state) = compat.lock() else {
+            return GuardedCallAdmission::RejectSession;
+        };
+        if state.ledger.pending_delivery(caller, correlation) {
+            GuardedCallAdmission::RejectSession
+        } else {
+            GuardedCallAdmission::Admit
+        }
+    }
+
     /// Called by the sole canonical primary reader after shared header admission.
     #[allow(clippy::too_many_lines)] // sole canonical CALL dispatch keeps role fence, final Guard, and deferred terminal ownership together
     pub(super) fn dispatch_compat(
@@ -1285,7 +1361,7 @@ impl PrimaryRouterHandle {
         let Some(compat) = &self.compat else {
             return Err(app_detail("compat call", "compat service unavailable"));
         };
-        with_primary_caller_locked(&self.current, &self.shutdown, caller, |current| {
+        self.with_native_compat_caller(caller, |current, failed| {
             let active = current
                 .as_mut()
                 .ok_or_else(|| app_detail("compat call", "validated role disappeared"))?;
@@ -1295,6 +1371,14 @@ impl PrimaryRouterHandle {
             let mut state = compat
                 .lock()
                 .map_err(|_| app_detail("compat ledger", "session lock poisoned"))?;
+            if state.ledger.pending_delivery(caller, correlation) {
+                return Err(app_ipc(
+                    "compat correlation admission",
+                    &IpcError::Protocol {
+                        detail: "compat CALL reuses an already-pending correlation",
+                    },
+                ));
+            }
             if !state.subscribed_to(caller) {
                 return write_error(
                     active,
@@ -1394,6 +1478,12 @@ impl PrimaryRouterHandle {
                     navigation: route.document.stamp().observed_generation(),
                     message: correlation.0,
                 };
+                // Do not refuse a fresh delivery solely because a completed
+                // predecessor is waiting for this same writer.
+                if let Some(previous) = &state.ledger.data[Direction::MainToRenderer.index()] {
+                    let previous = previous.key;
+                    state.write_completed_native_event(active, caller, previous, failed)?;
+                }
                 if state.ledger.occupied(Direction::MainToRenderer) {
                     return write_error(active, correlation, &CallError::admission_capacity());
                 }
@@ -1538,48 +1628,18 @@ impl PrimaryRouterHandle {
             let mut state = compat
                 .lock()
                 .map_err(|_| app_detail("compat native completion", "session lock poisoned"))?;
-            let Some(charge) = &mut state.ledger.data[Direction::MainToRenderer.index()] else {
-                return Ok(());
-            };
-            if charge.key != key
-                || !charge.owned_by(caller)
-                || !charge.consumer_done
-                || !charge.native_done
-            {
-                return Ok(());
-            }
-            let Some(correlation) = charge.pending_reply else {
-                return Ok(());
-            };
-            let Some(disposition) = charge.terminal.clone() else {
-                return Ok(());
-            };
-            let payload = compat_control::encode_response(&CompatControlResponse::Deliver {
-                disposition: terminal(disposition),
-            })
-            .map_err(|source| app_ipc("compat response", &source))?;
-            match write_response_frame(active, correlation, &payload) {
-                Ok(()) => {
-                    charge.pending_reply = None;
-                    state.release_completed_native_event(key)
-                }
-                Err(IpcError::Io(_) | IpcError::Timeout) => {
-                    // The original link failed before its retirement update won
-                    // the transition lock. Do not retry the terminal frame. Let
-                    // the existing generation owner recover, not the UI Fatal path.
-                    charge.pending_reply = None;
-                    let attempt = active.attempt;
-                    drop(state);
-                    self.retire_current_generation_locked(
-                        current,
-                        attempt,
-                        "application call retired after failed compatibility delivery reply",
-                        "failed compatibility delivery link close",
-                    )?;
-                    failed_attempt = Some(attempt);
-                    Ok(())
-                }
-                Err(source) => Err(app_ipc("compat response writer", &source)),
+            let result =
+                state.write_completed_native_event(active, caller, key, &mut failed_attempt);
+            if let Some(attempt) = failed_attempt {
+                drop(state);
+                self.retire_current_generation_locked(
+                    current,
+                    attempt,
+                    "application call retired after failed compatibility delivery reply",
+                    "failed compatibility delivery link close",
+                )
+            } else {
+                result
             }
         })?;
         if let Some(attempt) = failed_attempt {

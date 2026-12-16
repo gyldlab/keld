@@ -44,9 +44,13 @@ installIpcMainDelivery({
   captureCloseSeq: captureOriginalIpcWindowCloseSeq,
   awaitCloseVeto: awaitOriginalIpcWindowCloseVeto,
   destroyOriginalDocument: destroyOriginalIpcWindowDocument,
-  report(error) {
+  report(error, source) {
     try {
-      console.error("KELD main IPC delivery failed:", error);
+      if (source) {
+        console.error("KELD main IPC delivery failed:", source, error);
+      } else {
+        console.error("KELD main IPC delivery failed:", error);
+      }
     } catch {
       /* diagnostic only */
     }

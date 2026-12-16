@@ -4003,6 +4003,10 @@ fn evaluate_owned(
     let source = NSString::from_str(script);
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     let control_kind = control_observation_kind(script);
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    if control_kind == "app-terminal" {
+        app.borrow_mut().fixture.observe_send_terminal(script);
+    }
     let completion = block2::RcBlock::new(
         move |_value: *mut objc2::runtime::AnyObject, error: *mut objc2_foundation::NSError| {
             let receipt = NativeEvaluationReceipt {
@@ -4083,6 +4087,9 @@ fn evaluate_owned(
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 #[derive(Default)]
 struct PreloadFixtureState {
+    send_terminals: u32,
+    last_refused_message: Option<u64>,
+    last_consumed_message: Option<u64>,
     refused_before_entry: u32,
     last_refusal_call: u32,
     last_refusal_after_calls: u32,
@@ -4105,6 +4112,32 @@ struct PreloadFixtureState {
     consumed_receipts: u32,
     finished_calls: u32,
     origin_probe: Option<serde_json::Value>,
+}
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+impl PreloadFixtureState {
+    // Count every terminal presented to WebKit, even a malformed or contradictory
+    // one. Retain only the message IDs. The page observes retirement separately.
+    fn observe_send_terminal(&mut self, script: &str) {
+        self.send_terminals += 1;
+        let Some(frame) = script
+            .strip_prefix("globalThis.__keldAppNativeTerminal(")
+            .and_then(|value| value.strip_suffix(");"))
+            .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+            .filter(|value| value["kind"] == "send-result" && value["v"] == 2)
+        else {
+            return;
+        };
+        if frame["localBeforeEnqueue"] == true
+            && frame["disposition"]["status"] == "refused"
+            && frame["disposition"]["code"] == "KELD-WV-011"
+        {
+            self.last_refused_message = frame["message"].as_u64();
+        } else if frame.get("localBeforeEnqueue").is_none()
+            && frame["disposition"]["status"] == "consumed"
+        {
+            self.last_consumed_message = frame["message"].as_u64();
+        }
+    }
 }
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 #[derive(Default)]
@@ -4335,6 +4368,16 @@ impl MacRendererBridge {
         self.app
             .as_ref()
             .map_or(0, |app| app.borrow().fixture.old_replays_observed)
+    }
+    pub(super) fn fixture_send_terminals(&self) -> (u32, Option<u64>, Option<u64>) {
+        self.app.as_ref().map_or((0, None, None), |app| {
+            let state = app.borrow();
+            (
+                state.fixture.send_terminals,
+                state.fixture.last_refused_message,
+                state.fixture.last_consumed_message,
+            )
+        })
     }
     pub(super) fn fixture_diagnostics(&self) -> serde_json::Value {
         let Some(app) = &self.app else {
