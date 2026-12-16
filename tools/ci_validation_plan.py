@@ -842,6 +842,29 @@ def build_plan(root: Path, *, base: str, tested: str, event: str,
             "result_reuse": "unsupported"}
 
 
+def hosted_evidence_plan(packages, comparison, gaps, latest_success):
+    """Explain fresh execution per suite. Provider logs cannot authorize omission."""
+    changed = set(comparison["changed_tracked_inputs"])
+    missing = {(row["package"], row.get("suite")): row["reasons"] for row in gaps}
+    units = []
+    for package, metadata in sorted(packages.items()):
+        suites = metadata["build_inputs"]["suites"]
+        for name in sorted(suites) or [None]:
+            reasons = list(missing.get((package, name), []))
+            if latest_success is not True:
+                reasons.append("stale-or-unsuccessful-attempt")
+            if name is not None:
+                tracked = suites[name]["direct_inputs"]["tracked_inputs"]
+                if changed.intersection(tracked):
+                    reasons.append("tracked-input-changed")
+            if not comparison["same_tree"]:
+                reasons.append("different-candidate-tree")
+            reasons.extend(["unverified-transitive-inputs", "unauthenticated-test-output"])
+            units.append({"package": package, "suite": name, "reasons": reasons})
+    return {"candidate": comparison["commit"], "fresh": units, "reused": [],
+            "required_check_authority": False}
+
+
 def hosted_decision(record: dict, package: str, inspected: dict) -> dict:
     """Partition a validated Nextest inventory before the hosted runner starts.
 

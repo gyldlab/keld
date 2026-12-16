@@ -7,6 +7,7 @@ target parity is necessary but insufficient for excluding other targets.
 
 import argparse
 import base64
+from datetime import datetime
 import hashlib
 import io
 import json
@@ -666,8 +667,25 @@ def run_fresh_target(root: Path, package: str, test_target: str | None,
     return 0
 
 
+def provider_timestamp(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value):
+        raise ValueError("invalid provider timing")
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as error:
+        raise ValueError("invalid provider timing") from error
+
+
+def verify_attempt_timing(job, run):
+    """GitHub can list a previous successful job under a later partial rerun."""
+    if not (provider_timestamp(run.get("run_started_at")) <= provider_timestamp(job.get("started_at"))
+            <= provider_timestamp(job.get("completed_at"))):
+        raise ValueError("provider timing inconsistent with execution in this attempt")
+
+
 def check_job_binding(job, run, record, commit, tree, parents, base):
     """Correlate provider facts with one already reconciled ordinary observation."""
+    verify_attempt_timing(job, run)
     repository = "gyldlab/keld"
     for item in (job, run):
         if item["status"] != "completed" or item["conclusion"] != "success":
@@ -762,6 +780,10 @@ def provider_test_step(root, job, base, commit, candidate):
     if (len(steps) != 1 or steps[0].get("status") != "completed"
             or steps[0].get("conclusion") != "success"):
         raise ValueError("expected a unique successful provider test step")
+    step = steps[0]
+    if not (provider_timestamp(job.get("started_at")) <= provider_timestamp(step.get("started_at"))
+            <= provider_timestamp(step.get("completed_at")) <= provider_timestamp(job.get("completed_at"))):
+        raise ValueError("provider timing places test step outside its job")
     path = ".github/workflows/ci.yml"
     entries = []
     for revision in dict.fromkeys([base, commit, candidate or commit]):
@@ -794,6 +816,7 @@ def verify_hosted_job(root, job_id, commit, base, *, candidate=None):
                                   for k in ("run_id", "run_attempt")):
         raise ValueError("unexpected GitHub job identity")
     run = outcomes._inventory_json(fetch(f'runs/{job["run_id"]}/attempts/{job["run_attempt"]}'))
+    verify_attempt_timing(job, run)
     workflow = provider_test_step(root, job, base, commit, candidate)
     raw = fetch(f"jobs/{job_id}/logs")
     observation = hosted.logged_execution(raw.decode("utf-8", errors="replace"))
@@ -816,6 +839,9 @@ def verify_hosted_job(root, job_id, commit, base, *, candidate=None):
     if candidate is not None:
         report["candidate_comparison"] = compare_hosted_candidate(
             root, tree, observation["packages"], candidate)
+        report["execution_plan"] = planner.hosted_evidence_plan(
+            observation["packages"], report["candidate_comparison"],
+            report["direct_input_gaps"], report["latest_successful_attempt"])
     return report
 
 

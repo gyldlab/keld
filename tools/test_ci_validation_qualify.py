@@ -1219,6 +1219,15 @@ class HostedJobTests(unittest.TestCase):
                                GITHUB_RUN_ID="11", GITHUB_RUN_ATTEMPT="2", GITHUB_JOB="check",
                                GITHUB_REPOSITORY="gyldlab/keld"))
 
+        self.job.update(started_at="2026-12-16T17:45:11Z", completed_at="2026-12-16T17:55:00Z")
+        self.run.update(run_started_at="2026-12-16T17:45:11Z")
+
+    def test_reject_inherited_job_even_with_matching_attempt_labels(self):
+        for start in ("2026-12-16T17:34:48Z", "2026-12-16T17:55:01Z", None, "bad", "2026-12-16"):
+            with self.subTest(start=start), mock.patch.dict(self.job, started_at=start):
+                with self.assertRaisesRegex(ValueError, "provider timing"):
+                    self.check()
+
     def check(self):
         return qualify.check_job_binding(self.job, self.run, self.record, self.commit, self.tree,
                                          [self.base, self.source], self.base)
@@ -1267,21 +1276,47 @@ class HostedJobTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(qualify.latest_successful_attempt(self.run, dict(self.run, **change)))
 
+    def test_hosted_plan_isolates_suite_gaps_and_requires_execution(self):
+        suites = {name: {"direct_inputs": {"tracked_inputs": {name: "a"*64}}}
+                  for name in ("a", "b")}
+        packages = {"pkg": {"build_inputs": {"suites": suites}}}
+        comparison = dict(commit=self.commit, changed_tracked_inputs=["a"], same_tree=False)
+        gaps = [dict(package="pkg", suite="b", reasons=["environment_record_count"])]
+        plan = qualify.planner.hosted_evidence_plan(packages, comparison, gaps, False)
+        a, b = (unit["reasons"] for unit in plan["fresh"])
+        self.assertIn("tracked-input-changed", a)
+        self.assertNotIn("tracked-input-changed", b)
+        self.assertIn("environment_record_count", b)
+        self.assertNotIn("environment_record_count", a)
+        for reasons in (a, b):
+            self.assertIn("stale-or-unsuccessful-attempt", reasons)
+        comparison.update(same_tree=True, changed_tracked_inputs=[])
+        plan = qualify.planner.hosted_evidence_plan(packages, comparison, [], True)
+        self.assertEqual(len(plan["fresh"]), 2)
+        self.assertEqual(plan["reused"], [])
+        self.assertFalse(plan["required_check_authority"])
+
     def test_provider_step_requires_success_and_stable_workflow(self):
-        step = dict(name="test", status="completed", conclusion="success")
+        step = dict(name="test", status="completed", conclusion="success",
+                    started_at=self.job["started_at"], completed_at=self.job["completed_at"])
         blob = b"100644 blob " + b"a"*40 + b"\t.github/workflows/ci.yml\n"
         verify = qualify.provider_test_step
         for steps in ([], [step, step], [dict(step, conclusion="skipped")],
                       [dict(step, status="in_progress")], [dict(step, conclusion="failure")]):
             with self.assertRaisesRegex(ValueError, "provider test step"):
                 verify(Path.cwd(), dict(steps=steps), self.base, self.commit, self.source)
+        for change in (dict(started_at="2026-12-16T17:45:10Z"), dict(completed_at=None),
+                       dict(completed_at="2026-12-16T17:55:01Z"),
+                       dict(started_at="2026-12-16T17:54:00Z", completed_at="2026-12-16T17:53:00Z")):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "provider timing"):
+                verify(Path.cwd(), dict(self.job, steps=[dict(step, **change)]), self.base, self.commit, self.source)
         with mock.patch.object(qualify.planner, "_revision"):
             for entry in (b"", blob.replace(b"100644", b"120000"), blob.replace(b"a"*40, b"b"*40)):
                 with mock.patch.object(qualify.planner, "_git", side_effect=[blob, blob, entry]):
                     with self.assertRaisesRegex(ValueError, "workflow"):
-                        verify(Path.cwd(), dict(steps=[step]), self.base, self.commit, self.source)
+                        verify(Path.cwd(), dict(self.job, steps=[step]), self.base, self.commit, self.source)
             with mock.patch.object(qualify.planner, "_git", return_value=blob):
-                self.assertEqual(verify(Path.cwd(), dict(steps=[step]), self.base, self.commit, self.source),
+                self.assertEqual(verify(Path.cwd(), dict(self.job, steps=[step]), self.base, self.commit, self.source),
                                  "a"*40)
 
     def test_provider_lookup_uses_original_attempt_and_never_grants_authority(self):
