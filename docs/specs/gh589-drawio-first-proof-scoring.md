@@ -101,7 +101,7 @@ After exact-content approval, **separate claimed worktree(s)** may write GH-589 
 
 P01: independent source/gitlink/lock/hunk check; wrong internally consistent pair and second hunk RED.
 P02: native Host generation/effective-state/reader witness; forged stdout, stale G1 and true unauthorized Unverified G2 under Legacy RED.
-P03: actual Mac facade Ready/page/window observer; placeholder page, early Ready, throwing either webRequest RED.
+P03: actual Mac facade Ready/page/window observer; placeholder page or early Ready RED. Confirm every later `ipcMain` handler registers after both `webRequest` calls complete. Make each `webRequest` registration throw in a separate run: none of those handlers may register and whenReady completion must score RED.
 P04: controlled chooser file A vs distinct file B; unchanged active document RED.
 P05: real unique shape mutation; suppress model change while emitting input RED.
 P06: save and re-read/reopen chosen destination; emit success but suppress write RED.
