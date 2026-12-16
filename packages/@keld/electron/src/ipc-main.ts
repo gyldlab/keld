@@ -161,7 +161,10 @@ export interface IpcMainDeliveryOwner {
     closeSeq: bigint,
     current: () => boolean,
   ): Promise<void>;
-  report(error: unknown): void;
+  report(
+    error: unknown,
+    source?: Readonly<{ webview: number; navigation: number; message: number }>,
+  ): void;
 }
 interface OriginalIpcDocumentOperation {
   current(): boolean;
@@ -237,7 +240,8 @@ export function installIpcMainDelivery(owner: IpcMainDeliveryOwner): void {
       current() && owner.findSender(ref) === sender;
     // Copy all original addressing before application code can run or await.
     const webview = event.webview,
-      navigation = event.navigation;
+      navigation = event.navigation,
+      message = event.message;
     const url = event.url,
       origin = event.origin;
     const hostEvent: IpcMainEvent = {
@@ -268,7 +272,9 @@ export function installIpcMainDelivery(owner: IpcMainDeliveryOwner): void {
             },
             eligible,
           )
-          .catch((error: unknown) => owner.report(error));
+          .catch((error: unknown) =>
+            owner.report(error, { webview, navigation, message }),
+          );
       },
     };
     // The event capability captures native selectors before application code.

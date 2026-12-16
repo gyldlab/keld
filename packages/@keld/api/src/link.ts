@@ -417,6 +417,7 @@ export class LifecycleLink {
     current: () => boolean,
     payload = encodeCompatControlRequest(request),
   ): Promise<CompatControlResponse> {
+    const operation = request.variant;
     if (
       this.#closed ||
       this.#quitPromise !== undefined ||
@@ -441,13 +442,32 @@ export class LifecycleLink {
       APP_LINK_IO_DEADLINE_MS,
     );
     const response = decodeCompatControlResponse(raw);
-    const expected =
-      request.variant === "ReleaseConsumed" ? "Released" : "Deliver";
+    const expected = operation === "ReleaseConsumed" ? "Released" : "Deliver";
     if (response.variant !== expected) {
       this.close();
       throw linkError(
         "KELD-IPC-003",
         "compat reply variant does not match its operation",
+      );
+    }
+    // A successful frame can carry a negative delivery result. Check it here
+    // so captured replies and current-window sends observe the same terminal.
+    if (
+      operation === "DeliverToOriginalDocument" &&
+      response.variant === "Deliver" &&
+      response.disposition.variant !== "Consumed"
+    ) {
+      const outcome = response.disposition;
+      // Report the codec-validated code, never the peer's diagnostic text.
+      // A retired route can have an unknown effect and must not be replayed.
+      if (outcome.variant === "RouteRetired")
+        throw linkError(
+          "KELD-CORE-043",
+          `original renderer route retired (${outcome.certainty.variant}). Do not replay the delivery.`,
+        );
+      throw linkError(
+        outcome.variant === "Refused" ? outcome.error.code : "KELD-COMPAT-103",
+        `original renderer delivery was not consumed (${outcome.variant}). Check the original document and its listener.`,
       );
     }
     return response;
@@ -512,17 +532,7 @@ export class LifecycleLink {
       this.#quitPromise === undefined &&
       sessionCurrent() &&
       selected.current();
-    return this.callCompat(request, current, encoded).then((reply) => {
-      if (
-        reply.variant !== "Deliver" ||
-        reply.disposition.variant !== "Consumed"
-      ) {
-        throw linkError(
-          "KELD-CORE-043",
-          "original renderer event was not confirmed consumed by its current document",
-        );
-      }
-    });
+    return this.callCompat(request, current, encoded).then(() => undefined);
   }
 
   /** Synchronous Electron constructor/Destroy over the existing authenticated link. */

@@ -23,6 +23,8 @@ let consume:
 let live = true;
 let pair = { id: 7, incarnation: 258n };
 const sent: CompatControlRequest[] = [];
+let sendFailure: Error | undefined;
+const reports: unknown[][] = [];
 const destroyed: {
   request: {
     variant: "DestroyOriginalDocument";
@@ -52,6 +54,7 @@ installIpcMainDelivery({
   },
   send(request) {
     sent.push(request);
+    if (sendFailure) return Promise.reject(sendFailure);
     return Promise.resolve();
   },
   destroyOriginalDocument(request, current) {
@@ -63,9 +66,14 @@ installIpcMainDelivery({
     vetoWaits.push({ window, closeSeq: attempt, current });
     return vetoResult;
   },
-  report() {},
+  report(...facts) {
+    reports.push(facts);
+  },
 });
-function message(): CompatControlEvent {
+function message(): Extract<
+  CompatControlEvent,
+  { variant: "RendererMessage" }
+> {
   return {
     variant: "RendererMessage",
     webview: 1,
@@ -113,6 +121,37 @@ test("actual shared registry receives decoded values and replies to captured ori
   seen!.reply("mainResp", { reqId: 73 });
   expect(sent).toHaveLength(1);
   expect(() => seen!.processId).toThrow("KELD-COMPAT-013");
+});
+
+test("a failed reply reports only its immutable source IDs once and allows a follow-up", async () => {
+  live = true;
+  reports.length = 0;
+  sent.length = 0;
+  const failure = Object.assign(new Error("capacity"), {
+    code: "KELD-IPC-005",
+  });
+  const first = message();
+  ipcMain.once("rendererReq", (event) => {
+    first.message = 999;
+    first.navigation = 777;
+    event.reply("private-topic", "private-value");
+  });
+  sendFailure = failure;
+  try {
+    expect(consume!(first, () => live)).toEqual({ variant: "Consumed" });
+  } finally {
+    sendFailure = undefined;
+  }
+  await Promise.resolve();
+  ipcMain.once("rendererReq", (event) => event.reply("next", true));
+  expect(consume!({ ...message(), message: 4 }, () => live)).toEqual({
+    variant: "Consumed",
+  });
+  await Promise.resolve();
+  expect(sent).toHaveLength(2);
+  expect(reports).toEqual([
+    [failure, { webview: 1, navigation: 2, message: 3 }],
+  ]);
 });
 
 test("wrong pair and stale original perform zero callback/send; async callback return is no reply", async () => {

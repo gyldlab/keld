@@ -17,8 +17,42 @@ import {
 import { freshWin32AppLinkPipe } from "../../kipc/test/app-link-host.ts";
 import { encodeWindowEvent } from "./window-codec.ts";
 
+async function exerciseTerminals(
+  reader: FrameReader,
+  writer: WriteQueue,
+): Promise<void> {
+  const responses = [
+    Uint8Array.of(0, 1),
+    Uint8Array.of(0, 2),
+    Uint8Array.of(0, 3, ...encodeCallError("KELD-COMPAT-101", "private-text")),
+    Uint8Array.of(0, 4, 0),
+    Uint8Array.of(0, 4, 1),
+    encodeCallError("KELD-IPC-005", "guarded call capacity is exhausted"),
+    Uint8Array.of(0, 0),
+  ];
+  const correlations = new Set<number>();
+  for (const [index, response] of responses.entries()) {
+    const { header, payload } = await withIoDeadline(reader.readFrame());
+    expect(header.kind).toBe(FrameKind.Call);
+    expect(header.channel).toBe(COMPAT_CONTROL_CHANNEL);
+    expect(correlations.has(header.corr)).toBe(false);
+    correlations.add(header.corr);
+    // Canonical original target 1/2, topic "result", fresh byte per request.
+    expect(payload).toEqual(
+      Uint8Array.of(1, 1, 2, 6, 114, 101, 115, 117, 108, 116, 1, index + 1),
+    );
+    await writer.writeFrame(
+      index === 5 ? FrameKind.Err : FrameKind.Reply,
+      0,
+      COMPAT_CONTROL_CHANNEL,
+      header.corr,
+      response,
+    );
+  }
+}
+
 async function exchange(
-  outcome: "fresh" | "successor" | "denied",
+  outcome: "fresh" | "successor" | "denied" | "terminals",
 ): Promise<void> {
   const root =
     process.platform === "win32"
@@ -173,42 +207,46 @@ async function exchange(
       compat.header.corr,
       Uint8Array.of(1),
     );
-    const call = await withIoDeadline(reader.readFrame());
-    expect(call.header.kind).toBe(FrameKind.Call);
-    expect(call.header.channel).toBe(COMPAT_CONTROL_CHANNEL);
-    // Exact DeliverToOriginalDocument: real view 1, never WindowRef.id 7.
-    expect(call.payload).toEqual(
-      Uint8Array.of(
-        1,
-        1,
-        outcome === "successor" ? 4 : 2,
-        10,
-        105,
-        115,
-        77,
-        111,
-        100,
-        105,
-        102,
-        105,
-        101,
-        100,
-        1,
+    if (outcome === "terminals") {
+      await exerciseTerminals(reader, writer);
+    } else {
+      const call = await withIoDeadline(reader.readFrame());
+      expect(call.header.kind).toBe(FrameKind.Call);
+      expect(call.header.channel).toBe(COMPAT_CONTROL_CHANNEL);
+      // Exact DeliverToOriginalDocument: real view 1, never WindowRef.id 7.
+      expect(call.payload).toEqual(
+        Uint8Array.of(
+          1,
+          1,
+          outcome === "successor" ? 4 : 2,
+          10,
+          105,
+          115,
+          77,
+          111,
+          100,
+          105,
+          102,
+          105,
+          101,
+          100,
+          1,
+          0,
+        ),
+      );
+      await writer.writeFrame(
+        outcome === "denied" ? FrameKind.Err : FrameKind.Reply,
         0,
-      ),
-    );
-    await writer.writeFrame(
-      outcome === "denied" ? FrameKind.Err : FrameKind.Reply,
-      0,
-      COMPAT_CONTROL_CHANNEL,
-      call.header.corr,
-      outcome === "denied"
-        ? encodeCallError(
-            "KELD-GUARD003",
-            "channel is forbidden by the final Host grant",
-          )
-        : Uint8Array.of(0, 0),
-    );
+        COMPAT_CONTROL_CHANNEL,
+        call.header.corr,
+        outcome === "denied"
+          ? encodeCallError(
+              "KELD-GUARD003",
+              "channel is forbidden by the final Host grant",
+            )
+          : Uint8Array.of(0, 0),
+      );
+    }
     const [status, stdout, stderr] = await withIoDeadline(
       Promise.all([
         role.exited,
@@ -232,6 +270,10 @@ async function exchange(
 
 // The installed compat route is macOS-only; other facades have a separate Ready regression.
 const nativeCompatTest = test.skipIf(process.platform !== "darwin");
+nativeCompatTest(
+  "only Consumed confirms delivery and a refusal leaves the same link usable",
+  () => exchange("terminals"),
+);
 nativeCompatTest(
   "main sends from Ready over the existing link before any renderer DATA",
   () => exchange("fresh"),

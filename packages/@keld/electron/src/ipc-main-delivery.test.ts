@@ -15,5 +15,5 @@ test("isolated main registry/delivery contracts", async () => {
     child.exited,
   ]);
   expect({ stdout, stderr, exit }).toMatchObject({ exit: 0 });
-  expect(stderr).toContain("12 pass");
+  expect(stderr).toContain("13 pass");
 });
