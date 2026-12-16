@@ -547,16 +547,16 @@ def qualify_test_inputs(root: Path, changed: list[str], contract: dict, selected
     failures, units, matched = [], [], []
     by_path = {path: family for family in families for path in family["paths"]}
     covered = [path for path in changed if path in by_path]
-    family_ids = set()
-    for family in families:
-        if any(path in family["paths"] for path in changed) or any(
-            path != authority
-            and path not in family["paths"]
-            and any(path == guard or path.startswith(guard + "/")
-                    for guard in family["guards"])
-            for path in changed
-        ):
-            family_ids.add(family["id"])
+    # A leaf can be inside another family's dependency root. Validate the
+    # families being selected, leaving their own full guard checks intact.
+    # Mixed and guard-only diffs still collect all guard matches.
+    family_ids = {by_path[path]["id"] for path in covered}
+    if len(covered) != len(changed):
+        for family in families:
+            if any(path != authority and path not in family["paths"]
+                   and any(path == guard or path.startswith(guard + "/") for guard in family["guards"])
+                   for path in changed):
+                family_ids.add(family["id"])
     reader_outputs = _active_reader_outputs(selected)
     # A removed candidate family still cannot silently drop a base-reviewed obligation.
     if family_ids or authority in changed:

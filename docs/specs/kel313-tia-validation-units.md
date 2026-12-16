@@ -422,7 +422,10 @@ tracked descendant file, including additions and deletions, while excluding the 
 represented by a missing sentinel, so a later root/config creation invalidates the pin. The contract file `tools/ci-inputs.json` is excluded to
 avoid self-reference and is separately required to be byte-identical between the comparison base and tested commit. The executor compares the
 pinned digest against both trees, not only the current diff; a guard change merged in an earlier PR therefore still blocks precision until the
-ownership contract is reviewed and repinned. Any guard mismatch or unknown path retains the complete existing package route.
+ownership contract is reviewed and repinned. A change confined to registered leaves selects their direct families and all active readers.
+Each selected family checks both inventories and excludes only its own leaves and the registry. An edit to a leaf inside another
+family's guard still invalidates that other family's pin when it is selected, including when both families change together.
+Any selected guard mismatch or unknown path retains the complete existing package route. Mixed and guard-only changes check all matching guards.
 
 The root `.gitignore` is a guard because candidate cleanliness uses checkout-owned ignore rules only; mutable `.git/info/exclude` and global
 excludes must not hide untracked source inputs.
