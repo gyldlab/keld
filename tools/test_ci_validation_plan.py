@@ -345,6 +345,10 @@ class PlanTests(unittest.TestCase):
         result = self.build(leaf)
         self.assertEqual(result["mode"], "reviewed-targets", self.reasons(result))
         self.assertEqual({unit["package"] for unit in result["units"]}, {"keld-owner", "keld-reader"})
+        self.assertEqual(result["precision"]["matched_contracts"], ["owned-test-module"])
+        owners = [unit for unit in result["units"] if unit["package"] == "keld-owner"]
+        self.assertEqual(len(owners), 1)
+        self.assertEqual(owners[0]["test_cases"], {"windows-latest": ["tests::leaf::owned_case"]})
 
         # A later edit of the sibling still sees the earlier leaf drift.
         original_base = self.base
