@@ -231,13 +231,15 @@ The tasks are ordered and independently reviewable.
 - **Blocked by:** none
 
 - [ ] Confirm the pull condition, obtain exact spec approval and designate the CI writer;
-  approve cadence, artifact retention and all-platform qualification ownership.
+  approve artifact retention and all-platform qualification ownership. Propose a cadence for
+  review after the one-shot qualification measurements.
 ### T-2: Qualify the one-shot recorder lanes
 
 - **Blocked by:** T-1
 
 - [ ] Qualify one-shot record/compare/cleanup on all three actual hosted lanes with the
-  approved archive/environment/display identities and visible failed-attempt controls.
+  approved archive/environment/display identities and visible failed-attempt controls. Record
+  the resource measurements in §9 without enabling a schedule.
 ### T-3: Integrate read-only diagnostic evidence
 
 - **Blocked by:** T-2
@@ -248,8 +250,9 @@ The tasks are ordered and independently reviewable.
 
 - **Blocked by:** T-3
 
-- [ ] Independently review the routing/schedule change, then enable only the approved lane;
-  document the ordinary reviewed PR process for any subsequent drift resolution.
+- [ ] Obtain cadence approval using the §9 measurements. Independently review the
+  routing/schedule change, then enable only the approved lane; document the ordinary reviewed
+  PR process for any subsequent drift resolution.
 
 ## 7. Test plan & evidence
 

@@ -71,9 +71,10 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
   activate relative to ready. Listeners exist before the first await. Recordings state the actual first-launch
   observation.
 - **Negative control:**
-  - **Single fault:** Move the early listener after the first await.
-  - **At-risk precondition:** The lifecycle fixture has an early observable event.
-  - **Expected RED:** The resulting observation fails the declared lifecycle fixture.
+  - **Single fault:** Defer only the listener under test past the first await and the target event.
+  - **At-risk precondition:** An independent observer proves the target event occurred before late
+    registration. Do not block module entry on the event or use a sleep.
+  - **Expected RED:** The observer sees the event, but the fixture fails for missing listener delivery.
 
 ### AC-4: Renderer process identity
 
@@ -105,9 +106,11 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
   one-byte manifest mutation fails its raw-byte receipt binding even when the fixture-set artifact digest is
   unchanged.
 - **Negative control:**
-  - **Single fault:** Swap the before-quit and will-quit rows.
-  - **At-risk precondition:** The fixture has an ordered observed lifecycle sequence.
-  - **Expected RED:** The replay oracle rejects the wrong lifecycle order.
+  - **Single fault:** Swap the `before-quit` and `will-quit` event names and their arguments at
+    comparator input. Keep each row's process, kind and sequence number fixed.
+  - **At-risk precondition:** The original order passes. Both events remain present, row validation
+    succeeds and the trial does not change the committed evidence or its bindings.
+  - **Expected RED:** The comparator reports an order mismatch for that cell.
 
 ### AC-7: Exact replay identity and verdict
 
@@ -124,13 +127,15 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 ### AC-8: Per-fixture module-link failure
 
 - **Given:** one family fixture that cannot link a Keld named export.
-- **When:** Replay the failing fixture beside a healthy fixture.
-- **Then:** its arm fails with a KELD diagnostic and every independent fixture still receives an observation or
+- **When:** Replay the failing fixture first and a healthy fixture in the same invocation.
+- **Then:** the failing arm reports a KELD diagnostic. The healthy fixture still runs and produces its own
+  expected observation in that invocation. Every other independent fixture still receives an observation or
   explicit failure. A link failure cannot vanish behind an empty transcript or a green aggregate.
 - **Negative control:**
-  - **Single fault:** Hide the failed arm behind an empty transcript.
-  - **At-risk precondition:** One fixture has a missing named export and another remains runnable.
-  - **Expected RED:** The failure is missing from the observation set.
+  - **Single fault:** Stop dispatching fixtures after the missing-export failure.
+  - **At-risk precondition:** The broken fixture fails first and the healthy fixture has a known expected
+    observation in this invocation.
+  - **Expected RED:** The healthy fixture's observation is missing even if a failure is reported for it.
 
 ### AC-9: Reap owned processes at every terminal path
 
@@ -312,12 +317,12 @@ The tasks are ordered and independently reviewable.
 |---|---|
 | 1 | Known verified archive; wrong digest/platform/version or missing executable |
 | 2 | Parent Node-mode variable; intentionally preserve it and require startup rejection |
-| 3 | Four separate lifecycle fixtures; delete activate fixture or move listener after await |
+| 3 | Four separate lifecycle fixtures; prove registration before first await and confirm event delivery; independently witness the event before late registration and require missing delivery; test deleting the activate fixture separately |
 | 4 | CJS preload/static page; disable renderer capture and detect missing required rows |
 | 5 | Offline host replay; absent lane emits unknown, declared required golden absence fails |
-| 6 | Swap before-quit/will-quit; undeclared PID field; one raw manifest byte mutation |
+| 6 | At comparator input, swap only before-quit/will-quit event names and arguments; require an order mismatch with valid row identities; test undeclared PID and raw manifest mutation separately |
 | 7 | Exact receipt/record joins; wrong archive, engine, oracle, fixture or golden hash |
-| 8 | Missing named export beside a healthy fixture; assert both outcomes remain visible |
+| 8 | Missing export first; require its diagnostic and the healthy fixture's expected observation in the same replay; separately reject suppressing the failed arm or stopping before the healthy fixture runs |
 | 9 | Force each terminal path and prove process-tree census is empty afterward |
 | 10 | Wrong-arm golden, missing receipt and recorder in PR route are independently rejected |
 

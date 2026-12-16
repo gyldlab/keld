@@ -64,10 +64,11 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 ### AC-3: Intended passing case required
 
 - **Given:** a host-declared cell.
-- **When:** Admit the owner result for the declared host cell.
+- **When:** Admit the owner result for the declared host cell or validate its committed record.
 - **Then:** the producer writes a record only after the owner returns its exact intended admitted passing case
   and validated runner evidence. Missing, skipped, ignored, cfg-gated, ambiguous or failed cases produce no
-  successful run artifact.
+  successful run artifact. Independently, the committed reader rejects a pass record for a skipped
+  declared-host mapped case before scoring.
 - **Negative control:**
   - **Single fault:** Omit the intended mapped case.
   - **At-risk precondition:** The host is declared and only the intended passing test is eligible.
@@ -339,7 +340,7 @@ The tasks are ordered and independently reviewable.
 |---|---|
 | 1 | Existing owner admits closed receipt; unknown/duplicate key, missing file or escaped path |
 | 2 | One run; substitute another tested commit, Bun revision or platform in one record |
-| 3 | Intended admitted case; missing/skip/cfg/foreign-leaf/provenance failure |
+| 3 | Producer refuses missing/skip/cfg/foreign-leaf/provenance failure. Separately, the committed reader rejects a pass record for a skipped declared-host case whose manifest expects pass. |
 | 4 | Pending regression expected fail; change its record to pass or omit one admitted cell |
 | 5 | Undeclared-host unknown; insert its key into admitted or emit pass |
 | 6 | Owner-derived fields; wrong label, engine, pin, manifest digest or receipt URI |
@@ -367,9 +368,13 @@ do not skip a required target or silently truncate evidence to fit a budget.
 
 ## 10. Open questions, blockers & unknowns
 
-The following questions block implementation.
+Before implementation:
 
 - Approve exact receipt shape, owner API, size bounds and atomic publication behavior.
 - GH1162 must settle supported canonical identities and the claimed producer trust model.
-- Real macOS app-v1 run and Linux/Windows unknown accounting remain unexecuted.
-- Determine the approved provenance scope for libtest before applying any stronger claim to it.
+
+Determine the approved provenance scope for libtest before applying any stronger claim to it.
+
+The real macOS app-v1 run and Linux/Windows unknown accounting remain unexecuted. They follow
+producer implementation under T-4 and T-5 and are required for GH445 AC-4 completion, not to
+start implementation.

@@ -113,16 +113,15 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 
 ### AC-7: Exact expected-error assertion
 
-- **Given:** ordinary passing assertions of an expected error.
-- **When:** Assess the asserted expected error.
-- **Then:** admission requires the intended contract assertion to pass. A .failing test's generic pass after any
-  exception cannot prove the intended error and is excluded from mapped conformance admission in the proposed
-  policy.
+- **Given:** an ordinary test that asserts the exact expected error.
+- **When:** Run the test with the intended error.
+- **Then:** the intended error satisfies the assertion, which is required for admission. A .failing test's generic
+  pass after any exception cannot prove the intended error and is excluded from mapped conformance admission
+  in the proposed policy.
 - **Negative control:**
-  - **Single fault:** Accept a generic .failing pass as the intended error observation.
-  - **At-risk precondition:** The alternative throws a different error instead of exercising the ordinary
-    exact-error assertion.
-  - **Expected RED:** The generic .failing outcome does not establish the expected error.
+  - **Single fault:** Change only the code of the error thrown by the operation.
+  - **At-risk precondition:** The same ordinary test, invocation and assertion pass with the intended error.
+  - **Expected RED:** The assertion fails and the mapped case is not admitted.
 
 ### AC-8: Status and process completion
 
@@ -374,7 +373,7 @@ The tasks are ordered and independently reviewable.
 | 4 | Nested suites including delimiter text; split classname, corrupt XML or unknown status |
 | 5 | Fresh complete report; stale, missing, symlink/reparse, replacement, short write or truncation |
 | 6 | Console imitation ignored; hostile same-privilege report forgery exposes the stated limit |
-| 7 | Ordinary exact-error assertion; wrong throw under .failing cannot count as intended proof |
+| 7 | Ordinary assertion passes with the intended error and rejects a wrong code; separately reject a .failing generic pass after a wrong throw as proof of the intended error |
 | 8 | Ordinary pass; fail/skip/todo/timeout or nonzero exit despite an apparent pass row |
 | 9 | Fresh-process environment matrix and explicit reporter options; no console fallback |
 | 10 | Declared-host missing case fails; undeclared-host cell stays unknown |

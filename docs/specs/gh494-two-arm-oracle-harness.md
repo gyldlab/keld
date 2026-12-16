@@ -44,10 +44,10 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
   await, and a renderer fixture has a CommonJS `.cjs` preload and static page. A missing family export fails
   that fixture without hiding others.
 - **Negative control:**
-  - **Single fault:** Register the main listener after its first await.
-  - **At-risk precondition:** The ESM main fixture depends on the early listener and both arms use the same
-    package.
-  - **Expected RED:** The fixture fails its early-listener event observation.
+  - **Single fault:** Defer only the listener under test past the first await and the target event.
+  - **At-risk precondition:** An independent observer proves the target event occurred before late
+    registration. Do not block module entry on the event or use a sleep.
+  - **Expected RED:** The observer sees the event, but the fixture fails for missing listener delivery.
 
 ### AC-2: Verified recorder archive
 
@@ -103,9 +103,10 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
   migrates to it with byte-identical historical results and no second framing implementation.
   Rename/content-shuffle and length mutations are rejected.
 - **Negative control:**
-  - **Single fault:** Remove length framing.
-  - **At-risk precondition:** The existing KEL77 vectors distinguish the framing.
-  - **Expected RED:** The historical digest equivalence check fails.
+  - **Single fault:** Omit only the file-length field from the shared digest helper.
+  - **At-risk precondition:** Fixed named-file bytes have a pinned KEL77 digest captured before migration.
+    The test does not compute the expected digest with the shared helper.
+  - **Expected RED:** The digest for those same bytes differs from the pinned digest.
 
 ### AC-7: Versioned fixture and manifest bindings
 
@@ -322,12 +323,12 @@ The tasks are ordered and independently reviewable.
 
 | AC | Independent positive and negative proof |
 |---|---|
-| 1 | ESM/main and CJS/renderer fixture runs; move listener after await or import absent export |
+| 1 | ESM/main and CJS/renderer fixture runs; prove registration before first await and confirm event delivery; independently witness the event before late registration and require missing delivery; test absent export separately |
 | 2 | Verified archive startup; change one checksum digit, absent archive, Node-mode child |
 | 3 | Valid rows; duplicate/missing sequence, malformed argument, unknown kind |
 | 4 | Same per-process sequence; swap events, remove an endpoint or reverse a causal edge |
 | 5 | Receipt-backed declaration; remove citation or normalize a forbidden field |
-| 6 | Known KEL77 digest vectors; delete length framing, rename/content shuffle, retain duplicate owner |
+| 6 | Fixed KEL77 bytes and a pinned pre-migration digest; omit only the file-length field and require a digest mismatch; test rename/content shuffle and retaining a duplicate owner separately |
 | 7 | New shape receipt/denominator binding; mutate manifest, fixture or v1 digest selector separately |
 | 8 | Owned successful child; force timeout, overflow, parser error and unwind, then census live children |
 | 9 | Cited/pending/uncited cells; mutate unknown to pass or suppress a module-link failure |

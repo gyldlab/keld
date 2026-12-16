@@ -77,10 +77,10 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 ### AC-4: Separate engine restrictions
 
 - **Given:** a non-standard scheme.
-- **When:** Record qualified observations for relative URL and storage behavior.
-- **Then:** relative URL and storage restrictions have separate per-engine cells, with a real macOS observation
-  and provenance before any claim. Engine differences are reported as approved divergence or unknown, not
-  silently treated as Electron compatibility.
+- **When:** Record relative URL, renderer FileSystem API and web storage behavior separately.
+- **Then:** each restriction has its own per-engine cell. Missing a cell leaves coverage incomplete.
+  Require a real macOS observation and provenance before any claim. Report engine differences as approved
+  divergence or unknown, not silently as Electron compatibility.
 - **Negative control:**
   - **Single fault:** Relabel an observed engine mismatch as compatibility pass.
   - **At-risk precondition:** The actual engine result differs from the approved comparator.
@@ -104,7 +104,8 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 - **When:** Compare the seeded storage before and after completion.
 - **Then:** exact documented storage names and completion semantics are tested. Unsupported backend storage
   remains declared divergence; resolution is checked against real completed clearing, not just dispatch or an
-  immediately fulfilled promise.
+  immediately fulfilled promise. For an adopted GH474 selective clear, require the owner's evidence that the
+  selected markers are gone and a preverified unselected marker survives in the same isolated store.
 - **Negative control:**
   - **Single fault:** Resolve before the required clearing has happened.
   - **At-risk precondition:** The independent read can still observe the seeded requested storage.
@@ -174,7 +175,8 @@ authority label belongs to this file. Compatibility fallback: additive cells onl
 | Handler request | Controlled URL/method/body and relevant documented request fields | GH471 |
 | Handler response | Response or Promise<Response>, status/header/body and bounded completion | GH471 |
 | Relative URL restriction | Controlled subresource request from non-standard scheme per engine | GH471 |
-| Storage restriction | Controlled local/session storage, cookies and database availability per engine | GH471 |
+| FileSystem API restriction | Separate renderer FileSystem API observation for a non-standard scheme per engine | GH471 |
+| Web storage restriction | Controlled local/session storage, cookies and database availability per engine | GH471 |
 
 The table is an inventory, not an executed manifest. The exact Electron after-ready error
 message remains unknown: capture it at the pin before adding an exact-message assertion.
@@ -211,6 +213,12 @@ clearing and must fail. The current GH474 draft supports an explicit cookies/loc
 partial shadercache combination. Omitted options/list, empty list, other storage types and
 origin-filtered calls are rejected before native mutation. These need distinct divergence cells;
 do not infer support for Electron's omitted-list all-types contract.
+
+For selective clearing, cite the owning GH474 result at its adopted revision from the same
+qualified run, rather than duplicating the owner suite. The
+[pinned GH474 draft AC-4](https://github.com/gyldlab/keld/blob/ffdbb828d36b40718f99d7b823830b924c120123/docs/specs/gh474-session-profile-clear.md#L67-L75)
+seeds an unselected IndexedDB marker, verifies its presence before clearing the selected types,
+and requires it to survive in the same store afterward. The marker does not add a supported clear selector.
 
 Origin-scoped custom-scheme clearing is a future owner decision, not a capability in this draft
 subset. Its cell must assert current rejection until the owner approves and implements precision.
@@ -300,9 +308,9 @@ The tasks are ordered and independently reviewable.
 | 1 | Shared snapshot/quote and expected-status validation; edit only one status or citation |
 | 2 | Separate-process registration cases; allow late/repeated registration or privilege escalation |
 | 3 | Controlled handler request/response; bypass guard or alter declared body/response contract |
-| 4 | Actual engine relative-resource/storage attempts; relabel an engine mismatch pass |
+| 4 | Separate engine cells for relative URLs, renderer FileSystem API and web storage; omit only the FileSystem API cell or relabel an engine mismatch as pass, in separate trials |
 | 5 | Empty/default and named partitions; invent persistent identity or lie about dev persistence |
-| 6 | Seed/read/clear/read with real completion; resolve before clear or silently omit a requested type |
+| 6 | Seed/read/clear/read with real completion; for adopted selective clearing, use the GH474 same-store survival witness. Resolve early, omit clearing a requested type, or lose only the unselected marker, in separate trials |
 | 7 | Explicit connectivity policy; interpret true as guaranteed remote reachability |
 | 8 | Engine-tagged lane receipts; substitute mock or another platform's result |
 | 9 | Coherent implementation/evidence update; flip pending or intentional failure green alone |
