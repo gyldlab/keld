@@ -1,7 +1,11 @@
 # Spec: Windows and Linux popup interception and child ownership
-Status: draft
-Linear: GH-539 (#517) · Owner: @0monish (exact contract approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+- Status: draft
+- Tracker: GH-539
+- Owner: @0monish
+- Updated: 2026-11-06
+- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+
+Program reference: GH-517. Exact contract approval is pending.
 Publication: grouped future implementation pack; documentation only, do not merge.
 
 ## 1. Goal & non-goals
@@ -37,96 +41,121 @@ path.
 The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
 predecessor approval.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Each binary criterion becomes a test. Apply only one fault per negative trial.
 
-Given script window.open, target=_blank, a relevant modified click or form target=_blank on an admitted document, when the
-popup request reaches the adapter, then the real app handler is invoked once even if the guard or handler ultimately denies.
+### AC-1: Call the application handler once
 
-Independent negative control: Short-circuit before app invocation because the target will be denied; the handler's
-independently observed allowed side effect must be missing.
+- **Given:** Script window.open, target=_blank, a relevant modified click or form target=_blank on an admitted document.
+- **When:** The popup request reaches the adapter.
+- **Then:** The real app handler is invoked once even if the guard or handler ultimately denies.
+- **Negative control:**
+  - **Single fault:** Short-circuit before app invocation because the target will be denied.
+  - **At-risk precondition:** Use each admitted request type with a denied result and an observable permitted handler effect.
+  - **Expected RED:** The handler's independently observed allowed side effect must be missing.
 
-### AC2
+### AC-2: Deny missing or invalid results
 
-Given no handler or a null/undefined/unrecognized result, when classified, then deny without an uncaught exception, emit the
-approved diagnostic and create zero native, registry or facade children.
+- **Given:** No handler or a null/undefined/unrecognized result.
+- **When:** Classified.
+- **Then:** Deny without an uncaught exception, emit the approved diagnostic and create zero native, registry or facade children.
+- **Negative control:**
+  - **Single fault:** Silently allow, throw a native/JS exception for undefined, or emit did-create-window despite zero registered child.
+  - **At-risk precondition:** Exercise the missing handler and each invalid result separately. Apply one fault per trial.
+  - **Expected RED:** The observer detects an allow, an uncaught exception or an event without a child.
 
-Independent negative control: Silently allow, throw a native/JS exception for undefined, or emit did-create-window despite
-zero registered child.
+### AC-3: Preserve independent guard denial
 
-### AC3
+- **Given:** A handler allows a URL the guard denies.
+- **When:** Native disposition is finalized.
+- **Then:** Deny and observe no forbidden child/navigation/resource effect.
+- **Negative control:**
+  - **Single fault:** Use the app allow result alone at the native decision boundary.
+  - **At-risk precondition:** Use an app allow and a guard denial for the same URL.
+  - **Expected RED:** An independent disposition/effect observer must fail.
 
-Given a handler allows a URL the guard denies, when native disposition is finalized, then deny and observe no forbidden
-child/navigation/resource effect.
+### AC-4: Apply the approved about:blank rules
 
-Independent negative control: Use the app allow result alone at the native decision boundary; an independent
-disposition/effect observer must fail.
+- **Given:** A fully qualified about:blank allow.
+- **When:** A child is created.
+- **Then:** One Host-owned child uses the shared approved inherited webPreferences behavior, allowed non-web option overrides and zero inherited el: grants.
+- **Negative control:**
+  - **Single fault:** Apply override webPreferences to about:blank or copy the opener's channel grants.
+  - **At-risk precondition:** Use different inherited and override values. Check a denied child channel call separately.
+  - **Expected RED:** The inheritance/grant controls must independently fail.
 
-### AC4
+### AC-5: Roll back incomplete child creation
 
-Given a fully qualified about:blank allow, when a child is created, then one Host-owned child uses the shared approved
-inherited webPreferences behavior, allowed non-web option overrides and zero inherited el: grants.
+- **Given:** A native child whose creation/configuration fails before ownership commits.
+- **When:** Unwinding.
+- **Then:** No orphan native object, Host registry entry or did-create-window event survives.
+- **Negative control:**
+  - **Single fault:** Publish the child identity/event before native admission succeeds or forget partial cleanup.
+  - **At-risk precondition:** Fail one handoff before ownership commits in each trial. Test early publication and omitted cleanup separately.
+  - **Expected RED:** A native object, registry entry or creation event survives the failure.
 
-Independent negative control: Apply override webPreferences to about:blank or copy the opener's channel grants; the
-inheritance/grant controls must independently fail.
+### AC-6: Discard a late decision for a retired opener
 
-### AC5
+- **Given:** A popup decision held while its opener navigates, is destroyed or changes role generation.
+- **When:** A late handler reply arrives.
+- **Then:** It cannot create a child for the retired document or bind a successor's authority.
+- **Negative control:**
+  - **Single fault:** Correlate by URL or numeric window id only and accept the old decision after opener retirement.
+  - **At-risk precondition:** Retire the original opener while the decision is pending. Test each retirement and correlation case separately.
+  - **Expected RED:** The stale decision creates a child or uses successor authority.
 
-Given a native child whose creation/configuration fails before ownership commits, when unwinding, then no orphan native
-object, Host registry entry or did-create-window event survives.
+### AC-7: Retain resources until release
 
-Independent negative control: Publish the child identity/event before native admission succeeds or forget partial cleanup.
+- **Given:** The approved per-engine decision/pending limit.
+- **When:** The limit or deadline is exceeded.
+- **Then:** Refuse before new reservations and retain native resources until their completion/release is proven.
+- **Negative control:**
+  - **Single fault:** Drop accounting on caller rejection while a native deferral or callback still retains the popup request.
+  - **At-risk precondition:** Keep a native request live past caller rejection. Observe the reservation independently.
+  - **Expected RED:** The reservation count falls before release.
 
-### AC6
+### AC-8: Verify actual popup linkage and ordering
 
-Given a popup decision held while its opener navigates, is destroyed or changes role generation, when a late handler reply
-arrives, then it cannot create a child for the retired document or bind a successor's authority.
+- **Given:** A supported native allow path.
+- **When:** The page observes window.open and the actual original application uses the child.
+- **Then:** The declared WindowProxy/closed/opener behavior and did-create-window ordering match the approved per-engine contract.
+- **Negative control:**
+  - **Single fault:** Create an unrelated ordinary window and count it as a linked popup, or use only the Host window count as the full compatibility oracle.
+  - **At-risk precondition:** Use a supported allow path and exercise the original caller. Test each fault separately.
+  - **Expected RED:** The linkage test detects the unrelated window. A count-only report lacks the required page and child observations.
 
-Independent negative control: Correlate by URL or numeric window id only and accept the old decision after opener retirement.
+### AC-9: Qualify each case separately
 
-### AC7
+- **Given:** Each native platform lane.
+- **When:** Evidence is published.
+- **Then:** Deny, handler side effect, guard denial, real allow, stale-decision and cleanup cases are separately qualified; absent allow feasibility stays unsupported.
+- **Negative control:**
+  - **Single fault:** Mark all popup cells PASS from the current deny-all engine hook.
+  - **At-risk precondition:** Compare the published cases with actual evidence from that engine.
+  - **Expected RED:** The claimed allow or handler pass lacks its own evidence.
 
-Given the approved per-engine decision/pending limit, when the limit or deadline is exceeded, then refuse before new
-reservations and retain native resources until their completion/release is proven.
+### AC-10: Retire the default child with its opener
 
-Independent negative control: Drop accounting on caller rejection while a native deferral or callback still retains the popup
-request.
+- **Given:** An already-created default-lifetime child and its native-bound opener.
+- **When:** The approved opener-retirement event occurs.
+- **Then:** The child is actually retired through the reviewed Host destroy/cleanup route and the relationship registration is released. This is separate from a still-pending popup decision.
+- **Negative control:**
+  - **Single fault:** Disable only the created-child retirement hook while keeping pending-request stale checks intact.
+  - **At-risk precondition:** Create the default-lifetime child before retiring its opener. Keep the pending-request checks intact.
+  - **Expected RED:** The independent native child/Host-registry census must detect the surviving orphan.
 
-### AC8
+Close the child first and require the opener registration to be removed without affecting another child.
 
-Given a supported native allow path, when the page observes window.open and the actual original application uses the child,
-then the declared WindowProxy/closed/opener behavior and did-create-window ordering match the approved per-engine contract.
+### AC-11: Keep independent child lifetime conditional
 
-Independent negative control: Create an unrelated ordinary window and count it as a linked popup, or use only the Host window
-count as the full compatibility oracle.
-
-### AC9
-
-Given each native platform lane, when evidence is published, then deny, handler side effect, guard denial, real allow,
-stale-decision and cleanup cases are separately qualified; absent allow feasibility stays unsupported.
-
-Independent negative control: Mark all popup cells PASS from the current deny-all engine hook.
-
-### AC10
-
-Given an already-created default-lifetime child and its native-bound opener, when the approved opener-retirement event
-occurs, then the child is actually retired through the reviewed Host destroy/cleanup route and the relationship registration
-is released. This is separate from a still-pending popup decision.
-
-Independent negative control: Disable only the created-child retirement hook while keeping pending-request stale checks
-intact; the independent native child/Host-registry census must detect the surviving orphan. Close the child first and require
-the opener registration to be removed without affecting another child.
-
-### AC11
-
-Given outlivesOpener:true, when that option is unsupported or not explicitly admitted, then refuse the option/allow path
-before child creation rather than silently ignoring it. Once separately approved, the child survives the qualified
-opener-retirement event and remains independently Host-owned until its own actual retirement.
-
-Independent negative control: Treat outlivesOpener as default false, silently accept it without an independent owner, or
-remove the child from accounting when the opener dies; option disposition, survival and eventual cleanup controls must fail
-independently.
+- **Given:** outlivesOpener:true.
+- **When:** That option is unsupported or not explicitly admitted.
+- **Then:** Refuse the option/allow path before child creation rather than silently ignoring it. Once separately approved, the child survives the qualified opener-retirement event and remains independently Host-owned until its own actual retirement.
+- **Negative control:**
+  - **Single fault:** Treat outlivesOpener as default false, silently accept it without an independent owner, or remove the child from accounting when the opener dies.
+  - **At-risk precondition:** Test unsupported and separately approved cases independently. Apply only the relevant fault in each trial.
+  - **Expected RED:** Option disposition, survival and eventual cleanup controls must fail independently.
 
 ## 4. Design
 
@@ -147,7 +176,7 @@ intercepted handler path. Malformed/optional native fields must be handled witho
 ### 4.3 Timing feasibility is a blocking contract
 
 The shared policy asks for an app handler before native child admission; that handler runs in Bun, while the native callback
-has platform-specific return/deferral requirements. T1 must qualify a supported bounded deferral or an owner-approved
+has platform-specific return/deferral requirements. T-1 must qualify a supported bounded deferral or an owner-approved
 synchronous arrangement for each engine. No blocking UI wait, undocumented nested event loop, forged early handler result or
 speculative unregistered child is allowed. If a correct route cannot be proved, retain deny-all with an explicit unsupported
 handler/allow row; do not label that as full compatibility.
@@ -210,31 +239,41 @@ facades retain their owners. No raw page-native endpoint or broadened grant is i
 This publication changes only `docs/specs/gh539-portable-popup-contract.md` and related grouped-PR/issue handoffs. Shared
 architecture, policy, generated contracts, implementations and other owners' documents are not edited.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+The tasks are ordered and independently reviewable.
+
+### T-1: Freeze policy and qualify engine timing
+
+- **Blocked by:** none
 
 - [ ] Freeze the shared GH461 policy revision, per-engine callback/deferral feasibility, bounded native lifetime and child linkage and created-child/opener lifetime contract, with actual primary/native receipts and appropriate owner amendments.
 
-### T2
+### T-2: Deliver handler and denial behavior
+
+- **Blocked by:** T-1
 
 - [ ] Implement truthful no-handler/invalid/deny behavior plus always-invoke through the existing route; prove actual handler side effects separately from zero-child counts.
 
-### T3
+### T-3: Qualify a Host-owned child and its lifetime
+
+- **Blocked by:** T-2
 
 - [ ] Implement one qualified allow path as a complete Host-owned child vertical slice, including option inheritance, no copied grants, native linkage and partial-creation cleanup. Qualify default opener retirement and explicitly admit or refuse outlivesOpener before enabling any allow route.
 
-### T4
+### T-4: Verify each claimed platform
+
+- **Blocked by:** T-3
 
 - [ ] Run original caller and hostile native stale/limit/destroy fixtures on each claimed OS, preserving unsupported rows and navigation/evaluation owners' current proof scopes.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-AC1 observes a harmless real guarded side effect from the original handler while child creation is denied. AC2/3 inspect
-native decision, native object counts, Host registry and events separately. AC4 uses literal expected option values and a
-real denied child channel call. AC5 faults every native creation handoff. AC6 forces old-response delivery after
-navigation/destruction. AC7 counts retained native objects beyond caller retirement. AC8 observes the actual page WindowProxy
-plus a linked child operation. AC9 separates model and engine results. All native execution is unrun in this session. AC10/11
+AC-1 observes a harmless real guarded side effect from the original handler while child creation is denied. AC-2 and AC-3 inspect
+native decision, native object counts, Host registry and events separately. AC-4 uses literal expected option values and a
+real denied child channel call. AC-5 faults every native creation handoff. AC-6 forces old-response delivery after
+navigation/destruction. AC-7 counts retained native objects beyond caller retirement. AC-8 observes the actual page WindowProxy
+plus a linked child operation. AC-9 separates model and engine results. All native execution is unrun in this session. AC-10 and AC-11
 use an already-created child, then separately retire the opener or child and observe native/registry objects plus
 relationship registrations. The pending-decision stale fixture cannot substitute for these lifetime tests; default and
 outlivesOpener arms remain separately gated.
@@ -261,7 +300,9 @@ gates.
 Bound pending native decisions and captured option/detail bytes; no unbounded queue or synchronous UI polling. A handler's
 effect and native child cleanup costs are independent. No measured latency or compatibility percentage is claimed.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
+
+The following questions block implementation.
 
 1. GH461/GH460 and platform owners must approve the exact shared policy and truthful unsupported behavior without a
 default-allow quirk.
@@ -281,4 +322,3 @@ ownership/survival/cleanup are qualified.
 
 Independent review must cover the final published revision. Every remaining owner/native gate stays explicit; this document
 is not a completed feature.
-
