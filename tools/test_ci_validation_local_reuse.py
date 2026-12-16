@@ -78,9 +78,13 @@ class Admission(unittest.TestCase):
             self.assertFalse(local.intact(local.Success("k", 100, "origin", "hash", Path(temp), {})))
 
     def test_no_hosted_admission(self):
-        with patch.dict(local.os.environ, {"CI": "true"}):
-            with self.assertRaises(ValueError):
-                local.Session().request(None, {}, None)
+        with patch.object(local.sys, "platform", "darwin"), patch.object(
+            local.platform, "machine", return_value="arm64"
+        ):
+            for marker in ("CI", "GITHUB_ACTIONS"):
+                with self.subTest(marker=marker), patch.dict(os.environ, {marker: "true"}, clear=True):
+                    with self.assertRaisesRegex(ValueError, "^local macOS queue only$"):
+                        local.Session().request(None, {}, None)
 
 
 @unittest.skipUnless(os.getenv("KELD_LOCAL_ECHO_ROOT"), "requires a clean local macOS IPC candidate")
