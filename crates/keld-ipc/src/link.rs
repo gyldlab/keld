@@ -1555,9 +1555,8 @@ mod tests {
         });
         // Observe the Rust read boundary before starting the shutdown clock.
         // This witnesses reader startup, not kernel entry or a blocked syscall.
-        entry_rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("read_frame startup witness missing");
+        let entry = entry_rx.recv_timeout(Duration::from_secs(2));
+        entry.as_ref().expect("read_frame startup witness missing");
         let shutdown = writer.shutdown_app_link();
         // Preserve the two-second result deadline after the API returns.
         let result = done_rx.recv_timeout(Duration::from_secs(2));
@@ -1567,6 +1566,7 @@ mod tests {
         let joined = worker.join();
         shutdown.expect("shutdown both directions");
         let result = result.expect("shutdown reader result was not published within two seconds");
+        entry.expect("reader startup witness missing");
         joined.expect("reader thread panicked");
         let err = result.expect_err("shutdown is not a frame");
         assert!(
