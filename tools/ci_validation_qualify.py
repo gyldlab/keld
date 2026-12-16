@@ -710,7 +710,53 @@ def verify_tracked_sources(root, tree, packages):
     return len(verified)
 
 
-def verify_hosted_job(root, job_id, commit, base):
+def direct_input_gaps(packages):
+    """Report missing coverage per suite. An empty list cannot prove transitive coverage."""
+    gaps = []
+    for name, package in sorted(packages.items()):
+        suites = package.get("build_inputs", {}).get("suites", {})
+        if not suites:
+            gaps.append({"package": name, "reasons": ["missing-suites"]})
+        for target, suite in sorted(suites.items()):
+            direct = suite["direct_inputs"]
+            reasons = []
+            if direct.get("status") != "observed" or not direct.get("tracked_inputs"):
+                reasons.append("missing-tracked-inputs")
+            for key in ("external_input_count", "untracked_input_count",
+                        "environment_record_count", "unavailable_tracked_count"):
+                if type(direct.get(key)) is not int or direct[key] != 0:
+                    reasons.append(key)
+            if reasons:
+                gaps.append({"package": name, "suite": target, "reasons": reasons})
+    return gaps
+
+
+def latest_successful_attempt(original, latest):
+    """An observation only. Recheck at selection time before considering any reuse."""
+    return (all(type(item.get(key)) is int and item[key] > 0
+                for item in (original, latest) for key in ("id", "run_attempt"))
+            and all(item.get("status") == "completed" and item.get("conclusion") == "success"
+                    for item in (original, latest))
+            and all(original.get(key) is not None and original[key] == latest.get(key)
+                    for key in ("id", "run_attempt", "head_sha", "event", "path")))
+
+
+def compare_hosted_candidate(root, tree, packages, candidate):
+    """Compare source identities without treating an identical tree as execution proof."""
+    planner._revision(root, candidate)
+    target = planner._git(root, "rev-parse", candidate + "^{tree}").decode().strip()
+    before = planner._tree(root, tree)
+    after = before if tree == target else planner._tree(root, target)
+    paths = {path for package in packages.values()
+             for suite in package["build_inputs"]["suites"].values()
+             for path in suite["direct_inputs"]["tracked_inputs"]}
+    changed = sorted(path for path in paths if not planner._regular(before, path)
+                     or before[path] != after.get(path))
+    return {"commit": candidate, "tree": target, "same_tree": tree == target,
+            "changed_tracked_inputs": changed, "decision": "fresh-required"}
+
+
+def verify_hosted_job(root, job_id, commit, base, *, candidate=None):
     """Read original provider records directly. Job output is still candidate-controlled."""
     import ci_validation_hosted_receipt as hosted
 
@@ -733,7 +779,10 @@ def verify_hosted_job(root, job_id, commit, base):
     observation = hosted.logged_execution(raw.decode("utf-8", errors="replace"))
     record = observation["job"]
     check_job_binding(job, run, record, commit, tree, parents, base)
-    return {"schema": SCHEMA, "role": "provider-job-comparison",
+    latest = outcomes._inventory_json(fetch(f'runs/{job["run_id"]}'))
+    report = {"schema": SCHEMA, "role": "provider-job-comparison",
+            "direct_input_gaps": direct_input_gaps(observation["packages"]),
+            "latest_successful_attempt": latest_successful_attempt(run, latest),
             "commit": commit, "tree": tree, "base": base, "event": run["event"],
             "source": run["head_sha"], "job_id": job_id, "run_id": run["id"],
             "attempt": run["run_attempt"], "platform": record["platform"],
@@ -743,6 +792,10 @@ def verify_hosted_job(root, job_id, commit, base):
             "log_sha256": hashlib.sha256(raw).hexdigest(), "packages": record["packages"],
             "origin_authenticated": False, "required_check_authority": False,
             "reuse": {"admissible": False, "decision": "fresh-required"}}
+    if candidate is not None:
+        report["candidate_comparison"] = compare_hosted_candidate(
+            root, tree, observation["packages"], candidate)
+    return report
 
 
 def main():
@@ -776,6 +829,7 @@ def main():
     job.add_argument("--job", type=int, required=True)
     job.add_argument("--commit", required=True)
     job.add_argument("--base", required=True)
+    job.add_argument("--candidate", help="Compare tracked compiler inputs with this full Git commit")
     args = parser.parse_args()
     root = Path.cwd().resolve()
     try:
@@ -787,7 +841,7 @@ def main():
             print(f"Recovered ordinary comparison files: {destination}", flush=True)
             return 0
         if args.mode == "verify-hosted-job":
-            result = verify_hosted_job(root, args.job, args.commit, args.base)
+            result = verify_hosted_job(root, args.job, args.commit, args.base, candidate=args.candidate)
         elif args.mode == "verify-fresh":
             result = verify_retained_fresh(root, args.directory, args.commit)
         elif args.additional:

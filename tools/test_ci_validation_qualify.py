@@ -57,6 +57,32 @@ class QualificationTests(unittest.TestCase):
         self.git("commit", "-qm", content)
         return self.current_identity()
 
+    def test_hosted_candidate_tracks_blob_mode_and_removal(self):
+        direct = {"tracked_inputs": {"README.md": hashlib.sha256(b"initial").hexdigest()}}
+        packages = {"pkg": {"build_inputs": {"suites": {"lib": {"direct_inputs": direct}}}}}
+
+        def check(same, changed):
+            report = qualify.compare_hosted_candidate(
+                self.root, self.identity["committed_tree"], packages, self.git("rev-parse", "HEAD"))
+            self.assertEqual(report["same_tree"], same)
+            self.assertEqual(report["changed_tracked_inputs"], changed)
+            self.assertEqual(report["decision"], "fresh-required")
+
+        self.git("commit", "--allow-empty", "-qm", "same tree")
+        check(True, [])
+        (self.root / "other").write_bytes(b"new")
+        self.git("add", "other")
+        self.git("commit", "-qm", "unreported input")
+        check(False, [])
+        self.git("update-index", "--chmod=+x", "README.md")
+        self.git("commit", "-qm", "mode")
+        check(False, ["README.md"])
+        self.commit("different")
+        check(False, ["README.md"])
+        self.git("rm", "-f", "README.md")
+        self.git("commit", "-qm", "removed")
+        check(False, ["README.md"])
+
     def current_identity(self):
         return {"commit": self.git("rev-parse", "HEAD"),
                 "committed_tree": self.git("rev-parse", "HEAD^{tree}"), "dirty": False}
@@ -1217,13 +1243,38 @@ class HostedJobTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 qualify.verify_tracked_sources(Path.cwd(), self.tree, packages)
 
+    def test_direct_input_gaps_are_per_suite(self):
+        direct = dict(status="observed", tracked_inputs={"src.rs": "a"*64},
+                      external_input_count=0, untracked_input_count=0,
+                      unavailable_tracked_count=0, environment_record_count=0)
+        suites = {"a": {"direct_inputs": direct}, "b": {"direct_inputs": direct.copy()}}
+        packages = {"pkg": {"build_inputs": {"suites": suites}}}
+        self.assertEqual(qualify.direct_input_gaps(packages), [])
+        for key in list(direct):
+            if key.endswith("_count"):
+                for value in (1, None, False):
+                    direct[key] = value
+                    self.assertEqual(qualify.direct_input_gaps(packages),
+                                     [{"package": "pkg", "suite": "a", "reasons": [key]}])
+                direct[key] = 0
+        direct["tracked_inputs"] = {}
+        self.assertEqual(qualify.direct_input_gaps(packages)[0]["reasons"], ["missing-tracked-inputs"])
+
+    def test_superseded_or_incomplete_attempt_is_not_current(self):
+        for change in (dict(run_attempt=3), dict(status="in_progress"), dict(conclusion="failure"),
+                       dict(conclusion="cancelled"), dict(head_sha=self.base), dict(id=12),
+                       dict(run_attempt=2.0), dict(path="other"), dict(event="push")):
+            with self.subTest(change=change):
+                self.assertFalse(qualify.latest_successful_attempt(self.run, dict(self.run, **change)))
+
     def test_provider_lookup_uses_original_attempt_and_never_grants_authority(self):
         log = b"original job log"
         with (mock.patch.object(qualify.planner, "_revision"),
               mock.patch.object(qualify.planner, "_git",
                                 return_value=f"{self.tree} {self.base} {self.source}".encode()),
               mock.patch.object(subprocess, "check_output", side_effect=[
-                  json.dumps(self.job).encode(), json.dumps(self.run).encode(), log]) as fetch,
+                  json.dumps(self.job).encode(), json.dumps(self.run).encode(), log,
+                  json.dumps(self.run).encode()]) as fetch,
               mock.patch("ci_validation_hosted_receipt.logged_execution",
                          return_value={"job": dict(self.record, packages=["keld-ipc"]),
                                        "packages": {"keld-ipc": {}}}) as verify,
@@ -1231,7 +1282,9 @@ class HostedJobTests(unittest.TestCase):
             report = qualify.verify_hosted_job(Path.cwd(), 17, self.commit, self.base)
         self.assertEqual([call.args[0][-1] for call in fetch.call_args_list], [
             "repos/gyldlab/keld/actions/" + path for path in
-            ("jobs/17", "runs/11/attempts/2", "jobs/17/logs")])
+            ("jobs/17", "runs/11/attempts/2", "jobs/17/logs", "runs/11")])
+        self.assertTrue(report["latest_successful_attempt"])
+        self.assertEqual(report["direct_input_gaps"][0]["reasons"], ["missing-suites"])
         verify.assert_called_once_with(log.decode())
         sources.assert_called_once_with(Path.cwd(), self.tree, {"keld-ipc": {}})
         self.assertEqual(report["verified_tracked_sources"], 7)
