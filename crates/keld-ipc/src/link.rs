@@ -660,6 +660,35 @@ pub fn read_quit_drain_frame_with_privileged_calls<S: Read>(
     )
 }
 
+/// First qualified post-HELLO Init, under the original generation deadline.
+/// Canonical lifecycle semantics and the smaller metadata cap run pre-allocation.
+pub(crate) fn read_runtime_process_facts_init_until<S: Read>(
+    stream: &mut S,
+    deadline: Instant,
+) -> Result<(ValidatedFrameHeader, Vec<u8>), IpcError> {
+    let stop = AtomicBool::new(false);
+    read_frame_interruptible_validated_with(
+        stream,
+        &stop,
+        Some(deadline),
+        None,
+        APP_LINK_IO_DEADLINE,
+        |header| {
+            let validated = validate_received_header(&ReceivePolicy::lifecycle_receiver(), header)?;
+            if validated.kind() != FrameKind::Call || validated.corr() != CorrelationId(1) {
+                return Err(IpcError::Protocol {
+                    detail: "qualified runtime Init must be the first lifecycle CALL with correlation 1",
+                });
+            }
+            if usize::try_from(validated.len()).map_err(|_| IpcError::PayloadTooLarge)?
+                > crate::lifecycle::MAX_RUNTIME_PROCESS_FACTS_PAYLOAD {
+                return Err(IpcError::PayloadTooLarge);
+            }
+            Ok(validated)
+        },
+    )?.ok_or(IpcError::Timeout)
+}
+
 /// [`read_validated_frame_interruptible`] additionally capped by an absolute
 /// admission/session deadline that byte trickle cannot renew (spec kel133 §4
 /// deadline model).
@@ -1437,22 +1466,43 @@ mod tests {
         let worker = thread::spawn(move || {
             set_test_read_entry_witness(Some(entry_tx));
             let result = read_frame(&mut reader);
+            let returned_at = Instant::now();
             set_test_read_entry_witness(None);
-            let _ = done_tx.send(result);
+            let _ = done_tx.send((returned_at, result));
         });
         // Observe the Rust read boundary before starting the shutdown clock.
         // This witnesses reader startup, not kernel entry or a blocked syscall.
-        let entry = entry_rx.recv_timeout(Duration::from_secs(2));
+        let entered_at = entry_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("read_frame startup witness missing");
+        let shutdown_started = Instant::now();
         let shutdown = writer.shutdown_app_link();
+        let shutdown_returned = Instant::now();
         // Preserve the two-second result deadline after the API returns.
         let result = done_rx.recv_timeout(Duration::from_secs(2));
+        let wait_returned = Instant::now();
         // Close the sole peer owner before joining, including a failed/no-op
         // shutdown. Cleanup cannot replace the already-stored result timeout.
         drop(writer);
+        let peer_dropped = Instant::now();
         let joined = worker.join();
+        if result.is_err() {
+            let late_result = done_rx.try_recv();
+            eprintln!(
+                "ordinary shutdown timing: entry_to_shutdown={:?}, shutdown_duration={:?}, result_wait={:?}, peer_drop_after_wait={:?}, shutdown_ok={}, late_read_return={:?}",
+                shutdown_started.duration_since(entered_at),
+                shutdown_returned.duration_since(shutdown_started),
+                wait_returned.duration_since(shutdown_returned),
+                peer_dropped.duration_since(wait_returned),
+                shutdown.is_ok(),
+                late_result.as_ref().ok().map(
+                    |(returned_at, _)| returned_at.saturating_duration_since(shutdown_returned)
+                ),
+            );
+        }
         shutdown.expect("shutdown both directions");
-        let result = result.expect("shutdown reader result was not published within two seconds");
-        entry.expect("read_frame startup witness missing");
+        let (_, result) =
+            result.expect("shutdown reader result was not published within two seconds");
         joined.expect("reader thread panicked");
         let err = result.expect_err("shutdown is not a frame");
         assert!(
@@ -1466,6 +1516,97 @@ mod tests {
             "shutdown must surface as I/O close, got {err}"
         );
         assert!(err.to_string().contains("KELD-IPC-001"), "{err}");
+    }
+
+    #[test]
+    fn shutdown_app_link_retires_bounded_peer_reader_before_owner_drop() {
+        let (reader, writer) = connected_pair();
+        assert_bounded_peer_retirement(reader, writer);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_app_link_retires_connected_unix_peer_before_owner_drop() {
+        use std::os::unix::{
+            fs::DirBuilderExt,
+            net::{UnixListener, UnixStream},
+        };
+
+        struct TestAddress(std::path::PathBuf);
+        impl Drop for TestAddress {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0.join("peer"));
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        // Exercise the same ordinary receiver on an accepted Unix stream,
+        // not merely socketpair(). The short address is private to this test.
+        let mut nonce = [0_u8; 16];
+        getrandom::fill(&mut nonce).expect("private test directory nonce");
+        let base = if cfg!(target_os = "macos") {
+            std::path::PathBuf::from("/private/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let root = base.join(format!(
+            "keld-ipc-close-{:032x}",
+            u128::from_ne_bytes(nonce)
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .expect("private test directory");
+        let address = TestAddress(root);
+        let path = address.0.join("peer");
+        let listener = UnixListener::bind(&path).expect("ordinary local listener");
+        let writer = UnixStream::connect(&path).expect("ordinary local connection");
+        let (reader, _) = listener.accept().expect("ordinary local accept");
+        drop(listener);
+        assert_bounded_peer_retirement(reader, writer);
+    }
+
+    fn assert_bounded_peer_retirement<S: Read + AppLinkDeadlines + Send + 'static>(
+        mut reader: S,
+        writer: S,
+    ) {
+        // Match the shipping reader's socket polling mode. Keep the peer
+        // owner alive until the actual EOF result, and leave the stop flag
+        // unset: local cancellation is not evidence of a remote close.
+        reader
+            .set_app_link_read_deadline(Some(crate::APP_LINK_READER_POLL))
+            .expect("shipping receive poll");
+        let (entry_tx, entry_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            set_test_read_entry_witness(Some(entry_tx));
+            let stop = AtomicBool::new(false);
+            let result = read_frame_interruptible(&mut reader, &stop);
+            set_test_read_entry_witness(None);
+            let _ = done_tx.send(result);
+        });
+        let entered = entry_rx.recv_timeout(Duration::from_secs(2));
+        let shutdown = writer.shutdown_app_link();
+        let result = done_rx.recv_timeout(Duration::from_secs(2));
+        // Preserve the observed result before cleanup. An EOF caused only
+        // by dropping the peer cannot satisfy either shutdown regression.
+        drop(writer);
+        let joined = worker.join();
+        entered.expect("bounded reader startup witness missing");
+        shutdown.expect("shutdown both directions");
+        let result = result.expect("bounded reader did not observe peer close within two seconds");
+        joined.expect("bounded reader thread panicked");
+        let error = result.expect_err("peer close is neither a frame nor a local stop");
+        assert!(
+            matches!(error, IpcError::Io(ref e) if matches!(
+                e.kind(),
+                ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::ConnectionAborted
+            )),
+            "bounded peer close must surface as I/O close, got {error}"
+        );
+        assert!(error.to_string().contains("KELD-IPC-001"), "{error}");
     }
 
     /// GH-528 (#636 follow-up): after the peer's half-close, this side's
@@ -1864,3 +2005,63 @@ mod validated_read_tests;
 
 #[cfg(test)]
 mod deadline_contract_tests;
+
+#[cfg(test)]
+mod runtime_process_facts_frame_tests {
+    use super::*;
+    #[test]
+    fn invalid_init_envelope_is_rejected_before_body_consumption() {
+        let valid = FrameHeader {
+            kind: FrameKind::Call,
+            flags: 0,
+            channel: crate::lifecycle::LIFECYCLE_CHANNEL,
+            corr: CorrelationId(1),
+            len: 1,
+        };
+        let headers = [
+            FrameHeader {
+                kind: FrameKind::Ping,
+                len: 0,
+                ..valid
+            },
+            FrameHeader {
+                kind: FrameKind::Reply,
+                ..valid
+            },
+            FrameHeader {
+                flags: crate::frame::FLAG_RAW,
+                ..valid
+            },
+            FrameHeader {
+                channel: crate::ECHO_CHANNEL,
+                ..valid
+            },
+            FrameHeader {
+                corr: CorrelationId(2),
+                ..valid
+            },
+            FrameHeader {
+                len: u32::try_from(crate::lifecycle::MAX_RUNTIME_PROCESS_FACTS_PAYLOAD + 1)
+                    .expect("small bound"),
+                ..valid
+            },
+        ];
+        for header in headers {
+            let mut bytes = header.encode().to_vec();
+            bytes.extend_from_slice(b"must stay unread");
+            let mut reader = std::io::Cursor::new(bytes);
+            assert!(
+                read_runtime_process_facts_init_until(
+                    &mut reader,
+                    Instant::now() + Duration::from_secs(1)
+                )
+                .is_err(),
+                "bad envelope {header:?}"
+            );
+            assert_eq!(
+                reader.position(),
+                u64::try_from(HEADER_LEN).expect("fixed header")
+            );
+        }
+    }
+}

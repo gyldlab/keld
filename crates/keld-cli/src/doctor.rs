@@ -135,12 +135,112 @@ pub fn run_checks(project_root: Option<&Path>) -> Vec<Check> {
     let mut checks = vec![check_bun(), check_project_layout(project_root)];
     if let Some(root) = project_root {
         checks.push(check_renderer(root));
+        checks.push(check_security_profile(root));
     }
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         checks.push(check_webview_hello());
     }
     checks
+}
+
+fn select_profile_manifest(
+    path: &Path,
+) -> Result<keld_guard::PermissionsManifest, keld_guard::ManifestError> {
+    use keld_guard::ManifestError;
+    let read_error = |error: std::io::Error| ManifestError::Read {
+        path: path.to_path_buf(),
+        detail: error.to_string(),
+    };
+    #[cfg(unix)]
+    let source = {
+        use rustix::fs::{Mode, OFlags, open};
+        open(
+            path,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map(fs::File::from)
+        .map_err(std::io::Error::from)
+    };
+    #[cfg(not(unix))]
+    let source = fs::File::open(path);
+    let source = source.map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            ManifestError::NotFound {
+                path: path.to_path_buf(),
+            }
+        } else {
+            read_error(error)
+        }
+    })?;
+    if !source.metadata().map_err(read_error)?.is_file() {
+        return Err(ManifestError::Read {
+            path: path.to_path_buf(),
+            detail: "permissions manifest must be a regular file".into(),
+        });
+    }
+    keld_guard::load_manifest_from_reader(source, path)
+}
+
+fn check_security_profile(root: &Path) -> Check {
+    use keld_guard::{DeclaredProfile, ManifestError};
+
+    let path = root.join("keld.permissions.jsonc");
+    let manifest = match select_profile_manifest(&path) {
+        Ok(manifest) => manifest,
+        Err(ManifestError::NotFound { .. }) => keld_guard::PermissionsManifest::default(),
+        Err(source) => {
+            // Normalize only the displayed path, not the path read by the
+            // shared loader. CLI and MCP must expose the same finding on Windows.
+            let detail = source
+                .to_string()
+                .replace(&path.display().to_string(), &display_project_path(&path));
+            return Check {
+                label: "security_profile",
+                ok: false,
+                error: Some(KeldErrorObject::new(
+                    source.code(),
+                    &detail,
+                    "Correct the bounded permissions JSONC; root /profile accepts only strict or legacy, with no duplicate or misplaced declarations.",
+                )),
+                detail,
+            };
+        }
+    };
+    let (ok, detail, error) = match manifest.declared_profile() {
+        None => (
+            true,
+            "no profile selected; a default run would be unverified; runtime admission not performed".to_owned(),
+            None,
+        ),
+        Some(DeclaredProfile::Legacy) => (
+            true,
+            format!(
+                "declared legacy (configuration valid only); {}; runtime admission not performed; explicit primary launch currently targets macOS only",
+                keld_guard::LEGACY_PROFILE_FORFEIT
+            ),
+            None,
+        ),
+        Some(DeclaredProfile::Strict) => {
+            let detail = "requested strict; no exact artifact/profile proof was supplied; runtime admission not performed";
+            (
+                false,
+                detail.to_owned(),
+                Some(KeldErrorObject::new(
+                    "KELD-GUARD011",
+                    detail,
+                    "Supply the existing qualified artifact/platform/profile proof through the host admission path; configuration alone cannot verify Strict.",
+                )),
+            )
+        }
+    };
+    Check {
+        label: "security_profile",
+        ok,
+        detail,
+        error,
+    }
 }
 
 /// Same checks as [`run_checks`], as JSON-serializable findings.
@@ -165,6 +265,17 @@ pub fn findings_json(project_root: Option<&Path>) -> Result<String, serde_json::
 #[must_use]
 pub fn all_ok(checks: &[Check]) -> bool {
     checks.iter().all(|c| c.ok)
+}
+
+/// Static absence of a Strict proof is not invalid configuration. Only the
+/// actual host admission owns that decision; every other failed check blocks.
+pub(crate) fn launch_check_ok(check: &Check) -> bool {
+    check.ok
+        || (check.label == "security_profile"
+            && check
+                .error
+                .as_ref()
+                .is_some_and(|error| error.code == "KELD-GUARD011"))
 }
 
 /// Returns true when every finding passed.
@@ -342,8 +453,48 @@ fn check_webview_hello() -> Check {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn launch_defers_only_the_static_profile_proof_finding() {
+        let check = |label, code| Check {
+            label,
+            ok: false,
+            detail: "not an admission receipt".to_owned(),
+            error: Some(KeldErrorObject::new(
+                code,
+                "not observed",
+                "run the owning check",
+            )),
+        };
+        assert!(launch_check_ok(&check("security_profile", "KELD-GUARD011")));
+        assert!(!launch_check_ok(&check(
+            "security_profile",
+            "KELD-GUARD005"
+        )));
+        assert!(!launch_check_ok(&check(
+            "security_profile",
+            "KELD-GUARD008"
+        )));
+        assert!(!launch_check_ok(&check("renderer", "KELD-GUARD011")));
+        assert!(!all_ok(&[check("security_profile", "KELD-GUARD011")]));
+    }
+
     use super::*;
     use std::fs;
+
+    #[test]
+    fn profile_check_preserves_missing_policy_and_refuses_nonregular_input() {
+        let root = tempfile::tempdir().expect("project root");
+        let path = root.path().join("keld.permissions.jsonc");
+        assert!(check_security_profile(root.path()).ok);
+        fs::create_dir(&path).expect("not a permissions file");
+        assert!(matches!(
+            select_profile_manifest(&path),
+            Err(keld_guard::ManifestError::Read { .. })
+        ));
+        fs::remove_dir(&path).expect("remove the directory");
+        fs::write(&path, r#"{"profile":"legacy"}"#).expect("write valid regular policy");
+        assert!(check_security_profile(root.path()).ok);
+    }
 
     fn project_check(root: Option<&Path>) -> Check {
         run_checks(root)

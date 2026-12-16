@@ -129,10 +129,10 @@ if (process.env.KELD_GH565_DEFERRED_CONNECT_CONTROL === "1") {
     void LifecycleLink.connect().catch(() => {});
   });
 }
-// Let queued work run before the snapshot. Then keep the process alive naturally until
-// every referenced callback/timer has settled; a Host attempt still changes exitCode.
-await new Promise<void>((resolve) => setImmediate(resolve));
-writeSync(
-  1,
-  `GH565_NO_LINK connect=${connects} touched=${touched} threw=${threw} rejected=${rejected}\n`,
-);
+// Count referenced deferred work too. The parent bounds child lifetime.
+process.once("exit", () => {
+  writeSync(
+    1,
+    `GH565_NO_LINK connect=${connects} touched=${touched} threw=${threw} rejected=${rejected}\n`,
+  );
+});

@@ -39,12 +39,12 @@ fn terminal_tail_failure_wakes_the_ui_fatal_path() {
     .expect("primary router");
 
     assert!(shutdown.claim_cli_lease_lost());
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("terminal tail Fatal wake"),
         AppWindowCommand::Fatal
-    );
+    ));
     let error = router
         .shutdown()
         .expect_err("terminal attribution failure must remain visible");
@@ -104,6 +104,87 @@ fn session_shutdown_accepts_exactly_one_first_cause() {
     assert!(claim.join().expect("claim thread joins"));
     assert!(!gated.claim_lifecycle_quit());
     assert_eq!(gated.cause(), SESSION_CLI_LEASE_LOST);
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn router_cleanup_joins_remaining_readers_and_worker_after_reader_panic() {
+    use super::{FsWorker, FsWorkerCommand};
+    use std::os::unix::net::UnixStream;
+
+    let (server, client) = UnixStream::pair().expect("ordinary router pair");
+    let (window_tx, _window_rx) = mpsc::channel();
+    let (guardian_tx, _guardian_rx) = mpsc::channel();
+    let mut router = PrimaryRouter::start(
+        server,
+        window_tx,
+        PlatformPrimaryOwnerHandle {
+            command_tx: guardian_tx,
+        },
+        SessionShutdownState::new(),
+    )
+    .expect("ordinary router");
+    {
+        let mut readers = router.handle.readers.lock().expect("reader owners");
+        assert!(
+            readers
+                .insert(2, thread::spawn(|| panic!("test reader panicked")))
+                .is_none()
+        );
+        assert!(
+            readers
+                .insert(
+                    3,
+                    thread::spawn(|| Err(app_detail("reader test", "second-reader-fault")))
+                )
+                .is_none()
+        );
+    }
+    // A test-owned thread uses the actual worker owner's stop/join method.
+    // It does no filesystem work and has no production admission authority.
+    let (commands, receive) = mpsc::sync_channel(1);
+    let worker = thread::spawn(move || {
+        assert!(matches!(
+            receive
+                .recv_timeout(Duration::from_secs(5))
+                .expect("worker Stop"),
+            FsWorkerCommand::Stop
+        ));
+        Err(app_detail("worker test", "worker-retirement-fault"))
+    });
+    router.fs_worker = Some(FsWorker {
+        commands,
+        join: Some(worker),
+    });
+    let outcome = router.stop_and_join();
+    let worker_retired = router
+        .fs_worker
+        .as_ref()
+        .expect("worker owner")
+        .join
+        .is_none();
+    // Keep the failing baseline fixture clean too. Its first result remains
+    // the only acceptance oracle; cleanup cannot repair that recorded result.
+    let _ = router.stop_and_join();
+    drop(client);
+
+    let error = outcome
+        .expect_err("reader failure must remain visible")
+        .to_string();
+    assert!(
+        worker_retired,
+        "first cleanup did not retire the remaining worker"
+    );
+    for detail in [
+        "thread panicked",
+        "second-reader-fault",
+        "worker-retirement-fault",
+    ] {
+        assert!(
+            error.contains(detail),
+            "missing independent cleanup result {detail}: {error}"
+        );
+    }
 }
 
 #[test]
@@ -194,12 +275,12 @@ fn windows_lease_tail_failure_wakes_the_window_fatally() {
         &error_tx,
         &window_tx,
     );
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("lease failure Fatal wake"),
         AppWindowCommand::Fatal
-    );
+    ));
     assert!(
         error_rx
             .recv_timeout(Duration::from_secs(1))

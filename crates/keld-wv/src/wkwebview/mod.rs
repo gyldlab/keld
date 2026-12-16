@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -34,8 +34,8 @@ use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::Window;
 use wry::WebViewExtMacOS;
 
-use crate::WebviewId;
 pub use crate::engine::AppReadyTrigger;
+pub use crate::engine::MacDialogUiOutcome;
 pub use crate::engine::{AppWindowCommand, AppWindowEvent};
 use crate::engine::{
     DevtoolsAction, NavTarget, Rect, WebEngine, WebviewSpec, WkWebViewEngineExt,
@@ -46,17 +46,244 @@ use crate::profile::{
     EphemeralProfile, ProfileError, ProfileErrorKind, ProfileIdentity, WebProfileSelection,
 };
 use crate::startup::{PageLoad, StartupPhase, StartupTrace, trace_enabled};
+use crate::{ApplicationNameForUserAgent, WebviewId};
 
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+mod application_name_fixture;
 mod macos_bridge;
+mod macos_document;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+pub use macos_document::MacNativeDocumentFixture;
+mod macos_navigation_owner;
 mod macos_profile;
+mod macos_resource_intake;
+mod macos_resource_native;
+mod macos_resource_source;
+mod macos_termination;
 mod managed_windows;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+pub use application_name_fixture::run_application_name_fixture_child;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+mod preload_native_fixture;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+mod s1_resource_fixture;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+mod s1_resource_lifecycle;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+mod s1_resource_lifecycle_observer;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+pub use s1_resource_fixture::{admit_s1_fixture_source, run_s1_resource_fixture_child};
 
+pub use macos_bridge::{
+    AppPreloadBudget, AppPreloadImage, AppPreloadReservation, MAX_APP_PRELOAD_BYTES,
+    RendererBridgeEndpoint, RendererBridgeOperation, RendererBridgeOutcome, RendererBridgeRequest,
+    RendererRoleWitness,
+};
 use macos_bridge::{BridgeNavigationHandle, MacRendererBridge};
-pub use macos_bridge::{RendererBridgeEndpoint, RendererBridgeOutcome, RendererBridgeRequest};
+use macos_document::{NativeAttempt, NativeCommittedStamp};
+use macos_navigation_owner::KeldNavigationOwner;
+use macos_resource_native::{KeldAppSchemeHandler, ReaderTerminated, ResourceCompleted};
+pub use macos_resource_source::{
+    AdmittedWebAppSource, MacNavigationUrl, VerifiedResourceResponsePolicy, VerifiedWebAsset,
+};
+
+/// Immutable **observation** of the one real GH542 `WKNavigation` commit. The
+/// inner native witness/identity is opaque to Core and the page. Storing or
+/// comparing this snapshot does NOT prove that it remains current. Each
+/// privilege-bearing native operation must recheck it against the living
+/// `NativeDocumentOwner` on the UI owner in the same admission turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MacNativeDocumentStamp(NativeCommittedStamp);
+
+impl MacNativeDocumentStamp {
+    /// Actual native view that produced this immutable observation.
+    #[must_use]
+    pub fn view(self) -> WebviewId {
+        self.0.view
+    }
+
+    /// Observed native committed generation; not future-operation authority.
+    #[must_use]
+    pub fn observed_generation(self) -> u32 {
+        self.0.generation.get()
+    }
+
+    /// Actual native attempt retained by this committed observation.
+    /// This accessor cannot mint or authorize a document.
+    #[must_use]
+    pub const fn attempt(self) -> MacNativeAttempt {
+        MacNativeAttempt(self.0.attempt)
+    }
+}
+
+/// A host-started native navigation attempt, without a committed document.
+/// No IPC or page authority can derive from this value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MacNativeAttempt(NativeAttempt);
+
+impl MacNativeAttempt {
+    /// Actual native view to which this opaque attempt belongs.
+    #[must_use]
+    pub fn view(self) -> WebviewId {
+        self.0.view()
+    }
+}
 
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 use macos_profile::MacMediaPromptProbe;
 use macos_profile::MacProfileOwner;
+
+/// Revocable current-document witness for the final Host IPC admission cut.
+/// Only the native document owner can mint/revoke it. A snapshot or true result
+/// does not replace rechecking the UI owner for a later native side effect.
+#[derive(Clone, Debug)]
+pub struct MacNativeDocumentLease(macos_document::NativeDocumentLease);
+impl PartialEq for MacNativeDocumentLease {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_binding(other)
+    }
+}
+impl Eq for MacNativeDocumentLease {}
+impl MacNativeDocumentLease {
+    /// Acquire the native owner's synchronous revocation state now.
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.0.is_current()
+    }
+    /// Read the exact immutable native commit this witness belongs to.
+    #[must_use]
+    pub fn stamp(&self) -> MacNativeDocumentStamp {
+        MacNativeDocumentStamp(self.0.stamp())
+    }
+    /// Match the same actual admitted source allocation, including policy aliases.
+    #[must_use]
+    pub fn belongs_to_source(&self, source: &Arc<AdmittedWebAppSource>) -> bool {
+        self.0.belongs_to_source(source)
+    }
+    /// Match the exact original irreversible native lease, not numeric coincidence.
+    #[must_use]
+    pub fn same_binding(&self, other: &Self) -> bool {
+        self.0.same_binding(&other.0)
+    }
+}
+
+/// Terminal choice at the native conditional document-destroy admission cut.
+/// Acceptance means irreversible retirement, never physical window release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum OriginalDocumentDestroyDecision {
+    /// Neither native admission nor Core retirement has won yet.
+    Pending = 0,
+    /// Native accepted the exact current document and retired it on its UI turn.
+    Accepted = 1,
+    /// Native refused before changing document, bridge, resources or window.
+    Refused = 2,
+    /// Core retirement won before native admission; no conditional effect may run.
+    Cancelled = 3,
+}
+
+/// One bounded in-flight conditional native effect shared with the Core Entry.
+/// Arc allocation identity associates the command and receipt; this is neither
+/// a document identity nor a principal. Only the living native owner may accept.
+pub struct OriginalDocumentDestroyAdmission {
+    decision: AtomicU8,
+}
+
+impl OriginalDocumentDestroyAdmission {
+    /// Create one pending admission before dispatching the immutable command.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            decision: AtomicU8::new(OriginalDocumentDestroyDecision::Pending as u8),
+        }
+    }
+
+    /// Observe the same cancellation/admission winner before successor adoption.
+    #[must_use]
+    pub fn decision(&self) -> OriginalDocumentDestroyDecision {
+        // Only the constructors and terminal CAS below write these four values.
+        // Any unrecognized representation refuses effect/adoption as cancelled.
+        match self.decision.load(Ordering::Acquire) {
+            0 => OriginalDocumentDestroyDecision::Pending,
+            1 => OriginalDocumentDestroyDecision::Accepted,
+            2 => OriginalDocumentDestroyDecision::Refused,
+            _ => OriginalDocumentDestroyDecision::Cancelled,
+        }
+    }
+
+    /// Cancel only before the native effect is admitted. False requires reading
+    /// `decision()`: Accepted must synchronously become nonadoptable in Core.
+    #[must_use]
+    pub fn cancel_before_admission(&self) -> bool {
+        self.finish_pending(OriginalDocumentDestroyDecision::Cancelled)
+    }
+
+    fn try_accept_on_ui(&self) -> bool {
+        self.finish_pending(OriginalDocumentDestroyDecision::Accepted)
+    }
+
+    fn refuse_on_ui(&self) -> bool {
+        self.finish_pending(OriginalDocumentDestroyDecision::Refused)
+    }
+
+    fn finish_pending(&self, terminal: OriginalDocumentDestroyDecision) -> bool {
+        self.decision
+            .compare_exchange(
+                OriginalDocumentDestroyDecision::Pending as u8,
+                terminal as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// Construct Accepted for Core state-only reconciliation tests. This mints
+    /// no native lease, view, document or authority and is absent in production.
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    #[must_use]
+    pub const fn fixture_accepted() -> Self {
+        Self {
+            decision: AtomicU8::new(OriginalDocumentDestroyDecision::Accepted as u8),
+        }
+    }
+
+    /// Compete with Core cancellation in state-only retirement-order tests.
+    /// This supplies no native lease or effect and is absent in production.
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    #[must_use]
+    pub fn fixture_try_accept(&self) -> bool {
+        self.try_accept_on_ui()
+    }
+
+    /// Construct Refused for Core state-only reconciliation tests, never native
+    /// evidence. This fixture is absent from production builds.
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    #[must_use]
+    pub const fn fixture_refused() -> Self {
+        Self {
+            decision: AtomicU8::new(OriginalDocumentDestroyDecision::Refused as u8),
+        }
+    }
+}
+
+impl Default for OriginalDocumentDestroyAdmission {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl std::fmt::Debug for OriginalDocumentDestroyAdmission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OriginalDocumentDestroyAdmission")
+            .field("decision", &self.decision())
+            .finish()
+    }
+}
+impl PartialEq for OriginalDocumentDestroyAdmission {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+impl Eq for OriginalDocumentDestroyAdmission {}
 
 /// One live webview and the host window it fills (v0: one per window).
 #[repr(C)]
@@ -66,11 +293,697 @@ struct View {
     // Build provenance only: legacy initial renderers remain outside the Core
     // registry, and must retain their existing LastWindowClosed close path.
     registry_managed: bool,
+    _preload_image: Option<Arc<AppPreloadImage>>,
+    /// One view/document/source owner. Existing renderer-declared KEL142
+    /// windows retain their narrower independent pre-GH542 behavior.
+    resource: Option<MacResourceView>,
+}
+
+struct MacResourceView {
+    handler: Retained<KeldAppSchemeHandler>,
+    navigation: Retained<KeldNavigationOwner>,
 }
 
 enum WkUserEvent {
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    ApplicationNameFixtureWake,
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    ResourceLifecycle(s1_resource_lifecycle::LifecycleEvent),
     App(AppWindowCommand),
     Renderer(RendererBridgeOutcome),
+    // An AppKit Quit intent is never an accepted terminal command.
+    NativeQuitRequested,
+    RendererCustody,
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    PreloadFixtureSnapshot {
+        view: WebviewId,
+        document: MacNativeDocumentLease,
+        raw: String,
+    },
+    Resource(ResourceCompleted),
+    ReaderTerminated(ReaderTerminated),
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    S1FixtureSnapshot {
+        view: WebviewId,
+        stamp: NativeCommittedStamp,
+        raw: String,
+    },
+}
+
+/// The actual main-thread application state. Tao delivers events to this
+/// owner; it does not own the state in its callback. The existing loop-return
+/// path consumes the state once. This refactor does not grant native Quit
+/// authority or change the approved application lifecycle.
+struct MacAppMainState {
+    main_thread: MainThreadMarker,
+    anchor: Option<WebviewId>,
+    ready_trigger: AppReadyTrigger,
+    events: Sender<AppWindowEvent>,
+    views: BTreeMap<u32, View>,
+    renderer_bridges: BTreeMap<u32, MacRendererBridge>,
+    next_id: u32,
+    terminal_requested: bool,
+    closing: Vec<u32>,
+    main_owner_failure: Option<WvError>,
+    resource_unproved: bool,
+    host_init_emitted: bool,
+}
+
+/// Borrowed service dependencies for one actual event turn. Native resources
+/// remain with their existing owners. No Tao callback or window pointer moves
+/// to another thread.
+struct MacAppTurnContext<'a, F> {
+    native_quit: &'a macos_termination::NativeQuitBridge,
+    startup: &'a Arc<Mutex<StartupTrace>>,
+    navigation_timed_out: &'a AtomicBool,
+    navigation_deadline: Instant,
+    terminal_intent: &'a AtomicBool,
+    fatal: &'a AtomicBool,
+    profile: &'a MacProfileOwner,
+    selected_resource: Option<&'a Arc<AdmittedWebAppSource>>,
+    media_seed_allow: bool,
+    renderer_endpoint: Option<&'a (std::sync::mpsc::SyncSender<RendererBridgeRequest>, u16)>,
+    resource_wake: &'a EventLoopProxy<WkUserEvent>,
+    service: &'a mut F,
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    lifecycle_probe:
+        &'a Option<std::rc::Rc<std::cell::RefCell<s1_resource_lifecycle::LifecycleProbe>>>,
+}
+
+impl MacAppMainState {
+    // The live loop and the return tail release the same actual resources.
+    // A pending release keeps the remaining view and renderer bridge owners.
+    fn release_terminal_views(&mut self) -> Result<bool, WvError> {
+        destroy_renderer_bridges(&mut self.renderer_bridges);
+        let drained = managed_windows::release_all(
+            &mut self.views,
+            &mut self.renderer_bridges,
+            &self.events,
+        )?;
+        if drained {
+            self.views.clear();
+        }
+        Ok(drained)
+    }
+
+    // Called only at the existing ordinary loop-return boundary. Native Quit
+    // remains canceled; this method neither admits a request nor replies to
+    // AppKit. The same main-thread state owns every remaining native resource
+    // until the actual release succeeds or Core takes retained failure custody.
+    fn finish_after_loop<F>(&mut self, service: &mut F) -> bool
+    where
+        F: FnMut(
+            MainThreadMarker,
+            &mut dyn FnMut() -> Option<Retained<NSWindow>>,
+            &mut dyn FnMut(WebviewId) -> Option<Retained<NSWindow>>,
+            &mut dyn FnMut(&NSWindow) -> Result<(), WvError>,
+            bool,
+        ) -> Result<(bool, Option<Instant>), WvError>,
+    {
+        if self.resource_unproved {
+            return false;
+        }
+        let main_thread = self.main_thread;
+        if let Err(error) = crate::engine::drain_main_tail(
+            || {
+                drive_main_presentation(
+                    main_thread,
+                    self.anchor,
+                    &self.views,
+                    &self.events,
+                    service,
+                    true,
+                )
+            },
+            |deadline| macos_bridge::service_main_tail_before(main_thread, deadline),
+        ) {
+            self.main_owner_failure.get_or_insert(error);
+            self.resource_unproved = true;
+            return false;
+        }
+        match self.release_terminal_views() {
+            Ok(true) => true,
+            Ok(false) => {
+                // No physical release or stage cleanup without actual native
+                // quiescence. Preserve the original first failure.
+                self.main_owner_failure.get_or_insert_with(|| {
+                    WvError::EventLoop(String::from(
+                        "native resource shutdown pending after UI exit; retained custody",
+                    ))
+                });
+                self.resource_unproved = true;
+                false
+            }
+            Err(error) => {
+                self.main_owner_failure.get_or_insert(error);
+                self.resource_unproved = true;
+                false
+            }
+        }
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "preserves the existing UI event turn and its terminal ordering"
+    )]
+    fn drive_turn<F>(
+        &mut self,
+        event: Event<'_, WkUserEvent>,
+        target: &tao::event_loop::EventLoopWindowTarget<WkUserEvent>,
+        control_flow: &mut ControlFlow,
+        context: &mut MacAppTurnContext<'_, F>,
+    ) where
+        F: FnMut(
+            MainThreadMarker,
+            &mut dyn FnMut() -> Option<Retained<NSWindow>>,
+            &mut dyn FnMut(WebviewId) -> Option<Retained<NSWindow>>,
+            &mut dyn FnMut(&NSWindow) -> Result<(), WvError>,
+            bool,
+        ) -> Result<(bool, Option<Instant>), WvError>,
+    {
+        let main_thread = self.main_thread;
+        let anchor = self.anchor;
+        let ready_trigger = self.ready_trigger;
+        let native_quit = context.native_quit;
+        let startup_in_loop = context.startup;
+        let navigation_timed_out_in_loop = context.navigation_timed_out;
+        let navigation_deadline = context.navigation_deadline;
+        let terminal_intent_in_loop = context.terminal_intent;
+        let fatal_in_loop = context.fatal;
+        let profile = context.profile;
+        let selected_resource = context.selected_resource;
+        let media_seed_allow = context.media_seed_allow;
+        let renderer_endpoint = context.renderer_endpoint;
+        let resource_wake = context.resource_wake;
+        let service = &mut *context.service;
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let lifecycle_probe = context.lifecycle_probe;
+        if let Some(error) = native_quit.failure() {
+            self.main_owner_failure.get_or_insert(error);
+            fatal_in_loop.store(true, Ordering::Release);
+            self.terminal_requested = true;
+            destroy_renderer_bridges(&mut self.renderer_bridges);
+        }
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        if let Some(probe) = lifecycle_probe.as_ref()
+            && let Err(error) = probe.borrow_mut().before_event(&event, &self.views)
+        {
+            self.main_owner_failure.get_or_insert(error);
+            self.resource_unproved = true;
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
+        // Completion must remain consumable after Quit closes app dispatch.
+        // The view routes the nudge; only its exact custody cell can accept it.
+        let reader_completion_turn =
+            if let Event::UserEvent(WkUserEvent::ReaderTerminated(completion)) = &event {
+                if let Some(resource) = self
+                    .views
+                    .get(&completion.view.0)
+                    .and_then(|view| view.resource.as_ref())
+                {
+                    resource.handler.observe_reader_termination(completion);
+                }
+                true
+            } else {
+                false
+            };
+        // Native WebKit evaluation completions may retire the independent
+        // renderer owner AFTER the resource reader has joined. Revisit the
+        // existing pending releases on their actual completion nudge.
+        let retirement_progress_turn = reader_completion_turn
+            || matches!(
+                &event,
+                Event::UserEvent(WkUserEvent::RendererCustody | WkUserEvent::Renderer(_))
+            );
+        // The existing bridge accepts terminal intent before its proxy event.
+        // One terminal state closes renderer dispatch and Native main admission.
+        if terminal_intent_in_loop.load(Ordering::Acquire) {
+            self.terminal_requested = true;
+            destroy_renderer_bridges(&mut self.renderer_bridges);
+        }
+        if ready_trigger == AppReadyTrigger::HostInitialized
+            && !self.terminal_requested
+            && first_host_init_turn(&event, &mut self.host_init_emitted)
+        {
+            // The first-Init native timestamp must cover the full S1
+            // desktop observation. Taking it before capture would let a
+            // slow native sample falsely pass the existing 15s watchdog.
+            // Core can still be descheduled after the UI completed the
+            // capture, so record completion on the native owner before
+            // enqueuing DesktopObserved then HostInitialized.
+            // GH481 S1: first native screen and appearance sample happens
+            // at the genuine Init, before HostInitialized may publish raw
+            // Ready. No hidden window is allocated to obtain these facts.
+            let facts = match managed_windows::capture_desktop() {
+                Ok(facts) => Some(facts),
+                Err(error) => {
+                    eprintln!("KELD-CORE-049: first native desktop capture failed: {error}");
+                    None
+                }
+            };
+            let observed_at = Instant::now();
+            if self
+                .events
+                .send(AppWindowEvent::DesktopObserved { facts })
+                .is_err()
+                || self
+                    .events
+                    .send(AppWindowEvent::HostInitialized { observed_at })
+                    .is_err()
+            {
+                fatal_in_loop.store(true, Ordering::Release);
+                self.terminal_requested = true;
+                destroy_renderer_bridges(&mut self.renderer_bridges);
+            }
+        }
+        let terminal = is_terminal_app_event(&event) || self.terminal_requested;
+        let live_navigation = self.views.iter().any(|(id, view)| {
+            crate::engine::initial_renderer_pending(
+                view.registry_managed,
+                self.closing.contains(id),
+            )
+        });
+        if crate::navigation_deadline_expired(
+            navigation_finished(startup_in_loop),
+            live_navigation,
+            terminal,
+            Instant::now(),
+            navigation_deadline,
+        ) {
+            navigation_timed_out_in_loop.store(true, Ordering::Release);
+            self.terminal_requested = true;
+            destroy_renderer_bridges(&mut self.renderer_bridges);
+        }
+        if !self.terminal_requested || is_terminal_app_event(&event) {
+            match event {
+                Event::LoopDestroyed => {
+                    if !self.terminal_requested {
+                        fatal_in_loop.store(true, Ordering::Release);
+                    }
+                    self.terminal_requested = true;
+                    destroy_renderer_bridges(&mut self.renderer_bridges);
+                }
+                Event::UserEvent(WkUserEvent::App(AppWindowCommand::Quit)) => {
+                    self.terminal_requested = true;
+                    destroy_renderer_bridges(&mut self.renderer_bridges);
+                }
+                Event::UserEvent(WkUserEvent::App(AppWindowCommand::Fatal)) => {
+                    fatal_in_loop.store(true, Ordering::Release);
+                    self.terminal_requested = true;
+                    destroy_renderer_bridges(&mut self.renderer_bridges);
+                }
+                Event::UserEvent(WkUserEvent::App(command)) => {
+                    // Debug+feature-gated real-main-thread hostile fixture:
+                    // a test-controlled maximization request instead calls
+                    // AppKit's genuine `NSWindow.close()` (NOT Tao's
+                    // cancelable `performClose:` / AX red-button path).
+                    // Default/shipping builds compile out this injection,
+                    // and only the dedicated test host opts into it.
+                    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+                    let test_external_close =
+                        if let AppWindowCommand::SetMaximized { view, .. } = command {
+                            if std::env::var_os("KELD_T1B_UNEXPECTED_NATIVE_CLOSE").is_some() {
+                                if let Some(window) = self
+                                    .views
+                                    .get(&view.0)
+                                    .filter(|view| view.registry_managed)
+                                    .and_then(|view| view.webview.webview().window())
+                                {
+                                    window.close();
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                    #[cfg(not(all(feature = "profile-test-hooks", debug_assertions)))]
+                    let test_external_close = false;
+                    let native = managed_windows::NativeBuild {
+                        target,
+                        profile,
+                        startup: startup_in_loop,
+                        media_seed_allow,
+                        renderer_endpoint,
+                        resource_source: selected_resource,
+                        resource_wake: resource_wake.clone(),
+                        resource_events: Some(self.events.clone()),
+                    };
+                    if !test_external_close
+                        && let Err(error) = managed_windows::command(
+                            command,
+                            &native,
+                            &mut self.next_id,
+                            &mut self.views,
+                            &mut self.renderer_bridges,
+                            &self.events,
+                        )
+                    {
+                        self.main_owner_failure.get_or_insert(error);
+                        fatal_in_loop.store(true, Ordering::Release);
+                        self.terminal_requested = true;
+                    }
+                }
+                Event::UserEvent(
+                    WkUserEvent::RendererCustody
+                    | WkUserEvent::Renderer(RendererBridgeOutcome::ControlCapacity),
+                ) => {
+                    let mut failure = None;
+                    for (id, bridge) in &self.renderer_bridges {
+                        if let Some(view) = self.views.get(id) {
+                            if let Err(error) =
+                                bridge.service_original_calls(&view.webview.webview())
+                            {
+                                failure = Some(error);
+                                break;
+                            }
+                        } else {
+                            bridge.flush_controls();
+                        }
+                    }
+                    if let Some(error) = failure {
+                        self.main_owner_failure.get_or_insert(error);
+                        fatal_in_loop.store(true, Ordering::Release);
+                        self.terminal_requested = true;
+                        destroy_renderer_bridges(&mut self.renderer_bridges);
+                    }
+                }
+                Event::UserEvent(WkUserEvent::Renderer(outcome)) => {
+                    // Untargeted capacity notices have their own service
+                    // branch above. Preserve end-of-turn retirement checks
+                    // even if a future outcome has no specific view.
+                    let delivered = outcome.webview().and_then(|id| {
+                        self.renderer_bridges
+                            .get(&id.0)
+                            .zip(self.views.get(&id.0))
+                            .map(|(bridge, view)| {
+                                let native = view.webview.webview();
+                                bridge.deliver(&native, outcome)
+                            })
+                    });
+                    if delivered.is_some_and(|result| result.is_err()) {
+                        fatal_in_loop.store(true, Ordering::Release);
+                        self.terminal_requested = true;
+                        destroy_renderer_bridges(&mut self.renderer_bridges);
+                    }
+                }
+                Event::UserEvent(WkUserEvent::Resource(completion)) => {
+                    if let Some(resource) = self
+                        .views
+                        .get(&completion.view.0)
+                        .and_then(|view| view.resource.as_ref())
+                    {
+                        resource.handler.deliver(completion);
+                    }
+                    // A missing/destroyed view drops the owned charged
+                    // result; its RAII token releases only after payload
+                    // and worker completion actually leave the queue.
+                }
+                Event::WindowEvent {
+                    window_id,
+                    event: WindowEvent::CloseRequested,
+                    ..
+                } => {
+                    let requested: Vec<u32> = self
+                        .views
+                        .iter()
+                        .filter_map(|(id, view)| (view.window.id() == window_id).then_some(*id))
+                        .collect();
+                    let mut legacy_closed = false;
+                    for id in requested {
+                        if self
+                            .views
+                            .get(&id)
+                            .is_some_and(|view| view.registry_managed)
+                        {
+                            // Core owns the sole T1 teardown decision. A
+                            // late build may already have a DestroyWindow
+                            // queued after role retirement; dropping here
+                            // as well would race that legitimate command.
+                            let close = managed_windows::send(
+                                &self.events,
+                                AppWindowEvent::WindowCloseRequested {
+                                    view: WebviewId(id),
+                                },
+                            );
+                            if let Err(error) = close {
+                                self.main_owner_failure.get_or_insert(error);
+                                fatal_in_loop.store(true, Ordering::Release);
+                                self.terminal_requested = true;
+                            }
+                            continue;
+                        }
+                        legacy_closed = true;
+                        if let Some(bridge) = self.renderer_bridges.remove(&id) {
+                            bridge.destroy();
+                        }
+                        if anchor.is_some_and(|view| view.0 == id) {
+                            if !self.closing.contains(&id) {
+                                self.closing.push(id);
+                            }
+                        } else {
+                            self.views.remove(&id);
+                        }
+                    }
+                    if legacy_closed && self.views.is_empty() {
+                        let _ = self.events.send(AppWindowEvent::LastWindowClosed);
+                    }
+                }
+                Event::UserEvent(WkUserEvent::NativeQuitRequested) => {
+                    match native_quit.request_renderer_close(
+                        ready_trigger,
+                        navigation_finished(startup_in_loop),
+                        &self.views,
+                        &self.closing,
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) => eprintln!(
+                            "KELD-WV-004: native Quit retained; this window composition has no admitted renderer close route"
+                        ),
+                        Err(error) => {
+                            self.main_owner_failure.get_or_insert(error);
+                            fatal_in_loop.store(true, Ordering::Release);
+                            self.terminal_requested = true;
+                        }
+                    }
+                }
+                Event::WindowEvent {
+                    window_id,
+                    event: WindowEvent::Destroyed,
+                    ..
+                } => {
+                    // Tao 0.35.3 can report `windowWillClose:` as Destroyed
+                    // after an out-of-band NSWindow.close(), *without* a
+                    // preceding cancelable CloseRequested. Ordinary Keld
+                    // DestroyWindow removes the owned view from `views`
+                    // BEFORE its NSWindow drops, so that path is not here.
+                    // An observed Destroyed while this registry-managed
+                    // view is still present means physical release has
+                    // bypassed Core's close veto and T11 tombstone order.
+                    // No caller or renderer may fabricate a successful
+                    // Released reply or keep a ghost BrowserWindow alive.
+                    if let Some((id, _)) = self
+                        .views
+                        .iter()
+                        .find(|(_, view)| view.registry_managed && view.window.id() == window_id)
+                    {
+                        self.main_owner_failure.get_or_insert_with(|| {
+                            WvError::EventLoop(format!(
+                                "unexpected out-of-band native NSWindow close for registry view {id}; fail-closed Host shutdown instead of a ghost window or forged close veto"
+                            ))
+                        });
+                        fatal_in_loop.store(true, Ordering::Release);
+                        self.terminal_requested = true;
+                        destroy_renderer_bridges(&mut self.renderer_bridges);
+                    }
+                }
+                Event::WindowEvent {
+                    window_id,
+                    event:
+                        WindowEvent::Moved(_)
+                        | WindowEvent::Resized(_)
+                        | WindowEvent::Focused(_)
+                        | WindowEvent::ScaleFactorChanged { .. },
+                    ..
+                } => {
+                    for (id, view) in &self.views {
+                        if view.registry_managed
+                            && view.window.id() == window_id
+                            && let Err(error) =
+                                managed_windows::emit_state(&self.events, WebviewId(*id), view)
+                        {
+                            self.main_owner_failure.get_or_insert(error);
+                            fatal_in_loop.store(true, Ordering::Release);
+                            self.terminal_requested = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        if let Some(probe) = lifecycle_probe.as_ref()
+            && let Err(error) = probe.borrow_mut().after_turn(&self.views)
+        {
+            self.main_owner_failure.get_or_insert(error);
+            self.resource_unproved = true;
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
+        // Real completion drives release; the original absolute deadline
+        // supplies only a failure turn when the nudge/outcome is missing.
+        let reader_deadline_reached = managed_windows::resource_shutdown_deadline(&self.views)
+            .is_some_and(|deadline| Instant::now() >= deadline);
+        let renderer_deadline_reached =
+            pending_renderer_retirement_deadline(&self.views, &self.renderer_bridges)
+                .is_some_and(|deadline| Instant::now() >= deadline);
+        if !self.terminal_requested
+            && (retirement_progress_turn || reader_deadline_reached || renderer_deadline_reached)
+            && let Err(error) = managed_windows::finish_pending_releases(
+                &mut self.views,
+                &mut self.renderer_bridges,
+                &self.events,
+            )
+        {
+            self.main_owner_failure.get_or_insert(error);
+            self.resource_unproved = true;
+            fatal_in_loop.store(true, Ordering::Release);
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        if let Some(probe) = lifecycle_probe.as_ref()
+            && let Err(error) = probe.borrow_mut().after_turn(&self.views)
+        {
+            self.main_owner_failure.get_or_insert(error);
+            self.resource_unproved = true;
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
+        let stopping =
+            self.terminal_requested || anchor.is_some_and(|id| self.closing.contains(&id.0));
+        let (drained, owner_deadline) = match drive_main_presentation(
+            main_thread,
+            anchor,
+            &self.views,
+            &self.events,
+            service,
+            stopping,
+        ) {
+            Ok(progress) => progress,
+            Err(error) => {
+                self.main_owner_failure.get_or_insert(error);
+                fatal_in_loop.store(true, Ordering::Release);
+                *control_flow = ControlFlow::Exit;
+                return;
+            }
+        };
+        if drained && !self.closing.is_empty() {
+            for id in self.closing.drain(..) {
+                self.views.remove(&id);
+            }
+            if self.views.is_empty() {
+                let _ = self.events.send(AppWindowEvent::LastWindowClosed);
+            }
+        }
+        if self.terminal_requested && drained {
+            match self.release_terminal_views() {
+                Ok(true) => {
+                    *control_flow = ControlFlow::Exit;
+                }
+                Ok(false) => {
+                    let next_deadline = [
+                        managed_windows::resource_shutdown_deadline(&self.views),
+                        pending_renderer_retirement_deadline(&self.views, &self.renderer_bridges),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .min();
+                    *control_flow = next_deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+                }
+                Err(error) => {
+                    self.main_owner_failure.get_or_insert(error);
+                    self.resource_unproved = true;
+                    fatal_in_loop.store(true, Ordering::Release);
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            if let Some(probe) = lifecycle_probe.as_ref()
+                && let Err(error) = probe.borrow_mut().after_turn(&self.views)
+            {
+                self.main_owner_failure.get_or_insert(error);
+                self.resource_unproved = true;
+                *control_flow = ControlFlow::Exit;
+            }
+            return;
+        }
+        let navigation_wake = (!terminal
+            && !navigation_finished(startup_in_loop)
+            && self.views.iter().any(|(id, view)| {
+                crate::engine::initial_renderer_pending(
+                    view.registry_managed,
+                    self.closing.contains(id),
+                )
+            }))
+        .then_some(navigation_deadline);
+        let wake = [
+            navigation_wake,
+            owner_deadline,
+            managed_windows::resource_shutdown_deadline(&self.views),
+            pending_renderer_retirement_deadline(&self.views, &self.renderer_bridges),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        *control_flow = wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+    }
+}
+
+/// Use the same actual presentation and window resolvers for both the live
+/// event turn and the original post-loop custody drain. A result is the real
+/// service result, never an `AppKit` decision or a new terminal reservation.
+fn drive_main_presentation<F>(
+    main_thread: MainThreadMarker,
+    anchor: Option<WebviewId>,
+    views: &BTreeMap<u32, View>,
+    events: &Sender<AppWindowEvent>,
+    service: &mut F,
+    stopping: bool,
+) -> Result<(bool, Option<Instant>), WvError>
+where
+    F: FnMut(
+        MainThreadMarker,
+        &mut dyn FnMut() -> Option<Retained<NSWindow>>,
+        &mut dyn FnMut(WebviewId) -> Option<Retained<NSWindow>>,
+        &mut dyn FnMut(&NSWindow) -> Result<(), WvError>,
+        bool,
+    ) -> Result<(bool, Option<Instant>), WvError>,
+{
+    let mut resolve = || {
+        anchor
+            .and_then(|id| views.get(&id.0))
+            .and_then(|view| view.webview.webview().window())
+    };
+    let mut resolve_view = |id: WebviewId| {
+        views
+            .get(&id.0)
+            .and_then(|view| view.registry_managed.then_some(view))
+            .and_then(|view| view.webview.webview().window())
+    };
+    let mut request_close =
+        |window: &NSWindow| managed_windows::request_native_close(views, events, window, stopping);
+    service(
+        main_thread,
+        &mut resolve,
+        &mut resolve_view,
+        &mut request_close,
+        stopping,
+    )
 }
 
 /// The macOS [`WebEngine`] backend.
@@ -79,11 +992,18 @@ enum WkUserEvent {
 /// consumes it. Uses tao `run_return` so the host can reap supervised children
 /// after the last window closes (KEL-30 concurrent hello app-link).
 pub struct WkWebViewEngine {
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    resource_lifecycle_probe:
+        Option<std::rc::Rc<std::cell::RefCell<s1_resource_lifecycle::LifecycleProbe>>>,
     /// Present until the run loop starts; consumed by `run_until_closed`.
     event_loop: Option<EventLoop<WkUserEvent>>,
     views: BTreeMap<u32, View>,
     renderer_bridges: BTreeMap<u32, MacRendererBridge>,
     renderer_outcomes: Option<Receiver<RendererBridgeOutcome>>,
+    renderer_requests: Option<(std::sync::mpsc::SyncSender<RendererBridgeRequest>, u16)>,
+    /// Set exactly once by Core after GH499 graph and GH552 policy admission.
+    /// A JS call cannot choose this source or supply a second webapp root.
+    original_resource: Option<Arc<AdmittedWebAppSource>>,
     next_id: u32,
     profile: MacProfileOwner,
     profile_test_media_seed_allow: bool,
@@ -114,7 +1034,23 @@ impl WkWebViewEngine {
     /// Returns [`WvError::ProfileSelection`] when identity, UUID binding,
     /// lifecycle, ownership, or the macOS persistent-store version gate fails.
     pub fn new(selection: WebProfileSelection) -> Result<Self, WvError> {
-        Self::new_with_profile_test_media(selection, false)
+        Self::new_with_application_name_for_user_agent(selection, None)
+    }
+
+    /// Creates the engine with immutable, validated user-agent application metadata.
+    ///
+    /// This macOS-only cold constructor preserves the native engine user agent
+    /// and existing application-name prefix. Metadata conveys no authority.
+    /// Call on the process main thread before any view is created.
+    ///
+    /// # Errors
+    /// Returns the same profile errors as [`Self::new`]. Native metadata
+    /// assignment errors surface when a view configuration is created.
+    pub fn new_with_application_name_for_user_agent(
+        selection: WebProfileSelection,
+        application_name_for_user_agent: Option<ApplicationNameForUserAgent>,
+    ) -> Result<Self, WvError> {
+        Self::new_with_profile_test_media(selection, false, application_name_for_user_agent)
     }
 
     /// Creates the private real-OS profile fixture with one explicit test-only
@@ -129,7 +1065,7 @@ impl WkWebViewEngine {
         selection: WebProfileSelection,
         seed_media_allow: bool,
     ) -> Result<Self, WvError> {
-        let mut engine = Self::new_with_profile_test_media(selection, seed_media_allow)?;
+        let mut engine = Self::new_with_profile_test_media(selection, seed_media_allow, None)?;
         engine.media_prompt_probe = Some(MacMediaPromptProbe::new()?);
         Ok(engine)
     }
@@ -137,16 +1073,22 @@ impl WkWebViewEngine {
     fn new_with_profile_test_media(
         selection: WebProfileSelection,
         profile_test_media_seed_allow: bool,
+        application_name_for_user_agent: Option<ApplicationNameForUserAgent>,
     ) -> Result<Self, WvError> {
         let startup = Arc::new(Mutex::new(StartupTrace::new()));
         let mut event_loop = EventLoopBuilder::with_user_event().build();
-        let profile = MacProfileOwner::new(selection, &mut event_loop)?;
+        let profile =
+            MacProfileOwner::new(selection, &mut event_loop, application_name_for_user_agent)?;
         mark_startup(&startup, StartupPhase::EventLoop);
         Ok(Self {
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            resource_lifecycle_probe: None,
             event_loop: Some(event_loop),
             views: BTreeMap::new(),
             renderer_bridges: BTreeMap::new(),
             renderer_outcomes: None,
+            renderer_requests: None,
+            original_resource: None,
             next_id: 1,
             profile,
             profile_test_media_seed_allow,
@@ -171,6 +1113,25 @@ impl WkWebViewEngine {
         })?;
         let ephemeral = EphemeralProfile::from_host_random(launch_nonce)?;
         Self::new(WebProfileSelection::ephemeral_dev(ephemeral))
+    }
+
+    /// Core calls on the native UI owner after exact retained graph and
+    /// profile/policy preflight. The first facade window consumes this source.
+    /// No content is loaded or authority minted merely by storing the source.
+    ///
+    /// # Errors
+    /// Rejects a second selection or a selection after native creation.
+    pub fn admit_initial_legacy_webapp(
+        &mut self,
+        source: Arc<AdmittedWebAppSource>,
+    ) -> Result<(), WvError> {
+        if self.original_resource.is_some() || self.event_loop.is_none() || !self.views.is_empty() {
+            return Err(WvError::Webview(String::from(
+                "GH473 original source must be selected once before facade WK construction",
+            )));
+        }
+        self.original_resource = Some(source);
+        Ok(())
     }
 
     /// Removes only the persistent store for one Core-verified app identity.
@@ -273,6 +1234,28 @@ impl WkWebViewEngine {
         self.create_internal(spec, Some(events), None)
     }
 
+    /// Retain the existing single Core renderer endpoint for later registry windows.
+    /// No channel, dispatcher or document authority is created by this binding.
+    ///
+    /// # Errors
+    /// Refuses duplicate setup or setup after UI loop entry.
+    pub fn install_renderer_endpoint(
+        &mut self,
+        mut endpoint: RendererBridgeEndpoint,
+    ) -> Result<(), WvError> {
+        if self.event_loop.is_none()
+            || self.renderer_outcomes.is_some()
+            || self.renderer_requests.is_some()
+        {
+            return Err(WvError::RendererBridge {
+                detail: String::from("renderer endpoint already selected or UI loop running"),
+            });
+        }
+        self.renderer_requests = Some((endpoint.requests.clone(), endpoint.admitted_channel));
+        self.renderer_outcomes = endpoint.outcomes.take();
+        Ok(())
+    }
+
     /// Creates the initial app window with the approved KEL-142 renderer bridge.
     ///
     /// # Errors
@@ -301,6 +1284,10 @@ impl WkWebViewEngine {
     /// but keeps the event loop alive until the app sends Quit. The engine is
     /// borrowed so its profile owner and exclusive locks outlive Core's ordered
     /// app-link and child cleanup after this method returns.
+    /// Callers that own a main presentation service or must distinguish a
+    /// released owner from retained failure custody must use
+    /// [`Self::run_app_until_quit_with_main_owner`]. An error from this
+    /// convenience method is not a main-owner release receipt.
     ///
     /// # Errors
     ///
@@ -317,7 +1304,7 @@ impl WkWebViewEngine {
             events,
             None,
             AppReadyTrigger::NavigationReady,
-            &mut |_, _, _| Ok((true, None)),
+            &mut |_, _, _, _, _| Ok((true, None)),
             (&mut unproved, || {}),
         )
     }
@@ -326,12 +1313,21 @@ impl WkWebViewEngine {
     ///
     /// `anchor` is the host-created view, never a caller-supplied selector.
     /// The resolver returns its actual `AppKit` window through wry's safe accessor.
-    /// `service` receives the main-thread marker, resolver, and stop intent; it
+    /// `service` receives the main-thread marker, the legacy Auth anchor,
+    /// an explicit `WebviewId` resolver for Host-validated dialog parents,
+    /// a close-request callback for the exact focused native window, and stop
+    /// intent. The callback emits the existing registry close request and never
+    /// physically closes a window or decides its veto. Both resolvers return
+    /// only the current live Wry-owned
+    /// `NSWindow`; neither accepts a native pointer or creates a window. It
     /// returns (actual owner drained, next original absolute deadline), or an
-    /// owned-custody failure. `retains_main_custody` is set on that failed cut,
-    /// requiring the caller to retain this engine and the concrete service.
-    /// A pending
-    /// owner keeps its view and the main loop alive through terminal commands.
+    /// owned-custody failure. `retains_main_custody` remains true until
+    /// the actual presentation and native view release is proved. Setup
+    /// failures before entering the loop retain custody too. The caller
+    /// must retain this engine and the concrete service on that failed cut.
+    /// A pending owner keeps its view and the main loop alive through
+    /// terminal commands. A released main owner does not imply overall
+    /// session success.
     ///
     /// # Errors
     ///
@@ -357,11 +1353,15 @@ impl WkWebViewEngine {
         F: FnMut(
             MainThreadMarker,
             &mut dyn FnMut() -> Option<Retained<NSWindow>>,
+            &mut dyn FnMut(WebviewId) -> Option<Retained<NSWindow>>,
+            &mut dyn FnMut(&NSWindow) -> Result<(), WvError>,
             bool,
         ) -> Result<(bool, Option<Instant>), WvError>,
     {
         let (retains_main_custody, on_loop_entry) = startup;
-        *retains_main_custody = false;
+        // Core already owns its actual presentation service and may own a
+        // live view. Every early setup error precedes release evidence.
+        *retains_main_custody = true;
         let Some(main_thread) = MainThreadMarker::new() else {
             return Err(WvError::EventLoop(String::from(
                 "presentation requires the main thread",
@@ -373,6 +1373,8 @@ impl WkWebViewEngine {
             )));
         };
         let proxy = event_loop.create_proxy();
+        let native_quit = macos_termination::NativeQuitBridge::bind(main_thread, proxy.clone())?;
+        let resource_wake = proxy.clone();
         let stop_bridge = Arc::new(AtomicBool::new(false));
         let stop_for_bridge = Arc::clone(&stop_bridge);
         let terminal_intent = Arc::new(AtomicBool::new(false));
@@ -386,28 +1388,24 @@ impl WkWebViewEngine {
             terminal_intent_for_bridge,
             fatal_for_bridge,
         )?;
-        let renderer_bridge = self
+        let renderer_start = self
             .renderer_outcomes
             .take()
             .map(|outcomes| {
-                spawn_renderer_outcome_bridge(outcomes, proxy, Arc::clone(&stop_bridge))
+                spawn_renderer_outcome_bridge(outcomes, proxy.clone(), Arc::clone(&stop_bridge))
             })
-            .transpose()?;
+            .transpose();
+        let (bridge, renderer_bridge) = finish_wake_startup(bridge, renderer_start, &stop_bridge)?;
         let navigation_timed_out = Arc::new(AtomicBool::new(false));
         let navigation_timed_out_in_loop = Arc::clone(&navigation_timed_out);
         let navigation_deadline = Instant::now() + crate::INITIAL_NAVIGATION_DEADLINE;
         let startup_in_loop = Arc::clone(&self.startup);
         let terminal_intent_in_loop = Arc::clone(&terminal_intent);
         let fatal_in_loop = Arc::clone(&fatal_outcome);
-        let mut views = std::mem::take(&mut self.views);
-        let mut renderer_bridges = std::mem::take(&mut self.renderer_bridges);
-        let mut terminal_requested = false;
-        let mut closing = Vec::new();
-        let mut main_owner_failure = None;
-        let mut host_init_emitted = false;
         let profile = &self.profile;
-        let next_id = &mut self.next_id;
+        let selected_resource = self.original_resource.as_ref();
         let media_seed_allow = self.profile_test_media_seed_allow;
+        let renderer_endpoint = self.renderer_requests.clone();
         // Arm the host's external Init watchdog only after loop setup has succeeded.
         // The watchdog is independent of Tao's pre-Init proxy/waker availability.
         on_loop_entry();
@@ -419,337 +1417,73 @@ impl WkWebViewEngine {
             // this process: the main thread cannot service a proxy or unwind.
             std::thread::park();
         }
-        let code = event_loop.run_return(|event, target, control_flow| {
-            // The existing bridge accepts terminal intent before its proxy event.
-            // One terminal state closes renderer dispatch and Native main admission.
-            if terminal_intent_in_loop.load(Ordering::Acquire) {
-                terminal_requested = true;
-                destroy_renderer_bridges(&mut renderer_bridges);
-            }
-            if ready_trigger == AppReadyTrigger::HostInitialized
-                && !terminal_requested
-                && first_host_init_turn(&event, &mut host_init_emitted)
-            {
-                // Capture on the native UI owner before enqueueing: the Core
-                // receiver may be descheduled past the absolute first-Init
-                // deadline even when this genuine event happened on time.
-                let observed_at = Instant::now();
-                if events
-                    .send(AppWindowEvent::HostInitialized { observed_at })
-                    .is_err()
-                {
-                    fatal_in_loop.store(true, Ordering::Release);
-                    terminal_requested = true;
-                    destroy_renderer_bridges(&mut renderer_bridges);
-                }
-            }
-            let terminal = is_terminal_app_event(&event) || terminal_requested;
-            let live_navigation = views.iter().any(|(id, view)| {
-                crate::engine::initial_renderer_pending(view.registry_managed, closing.contains(id))
-            });
-            if crate::navigation_deadline_expired(
-                navigation_finished(&startup_in_loop),
-                live_navigation,
-                terminal,
-                Instant::now(),
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let lifecycle_probe = self.resource_lifecycle_probe.clone();
+        let mut main_owner = MacAppMainState {
+            main_thread,
+            anchor,
+            ready_trigger,
+            events,
+            views: std::mem::take(&mut self.views),
+            renderer_bridges: std::mem::take(&mut self.renderer_bridges),
+            next_id: self.next_id,
+            terminal_requested: false,
+            closing: Vec::new(),
+            main_owner_failure: None,
+            resource_unproved: false,
+            host_init_emitted: false,
+        };
+        let code = {
+            let mut turn = MacAppTurnContext {
+                native_quit: &native_quit,
+                startup: &startup_in_loop,
+                navigation_timed_out: &navigation_timed_out_in_loop,
                 navigation_deadline,
-            ) {
-                navigation_timed_out_in_loop.store(true, Ordering::Release);
-                terminal_requested = true;
-                destroy_renderer_bridges(&mut renderer_bridges);
-            }
-            if !terminal_requested || is_terminal_app_event(&event) {
-                match event {
-                    Event::LoopDestroyed => {
-                        if !terminal_requested {
-                            fatal_in_loop.store(true, Ordering::Release);
-                        }
-                        terminal_requested = true;
-                        destroy_renderer_bridges(&mut renderer_bridges);
-                    }
-                    Event::UserEvent(WkUserEvent::App(AppWindowCommand::Quit)) => {
-                        terminal_requested = true;
-                        destroy_renderer_bridges(&mut renderer_bridges);
-                    }
-                    Event::UserEvent(WkUserEvent::App(AppWindowCommand::Fatal)) => {
-                        fatal_in_loop.store(true, Ordering::Release);
-                        terminal_requested = true;
-                        destroy_renderer_bridges(&mut renderer_bridges);
-                    }
-                    Event::UserEvent(WkUserEvent::App(command)) => {
-                        // Debug+feature-gated real-main-thread hostile fixture:
-                        // a test-controlled maximization request instead calls
-                        // AppKit's genuine `NSWindow.close()` (NOT Tao's
-                        // cancelable `performClose:` / AX red-button path).
-                        // Default/shipping builds compile out this injection,
-                        // and only the dedicated test host opts into it.
-                        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-                        let test_external_close = if let AppWindowCommand::SetMaximized {
-                            view,
-                            ..
-                        } = command
-                        {
-                            if std::env::var_os("KELD_T1B_UNEXPECTED_NATIVE_CLOSE").is_some() {
-                                if let Some(window) = views
-                                    .get(&view.0)
-                                    .filter(|view| view.registry_managed)
-                                    .and_then(|view| view.webview.webview().window())
-                                {
-                                    window.close();
-                                    true
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        };
-                        #[cfg(not(all(feature = "profile-test-hooks", debug_assertions)))]
-                        let test_external_close = false;
-                        let native = managed_windows::NativeBuild {
-                            target,
-                            profile,
-                            startup: &startup_in_loop,
-                            media_seed_allow,
-                        };
-                        if !test_external_close
-                            && let Err(error) = managed_windows::command(
-                                command,
-                                &native,
-                                next_id,
-                                &mut views,
-                                &mut renderer_bridges,
-                                &events,
-                            )
-                        {
-                            main_owner_failure.get_or_insert(error);
-                            fatal_in_loop.store(true, Ordering::Release);
-                            terminal_requested = true;
-                        }
-                    }
-                    Event::UserEvent(WkUserEvent::Renderer(outcome)) => {
-                        let id = outcome.webview().0;
-                        let delivered =
-                            renderer_bridges
-                                .get(&id)
-                                .zip(views.get(&id))
-                                .map(|(bridge, view)| {
-                                    let native = view.webview.webview();
-                                    bridge.deliver(&native, outcome)
-                                });
-                        if delivered.is_some_and(|result| result.is_err()) {
-                            fatal_in_loop.store(true, Ordering::Release);
-                            terminal_requested = true;
-                            destroy_renderer_bridges(&mut renderer_bridges);
-                        }
-                    }
-                    Event::WindowEvent {
-                        window_id,
-                        event: WindowEvent::CloseRequested,
-                        ..
-                    } => {
-                        let requested: Vec<u32> = views
-                            .iter()
-                            .filter_map(|(id, view)| (view.window.id() == window_id).then_some(*id))
-                            .collect();
-                        let mut legacy_closed = false;
-                        for id in requested {
-                            if views.get(&id).is_some_and(|view| view.registry_managed) {
-                                // Core owns the sole T1 teardown decision. A
-                                // late build may already have a DestroyWindow
-                                // queued after role retirement; dropping here
-                                // as well would race that legitimate command.
-                                let close = managed_windows::send(
-                                    &events,
-                                    AppWindowEvent::WindowCloseRequested {
-                                        view: WebviewId(id),
-                                    },
-                                );
-                                if let Err(error) = close {
-                                    main_owner_failure.get_or_insert(error);
-                                    fatal_in_loop.store(true, Ordering::Release);
-                                    terminal_requested = true;
-                                }
-                                continue;
-                            }
-                            legacy_closed = true;
-                            if let Some(bridge) = renderer_bridges.remove(&id) {
-                                bridge.destroy();
-                            }
-                            if anchor.is_some_and(|view| view.0 == id) {
-                                if !closing.contains(&id) {
-                                    closing.push(id);
-                                }
-                            } else {
-                                views.remove(&id);
-                            }
-                        }
-                        if legacy_closed && views.is_empty() {
-                            let _ = events.send(AppWindowEvent::LastWindowClosed);
-                        }
-                    }
-                    Event::WindowEvent {
-                        window_id,
-                        event: WindowEvent::Destroyed,
-                        ..
-                    } => {
-                        // Tao 0.35.3 can report `windowWillClose:` as Destroyed
-                        // after an out-of-band NSWindow.close(), *without* a
-                        // preceding cancelable CloseRequested. Ordinary Keld
-                        // DestroyWindow removes the owned view from `views`
-                        // BEFORE its NSWindow drops, so that path is not here.
-                        // An observed Destroyed while this registry-managed
-                        // view is still present means physical release has
-                        // bypassed Core's close veto and T11 tombstone order.
-                        // No caller or renderer may fabricate a successful
-                        // Released reply or keep a ghost BrowserWindow alive.
-                        if let Some((id, _)) = views.iter().find(|(_, view)| {
-                            view.registry_managed && view.window.id() == window_id
-                        }) {
-                            main_owner_failure.get_or_insert_with(|| {
-                                WvError::EventLoop(format!(
-                                    "unexpected out-of-band native NSWindow close for registry view {id}; fail-closed Host shutdown instead of a ghost window or forged close veto"
-                                ))
-                            });
-                            fatal_in_loop.store(true, Ordering::Release);
-                            terminal_requested = true;
-                            destroy_renderer_bridges(&mut renderer_bridges);
-                        }
-                    }
-                    Event::WindowEvent {
-                        window_id,
-                        event:
-                            WindowEvent::Moved(_)
-                            | WindowEvent::Resized(_)
-                            | WindowEvent::Focused(_)
-                            | WindowEvent::ScaleFactorChanged { .. },
-                        ..
-                    } => {
-                        for (id, view) in &views {
-                            if view.registry_managed
-                                && view.window.id() == window_id
-                                && let Err(error) =
-                                    managed_windows::emit_state(&events, WebviewId(*id), view)
-                            {
-                                main_owner_failure.get_or_insert(error);
-                                fatal_in_loop.store(true, Ordering::Release);
-                                terminal_requested = true;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let stopping = terminal_requested || anchor.is_some_and(|id| closing.contains(&id.0));
-            let (drained, owner_deadline) = {
-                let mut resolve = || {
-                    anchor
-                        .and_then(|id| views.get(&id.0))
-                        .and_then(|view| view.webview.webview().window())
-                };
-                match service(main_thread, &mut resolve, stopping) {
-                    Ok(progress) => progress,
-                    Err(error) => {
-                        main_owner_failure.get_or_insert(error);
-                        fatal_in_loop.store(true, Ordering::Release);
-                        *control_flow = ControlFlow::Exit;
-                        return;
-                    }
-                }
+                terminal_intent: &terminal_intent_in_loop,
+                fatal: &fatal_in_loop,
+                profile,
+                selected_resource,
+                media_seed_allow,
+                renderer_endpoint: renderer_endpoint.as_ref(),
+                resource_wake: &resource_wake,
+                service,
+                #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+                lifecycle_probe: &lifecycle_probe,
             };
-            if drained && !closing.is_empty() {
-                for id in closing.drain(..) {
-                    views.remove(&id);
-                }
-                if views.is_empty() {
-                    let _ = events.send(AppWindowEvent::LastWindowClosed);
-                }
-            }
-            if terminal_requested && drained {
-                destroy_renderer_bridges(&mut renderer_bridges);
-                if let Err(error) =
-                    managed_windows::release_all(&mut views, &mut renderer_bridges, &events)
-                {
-                    main_owner_failure.get_or_insert(error);
-                    fatal_in_loop.store(true, Ordering::Release);
-                }
-                views.clear();
-                *control_flow = ControlFlow::Exit;
-                return;
-            }
-            let navigation_wake = (!terminal
-                && !navigation_finished(&startup_in_loop)
-                && views.iter().any(|(id, view)| {
-                    crate::engine::initial_renderer_pending(
-                        view.registry_managed,
-                        closing.contains(id),
-                    )
-                }))
-            .then_some(navigation_deadline);
-            let wake = match (navigation_wake, owner_deadline) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
-            *control_flow = wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
-        });
-        // Tao drops its stored callback on every return, including external
-        // NSApp.run termination. The callback only borrowed these real owners.
-        let mut tail_failure = main_owner_failure;
-        let mut drained;
-        loop {
-            let progress = {
-                let mut resolve = || {
-                    anchor
-                        .and_then(|id| views.get(&id.0))
-                        .and_then(|view| view.webview.webview().window())
-                };
-                service(main_thread, &mut resolve, true)
-            };
-            let progress = match progress {
-                Ok(progress) => progress,
-                Err(error) => {
-                    tail_failure.get_or_insert(error);
-                    drained = false;
-                    break;
-                }
-            };
-            drained = progress.0;
-            if drained {
-                break;
-            }
-            let Some(original_deadline) = progress.1 else {
-                tail_failure = Some(WvError::EventLoop(String::from(
-                    "native main tail custody remains unproved",
-                )));
-                break;
-            };
-            if let Err(error) =
-                macos_bridge::service_main_tail_before(main_thread, original_deadline)
-            {
-                tail_failure = Some(error);
-                break;
-            }
-        }
-        if drained {
-            destroy_renderer_bridges(&mut renderer_bridges);
-            if let Err(error) =
-                managed_windows::release_all(&mut views, &mut renderer_bridges, &events)
-            {
-                tail_failure.get_or_insert(error);
-            }
-            views.clear();
-        } else {
-            *retains_main_custody = true;
+            event_loop.run_return(|event, target, control_flow| {
+                main_owner.drive_turn(event, target, control_flow, &mut turn);
+            })
+        };
+        // Reconcile the allocator at the existing loop-return boundary.
+        self.next_id = main_owner.next_id;
+        // Tao has returned and dropped its stored callback. Retire the
+        // native callback before the same actual main owner services its
+        // remaining presentation work. No new disposition is selected.
+        main_owner.main_owner_failure = main_owner
+            .main_owner_failure
+            .take()
+            .or_else(|| native_quit.failure());
+        drop(native_quit);
+        let drained = main_owner.finish_after_loop(service);
+        // Transfer the real remaining owners only after the shared drain cut.
+        let MacAppMainState {
+            events,
+            views,
+            renderer_bridges,
+            main_owner_failure: mut tail_failure,
+            ..
+        } = main_owner;
+        if !drained {
             self.views = views;
             self.renderer_bridges = renderer_bridges;
         }
         stop_bridge.store(true, Ordering::Release);
-        let _ = bridge.join();
-        if let Some(renderer_bridge) = renderer_bridge {
-            let _ = renderer_bridge.join();
-        }
+        // Preserve the existing first failure, but a failed actual join
+        // cannot become a successful ordinary cleanup result.
+        record_wake_retirement_failure(
+            &mut tail_failure,
+            retire_app_wake_workers(bridge, renderer_bridge),
+        );
         if !drained {
             // Returning this failure is not a drain receipt. Core still owns
             // the borrowed service and this engine's retained actual views.
@@ -759,6 +1493,10 @@ impl WkWebViewEngine {
                 ))
             }));
         }
+        // Only this cut follows a proved main presentation drain and
+        // actual native view release. Wake-worker and profile errors still
+        // determine the ordinary result independently of custody.
+        *retains_main_custody = false;
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         if let Some(probe) = self.media_prompt_probe.take() {
             probe.finish();
@@ -823,11 +1561,18 @@ impl WkWebViewEngine {
             profile: &self.profile,
             startup: &self.startup,
             media_seed_allow: self.profile_test_media_seed_allow,
+            renderer_endpoint: self.renderer_requests.as_ref(),
+            resource_source: None,
+            resource_wake: event_loop.create_proxy(),
+            resource_events: None,
         }
-        .build(webview_id, spec, app_events, renderer_endpoint)
+        .build(webview_id, spec, app_events, renderer_endpoint, false)
         .map_err(|failure| failure.source)?;
         if let Some(installed) = installed {
-            self.renderer_outcomes = Some(installed.outcomes);
+            if let Some(outcomes) = installed.outcomes {
+                self.renderer_outcomes = Some(outcomes);
+            }
+            self.renderer_requests = Some(installed.bridge.request_sender());
             self.renderer_bridges.insert(webview_id.0, installed.bridge);
         }
         self.views.insert(webview_id.0, view);
@@ -847,6 +1592,14 @@ impl WebEngine for WkWebViewEngine {
     }
 
     fn navigate(&mut self, id: WebviewId, target: NavTarget) -> Result<(), WvError> {
+        // The first disposable Legacy app must use the correlated native
+        // loadRequest returning its actual WKNavigation object; this legacy
+        // convenience path cannot mint a GH542 attempt/document stamp.
+        if self.view(id)?.resource.is_some() {
+            return Err(WvError::Navigate(String::from(
+                "GH473 original resource view requires the authenticated GH459 native load attempt",
+            )));
+        }
         if let Some(bridge) = self.renderer_bridges.get(&id.0) {
             bridge.navigation_handle().navigation_started();
         }
@@ -953,8 +1706,8 @@ fn run_app_wake_bridge(
         }
         match commands.recv_timeout(Duration::from_millis(100)) {
             Ok(command) => {
-                terminal_forwarded |= mark_terminal_intent(terminal_intent, command);
-                if command == AppWindowCommand::Fatal {
+                terminal_forwarded |= mark_terminal_intent(terminal_intent, &command);
+                if matches!(&command, AppWindowCommand::Fatal) {
                     fatal_outcome.store(true, Ordering::Release);
                 }
                 forward(command);
@@ -966,7 +1719,7 @@ fn run_app_wake_bridge(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) if terminal_forwarded => return,
             Err(RecvTimeoutError::Disconnected) => {
-                mark_terminal_intent(terminal_intent, AppWindowCommand::Fatal);
+                mark_terminal_intent(terminal_intent, &AppWindowCommand::Fatal);
                 fatal_outcome.store(true, Ordering::Release);
                 forward(AppWindowCommand::Fatal);
                 return;
@@ -1002,11 +1755,242 @@ fn spawn_renderer_outcome_bridge(
         })
 }
 
+// The command worker already exists when the optional renderer worker starts.
+// On partial startup failure, retire that actual worker before returning.
+// Keep the primary startup error and any real retirement failure.
+fn finish_wake_startup(
+    command: thread::JoinHandle<()>,
+    renderer_start: Result<Option<thread::JoinHandle<()>>, WvError>,
+    stop: &AtomicBool,
+) -> Result<(thread::JoinHandle<()>, Option<thread::JoinHandle<()>>), WvError> {
+    match renderer_start {
+        Ok(renderer) => Ok((command, renderer)),
+        Err(primary) => {
+            stop.store(true, Ordering::Release);
+            match retire_app_wake_workers(command, None) {
+                Ok(()) => Err(primary),
+                Err(_) => Err(WvError::EventLoop(format!(
+                    "{primary}; command wake owner did not retire cleanly after startup failure"
+                ))),
+            }
+        }
+    }
+}
+
 fn destroy_renderer_bridges(bridges: &mut BTreeMap<u32, MacRendererBridge>) {
     for bridge in bridges.values() {
         bridge.destroy();
     }
-    bridges.clear();
+    // Revoke all renderer authority, but retain native evaluation custody.
+    // managed_windows::release removes each bridge after real quiescence.
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WakeWorkerExit {
+    Command,
+    Renderer,
+    Both,
+}
+
+impl WakeWorkerExit {
+    fn into_error(self) -> WvError {
+        let owner = match self {
+            Self::Command => "command wake owner",
+            Self::Renderer => "renderer wake owner",
+            Self::Both => "command and renderer wake owners",
+        };
+        WvError::EventLoop(format!("{owner} did not retire cleanly"))
+    }
+}
+
+fn record_wake_retirement_failure(
+    tail_failure: &mut Option<WvError>,
+    retirement: Result<(), WakeWorkerExit>,
+) {
+    if let Err(failure) = retirement {
+        tail_failure.get_or_insert_with(|| failure.into_error());
+    }
+}
+
+// Consume both actual handles in the original order, even after a panic.
+// The real owner records a failure before ordinary return.
+fn retire_app_wake_workers(
+    command: thread::JoinHandle<()>,
+    renderer: Option<thread::JoinHandle<()>>,
+) -> Result<(), WakeWorkerExit> {
+    let command_panicked = command.join().is_err();
+    let renderer_panicked = renderer.is_some_and(|worker| worker.join().is_err());
+    match (command_panicked, renderer_panicked) {
+        (false, false) => Ok(()),
+        (true, false) => Err(WakeWorkerExit::Command),
+        (false, true) => Err(WakeWorkerExit::Renderer),
+        (true, true) => Err(WakeWorkerExit::Both),
+    }
+}
+
+#[cfg(test)]
+mod main_custody_regressions {
+    use super::{WvError, finish_wake_startup, retire_app_wake_workers};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn partial_wake_startup_failure_stops_and_joins_actual_command_worker() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let (done, observed) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !worker_stop.load(Ordering::Acquire) {
+                assert!(Instant::now() < deadline, "command worker was not stopped");
+                thread::park_timeout(Duration::from_millis(1));
+            }
+            done.send(()).unwrap();
+        });
+        let result = finish_wake_startup(
+            worker,
+            Err(WvError::EventLoop(String::from("renderer startup failure"))),
+            &stop,
+        );
+        assert!(matches!(result, Err(WvError::EventLoop(message))
+            if message == "renderer startup failure"));
+        assert!(stop.load(Ordering::Acquire));
+        observed
+            .try_recv()
+            .expect("command worker completed before return");
+    }
+
+    #[test]
+    fn partial_wake_startup_preserves_join_failure() {
+        let stop = AtomicBool::new(false);
+        let result = finish_wake_startup(
+            thread::spawn(|| panic!("isolated command worker failure")),
+            Err(WvError::EventLoop(String::from("renderer startup failure"))),
+            &stop,
+        );
+        assert!(stop.load(Ordering::Acquire));
+        assert!(matches!(result, Err(WvError::EventLoop(message))
+            if message.contains("renderer startup failure") && message.contains("command wake owner did not retire")));
+    }
+
+    #[test]
+    fn successful_wake_startup_returns_original_handles() {
+        let stop = AtomicBool::new(false);
+        let command = thread::spawn(|| {});
+        let renderer = thread::spawn(|| {});
+        let command_id = command.thread().id();
+        let renderer_id = renderer.thread().id();
+        let (command, renderer) = finish_wake_startup(command, Ok(Some(renderer)), &stop).unwrap();
+        assert!(!stop.load(Ordering::Acquire));
+        assert_eq!(command.thread().id(), command_id);
+        assert_eq!(renderer.as_ref().unwrap().thread().id(), renderer_id);
+        assert!(retire_app_wake_workers(command, renderer).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod native_wake_owner_review {
+    use super::{WakeWorkerExit, WvError, record_wake_retirement_failure, retire_app_wake_workers};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    // Exercise the actual ordinary failure fold, not a separate classifier.
+    // An absent optional renderer is allowed.
+    fn classify_joined_for_review(joins: Result<(), WakeWorkerExit>) -> Result<(), WvError> {
+        let mut tail_failure = None;
+        record_wake_retirement_failure(&mut tail_failure, joins);
+        tail_failure.map_or(Ok(()), Err)
+    }
+
+    #[test]
+    fn ordinary_join_failure_keeps_the_first_cleanup_error() {
+        let mut failure = Some(WvError::EventLoop(String::from("primary cleanup error")));
+        record_wake_retirement_failure(
+            &mut failure,
+            retire_app_wake_workers(
+                thread::spawn(|| panic!("isolated command wake failure")),
+                Some(thread::spawn(|| {})),
+            ),
+        );
+        assert!(matches!(failure, Some(WvError::EventLoop(message))
+            if message == "primary cleanup error"));
+    }
+
+    #[test]
+    fn idle_optional_renderer_and_two_clean_observed_joins_are_allowed() {
+        assert!(
+            classify_joined_for_review(retire_app_wake_workers(thread::spawn(|| {}), None)).is_ok()
+        );
+        assert!(
+            classify_joined_for_review(retire_app_wake_workers(
+                thread::spawn(|| {}),
+                Some(thread::spawn(|| {})),
+            ))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn command_error_does_not_skip_held_renderer_error_or_qualify_native_success() {
+        let (command_done, command_now) = mpsc::channel();
+        let app = thread::spawn(move || {
+            command_done.send(()).unwrap();
+            panic!("ordinary isolated command worker panic")
+        });
+        let (renderer_entered, renderer_now) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let renderer = thread::spawn(move || {
+            renderer_entered.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(5))
+                .expect("test omitted renderer release");
+            // Without the actual second join this returns Command, not
+            // Both. Timing an empty channel alone is not this oracle.
+            panic!("ordinary isolated held renderer worker panic")
+        });
+        let (publish, observe) = mpsc::channel();
+        let retiring = thread::spawn(move || {
+            let joins = retire_app_wake_workers(app, Some(renderer));
+            publish.send(joins).unwrap();
+        });
+        command_now.recv_timeout(Duration::from_secs(5)).unwrap();
+        renderer_now.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(observe.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        release.send(()).unwrap();
+        let joins = observe.recv_timeout(Duration::from_secs(5)).unwrap();
+        retiring.join().unwrap();
+        assert_eq!(joins, Err(WakeWorkerExit::Both));
+        assert!(
+            matches!(classify_joined_for_review(joins), Err(WvError::EventLoop(message))
+            if message == "command and renderer wake owners did not retire cleanly")
+        );
+    }
+
+    #[test]
+    fn command_only_and_renderer_only_real_failures_remain_distinct() {
+        let isolated_panic = || panic!("ordinary isolated renderer worker panic");
+        let renderer =
+            retire_app_wake_workers(thread::spawn(|| {}), Some(thread::spawn(isolated_panic)));
+        assert_eq!(renderer, Err(WakeWorkerExit::Renderer));
+        assert!(
+            matches!(classify_joined_for_review(renderer), Err(WvError::EventLoop(message))
+            if message == "renderer wake owner did not retire cleanly")
+        );
+        let command = retire_app_wake_workers(
+            thread::spawn(|| panic!("ordinary isolated command worker panic")),
+            Some(thread::spawn(|| {})),
+        );
+        assert_eq!(command, Err(WakeWorkerExit::Command));
+        assert!(
+            matches!(classify_joined_for_review(command), Err(WvError::EventLoop(message))
+            if message == "command wake owner did not retire cleanly")
+        );
+    }
 }
 
 fn app_loop_result(navigation_timed_out: bool, fatal: bool, code: i32) -> Result<(), WvError> {
@@ -1027,6 +2011,17 @@ fn app_loop_result(navigation_timed_out: bool, fatal: bool, code: i32) -> Result
     }
 }
 
+fn pending_renderer_retirement_deadline(
+    views: &BTreeMap<u32, View>,
+    bridges: &BTreeMap<u32, MacRendererBridge>,
+) -> Option<Instant> {
+    bridges
+        .iter()
+        .filter(|(id, _)| views.contains_key(*id))
+        .filter_map(|(_, bridge)| bridge.retirement_deadline())
+        .min()
+}
+
 fn is_terminal_app_event(event: &Event<'_, WkUserEvent>) -> bool {
     matches!(
         event,
@@ -1037,7 +2032,7 @@ fn is_terminal_app_event(event: &Event<'_, WkUserEvent>) -> bool {
     )
 }
 
-fn mark_terminal_intent(intent: &AtomicBool, command: AppWindowCommand) -> bool {
+fn mark_terminal_intent(intent: &AtomicBool, command: &AppWindowCommand) -> bool {
     let terminal = matches!(command, AppWindowCommand::Quit | AppWindowCommand::Fatal);
     if terminal {
         intent.store(true, Ordering::Release);
@@ -1217,7 +2212,7 @@ mod startup_tests {
         let terminal_intent = std::sync::atomic::AtomicBool::new(false);
         assert!(super::mark_terminal_intent(
             &terminal_intent,
-            super::AppWindowCommand::Quit
+            &super::AppWindowCommand::Quit
         ));
         assert!(
             !crate::navigation_deadline_expired(
@@ -1275,7 +2270,7 @@ mod startup_tests {
                 forwarded.push(command);
             },
         );
-        assert_eq!(forwarded, [AppWindowCommand::Quit]);
+        assert!(matches!(forwarded.as_slice(), [AppWindowCommand::Quit]));
         assert!(terminal_intent.load(std::sync::atomic::Ordering::Acquire));
         assert!(!fatal_outcome.load(std::sync::atomic::Ordering::Acquire));
     }
@@ -1297,7 +2292,7 @@ mod startup_tests {
                 forwarded.push(command);
             },
         );
-        assert_eq!(forwarded, [AppWindowCommand::Fatal]);
+        assert!(matches!(forwarded.as_slice(), [AppWindowCommand::Fatal]));
         assert!(terminal_intent.load(std::sync::atomic::Ordering::Acquire));
         assert!(fatal_outcome.load(std::sync::atomic::Ordering::Acquire));
     }
@@ -1325,5 +2320,108 @@ mod view_drop_order_tests {
     #[test]
     fn view_declares_webview_before_window() {
         assert_wry_view_field_order!(View);
+    }
+}
+
+#[cfg(test)]
+mod original_document_destroy_admission_tests {
+    use super::{OriginalDocumentDestroyAdmission, OriginalDocumentDestroyDecision};
+    use std::sync::{Arc, Barrier};
+
+    // Private claim exercises only the shared state machine. No native lease,
+    // view or source is forged, and these tests do not prove UI admission.
+    #[test]
+    fn original_document_destroy_pending_cancel_winner_cannot_be_admitted() {
+        let admission = OriginalDocumentDestroyAdmission::new();
+        assert_eq!(
+            admission.decision(),
+            OriginalDocumentDestroyDecision::Pending
+        );
+        assert!(admission.cancel_before_admission());
+        assert_eq!(
+            admission.decision(),
+            OriginalDocumentDestroyDecision::Cancelled
+        );
+        assert!(!admission.try_accept_on_ui());
+        assert!(!admission.refuse_on_ui());
+        assert!(!admission.cancel_before_admission());
+        assert_eq!(
+            admission.decision(),
+            OriginalDocumentDestroyDecision::Cancelled
+        );
+    }
+
+    #[test]
+    fn original_document_destroy_accepted_winner_cannot_be_cancelled_or_readmitted() {
+        let admission = OriginalDocumentDestroyAdmission::new();
+        assert!(admission.try_accept_on_ui());
+        assert_eq!(
+            admission.decision(),
+            OriginalDocumentDestroyDecision::Accepted
+        );
+        assert!(!admission.cancel_before_admission());
+        assert!(!admission.refuse_on_ui());
+        assert!(!admission.try_accept_on_ui());
+        assert_eq!(
+            admission.decision(),
+            OriginalDocumentDestroyDecision::Accepted
+        );
+    }
+
+    #[test]
+    fn original_document_destroy_refusal_is_terminal() {
+        let admission = OriginalDocumentDestroyAdmission::new();
+        assert!(admission.refuse_on_ui());
+        assert_eq!(
+            admission.decision(),
+            OriginalDocumentDestroyDecision::Refused
+        );
+        assert!(!admission.try_accept_on_ui());
+        assert!(!admission.cancel_before_admission());
+        assert!(!admission.refuse_on_ui());
+    }
+
+    #[test]
+    fn original_document_destroy_concurrent_claim_and_cancel_have_exactly_one_winner() {
+        let admission = Arc::new(OriginalDocumentDestroyAdmission::new());
+        let start = Arc::new(Barrier::new(3));
+        let (accepted, cancelled) = std::thread::scope(|scope| {
+            let accept_ticket = Arc::clone(&admission);
+            let accept_start = Arc::clone(&start);
+            let accepted = scope.spawn(move || {
+                accept_start.wait();
+                accept_ticket.try_accept_on_ui()
+            });
+            let cancel_ticket = Arc::clone(&admission);
+            let cancel_start = Arc::clone(&start);
+            let cancelled = scope.spawn(move || {
+                cancel_start.wait();
+                cancel_ticket.cancel_before_admission()
+            });
+            start.wait();
+            (
+                accepted.join().expect("state-only claimant"),
+                cancelled.join().expect("state-only canceller"),
+            )
+        });
+        assert_ne!(accepted, cancelled, "one shared atomic transition must win");
+        assert_eq!(
+            admission.decision(),
+            if accepted {
+                OriginalDocumentDestroyDecision::Accepted
+            } else {
+                OriginalDocumentDestroyDecision::Cancelled
+            }
+        );
+        assert!(!admission.try_accept_on_ui());
+        assert!(!admission.cancel_before_admission());
+    }
+}
+
+#[cfg(test)]
+mod app_command_layout_tests {
+    #[test]
+    fn gui_events_do_not_inline_the_cold_query_payload() {
+        assert!(std::mem::size_of::<super::WkUserEvent>() <= 256);
     }
 }

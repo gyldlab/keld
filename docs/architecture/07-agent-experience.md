@@ -167,7 +167,7 @@ prompt would exist), `--json` on anything with output worth parsing, stable exit
 tricks in `--json` mode. `keld dev` centralizes host/app/renderer logs into one
 principal-tagged stream (the thing agents actually read). The CLI is the de-facto MCP
 for agents that don't speak MCP; both surfaces wrap the same internals.
-Spec-named verbs that are not in this binary (`build`, `migrate`, `gen`, `ext`)
+Spec-named verbs that are not in this binary (`migrate`, `gen`, `ext`)
 are `KELD-CLI-045` (exit 2): tracking issue plus the Phase 2 workaround — never a
 bare "unknown command" or "not implemented". Garbage verbs are `KELD-CLI-046`
 (exit 2). Extra tokens on `keld create` / `keld dev` are `KELD-CLI-044` (exit 2);
