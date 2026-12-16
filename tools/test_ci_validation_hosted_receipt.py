@@ -28,6 +28,13 @@ class HostedFormatTests(unittest.TestCase):
             "junit.xml": hashlib.sha256(raw).hexdigest()}}}
         encoded = hosted.retain_junit(raw, value)
         self.assertEqual(base64.b64decode(encoded), raw)
+        with mock.patch.object(hosted, "LOG_MAX_CHUNKS", 1):
+            limit = len(base64.b64encode(hosted.canonical_bytes(dict(value, junit_base64=encoded))))
+            with mock.patch.object(hosted, "LOG_CHUNK_SIZE", limit):
+                self.assertEqual(hosted.retain_junit(raw, value), encoded)
+            with mock.patch.object(hosted, "LOG_CHUNK_SIZE", limit - 1):
+                self.assertIsNone(hosted.retain_junit(raw, value))
+                hosted._bounded_record(value)
         value["junit_base64"] = encoded
         hosted.replay_junit(value)
         for invalid in (None, "", "bad", encoded + "!", base64.b64encode(raw + b" ").decode()):

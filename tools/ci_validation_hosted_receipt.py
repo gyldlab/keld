@@ -229,10 +229,14 @@ def canonical_bytes(value):
                       allow_nan=False).encode("ascii")
 
 
+def _record_chunks(raw):
+    encoded_size = 4 * ((len(raw) + 2) // 3)
+    return (encoded_size + LOG_CHUNK_SIZE - 1) // LOG_CHUNK_SIZE
+
+
 def _bounded_record(value):
     raw = canonical_bytes(value)
-    encoded_size = 4 * ((len(raw) + 2) // 3)
-    total = (encoded_size + LOG_CHUNK_SIZE - 1) // LOG_CHUNK_SIZE
+    total = _record_chunks(raw)
     if total > LOG_MAX_CHUNKS:
         raise ValueError("hosted evidence log record exceeds bounds")
     return raw, total
@@ -336,7 +340,12 @@ def retain_junit(raw, value):
     for ids, name in ((passed, "passed"), (skipped, "reported_skipped")):
         if [outcomes._record(*item) for item in sorted(ids)] != receipt["outcomes"][name]:
             raise ValueError("original JUnit dispositions differ from receipt")
-    return base64.b64encode(raw).decode("ascii")
+    encoded = base64.b64encode(raw).decode("ascii")
+    # Optional XML must fit the complete package. The mandatory record still
+    # goes through _bounded_record even when we omit the report.
+    if _record_chunks(canonical_bytes(dict(value, junit_base64=encoded))) > LOG_MAX_CHUNKS:
+        return None
+    return encoded
 
 
 def replay_junit(value):
