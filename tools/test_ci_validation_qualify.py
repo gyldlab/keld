@@ -1197,6 +1197,26 @@ class HostedJobTests(unittest.TestCase):
         return qualify.check_job_binding(self.job, self.run, self.record, self.commit, self.tree,
                                          [self.base, self.source], self.base)
 
+    def test_compiler_sources_must_match_exact_git_blobs(self):
+        direct = {"status": "observed", "tracked_inputs": {"src.rs": hashlib.sha256(b"ok").hexdigest()}}
+        suites = {"target": {"direct_inputs": direct}}
+        packages = {"pkg": {"build_inputs": {"suites": suites}}}
+        tree = {"src.rs": ("100644", "blob", "a"*40)}
+        with (mock.patch.object(qualify.planner, "_tree", return_value=tree),
+              mock.patch.object(qualify.planner, "_git", return_value=b"ok") as read):
+            self.assertEqual(qualify.verify_tracked_sources(Path.cwd(), self.tree, packages), 1)
+            read.assert_called_once_with(Path.cwd(), "cat-file", "blob", "a"*40)
+            read.return_value = b"changed"
+            with self.assertRaises(ValueError):
+                qualify.verify_tracked_sources(Path.cwd(), self.tree, packages)
+            read.return_value = b"ok"
+            tree["src.rs"] = ("120000", "blob", "a"*40)
+            with self.assertRaises(ValueError):
+                qualify.verify_tracked_sources(Path.cwd(), self.tree, packages)
+            tree.clear()
+            with self.assertRaises(ValueError):
+                qualify.verify_tracked_sources(Path.cwd(), self.tree, packages)
+
     def test_provider_lookup_uses_original_attempt_and_never_grants_authority(self):
         log = b"original job log"
         with (mock.patch.object(qualify.planner, "_revision"),
@@ -1205,12 +1225,16 @@ class HostedJobTests(unittest.TestCase):
               mock.patch.object(subprocess, "check_output", side_effect=[
                   json.dumps(self.job).encode(), json.dumps(self.run).encode(), log]) as fetch,
               mock.patch("ci_validation_hosted_receipt.logged_execution",
-                         return_value={"job": dict(self.record, packages=["keld-ipc"])}) as verify):
+                         return_value={"job": dict(self.record, packages=["keld-ipc"]),
+                                       "packages": {"keld-ipc": {}}}) as verify,
+              mock.patch.object(qualify, "verify_tracked_sources", return_value=7) as sources):
             report = qualify.verify_hosted_job(Path.cwd(), 17, self.commit, self.base)
         self.assertEqual([call.args[0][-1] for call in fetch.call_args_list], [
             "repos/gyldlab/keld/actions/" + path for path in
             ("jobs/17", "runs/11/attempts/2", "jobs/17/logs")])
         verify.assert_called_once_with(log.decode())
+        sources.assert_called_once_with(Path.cwd(), self.tree, {"keld-ipc": {}})
+        self.assertEqual(report["verified_tracked_sources"], 7)
         self.assertEqual(report["log_sha256"], hashlib.sha256(log).hexdigest())
         self.assertFalse(report["origin_authenticated"])
         self.assertFalse(report["required_check_authority"])

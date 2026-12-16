@@ -12,6 +12,40 @@ import ci_validation_local_reuse as local
 
 
 class Admission(unittest.TestCase):
+    def test_only_exact_execution_inputs_can_seed_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "crates/keld-ipc/tests/echo_unicode.rs"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"source")
+            binary = root / "echo"
+            binary.write_bytes(b"binary")
+            row = local.expected_echo(root, binary)
+            def matches(value):
+                raw = json.dumps({"suites": {local.BINARY: value}}).encode()
+                return local.matches_origin(raw, local.native.json_record_digest(row))
+            self.assertTrue(matches(row))
+            for field, value in (("binary_sha256", "0"*64), ("selected_cases", 1),
+                                 ("ignored_cases", 1), ("status", "unavailable")):
+                self.assertFalse(matches({**row, field: value}))
+            for field, value in (("tracked_inputs", {}), ("external_input_count", 1),
+                                 ("untracked_input_count", 1), ("environment_record_count", 1)):
+                self.assertFalse(matches({**row, "direct_inputs": {**row["direct_inputs"], field: value}}))
+            for raw in (None, b"{}", b"bad", b'{"suites":{},"suites":{}}'):
+                self.assertFalse(local.matches_origin(raw, "x"))
+
+    def test_dependency_change_or_missing_graph_prevents_hit(self):
+        with patch.object(local.native, "capture", side_effect=[
+                "0keld-ipc v0.0.1|a\n1lib v1|x", "0keld-ipc v0.0.1|a\n1lib v1|y",
+                "", subprocess.CalledProcessError(1, "cargo")]) as capture:
+            before = local.dependency_key(Path.cwd())
+            self.assertTrue(before)
+            self.assertNotEqual(before, local.dependency_key(Path.cwd()))
+            self.assertIsNone(local.dependency_key(Path.cwd()))
+            self.assertIsNone(local.dependency_key(Path.cwd()))
+            for flag in ("--locked", "--offline", "normal,build,dev", "aarch64-apple-darwin"):
+                self.assertIn(flag, capture.call_args.args[1])
+
     def test_package_coverage_requires_an_exact_disjoint_partition(self):
         echo = {(local.BINARY, case) for case in local.CASES}
         fresh = {("keld-ipc", "shutdown")}
@@ -63,7 +97,7 @@ class Admission(unittest.TestCase):
 
         for intact in (True, False):
             queue = local.Session(package=True)
-            queue.last = local.Success("k", 0, "origin", "digest")
+            queue.last = local.Success(("k", "row"), 0, "origin", "digest")
             with (self.subTest(intact=intact), patch.dict(os.environ, {}, clear=True),
                   patch.object(local.sys, "platform", "darwin"),
                   patch.object(local.platform, "machine", return_value="arm64"),
@@ -73,7 +107,8 @@ class Admission(unittest.TestCase):
                   patch.object(local.native, "run_native"),
                   patch.object(local.execute.outcomes, "inventory_details", return_value=({"rust-suites": suites},)),
                   patch.object(local.execute, "package_inventory", return_value=group(all_cases)),
-                  patch.object(local, "fingerprint", return_value="k"),
+                  patch.object(local, "fingerprint", return_value=("k", "row")),
+                  patch.object(local, "matches_origin", return_value=True),
                   patch.object(local, "intact", side_effect=[True, intact]),
                   patch.object(local.time, "monotonic", return_value=299) as clock,
                   patch.object(local.native, "run", return_value=0) as run,

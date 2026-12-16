@@ -38,7 +38,7 @@ SELECTION = [*PACKAGE, "--test", "echo_unicode"]
 
 @dataclass(frozen=True)
 class Success:
-    key: str | None
+    key: tuple[str, str] | None
     finished: float
     origin: str
     digest: str
@@ -77,6 +77,40 @@ def reviewed(suites):
             and execute.same_json_values(suite["testcases"], expected))
 
 
+def expected_echo(root, binary):
+    source = "crates/keld-ipc/tests/echo_unicode.rs"
+    return {"package": "keld-ipc", "binary_name": "echo_unicode", "kind": "test",
+            "status": "observed", "selected_cases": len(CASES), "ignored_cases": 0,
+            "binary_sha256": native.digest(binary), "binary_bytes": binary.stat().st_size,
+            "direct_inputs": {"status": "observed", "tracked_inputs": {source: native.digest(root / source)},
+                              "external_input_count": 0, "untracked_input_count": 0,
+                              "environment_record_count": 0, "unavailable_tracked_count": 0,
+                              "unavailable_tracked_paths": []}}
+
+
+def matches_origin(raw, expected):
+    """Only consume the build snapshot already checked against the native receipt."""
+    if not isinstance(raw, bytes):
+        return False
+    try:
+        row = execute.outcomes._inventory_json(raw)["suites"][BINARY]
+        return native.json_record_digest(row) == expected
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def dependency_key(root):
+    try:
+        graph = native.capture(root, ["cargo", "tree", *PACKAGE, "--offline",
+                                      "--target", "aarch64-apple-darwin", "--edges", "normal,build,dev",
+                                      "--prefix", "depth", "--format", "{p}|{f}"])
+    except (OSError, subprocess.CalledProcessError, UnicodeError):
+        return None
+    if not graph.startswith("0keld-ipc v") or "\n1" not in graph:
+        return None
+    return native.json_record_digest(graph)
+
+
 def fingerprint(root, plan, suites, package=False):
     inputs = native.capture(root, ["git", "rev-parse", "HEAD:crates/keld-ipc", "HEAD:Cargo.lock"])
     if not package and set(suites) != {BINARY}:
@@ -88,16 +122,20 @@ def fingerprint(root, plan, suites, package=False):
     version = native.capture(root, ["cargo", "nextest", "--version"])
     if not version.startswith(f"cargo-nextest {native.NEXTEST_VERSION} ("):
         return None
-    # No environment values are serialized. These tests read only inline
-    # vectors. Rebuild/list every time and bind the actual executable bytes.
+    dependencies = dependency_key(root)
+    if dependencies is None:
+        return None
+    # The environment digest stays in memory for the lifetime of this queue.
+    environment = native.json_record_digest(dict(os.environ))
     return native.json_record_digest({
         "pid": os.getpid(), "root": str(root), "tree": plan["candidate"]["tested_tree"],
         "base": plan["candidate"]["base_commit"], "units": plan["units"],
         "platform": platform.uname()._asdict(), "os_version": platform.mac_ver()[0],
         "nextest": version, "rustc": native.capture(root, ["rustc", "-Vv"]),
         "profile": native.digest(root / ".config/nextest.toml"),
-        "selection": PACKAGE if package else SELECTION, "suites": suites, "binary": native.digest(binary),
-    })
+        "selection": PACKAGE if package else SELECTION, "suites": suites, "dependencies": dependencies,
+        "environment": environment,
+    }), native.json_record_digest(expected_echo(root, binary))
 
 
 def coverage(expected, actual, hit):
@@ -173,8 +211,12 @@ def evaluate(root, comparison, output, previous, package=False):
                 raise ValueError("target changed during execution")
             counts = coverage(expected, groups, hit)
             if not hit:
-                success = Success(key, time.monotonic(), identity["commit"], details["receipt_sha256"],
-                                  output, identity)
+                if key and not matches_origin(details.get("build_inputs"), key[1]):
+                    # Keep the fresh result but never reuse an unverified execution.
+                    success = Success(None, time.monotonic(), identity["commit"], details["receipt_sha256"])
+                else:
+                    success = Success(key, time.monotonic(), identity["commit"], details["receipt_sha256"],
+                                      output, identity)
             schedule["current_receipt_sha256"] = details["receipt_sha256"]
         if (native.candidate(root) != identity or fingerprint(root, plan, suites, package) != key
                 or (hit and not intact(previous))):
@@ -196,7 +238,7 @@ def evaluate(root, comparison, output, previous, package=False):
             "origin_commit": success.origin, "origin_receipt_sha256": success.digest,
             "test_runs": test_runs,
             "planning_seconds": planned - start, "discovery_and_check_seconds": decided - planned,
-            "admission_seconds": verified - decided, "total_seconds": time.monotonic() - start}, success if key else None
+            "admission_seconds": verified - decided, "total_seconds": time.monotonic() - start}, success if success.key else None
 
 
 class Session:
