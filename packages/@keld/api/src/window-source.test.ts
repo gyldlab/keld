@@ -184,10 +184,15 @@ test("Source collection diagnostics are explicit and preserve the zero oracle", 
 
 test("Source collection realm refuses unqualified compiler overrides", async () => {
   await expect(
-    sourceRole("window-source-history-release.test-role.ts", ["history:0:retire"], [], {
-      ...process.env,
-      BUN_JSC_useConcurrentJIT: "true",
-    }),
+    sourceRole(
+      "window-source-history-release.test-role.ts",
+      ["history:0:retire"],
+      [],
+      {
+        ...process.env,
+        BUN_JSC_useConcurrentJIT: "true",
+      },
+    ),
   ).rejects.toThrow("unqualified JSC override");
 });
 
@@ -1135,9 +1140,10 @@ test(
 for (const history of [0, 1, 1024]) {
   for (const mode of ["retire", "retain"]) {
     test(`settled Source history H=${history} ${mode} graph observation and independent callback control`, async () => {
-      const result = (await sourceRole("window-source-history-release.test-role.ts", [
-        `history:${history}:${mode}`,
-      ])) as {
+      const result = (await sourceRole(
+        "window-source-history-release.test-role.ts",
+        [`history:${history}:${mode}`],
+      )) as {
         history: number;
         retaining: boolean;
         collectionRealm: string;
