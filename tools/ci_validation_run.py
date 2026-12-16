@@ -281,7 +281,7 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
         build_once: bool = False, tracked_paths: set[str] | None = None,
         expected_identity: dict | None = None,
         expected_target_inventory: dict | None = None,
-        required_test_cases: list[str] | None = None) -> int:
+        required_test_cases: list[str] | None = None, execution_stdout=None) -> int:
     started = time.monotonic()
     root = root.resolve()
     identity = candidate(root)
@@ -610,7 +610,7 @@ def run(root: Path, selection: list[str], *, output: Path | None = None,
     if digest(config) != config_hash:
         raise ValueError("native reporting configuration changed before execution")
     ran_at = time.monotonic()
-    executed = run_native(run_command, cwd=root)
+    executed = run_native(run_command, cwd=root, stdout=execution_stdout)
     execution_seconds = time.monotonic() - ran_at
     if executed.returncode:
         return preserve_native_failure(destination, "execution", executed.returncode)

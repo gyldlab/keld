@@ -30,6 +30,7 @@ BUILD_PLATFORM_FIELDS = ("platforms", "target-platform", "target-platforms")
 FRESH_LOG_PREFIX = "KELD_TIA_FRESH_COMPARISON_V1"
 FRESH_LOG_CHUNK = 8192
 FRESH_LOG_LIMIT = 8 * 1024 * 1024
+FRESH_LOG_LINE_LIMIT = 16384  # Encoded chunk plus timestamp and record fields.
 FRESH_FILES = ("qualification.json", *(
     f"{side}/{name}" for side in ("full", "target")
     for name in ("receipt.json", "invocation.json", "inventory.json", "junit.xml",
@@ -38,6 +39,30 @@ FRESH_FILES = ("qualification.json", *(
 
 def fresh_log_label(test_target):
     return "lib" if test_target is None else "test:" + test_target
+
+
+class _JUnitMetadata:
+    """Accept only the metadata produced by successful Nextest comparisons."""
+
+    counts = {"name", "tests", "errors", "failures", "skipped"}
+    attributes = {
+        "testsuites": counts | {"time", "timestamp", "uuid"},
+        "testsuite": counts,
+        "testcase": {"name", "classname", "time", "timestamp"},
+    }
+
+    def reject(self, *_):
+        raise ValueError("fresh comparison JUnit contains non-metadata content")
+
+    comment = pi = doctype = start_ns = reject
+
+    def start(self, tag, attrs):
+        if tag not in self.attributes or not attrs.keys() <= self.attributes[tag]:
+            self.reject()
+
+    def data(self, text):
+        if text.strip():
+            self.reject()
 
 
 def emit_fresh_evidence(directory, package, test_target):
@@ -64,13 +89,9 @@ def emit_fresh_evidence(directory, package, test_target):
                 # Hosted logs can be public. Retain test metadata, never captured
                 # test output (including unexpected XML text or attachments).
                 try:
-                    document = ET.fromstring(raw)
+                    ET.fromstring(raw, parser=ET.XMLParser(target=_JUnitMetadata()))
                 except ET.ParseError as error:
                     raise ValueError("malformed fresh comparison JUnit evidence") from error
-                if any(element.tag not in {"testsuites", "testsuite", "testcase"}
-                       or (element.text or "").strip() or (element.tail or "").strip()
-                       for element in document.iter()):
-                    raise ValueError("fresh comparison JUnit contains non-metadata content")
             bundle.writestr(name, raw)
     raw = archive.getvalue()
     if len(raw) > FRESH_LOG_LIMIT:
@@ -91,7 +112,14 @@ def recover_fresh_evidence(root, log, package, test_target, output):
     expected = None
     max_chunks = (4 * ((FRESH_LOG_LIMIT + 2) // 3) + FRESH_LOG_CHUNK - 1) // FRESH_LOG_CHUNK
     with log.open(encoding="utf-8", errors="strict") as source:
-        for line in source:
+        while line := source.readline(FRESH_LOG_LINE_LIMIT):
+            if len(line) == FRESH_LOG_LINE_LIMIT and not line.endswith("\n"):
+                if prefix in line:
+                    raise ValueError("oversized fresh comparison log record")
+                # Drain unrelated output without treating its tail as another record.
+                while line and not line.endswith("\n"):
+                    line = source.readline(FRESH_LOG_LINE_LIMIT)
+                continue
             if prefix not in line:
                 continue
             fields = line.split(prefix, 1)[1].strip().split()
@@ -520,7 +548,10 @@ def verify_retained_fresh(root: Path, directory: Path, expected_commit: str):
     before = snapshot()
     for side in ("full", "target"):
         receipt = outcomes._inventory_json(before[side + "/receipt.json"])
-        if outcomes._inventory_json(before[side + "/invocation.json"]) != receipt["invocation"]:
+        invocation = receipt["invocation"]
+        if not isinstance(invocation, dict) or invocation.get("build_input_observation") is not True:
+            raise ValueError("fresh comparison requires build-input observation: " + side)
+        if "".join(native.json_record_chunks(invocation)).encode("utf-8") != before[side + "/invocation.json"]:
             raise ValueError("retained invocation copy differs from receipt: " + side)
     report = target_parity(root, directory / "full", directory / "target")
     if report["candidate"]["commit"] != expected_commit:

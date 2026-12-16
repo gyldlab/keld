@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -39,6 +41,83 @@ class Admission(unittest.TestCase):
             with self.subTest(key=key, now=now):
                 self.assertFalse(local.compatible(previous, key, now))
         self.assertTrue(local.compatible(prior, "k", 101))
+
+    def test_expiry_during_package_retries_fresh_only_for_intact_origin(self):
+        plan = {"mode": "packages", "candidate": {"tested_commit": "head"},
+                "router_source": "existing-router",
+                "units": [{"package": "keld-ipc", "platforms": ["macos-latest"]}]}
+        identity = {"dirty": False, "commit": "head"}
+        suites = {local.BINARY: {"status": "listed"}}
+        skipped = {local.BINARY: {"status": "skipped", "testcases": {}}}
+        fresh = {("keld-ipc", "shutdown")}
+        all_cases = fresh | {(local.BINARY, case) for case in local.CASES}
+        def group(cases):
+            return {"keld-ipc": {"suites": set(suites), "selected": cases, "ignored": set()}}
+
+        def completed(output, identity, *, omitted_binary, **options):
+            clock.return_value = 301
+            return {}, group(fresh if omitted_binary else all_cases), {
+                "inventory_document": {"rust-suites": skipped if omitted_binary else suites},
+                "inventory": {"undiscovered_suites": [{"binary_id": local.BINARY, "status": "skipped"}]},
+                "receipt_sha256": output.name}
+
+        for intact in (True, False):
+            queue = local.Session(package=True)
+            queue.last = local.Success("k", 0, "origin", "digest")
+            with (self.subTest(intact=intact), patch.dict(os.environ, {}, clear=True),
+                  patch.object(local.sys, "platform", "darwin"),
+                  patch.object(local.platform, "machine", return_value="arm64"),
+                  patch.object(local.planner, "build_plan", return_value=plan),
+                  patch.object(local.execute, "existing_route_packages", return_value=["keld-ipc"]),
+                  patch.object(local.native, "candidate", return_value=identity),
+                  patch.object(local.native, "run_native"),
+                  patch.object(local.execute.outcomes, "inventory_details", return_value=({"rust-suites": suites},)),
+                  patch.object(local.execute, "package_inventory", return_value=group(all_cases)),
+                  patch.object(local, "fingerprint", return_value="k"),
+                  patch.object(local, "intact", side_effect=[True, intact]),
+                  patch.object(local.time, "monotonic", return_value=299) as clock,
+                  patch.object(local.native, "run", return_value=0) as run,
+                  patch.object(local.execute, "completed_details", side_effect=completed)):
+                if not intact:
+                    with self.assertRaises(ValueError):
+                        queue.request(None, {}, Path("filtered"))
+                    self.assertIsNone(queue.last)
+                    self.assertEqual(run.call_count, 1)
+                    continue
+                result = queue.request(None, {}, Path("filtered"))
+                first, second = run.call_args_list
+                self.assertIn("!binary(=echo_unicode)", first.args[1])
+                self.assertEqual(second.args[1], ["--locked", "-p", "keld-ipc"])
+                self.assertNotEqual(first.kwargs["output"], second.kwargs["output"])
+                self.assertEqual(queue.last.directory, second.kwargs["output"])
+                self.assertEqual(result["result_reuse"], "fresh")
+                self.assertEqual((result["test_runs"], result["fresh_cases"], result["reused_cases"]), (2, 3, 0))
+                self.assertIs(second.kwargs["execution_stdout"], sys.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX native process fixture")
+    def test_queue_child_stdout_is_separate_from_response(self):
+        import test_ci_validation_run as fixture
+        process = fixture.ValidationRunProcessTests()
+        self.addCleanup(process.doCleanups)
+        process.setUp()
+        process.scenario.write_text(json.dumps({
+            "version": fixture.MOCK_VERSION, "inventory": json.dumps(fixture.fixture_inventory()),
+            "junit": fixture.PASSING_JUNIT, "list_exit": 0, "run_exit": 0,
+            "run_stdout": "native diagnostic\n"}), encoding="utf-8")
+        program = """
+import sys
+from pathlib import Path
+import ci_validation_local_reuse as local
+code = local.run_queue_tests(Path.cwd(), ["--workspace"], output=Path.cwd() / "target" / "receipt")
+print('{}')
+sys.exit(code)
+"""
+        env = dict(process.env, PYTHONPATH=str(Path(__file__).resolve().parent))
+        result = subprocess.run([sys.executable, "-B", "-c", program], cwd=process.root,
+                                env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "{}\n")
+        self.assertIn("native diagnostic", result.stderr)
 
     def test_failure_or_cancellation_discards_success(self):
         for error in [ValueError("incomplete"), KeyboardInterrupt()]:

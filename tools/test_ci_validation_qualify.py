@@ -665,7 +665,7 @@ class QualificationTests(unittest.TestCase):
                            if line.startswith(qualify.FRESH_LOG_PREFIX + " ")]
                 self.assertGreater(len(records), 1)
                 log = scratch / "job.log"
-                log.write_text("\n".join("2026-12-15T08:00:00Z " + line
+                log.write_text("x" * 50000 + "\n" + "\n".join("2026-12-15T08:00:00Z " + line
                                          for line in stdout.getvalue().splitlines()) + "\n",
                                encoding="utf-8")
                 recovered = qualify.recover_fresh_evidence(
@@ -689,6 +689,39 @@ class QualificationTests(unittest.TestCase):
                     qualify.verify_retained_fresh(self.root, recovered, "0" * 40)
                 with self.assertRaisesRegex(ValueError, "full Git object ID"):
                     qualify.verify_retained_fresh(self.root, recovered, identity["commit"][:12])
+
+                for side in ("full", "target"):
+                    receipt_path = recovered / side / "receipt.json"
+                    copy_path = recovered / side / "invocation.json"
+                    with self.subTest(side=side, field="allow_empty"):
+                        invocation = qualify.read_json(copy_path)
+                        self.assertIs(invocation["allow_empty"], False)
+                        invocation["allow_empty"] = 0
+                        try:
+                            copy_path.unlink()
+                            native.write_json(copy_path, invocation)
+                            with self.assertRaisesRegex(ValueError, "invocation copy"):
+                                qualify.verify_retained_fresh(self.root, recovered, identity["commit"])
+                        finally:
+                            copy_path.write_bytes((output / side / "invocation.json").read_bytes())
+                    with self.subTest(side=side, field="build_input_observation"):
+                        receipt = qualify.read_json(receipt_path)
+                        del receipt["invocation"]["build_input_observation"]
+                        report_path = recovered / "qualification.json"
+                        try:
+                            receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+                            copy_path.unlink()
+                            native.write_json(copy_path, receipt["invocation"])
+                            # Keep parity consistent so only the fresh producer contract distinguishes this pair.
+                            report = qualify.target_parity(self.root, recovered / "full", recovered / "target")
+                            report_path.unlink()
+                            native.write_json(report_path, report)
+                            with self.assertRaisesRegex(ValueError, "build-input observation"):
+                                qualify.verify_retained_fresh(self.root, recovered, identity["commit"])
+                        finally:
+                            report_path.write_bytes((output / report_path.name).read_bytes())
+                            for path in (receipt_path, copy_path):
+                                path.write_bytes((output / side / path.name).read_bytes())
 
                 # Verification must compare both invocation copies and the
                 # stored report, rather than merely recover the archive.
@@ -781,6 +814,32 @@ class QualificationTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, error):
                             qualify.recover_fresh_evidence(self.root, log, "fixture", None, destination)
                         self.assertFalse(destination.exists())
+
+    def test_fresh_log_retention_accepts_only_junit_metadata(self):
+        sample = (b'<?xml version="1.0" encoding="UTF-8"?>\n'
+                  b'<testsuites name="nextest" tests="1" errors="0" failures="0" skipped="0" '
+                  b'uuid="e4106abf-5674-412b-97da-1bac570530c7" time="0.2" timestamp="2026-12-15T08:00:00Z">'
+                  b'<testsuite name="fixture" tests="1" errors="0" failures="0" skipped="0">'
+                  b'<testcase name="example" classname="fixture" time="0.1" timestamp="2026-12-15T08:00:00Z"/>'
+                  b'</testsuite></testsuites>')
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-junit-") as temporary:
+            root = Path(temporary)
+            for name in qualify.FRESH_FILES:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(sample if name.endswith("/junit.xml") else b"{}")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                qualify.emit_fresh_evidence(root, "fixture", None)
+            self.assertIn(qualify.FRESH_LOG_PREFIX, stdout.getvalue())
+            for xml in (b"<!-- note --><testsuites/>", b"<?note value?><testsuites/>",
+                        b"<!DOCTYPE testsuites><testsuites/>", b'<testsuites extra="note"/>',
+                        b'<testsuites xmlns:extra="urn:fixture"/>', b'<testsuites>note</testsuites>'):
+                with self.subTest(xml=xml), contextlib.redirect_stdout(io.StringIO()) as captured:
+                    (root / "target/junit.xml").write_bytes(xml)
+                    with self.assertRaisesRegex(ValueError, "non-metadata content"):
+                        qualify.emit_fresh_evidence(root, "fixture", None)
+                    self.assertEqual(captured.getvalue(), "")
 
     def test_fresh_log_retention_refuses_unexpected_output_or_missing_bytes(self):
         with tempfile.TemporaryDirectory(prefix="keld-fresh-retention-") as temporary:
@@ -1119,6 +1178,18 @@ class QualificationFixtureIsolationTests(unittest.TestCase):
 
 
 class PureQualificationTests(unittest.TestCase):
+    def test_recovery_bounds_reads_and_drains_long_unrelated_lines(self):
+        class MeasuredLog(io.StringIO):
+            def readline(self, size=-1):
+                if not 0 < size <= 16384:
+                    raise AssertionError("expected bounded log reads")
+                return super().readline(size)
+
+        log = mock.Mock()
+        log.open.return_value = MeasuredLog("x" * 50000 + "\n")
+        with self.assertRaisesRegex(ValueError, "incomplete fresh comparison"):
+            qualify.recover_fresh_evidence(None, log, "fixture", None, None)
+
     def test_compiler_input_fields_require_objects(self):
         for field, valid in (("reuse", {"admissible": False}), ("suites", {"ordinary": {}})):
             self.assertEqual(qualify._compiler_input_mapping({field: valid}, field), valid)

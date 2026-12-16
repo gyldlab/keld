@@ -113,6 +113,11 @@ def coverage(expected, actual, hit):
             "ignored_cases": len(full["ignored"])}
 
 
+def run_queue_tests(root, command, **options):
+    with redirect_stdout(sys.stderr):
+        return native.run(root, command, execution_stdout=sys.stderr, **options)
+
+
 def evaluate(root, comparison, output, previous, package=False):
     if (sys.platform != "darwin" or platform.machine() != "arm64"
             or os.getenv("CI") or os.getenv("GITHUB_ACTIONS")):
@@ -141,43 +146,55 @@ def evaluate(root, comparison, output, previous, package=False):
     decided = time.monotonic()
     hit = compatible(previous, key, decided) and intact(previous)
     verified = time.monotonic()
-    schedule = planner.local_target_plan(plan, BINARY, previous.origin if hit else None)
-    hit = not schedule["pending_targets"]
-    success = previous
-    counts = {"fresh_cases": 0, "reused_cases": len(CASES), "ignored_cases": 0}
-    if package or not hit:
-        command = [*selection, "-E", "!binary(=echo_unicode)"] if hit else selection
-        with redirect_stdout(sys.stderr):
-            code = native.run(root, command, output=output, expected_identity=identity,
-                              record_build_inputs=True)
-        if code:
-            raise subprocess.CalledProcessError(code, command)
-        _, groups, details = execute.completed_details(
-            output, identity, allow_empty=False,
-            omitted_binary=("keld-ipc", "echo_unicode") if hit else None)
-        actual = details["inventory_document"]["rust-suites"]
-        expected_suites = suites
-        if hit:
-            if details["inventory"]["undiscovered_suites"] != [
-                    {"binary_id": BINARY, "status": "skipped"}]:
-                raise ValueError("unexpected omitted binary")
-            expected_suites = {**suites, BINARY: {**suites[BINARY], "status": "skipped", "testcases": {}}}
-        if not execute.same_json_values(actual, expected_suites):
-            raise ValueError("target changed during execution")
-        counts = coverage(expected, groups, hit)
+    test_runs = 0
+    while True:
+        schedule = planner.local_target_plan(plan, BINARY, previous.origin if hit else None)
+        hit = not schedule["pending_targets"]
+        success = previous
+        counts = {"fresh_cases": 0, "reused_cases": len(CASES), "ignored_cases": 0}
+        if package or not hit:
+            command = [*selection, "-E", "!binary(=echo_unicode)"] if hit else selection
+            test_runs += 1
+            code = run_queue_tests(root, command, output=output, expected_identity=identity,
+                                   record_build_inputs=True)
+            if code:
+                raise subprocess.CalledProcessError(code, command)
+            _, groups, details = execute.completed_details(
+                output, identity, allow_empty=False,
+                omitted_binary=("keld-ipc", "echo_unicode") if hit else None)
+            actual = details["inventory_document"]["rust-suites"]
+            expected_suites = suites
+            if hit:
+                if details["inventory"]["undiscovered_suites"] != [
+                        {"binary_id": BINARY, "status": "skipped"}]:
+                    raise ValueError("unexpected omitted binary")
+                expected_suites = {**suites, BINARY: {**suites[BINARY], "status": "skipped", "testcases": {}}}
+            if not execute.same_json_values(actual, expected_suites):
+                raise ValueError("target changed during execution")
+            counts = coverage(expected, groups, hit)
+            if not hit:
+                success = Success(key, time.monotonic(), identity["commit"], details["receipt_sha256"],
+                                  output, identity)
+            schedule["current_receipt_sha256"] = details["receipt_sha256"]
+        if (native.candidate(root) != identity or fingerprint(root, plan, suites, package) != key
+                or (hit and not intact(previous))):
+            raise ValueError("candidate or origin changed before publication")
         if not hit:
-            success = Success(key, time.monotonic(), identity["commit"], details["receipt_sha256"],
-                              output, identity)
-        schedule["current_receipt_sha256"] = details["receipt_sha256"]
-    if (native.candidate(root) != identity or fingerprint(root, plan, suites, package) != key
-            or (hit and (not intact(previous) or not compatible(previous, key, time.monotonic())))):
-        raise ValueError("candidate or origin changed before publication")
+            break
+        now = time.monotonic()
+        if compatible(previous, key, now):
+            break
+        if not package or now - previous.finished < MAX_AGE:
+            raise ValueError("origin changed before publication")
+        # Expiry alone: retain the filtered attempt and run the whole package once.
+        hit = False
+        output = output.with_name(output.name + "-fresh")
     if package:
         schedule["echo_pending_targets"] = schedule.pop("pending_targets")
         schedule["result_reuse"] = "partial" if hit else "fresh"
     return {**schedule, **counts, "scope": "keld-ipc" if package else BINARY,
             "origin_commit": success.origin, "origin_receipt_sha256": success.digest,
-            "test_runs": int(package or not hit),
+            "test_runs": test_runs,
             "planning_seconds": planned - start, "discovery_and_check_seconds": decided - planned,
             "admission_seconds": verified - decided, "total_seconds": time.monotonic() - start}, success if key else None
 
