@@ -2207,7 +2207,7 @@ export function checkWorkflowSecurity(source: string): void {
       "17c132fd49bd4b9039f17b9125275bf270bbf931fd54d7eb3709de9cc8a87249",
     // Preserve the required full-package loop; the exact TIA fresh-target
     // diagnostics are additive and cannot authorize package omission or reuse.
-    check: "b55becc9dc25be007b39883806772807d6f3d81f397e02116fa0ab79f1ca4897",
+    check: "25a16059705ef1eb6da51f9bad00a4e1e25e5876faa856cee064e18fb671209b",
     "codeql-rust":
       "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
     "codeql-javascript-typescript":
