@@ -361,6 +361,28 @@ class PlanTests(unittest.TestCase):
         for name in ("owned-test-module", "sibling-module"):
             self.assertIn("guard-input-changed:" + name, self.reasons(combined))
 
+    def test_refreshed_guard_only_narrows_a_later_leaf_edit(self):
+        self.write(GUARD, "#[cfg(all(test, windows))]\nmod tests { mod leaf; }\npub fn new_caller() {}\n")
+        stale = self.commit("change a guarded input")
+        family = self.contract["rust_test_inputs"]["families"][0]
+        family["guard_inventory_sha256"] = plan.guard_inventory_digest(
+            plan._tree(self.root, stale), family["guards"], [*family["paths"], "tools/ci-inputs.json"])
+        self.write_contract()
+        refreshed = self.commit("review the new guard inventory")
+        self.base = stale
+        self.assertEqual(self.build(refreshed)["mode"], "packages")
+        leaf = self.edit_leaf()
+        mixed = self.build(leaf)
+        self.assertEqual(mixed["mode"], "packages")
+        self.assertIn("test-input-contract-changed-or-unavailable", self.reasons(mixed))
+
+        self.base = refreshed
+        result = self.build(leaf)
+        self.assertEqual(result["mode"], "reviewed-targets", self.reasons(result))
+        self.assertCountEqual([unit["target"]["name"] for unit in result["units"]],
+                              ["keld_owner", "source_scan"])
+        self.assertEqual(result["result_reuse"], "unsupported")
+
     def test_guard_only_change_invalidates_the_family_without_a_family_path_change(self):
         self.write(GUARD, "#[cfg(all(test, windows))]\nmod tests { mod leaf; }\npub fn new_caller() {}\n")
         result = self.build(self.commit("guard-only change"))
