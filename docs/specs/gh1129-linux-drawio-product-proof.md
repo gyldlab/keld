@@ -207,7 +207,7 @@ File minimal adapter gaps under the existing family owner with a reproducer. Kee
 |---|---|
 | AC-1, AC-2 | Source admission rejects a modified webapp. Installed admission rejects a redirected launcher against an otherwise valid installation. |
 | AC-3, AC-4 | A title-matching fixture fails activation. Independently mutate open input, suppress the edit, then suppress the write in separate runs. |
-| AC-5 | Run the three choices on separately saved diagrams. On a new dirty diagram with no backing file, cancel the observed nested picker. Check the live edit and directory census. Mutate save success separately. |
+| AC-5 | Run the three choices on separately saved diagrams. On a new dirty diagram with no backing file, cancel the observed nested picker. Check the live edit and directory census. After either cancellation, request close again in the same window without editing. Require the dirty prompt again, then cancel it. Mutate save success separately. |
 | AC-6 | Refuse an ungranted Host action, app-printed receipts, missing admission and post-revocation replay. Preserve the expected pre-retirement success. |
 | AC-7 | Retain a child deliberately in a disposable test. Include process start identity to detect PID reuse. Verify canary and saved document survive cleanup. |
 | AC-8 | Use evidence from the other backend, omit an attempt, then duplicate an attempt in separate controls. The same owner rejects each. |
