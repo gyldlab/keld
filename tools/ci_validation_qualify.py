@@ -3,6 +3,26 @@
 This qualification tool never admits historical results or changes CI routing.
 Retained reports are observations, not authenticated execution origins. Exact
 target parity is necessary but insufficient for excluding other targets.
+
+#### Proposed T4 production admission for KEL-313 and GH-1627
+
+Pending independent approval. This proposal grants no authority. Limit the first decision to the two
+macOS arm64 keld-ipc echo_unicode cases. Keep all other cases and live checks fresh.
+
+1. Run a verifier from the approved protected base in a separate job. Resolve the current base, source,
+   ordered preview parents, tree and workflow from provider records and Git. Invalidate on any change.
+2. Require the latest successful original attempt. Reject inherited jobs even when attempt labels match.
+   The provider job must start at or after the attempt start and finish at or after its own start.
+   Timing is a rejection check only. Candidate logs cannot prove the origin of a result.
+3. Require an isolated trusted executor to observe process exit and exact case outcomes and attest their
+   digest outside the candidate process. Bind the issuer, repository, workflow revision, job, attempt,
+   tested commit and tree, inventory, and original report digest. Reject missing or unverifiable bindings.
+4. Recompute complete source, transitive dependency, feature, build script, generated input, native library,
+   toolchain, binary, platform and runtime environment identities. Unknown inputs require fresh execution.
+5. Before scheduling and at final aggregation, require the same current candidate and approved policy.
+   Invalidate on supersession, failure, cancellation, changed membership or stale evidence. Preserve the
+   original execution identity and reconcile the disjoint fresh and reused sets against the full inventory.
+   Disabling the policy restores full execution. No candidate edit can enable the policy for itself.
 """
 
 import argparse
@@ -797,6 +817,49 @@ def provider_test_step(root, job, base, commit, candidate):
     return entries[0].split()[2].decode("ascii")
 
 
+def current_preview(root, number):
+    """Read current provider identities without checking out or executing PR code."""
+    if type(number) is not int or number <= 0:
+        raise ValueError("invalid PR number")
+
+    def read(path):
+        return outcomes._inventory_json(subprocess.check_output(
+            ["gh", "api", "--hostname", "github.com", "repos/gyldlab/keld/" + path],
+            cwd=root, timeout=30))
+
+    pr = read(f"pulls/{number}")
+    main = read("branches/main")
+    base, source, preview = pr["base"]["sha"], pr["head"]["sha"], pr["merge_commit_sha"]
+    if (pr["number"] != number or pr["state"] != "open" or pr["base"]["ref"] != "main"
+            or any(pr[side]["repo"]["full_name"] != "gyldlab/keld" for side in ("head", "base"))
+            or main["protected"] is not True or main["commit"]["sha"] != base):
+        raise ValueError("expected an open same-repository PR against protected main")
+    for revision in (base, source, preview):
+        planner._revision(root, revision)
+    if planner._git(root, "show", "-s", "--format=%P", preview).decode().split() != [base, source]:
+        raise ValueError("preview parents changed")
+    return base, source, preview
+
+
+def verify_current_pr(root, number, job_id):
+    """Read-only comparison from the protected checkout. Never admit reuse."""
+    def snapshot():
+        current = current_preview(root, number)
+        checkout = native.candidate(root)
+        if (checkout["dirty"] is not False or checkout["commit"] != current[0]
+                or Path(__file__).resolve() != root / "tools/ci_validation_qualify.py"):
+            raise ValueError("run the verifier from a clean protected main checkout")
+        return current
+
+    base, source, preview = snapshot()
+    report = verify_hosted_job(root, job_id, preview, base, candidate=preview)
+    if (report["event"] != "pull_request" or report["source"] != source
+            or report["latest_successful_attempt"] is not True
+            or snapshot() != (base, source, preview)):
+        raise ValueError("stale PR or workflow attempt")
+    return dict(report, pull_request=number, verifier_base=base)
+
+
 def verify_hosted_job(root, job_id, commit, base, *, candidate=None):
     """Read original provider records directly. Job output is still candidate-controlled."""
     import ci_validation_hosted_receipt as hosted
@@ -877,6 +940,9 @@ def main():
     job.add_argument("--commit", required=True)
     job.add_argument("--base", required=True)
     job.add_argument("--candidate", help="Compare tracked compiler inputs with this full Git commit")
+    current = modes.add_parser("verify-current-pr", help="Compare a live preview from protected main")
+    current.add_argument("--pr", type=int, required=True)
+    current.add_argument("--job", type=int, required=True)
     args = parser.parse_args()
     root = Path.cwd().resolve()
     try:
@@ -887,7 +953,9 @@ def main():
             destination = recover_fresh_evidence(root, args.log, args.package, args.test, args.output)
             print(f"Recovered ordinary comparison files: {destination}", flush=True)
             return 0
-        if args.mode == "verify-hosted-job":
+        if args.mode == "verify-current-pr":
+            result = verify_current_pr(root, args.pr, args.job)
+        elif args.mode == "verify-hosted-job":
             result = verify_hosted_job(root, args.job, args.commit, args.base, candidate=args.candidate)
         elif args.mode == "verify-fresh":
             result = verify_retained_fresh(root, args.directory, args.commit)

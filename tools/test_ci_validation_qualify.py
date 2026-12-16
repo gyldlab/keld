@@ -1222,6 +1222,50 @@ class HostedJobTests(unittest.TestCase):
         self.job.update(started_at="2026-12-16T17:45:11Z", completed_at="2026-12-16T17:55:00Z")
         self.run.update(run_started_at="2026-12-16T17:45:11Z")
 
+    def test_live_preview_requires_protected_main_and_ordered_parents(self):
+        repo = dict(full_name="gyldlab/keld")
+        pr = dict(number=17, state="open", base=dict(ref="main", sha=self.base, repo=repo),
+                  head=dict(sha=self.source, repo=repo), merge_commit_sha=self.commit)
+        main = dict(protected=True, commit=dict(sha=self.base))
+        parents = f"{self.base} {self.source}".encode()
+
+        def read(pull, branch, order):
+            with (mock.patch.object(subprocess, "check_output", side_effect=[
+                    json.dumps(pull).encode(), json.dumps(branch).encode()]),
+                  mock.patch.object(qualify.planner, "_revision"),
+                  mock.patch.object(qualify.planner, "_git", return_value=order)):
+                return qualify.current_preview(Path.cwd(), 17)
+
+        self.assertEqual(read(pr, main, parents), (self.base, self.source, self.commit))
+        for case in ((pr, dict(main, protected=False), parents),
+                     (pr, dict(main, commit=dict(sha=self.source)), parents),
+                     (dict(pr, state="closed"), main, parents),
+                     (dict(pr, head=dict(sha=self.source, repo=dict(full_name="fork/keld"))), main, parents),
+                     (pr, main, f"{self.source} {self.base}".encode())):
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                read(*case)
+
+    def test_current_pr_rechecks_preview_and_base_checkout(self):
+        root = Path(qualify.__file__).resolve().parents[1]
+        identity = (self.base, self.source, self.commit)
+        clean = dict(commit=self.base, dirty=False)
+        report = dict(event="pull_request", source=self.source, latest_successful_attempt=True,
+                      required_check_authority=False, reuse=dict(admissible=False))
+
+        def check(last=identity, checkout=clean, result=report):
+            with (mock.patch.object(qualify, "current_preview", side_effect=[identity, last]),
+                  mock.patch.object(qualify.native, "candidate", return_value=checkout),
+                  mock.patch.object(qualify, "verify_hosted_job", return_value=result)):
+                return qualify.verify_current_pr(root, 17, 12)
+
+        self.assertEqual(check(), dict(report, verifier_base=self.base, pull_request=17))
+        for change in (dict(last=(self.base, self.source, self.tree)), dict(checkout=dict(clean, dirty=True)),
+                       dict(checkout=dict(clean, commit=self.source)), dict(result=dict(report, event="push")),
+                       dict(result=dict(report, source=self.tree)),
+                       dict(result=dict(report, latest_successful_attempt=False))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(**change)
+
     def test_reject_inherited_job_even_with_matching_attempt_labels(self):
         for start in ("2026-12-16T17:34:48Z", "2026-12-16T17:55:01Z", None, "bad", "2026-12-16"):
             with self.subTest(start=start), mock.patch.dict(self.job, started_at=start):

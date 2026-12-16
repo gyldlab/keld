@@ -103,25 +103,8 @@ Non-goals:
   - **At-risk precondition:** All other identity fields remain compatible.
   - **Expected RED:** The unit requires fresh execution.
 
-#### Proposed T4 production admission for KEL-313 and GH-1627
-
-Pending independent approval. This proposal grants no authority. Limit the first decision to the two
-macOS arm64 keld-ipc echo_unicode cases. Keep all other cases and live checks fresh.
-
-1. Run a verifier from the approved protected base in a separate job. Resolve the current base, source,
-   ordered preview parents, tree and workflow from provider records and Git. Invalidate on any change.
-2. Require the latest successful original attempt. Reject inherited jobs even when attempt labels match.
-   The provider job must start at or after the attempt start and finish at or after its own start.
-   Timing is a rejection check only. Candidate logs cannot prove the origin of a result.
-3. Require an isolated trusted executor to observe process exit and exact case outcomes and attest their
-   digest outside the candidate process. Bind the issuer, repository, workflow revision, job, attempt,
-   tested commit and tree, inventory, and original report digest. Reject missing or unverifiable bindings.
-4. Recompute complete source, transitive dependency, feature, build script, generated input, native library,
-   toolchain, binary, platform and runtime environment identities. Unknown inputs require fresh execution.
-5. Before scheduling and at final aggregation, require the same current candidate and approved policy.
-   Invalidate on supersession, failure, cancellation, changed membership or stale evidence. Preserve the
-   original execution identity and reconcile the disjoint fresh and reused sets against the full inventory.
-   Disabling the policy restores full execution. No candidate edit can enable the policy for itself.
+Proposed T4 policy in tools/ci_validation_qualify.py awaits independent approval. From a clean protected main checkout,
+verify-current-pr --pr N --job ID compares the live preview twice. It grants no reuse.
 
 ### AC-8: Load planner metadata once
 
