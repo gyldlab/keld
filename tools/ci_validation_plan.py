@@ -842,6 +842,18 @@ def build_plan(root: Path, *, base: str, tested: str, event: str,
             "result_reuse": "unsupported"}
 
 
+def local_target_plan(plan: dict, target: str, completed_origin: str | None) -> dict:
+    """Schedule just the local codec request. Never rewrite a package or hosted plan."""
+    if (target != "keld-ipc::echo_unicode" or plan["router_source"] != "existing-router"
+            or plan["mode"] != "packages" or not any(
+                unit["package"] == "keld-ipc" and "macos-latest" in unit["platforms"]
+                for unit in plan["units"])):
+        raise ValueError("unsupported local reuse request")
+    return {"candidate": plan["candidate"], "target": target, "required_check_authority": False,
+            "result_reuse": "reused" if completed_origin is not None else "fresh",
+            "pending_targets": [] if completed_origin is not None else [target]}
+
+
 def conservative_plan(plan: dict) -> dict:
     """Retain the existing whole-package obligations for non-precision consumers."""
     if plan["mode"] == "packages":
