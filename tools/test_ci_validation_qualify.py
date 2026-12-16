@@ -1267,8 +1267,26 @@ class HostedJobTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(qualify.latest_successful_attempt(self.run, dict(self.run, **change)))
 
+    def test_provider_step_requires_success_and_stable_workflow(self):
+        step = dict(name="test", status="completed", conclusion="success")
+        blob = b"100644 blob " + b"a"*40 + b"\t.github/workflows/ci.yml\n"
+        verify = qualify.provider_test_step
+        for steps in ([], [step, step], [dict(step, conclusion="skipped")],
+                      [dict(step, status="in_progress")], [dict(step, conclusion="failure")]):
+            with self.assertRaisesRegex(ValueError, "provider test step"):
+                verify(Path.cwd(), dict(steps=steps), self.base, self.commit, self.source)
+        with mock.patch.object(qualify.planner, "_revision"):
+            for entry in (b"", blob.replace(b"100644", b"120000"), blob.replace(b"a"*40, b"b"*40)):
+                with mock.patch.object(qualify.planner, "_git", side_effect=[blob, blob, entry]):
+                    with self.assertRaisesRegex(ValueError, "workflow"):
+                        verify(Path.cwd(), dict(steps=[step]), self.base, self.commit, self.source)
+            with mock.patch.object(qualify.planner, "_git", return_value=blob):
+                self.assertEqual(verify(Path.cwd(), dict(steps=[step]), self.base, self.commit, self.source),
+                                 "a"*40)
+
     def test_provider_lookup_uses_original_attempt_and_never_grants_authority(self):
         log = b"original job log"
+        self.enterContext(mock.patch.object(qualify, "provider_test_step", return_value="a"*40))
         with (mock.patch.object(qualify.planner, "_revision"),
               mock.patch.object(qualify.planner, "_git",
                                 return_value=f"{self.tree} {self.base} {self.source}".encode()),

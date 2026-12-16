@@ -756,6 +756,25 @@ def compare_hosted_candidate(root, tree, packages, candidate):
             "changed_tracked_inputs": changed, "decision": "fresh-required"}
 
 
+def provider_test_step(root, job, base, commit, candidate):
+    """Check provider step status and workflow identity, never the contents of a test log."""
+    steps = [step for step in job.get("steps", []) if step.get("name") == "test"]
+    if (len(steps) != 1 or steps[0].get("status") != "completed"
+            or steps[0].get("conclusion") != "success"):
+        raise ValueError("expected a unique successful provider test step")
+    path = ".github/workflows/ci.yml"
+    entries = []
+    for revision in dict.fromkeys([base, commit, candidate or commit]):
+        planner._revision(root, revision)
+        entry = planner._git(root, "ls-tree", revision, "--", path)
+        if not entry.startswith(b"100644 blob ") or not entry.endswith(b"\t.github/workflows/ci.yml\n"):
+            raise ValueError("missing regular CI workflow")
+        entries.append(entry)
+    if len(set(entries)) != 1:
+        raise ValueError("CI workflow differs across base, execution or candidate")
+    return entries[0].split()[2].decode("ascii")
+
+
 def verify_hosted_job(root, job_id, commit, base, *, candidate=None):
     """Read original provider records directly. Job output is still candidate-controlled."""
     import ci_validation_hosted_receipt as hosted
@@ -775,12 +794,14 @@ def verify_hosted_job(root, job_id, commit, base, *, candidate=None):
                                   for k in ("run_id", "run_attempt")):
         raise ValueError("unexpected GitHub job identity")
     run = outcomes._inventory_json(fetch(f'runs/{job["run_id"]}/attempts/{job["run_attempt"]}'))
+    workflow = provider_test_step(root, job, base, commit, candidate)
     raw = fetch(f"jobs/{job_id}/logs")
     observation = hosted.logged_execution(raw.decode("utf-8", errors="replace"))
     record = observation["job"]
     check_job_binding(job, run, record, commit, tree, parents, base)
     latest = outcomes._inventory_json(fetch(f'runs/{job["run_id"]}'))
     report = {"schema": SCHEMA, "role": "provider-job-comparison",
+            "verified_workflow_blob": workflow,
             "direct_input_gaps": direct_input_gaps(observation["packages"]),
             "latest_successful_attempt": latest_successful_attempt(run, latest),
             "commit": commit, "tree": tree, "base": base, "event": run["event"],
