@@ -1,5 +1,9 @@
 """Independent Git and native-report fixtures for qualification comparisons."""
 
+import base64
+import contextlib
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 import xml.etree.ElementTree as ET
+import zipfile
 
 import ci_validation_qualify as qualify
 import ci_validation_receipt as outcomes
@@ -51,6 +56,32 @@ class QualificationTests(unittest.TestCase):
         self.git("add", "README.md")
         self.git("commit", "-qm", content)
         return self.current_identity()
+
+    def test_hosted_candidate_tracks_blob_mode_and_removal(self):
+        direct = {"tracked_inputs": {"README.md": hashlib.sha256(b"initial").hexdigest()}}
+        packages = {"pkg": {"build_inputs": {"suites": {"lib": {"direct_inputs": direct}}}}}
+
+        def check(same, changed):
+            report = qualify.compare_hosted_candidate(
+                self.root, self.identity["committed_tree"], packages, self.git("rev-parse", "HEAD"))
+            self.assertEqual(report["same_tree"], same)
+            self.assertEqual(report["changed_tracked_inputs"], changed)
+            self.assertEqual(report["decision"], "fresh-required")
+
+        self.git("commit", "--allow-empty", "-qm", "same tree")
+        check(True, [])
+        (self.root / "other").write_bytes(b"new")
+        self.git("add", "other")
+        self.git("commit", "-qm", "unreported input")
+        check(False, [])
+        self.git("update-index", "--chmod=+x", "README.md")
+        self.git("commit", "-qm", "mode")
+        check(False, ["README.md"])
+        self.commit("different")
+        check(False, ["README.md"])
+        self.git("rm", "-f", "README.md")
+        self.git("commit", "-qm", "removed")
+        check(False, ["README.md"])
 
     def current_identity(self):
         return {"commit": self.git("rev-parse", "HEAD"),
@@ -623,6 +654,241 @@ class QualificationTests(unittest.TestCase):
             self.assertFalse(report["required_check_authority"])
             self.assertFalse(report["reuse"]["admissible"])
 
+    def test_hosted_fresh_pair_log_roundtrip_preserves_files_and_reproduces_parity(self):
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-retention-") as temporary:
+            scratch = Path(temporary)
+            output = scratch / "comparison"
+            identity = native.candidate(self.root)
+
+            def run_fixture(root, selection, **kwargs):
+                directory = self.bundle(kwargs["output"], lib=(selection[-1] == "--lib"),
+                                        serial=True, identity=identity)
+                receipt_path = directory / "receipt.json"
+                receipt = qualify.read_json(receipt_path)
+                inventory = qualify.read_json(directory / "inventory.json")
+                compiler = {"schema": qualify.build_inputs.SCHEMA,
+                            "reuse": {"admissible": False},
+                            "suites": {key: {
+                                "package": suite["package-name"], "kind": suite["kind"],
+                                "binary_name": suite["binary-name"], "status": "unavailable",
+                                "direct_inputs": {"status": "unavailable", "tracked_inputs": {}}}
+                                for key, suite in inventory["rust-suites"].items()}}
+                native.write_json(directory / "build-inputs.json", compiler)
+                receipt["invocation"]["build_input_observation"] = True
+                receipt["artifacts"]["build-inputs.json"] = native.digest(directory / "build-inputs.json")
+                receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+                native.write_json(directory / "invocation.json", receipt["invocation"])
+                (directory / "not-evidence.txt").write_text("must not be retained", encoding="utf-8")
+                return 0
+
+            stdout = io.StringIO()
+            with (mock.patch.object(native, "run", side_effect=run_fixture),
+                  mock.patch.object(qualify, "FRESH_LOG_CHUNK", 64),
+                  contextlib.redirect_stdout(stdout)):
+                self.assertEqual(qualify.run_fresh_target(
+                    self.root, "fixture", None, output, retain_log_evidence=True), 0)
+                records = [line for line in stdout.getvalue().splitlines()
+                           if line.startswith(qualify.FRESH_LOG_PREFIX + " ")]
+                self.assertGreater(len(records), 1)
+                log = scratch / "job.log"
+                log.write_text("x" * 50000 + "\n" + "\n".join("2026-12-15T08:00:00Z " + line
+                                         for line in stdout.getvalue().splitlines()) + "\n",
+                               encoding="utf-8")
+                recovered = qualify.recover_fresh_evidence(
+                    self.root, log, "fixture", None, scratch / "recovered")
+                self.assertEqual(
+                    {path.relative_to(recovered).as_posix() for path in recovered.rglob("*")
+                     if path.is_file()}, set(qualify.FRESH_FILES))
+                for name in qualify.FRESH_FILES:
+                    self.assertEqual((recovered / name).read_bytes(), (output / name).read_bytes(), name)
+                self.assertEqual(qualify.target_parity(self.root, recovered / "full", recovered / "target"),
+                                 qualify.read_json(output / "qualification.json"))
+                verified = qualify.verify_retained_fresh(self.root, recovered, identity["commit"])
+                self.assertTrue(verified["comparison_reproduced"])
+                self.assertEqual(verified["candidate"], identity)
+                self.assertEqual(set(verified["files"]), set(qualify.FRESH_FILES))
+                self.assertFalse(verified["required_check_authority"])
+                self.assertFalse(verified["reuse"]["admissible"])
+                for name in qualify.FRESH_FILES:
+                    self.assertEqual(verified["files"][name]["sha256"], native.digest(output / name))
+                with self.assertRaisesRegex(ValueError, "expected tested commit"):
+                    qualify.verify_retained_fresh(self.root, recovered, "0" * 40)
+                with self.assertRaisesRegex(ValueError, "full Git object ID"):
+                    qualify.verify_retained_fresh(self.root, recovered, identity["commit"][:12])
+
+                for side in ("full", "target"):
+                    receipt_path = recovered / side / "receipt.json"
+                    copy_path = recovered / side / "invocation.json"
+                    with self.subTest(side=side, field="allow_empty"):
+                        invocation = qualify.read_json(copy_path)
+                        self.assertIs(invocation["allow_empty"], False)
+                        invocation["allow_empty"] = 0
+                        try:
+                            copy_path.unlink()
+                            native.write_json(copy_path, invocation)
+                            with self.assertRaisesRegex(ValueError, "invocation copy"):
+                                qualify.verify_retained_fresh(self.root, recovered, identity["commit"])
+                        finally:
+                            copy_path.write_bytes((output / side / "invocation.json").read_bytes())
+                    with self.subTest(side=side, field="build_input_observation"):
+                        receipt = qualify.read_json(receipt_path)
+                        del receipt["invocation"]["build_input_observation"]
+                        report_path = recovered / "qualification.json"
+                        try:
+                            receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+                            copy_path.unlink()
+                            native.write_json(copy_path, receipt["invocation"])
+                            # Keep parity consistent so only the fresh producer contract distinguishes this pair.
+                            report = qualify.target_parity(self.root, recovered / "full", recovered / "target")
+                            report_path.unlink()
+                            native.write_json(report_path, report)
+                            with self.assertRaisesRegex(ValueError, "build-input observation"):
+                                qualify.verify_retained_fresh(self.root, recovered, identity["commit"])
+                        finally:
+                            report_path.write_bytes((output / report_path.name).read_bytes())
+                            for path in (receipt_path, copy_path):
+                                path.write_bytes((output / side / path.name).read_bytes())
+
+                # Verification must compare both invocation copies and the
+                # stored report, rather than merely recover the archive.
+                for name, replacement, error in (
+                    ("target/invocation.json", b"{}", "invocation copy"),
+                    ("qualification.json", b"{}", "comparison report"),
+                ):
+                    with self.subTest(verification_file=name):
+                        path = recovered / name
+                        original = path.read_bytes()
+                        try:
+                            path.write_bytes(replacement)
+                            with self.assertRaisesRegex(ValueError, error):
+                                qualify.verify_retained_fresh(
+                                    self.root, recovered, identity["commit"])
+                        finally:
+                            path.write_bytes(original)
+                extra = recovered / "unexpected.txt"
+                extra.write_bytes(b"fixture")
+                try:
+                    with self.assertRaisesRegex(ValueError, "unexpected retained comparison files"):
+                        qualify.verify_retained_fresh(self.root, recovered, identity["commit"])
+                finally:
+                    extra.unlink()
+                path = recovered / "target/inventory.json"
+                original = path.read_bytes()
+                try:
+                    path.unlink()
+                    with self.assertRaisesRegex(ValueError, "unexpected retained comparison files"):
+                        qualify.verify_retained_fresh(self.root, recovered, identity["commit"])
+                finally:
+                    path.write_bytes(original)
+                self.assertEqual(qualify.verify_retained_fresh(self.root, recovered, identity["commit"]),
+                                 verified)
+                with self.assertRaises(FileExistsError):
+                    qualify.recover_fresh_evidence(self.root, log, "fixture", None, recovered)
+
+                # Retention failure is separate from the successful native
+                # comparison; keep its report and propagate the retention error.
+                stderr = io.StringIO()
+                failed_output = scratch / "retention-failure"
+                with (mock.patch.object(qualify, "emit_fresh_evidence",
+                                        side_effect=ValueError("fixture retention error")),
+                      contextlib.redirect_stderr(stderr)):
+                    self.assertEqual(qualify.run_fresh_target(
+                        self.root, "fixture", None, failed_output,
+                        retain_log_evidence=True), 1)
+                self.assertTrue(qualify.read_json(failed_output / "qualification.json")["matched"])
+                self.assertIn("comparison passed but log retention failed", stderr.getvalue())
+                self.assertNotIn("no qualification report", stderr.getvalue())
+
+                corrupt = records[0].split()
+                corrupt[-1] = ("A" if corrupt[-1][0] != "A" else "B") + corrupt[-1][1:]
+                for label, lines, error in (
+                    ("missing", records[1:], "incomplete"),
+                    ("duplicate", [*records, records[0]], "inconsistent"),
+                    ("corrupt", [" ".join(corrupt), *records[1:]], "digest mismatch"),
+                ):
+                    with self.subTest(label=label):
+                        damaged = scratch / (label + ".log")
+                        damaged.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                        destination = scratch / label
+                        with self.assertRaisesRegex(ValueError, error):
+                            qualify.recover_fresh_evidence(self.root, damaged, "fixture", None, destination)
+                        self.assertFalse(destination.exists())
+                # A valid transport digest does not establish the claimed file
+                # membership or association with this comparison.
+                for label, changes, error in (
+                    ("unexpected-member", {"extra.txt": b"unexpected"}, "archive contents"),
+                    ("wrong-scope", {"qualification.json": json.dumps({
+                        **qualify.read_json(output / "qualification.json"),
+                        "scope": {**qualify.read_json(output / "qualification.json")["scope"],
+                                  "package": "other"}}).encode()}, "archive scope"),
+                ):
+                    with self.subTest(label=label):
+                        archive = io.BytesIO()
+                        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                            files = {name: (output / name).read_bytes() for name in qualify.FRESH_FILES}
+                            for name, raw in {**files, **changes}.items():
+                                bundle.writestr(name, raw)
+                        raw = archive.getvalue()
+                        encoded = base64.b64encode(raw).decode("ascii")
+                        pieces = [encoded[i:i + 64] for i in range(0, len(encoded), 64)]
+                        log = scratch / (label + ".log")
+                        log.write_text("\n".join(
+                            f"{qualify.FRESH_LOG_PREFIX} fixture lib {i}/{len(pieces)} "
+                            f"{hashlib.sha256(raw).hexdigest()} {piece}"
+                            for i, piece in enumerate(pieces, 1)) + "\n", encoding="utf-8")
+                        destination = scratch / label
+                        with self.assertRaisesRegex(ValueError, error):
+                            qualify.recover_fresh_evidence(self.root, log, "fixture", None, destination)
+                        self.assertFalse(destination.exists())
+
+    def test_fresh_log_retention_accepts_only_junit_metadata(self):
+        sample = (b'<?xml version="1.0" encoding="UTF-8"?>\n'
+                  b'<testsuites name="nextest" tests="1" errors="0" failures="0" skipped="0" '
+                  b'uuid="e4106abf-5674-412b-97da-1bac570530c7" time="0.2" timestamp="2026-12-15T08:00:00Z">'
+                  b'<testsuite name="fixture" tests="1" errors="0" failures="0" skipped="0">'
+                  b'<testcase name="example" classname="fixture" time="0.1" timestamp="2026-12-15T08:00:00Z"/>'
+                  b'</testsuite></testsuites>')
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-junit-") as temporary:
+            root = Path(temporary)
+            for name in qualify.FRESH_FILES:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(sample if name.endswith("/junit.xml") else b"{}")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                qualify.emit_fresh_evidence(root, "fixture", None)
+            self.assertIn(qualify.FRESH_LOG_PREFIX, stdout.getvalue())
+            for xml in (b"<!-- note --><testsuites/>", b"<?note value?><testsuites/>",
+                        b"<!DOCTYPE testsuites><testsuites/>", b'<testsuites extra="note"/>',
+                        b'<testsuites xmlns:extra="urn:fixture"/>', b'<testsuites>note</testsuites>'):
+                with self.subTest(xml=xml), contextlib.redirect_stdout(io.StringIO()) as captured:
+                    (root / "target/junit.xml").write_bytes(xml)
+                    with self.assertRaisesRegex(ValueError, "non-metadata content"):
+                        qualify.emit_fresh_evidence(root, "fixture", None)
+                    self.assertEqual(captured.getvalue(), "")
+
+    def test_fresh_log_retention_refuses_unexpected_output_or_missing_bytes(self):
+        with tempfile.TemporaryDirectory(prefix="keld-fresh-retention-") as temporary:
+            root = Path(temporary)
+            for name in qualify.FRESH_FILES:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"<testsuites/>" if name.endswith("/junit.xml") else b"{}")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                with mock.patch.object(qualify, "FRESH_LOG_LIMIT", 8):
+                    with self.assertRaisesRegex(ValueError, "retention bound"):
+                        qualify.emit_fresh_evidence(root, "fixture", None)
+                (root / "target/junit.xml").write_bytes(
+                    b"<testsuites><testsuite><system-out>synthetic output</system-out>"
+                    b"</testsuite></testsuites>")
+                with self.assertRaisesRegex(ValueError, "non-metadata content"):
+                    qualify.emit_fresh_evidence(root, "fixture", None)
+                (root / "target/junit.xml").unlink()
+                with self.assertRaisesRegex(ValueError, "file missing"):
+                    qualify.emit_fresh_evidence(root, "fixture", None)
+            self.assertEqual(stdout.getvalue(), "")
+
     def test_fresh_product_cli_uses_xvfb_for_both_scopes(self):
         for platform, package, xvfb in (
             ("linux", "keld-host", True), ("linux", "fixture", False),
@@ -650,11 +916,15 @@ class QualificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="keld-fresh-failure-") as temporary:
             for label, statuses in (("full-failure", [17]), ("target-failure", [0, 23])):
                 output = Path(temporary) / label
-                with self.subTest(label=label), mock.patch.object(native, "run", side_effect=statuses) as run:
-                    self.assertEqual(qualify.run_fresh_target(self.root, "fixture", "extra", output),
+                with (self.subTest(label=label),
+                      mock.patch.object(native, "run", side_effect=statuses) as run,
+                      mock.patch.object(qualify, "emit_fresh_evidence") as emit):
+                    self.assertEqual(qualify.run_fresh_target(
+                        self.root, "fixture", "extra", output, retain_log_evidence=True),
                                      statuses[-1])
                     self.assertEqual(run.call_count, len(statuses))
                     self.assertFalse((output / "qualification.json").exists())
+                    emit.assert_not_called()
 
     def test_fresh_product_pair_requires_new_complete_reports(self):
         with tempfile.TemporaryDirectory(prefix="keld-fresh-missing-") as temporary:
@@ -933,7 +1203,251 @@ class QualificationFixtureIsolationTests(unittest.TestCase):
             self.assertEqual(list(worktree.iterdir()), [])
 
 
+class HostedJobTests(unittest.TestCase):
+    def setUp(self):
+        self.commit = "1" * 40
+        self.tree = "2" * 40
+        self.source = "3" * 40
+        self.base = "4" * 40
+        self.job = dict(id=17, run_id=11, run_attempt=2, head_sha=self.source,
+                        status="completed", conclusion="success", name="clippy + test (macos-latest)")
+        self.run = dict(id=11, run_attempt=2, event="pull_request", head_sha=self.source,
+                        path=".github/workflows/ci.yml", status="completed", conclusion="success",
+                        repository={"full_name": "gyldlab/keld"}, head_repository={"full_name": "gyldlab/keld"})
+        self.record = dict(platform="macos-latest", candidate=dict(commit=self.commit,
+                           committed_tree=self.tree, dirty=False), origin=dict(
+                               GITHUB_RUN_ID="11", GITHUB_RUN_ATTEMPT="2", GITHUB_JOB="check",
+                               GITHUB_REPOSITORY="gyldlab/keld"))
+
+        self.job.update(started_at="2026-12-16T17:45:11Z", completed_at="2026-12-16T17:55:00Z")
+        self.run.update(run_started_at="2026-12-16T17:45:11Z")
+
+    def test_live_preview_requires_protected_main_and_ordered_parents(self):
+        repo = dict(full_name="gyldlab/keld")
+        pr = dict(number=17, state="open", base=dict(ref="main", sha=self.base, repo=repo),
+                  head=dict(sha=self.source, repo=repo), merge_commit_sha=self.commit)
+        main = dict(protected=True, commit=dict(sha=self.base))
+        parents = f"{self.base} {self.source}".encode()
+
+        def read(pull, branch, order):
+            with (mock.patch.object(subprocess, "check_output", side_effect=[
+                    json.dumps(pull).encode(), json.dumps(branch).encode()]),
+                  mock.patch.object(qualify.planner, "_revision"),
+                  mock.patch.object(qualify.planner, "_git", return_value=order)):
+                return qualify.current_preview(Path.cwd(), 17)
+
+        self.assertEqual(read(pr, main, parents), (self.base, self.source, self.commit))
+        for case in ((pr, dict(main, protected=False), parents),
+                     (pr, dict(main, commit=dict(sha=self.source)), parents),
+                     (dict(pr, state="closed"), main, parents),
+                     (dict(pr, head=dict(sha=self.source, repo=dict(full_name="fork/keld"))), main, parents),
+                     (pr, main, f"{self.source} {self.base}".encode())):
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                read(*case)
+
+    def test_current_pr_rechecks_preview_and_base_checkout(self):
+        root = Path(qualify.__file__).resolve().parents[1]
+        identity = (self.base, self.source, self.commit)
+        clean = dict(commit=self.base, dirty=False)
+        report = dict(event="pull_request", source=self.source, latest_successful_attempt=True,
+                      required_check_authority=False, reuse=dict(admissible=False))
+
+        def check(last=identity, checkout=clean, result=report):
+            with (mock.patch.object(qualify, "current_preview", side_effect=[identity, last]),
+                  mock.patch.object(qualify.native, "candidate", return_value=checkout),
+                  mock.patch.object(qualify, "verify_hosted_job", return_value=result)):
+                return qualify.verify_current_pr(root, 17, 12)
+
+        self.assertEqual(check(), dict(report, verifier_base=self.base, pull_request=17))
+        for change in (dict(last=(self.base, self.source, self.tree)), dict(checkout=dict(clean, dirty=True)),
+                       dict(checkout=dict(clean, commit=self.source)), dict(result=dict(report, event="push")),
+                       dict(result=dict(report, source=self.tree)),
+                       dict(result=dict(report, latest_successful_attempt=False))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(**change)
+
+    def test_provider_offsets_preserve_fractional_order(self):
+        parse = qualify.provider_timestamp
+        self.assertEqual(parse("2020-01-20T09:42:40.000-08:00"), parse("2020-01-20T17:42:40Z"))
+        self.assertEqual(parse("2020-01-21T00:12:40.1200+06:30"), parse("2020-01-20T17:42:40.12Z"))
+        self.assertLess(parse("2020-01-20T17:42:40.0000001Z"), parse("2020-01-20T09:42:40.0000002-08:00"))
+        for suffix in ("", ".Z", "+24:00", "+00:60", ".001", "Zjunk"):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "provider timing"):
+                parse("2020-01-20T17:42:40" + suffix)
+        self.job.update(started_at="2026-12-16T09:45:11.000-08:00")
+        self.check()
+        self.job.update(started_at="2026-12-16T09:45:10.9999999-08:00")
+        with self.assertRaisesRegex(ValueError, "provider timing"):
+            self.check()
+
+    def test_reject_inherited_job_even_with_matching_attempt_labels(self):
+        for start in ("2026-12-16T17:34:48Z", "2026-12-16T17:55:01Z", None, "bad", "2026-12-16"):
+            with self.subTest(start=start), mock.patch.dict(self.job, started_at=start):
+                with self.assertRaisesRegex(ValueError, "provider timing"):
+                    self.check()
+
+    def check(self):
+        return qualify.check_job_binding(self.job, self.run, self.record, self.commit, self.tree,
+                                         [self.base, self.source], self.base)
+
+    def test_compiler_sources_must_match_exact_git_blobs(self):
+        direct = {"status": "observed", "tracked_inputs": {"src.rs": hashlib.sha256(b"ok").hexdigest()}}
+        suites = {"target": {"direct_inputs": direct}}
+        packages = {"pkg": {"build_inputs": {"suites": suites}}}
+        tree = {"src.rs": ("100644", "blob", "a"*40)}
+        with (mock.patch.object(qualify.planner, "_tree", return_value=tree),
+              mock.patch.object(qualify.planner, "_git", return_value=b"ok") as read):
+            self.assertEqual(qualify.verify_tracked_sources(Path.cwd(), self.tree, packages), 1)
+            read.assert_called_once_with(Path.cwd(), "cat-file", "blob", "a"*40)
+            read.return_value = b"changed"
+            with self.assertRaises(ValueError):
+                qualify.verify_tracked_sources(Path.cwd(), self.tree, packages)
+            read.return_value = b"ok"
+            tree["src.rs"] = ("120000", "blob", "a"*40)
+            with self.assertRaises(ValueError):
+                qualify.verify_tracked_sources(Path.cwd(), self.tree, packages)
+            tree.clear()
+            with self.assertRaises(ValueError):
+                qualify.verify_tracked_sources(Path.cwd(), self.tree, packages)
+
+    def test_direct_input_gaps_are_per_suite(self):
+        direct = dict(status="observed", tracked_inputs={"src.rs": "a"*64},
+                      external_input_count=0, untracked_input_count=0,
+                      unavailable_tracked_count=0, environment_record_count=0)
+        suites = {"a": {"direct_inputs": direct}, "b": {"direct_inputs": direct.copy()}}
+        packages = {"pkg": {"build_inputs": {"suites": suites}}}
+        self.assertEqual(qualify.direct_input_gaps(packages), [])
+        for key in list(direct):
+            if key.endswith("_count"):
+                for value in (1, None, False):
+                    direct[key] = value
+                    self.assertEqual(qualify.direct_input_gaps(packages),
+                                     [{"package": "pkg", "suite": "a", "reasons": [key]}])
+                direct[key] = 0
+        direct["tracked_inputs"] = {}
+        self.assertEqual(qualify.direct_input_gaps(packages)[0]["reasons"], ["missing-tracked-inputs"])
+
+    def test_superseded_or_incomplete_attempt_is_not_current(self):
+        for change in (dict(run_attempt=3), dict(status="in_progress"), dict(conclusion="failure"),
+                       dict(conclusion="cancelled"), dict(head_sha=self.base), dict(id=12),
+                       dict(run_attempt=2.0), dict(path="other"), dict(event="push")):
+            with self.subTest(change=change):
+                self.assertFalse(qualify.latest_successful_attempt(self.run, dict(self.run, **change)))
+
+    def test_hosted_plan_isolates_suite_gaps_and_requires_execution(self):
+        suites = {name: {"direct_inputs": {"tracked_inputs": {name: "a"*64}}}
+                  for name in ("a", "b")}
+        packages = {"pkg": {"build_inputs": {"suites": suites}}}
+        comparison = dict(commit=self.commit, changed_tracked_inputs=["a"], same_tree=False)
+        gaps = [dict(package="pkg", suite="b", reasons=["environment_record_count"])]
+        plan = qualify.planner.hosted_evidence_plan(packages, comparison, gaps, False)
+        a, b = (unit["reasons"] for unit in plan["fresh"])
+        self.assertIn("tracked-input-changed", a)
+        self.assertNotIn("tracked-input-changed", b)
+        self.assertIn("environment_record_count", b)
+        self.assertNotIn("environment_record_count", a)
+        for reasons in (a, b):
+            self.assertIn("stale-or-unsuccessful-attempt", reasons)
+        comparison.update(same_tree=True, changed_tracked_inputs=[])
+        plan = qualify.planner.hosted_evidence_plan(packages, comparison, [], True)
+        self.assertEqual(len(plan["fresh"]), 2)
+        self.assertEqual(plan["reused"], [])
+        self.assertFalse(plan["required_check_authority"])
+
+    def test_provider_step_requires_success_and_stable_workflow(self):
+        step = dict(name="test", status="completed", conclusion="success",
+                    started_at=self.job["started_at"], completed_at=self.job["completed_at"])
+        blob = b"100644 blob " + b"a"*40 + b"\t.github/workflows/ci.yml\n"
+        verify = qualify.provider_test_step
+        for steps in ([], [step, step], [dict(step, conclusion="skipped")],
+                      [dict(step, status="in_progress")], [dict(step, conclusion="failure")]):
+            with self.assertRaisesRegex(ValueError, "provider test step"):
+                verify(Path.cwd(), dict(steps=steps), self.base, self.commit, self.source)
+        for change in (dict(started_at="2026-12-16T17:45:10Z"), dict(completed_at=None),
+                       dict(completed_at="2026-12-16T17:55:01Z"),
+                       dict(started_at="2026-12-16T17:54:00Z", completed_at="2026-12-16T17:53:00Z")):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "provider timing"):
+                verify(Path.cwd(), dict(self.job, steps=[dict(step, **change)]), self.base, self.commit, self.source)
+        with mock.patch.object(qualify.planner, "_revision"):
+            for entry in (b"", blob.replace(b"100644", b"120000"), blob.replace(b"a"*40, b"b"*40)):
+                with mock.patch.object(qualify.planner, "_git", side_effect=[blob, blob, entry]):
+                    with self.assertRaisesRegex(ValueError, "workflow"):
+                        verify(Path.cwd(), dict(self.job, steps=[step]), self.base, self.commit, self.source)
+            with mock.patch.object(qualify.planner, "_git", return_value=blob):
+                self.assertEqual(verify(Path.cwd(), dict(self.job, steps=[step]), self.base, self.commit, self.source),
+                                 "a"*40)
+
+    def test_provider_lookup_uses_original_attempt_and_never_grants_authority(self):
+        log = b"original job log"
+        self.enterContext(mock.patch.object(qualify, "provider_test_step", return_value="a"*40))
+        with (mock.patch.object(qualify.planner, "_revision"),
+              mock.patch.object(qualify.planner, "_git",
+                                return_value=f"{self.tree} {self.base} {self.source}".encode()),
+              mock.patch.object(subprocess, "check_output", side_effect=[
+                  json.dumps(self.job).encode(), json.dumps(self.run).encode(), log,
+                  json.dumps(self.run).encode()]) as fetch,
+              mock.patch("ci_validation_hosted_receipt.logged_execution",
+                         return_value={"job": dict(self.record, packages=["keld-ipc"]),
+                                       "packages": {"keld-ipc": {}}}) as verify,
+              mock.patch.object(qualify, "verify_tracked_sources", return_value=7) as sources):
+            report = qualify.verify_hosted_job(Path.cwd(), 17, self.commit, self.base)
+        self.assertEqual([call.args[0][-1] for call in fetch.call_args_list], [
+            "repos/gyldlab/keld/actions/" + path for path in
+            ("jobs/17", "runs/11/attempts/2", "jobs/17/logs", "runs/11")])
+        self.assertTrue(report["latest_successful_attempt"])
+        self.assertEqual(report["direct_input_gaps"][0]["reasons"], ["missing-suites"])
+        verify.assert_called_once_with(log.decode())
+        sources.assert_called_once_with(Path.cwd(), self.tree, {"keld-ipc": {}})
+        self.assertEqual(report["verified_tracked_sources"], 7)
+        self.assertEqual(report["log_sha256"], hashlib.sha256(log).hexdigest())
+        self.assertFalse(report["origin_authenticated"])
+        self.assertFalse(report["required_check_authority"])
+        self.assertEqual(report["reuse"], {"admissible": False, "decision": "fresh-required"})
+
+    def test_preview_and_push_are_distinct(self):
+        self.check()
+        self.run.update(event="push", head_branch="main")
+        with self.assertRaises(ValueError):
+            self.check()
+        self.run["head_sha"] = self.job["head_sha"] = self.commit
+        self.check()
+
+    def test_successful_job_cannot_rescue_failed_or_cancelled_attempt(self):
+        for conclusion in ("failure", "cancelled", "skipped", None):
+            with self.subTest(conclusion=conclusion), self.assertRaises(ValueError):
+                qualify.check_job_binding(self.job, dict(self.run, conclusion=conclusion), self.record,
+                                          self.commit, self.tree, [self.base, self.source], self.base)
+
+    def test_rejects_wrong_origin_or_checkout(self):
+        for target, key, value in (
+                (self.job, "run_attempt", 1), (self.job, "run_id", 99), (self.job, "name", "other"),
+                (self.job, "status", "in_progress"), (self.run, "head_sha", self.commit),
+                (self.run, "path", "other.yml"), (self.run, "event", "workflow_dispatch"),
+                (self.run, "head_repository", {"full_name": "fork/keld"}),
+                (self.record["origin"], "GITHUB_RUN_ATTEMPT", "1"),
+                (self.record["candidate"], "dirty", True),
+                (self.record["candidate"], "committed_tree", self.source)):
+            with self.subTest(key=key), mock.patch.dict(target, {key: value}), self.assertRaises(ValueError):
+                self.check()
+        for parents in ([self.source, self.base], [self.tree, self.source], [self.base]):
+            with self.subTest(parents=parents), self.assertRaises(ValueError):
+                qualify.check_job_binding(self.job, self.run, self.record, self.commit, self.tree,
+                                          parents, self.base)
+
+
 class PureQualificationTests(unittest.TestCase):
+    def test_recovery_bounds_reads_and_drains_long_unrelated_lines(self):
+        class MeasuredLog(io.StringIO):
+            def readline(self, size=-1):
+                if not 0 < size <= 16384:
+                    raise AssertionError("expected bounded log reads")
+                return super().readline(size)
+
+        log = mock.Mock()
+        log.open.return_value = MeasuredLog("x" * 50000 + "\n")
+        with self.assertRaisesRegex(ValueError, "incomplete fresh comparison"):
+            qualify.recover_fresh_evidence(None, log, "fixture", None, None)
+
     def test_compiler_input_fields_require_objects(self):
         for field, valid in (("reuse", {"admissible": False}), ("suites", {"ordinary": {}})):
             self.assertEqual(qualify._compiler_input_mapping({field: valid}, field), valid)

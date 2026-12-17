@@ -65,7 +65,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -161,7 +161,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -180,7 +180,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
@@ -215,7 +215,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
@@ -328,12 +328,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $cargoHome 'bin') | Out-Null
       # Keep the existing pinned tool set on Unix. Windows runner images
       # differ in ambient unzip/PATH; use the exact pinned native ZIP route.
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         if: matrix.os != 'windows-latest'
         with:
           tool: nextest@0.9.149,just@1.58.0
           fallback: none
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         if: matrix.os == 'windows-latest'
         with:
           tool: nextest@0.9.149
@@ -446,6 +446,27 @@ jobs:
           # Additive diagnostic only; the required full-package execution above remains intact.
           unset GITHUB_OUTPUT
           "$python_command" -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test error_registry --output "$RUNNER_TEMP/keld-tia-fresh-product"
+      - name: KELD TIA Ubuntu Core parity
+        if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-core')
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GITHUB_OUTPUT
+          python3 -B tools/ci_validation_qualify.py fresh-target --package keld-core --lib --output "$RUNNER_TEMP/keld-tia-fresh-core"
+      - name: KELD TIA Windows Update parity
+        if: matrix.os == 'windows-latest' && contains(needs.changes.outputs.packages, 'keld-update')
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GITHUB_OUTPUT
+          python -B tools/ci_validation_qualify.py fresh-target --package keld-update --lib --output "$RUNNER_TEMP/keld-tia-fresh-update"
+      - name: KELD TIA Ubuntu channel reader parity
+        if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GITHUB_OUTPUT
+          python3 -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test channel_table_scan --output "$RUNNER_TEMP/keld-tia-fresh-channel-reader" --retain-log-evidence
       - name: Real Linux foreign-owner refusal (KEL-167)
         if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
         shell: bash
@@ -574,7 +595,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
           components: clippy
@@ -587,7 +608,7 @@ jobs:
         run: |
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
           New-Item -ItemType Directory -Force -Path (Join-Path $cargoHome 'bin') | Out-Null
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: nextest@0.9.149
           fallback: none
@@ -805,7 +826,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -873,7 +894,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
@@ -967,7 +988,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
@@ -1070,7 +1091,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
       - name: Mermaid source contracts
@@ -1103,7 +1124,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
       # Rust none mode still executes build.rs/proc macros. Keep this on hosted
@@ -1115,12 +1136,12 @@ jobs:
           rustup target add aarch64-apple-darwin
           echo 'CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET=aarch64-apple-darwin' >> "$GITHUB_ENV"
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.5, bundle 2.27.6
         with:
           languages: rust
           build-mode: none
       - name: Analyze and upload CodeQL results
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.5, bundle 2.27.6
         with:
           category: /language:rust
           upload: always
@@ -1141,12 +1162,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.5, bundle 2.27.6
         with:
           languages: javascript-typescript
           build-mode: none
       - name: Analyze and upload CodeQL results
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.5, bundle 2.27.6
         with:
           category: /language:javascript-typescript
           upload: always
@@ -1167,12 +1188,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.5, bundle 2.27.6
         with:
           languages: actions
           build-mode: none
       - name: Analyze and upload CodeQL results
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.5, bundle 2.27.6
         with:
           category: /language:actions
           upload: always
@@ -1230,7 +1251,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
@@ -1241,7 +1262,7 @@ jobs:
         with:
           bun-version: "1.4.4"
           no-cache: true
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
         with:
           tool: nextest@0.9.149
           fallback: none
@@ -1293,7 +1314,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
@@ -1305,7 +1326,7 @@ jobs:
         with:
           bun-version: "1.4.4"
           no-cache: true
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
         if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
         with:
           tool: just@1.58.0

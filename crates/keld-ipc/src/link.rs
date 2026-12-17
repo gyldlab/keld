@@ -1542,13 +1542,38 @@ mod tests {
         assert!(result.to_string().contains("KELD-IPC-006"), "{result}");
     }
 
+    // Check raw EOF independently of the concurrent reader. A missing
+    // shutdown leaves the socket at WouldBlock while the writer is alive.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shutdown_app_link_exposes_eof_before_writer_drop() {
+        let (mut reader, writer) = connected_pair();
+        reader.set_nonblocking(true).expect("nonblocking EOF probe");
+        writer
+            .shutdown_app_link()
+            .expect("shutdown both directions");
+        let err = read_frame(&mut reader).expect_err("shutdown is not a frame");
+        assert!(matches!(err, IpcError::Io(ref e) if e.kind() == ErrorKind::UnexpectedEof));
+        drop(writer);
+    }
+
     #[test]
     fn shutdown_app_link_unblocks_blocked_read() {
         let (mut reader, writer) = connected_pair();
+        // On macOS an unbounded UnixStream read racing peer shutdown can
+        // remain asleep until close. Exercise the app-link receive poll with
+        // cancellation disabled. Only a real peer close can satisfy the test.
+        #[cfg(target_os = "macos")]
+        reader
+            .set_app_link_read_deadline(Some(crate::APP_LINK_READER_POLL))
+            .expect("app-link receive poll");
         let (entry_tx, entry_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             set_test_read_entry_witness(Some(entry_tx));
+            #[cfg(target_os = "macos")]
+            let result = read_frame_interruptible(&mut reader, &AtomicBool::new(false));
+            #[cfg(not(target_os = "macos"))]
             let result = read_frame(&mut reader);
             set_test_read_entry_witness(None);
             let _ = done_tx.send(result);

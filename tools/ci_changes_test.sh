@@ -678,6 +678,7 @@ for input in tools/ci_inputs.py tools/ci_local.py tools/test_ci_local.py tools/c
     tools/ci_validation_execute.py tools/test_ci_validation_execute.py \
     tools/ci_validation_hosted.py tools/test_ci_validation_hosted.py \
     tools/ci_validation_qualify.py tools/test_ci_validation_qualify.py \
+    tools/ci_validation_local_reuse.py tools/test_ci_validation_local_reuse.py \
     tools/ci_validation_build_inputs.py tools/test_ci_validation_build_inputs.py \
     tools/ci_validation_hosted_receipt.py tools/test_ci_validation_hosted_receipt.py \
     tools/ci_validation_impact.py tools/test_ci_validation_impact.py tools/ci_validation_bun_inputs.ts \
@@ -1298,6 +1299,7 @@ esac
 "$python_command" -B "$repo_root/tools/test_ci_validation_execute.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_hosted.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_qualify.py"
+"$python_command" -B "$repo_root/tools/test_ci_validation_local_reuse.py" Admission
 "$python_command" -B "$repo_root/tools/test_ci_validation_build_inputs.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_hosted_receipt.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_impact.py"
