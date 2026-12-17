@@ -1,0 +1,55 @@
+# PROPOSAL ONLY. Install only in the independently reviewed PRIVATE advisory
+# harness, never in gyldlab/keld's tracked workflow directory.
+name: T3 Core leaf advisory evidence
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  tia-advisory-core-leaf:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository != 'gyldlab/keld'
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - name: Read exact reviewed harness, no persisted token
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Refuse disabled or mismatched subject before provisioning
+        run: python -B t3_advisory_run.py --lock subject-lock.review.json --check-lock
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.99.1
+      - name: Ensure isolated runner cargo bin directory
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+          New-Item -ItemType Directory -Force -Path (Join-Path $cargoHome 'bin') | Out-Null
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: nextest@0.9.149
+          fallback: none
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+          no-cache: true
+      - name: Produce fresh advisory full/narrow ordinary receipts
+        run: python -B t3_advisory_run.py --lock subject-lock.review.json --platform ${{ matrix.os }}
+      - name: Retain original evidence in the private harness
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: keld-t3-advisory-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/keld-t3-advisory/collection/${{ matrix.os }}
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: false
+          compression-level: 0
