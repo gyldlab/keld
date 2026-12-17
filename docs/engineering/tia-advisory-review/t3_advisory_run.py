@@ -181,7 +181,7 @@ def run_native(root, plan, scratch, platform, lock):
         status = native.run(root, ["--locked", "-p", package], output=path,
                             record_build_inputs=True, expected_identity=identity)
         consumer.require(status == 0, "fresh full-package execution failed")
-        full_dirs[package] = path
+        full_dirs[package] = consumer.stage_leg(path, scratch / "parity" / "full" / package)
     for u in plan["units"]:
         pkg, kind, name = u["package"], u["target"]["kind"], u["target"]["name"]
         path = scratch / "targets" / pkg / kind / name
@@ -198,13 +198,13 @@ def run_native(root, plan, scratch, platform, lock):
         def snapshot(directory):
             return consumer.snapshot(directory, stock.outcomes._inventory_json,
                                      lambda value: "".join(native.json_record_chunks(value)).encode("utf-8"))
-        dirs = (full_dirs[pkg], path)
-        before = [snapshot(d) for d in dirs]
+        staged_target = consumer.stage_leg(path, scratch / "parity" / "targets" / pkg / kind / name)
+        dirs = (full_dirs[pkg], staged_target)
+        verified = [snapshot(d) for d in dirs]
         report = stock_qualify.target_parity(root, *dirs)
-        consumer.require(before == [snapshot(d) for d in dirs], "receipt changed during parity replay")
         pairs.append((report, {key: value for key, value in zip(
             ("full_receipt_sha256", "full_invocation_sha256", "target_receipt_sha256", "target_invocation_sha256"),
-            (before[0][1], before[0][2], before[1][1], before[1][2]))}))
+            (verified[0][1], verified[0][2], verified[1][1], verified[1][2]))}))
     consumer.require(native.candidate(root) == identity and len(pairs) == 3,
                      "candidate changed or an explicit target pair is missing")
     return pairs

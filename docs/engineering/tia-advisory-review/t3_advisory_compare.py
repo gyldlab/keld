@@ -5,8 +5,10 @@ import json
 import os
 from pathlib import Path
 import re
+from shutil import copyfile
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 LEAF = "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"
 PLATFORMS = ("ubuntu-latest", "macos-latest", "windows-latest")
@@ -70,6 +72,19 @@ def snapshot(directory, parse, canonical_invocation):
             "standalone invocation differs from canonical receipt invocation")
     return document, hashlib.sha256(raw).hexdigest(), hashlib.sha256(observed).hexdigest()
 
+def stage_leg(source, destination):
+    """Copy only the fixed advisory evidence into verifier-owned scratch."""
+    destination.mkdir(parents=True)
+    for name in ("receipt.json", "invocation.json", "inventory.json", "junit.xml",
+                 "reporting.toml", "build-inputs.json"):
+        file = source / name
+        require(file.is_file() and not file.is_symlink(), "missing or linked advisory evidence")
+        if name in ("receipt.json", "invocation.json"):
+            require(file.stat().st_size < 4_000_000, "oversized advisory receipt or invocation")
+        copyfile(file, destination / name)
+    return destination
+
+
 def matching_invocation(invocation, platform, origin, candidate, adapters):
     observed = invocation["candidate"]
     require(observed["dirty"] is False and observed["commit"] == candidate["tested_commit"]
@@ -90,42 +105,47 @@ def compare(root, packet, plan, origin, *, parity, target_contract, parse, adapt
     require(packet != root and root not in packet.parents,
             "evidence must be outside the tested checkout")
     results = []
-    for platform in PLATFORMS:
-        for u in plan["units"]:
-            pkg, kind, name = u["package"], u["target"]["kind"], u["target"]["name"]
-            full = leg(packet, platform, "full", pkg)
-            narrow = leg(packet, platform, "targets", pkg, kind, name)
-            before = [snapshot(d, parse, canonical_invocation) for d in (full, narrow)]
-            for document, _, _ in before:
-                matching_invocation(document["invocation"], platform, origin, candidate, adapters)
-            report = parity(root, full, narrow)
-            after = [snapshot(d, parse, canonical_invocation) for d in (full, narrow)]
-            require(before == after, "receipt changed during verification")
-            require(report["matched"] is True and report["required_check_authority"] is False
-                    and report["reuse"] == {"admissible": False}, "invalid stock parity report")
-            require(report["candidate"] == before[0][0]["invocation"]["candidate"],
-                    "stock report differs from retained candidate")
-            scope = report["scope"]
-            contract = target_contract(u, platform)
-            cases = u.get("test_cases", {}).get(platform)
-            expected = (len(set(cases) - set(contract["family_ignored_test_cases"]))
-                        if cases is not None else contract["baseline"]["case_count"]
-                        - len(contract["target_ignored_test_cases"]))
-            required = u.get("required_test_cases", {}).get(platform, [])
-            require(scope["locked"] is True and scope["package"] == pkg and scope["target"] == u["target"]
-                    and scope["test_cases"] == cases and scope["required_test_cases"] == required
-                    and scope["reviewed_target_inventory"] == contract,
-                    "not the exact reviewed family/whole-reader scope")
-            counts = report["counts"]
-            require(expected > 0 and counts["target_passed"] == expected
-                    and counts["target_ignored"] == len(contract["target_ignored_test_cases"]),
-                    "different active/ignored case coverage")
-            compiler = report.get("compiler_input_comparison")
-            require(isinstance(compiler, dict), "missing direct compiler-input observations")
-            results.append({"platform": platform, "unit": u["id"], "counts": counts,
-                            "scope": scope, "direct_input_comparison": compiler,
-                             "full_receipt_sha256": before[0][1], "target_receipt_sha256": before[1][1],
-                            "full_invocation_sha256": before[0][2], "target_invocation_sha256": before[1][2]})
+    with TemporaryDirectory(prefix="keld-tia-verify-") as staging:
+        staged = Path(staging)
+        for platform in PLATFORMS:
+            full_by_package = {}
+            for u in plan["units"]:
+                pkg, kind, name = u["package"], u["target"]["kind"], u["target"]["name"]
+                if pkg not in full_by_package:
+                    full_by_package[pkg] = stage_leg(leg(packet, platform, "full", pkg),
+                                                     staged / platform / "full" / pkg)
+                full = full_by_package[pkg]
+                narrow = stage_leg(leg(packet, platform, "targets", pkg, kind, name),
+                                   staged / platform / "targets" / pkg / kind / name)
+                verified = [snapshot(d, parse, canonical_invocation) for d in (full, narrow)]
+                for document, _, _ in verified:
+                    matching_invocation(document["invocation"], platform, origin, candidate, adapters)
+                report = parity(root, full, narrow)
+                require(report["matched"] is True and report["required_check_authority"] is False
+                        and report["reuse"] == {"admissible": False}, "invalid stock parity report")
+                require(report["candidate"] == verified[0][0]["invocation"]["candidate"],
+                        "stock report differs from retained candidate")
+                scope = report["scope"]
+                contract = target_contract(u, platform)
+                cases = u.get("test_cases", {}).get(platform)
+                expected = (len(set(cases) - set(contract["family_ignored_test_cases"]))
+                            if cases is not None else contract["baseline"]["case_count"]
+                            - len(contract["target_ignored_test_cases"]))
+                required = u.get("required_test_cases", {}).get(platform, [])
+                require(scope["locked"] is True and scope["package"] == pkg and scope["target"] == u["target"]
+                        and scope["test_cases"] == cases and scope["required_test_cases"] == required
+                        and scope["reviewed_target_inventory"] == contract,
+                        "not the exact reviewed family/whole-reader scope")
+                counts = report["counts"]
+                require(expected > 0 and counts["target_passed"] == expected
+                        and counts["target_ignored"] == len(contract["target_ignored_test_cases"]),
+                        "different active/ignored case coverage")
+                compiler = report.get("compiler_input_comparison")
+                require(isinstance(compiler, dict), "missing direct compiler-input observations")
+                results.append({"platform": platform, "unit": u["id"], "counts": counts,
+                                "scope": scope, "direct_input_comparison": compiler,
+                                 "full_receipt_sha256": verified[0][1], "target_receipt_sha256": verified[1][1],
+                                "full_invocation_sha256": verified[0][2], "target_invocation_sha256": verified[1][2]})
     return {"schema": "keld.private-t3-advisory-pair/v1", "candidate": candidate,
             "reported_origin": origin, "origin_authenticated": False, "required_check_authority": False,
             "reuse": {"admissible": False}, "paired_case_parity": True, "pairs": results,

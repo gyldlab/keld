@@ -149,6 +149,32 @@ class ComparatorBoundaryFixtures(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different stock adapter"):
             run.consumer.matching_invocation(meta, "ubuntu-latest", {}, identity, adapter)
 
+    def test_staged_receipt_and_native_reports_are_independent_copies(self):
+        with tempfile.TemporaryDirectory(prefix="tia-advisory-fixture-") as t:
+            root = Path(t)
+            source = root / "original"
+            source.mkdir()
+            payloads = {
+                "receipt.json": b'{"invocation":{"fixture":true}}',
+                "invocation.json": b'{"fixture":true}',
+                "inventory.json": b"inventory",
+                "junit.xml": b"junit",
+                "reporting.toml": b"reporting",
+                "build-inputs.json": b"build inputs",
+            }
+            for name, data in payloads.items():
+                (source / name).write_bytes(data)
+            (source / "diagnostic.log").write_bytes(b"not evidence")
+            staged = run.consumer.stage_leg(source, root / "private" / "full")
+            self.assertEqual({p.name: p.read_bytes() for p in staged.iterdir()}, payloads)
+            self.assertNotEqual((source / "receipt.json").stat().st_ino,
+                                (staged / "receipt.json").stat().st_ino)
+            document, receipt_digest, invocation_digest = run.consumer.snapshot(
+                staged, json.loads, lambda value: json.dumps(value, separators=(",", ":")).encode())
+            self.assertEqual(document["invocation"], {"fixture": True})
+            self.assertEqual(receipt_digest, run.hashlib.sha256(payloads["receipt.json"]).hexdigest())
+            self.assertEqual(invocation_digest, run.hashlib.sha256(payloads["invocation.json"]).hexdigest())
+
     def test_changed_standalone_invocation_does_not_match_receipt(self):
         value={"fixture":True}
         canonical=lambda x: (json.dumps(x, sort_keys=True, indent=2, ensure_ascii=False)+"\n").encode()
