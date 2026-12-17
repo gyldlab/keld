@@ -1,11 +1,11 @@
 """Proposed isolated advisory producer. Never dispatches a workflow or modifies KELD."""
 import argparse
 import importlib
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import ssl
 from urllib.request import Request, urlopen
@@ -16,31 +16,98 @@ import t3_advisory_compare as consumer
 SUBJECT = "https://github.com/gyldlab/keld.git"
 SECRET_ENV = {"GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
               "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AZURE_CLIENT_SECRET", "ACTIONS_RUNTIME_TOKEN"}
-FILES = {"invocation.json", "inventory.json", "junit.xml", "reporting.toml",
-         "receipt.json", "build-inputs.json", "target-archive.tar.zst"}
 
-def lock_file(lock, env):
-    verify = consumer.require
-    consumer.reviewed_subject(lock)
-    repo = lock["harness_repository"]
-    verify(env.get("GITHUB_REPOSITORY") == repo, "requires the independently approved separate harness repository")
-    verify(env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_ENVIRONMENT") == "github-hosted"
-           and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and env.get("GITHUB_REF") == "refs/heads/main"
-           and env.get("GITHUB_JOB") == "tia-advisory-core-leaf",
-           "requires the separate reviewed stock GitHub-hosted advisory job")
-    verify(all(re.fullmatch(r"[1-9][0-9]*", env.get(key, ""))
-               for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
-           and re.fullmatch(r"[0-9a-f]{40}", env.get("GITHUB_WORKFLOW_SHA", "")),
-           "requires concrete provider run and workflow identity")
-    verify(not any(env.get(key) for key in SECRET_ENV), "advisory producer must not receive credentials")
-    verify(not env.get("NEXTEST_RETRIES"), "ambient retry override refused")
-    event_path = env.get("GITHUB_EVENT_PATH")
-    verify(bool(event_path), "missing provider identity document")
-    event = json.loads(Path(event_path).read_text(encoding="utf-8"))
-    verify(event["repository"]["private"] is True and event["repository"]["full_name"] == repo,
-           "private independently reviewed harness is required for original archives")
-    return lock
+APPROVAL_ENV = "tia-advisory"
+WORKFLOW = ".github/workflows/tia-advisory-core-leaf.yml"
+REPOSITORY = "gyldlab/keld"
+SUBJECT_FIELDS = {"pr", "base", "head", "preview", "tree", "preimage", "postimage"}
 
+def public_get(path):
+    # Read public metadata only. The official endpoint is TLS-authenticated.
+    url = "https://api.github.com/repos/gyldlab/keld/" + path
+    req = Request(url, headers={"User-Agent": "KELD-advisory-protection-readonly",
+                                "Accept": "application/vnd.github+json"})
+    with urlopen(req, timeout=18, context=ssl.create_default_context()) as response:
+        consumer.require(response.status == 200 and response.geturl() == url,
+                         "official GitHub advisory metadata unavailable")
+        data = response.read(1_000_001)
+    consumer.require(len(data) <= 1_000_000, "GitHub advisory metadata exceeded safe limit")
+    return json.loads(data)
+
+def dispatch_subject(event):
+    raw = event["inputs"]["subject"]
+    consumer.require(isinstance(raw, str) and len(raw) <= 4096, "invalid manual subject data")
+    subject = json.loads(raw)
+    consumer.require(isinstance(subject, dict) and set(subject) == SUBJECT_FIELDS,
+                     "manual subject requires exactly seven immutable fields")
+    return consumer.exact_subject(subject)
+
+def protection(environment, run, pr_author):
+    require = consumer.require
+    require(environment["name"] == APPROVAL_ENV and type(environment["id"]) is int
+            and environment["id"] > 0, "protected advisory environment is missing")
+    rules = [r for r in environment["protection_rules"] if r["type"] == "required_reviewers"]
+    require(len(rules) == 1 and rules[0].get("prevent_self_review") is True,
+            "protected advisory environment must require reviewers and prevent self-approval")
+    reviewers = {r["reviewer"]["id"] for r in rules[0]["reviewers"] if r["type"] == "User"}
+    actors = {run["actor"]["id"], run["triggering_actor"]["id"], pr_author}
+    require(all(type(x) is int and x > 0 for x in reviewers | actors) and bool(reviewers - actors),
+            "no independently eligible named user reviewer is configured")
+    return reviewers - actors
+
+def agreement(subject, run, workflow, environment):
+    frame = {"repository": REPOSITORY, "workflow_sha": workflow, "run_id": run["id"],
+             "attempt": 1, "environment_id": environment["id"], "subject": subject}
+    canonical = json.dumps(frame, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return "KELD-TIA-APPROVE-SHA256 " + hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+def approved_reviews(rows, environment, reviewers, comment):
+    consumer.require(isinstance(rows, list) and len(rows) <= 100,
+                     "approval history unavailable or ambiguous")
+    scoped = [r for r in rows if any(e["id"] == environment["id"] and e["name"] == APPROVAL_ENV
+                                     for e in r["environments"])]
+    consumer.require(bool(scoped) and all(r["state"] == "approved" and r["user"]["id"] in reviewers
+                                         and r.get("comment", "").strip() == comment for r in scoped),
+                     "explicit independent environment approval of this exact subject was not proved")
+
+def reviewed_dispatch(env, preflight, fetch=public_get):
+    needed_job = "tia-advisory-preflight" if preflight else "tia-advisory-core-leaf"
+    require = consumer.require
+    require(env.get("GITHUB_REPOSITORY") == REPOSITORY and env.get("GITHUB_ACTIONS") == "true"
+            and env.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and env.get("GITHUB_REF") == "refs/heads/main"
+            and env.get("GITHUB_JOB") == needed_job
+            and env.get("GITHUB_WORKFLOW_REF") == f"{REPOSITORY}/{WORKFLOW}@refs/heads/main",
+            "unexpected hosted workflow identity")
+    require(env.get("GITHUB_RUN_ATTEMPT") == "1"
+            and re.fullmatch(r"[1-9][0-9]*", env.get("GITHUB_RUN_ID", ""))
+            and re.fullmatch(r"[0-9a-f]{40}", env.get("GITHUB_WORKFLOW_SHA", "")),
+            "only the first provider attempt is supported")
+    require(not any(env.get(key) for key in SECRET_ENV) and not env.get("NEXTEST_RETRIES"),
+            "advisory job must not receive credentials or retry overrides")
+    event_path = Path(env["GITHUB_EVENT_PATH"])
+    require(event_path.stat().st_size <= 1_000_000, "unexpected provider event size")
+    event = json.loads(event_path.read_bytes())
+    require(event["repository"]["private"] is False and event["repository"]["full_name"] == REPOSITORY,
+            "unexpected provider event repository")
+    subject = dispatch_subject(event)
+    # The externally configured protection must already exist before matrix scheduling.
+    environment = fetch("environments/" + APPROVAL_ENV)
+    run_path = f'actions/runs/{env["GITHUB_RUN_ID"]}'
+    run = fetch(run_path + "/attempts/1")
+    require(run["id"] == int(env["GITHUB_RUN_ID"]) and run["run_attempt"] == 1
+            and run["event"] == "workflow_dispatch" and run["head_branch"] == "main"
+            and run["path"] == WORKFLOW and run["head_sha"] == subject["base"] == env["GITHUB_SHA"],
+            "run was not dispatched on the reviewed current default-branch base")
+    require(fetch("git/ref/heads/main")["object"]["sha"] == subject["base"],
+            "actual main moved after dispatch")
+    pr = fetch(f'pulls/{subject["pr"]}')
+    verify_provider_view(subject, pr)
+    reviewers = protection(environment, run, pr["user"]["id"])
+    comment = agreement(subject, run, env["GITHUB_WORKFLOW_SHA"], environment)
+    if not preflight:
+        approved_reviews(fetch(run_path + "/approvals"), environment, reviewers, comment)
+    return subject, comment
 def run_command(cmd, cwd, env=None):
     subprocess.run(cmd, cwd=cwd, env=env, check=True)
 
@@ -59,19 +126,6 @@ def verify_provider_view(lock, public_pr):
                      and public_pr["base"]["repo"]["full_name"] == "gyldlab/keld"
                      and public_pr["head"]["repo"]["full_name"] == "gyldlab/keld",
                      "GitHub provider PR moved, changed owner, or is unavailable for a preview")
-
-def read_provider_view(lock):
-    # Public subject; TLS authenticates the official GitHub endpoint. No PAT.
-    url = f'https://api.github.com/repos/gyldlab/keld/pulls/{lock["pr"]}'
-    req = Request(url, headers={"User-Agent": "KELD-private-advisory-readonly",
-                                "Accept": "application/vnd.github+json"})
-    bound = 1_000_000
-    with urlopen(req, timeout=25, context=ssl.create_default_context()) as response:
-        consumer.require(response.status == 200 and response.geturl() == url,
-                         "expected the official GitHub subject response")
-        contents = response.read(bound + 1)
-    consumer.require(len(contents) <= bound, "GitHub subject response exceeded limit")
-    return json.loads(contents)
 
 def acquire(lock, output, env):
     output.mkdir(mode=0o700, exist_ok=False)
@@ -140,46 +194,95 @@ def run_native(root, plan, scratch, platform, lock):
                             expected_target_inventory=contract,
                             required_test_cases=u.get("required_test_cases", {}).get(platform, []))
         consumer.require(status == 0, "fresh exact advisory target execution failed")
-        pairs.append(stock_qualify.target_parity(root, full_dirs[pkg], path))
+        def snapshot(directory):
+            return consumer.snapshot(directory, stock.outcomes._inventory_json,
+                                     lambda value: "".join(native.json_record_chunks(value)).encode("utf-8"))
+        dirs = (full_dirs[pkg], path)
+        before = [snapshot(d) for d in dirs]
+        report = stock_qualify.target_parity(root, *dirs)
+        consumer.require(before == [snapshot(d) for d in dirs], "receipt changed during parity replay")
+        pairs.append((report, {key: value for key, value in zip(
+            ("full_receipt_sha256", "full_invocation_sha256", "target_receipt_sha256", "target_invocation_sha256"),
+            (before[0][1], before[0][2], before[1][1], before[1][2]))}))
     consumer.require(native.candidate(root) == identity and len(pairs) == 3,
                      "candidate changed or an explicit target pair is missing")
     return pairs
 
-def retain(out, scratch, platform, plan, pairs):
-    published = out / "collection" / platform
-    published.mkdir(parents=True)
-    # Allowlisted original evidence, not logs, env dumps, caches, or the full build directory.
-    legs = [("full", p) for p in ("keld-core", "keld-cli")]
-    legs.extend(("targets", *u) for u in sorted(consumer.UNITS))
-    for parts in legs:
-        src = consumer.leg(scratch, *parts)
-        dest = published.joinpath(*parts)
-        dest.mkdir(parents=True)
-        names = FILES if parts[0] == "targets" else FILES - {"target-archive.tar.zst"}
-        for name in sorted(names):
-            f = src / name
-            consumer.require(f.resolve() == f and f.is_file(), "missing original retained report")
-            shutil.copyfile(f, dest / name)
-    report = {"plan": plan, "pairs": pairs, "reported_workflow_sha": os.environ["GITHUB_WORKFLOW_SHA"],
-              "origin_authenticated": False, "required_check_authority": False, "reuse": {"admissible": False}}
-    (published / "advisory.json").write_text(json.dumps(report, sort_keys=True, indent=2) + "\n",
-                                             encoding="utf-8")
-    return published
+def bounded_summary(document):
+    """Schema allowlist; never serialize candidate text, native logs or raw evidence."""
+    require = consumer.require
+    require(set(document) == {"schema", "candidate", "platform", "pairs", "origin_authenticated",
+                              "required_check_authority", "reuse", "independent_replay_available"}
+            and document["schema"] == "keld.t3-public-advisory-summary/v1",
+            "invalid public summary")
+    ids = document["candidate"]
+    require(set(ids) == {"base_commit", "source_head", "tested_commit", "tested_tree"}
+            and all(re.fullmatch(r"[0-9a-f]{40}", x) for x in ids.values())
+            and document["platform"] in consumer.PLATFORMS, "invalid public subject metadata")
+    require(document["origin_authenticated"] is False and document["required_check_authority"] is False
+            and document["independent_replay_available"] is False
+            and document["reuse"] == {"admissible": False}, "advisory summary cannot grant authority")
+    seen = set()
+    for item in document["pairs"]:
+        require(set(item) == {"package", "kind", "target", "target_passed", "target_ignored",
+                               "full_receipt_sha256", "full_invocation_sha256", "target_receipt_sha256",
+                              "target_invocation_sha256"}, "unknown public field")
+        identity = (item["package"], item["kind"], item["target"])
+        require(identity in consumer.UNITS and identity not in seen, "unexpected advisory target")
+        seen.add(identity)
+        require(type(item["target_passed"]) is int and 0 < item["target_passed"] <= 1000
+                and type(item["target_ignored"]) is int and 0 <= item["target_ignored"] <= 1000
+                and all(re.fullmatch(r"[0-9a-f]{64}", item[k])
+                        for k in ("full_receipt_sha256", "full_invocation_sha256", "target_receipt_sha256",
+                                  "target_invocation_sha256")),
+                "invalid bounded outcome or digest")
+    require(seen == consumer.UNITS, "refuse an incomplete advisory result")
+    encoded = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    require(len(encoded) <= 4096, "public advisory summary too large")
+    return encoded
+
+def retain(out, platform, plan, pairs):
+    # No artifact uploader. Preserve raw evidence only on the ephemeral runner.
+    require = consumer.require
+    ids = {k: plan["candidate"][k] for k in ("base_commit", "source_head", "tested_commit", "tested_tree")}
+    output = {"schema": "keld.t3-public-advisory-summary/v1", "candidate": ids, "platform": platform,
+              "pairs": [], "origin_authenticated": False, "required_check_authority": False,
+              "reuse": {"admissible": False}, "independent_replay_available": False}
+    require(len(pairs) == len(plan["units"]) == 3, "missing native pair")
+    for u, (pair, digests) in zip(plan["units"], pairs):
+        pkg, kind, name = u["package"], u["target"]["kind"], u["target"]["name"]
+        require(pair["matched"] is True and pair["candidate"]["commit"] == ids["tested_commit"]
+                and pair["candidate"]["committed_tree"] == ids["tested_tree"], "unbound native comparison")
+        counts = pair["counts"]
+        output["pairs"].append({"package": pkg, "kind": kind, "target": name, **digests,
+                                "target_passed": counts["target_passed"], "target_ignored": counts["target_ignored"]})
+    (out / "summary.json").write_text(bounded_summary(output) + "\n", encoding="utf-8")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--lock", type=Path, required=True)
-    parser.add_argument("--check-lock", action="store_true")
-    parser.add_argument("--platform", choices=consumer.PLATFORMS)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--preflight", action="store_true")
+    mode.add_argument("--check-approval", action="store_true")
+    mode.add_argument("--platform", choices=consumer.PLATFORMS)
+    mode.add_argument("--print-summary", type=Path)
     a = parser.parse_args()
+    if a.print_summary is not None:
+        consumer.require(a.print_summary.is_file() and a.print_summary.stat().st_size <= 4097,
+                         "absent or oversized public summary")
+        print("KELD_T3_ADVISORY_SUMMARY_V1 " + bounded_summary(
+            json.loads(a.print_summary.read_text(encoding="utf-8"))))
+        return
     env = os.environ.copy()
-    lock = lock_file(json.loads(a.lock.read_text(encoding="utf-8")), env)
-    if a.check_lock:
+    lock, comment = reviewed_dispatch(env, a.preflight)
+    if a.preflight:
+        print("KELD_TIA_PUBLIC_SUBJECT", json.dumps(lock, sort_keys=True, separators=(",", ":")))
+        print("Independent reviewer: verify public subject and record this exact environment review comment:")
+        print(comment)
+        return
+    if a.check_approval:
         return
     platform = a.platform
-    consumer.require(platform is not None and consumer.OS[platform] == sys.platform,
-                     "matrix does not match the native platform")
-    verify_provider_view(lock, read_provider_view(lock))
+    consumer.require(consumer.OS[platform] == sys.platform, "matrix does not match the native platform")
     runner = Path(env["RUNNER_TEMP"]).resolve(strict=True)
     output = runner / "keld-t3-advisory"
     root = acquire(lock, output, env).resolve(strict=True)
@@ -195,7 +298,7 @@ def main():
     scratch = output / "receipt-work"
     scratch.mkdir()
     pairs = run_native(root, plan, scratch, platform, lock)
-    print(retain(output, scratch, platform, plan, pairs))
+    retain(output, platform, plan, pairs)
 
 if __name__ == "__main__":
     try:

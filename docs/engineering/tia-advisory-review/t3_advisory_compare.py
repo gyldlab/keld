@@ -22,19 +22,23 @@ def require(condition, message):
     if not condition:
         raise ValueError(message)
 
+def exact_subject(subject):
+    fields = {"pr", "base", "head", "preview", "tree", "preimage", "postimage"}
+    require(set(subject) == fields and type(subject["pr"]) is int and subject["pr"] > 0,
+            "actual reviewed subject PR required")
+    ids = fields - {"pr"}
+    require(all(isinstance(subject[k], str) and re.fullmatch(r"[0-9a-f]{40}", subject[k]) for k in ids)
+            and len({subject[k] for k in ("base", "head", "preview")}) == 3
+            and subject["preimage"] != subject["postimage"], "valid reviewed Git object lock required")
+    return subject
+
 def reviewed_subject(lock):
+    # Private independent replay may accept a separate offline owner scope file.
     require(set(lock) == LOCK_FIELDS and lock["schema"] == "keld.private-t3-advisory-lock/v1",
             "invalid reviewed subject lock")
     require(lock["enabled"] is True, "advisory lock is disabled pending independent CI approval")
-    require(type(lock["pr"]) is int and lock["pr"] > 0, "actual reviewed subject PR required")
-    ids = ("base", "head", "preview", "tree", "preimage", "postimage")
-    require(all(isinstance(lock[k], str) and re.fullmatch(r"[0-9a-f]{40}", lock[k]) for k in ids)
-            and len({lock[k] for k in ("base", "head", "preview")}) == 3
-            and lock["preimage"] != lock["postimage"], "valid reviewed Git object lock required")
-    repo = lock["harness_repository"]
-    require(isinstance(repo, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
-            and repo.lower() != "gyldlab/keld", "requires the independently approved separate harness repository")
-    return lock
+    require(lock["harness_repository"] == "gyldlab/keld", "requires the reviewed KELD advisory repository")
+    return exact_subject({k : lock[k] for k in ("pr", "base", "head", "preview", "tree", "preimage", "postimage")})
 
 def check_git_root(top_level, root, decode):
     require(decode(top_level) == root, "checkout root differs from native Git root")
@@ -130,7 +134,7 @@ def compare(root, packet, plan, origin, *, parity, target_contract, parse, adapt
                             "This report cannot replace ordinary required checks or authorize omission."]}
 
 def discover(root, lock):
-    lock = reviewed_subject(lock)
+    lock = exact_subject(lock)
     base, tested, head = lock["base"], lock["preview"], lock["head"]
 
     def git_bytes(*args):
@@ -184,7 +188,7 @@ def main():
         parser.add_argument("--" + key, required=True)
     a = parser.parse_args()
     lock = reviewed_subject(json.loads(a.lock.read_text(encoding="utf-8")))
-    origin = {"GITHUB_REPOSITORY": lock["harness_repository"], "GITHUB_RUN_ID": a.run_id,
+    origin = {"GITHUB_REPOSITORY": "gyldlab/keld", "GITHUB_RUN_ID": a.run_id,
               "GITHUB_RUN_ATTEMPT": a.attempt, "GITHUB_JOB": a.job}
     require(re.fullmatch(r"[1-9][0-9]*", a.run_id) and re.fullmatch(r"[1-9][0-9]*", a.attempt)
             and re.fullmatch(r"tia-advisory-[A-Za-z0-9_-]+", a.job),
