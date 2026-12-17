@@ -314,11 +314,10 @@ export interface ProcessFactsTarget {
 export function installMainProcessFacts(target?: ProcessFactsTarget): void;
 ```
 
-`index.ts` keeps its export set (`app`, `BrowserWindow`, `ELECTRON_VERSION_SHIM`,
-`isCallError`, types) and replaces its inline shim block with
-`import { ELECTRON_VERSION_SHIM, installMainProcessFacts } from "./process-facts"` plus
-one `installMainProcessFacts()` call; the line `export { app, BrowserWindow };` stays
-byte-identical because #569's export-mutation probe matches it.
+`index.ts` replaces its inline process-facts setup with one call to
+`installMainProcessFacts()` and preserves all existing named and default exports.
+The #569 export-mutation probe must target the `BrowserWindow` named binding,
+not the layout of its export block. T-1 changes neither the probe nor Host wiring.
 
 T-3 adds one optional field to the installer input, filled from the #452 payload reader:
 
