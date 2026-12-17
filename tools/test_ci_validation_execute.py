@@ -1022,7 +1022,7 @@ class TargetInventoryPreflightTests(unittest.TestCase):
         unit = next(item for item in reader["units"]
                     if item["target"] == {"kind": "test", "name": "channel_table_scan"})
         required = "scanned_capability_names_are_read_from_keld_guard_exports"
-        self.assertEqual(reader["ownership"]["status"], "unresolved")
+        self.assertEqual(reader["ownership"]["status"], "reviewed")
         for platform in ("ubuntu-latest", "macos-latest", "windows-latest"):
             with self.subTest(platform=platform):
                 self.assertIn(required, unit["required_test_cases"][platform])

@@ -3,14 +3,40 @@
 This qualification tool never admits historical results or changes CI routing.
 Retained reports are observations, not authenticated execution origins. Exact
 target parity is necessary but insufficient for excluding other targets.
+
+#### Proposed T4 production admission for KEL-313 and GH-1627
+
+Pending independent approval. This proposal grants no authority. Limit the first decision to the two
+macOS arm64 keld-ipc echo_unicode cases. Keep all other cases and live checks fresh.
+
+1. Run a verifier from the approved protected base in a separate job. Resolve the current base, source,
+   ordered preview parents, tree and workflow from provider records and Git. Invalidate on any change.
+2. Require the latest successful original attempt. Reject inherited jobs even when attempt labels match.
+   The provider job must start at or after the attempt start and finish at or after its own start.
+   Timing is a rejection check only. Candidate logs cannot prove the origin of a result.
+3. Require an isolated trusted executor to observe process exit and exact case outcomes and attest their
+   digest outside the candidate process. Bind the issuer, repository, workflow revision, job, attempt,
+   tested commit and tree, inventory, and original report digest. Reject missing or unverifiable bindings.
+4. Recompute complete source, transitive dependency, feature, build script, generated input, native library,
+   toolchain, binary, platform and runtime environment identities. Unknown inputs require fresh execution.
+5. Before scheduling and at final aggregation, require the same current candidate and approved policy.
+   Invalidate on supersession, failure, cancellation, changed membership or stale evidence. Preserve the
+   original execution identity and reconcile the disjoint fresh and reused sets against the full inventory.
+   Disabling the policy restores full execution. No candidate edit can enable the policy for itself.
 """
 
 import argparse
+import base64
+from datetime import datetime, timezone
+import hashlib
+import io
 import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
+import zipfile
 
 import ci_validation_execute as execution
 import ci_validation_build_inputs as build_inputs
@@ -22,6 +48,145 @@ import ci_validation_run as native
 SCHEMA = "keld.ci-validation-qualification/v1"
 CONTEXT_FIELDS = ("platform", "nextest", "rustc", "python", "profile", "adapter_sha256")
 BUILD_PLATFORM_FIELDS = ("platforms", "target-platform", "target-platforms")
+FRESH_LOG_PREFIX = "KELD_TIA_FRESH_COMPARISON_V1"
+FRESH_LOG_CHUNK = 8192
+FRESH_LOG_LIMIT = 8 * 1024 * 1024
+FRESH_LOG_LINE_LIMIT = 16384  # Encoded chunk plus timestamp and record fields.
+FRESH_FILES = ("qualification.json", *(
+    f"{side}/{name}" for side in ("full", "target")
+    for name in ("receipt.json", "invocation.json", "inventory.json", "junit.xml",
+                 "reporting.toml", "build-inputs.json")))
+
+
+def fresh_log_label(test_target):
+    return "lib" if test_target is None else "test:" + test_target
+
+
+class _JUnitMetadata:
+    """Accept only the metadata produced by successful Nextest comparisons."""
+
+    counts = {"name", "tests", "errors", "failures", "skipped"}
+    attributes = {
+        "testsuites": counts | {"time", "timestamp", "uuid"},
+        "testsuite": counts,
+        "testcase": {"name", "classname", "time", "timestamp"},
+    }
+
+    def reject(self, *_):
+        raise ValueError("fresh comparison JUnit contains non-metadata content")
+
+    comment = pi = doctype = start_ns = reject
+
+    def start(self, tag, attrs):
+        if tag not in self.attributes or not attrs.keys() <= self.attributes[tag]:
+            self.reject()
+
+    def data(self, text):
+        if text.strip():
+            self.reject()
+
+
+def emit_fresh_evidence(directory, package, test_target):
+    """Retain exact successful comparison files in ordinary hosted job logs.
+
+    This separate transport is not a required-check receipt or authenticated
+    origin. Never collect arbitrary directories, binaries, or environment data.
+    The native reporting configuration excludes success and failure output.
+    """
+    directory = directory.resolve()
+    archive = io.BytesIO()
+    total = 0
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        for name in FRESH_FILES:
+            path = directory / name
+            if not path.is_file() or path.resolve() != path:
+                raise ValueError("fresh comparison evidence file missing: " + name)
+            with path.open("rb") as source:
+                raw = source.read(FRESH_LOG_LIMIT - total + 1)
+            total += len(raw)
+            if total > FRESH_LOG_LIMIT:
+                raise ValueError("fresh comparison evidence exceeds retention bound")
+            if name.endswith("/junit.xml"):
+                # Hosted logs can be public. Retain test metadata, never captured
+                # test output (including unexpected XML text or attachments).
+                try:
+                    ET.fromstring(raw, parser=ET.XMLParser(target=_JUnitMetadata()))
+                except ET.ParseError as error:
+                    raise ValueError("malformed fresh comparison JUnit evidence") from error
+            bundle.writestr(name, raw)
+    raw = archive.getvalue()
+    if len(raw) > FRESH_LOG_LIMIT:
+        raise ValueError("fresh comparison archive exceeds retention bound")
+    encoded = base64.b64encode(raw).decode("ascii")
+    digest = hashlib.sha256(raw).hexdigest()
+    count = (len(encoded) + FRESH_LOG_CHUNK - 1) // FRESH_LOG_CHUNK
+    label = fresh_log_label(test_target)
+    for index, start in enumerate(range(0, len(encoded), FRESH_LOG_CHUNK), 1):
+        print(f"{FRESH_LOG_PREFIX} {package} {label} {index}/{count} {digest} "
+              f"{encoded[start:start + FRESH_LOG_CHUNK]}", flush=True)
+
+
+def recover_fresh_evidence(root, log, package, test_target, output):
+    """Recover exact bytes from one downloaded job log, without admitting them."""
+    prefix = f"{FRESH_LOG_PREFIX} {package} {fresh_log_label(test_target)} "
+    parts = {}
+    expected = None
+    max_chunks = (4 * ((FRESH_LOG_LIMIT + 2) // 3) + FRESH_LOG_CHUNK - 1) // FRESH_LOG_CHUNK
+    with log.open(encoding="utf-8", errors="strict") as source:
+        while line := source.readline(FRESH_LOG_LINE_LIMIT):
+            if len(line) == FRESH_LOG_LINE_LIMIT and not line.endswith("\n"):
+                if prefix in line:
+                    raise ValueError("oversized fresh comparison log record")
+                # Drain unrelated output without treating its tail as another record.
+                while line and not line.endswith("\n"):
+                    line = source.readline(FRESH_LOG_LINE_LIMIT)
+                continue
+            if prefix not in line:
+                continue
+            fields = line.split(prefix, 1)[1].strip().split()
+            if len(fields) != 3:
+                raise ValueError("malformed fresh comparison log record")
+            position, digest, chunk = fields
+            match = re.fullmatch(r"(\d+)/(\d+)", position)
+            if (match is None or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                    or not chunk or len(chunk) > FRESH_LOG_CHUNK):
+                raise ValueError("malformed fresh comparison log record")
+            index, count = map(int, match.groups())
+            if (not 1 <= index <= count <= max_chunks or index in parts
+                    or (expected is not None and expected != (count, digest))):
+                raise ValueError("inconsistent fresh comparison log record")
+            expected = count, digest
+            parts[index] = chunk
+    if expected is None or set(parts) != set(range(1, expected[0] + 1)):
+        raise ValueError("incomplete fresh comparison log evidence")
+    raw = base64.b64decode("".join(parts[index] for index in range(1, expected[0] + 1)),
+                           validate=True)
+    if len(raw) > FRESH_LOG_LIMIT or hashlib.sha256(raw).hexdigest() != expected[1]:
+        raise ValueError("fresh comparison archive digest mismatch")
+    with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
+        entries = bundle.infolist()
+        if (len(entries) != len(FRESH_FILES)
+                or {entry.filename for entry in entries} != set(FRESH_FILES)
+                or any(entry.is_dir() or entry.compress_type != zipfile.ZIP_DEFLATED
+                       or entry.flag_bits & 1 for entry in entries)
+                or sum(entry.file_size for entry in entries) > FRESH_LOG_LIMIT):
+            raise ValueError("unexpected fresh comparison archive contents")
+        files = {name: bundle.read(name) for name in FRESH_FILES}
+    report = outcomes._inventory_json(files["qualification.json"])
+    target = {"kind": "lib", "name": "*"} if test_target is None else {
+        "kind": "test", "name": test_target}
+    if (report["role"] != "fresh-target-parity" or report["matched"] is not True
+            or report["scope"]["package"] != package or report["scope"]["target"] != target
+            or report["required_check_authority"] is not False
+            or report["reuse"]["admissible"] is not False):
+        raise ValueError("fresh comparison archive scope differs from requested observation")
+    destination = native.allocate_output(root, output)
+    for name, raw in files.items():
+        path = destination / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as target:
+            target.write(raw)
+    return destination
 
 
 def read_json(path):
@@ -372,6 +537,62 @@ def target_parity(root: Path, full_dir: Path, target_dir: Path):
     return result
 
 
+def verify_retained_fresh(root: Path, directory: Path, expected_commit: str):
+    """Reproduce retained ordinary evidence without claiming its origin."""
+    if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", expected_commit) is None:
+        raise ValueError("expected tested commit must be a full Git object ID")
+    directory = directory.resolve()
+
+    def snapshot():
+        if {path.name for path in directory.iterdir()} != {"qualification.json", "full", "target"}:
+            raise ValueError("unexpected retained comparison files")
+        for side in ("full", "target"):
+            leg = directory / side
+            if (not leg.is_dir() or leg.resolve() != leg
+                    or {path.name for path in leg.iterdir()}
+                    != {name.split("/", 1)[1] for name in FRESH_FILES if name.startswith(side + "/")}):
+                raise ValueError("unexpected retained comparison files")
+        files = {}
+        remaining = FRESH_LOG_LIMIT
+        for name in FRESH_FILES:
+            path = directory / name
+            if not path.is_file() or path.resolve() != path:
+                raise ValueError("retained comparison file missing: " + name)
+            with path.open("rb") as source:
+                raw = source.read(remaining + 1)
+            remaining -= len(raw)
+            if remaining < 0:
+                raise ValueError("retained comparison exceeds verification bound")
+            files[name] = raw
+        return files
+
+    before = snapshot()
+    for side in ("full", "target"):
+        receipt = outcomes._inventory_json(before[side + "/receipt.json"])
+        invocation = receipt["invocation"]
+        if not isinstance(invocation, dict) or invocation.get("build_input_observation") is not True:
+            raise ValueError("fresh comparison requires build-input observation: " + side)
+        if "".join(native.json_record_chunks(invocation)).encode("utf-8") != before[side + "/invocation.json"]:
+            raise ValueError("retained invocation copy differs from receipt: " + side)
+    report = target_parity(root, directory / "full", directory / "target")
+    if report["candidate"]["commit"] != expected_commit:
+        raise ValueError("retained comparison differs from expected tested commit")
+    if "".join(native.json_record_chunks(report)).encode("utf-8") != before["qualification.json"]:
+        raise ValueError("retained comparison report differs from reproduced report")
+    if snapshot() != before:
+        raise ValueError("retained comparison changed during verification")
+    return {
+        "schema": SCHEMA, "role": "retained-fresh-verification",
+        "candidate": report["candidate"], "counts": report["counts"],
+        "scope": report["scope"], "comparison_reproduced": True,
+        "files": {name: {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+                  for name, raw in sorted(before.items())},
+        "required_check_authority": False, "reuse": {"admissible": False},
+        "limits": "Offline ordinary evidence verification only; provider execution origin, "
+                  "admission and authorization must be established separately.",
+    }
+
+
 def input_comparison(root: Path, earlier: Path, later: Path):
     """Compare recorded facts from two complete observations, never admit a result."""
     return _compare_observations(root, observation(root, earlier), observation(root, later))
@@ -424,7 +645,7 @@ def input_sequence(root: Path, directories):
 
 
 def run_fresh_target(root: Path, package: str, test_target: str | None,
-                     output: Path | None = None) -> int:
+                     output: Path | None = None, *, retain_log_evidence: bool = False) -> int:
     """Execute both ordinary scopes freshly; never replace required CI work."""
     full_selection = ["--locked", "-p", package]
     target_selection = [*full_selection, *(["--lib"] if test_target is None
@@ -456,7 +677,241 @@ def run_fresh_target(root: Path, package: str, test_target: str | None,
                       "required_check_authority": False, "reuse": {"admissible": False}},
                      sort_keys=True), flush=True)
     native.announce_receipt(destination / "qualification.json")
+    if retain_log_evidence:
+        try:
+            emit_fresh_evidence(destination, package, test_target)
+        except (ValueError, OSError, zipfile.BadZipFile) as error:
+            print(f"ci-validation-qualify: {error}; comparison passed but log retention failed",
+                  file=sys.stderr)
+            return 1
     return 0
+
+
+def provider_timestamp(value):
+    """Compare UTC seconds and fractional digits without rounding sub-microsecond timestamps."""
+    pattern = (r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+               r"(?:[.]([0-9]+))?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
+    match = re.fullmatch(pattern, value) if isinstance(value, str) else None
+    if not match:
+        raise ValueError("invalid provider timing")
+    seconds, fraction, offset = match.groups()
+    try:
+        instant = datetime.fromisoformat(seconds + ("+00:00" if offset == "Z" else offset))
+        return instant.astimezone(timezone.utc), (fraction or "").rstrip("0")
+    except (ValueError, OverflowError) as error:
+        raise ValueError("invalid provider timing") from error
+
+
+def verify_attempt_timing(job, run):
+    """GitHub can list a previous successful job under a later partial rerun."""
+    if not (provider_timestamp(run.get("run_started_at")) <= provider_timestamp(job.get("started_at"))
+            <= provider_timestamp(job.get("completed_at"))):
+        raise ValueError("provider timing inconsistent with execution in this attempt")
+
+
+def check_job_binding(job, run, record, commit, tree, parents, base):
+    """Correlate provider facts with one already reconciled ordinary observation."""
+    verify_attempt_timing(job, run)
+    repository = "gyldlab/keld"
+    for item in (job, run):
+        if item["status"] != "completed" or item["conclusion"] != "success":
+            raise ValueError("both original job and workflow attempt must have succeeded")
+    if (run["repository"]["full_name"] != repository or run["head_repository"]["full_name"] != repository
+            or run["path"] != ".github/workflows/ci.yml"
+            or run["id"] != job["run_id"] or run["run_attempt"] != job["run_attempt"]
+            or run["head_sha"] != job["head_sha"]
+            or job["name"] != f'clippy + test ({record["platform"]})'
+            or record["origin"] != {"GITHUB_REPOSITORY": repository, "GITHUB_JOB": "check",
+                                    "GITHUB_RUN_ID": str(run["id"]),
+                                    "GITHUB_RUN_ATTEMPT": str(run["run_attempt"])}):
+        raise ValueError("ordinary execution differs from the provider job or run attempt")
+    candidate = record["candidate"]
+    if (candidate["dirty"] is not False or candidate["commit"] != commit
+            or candidate["committed_tree"] != tree):
+        raise ValueError("ordinary execution differs from the requested Git candidate")
+    if run["event"] == "pull_request":
+        if parents != [base, run["head_sha"]]:
+            raise ValueError("tested preview has different base or source parents")
+    elif (run["event"] != "push" or run["head_branch"] != "main"
+          or run["head_sha"] != commit or not parents or parents[0] != base):
+        raise ValueError("expected a main push with the specified first parent")
+
+
+def verify_tracked_sources(root, tree, packages):
+    """Check every reported tracked input against Git, independent of checkout contents."""
+    entries = planner._tree(root, tree)
+    verified = {}
+    for package in packages.values():
+        for suite in package["build_inputs"]["suites"].values():
+            for path, digest in suite["direct_inputs"]["tracked_inputs"].items():
+                if not planner._regular(entries, path):
+                    raise ValueError("reported compiler input is not a regular file in the tested tree")
+                if path not in verified:
+                    blob = planner._git(root, "cat-file", "blob", entries[path][2])
+                    verified[path] = hashlib.sha256(blob).hexdigest()
+                if verified[path] != digest:
+                    raise ValueError("reported compiler input differs from tested Git blob")
+    return len(verified)
+
+
+def direct_input_gaps(packages):
+    """Report missing coverage per suite. An empty list cannot prove transitive coverage."""
+    gaps = []
+    for name, package in sorted(packages.items()):
+        suites = package.get("build_inputs", {}).get("suites", {})
+        if not suites:
+            gaps.append({"package": name, "reasons": ["missing-suites"]})
+        for target, suite in sorted(suites.items()):
+            direct = suite["direct_inputs"]
+            reasons = []
+            if direct.get("status") != "observed" or not direct.get("tracked_inputs"):
+                reasons.append("missing-tracked-inputs")
+            for key in ("external_input_count", "untracked_input_count",
+                        "environment_record_count", "unavailable_tracked_count"):
+                if type(direct.get(key)) is not int or direct[key] != 0:
+                    reasons.append(key)
+            if reasons:
+                gaps.append({"package": name, "suite": target, "reasons": reasons})
+    return gaps
+
+
+def latest_successful_attempt(original, latest):
+    """An observation only. Recheck at selection time before considering any reuse."""
+    return (all(type(item.get(key)) is int and item[key] > 0
+                for item in (original, latest) for key in ("id", "run_attempt"))
+            and all(item.get("status") == "completed" and item.get("conclusion") == "success"
+                    for item in (original, latest))
+            and all(original.get(key) is not None and original[key] == latest.get(key)
+                    for key in ("id", "run_attempt", "head_sha", "event", "path")))
+
+
+def compare_hosted_candidate(root, tree, packages, candidate):
+    """Compare source identities without treating an identical tree as execution proof."""
+    planner._revision(root, candidate)
+    target = planner._git(root, "rev-parse", candidate + "^{tree}").decode().strip()
+    before = planner._tree(root, tree)
+    after = before if tree == target else planner._tree(root, target)
+    paths = {path for package in packages.values()
+             for suite in package["build_inputs"]["suites"].values()
+             for path in suite["direct_inputs"]["tracked_inputs"]}
+    changed = sorted(path for path in paths if not planner._regular(before, path)
+                     or before[path] != after.get(path))
+    return {"commit": candidate, "tree": target, "same_tree": tree == target,
+            "changed_tracked_inputs": changed, "decision": "fresh-required"}
+
+
+def provider_test_step(root, job, base, commit, candidate):
+    """Check provider step status and workflow identity, never the contents of a test log."""
+    steps = [step for step in job.get("steps", []) if step.get("name") == "test"]
+    if (len(steps) != 1 or steps[0].get("status") != "completed"
+            or steps[0].get("conclusion") != "success"):
+        raise ValueError("expected a unique successful provider test step")
+    step = steps[0]
+    if not (provider_timestamp(job.get("started_at")) <= provider_timestamp(step.get("started_at"))
+            <= provider_timestamp(step.get("completed_at")) <= provider_timestamp(job.get("completed_at"))):
+        raise ValueError("provider timing places test step outside its job")
+    path = ".github/workflows/ci.yml"
+    entries = []
+    for revision in dict.fromkeys([base, commit, candidate or commit]):
+        planner._revision(root, revision)
+        entry = planner._git(root, "ls-tree", revision, "--", path)
+        if not entry.startswith(b"100644 blob ") or not entry.endswith(b"\t.github/workflows/ci.yml\n"):
+            raise ValueError("missing regular CI workflow")
+        entries.append(entry)
+    if len(set(entries)) != 1:
+        raise ValueError("CI workflow differs across base, execution or candidate")
+    return entries[0].split()[2].decode("ascii")
+
+
+def current_preview(root, number):
+    """Read current provider identities without checking out or executing PR code."""
+    if type(number) is not int or number <= 0:
+        raise ValueError("invalid PR number")
+
+    def read(path):
+        return outcomes._inventory_json(subprocess.check_output(
+            ["gh", "api", "--hostname", "github.com", "repos/gyldlab/keld/" + path],
+            cwd=root, timeout=30))
+
+    pr = read(f"pulls/{number}")
+    main = read("branches/main")
+    base, source, preview = pr["base"]["sha"], pr["head"]["sha"], pr["merge_commit_sha"]
+    if (pr["number"] != number or pr["state"] != "open" or pr["base"]["ref"] != "main"
+            or any(pr[side]["repo"]["full_name"] != "gyldlab/keld" for side in ("head", "base"))
+            or main["protected"] is not True or main["commit"]["sha"] != base):
+        raise ValueError("expected an open same-repository PR against protected main")
+    for revision in (base, source, preview):
+        planner._revision(root, revision)
+    if planner._git(root, "show", "-s", "--format=%P", preview).decode().split() != [base, source]:
+        raise ValueError("preview parents changed")
+    return base, source, preview
+
+
+def verify_current_pr(root, number, job_id):
+    """Read-only comparison from the protected checkout. Never admit reuse."""
+    def snapshot():
+        current = current_preview(root, number)
+        checkout = native.candidate(root)
+        if (checkout["dirty"] is not False or checkout["commit"] != current[0]
+                or Path(__file__).resolve() != root / "tools/ci_validation_qualify.py"):
+            raise ValueError("run the verifier from a clean protected main checkout")
+        return current
+
+    base, source, preview = snapshot()
+    report = verify_hosted_job(root, job_id, preview, base, candidate=preview)
+    if (report["event"] != "pull_request" or report["source"] != source
+            or report["latest_successful_attempt"] is not True
+            or snapshot() != (base, source, preview)):
+        raise ValueError("stale PR or workflow attempt")
+    return dict(report, pull_request=number, verifier_base=base)
+
+
+def verify_hosted_job(root, job_id, commit, base, *, candidate=None):
+    """Read original provider records directly. Job output is still candidate-controlled."""
+    import ci_validation_hosted_receipt as hosted
+
+    def fetch(path):
+        return subprocess.check_output(
+            ["gh", "api", "--hostname", "github.com", "--allow-escape-sequences",
+             "repos/gyldlab/keld/actions/" + path], cwd=root, timeout=90)
+
+    planner._revision(root, base)
+    planner._revision(root, commit)
+    tree, *parents = planner._git(root, "show", "-s", "--format=%T %P", commit).decode().split()
+    if type(job_id) is not int or job_id <= 0:
+        raise ValueError("expected a positive GitHub job ID")
+    job = outcomes._inventory_json(fetch(f"jobs/{job_id}"))
+    if job["id"] != job_id or any(type(job[k]) is not int or job[k] <= 0
+                                  for k in ("run_id", "run_attempt")):
+        raise ValueError("unexpected GitHub job identity")
+    run = outcomes._inventory_json(fetch(f'runs/{job["run_id"]}/attempts/{job["run_attempt"]}'))
+    verify_attempt_timing(job, run)
+    workflow = provider_test_step(root, job, base, commit, candidate)
+    raw = fetch(f"jobs/{job_id}/logs")
+    observation = hosted.logged_execution(raw.decode("utf-8", errors="replace"))
+    record = observation["job"]
+    check_job_binding(job, run, record, commit, tree, parents, base)
+    latest = outcomes._inventory_json(fetch(f'runs/{job["run_id"]}'))
+    report = {"schema": SCHEMA, "role": "provider-job-comparison",
+            "verified_workflow_blob": workflow,
+            "direct_input_gaps": direct_input_gaps(observation["packages"]),
+            "latest_successful_attempt": latest_successful_attempt(run, latest),
+            "commit": commit, "tree": tree, "base": base, "event": run["event"],
+            "source": run["head_sha"], "job_id": job_id, "run_id": run["id"],
+            "attempt": run["run_attempt"], "platform": record["platform"],
+            "verified_tracked_sources": verify_tracked_sources(root, tree, observation["packages"]),
+            "replayed_junit_packages": [name for name, value in observation["packages"].items()
+                                        if "junit_base64" in value],
+            "log_sha256": hashlib.sha256(raw).hexdigest(), "packages": record["packages"],
+            "origin_authenticated": False, "required_check_authority": False,
+            "reuse": {"admissible": False, "decision": "fresh-required"}}
+    if candidate is not None:
+        report["candidate_comparison"] = compare_hosted_candidate(
+            root, tree, observation["packages"], candidate)
+        report["execution_plan"] = planner.hosted_evidence_plan(
+            observation["packages"], report["candidate_comparison"],
+            report["direct_input_gaps"], report["latest_successful_attempt"])
+    return report
 
 
 def main():
@@ -474,19 +929,51 @@ def main():
     scope.add_argument("--lib", action="store_true")
     scope.add_argument("--test")
     fresh.add_argument("--output", type=Path)
+    fresh.add_argument("--retain-log-evidence", action="store_true",
+                       help="Retain successful ordinary comparison metadata in the job log")
+    recover = modes.add_parser("recover-fresh", help="Recover ordinary comparison files from a downloaded job log")
+    recover.add_argument("log", type=Path)
+    recover.add_argument("--package", required=True)
+    scope = recover.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--lib", action="store_true")
+    scope.add_argument("--test")
+    recover.add_argument("--output", type=Path, required=True)
+    verify = modes.add_parser("verify-fresh", help="Reproduce and verify retained ordinary comparison files")
+    verify.add_argument("directory", type=Path)
+    verify.add_argument("--commit", required=True, help="Exact expected tested Git commit")
+    job = modes.add_parser("verify-hosted-job", help="Compare an original GitHub job with a tested commit")
+    job.add_argument("--job", type=int, required=True)
+    job.add_argument("--commit", required=True)
+    job.add_argument("--base", required=True)
+    job.add_argument("--candidate", help="Compare tracked compiler inputs with this full Git commit")
+    current = modes.add_parser("verify-current-pr", help="Compare a live preview from protected main")
+    current.add_argument("--pr", type=int, required=True)
+    current.add_argument("--job", type=int, required=True)
     args = parser.parse_args()
     root = Path.cwd().resolve()
     try:
         if args.mode == "fresh-target":
-            return run_fresh_target(root, args.package, args.test, args.output)
-        if args.additional:
+            return run_fresh_target(root, args.package, args.test, args.output,
+                                    retain_log_evidence=args.retain_log_evidence)
+        if args.mode == "recover-fresh":
+            destination = recover_fresh_evidence(root, args.log, args.package, args.test, args.output)
+            print(f"Recovered ordinary comparison files: {destination}", flush=True)
+            return 0
+        if args.mode == "verify-current-pr":
+            result = verify_current_pr(root, args.pr, args.job)
+        elif args.mode == "verify-hosted-job":
+            result = verify_hosted_job(root, args.job, args.commit, args.base, candidate=args.candidate)
+        elif args.mode == "verify-fresh":
+            result = verify_retained_fresh(root, args.directory, args.commit)
+        elif args.additional:
             if args.mode != "inputs":
                 raise ValueError("target comparison requires exactly two observations")
             result = input_sequence(root, [args.earlier, args.later, *args.additional])
         else:
             function = target_parity if args.mode == "target" else input_comparison
             result = function(root, args.earlier.resolve(), args.later.resolve())
-    except (KeyError, TypeError, ValueError, OSError, IndexError, subprocess.CalledProcessError) as error:
+    except (KeyError, TypeError, ValueError, OSError, IndexError, subprocess.SubprocessError,
+            zipfile.BadZipFile) as error:
         print(f"ci-validation-qualify: {error}; no qualification report", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True, indent=2))

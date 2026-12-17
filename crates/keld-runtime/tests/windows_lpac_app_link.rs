@@ -740,37 +740,64 @@ fn observe_bun_hello(bun_source: &Path, digest: &str, repetition: u32) {
     assert!(server.finish(), "bootstrap completed after consumed HELLO");
     drop(listener);
     drop(profile);
-    remove_reaped_bun_fixture(root).expect("Bun resource cleanup after reap");
+    let fixture = root.keep();
+    remove_reaped_bun_fixture(Duration::from_secs(2), || fs::remove_dir_all(&fixture))
+        .map_err(|err| (fixture.as_path(), err))
+        .expect("Bun resource cleanup after reap");
+    assert!(
+        matches!(fs::symlink_metadata(&fixture), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+        "owned Bun fixture remains after cleanup: {}",
+        fixture.display()
+    );
     println!(
         "KEL210_BUN repetition={repetition} sha256={digest} wrong_token=rejected intended=authenticated echoes=2 descriptor={descriptor}"
     );
 }
 
-/// Windows can retain a transient sharing lock on a freshly executed image
-/// even after our exact child handles have been reaped and released. Do not
-/// rerun either authentication case or ignore a cleanup failure. Retry only
-/// that OS deletion predicate within a separate, finite fixture budget.
-fn remove_reaped_bun_fixture(root: tempfile::TempDir) -> Result<(), String> {
-    let path = root.keep();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let sharing_violation = i32::try_from(ERROR_SHARING_VIOLATION).expect("Win32 error fits i32");
+// Windows can briefly retain a current-directory handle after process exit.
+// Retry only deletion of the owned fixture, never the client or its assertions.
+fn remove_reaped_bun_fixture(
+    budget: Duration,
+    mut remove: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let started = Instant::now();
     loop {
-        match fs::remove_dir_all(&path) {
-            Ok(()) => break,
-            Err(error)
-                if error.raw_os_error() == Some(sharing_violation) && Instant::now() < deadline =>
-            {
-                thread::sleep(Duration::from_millis(25));
+        match remove() {
+            Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed()) => {
+                thread::yield_now();
+                if started.elapsed() >= budget {
+                    return Err(err);
+                }
             }
-            Err(error) => return Err(format!("cleanup at {}: {error}", path.display())),
+            result => return result,
         }
     }
-    assert!(
-        matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
-        "owned Bun fixture remains after cleanup: {}",
-        path.display()
-    );
-    Ok(())
+}
+
+#[test]
+fn bun_cleanup_retries_only_transient_sharing_violations() {
+    let mut calls = 0;
+    remove_reaped_bun_fixture(Duration::from_secs(2), || {
+        calls += 1;
+        if calls == 1 {
+            Err(std::io::Error::from_raw_os_error(32))
+        } else {
+            Ok(())
+        }
+    })
+    .expect("released sharing violation");
+    assert_eq!(calls, 2);
+
+    for (code, budget) in [(5, Duration::from_secs(2)), (32, Duration::ZERO)] {
+        let mut attempts = 0;
+        let err = remove_reaped_bun_fixture(budget, || {
+            attempts += 1;
+            Err(std::io::Error::from_raw_os_error(code))
+        })
+        .expect_err("permanent or expired failure must surface");
+        assert_eq!(err.raw_os_error(), Some(code));
+        assert_eq!(attempts, 1);
+    }
 }
 
 fn write_bun_client(runtime: &Path) -> PathBuf {

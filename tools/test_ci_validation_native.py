@@ -643,9 +643,9 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
     def test_fresh_comparison_cli_executes_both_ordinary_scopes(self):
         qualifier = WRAPPER.with_name("ci_validation_qualify.py")
         destination = self.root / "target" / "fresh-comparison"
-        self.command(sys.executable, "-B", str(qualifier), "fresh-target",
-                     "--package", "tia-native-fixture", "--test", "basic",
-                     "--output", str(destination))
+        fresh = self.command(sys.executable, "-B", str(qualifier), "fresh-target",
+                             "--package", "tia-native-fixture", "--test", "basic",
+                             "--output", str(destination), "--retain-log-evidence")
         full = self.receipt(destination / "full")
         target = self.receipt(destination / "target")
         self.assertEqual(self.passed(full), {"tests::" + name for name in EXPECTED} | {"integration"})
@@ -662,6 +662,37 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
                                             "outside_target": 6, "target_ignored": 0})
         self.assertFalse(report["required_check_authority"])
         self.assertFalse(report["reuse"]["admissible"])
+        # Exercise the public CLI with genuine freshly generated native files,
+        # not just synthetic archive fixtures or reconstructed summaries.
+        log = self.root / "target" / "fresh-comparison.log"
+        log.write_text(fresh.stdout, encoding="utf-8")
+        recovered = self.root / "target" / "recovered-comparison"
+        self.command(sys.executable, "-B", str(qualifier), "recover-fresh",
+                     str(log), "--package", "tia-native-fixture", "--test", "basic",
+                     "--output", str(recovered))
+        expected = {"qualification.json"} | {
+            f"{side}/{name}" for side in ("full", "target")
+            for name in ("receipt.json", "invocation.json", "inventory.json",
+                         "junit.xml", "reporting.toml", "build-inputs.json")}
+        self.assertEqual({path.relative_to(recovered).as_posix()
+                          for path in recovered.rglob("*") if path.is_file()}, expected)
+        for name in expected:
+            self.assertEqual((recovered / name).read_bytes(),
+                             (destination / name).read_bytes(), name)
+        replay = self.command(sys.executable, "-B", str(qualifier), "target",
+                              str(recovered / "full"), str(recovered / "target"))
+        self.assertEqual(json.loads(replay.stdout), report)
+        verified = json.loads(self.command(
+            sys.executable, "-B", str(qualifier), "verify-fresh", str(recovered),
+            "--commit", report["candidate"]["commit"]).stdout)
+        self.assertTrue(verified["comparison_reproduced"])
+        self.assertEqual(verified["candidate"], report["candidate"])
+        self.assertEqual(verified["counts"], report["counts"])
+        self.assertEqual(set(verified["files"]), expected)
+        self.assertFalse(verified["required_check_authority"])
+        self.assertFalse(verified["reuse"]["admissible"])
+        for name in expected:
+            self.assertEqual(verified["files"][name]["sha256"], native_runner.digest(destination / name))
         self.assertEqual(self.command("git", "status", "--porcelain").stdout, "")
 
     def test_fresh_comparison_cli_preserves_ordinary_full_failure(self):
@@ -674,7 +705,7 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
         self.command("git", "commit", "-qm", "ordinary failing fixture")
         result = self.command(sys.executable, "-B", str(qualifier), "fresh-target",
                               "--package", "tia-native-fixture", "--test", "basic",
-                              "--output", str(destination), check=False)
+                              "--output", str(destination), "--retain-log-evidence", check=False)
         failure = json.loads((destination / "full" / "failure.json").read_text(encoding="utf-8"))
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.returncode, native_runner.process_status(failure["native_exit_code"]))
@@ -682,6 +713,7 @@ assert reason is None and not hard and evidence[0]["selected"] == 6, (evidence, 
         self.assertTrue(failure["execution_started"])
         self.assertFalse((destination / "target").exists())
         self.assertFalse((destination / "qualification.json").exists())
+        self.assertNotIn("KELD_TIA_FRESH_COMPARISON_V1", result.stdout)
         self.assertEqual(self.command("git", "status", "--porcelain").stdout, "")
 
     def test_changed_ordinary_target_matches_fresh_full_execution(self):
@@ -1548,7 +1580,7 @@ class RunnerContractTests(unittest.TestCase):
         unit = next(item for item in reader["units"]
                     if item["target"] == {"kind": "test", "name": "channel_table_scan"})
         required = "scanned_capability_names_are_read_from_keld_guard_exports"
-        self.assertEqual(reader["ownership"]["status"], "unresolved")
+        self.assertEqual(reader["ownership"]["status"], "reviewed")
         for platform in ("ubuntu-latest", "macos-latest", "windows-latest"):
             with self.subTest(platform=platform):
                 self.assertIn(required, unit["required_test_cases"][platform])
