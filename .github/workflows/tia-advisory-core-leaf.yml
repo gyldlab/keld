@@ -67,6 +67,16 @@ jobs:
             echo 'Protected advisory approval for this exact subject was not verified.'
             exit 1
           fi
+      - name: Install Ubuntu WebKitGTK build dependencies
+        if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 15
+        env:
+          KELD_WEBKITGTK_PACKAGES: libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev pkg-config build-essential xvfb xauth
+        run: |
+          set -euo pipefail
+          home="$RUNNER_TEMP/tia-advisory-program"
+          "$home/tools/ci_webkitgtk_apt.sh" install "$RUNNER_TEMP/tia-advisory-webkitgtk-debs"
+          pkg-config --exists gtk+-3.0 webkit2gtk-4.1 javascriptcoregtk-4.1 libsoup-3.0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15.2"
