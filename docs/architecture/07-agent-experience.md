@@ -173,8 +173,10 @@ prompt would exist), `--json` on anything with output worth parsing, stable exit
 (0 ok · 1 failure · 2 misuse · 3 environment), errors in the §2 shape, and no TTY
 tricks in `--json` mode. **Today:** `keld dev` passes through host output;
 on normal shutdown, the demo's captured Bun output is forwarded rather than
-streamed. On macOS, a guardian error (such as a crash loop) skips that output
-forwarding. See `crates/keld-cli/src/dev.rs`: `run_dev_host`;
+streamed. On macOS, supervision failures that return no report (such as a
+crash loop) skip forwarding. If cleanup alone fails, the guardian forwards
+the captured output before returning the error. See `crates/keld-cli/src/dev.rs`:
+`run_dev_host`;
 `crates/keld-host/src/main.rs`:
 `run_supervised_guardian`; `crates/keld-core/src/app_session.rs`:
 `forward_direct_primary_output`. **Target:** one principal-tagged stream

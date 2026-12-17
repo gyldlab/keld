@@ -36,11 +36,13 @@
   correlated Quit is host-authorized and is not added to that ledger. Shipping
   `keld dev` stages the app and launches that host with no Keld argument in
   a separate process group. The host inherits the CLI's stdout and stderr
-  (`crates/keld-cli/src/dev.rs`: `run_dev_host`). The macOS guardian forwards
-  captured Bun output at shutdown when supervision returns a report, not on
-  guardian errors and not as a live stream (`crates/keld-host/src/main.rs`:
-  `run_supervised_guardian`). The CLI retains the host process handle and the
-  write end of a private stdin-v1 liveness pipe. The host makes its reader
+  (`crates/keld-cli/src/dev.rs`: `run_dev_host`). On macOS, the guardian
+  forwards captured Bun output at shutdown, not as a live stream. If
+  supervision returns no report, forwarding is skipped. If cleanup alone
+  fails, the guardian forwards the captured output before returning the error
+  (`crates/keld-host/src/main.rs`: `run_supervised_guardian`). The CLI retains
+  the host process handle and the write end of a private stdin-v1 liveness
+  pipe. The host makes its reader
   non-inheritable before guardian/Bun spawn. CLI death yields EOF and enters
   the host's existing accepted-shutdown attribution, quiesce, link-close,
   guardian-reap and UI-exit tail without a fabricated lifecycle reply.
