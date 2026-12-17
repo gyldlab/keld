@@ -488,14 +488,19 @@ fn a_quit_retired_during_its_fs_drain_no_longer_holds_the_deadline() {
     poll_until("the deadline claim", || {
         set(&handle.shutdown.handover_clock.forced)
     });
-    let claimed_after_deadline = Instant::now().saturating_duration_since(deadline);
     let fs_in_flight_at_claim = !fs_drained(&fs);
 
     drop(admitted);
     let quit_result = join("the Quit handler", quit);
     let handover_result = join("the stand-in main thread", waiter);
-    let (cause, _clock) = release(handle);
+    let (cause, clock) = release(handle);
     let frames = join("the application reader", application);
+    let claimed_after_deadline = clock
+        .forced
+        .get()
+        .expect("polled above")
+        .checked_duration_since(deadline)
+        .expect("retiring a Quit must not force handover before D");
     eprintln!(
         "P1-2 retirement control: claim_after_deadline_ms={} \
          fs_in_flight_at_claim={fs_in_flight_at_claim} cause={cause} quit={quit_result:?} \
