@@ -103,6 +103,9 @@ Non-goals:
   - **At-risk precondition:** All other identity fields remain compatible.
   - **Expected RED:** The unit requires fresh execution.
 
+Proposed T4 policy in tools/ci_validation_qualify.py awaits independent approval. From a clean protected main checkout,
+verify-current-pr --pr N --job ID compares the live preview twice. It grants no reuse.
+
 ### AC-8: Load planner metadata once
 
 - **Given:** One router invocation with multiple paths and reverse consumers.
@@ -377,6 +380,10 @@ not established. A missing edge never authorizes omission or reuse. AC-6 asserts
 plan. AC-7 needs compatible and invalidated historical-unit receipts before activation. AC-8 counts metadata process invocations and compares
 full router outputs. Run the existing routing, hygiene, formatting, Clippy, and workspace gates. Independent review covers the complete
 implementation diff and required-check changes.
+
+Run `python3 -B tools/ci_validation_qualify.py verify-hosted-job --job ID --commit TESTED --base BASE` with GitHub CLI read access.
+Use full commit IDs. PR previews require ordered base and source parents. Main pushes require the first parent as BASE.
+Only the original successful job and attempt qualify for comparison. Candidate output cannot authorize reuse.
 
 ### E-1: Source reconciliation
 
