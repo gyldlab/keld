@@ -6,7 +6,7 @@
   "description": "Backend-independent Keld application lifecycle and channel API",
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "bun check --no-script -p tsconfig.json"
   },
   "exports": {
     ".": "./src/index.ts"
