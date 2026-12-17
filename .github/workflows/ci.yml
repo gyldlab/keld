@@ -328,12 +328,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $cargoHome 'bin') | Out-Null
       # Keep the existing pinned tool set on Unix. Windows runner images
       # differ in ambient unzip/PATH; use the exact pinned native ZIP route.
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         if: matrix.os != 'windows-latest'
         with:
           tool: nextest@0.9.149,just@1.58.0
           fallback: none
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         if: matrix.os == 'windows-latest'
         with:
           tool: nextest@0.9.149
@@ -608,7 +608,7 @@ jobs:
         run: |
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
           New-Item -ItemType Directory -Force -Path (Join-Path $cargoHome 'bin') | Out-Null
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: nextest@0.9.149
           fallback: none
@@ -1262,7 +1262,7 @@ jobs:
         with:
           bun-version: "1.4.4"
           no-cache: true
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
         with:
           tool: nextest@0.9.149
           fallback: none
@@ -1326,7 +1326,7 @@ jobs:
         with:
           bun-version: "1.4.4"
           no-cache: true
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
         if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
         with:
           tool: just@1.58.0
