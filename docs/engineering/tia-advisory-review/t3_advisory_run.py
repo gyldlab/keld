@@ -136,6 +136,7 @@ def acquire(lock, output, env):
     git = ["git", "--no-replace-objects", "-c", "credential.helper=",
            "-c", "fetch.fsckObjects=true", "-c", "fetch.recurseSubmodules=no"]
     run_command([*git, "init", "-q"], root, git_env)
+    run_command([*git, "config", "maintenance.auto", "false"], root, git_env)
     run_command([*git, "fetch", "--no-tags", "--depth=3", SUBJECT,
                  f'refs/pull/{lock["pr"]}/merge'], root, git_env)
     consumer.require(git_read(root, "rev-parse", "FETCH_HEAD") == lock["preview"],
