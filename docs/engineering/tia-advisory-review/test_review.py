@@ -175,6 +175,23 @@ class ComparatorBoundaryFixtures(unittest.TestCase):
             self.assertEqual(receipt_digest, run.hashlib.sha256(payloads["receipt.json"]).hexdigest())
             self.assertEqual(invocation_digest, run.hashlib.sha256(payloads["invocation.json"]).hexdigest())
 
+    def test_target_stage_includes_archive_but_full_stage_does_not(self):
+        with tempfile.TemporaryDirectory(prefix="tia-advisory-fixture-") as t:
+            root = Path(t)
+            source = root / "original"
+            source.mkdir()
+            for name in ("receipt.json", "invocation.json", "inventory.json", "junit.xml",
+                         "reporting.toml", "build-inputs.json"):
+                (source / name).write_bytes(b"fixture")
+            archive = "target-archive.tar.zst"
+            with self.assertRaisesRegex(ValueError, "missing or linked advisory evidence"):
+                run.consumer.stage_leg(source, root / "incomplete", target_archive=True)
+            (source / archive).write_bytes(b"private archive fixture")
+            full = run.consumer.stage_leg(source, root / "full")
+            target = run.consumer.stage_leg(source, root / "target", target_archive=True)
+            self.assertFalse((full / archive).exists())
+            self.assertEqual((target / archive).read_bytes(), (source / archive).read_bytes())
+
     def test_changed_standalone_invocation_does_not_match_receipt(self):
         value={"fixture":True}
         canonical=lambda x: (json.dumps(x, sort_keys=True, indent=2, ensure_ascii=False)+"\n").encode()

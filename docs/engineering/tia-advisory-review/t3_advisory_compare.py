@@ -72,11 +72,14 @@ def snapshot(directory, parse, canonical_invocation):
             "standalone invocation differs from canonical receipt invocation")
     return document, hashlib.sha256(raw).hexdigest(), hashlib.sha256(observed).hexdigest()
 
-def stage_leg(source, destination):
+def stage_leg(source, destination, *, target_archive=False):
     """Copy only the fixed advisory evidence into verifier-owned scratch."""
     destination.mkdir(parents=True)
-    for name in ("receipt.json", "invocation.json", "inventory.json", "junit.xml",
-                 "reporting.toml", "build-inputs.json"):
+    files = ("receipt.json", "invocation.json", "inventory.json", "junit.xml",
+             "reporting.toml", "build-inputs.json")
+    if target_archive:
+        files += ("target-archive.tar.zst",)
+    for name in files:
         file = source / name
         require(file.is_file() and not file.is_symlink(), "missing or linked advisory evidence")
         if name in ("receipt.json", "invocation.json"):
@@ -116,7 +119,7 @@ def compare(root, packet, plan, origin, *, parity, target_contract, parse, adapt
                                                      staged / platform / "full" / pkg)
                 full = full_by_package[pkg]
                 narrow = stage_leg(leg(packet, platform, "targets", pkg, kind, name),
-                                   staged / platform / "targets" / pkg / kind / name)
+                                   staged / platform / "targets" / pkg / kind / name, target_archive=True)
                 verified = [snapshot(d, parse, canonical_invocation) for d in (full, narrow)]
                 for document, _, _ in verified:
                     matching_invocation(document["invocation"], platform, origin, candidate, adapters)

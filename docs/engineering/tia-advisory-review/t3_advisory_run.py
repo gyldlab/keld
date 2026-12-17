@@ -198,7 +198,8 @@ def run_native(root, plan, scratch, platform, lock):
         def snapshot(directory):
             return consumer.snapshot(directory, stock.outcomes._inventory_json,
                                      lambda value: "".join(native.json_record_chunks(value)).encode("utf-8"))
-        staged_target = consumer.stage_leg(path, scratch / "parity" / "targets" / pkg / kind / name)
+        staged_target = consumer.stage_leg(path, scratch / "parity" / "targets" / pkg / kind / name,
+                                           target_archive=True)
         dirs = (full_dirs[pkg], staged_target)
         verified = [snapshot(d) for d in dirs]
         report = stock_qualify.target_parity(root, *dirs)
