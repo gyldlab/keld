@@ -604,7 +604,7 @@ export const codeqlLanguages = [
 // Both actions must use the same *reviewed* immutable revision. Merely
 // requiring equal 40-hex SHAs would allow all six init/analyze uses to drift
 // together to an unreviewed action while the security admission stays green.
-const approvedCodeqlActionSha = "915412ff23e8b7659517e607487dbeae018f2934"; // v4.39.5
+const approvedCodeqlActionSha = "819595899d1cfe1cc8699600736abce75d59edb3"; // v4.39.6
 
 /**
  * One language's job condition: its router output (tools/ci_changes.sh), or a
@@ -958,7 +958,7 @@ export function checkPullRequestTargetWorkflow(
  * decision, and no job may fall back to runner-installed Rust.
  */
 const approvedRustToolchainAction =
-  "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8";
+  "dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31";
 const rustToolchainInstallerJobs = new Set([
   "changes",
   "router-contracts",
@@ -1375,7 +1375,7 @@ const reviewedWorkflowActionRefs = new Set([
   // ships Node 24. This SHA is the commit actions/setup-node v7.2.0 resolves to
   // (verified against the tag), pinned the same way as setup-bun above.
   "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
-  "taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721",
+  "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02",
   `github/codeql-action/init@${approvedCodeqlActionSha}`,
   `github/codeql-action/analyze@${approvedCodeqlActionSha}`,
   "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec",
@@ -1978,9 +1978,9 @@ export function checkWorkflowSecurity(source: string): void {
   // order for both jobs that now own required macOS work.
   for (const [name, digest] of Object.entries({
     "macos-gui":
-      "fb7871368f07953d545710b38ca7de93cb1b1aed38b8723d98893d431469109a",
+      "d0e675e08a02dc44a6515910db28fdb3228ce358162ab91ea9891ae764974ba9",
     "macos-router":
-      "e57d558187fd97636b5725f2b632804debcaa7e612bd2af75a78ccbe5857155e",
+      "7d8884e6b33d5f35d18cc631ecea66412eb2c25be245f5a62da761eb63465699",
     "workspace-contracts":
       "c5fe077760130c05d941cbc2424a55f1dd50f9bbbb8fc635e51313b18b8d1961",
   })) {
@@ -2189,7 +2189,7 @@ export function checkWorkflowSecurity(source: string): void {
     fail(changesContract);
   }
   const routerStepsSha256 =
-    "6eb5fc84fdc09fd1eb84a70ab8bd88f2bb91d37016f76ea2350734df32140b82";
+    "62a2de599e07633bc64d9f9cabfb24038c0c32428f34062d8195db009e6011ed";
   if (
     createHash("sha256")
       .update(JSON.stringify(classifierSteps))
@@ -2202,18 +2202,18 @@ export function checkWorkflowSecurity(source: string): void {
   // the complete parsed steps afterwards also rejects inserted executable
   // steps, changed ordering, and environment/PATH writers between gates.
   const reviewedStepInventories: Record<string, string> = {
-    fmt: "5021013ee751a651b110df9c3f45d96425b8a51ca5f6b7e13ce107c4a0042ea9",
+    fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
-      "17c132fd49bd4b9039f17b9125275bf270bbf931fd54d7eb3709de9cc8a87249",
-    // The exact native test loop now adds fresh discovery and reconciliation.
-    // No package, platform, native status or separate lane is removed.
-    check: "b7a026628a7b5ebadcfae0964f9db2a493f5c2ef25a27f1941157bb4de24612f",
+      "1a6b0907c7a21f265414dac54e8cc9974b888d9dd87f6d17832d45d738203ca9",
+    // Preserve the required full-package loop; the exact TIA fresh-target
+    // diagnostics are additive and cannot authorize package omission or reuse.
+    check: "9233cd0669b8b22557e57bfcd249f7d1cf21258a77c6b86d069ef86762b146fb",
     "codeql-rust":
-      "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
+      "e6518f225869e114423159817d6c6c3734d651bafe083ac320b16abd97805191",
     "codeql-javascript-typescript":
-      "aa9e8f1307bdab6c9e522df3e3fe134551414da1831b93075d1a82e2656453ee",
+      "47558ad8780319f4224bdfaa09d33a1796ad176bbb2afccf77485e5ccd00f212",
     "codeql-actions":
-      "665758e798f839003f18850e4fc203ea6f95e128ff530878d2b9d0440794b024",
+      "d5fbd63f98eb71645db7132ebebf4fc35cb9e4c9321a044071e43bdb6c8f5735",
   };
   for (const [jobName, digest] of Object.entries(reviewedStepInventories)) {
     const steps = stepsByJob.get(jobName);

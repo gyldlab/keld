@@ -19,6 +19,83 @@ import ci_validation_hosted_receipt as hosted
 
 
 class HostedFormatTests(unittest.TestCase):
+    def test_original_ipc_report_replays_only_exact_receipt(self):
+        import test_ci_validation_receipt as fixture
+
+        raw = fixture.JUNIT.encode()
+        _, inventory, result = hosted.outcomes.reconcile_details(json.dumps(fixture.native_inventory()).encode(), raw, 0)
+        value = {"inventory": inventory, "receipt": {"outcomes": result, "artifacts": {
+            "junit.xml": hashlib.sha256(raw).hexdigest()}}}
+        encoded = hosted.retain_junit(raw, value)
+        self.assertEqual(base64.b64decode(encoded), raw)
+        with mock.patch.object(hosted, "LOG_MAX_CHUNKS", 1):
+            limit = len(base64.b64encode(hosted.canonical_bytes(dict(value, junit_base64=encoded))))
+            with mock.patch.object(hosted, "LOG_CHUNK_SIZE", limit):
+                self.assertEqual(hosted.retain_junit(raw, value), encoded)
+            with mock.patch.object(hosted, "LOG_CHUNK_SIZE", limit - 1):
+                self.assertIsNone(hosted.retain_junit(raw, value))
+                hosted._bounded_record(value)
+        value["junit_base64"] = encoded
+        hosted.replay_junit(value)
+        for invalid in (None, "", "bad", encoded + "!", base64.b64encode(raw + b" ").decode()):
+            with self.subTest(invalid=str(invalid)[:10]), self.assertRaises(ValueError):
+                hosted.replay_junit(dict(value, junit_base64=invalid))
+        for changed in (raw.replace(b"alpha", b"other"), raw.replace(b"beta", b"alpha")):
+            value["receipt"]["artifacts"]["junit.xml"] = hashlib.sha256(changed).hexdigest()
+            with self.assertRaises(ValueError):
+                hosted.replay_junit(dict(value, junit_base64=base64.b64encode(changed).decode()))
+
+    def test_report_retention_excludes_output_and_oversize(self):
+        import test_ci_validation_receipt as fixture
+
+        for content in (b"<system-out>output</system-out>", b"<system-err/>",
+                        b"<!--comment-->", b"<?other detail?>", b" " * 262145):
+            raw = fixture.JUNIT.encode().replace(b"</testsuites>", content + b"</testsuites>")
+            self.assertIsNone(hosted.retain_junit(raw, {}))
+
+    def test_unexpected_report_metadata_never_enters_log(self):
+        import test_ci_validation_receipt as fixture
+
+        for before, after in (("nextest-run", "private-value"), ("nextest-run", 'nextest-run" uuid="private'),
+                              ("nextest-run", 'nextest-run" xmlns:extra="urn:private'),
+                              ("0.002", "unexpected"), ("2026-12-05T00:00:00Z", "private")):
+            raw = fixture.JUNIT.replace(before, after).encode()
+            self.assertIsNone(hosted.retain_junit(raw, {}))
+
+    def test_ipc_dependency_observation_is_scoped(self):
+        with mock.patch("ci_validation_local_reuse.dependency_key", return_value="a"*64) as key:
+            for package, platform in (("keld-host", "macos-latest"), ("keld-ipc", "windows-latest")):
+                self.assertIsNone(hosted.ipc_dependencies(Path.cwd(), package, platform))
+            key.assert_not_called()
+            self.assertEqual(hosted.ipc_dependencies(Path.cwd(), "keld-ipc", "macos-latest"), "a"*64)
+            key.assert_called_once_with(Path.cwd())
+
+
+    def test_case_plan_partitions_the_existing_route_without_authorizing_reuse(self):
+        record = {"packages": ["keld-host"], "platform": "macos-latest",
+                  "architecture": "arm64", "candidate": {"dirty": False},
+                  "origin": {}, "required_check_authority": False, "reuse": {"admissible": False}}
+        active = {"binary_id": "keld-host", "test_name": "active"}
+        ignored = dict(active, test_name="child", reason="ignored")
+        gui = {"binary_id": "keld-host::no_flag_macos", "status": "skipped"}
+        inventory = {"selected": [active], "ignored": [ignored], "filtered": [],
+                     "undiscovered_suites": [gui], "discovered_count": 2}
+        decide = hosted.planner.hosted_decision
+        result = decide(record, "keld-host", inventory)
+        self.assertEqual(result["fresh"], [active])
+        self.assertEqual(result["ignored"], [ignored])
+        self.assertEqual(result["deferred_suites"], [gui])
+        self.assertEqual(result["reused"], [])
+        self.assertFalse(result["required_check_authority"])
+        for change in ({"filtered": [active]}, {"ignored": [active]}, {"discovered_count": 3},
+                       {"undiscovered_suites": [gui, gui]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                decide(record, "keld-host", {**inventory, **change})
+        for change in ({"platform": "windows-latest"}, {"reuse": {"admissible": True}},
+                       {"candidate": {"dirty": True}}, {"packages": []}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                decide({**record, **change}, "keld-host", inventory)
+
     def test_job_record_preflight_precedes_completion_write_and_logs(self):
         output = io.StringIO()
         with (mock.patch.object(hosted, "LOG_CHUNK_SIZE", 4),
@@ -790,7 +867,7 @@ class HostedReceiptTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "architecture"):
                 hosted.logged_execution(mismatched)
 
-    def _producer_completed(self, sandbox, *, empty=False, availability="observed"):
+    def _producer_completed(self, sandbox, *, empty=False, availability="observed", prepare_only=False):
         """Use actual Git observation and native complete with retained raw reports."""
         import test_ci_validation_receipt as fixture
 
@@ -858,12 +935,52 @@ class HostedReceiptTests(unittest.TestCase):
                          {"source.rs": hashlib.sha256(b"source fixture").hexdigest()}
                          if availability == "observed" else {})
         hosted.native.write_json(dest / "build-inputs.json", observed)
+        inventory = hosted.outcomes.inventory_details((dest / "inventory.json").read_bytes())[1]
+        hosted.native.write_json(dest / "decision.json", hosted.planner.hosted_decision(record, "fixture", inventory))
         hosted.native.write_json(dest / "prepared.json", {
             "artifacts": {name: hosted.native.digest(dest / name) for name in (
-                "invocation.json", "inventory.json", "reporting.toml", "build-inputs.json")},
+                "invocation.json", "inventory.json", "reporting.toml", "build-inputs.json", "decision.json")},
             "discovery_seconds": 0, "prepared_at": 0})
-        hosted.complete(root, directory, environment, "fixture")
+        if not prepare_only:
+            hosted.complete(root, directory, environment, "fixture")
         return root, directory, environment
+
+    def test_changed_dependency_graph_prevents_completion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root, directory, env = self._producer_completed(Path(temporary).resolve(), prepare_only=True)
+            with mock.patch.object(hosted, "ipc_dependencies", return_value="b"*64):
+                with self.assertRaisesRegex(ValueError, "dependency observation changed"):
+                    hosted.complete(root, directory, env, "fixture")
+            self.assertFalse((directory / "fixture" / "receipt.json").exists())
+
+    def test_missing_decision_prevents_receipt(self):
+        with tempfile.TemporaryDirectory(prefix="hosted-missing-decision-") as temporary:
+            root, directory, environment = self._producer_completed(Path(temporary).resolve(), prepare_only=True)
+            dest = directory / "fixture"
+            (dest / "decision.json").unlink()
+            with self.assertRaises(FileNotFoundError) as missing:
+                hosted.complete(root, directory, environment, "fixture")
+            self.assertEqual(Path(missing.exception.filename), dest / "decision.json")
+            self.assertFalse((dest / "receipt.json").exists())
+
+    def test_same_count_rebound_decision_prevents_receipt(self):
+        with tempfile.TemporaryDirectory(prefix="hosted-drift-") as temporary:
+            root, directory, environment = self._producer_completed(Path(temporary).resolve(), prepare_only=True)
+            dest = directory / "fixture"
+            inventory = hosted.outcomes.inventory_details((dest / "inventory.json").read_bytes())[1]
+            inventory["selected"][0]["test_name"] = "aardvark"
+            decision = hosted.planner.hosted_decision(hosted.read(directory / "route.json"), "fixture", inventory)
+            self.assertNotEqual(decision, hosted.read(dest / "decision.json"))
+            # Rebind the artifact digest so only the inventory identity check can reject it.
+            (dest / "decision.json").unlink()
+            hosted.native.write_json(dest / "decision.json", decision)
+            prepared = hosted.read(dest / "prepared.json")
+            prepared["artifacts"]["decision.json"] = hosted.native.digest(dest / "decision.json")
+            (dest / "prepared.json").unlink()
+            hosted.native.write_json(dest / "prepared.json", prepared)
+            with self.assertRaisesRegex(ValueError, "hosted decision differs"):
+                hosted.complete(root, directory, environment, "fixture")
+            self.assertFalse((dest / "receipt.json").exists())
 
     def _rebound_log(self, sandbox, value, job):
         """Rebind all affected hashes after a mutation to the actual producer envelope."""
