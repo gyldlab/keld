@@ -9,6 +9,17 @@ from unittest.mock import patch
 
 import t3_advisory_run as run
 
+class RepositoryBoundaryFixtures(unittest.TestCase):
+    def test_advisory_is_a_proposal_not_an_active_workflow(self):
+        folder = Path(__file__).resolve().parent
+        self.assertTrue((folder / "tia-advisory-core-leaf.yml.proposal").is_file())
+        workflows = folder.parents[2] / ".github" / "workflows"
+        self.assertTrue((workflows / "ci.yml").is_file())
+        for path in workflows.iterdir():
+            if path.suffix in {".yml", ".yaml"}:
+                self.assertNotIn("t3_advisory_run.py", path.read_text(encoding="utf-8"), str(path))
+
+
 class ApprovalFixtures(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory(prefix="tia-advisory-approval-fixture-")
@@ -169,11 +180,6 @@ class ComparatorBoundaryFixtures(unittest.TestCase):
             self.assertEqual({p.name: p.read_bytes() for p in staged.iterdir()}, payloads)
             self.assertNotEqual((source / "receipt.json").stat().st_ino,
                                 (staged / "receipt.json").stat().st_ino)
-            document, receipt_digest, invocation_digest = run.consumer.snapshot(
-                staged, json.loads, lambda value: json.dumps(value, separators=(",", ":")).encode())
-            self.assertEqual(document["invocation"], {"fixture": True})
-            self.assertEqual(receipt_digest, run.hashlib.sha256(payloads["receipt.json"]).hexdigest())
-            self.assertEqual(invocation_digest, run.hashlib.sha256(payloads["invocation.json"]).hexdigest())
 
     def test_target_stage_includes_archive_but_full_stage_does_not(self):
         with tempfile.TemporaryDirectory(prefix="tia-advisory-fixture-") as t:
@@ -192,16 +198,13 @@ class ComparatorBoundaryFixtures(unittest.TestCase):
             self.assertFalse((full / archive).exists())
             self.assertEqual((target / archive).read_bytes(), (source / archive).read_bytes())
 
-    def test_changed_standalone_invocation_does_not_match_receipt(self):
-        value={"fixture":True}
-        canonical=lambda x: (json.dumps(x, sort_keys=True, indent=2, ensure_ascii=False)+"\n").encode()
-        with tempfile.TemporaryDirectory(prefix="tia-advisory-fixture-") as t:
-            p=Path(t); (p / "receipt.json").write_bytes(canonical({"invocation":value}))
-            (p / "invocation.json").write_bytes(canonical(value))
-            run.consumer.snapshot(p, json.loads, canonical)
-            (p / "invocation.json").write_bytes(canonical(value)+b" ")
-            with self.assertRaisesRegex(ValueError,"standalone invocation differs"):
-                run.consumer.snapshot(p, json.loads, canonical)
+    def test_public_pair_uses_each_stock_observation_digest(self):
+        full = {"evidence_sha256": {"receipt": "a"*64, "invocation": "b"*64}}
+        target = {"evidence_sha256": {"receipt": "c"*64, "invocation": "d"*64}}
+        self.assertEqual(run.consumer.bound_digests(full, target), {
+            "full_receipt_sha256": "a"*64, "full_invocation_sha256": "b"*64,
+            "target_receipt_sha256": "c"*64, "target_invocation_sha256": "d"*64,
+        })
 
 if __name__ == "__main__":
     unittest.main()

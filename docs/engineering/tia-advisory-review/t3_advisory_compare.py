@@ -61,16 +61,10 @@ def leg(packet, *parts):
     require(not any(p.is_symlink() for p in dest.iterdir()), "linked evidence files refused")
     return dest
 
-def snapshot(directory, parse, canonical_invocation):
-    receipt, invocation = (directory / name for name in ("receipt.json", "invocation.json"))
-    require(receipt.is_file() and receipt.stat().st_size < 4_000_000, "missing or oversized receipt")
-    require(invocation.is_file() and invocation.stat().st_size < 4_000_000,
-            "missing or oversized standalone invocation.json")
-    raw, observed = receipt.read_bytes(), invocation.read_bytes()
-    document = parse(raw)
-    require(canonical_invocation(document["invocation"]) == observed,
-            "standalone invocation differs from canonical receipt invocation")
-    return document, hashlib.sha256(raw).hexdigest(), hashlib.sha256(observed).hexdigest()
+def bound_digests(full, target):
+    return {f"{side}_{kind}_sha256": observation["evidence_sha256"][kind]
+            for side, observation in (("full", full), ("target", target))
+            for kind in ("receipt", "invocation")}
 
 def stage_leg(source, destination, *, target_archive=False):
     """Copy only the fixed advisory evidence into verifier-owned scratch."""
@@ -100,7 +94,7 @@ def matching_invocation(invocation, platform, origin, candidate, adapters):
             "different reviewed Rust or Nextest pin")
     require(invocation["adapter_sha256"] == adapters, "different stock adapter bytes")
 
-def compare(root, packet, plan, origin, *, parity, target_contract, parse, adapters, canonical_invocation):
+def compare(root, packet, plan, origin, *, observe, parity, target_contract, adapters):
     candidate = checked_plan(plan)
     safe_packet = packet.resolve(strict=True)
     require(packet.absolute() == safe_packet, "linked evidence directory refused")
@@ -115,18 +109,19 @@ def compare(root, packet, plan, origin, *, parity, target_contract, parse, adapt
             for u in plan["units"]:
                 pkg, kind, name = u["package"], u["target"]["kind"], u["target"]["name"]
                 if pkg not in full_by_package:
-                    full_by_package[pkg] = stage_leg(leg(packet, platform, "full", pkg),
-                                                     staged / platform / "full" / pkg)
+                    full_dir = stage_leg(leg(packet, platform, "full", pkg), staged / platform / "full" / pkg)
+                    full = observe(root, full_dir, bind_invocation=True)
+                    matching_invocation(full["receipt"]["invocation"], platform, origin, candidate, adapters)
+                    full_by_package[pkg] = full
                 full = full_by_package[pkg]
-                narrow = stage_leg(leg(packet, platform, "targets", pkg, kind, name),
-                                   staged / platform / "targets" / pkg / kind / name, target_archive=True)
-                verified = [snapshot(d, parse, canonical_invocation) for d in (full, narrow)]
-                for document, _, _ in verified:
-                    matching_invocation(document["invocation"], platform, origin, candidate, adapters)
-                report = parity(root, full, narrow)
+                narrow_dir = stage_leg(leg(packet, platform, "targets", pkg, kind, name),
+                                       staged / platform / "targets" / pkg / kind / name, target_archive=True)
+                narrow = observe(root, narrow_dir, bind_invocation=True)
+                matching_invocation(narrow["receipt"]["invocation"], platform, origin, candidate, adapters)
+                report = parity(full, narrow)
                 require(report["matched"] is True and report["required_check_authority"] is False
                         and report["reuse"] == {"admissible": False}, "invalid stock parity report")
-                require(report["candidate"] == verified[0][0]["invocation"]["candidate"],
+                require(report["candidate"] == full["receipt"]["invocation"]["candidate"],
                         "stock report differs from retained candidate")
                 scope = report["scope"]
                 contract = target_contract(u, platform)
@@ -147,8 +142,7 @@ def compare(root, packet, plan, origin, *, parity, target_contract, parse, adapt
                 require(isinstance(compiler, dict), "missing direct compiler-input observations")
                 results.append({"platform": platform, "unit": u["id"], "counts": counts,
                                 "scope": scope, "direct_input_comparison": compiler,
-                                 "full_receipt_sha256": verified[0][1], "target_receipt_sha256": verified[1][1],
-                                "full_invocation_sha256": verified[0][2], "target_invocation_sha256": verified[1][2]})
+                                **bound_digests(full, narrow)})
     return {"schema": "keld.private-t3-advisory-pair/v1", "candidate": candidate,
             "reported_origin": origin, "origin_authenticated": False, "required_check_authority": False,
             "reuse": {"admissible": False}, "paired_case_parity": True, "pairs": results,
@@ -189,7 +183,6 @@ def discover(root, lock):
     sys.path.insert(0, str(root / "tools"))
     import ci_validation_execute as stock
     import ci_validation_plan as planner
-    import ci_validation_receipt as receipt
     import ci_validation_qualify as qualify
     import ci_validation_run as native
     check_git_root(top, root, native.decode_checkout_root)
@@ -198,10 +191,8 @@ def discover(root, lock):
     adapters = {name: hashlib.sha256((root / "tools" / name).read_bytes()).hexdigest()
                 for name in ADAPTERS}
 
-    def canonical(value):
-        return "".join(native.json_record_chunks(value)).encode("utf-8")
-
-    return plan, qualify.target_parity, stock.unit_inventory_contract, receipt._inventory_json, adapters, canonical
+    return (plan, qualify.observation, qualify.target_parity_observations,
+            stock.unit_inventory_contract, adapters)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -217,9 +208,9 @@ def main():
             and re.fullmatch(r"tia-advisory-[A-Za-z0-9_-]+", a.job),
             "an explicit GitHub run, attempt and separate advisory job are required")
     repo = a.root.resolve(strict=True)
-    plan, parity, target_contract, parse, adapters, canonical = discover(repo, lock)
-    result = compare(repo, a.evidence, plan, origin, parity=parity,
-                     target_contract=target_contract, parse=parse, adapters=adapters, canonical_invocation=canonical)
+    plan, observe, parity, target_contract, adapters = discover(repo, lock)
+    result = compare(repo, a.evidence, plan, origin, observe=observe, parity=parity,
+                     target_contract=target_contract, adapters=adapters)
     print(json.dumps(result, sort_keys=True, indent=2, allow_nan=False))
 
 if __name__ == "__main__":

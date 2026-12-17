@@ -175,13 +175,14 @@ def run_native(root, plan, scratch, platform, lock):
     identity = native.candidate(root)
     consumer.require(identity["dirty"] is False and identity["commit"] == plan["candidate"]["tested_commit"]
                      and identity["committed_tree"] == lock["tree"], "different native run input")
-    full_dirs, pairs = {}, []
+    full_observations, pairs = {}, []
     for package in ("keld-core", "keld-cli"):
         path = scratch / "full" / package
         status = native.run(root, ["--locked", "-p", package], output=path,
                             record_build_inputs=True, expected_identity=identity)
         consumer.require(status == 0, "fresh full-package execution failed")
-        full_dirs[package] = consumer.stage_leg(path, scratch / "parity" / "full" / package)
+        staged = consumer.stage_leg(path, scratch / "parity" / "full" / package)
+        full_observations[package] = stock_qualify.observation(root, staged, bind_invocation=True)
     for u in plan["units"]:
         pkg, kind, name = u["package"], u["target"]["kind"], u["target"]["name"]
         path = scratch / "targets" / pkg / kind / name
@@ -195,17 +196,12 @@ def run_native(root, plan, scratch, platform, lock):
                             expected_target_inventory=contract,
                             required_test_cases=u.get("required_test_cases", {}).get(platform, []))
         consumer.require(status == 0, "fresh exact advisory target execution failed")
-        def snapshot(directory):
-            return consumer.snapshot(directory, stock.outcomes._inventory_json,
-                                     lambda value: "".join(native.json_record_chunks(value)).encode("utf-8"))
         staged_target = consumer.stage_leg(path, scratch / "parity" / "targets" / pkg / kind / name,
                                            target_archive=True)
-        dirs = (full_dirs[pkg], staged_target)
-        verified = [snapshot(d) for d in dirs]
-        report = stock_qualify.target_parity(root, *dirs)
-        pairs.append((report, {key: value for key, value in zip(
-            ("full_receipt_sha256", "full_invocation_sha256", "target_receipt_sha256", "target_invocation_sha256"),
-            (verified[0][1], verified[0][2], verified[1][1], verified[1][2]))}))
+        full = full_observations[pkg]
+        target = stock_qualify.observation(root, staged_target, bind_invocation=True)
+        report = stock_qualify.target_parity_observations(full, target)
+        pairs.append((report, consumer.bound_digests(full, target)))
     consumer.require(native.candidate(root) == identity and len(pairs) == 3,
                      "candidate changed or an explicit target pair is missing")
     return pairs
