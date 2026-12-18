@@ -17,6 +17,10 @@ def focused_args(package, target, reporting, cases=None):
     """Discovery and execution share the same package, target and case filters."""
     args = ["-p", package, "--profile", "ci", "--locked", "--tool-config-file", reporting]
     if target["kind"] == "lib":
+        # Reviewed library targets use Cargo's default crate name. The
+        # Nextest suite ID alone names only the package for a library.
+        if target.get("name") != package.replace("-", "_"):
+            raise ValueError("unexpected focused library name")
         args.append("--lib")
     elif target["kind"] == "test":
         args.extend(["--test", target["name"]])
