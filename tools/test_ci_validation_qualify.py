@@ -707,7 +707,7 @@ class QualificationTests(unittest.TestCase):
         output = Path(scratch.name) / "comparison"
 
         def run_fixture(root, selection, **kwargs):
-            self.assertEqual(root, self.root)
+            self.assertEqual(root, self.root.resolve())
             self.assertIs(kwargs["serial"], True)
             self.assertIs(kwargs["xvfb"], False)
             self.assertIs(kwargs["record_build_inputs"], True)
