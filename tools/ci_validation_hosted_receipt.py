@@ -29,6 +29,7 @@ import ci_validation_run as native
 
 
 SCHEMA = "keld.ci-hosted-fresh-evidence/v1"
+FOCUSED_SCHEMA = "keld.focused-tests/v1"
 TRACKED_SCHEMA = "keld.ci-hosted-tracked-files/v1"
 ORIGIN_KEYS = ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")
 LOG_PREFIX = "KELD_TIA_FRESH_EVIDENCE_V1"
@@ -711,7 +712,7 @@ def logged_execution(text):
     if len(jobs) != 1:
         raise ValueError("missing or ambiguous complete hosted job record")
     (_, platform_name), job = jobs[0]
-    if (job["schema"] != SCHEMA or job["platform"] != platform_name
+    if (job["schema"] not in (SCHEMA, FOCUSED_SCHEMA) or job["platform"] != platform_name
             or job["reuse"] != {"admissible": False}
             or job["required_check_authority"] is not False):
         raise ValueError("unsupported hosted job observation")
@@ -719,6 +720,24 @@ def logged_execution(text):
     if platform_name not in executor.NATIVE_PLATFORMS.values():
         raise ValueError("unsupported recorded native platform")
     selected = selected_packages(job["existing_route"], platform_name)
+    if job["schema"] == FOCUSED_SCHEMA:
+        # Test-only owners can have no cases on this OS. Do not present
+        # focused evidence as completed packages or authorize reuse from logs.
+        targets = job["targets"]
+        if (names != selected or len(records) != 1 or not isinstance(targets, list) or not targets):
+            raise ValueError("invalid focused job")
+        seen = set()
+        for row in targets:
+            key = (row["package"], row["target"]["kind"], row["target"]["name"])
+            result = row["outcomes"]
+            if (key in seen or key[0] not in names or result["complete"] is not True
+                    or result["schema"] != outcomes.SCHEMA or not result["passed"]
+                    or result["native_exit_code"] != 0 or result["undiscovered_suites"]):
+                raise ValueError("invalid focused target")
+            check_normalized_dispositions(row["inventory"], result)
+            seen.add(key)
+        return {"schema": FOCUSED_SCHEMA, "job": job, "origin_authenticated": False,
+                "required_check_authority": False, "reuse": {"admissible": False}}
     if (names != selected
             or [row["package"] for row in job["package_receipts"]] != names
             or set(records) != {("job", platform_name)} | {("package", name) for name in names}):
@@ -761,7 +780,7 @@ def main():
     args = parser.parse_args()
     if args.phase == "read-log":
         if args.package is None:
-            parser.error("read-log requires an exported ordinary job log")
+            parser.error("read-log requires an exported native job log")
         try:
             print(json.dumps(logged_execution(Path(args.package).read_text(encoding="utf-8")), indent=2))
             return 0
