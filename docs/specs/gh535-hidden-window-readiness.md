@@ -61,13 +61,14 @@ boundary and approves none of those changes.
 
 ### AC-3: First qualified readiness and no duplicate
 
-- **Given:** The approved hidden-paint source and default hidden painting.
-- **When:** The first valid readiness observation arrives before the window has been shown.
-- **Then:** ready-to-show is emitted. It is emitted at most once for that window lifetime.
+- **Given:** Two hidden windows in the same process, with the approved readiness source and default hidden painting.
+- **When:** Each window receives its first valid readiness observation before it is shown.
+- **Then:** Each window emits ready-to-show once and does not emit it again in its lifetime.
 - **Negative control:**
-  - **Single fault:** Suppress ready-to-show for the valid first observation before the window has been shown. In a separate trial, reset the once flag on each navigation.
-  - **At-risk precondition:** A persistent listener counts events from before the first valid observation through navigation. A fresh valid observation follows for the same window and its current document.
-  - **Expected RED:** The check fails if the first valid observation yields no event, or if the lifetime count exceeds one.
+  - **Single fault:** In separate trials, suppress the first event, use one process-wide once flag, or reset the flag on navigation.
+  - **At-risk precondition:** Persistent listeners count each window's events. Drive each first valid observation, then navigate
+    the first window and drive a fresh valid observation for its current document.
+  - **Expected RED:** The check fails if either window misses its first event or emits more than one event.
 
 ### AC-4: Native visibility after listener show
 
@@ -184,9 +185,10 @@ Observe native visibility continuously across construction, not just after a tes
 destruction barriers; cover early explicit show, repeated navigation and false-option suppression. Device/OS-qualified evidence is
 mandatory for a hidden-paint claim.
 
-Attach a persistent counting listener before driving the qualified source. Keep the test window hidden and retain the count
-across navigation. Verify one event from the first valid observation. After navigation, drive the qualified source for a fresh
-valid observation for the current document of the same window. Verify the count remains one after that observation is processed.
+For AC-3, attach a persistent counting listener to each of two hidden windows in the same process. Keep both windows hidden.
+Drive the qualified source for the first window and verify counts of one and zero. Drive it for the second window and verify
+one event for each window. Navigate the first window and drive a fresh valid observation for its current document. Verify both
+counts remain one after that observation is processed.
 
 For AC-2, keep the counting listener attached through load, explicit show, processed later checkpoints and destruction. Compare
 with AC-3's enabled control. Use completion barriers, not a fixed observation sleep.

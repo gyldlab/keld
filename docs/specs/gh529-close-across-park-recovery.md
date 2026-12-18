@@ -10,8 +10,8 @@ Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
 
-Keep one pending close safe while Bun is parked in a blocking call, then retire it exactly once if that role is lost while
-preserving the same native window for qualified recovery.
+Keep one pending close safe while Bun is parked in a blocking call and settle it after Bun resumes. If the role is lost instead,
+use the existing recovery rules to retire the request exactly once and preserve the same native window for qualified recovery.
 
 Non-goals: Forced-close user interface, preempting an OS call and modal-sheet recovery remain separate. This contract does not
 make a wedged native call finish.
@@ -43,14 +43,15 @@ Each binary criterion becomes a test. Run alternative negative faults independen
 - **When:** The host queues that fact, then queues one request from the native close button while Bun is still parked.
 - **Then:** The same native window stays open through delivery of the close event while the listener's decision is pending.
   After the caller finishes its synchronous continuation, the listeners observe the fact once and then the close once on that
-  window. Neither listener runs earlier.
+  window. Neither listener runs earlier. The close listener vetoes. The Host returns one `ReplyApplied` for the `CloseReply`
+  with the same window and close sequence. The same window returns from `ClosePending` to `Open`.
 - **Negative control:**
-  - **Single fault:** Drop the queued close. In separate trials, dispatch the close before the fact or destroy the native
-    window after unpark but before close delivery.
+  - **Single fault:** In separate trials, drop the queued close, dispatch it before the fact, destroy the native window
+    after unpark but before close delivery, or drop the valid veto reply before the Host applies it.
   - **At-risk precondition:** The host queues both records before the blocking call returns. Observe both listeners through
-    the continuation and dispatch. Observe the original native window before the listener decides.
-  - **Expected RED:** The window no longer stays open through close delivery, or the listeners do not observe the fact and
-    close once in that order after the continuation.
+    the continuation and dispatch. For the reply fault, let the close listener send its veto for the original request.
+  - **Expected RED:** The original window does not stay open through close delivery, the listener order or counts differ,
+    or the veto does not settle that request once and return the same window to `Open`.
 
 ### AC-2: Keep one pending request and one diagnostic
 
@@ -133,9 +134,9 @@ caller has already received rejection. The successor may receive a newly initiat
 
 ### 4.5 Migration
 
-Extend the existing registry terminal-reason handling and tests in place. Consume transport/lifecycle events through their current
-schema owners. If no new wire field is required, keep wire bytes unchanged; any required addition must be jointly reviewed, not
-silently allocated here.
+Reuse the approved GH531 registry transitions and KEL-143 retirement rules. Change only a missing park-specific integration
+edge in the existing owners. Consume transport/lifecycle events through their current schema owners. Keep wire bytes unchanged
+unless the schema owner approves a necessary addition.
 
 ### 4.6 Evidence and implementation admission
 
@@ -159,7 +160,7 @@ The tasks are ordered and independently reviewable.
 
 - **Blocked by:** none
 
-- [ ] Reconcile the approved GH531/GH527/KEL143 current contracts and add pending-close disposition tests.
+- [ ] Reconcile the current GH531/GH527/KEL-143 contracts and identify any park-specific test coverage gap.
 
 ### T-2: Deliver ordered Close across park
 
@@ -167,11 +168,12 @@ The tasks are ordered and independently reviewable.
 
 - [ ] Implement ordered close delivery across park plus repeated-request diagnostic suppression in the existing owners.
 
-### T-3: Handle role loss and stale replies through the current owners
+### T-3: Verify the existing recovery contract at the park boundary
 
 - **Blocked by:** T-2
 
-- [ ] Implement generation retirement/stale-reply refusal while retaining the same window, with fatal-versus-recoverable controls.
+- [ ] Verify that the park path uses GH531's existing settlement and stale-reply rules and KEL-143's retirement and admission
+  rules. Preserve fatal-versus-recoverable controls. Fix only a demonstrated park-specific integration gap.
 
 ### T-4: Qualify real blocking-call and recovery cases
 
@@ -190,8 +192,10 @@ Exercise close-before-park, during-park, after-unpark and retirement races, then
 existing deadline fixtures instead of inventing timing sleeps.
 
 For AC-1, use GH527's continuation and listener dispatch barriers. Record the one fact listener and the one close listener.
-Observe the original native window from park through close-listener entry, before the listener decides. A callback alone
-does not prove that the native window stays open. Do not count the earlier state applier's update as listener delivery.
+Observe the original native window from park through close-listener entry, before the listener decides. Then follow the
+veto for that same close sequence through the existing Host reply path: one `ReplyApplied` and the same window back in
+`Open` (GH531 Q5). The callback alone does not prove settlement. Do not count the earlier state applier's update as listener
+delivery.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
@@ -218,10 +222,9 @@ No numerical product performance claim is made without a reproducible pinned wor
 
 The following questions block implementation.
 
-1. Approve the exact terminal disposition mapping against current GH531/GH527 records.
+1. Verify that this integration preserves the approved GH531 terminal dispositions on the GH527 transport.
 2. Confirm the qualified KEL143 implementation and same-window acceptance source before enabling this integration.
 3. Resolve any required schema amendment with its existing owner; do not assume a new field is necessary.
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
 acceptance gap, not evidence of a completed feature.
-

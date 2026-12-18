@@ -125,8 +125,9 @@ trafficLightPosition uses a documented logical-point content coordinate conventi
 ### 4.3 Coupled capability behavior
 
 resizable, minimizable, maximizable, fullscreenable and closable must map to independently observed native behaviors, not just a
-shared style mask assertion. skipTaskbar on macOS requires an explicitly qualified per-window behavior or a documented divergence;
-do not silently change application-wide activation policy for one window.
+shared style mask assertion. Completing macOS skipTaskbar requires qualified per-window behavior. A documented divergence records
+an open gap, not completion, unless the scope owner explicitly changes the requirement. Do not silently change application-wide
+activation policy for one window.
 
 ### 4.4 Trust and reuse
 
