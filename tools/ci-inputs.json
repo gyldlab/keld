@@ -636,6 +636,14 @@
     ]
   },
   "rust_package_documentation_contract": "Each listed document is read only as text by its package's own #[cfg(test)] code (keld-update: include_str! in src/records/tests.rs), so no reverse dependent compiles or reads it. A diff whose only matching paths are these documents selects that package without Cargo reverse dependents (#624); any other input of the same package keeps the expansion.",
+  "integration_tests": {
+    "keld-core": ["profile_identity"],
+    "keld-guard": ["acl", "manifest_parser", "verified_manifest"],
+    "keld-ipc": ["echo_link", "guard_allow_allocation", "guard_dispatch", "raw_bytes"],
+    "keld-native": ["fs_session", "retained_fs"],
+    "keld-runtime": ["window_bound_contract"],
+    "keld-wv": ["wv_link"]
+  },
   "test_targets": {
     "core": {
       "path": "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs",
