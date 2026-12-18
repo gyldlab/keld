@@ -5,6 +5,7 @@ acceptance, an execution omission rule, or a reusable result receipt.
 """
 
 import contextlib
+import copy
 import io
 import json
 import os
@@ -332,6 +333,25 @@ class NativeValidationFixture(unittest.TestCase):
         # An unknown full inventory widens to all active cases. The reader
         # is a separate binary and must also have a real passing outcome.
         self.assertEqual([t["outcomes"]["counts"]["passed"] for t in report["targets"]], [6, 1])
+        for fault in ("duplicate", "exit", "scope", "command", "digest"):
+            with self.subTest(fault=fault):
+                changed = copy.deepcopy(report)
+                row = changed["targets"][0]
+                if fault == "duplicate":
+                    changed["targets"].append(dict(row, target={"kind":"test", "name":"never_ran"}))
+                elif fault == "exit":
+                    row["outcomes"]["native_exit_code"] = False
+                elif fault == "scope":
+                    row["outcomes"]["scope"] = "workspace"
+                elif fault == "command":
+                    del row["command"]
+                else:
+                    row["junit_sha256"] = "invalid"
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    hosted.emit("job", platform, changed)
+                with self.assertRaises(ValueError):
+                    hosted.logged_execution(output.getvalue())
         self.assertEqual(Path(env["GITHUB_OUTPUT"]).read_text().splitlines(), ["receipt_ok=true"])
         Path(env["GITHUB_OUTPUT"]).unlink()
         failed = self.command(*command, extra=env | {"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)

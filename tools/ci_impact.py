@@ -212,9 +212,8 @@ def run(root, env):
         config = directory / "reporting.toml"
         junit = directory / "junit.xml"
         native.write_reporting_config(config, junit)
-        args = ["-p", spec["package"], "--profile", "ci", "--locked",
-                "--tool-config-file", "keld-ci:" + config.as_posix()]
-        args.extend(["--lib"] if target["kind"] == "lib" else ["--test", target["name"]])
+        reporting = "keld-ci:" + config.as_posix()
+        args = hosted.executor.focused_args(spec["package"], target, reporting)
         listing = native.run_native(["cargo", "nextest", "list", *args, "--message-format", "json"],
                                     cwd=root, stdout=subprocess.PIPE)
         if listing.returncode:
@@ -222,7 +221,7 @@ def run(root, env):
         raw, inventory = outcomes.inventory_details(listing.stdout)
         selected = selection(raw, inventory, spec, platform, version)
         if len(selected) != len(inventory["selected"]):
-            args += ["-E", " | ".join("test(=" + name + ")" for name in sorted(selected))]
+            args = hosted.executor.focused_args(spec["package"], target, reporting, selected)
             filtered = native.run_native(["cargo", "nextest", "list", *args, "--message-format", "json"],
                                          cwd=root, stdout=subprocess.PIPE)
             if filtered.returncode:
