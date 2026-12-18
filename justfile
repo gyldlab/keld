@@ -402,7 +402,11 @@ js-fmt:
     bun packages/@keld/kipc/scripts/echo-codegen.ts generate
     bun packages/@keld/kipc/scripts/echo-codegen.ts check
 
-js-fmt-check:
+# Full local native lint. CI's existing required jobs are unchanged.
+js-lint-check:
+    bun lint --no-script
+
+js-fmt-check: js-lint-check
     bun packages/@keld/kipc/scripts/echo-codegen.ts check
     bun fmt --no-script --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
 

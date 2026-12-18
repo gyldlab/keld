@@ -22,9 +22,11 @@ git -C "$fixture" config user.email hooks-test@keld.invalid
 git -C "$fixture" config user.name "Keld hooks test"
 mkdir -p "$fixture/.githooks"
 cp "$source_root/justfile" "$fixture/justfile"
-cp "$source_root/.githooks/post-checkout" "$fixture/.githooks/post-checkout"
-cp "$source_root/.githooks/post-merge" "$fixture/.githooks/post-merge"
-git -C "$fixture" add justfile .githooks/post-checkout .githooks/post-merge
+for hook in post-checkout post-merge pre-commit; do
+  cp "$source_root/.githooks/$hook" "$fixture/.githooks/$hook"
+done
+cp "$source_root/bunfig.toml" "$fixture/bunfig.toml"
+git -C "$fixture" add justfile bunfig.toml .githooks
 git -C "$fixture" commit -qm base
 
 git -C "$fixture" switch -qc attack
@@ -84,6 +86,42 @@ if grep -Eq '^[[:space:]]*just[[:space:]]' \
   exit 1
 fi
 
+cmp "$source_root/bunfig.toml" "$hooks_path/bunfig.toml"
 grep -Fq 'just research-sync' "$fixture/checkout.out"
 grep -Fq 'just competitors-sync' "$fixture/checkout.out"
 echo "hooks checkout trust-boundary test ok"
+
+# A commit must check the index, not the unstaged copy.
+printf '%s\n' 'export function example() { for (let n = 0; n < 2; n--) {} }' >"$fixture/source.ts"
+git -C "$fixture" add source.ts
+git -C "$fixture" show :source.ts >"$fixture/staged-source"
+printf '%s\n' 'export const example = 1;' >"$fixture/source.ts"
+cp "$fixture/source.ts" "$fixture/working-source"
+if git -C "$fixture" commit -qm 'bad staged source' >"$fixture/lint.out" 2>&1; then
+  echo 'error: pre-commit accepted a lint error in the index' >&2
+  exit 1
+fi
+grep -Fq for-direction "$fixture/lint.out"
+git -C "$fixture" show :source.ts | cmp - "$fixture/staged-source"
+cmp "$fixture/source.ts" "$fixture/working-source"
+
+git -C "$fixture" add source.ts
+printf '%s\n' 'export const example=2' >"$fixture/source.ts"
+cp "$fixture/source.ts" "$fixture/working-source"
+git -C "$fixture" commit -qm 'valid staged source'
+git -C "$fixture" show HEAD:source.ts | grep -Fxq 'export const example = 1;'
+cmp "$fixture/source.ts" "$fixture/working-source"
+echo 'hooks staged-only check test ok'
+
+# Valid syntax can still fail formatting; the hook must never fix the index.
+printf '%s\n' 'export const formatProbe=1' >"$fixture/format-probe.ts"
+git -C "$fixture" add format-probe.ts
+git -C "$fixture" show :format-probe.ts >"$fixture/staged-format"
+if git -C "$fixture" commit -qm 'unformatted staged source' >"$fixture/format.out" 2>&1; then
+  echo 'error: pre-commit accepted unformatted staged source' >&2
+  exit 1
+fi
+grep -Fq format-probe.ts "$fixture/format.out"
+git -C "$fixture" show :format-probe.ts | cmp - "$fixture/staged-format"
+cmp "$fixture/format-probe.ts" "$fixture/staged-format"
+echo 'hooks read-only format test ok'
