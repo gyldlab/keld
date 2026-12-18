@@ -718,7 +718,8 @@ a TypeScript package or its shared inputs also run the three package type checks
 staged source. The hook never stages or changes source files. Use the pinned Bun
 and install package dependencies with the staged manifest and frozen lockfile before
 committing package changes. The hook does not install dependencies or replace CI.
-Run `just js-lint-check` for a full local lint pass. `just js-fmt-check` also runs it.
+Run `just js-lint-check` for a full local lint pass. Both local CI modes run it
+as a separate gate; `just js-fmt-check` remains format and codegen only.
 
 ### Agent session hooks
 

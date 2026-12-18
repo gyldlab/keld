@@ -102,6 +102,7 @@ if git -C "$fixture" commit -qm 'bad staged source' >"$fixture/lint.out" 2>&1; t
   exit 1
 fi
 grep -Fq for-direction "$fixture/lint.out"
+printf '%s\n' 'This is not a trusted Bun config.' >"$fixture/bunfig.toml"
 git -C "$fixture" show :source.ts | cmp - "$fixture/staged-source"
 cmp "$fixture/source.ts" "$fixture/working-source"
 
@@ -125,3 +126,10 @@ grep -Fq format-probe.ts "$fixture/format.out"
 git -C "$fixture" show :format-probe.ts | cmp - "$fixture/staged-format"
 cmp "$fixture/format-probe.ts" "$fixture/staged-format"
 echo 'hooks read-only format test ok'
+
+git -C "$fixture" rm -q --cached format-probe.ts
+printf '%s\n' 'export const space = 1;' >"$fixture/name with space.ts"
+git -C "$fixture" add "name with space.ts"
+git -C "$fixture" commit -qm 'staged source with a space'
+grep -Fxq 'This is not a trusted Bun config.' "$fixture/bunfig.toml"
+echo 'hooks quoted path and reviewed config test ok'

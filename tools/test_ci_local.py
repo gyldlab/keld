@@ -509,6 +509,16 @@ class ExecutorTests(SelectionTests):
                                     env=environment, capture_output=True, text=True, encoding="utf-8")
             return result, trace.read_text(encoding="utf-8").splitlines() if trace.exists() else []
 
+    def test_native_js_lint_is_an_explicit_local_ci_gate(self):
+        source = Path(__file__).resolve().parent.parent
+        recipes = ci_local.inventory(source)
+        for name in ("ci-inventory", "ci-full-inventory"):
+            with self.subTest(inventory=name):
+                gates = ci_local.validate_inventory(recipes, name)
+                self.assertEqual(gates.count("js-lint-check"), 1)
+                chosen = ci_local.selection("local_contract=v1\nlocal_default=true\n", gates)
+                self.assertTrue(chosen["js-lint-check"])
+
     def test_typescript_recipe_checks_all_packages_with_frozen_installs(self):
         result, observed = self.run_production_typescript()
         self.assertEqual(result.returncode, 0, result.stderr)

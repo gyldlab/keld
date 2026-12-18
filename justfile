@@ -31,14 +31,14 @@ ci-evidence *args:
 
 # Executable inventory; direct invocation runs every declared gate.
 [private]
-ci-inventory: ci-policy js-fmt-check typescript fmt-check clippy test doc deny
+ci-inventory: ci-policy js-lint-check js-fmt-check typescript fmt-check clippy test doc deny
 
 # Full assurance mode explicitly validates every tracked Mermaid block.
 ci-full:
     {{python_command}} -B tools/ci_local.py ci-full-inventory
 
 [private]
-ci-full-inventory: ci-policy-full js-fmt-check typescript fmt-check clippy test doc deny
+ci-full-inventory: ci-policy-full js-lint-check js-fmt-check typescript fmt-check clippy test doc deny
 
 # Reuse Just's configured platform shell when the Python executor asks for a plan.
 [private]
@@ -406,7 +406,7 @@ js-fmt:
 js-lint-check:
     bun lint --no-script
 
-js-fmt-check: js-lint-check
+js-fmt-check:
     bun packages/@keld/kipc/scripts/echo-codegen.ts check
     bun fmt --no-script --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
 
