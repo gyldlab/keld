@@ -13,6 +13,7 @@
 # repos. This job installs the OSS CLI and verifies the archive checksum.
 
 name: CI
+run-name: ${{ github.event_name == 'pull_request' && format('CI PR {0} {1}', github.event.number, github.sha) || github.event.head_commit.message }}
 
 on:
   push:
@@ -38,6 +39,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       rust: ${{ steps.classify.outputs.rust }}
+      test_focus: ${{ steps.classify.outputs.test_focus }}
       docs: ${{ steps.classify.outputs.docs }}
       mermaid: ${{ steps.classify.outputs.mermaid }}
       hygiene: ${{ steps.classify.outputs.hygiene }}
@@ -116,6 +118,7 @@ jobs:
       - name: Classify changed-path ownership
         id: classify
         env:
+          KELD_CI_PR: ${{ github.event.number || '' }}
           KELD_CI_EVENT_NAME: ${{ github.event_name }}
           KELD_CI_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
           KELD_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -392,6 +395,7 @@ jobs:
         id: native_tests
         shell: bash
         env:
+          KELD_CI_FOCUS: ${{ needs.changes.outputs.test_focus }}
           KELD_CI_PACKAGES: ${{ needs.changes.outputs.packages }}
           KELD_CI_UBUNTU_PACKAGES: ${{ needs.changes.outputs.ubuntu_packages }}
         run: |
@@ -407,6 +411,11 @@ jobs:
           # Only this wrapper publishes receipt status, not its child commands.
           readonly receipt_output="$GITHUB_OUTPUT"
           unset GITHUB_OUTPUT
+          if [[ -n "${KELD_CI_FOCUS:-}" ]]; then
+            "$python_command" -B tools/ci_impact.py run
+            echo "receipt_ok=true" >> "$receipt_output"
+            exit 0
+          fi
           KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"
           export KELD_TIA_HOSTED_INVOCATION
           for package in $packages; do
@@ -1225,6 +1234,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15.2"
+      # Read the protected macOS check cache. Shards never publish it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: check
+          save-if: "false"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: "1.4.4"

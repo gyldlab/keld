@@ -13,6 +13,7 @@ readonly TRUE=true
 readonly FALSE=false
 
 rust="$FALSE"
+test_focus=""
 docs="$FALSE"
 mermaid="$FALSE"
 markdown_changed="$FALSE"
@@ -153,6 +154,9 @@ mark_unknown() {
 }
 
 emit() {
+    if [[ -n "$test_focus" ]]; then
+        printf 'test_focus=%s\n' "$test_focus"
+    fi
     printf 'rust=%s\n' "$rust"
     printf 'docs=%s\n' "$docs"
     printf 'mermaid=%s\n' "$mermaid"
@@ -580,6 +584,11 @@ finalize_rust_packages() {
     local expanded=""
     if [[ "$all_workspace_packages" == "$TRUE" ]]; then
         expanded="$(all_workspace_package_names)"
+    elif [[ -n "$test_focus" ]]; then
+        # These files are compiled only into reviewed tests. Include their
+        # source readers, but do not turn test code into a library change.
+        expanded="$(printf '%s\n' "${changed_package_roots[@]}" "${direct_reader_roots[@]}")"
+        gui="$FALSE"
     elif [[ ${#changed_package_roots[@]} -gt 0 || ${#direct_reader_roots[@]} -gt 0 ]]; then
         if [[ ${#changed_package_roots[@]} -gt 0 ]]; then
             if ! expanded="$(reverse_dependency_closure "${changed_package_roots[@]}")"; then
@@ -861,7 +870,7 @@ classify_path() {
         # false-green check while skipping the contracts that would expose it.
         .github/workflows/* | tools/ci_changes.sh | tools/ci_changes_test.sh | tools/ci_required.sh | \
         tools/ci_inputs.py | tools/ci_local.py | tools/test_ci_local.py | tools/ci-inputs.json | \
-        tools/ci_validation*.py | tools/test_ci_validation*.py)
+        tools/ci_impact.py | tools/test_ci_impact.py | tools/ci_validation*.py | tools/test_ci_validation*.py)
             mark_all
             ;;
 
@@ -1041,6 +1050,9 @@ classify_stream() {
     else
         apply_consumer_contract ${contract_options[@]+"${contract_options[@]}"} </dev/null
     fi
+    if [[ "$all_workspace_packages" == true ]]; then
+        test_focus=""
+    fi
     finalize_selection
     if [[ "$mode" == worktree && "$markdown_changed" != "$TRUE" ]]; then
         local root research_root research_top
@@ -1117,6 +1129,19 @@ classify_github_event() {
 
     local result
     result="$(git diff --no-renames --name-only -z "$base_sha" "$head_sha" | classify_stream range "$base_sha" "$head_sha")"
+    # Preserve full-PR policy, dependency and security checks. Only the build
+    # and test lanes may use an earlier green merge as their comparison.
+    if [[ "$event_name" == pull_request && -n "${KELD_CI_PR:-}" ]] &&
+        grep -Fxq 'workspace=false' <<<"$result"; then
+        local scope reference delta
+        scope="$(python3 -B "$(dirname "${BASH_SOURCE[0]}")/ci_impact.py" "$base_sha" "$head_sha" "$source_sha")"
+        read -r reference test_focus <<<"$scope"
+        if [[ "$reference" != "$base_sha" || -n "$test_focus" ]]; then
+            delta="$(git diff --no-renames --name-only -z "$reference" "$head_sha" | classify_stream range "$reference" "$head_sha")"
+            local live='^(codeql_[a-z_]+|deny|hygiene|workspace|docs|mermaid)='
+            result="$(grep -E "$live" <<<"$result"; grep -Ev "$live" <<<"$delta")"
+        fi
+    fi
     publish "$result"
 }
 
