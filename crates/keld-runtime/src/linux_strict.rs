@@ -45,6 +45,7 @@ const BUBBLEWRAP_READY_TIMEOUT: Duration = Duration::from_secs(10);
 const LAUNCHER_READY_FULL: &[u8] = b"KLS1 landlock=fully-enforced\n";
 const LAUNCHER_READY_PARTIAL: &[u8] = b"KLS1 landlock=partially-enforced\n";
 const LAUNCHER_READY_UNAVAILABLE: &[u8] = b"KLS1 landlock=not-implemented\n";
+const LAUNCHER_EXEC_FAILED: &[u8] = b"KLS1 exec-failed\n";
 
 /// Private argv discriminator for the in-sandbox Keld launcher role.
 pub const LINUX_STRICT_LAUNCHER_ARG: &str = "--keld-linux-strict-launcher-v1";
@@ -579,7 +580,7 @@ pub struct LinuxStrictCommand {
     role_root: Arc<File>,
 }
 
-/// A running strict child paired with its observed Landlock layer.
+/// A strict child (possibly already exited) paired with its observed Landlock layer.
 #[derive(Debug)]
 pub struct LinuxStrictChild {
     child: Child,
@@ -593,7 +594,7 @@ impl LinuxStrictChild {
         self.landlock
     }
 
-    /// Consumes the admission record and returns the running process handle.
+    /// Consumes the admission record and returns the child process handle.
     #[must_use]
     pub fn into_child(self) -> Child {
         self.child
@@ -641,94 +642,56 @@ fn wait_for_launcher_ready_until(
     deadline: std::time::Instant,
 ) -> Result<LinuxLandlockStatus, LinuxStrictError> {
     let mut record = Vec::new();
-    let mut exited = None;
     loop {
-        // A target may write the complete post-Landlock record and exit before
-        // the parent is scheduled. Drain the nonblocking pipe through EOF
-        // before classifying that exit; an unclosed inherited writer cannot
-        // authorize strict startup merely by supplying a valid prefix.
-        loop {
-            if std::time::Instant::now() >= deadline {
-                break;
-            }
-            let mut chunk = [0_u8; LAUNCHER_READY_MAX];
-            match readiness.read(&mut chunk) {
-                Ok(0) => {
-                    if std::time::Instant::now() >= deadline {
-                        break;
-                    }
-                    let landlock = parse_launcher_ready(&record)
-                        .map_err(|detail| failed_readiness(child, detail))?;
-                    // A completed KLS1 record proves the Landlock layer, not
-                    // that a target exec succeeded. An already-exited nonzero
-                    // child is a failed startup even if its writer later EOFs.
-                    let status = match exited {
-                        Some(status) => Some(status),
-                        None => match child.try_wait() {
-                            Ok(status) => status,
-                            Err(source) => {
-                                terminate_failed_start(child);
-                                return Err(LinuxStrictError::new(
-                                    "launcher readiness",
-                                    source.to_string(),
-                                ));
-                            }
-                        },
-                    };
-                    if let Some(status) = status
-                        && !status.success()
-                    {
-                        return Err(failed_readiness(
-                            child,
-                            format!(
-                                "Bubblewrap exited with {status} after post-Landlock readiness before startup admission"
-                            ),
-                        ));
-                    }
-                    return Ok(landlock);
+        if std::time::Instant::now() >= deadline {
+            return match child.try_wait() {
+                Ok(Some(status)) => {
+                    let stderr = failed_child_stderr(child);
+                    Err(LinuxStrictError::new(
+                        "launcher readiness",
+                        format!(
+                            "Bubblewrap exited with {status} without complete post-Landlock readiness and pipe EOF; stderr: {stderr}"
+                        ),
+                    ))
                 }
-                Ok(read) => {
-                    record.extend_from_slice(&chunk[..read]);
-                    if record.len() > LAUNCHER_READY_MAX {
-                        return Err(failed_readiness(
-                            child,
-                            format!("record exceeds {LAUNCHER_READY_MAX} bytes"),
-                        ));
-                    }
-                }
-                Err(source) if source.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(source) if source.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(source) => {
-                    return Err(failed_readiness(child, source.to_string()));
-                }
-            }
-        }
-        if exited.is_none() {
-            exited = match child.try_wait() {
-                Ok(status) => status,
+                Ok(None) => Err(failed_readiness(
+                    child,
+                    "post-Landlock readiness did not arrive before the deadline",
+                )),
                 Err(source) => {
                     terminate_failed_start(child);
-                    return Err(LinuxStrictError::new(
+                    Err(LinuxStrictError::new(
                         "launcher readiness",
                         source.to_string(),
-                    ));
+                    ))
                 }
             };
         }
-        if std::time::Instant::now() >= deadline {
-            if let Some(status) = exited {
-                let stderr = failed_child_stderr(child);
-                return Err(LinuxStrictError::new(
-                    "launcher readiness",
-                    format!(
-                        "Bubblewrap exited with {status} without complete post-Landlock readiness and pipe EOF; stderr: {stderr}"
-                    ),
-                ));
+        let mut chunk = [0_u8; LAUNCHER_READY_MAX];
+        match readiness.read(&mut chunk) {
+            Ok(0) => {
+                if std::time::Instant::now() >= deadline {
+                    continue;
+                }
+                // Exec and process termination both close the pipe. The launcher
+                // reports any returned exec error before EOF; EOF does not prove
+                // user code ran. The final status belongs to the returned Child.
+                return parse_launcher_ready(&record)
+                    .map_err(|detail| failed_readiness(child, detail));
             }
-            return Err(failed_readiness(
-                child,
-                "post-Landlock readiness did not arrive before the deadline",
-            ));
+            Ok(read) => {
+                record.extend_from_slice(&chunk[..read]);
+                if record.len() > LAUNCHER_READY_MAX {
+                    return Err(failed_readiness(
+                        child,
+                        format!("record exceeds {LAUNCHER_READY_MAX} bytes"),
+                    ));
+                }
+                continue;
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(source) if source.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(source) => return Err(failed_readiness(child, source.to_string())),
         }
         thread::park_timeout(Duration::from_millis(1));
     }
@@ -741,6 +704,14 @@ fn failed_readiness(child: &mut Child, detail: impl std::fmt::Display) -> LinuxS
 }
 
 fn parse_launcher_ready(record: &[u8]) -> Result<LinuxLandlockStatus, String> {
+    if let Some(prefix) = record.strip_suffix(LAUNCHER_EXEC_FAILED)
+        && matches!(
+            prefix,
+            LAUNCHER_READY_FULL | LAUNCHER_READY_PARTIAL | LAUNCHER_READY_UNAVAILABLE
+        )
+    {
+        return Err(String::from("launcher could not exec the target"));
+    }
     match record {
         LAUNCHER_READY_FULL => Ok(LinuxLandlockStatus::FullyEnforced),
         LAUNCHER_READY_PARTIAL => Ok(LinuxLandlockStatus::PartiallyEnforced),
@@ -793,8 +764,9 @@ fn failed_child_stderr(child: &mut Child) -> String {
 /// This is called by the runtime-owned `keld-linux-strict-launcher` boundary-test
 /// binary and the shipping `keld-role-launcher` beside `keld-host`, after
 /// Bubblewrap finished namespace/mount/seccomp setup. It applies the stacked
-/// Landlock layer, reports it through a launcher-only pipe, closes that capability,
-/// then replaces itself with the exact target.
+/// Landlock layer, reports it through a launcher-only pipe, and replaces itself
+/// with the exact target. Exec closes the pipe; if exec returns, the launcher
+/// uses the pipe to report that error.
 ///
 /// # Errors
 ///
@@ -814,8 +786,10 @@ pub fn run_linux_strict_launcher() -> Result<(), LinuxStrictError> {
     ready
         .write_all(landlock_status)
         .map_err(|source| LinuxStrictError::new("launcher readiness", source.to_string()))?;
-    drop(ready);
     let source = Command::new(&launch.program).args(&launch.args).exec();
+    ready
+        .write_all(LAUNCHER_EXEC_FAILED)
+        .map_err(|error| LinuxStrictError::new("launcher readiness", error.to_string()))?;
     Err(LinuxStrictError::new("target exec", source.to_string()))
 }
 
@@ -1302,9 +1276,9 @@ mod readiness_tests {
     use nix::unistd::pipe2;
 
     use super::{
-        LAUNCHER_READY_FULL, LAUNCHER_READY_PARTIAL, LAUNCHER_READY_UNAVAILABLE,
-        LinuxLandlockStatus, parse_launcher_ready, wait_for_launcher_ready,
-        wait_for_launcher_ready_until,
+        LAUNCHER_EXEC_FAILED, LAUNCHER_READY_FULL, LAUNCHER_READY_PARTIAL,
+        LAUNCHER_READY_UNAVAILABLE, LinuxLandlockStatus, parse_launcher_ready,
+        wait_for_launcher_ready, wait_for_launcher_ready_until,
     };
 
     fn completed_child(success: bool) -> Child {
@@ -1440,7 +1414,7 @@ mod readiness_tests {
     }
 
     #[test]
-    fn exited_nonzero_child_cannot_authorize_complete_buffered_token_after_late_eof() {
+    fn exited_nonzero_target_preserves_exit_status_after_late_eof() {
         let mut child = completed_child(false);
         let (reader, writer) = recorded_pipe(LAUNCHER_READY_FULL);
         let mut reader = EofAfterWouldBlock {
@@ -1448,24 +1422,31 @@ mod readiness_tests {
             writer: Some(writer),
             saw_would_block: false,
         };
-        let error = wait_for_launcher_ready_until(
-            &mut child,
-            &mut reader,
-            Instant::now() + Duration::from_secs(1),
-        )
-        .expect_err("the already-exited nonzero target must not become strict READY");
+        assert_eq!(
+            wait_for_launcher_ready_until(
+                &mut child,
+                &mut reader,
+                Instant::now() + Duration::from_secs(1),
+            )
+            .expect("normal target exit must not be classified as startup failure"),
+            LinuxLandlockStatus::FullyEnforced,
+        );
         assert!(reader.saw_would_block, "must observe a held-writer EAGAIN");
-        assert!(error.detail.contains("exit status: 1"), "{error}");
+        assert_eq!(child.wait().expect("normal target status").code(), Some(1));
     }
 
     #[test]
-    fn exited_nonzero_child_cannot_authorize_complete_token_at_immediate_eof() {
+    fn explicit_exec_failure_is_not_admitted_after_complete_readiness() {
         let mut child = completed_child(false);
-        let (mut reader, writer) = recorded_pipe(LAUNCHER_READY_FULL);
+        let record = [LAUNCHER_READY_FULL, LAUNCHER_EXEC_FAILED].concat();
+        let (mut reader, writer) = recorded_pipe(&record);
         drop(writer);
         let error = wait_for_launcher_ready(&mut child, &mut reader)
-            .expect_err("fresh nonzero exit at EOF must deny strict readiness");
-        assert!(error.detail.contains("exit status: 1"), "{error}");
+            .expect_err("an explicit launcher exec error must fail startup");
+        assert!(
+            error.detail.contains("launcher could not exec the target"),
+            "{error}"
+        );
     }
 
     #[test]
