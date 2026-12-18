@@ -699,55 +699,6 @@ def run_fresh_target(root: Path, package: str, test_target: str | None,
     return 0
 
 
-def run_fresh_cli_readers(root: Path, output: Path | None = None) -> int:
-    """Run one fresh Linux CLI baseline and two fresh diagnostic targets."""
-    if sys.platform != "linux":
-        raise ValueError("the CLI reader pair is a Linux-only diagnostic")
-    root = root.resolve()
-    identity = native.candidate(root)
-    if identity["dirty"] is not False:
-        raise ValueError("fresh CLI reader comparison requires a clean checkout")
-
-    destination = native.allocate_output(root, output)
-    destination.chmod(0o700)
-    targets = ("error_registry", "channel_table_scan")
-    selection = ["--locked", "-p", "keld-cli"]
-    receipt_digests = {}
-    for name in ("full", *targets):
-        path = destination / name
-        args = selection if name == "full" else [*selection, "--test", name]
-        status = native.run(root, args, output=path, xvfb=False, serial=True,
-                            record_build_inputs=True, expected_identity=identity)
-        if status:
-            return status
-        receipt_digests[name] = native.digest(path / "receipt.json")
-
-    observations = {}
-    for name, digest in receipt_digests.items():
-        seen = observation(root, destination / name, bind_invocation=True)
-        scope = seen["scope"]
-        expected = ({"kind": "all", "name": "*"} if name == "full"
-                    else {"kind": "test", "name": name})
-        if (seen["candidate"] != identity or seen["evidence_sha256"]["receipt"] != digest
-                or scope["package"] != "keld-cli" or scope["target"] != expected
-                or scope["locked"] is not True or scope["serial"] is not True
-                or scope["xvfb"] is not False or scope["allow_empty"] is not False):
-            raise ValueError("fresh CLI reader evidence changed or has an unexpected scope")
-        observations[name] = seen
-
-    reports = {name: target_parity_observations(observations["full"], observations[name])
-               for name in targets}
-    if native.candidate(root) != identity:
-        raise ValueError("checkout changed during fresh CLI reader comparison")
-    native.write_json(destination / "qualification.json", {
-        "schema": SCHEMA, "role": "fresh-cli-reader-pair", "candidate": identity,
-        "evidence": {name: seen["evidence_sha256"] for name, seen in observations.items()},
-        "comparisons": reports, "required_check_authority": False,
-        "reuse": {"admissible": False, "decision": "fresh-required"},
-    })
-    return 0
-
-
 def provider_timestamp(value):
     """Compare UTC seconds and fractional digits without rounding sub-microsecond timestamps."""
     pattern = (r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
@@ -992,8 +943,6 @@ def main():
     fresh.add_argument("--output", type=Path)
     fresh.add_argument("--retain-log-evidence", action="store_true",
                        help="Retain successful ordinary comparison metadata in the job log")
-    readers = modes.add_parser("fresh-cli-readers", help="Privately compare two CLI readers against one fresh baseline")
-    readers.add_argument("--output", type=Path)
     recover = modes.add_parser("recover-fresh", help="Recover ordinary comparison files from a downloaded job log")
     recover.add_argument("log", type=Path)
     recover.add_argument("--package", required=True)
@@ -1018,8 +967,6 @@ def main():
         if args.mode == "fresh-target":
             return run_fresh_target(root, args.package, args.test, args.output,
                                     retain_log_evidence=args.retain_log_evidence)
-        if args.mode == "fresh-cli-readers":
-            return run_fresh_cli_readers(root, args.output)
         if args.mode == "recover-fresh":
             destination = recover_fresh_evidence(root, args.log, args.package, args.test, args.output)
             print(f"Recovered ordinary comparison files: {destination}", flush=True)

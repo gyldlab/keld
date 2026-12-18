@@ -6,10 +6,8 @@ import json
 import os
 from pathlib import Path
 import re
-import socket
 import subprocess
 import ssl
-import tempfile
 from urllib.request import Request, urlopen
 import sys
 
@@ -153,26 +151,7 @@ def acquire(lock, output, env):
                  lock["preview"]], root, git_env)
     return root
 
-def preflight_local_ipc(platform):
-    """Check a private pathname listener, not application admission or parity."""
-    if platform != "ubuntu-latest":
-        return
-    # Use the same temporary-directory choice as Rust on Linux. Do not
-    # attach to an existing socket or change permissions on the runner.
-    try:
-        parent = os.environ.get("TMPDIR", "/tmp")
-        with tempfile.TemporaryDirectory(prefix="keld-tia-ipc-", dir=parent) as private:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-                listener.bind(str(Path(private) / "app.sock"))
-                listener.listen(1)
-                listener.setblocking(False)
-    except OSError as error:
-        raise ValueError(f"Linux advisory preflight could not create a local IPC listener "
-                         f"(errno {error.errno}); native test capability is unverified") from None
-
-
 def prepare_dependencies(root, platform):
-    preflight_local_ipc(platform)
     if platform == "ubuntu-latest":
         # The approved ephemeral runner or sysroot supplies these. Never call sudo.
         run_command(["pkg-config", "--exists", "gtk+-3.0", "webkit2gtk-4.1"], root)

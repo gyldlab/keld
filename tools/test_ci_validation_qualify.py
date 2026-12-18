@@ -88,7 +88,7 @@ class QualificationTests(unittest.TestCase):
                 "committed_tree": self.git("rev-parse", "HEAD^{tree}"), "dirty": False}
 
     def bundle(self, label, *, lib=False, case="alpha", identity=None, platform="linux",
-               serial=False, specs=None, target_args=None, allow_empty=False, package="fixture"):
+               serial=False, specs=None, target_args=None, allow_empty=False):
         directory = self.root / label
         directory.mkdir()
         if specs is None:
@@ -101,7 +101,7 @@ class QualificationTests(unittest.TestCase):
         junit = ET.Element("testsuites", tests=str(len(specs)), errors="0", failures="0")
         for binary, name, kind, test in specs:
             inventory["rust-suites"][binary] = {
-                "binary-id": binary, "binary-name": name, "package-name": package,
+                "binary-id": binary, "binary-name": name, "package-name": "fixture",
                 "package-id": "fixture-id", "kind": kind, "build-platform": "target",
                 "status": "listed", "testcases": {test: {
                     "kind": "test", "ignored": False, "filter-match": {"status": "matches"}}}}
@@ -111,7 +111,7 @@ class QualificationTests(unittest.TestCase):
         (directory / "junit.xml").write_bytes(ET.tostring(junit))
         (directory / "reporting.toml").write_text("fixture", encoding="utf-8")
         args = ["--profile", "ci", "--tool-config-file", "keld-ci:" + str(directory / "reporting.toml"),
-                "--locked", "-p", package, *target_args]
+                "--locked", "-p", "fixture", *target_args]
         invocation = {
             "candidate": identity or self.identity, "platform": {"os": platform},
             "nextest": "fixture-version", "rustc": "fixture-version", "python": "fixture-version",
@@ -689,76 +689,6 @@ class QualificationTests(unittest.TestCase):
                                                 "outside_target": 1, "target_ignored": 0})
             self.assertFalse(report["required_check_authority"])
             self.assertFalse(report["reuse"]["admissible"])
-
-    def write_cli_reader_fixture(self, output, selection):
-        specs = [("keld-cli::" + name, name, "test", name + "_case")
-                 for name in ("error_registry", "channel_table_scan")]
-        args = selection[3:]
-        if args:
-            specs = [row for row in specs if row[1] == args[-1]]
-        directory = self.bundle(output, specs=specs, target_args=args, serial=True,
-                                identity=native.candidate(self.root), package="keld-cli")
-        receipt = qualify.read_json(directory / "receipt.json")
-        native.write_json(directory / "invocation.json", receipt["invocation"])
-
-    def test_fresh_cli_readers_share_one_baseline_but_never_authorize_reuse(self):
-        scratch = tempfile.TemporaryDirectory(prefix="keld-fresh-readers-test-")
-        self.addCleanup(scratch.cleanup)
-        output = Path(scratch.name) / "comparison"
-
-        def run_fixture(root, selection, **kwargs):
-            self.assertEqual(root, self.root.resolve())
-            self.assertIs(kwargs["serial"], True)
-            self.assertIs(kwargs["xvfb"], False)
-            self.assertIs(kwargs["record_build_inputs"], True)
-            self.assertEqual(kwargs["expected_identity"], native.candidate(self.root))
-            self.write_cli_reader_fixture(kwargs["output"], selection)
-            return 0
-
-        with (mock.patch.object(qualify.sys, "platform", "linux"),
-              mock.patch.object(native, "run", side_effect=run_fixture) as execution):
-            self.assertEqual(qualify.run_fresh_cli_readers(self.root, output), 0)
-        self.assertEqual([call.args[1] for call in execution.call_args_list], [
-            ["--locked", "-p", "keld-cli"],
-            ["--locked", "-p", "keld-cli", "--test", "error_registry"],
-            ["--locked", "-p", "keld-cli", "--test", "channel_table_scan"],
-        ])
-        report = qualify.read_json(output / "qualification.json")
-        if os.name != "nt":
-            self.assertEqual(output.stat().st_mode & 0o777, 0o700)
-        self.assertEqual(set(report["comparisons"]), {"error_registry", "channel_table_scan"})
-        self.assertEqual(report["evidence"]["full"]["receipt"], native.digest(output / "full" / "receipt.json"))
-        self.assertFalse(report["required_check_authority"])
-        self.assertFalse(report["reuse"]["admissible"])
-        for name, row in report["comparisons"].items():
-            self.assertEqual(row["counts"]["full_passed"], 2)
-            self.assertEqual(row["counts"]["target_passed"], 1)
-            self.assertEqual(row["scope"]["target"], {"kind": "test", "name": name})
-            self.assertFalse(row["reuse"]["admissible"])
-
-    def test_fresh_cli_readers_refuse_native_failure_and_changed_baseline(self):
-        for mode in ("failed-target", "changed-baseline"):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as scratch:
-                output = Path(scratch) / "comparison"
-
-                def run_fixture(root, selection, **kwargs):
-                    if mode == "failed-target" and selection[-1] == "error_registry":
-                        return 100
-                    self.write_cli_reader_fixture(kwargs["output"], selection)
-                    if mode == "changed-baseline" and selection[-1] == "channel_table_scan":
-                        receipt = output / "full" / "receipt.json"
-                        receipt.write_bytes(receipt.read_bytes() + b" ")
-                    return 0
-
-                with (mock.patch.object(qualify.sys, "platform", "linux"),
-                      mock.patch.object(native, "run", side_effect=run_fixture) as execution):
-                    if mode == "failed-target":
-                        self.assertEqual(qualify.run_fresh_cli_readers(self.root, output), 100)
-                        self.assertEqual(execution.call_count, 2)
-                    else:
-                        with self.assertRaisesRegex(ValueError, "evidence changed"):
-                            qualify.run_fresh_cli_readers(self.root, output)
-                self.assertFalse((output / "qualification.json").exists())
 
     def test_hosted_fresh_pair_log_roundtrip_preserves_files_and_reproduces_parity(self):
         with tempfile.TemporaryDirectory(prefix="keld-fresh-retention-") as temporary:

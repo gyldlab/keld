@@ -742,7 +742,7 @@
           "status": "reviewed",
           "evidence": "KEL-313: Delegated council reviewed the source and test mapping at f9350fd1c1f4e8066769ae14fbf7bc670b0c54ee (PR #1653). Hosted run 49757457463 tested merge 09a1542116a62893c21d6b424c2b57ce885c41a2. Ubuntu and Windows each require six handover cases plus the Core source reader. macOS requires the Core reader alone. The Windows library covers 231 identities including two ignored. This decision covers test ownership only. It does not authorize completed-result reuse."
         },
-        "guard_inventory_sha256": "a6dd7910fc0ee0e0ce1ad8e7f150b07571424c11e03c322ac0360ab00d2ab4f7",
+        "guard_inventory_sha256": "62f7e296cfa2847b284cd3813ff589a258cf9031a89c8607d30598b4ccf7a3f4",
         "dependency_packages": [
           "keld-compat",
           "keld-core",
@@ -857,7 +857,7 @@
           "status": "reviewed",
           "evidence": "KEL-313: Delegated council reviewed the source and test mapping at f9350fd1c1f4e8066769ae14fbf7bc670b0c54ee (PR #1653). Hosted run 49757457463 tested merge 09a1542116a62893c21d6b424c2b57ce885c41a2. The Windows library owns two active parents, one ignored prepared-environment parent and one ignored subprocess helper. Preserve all 31 ignored identities in the 311-case library. This decision covers test ownership only. It does not authorize completed-result reuse."
         },
-        "guard_inventory_sha256": "23b9bda4a08ad8d10cb34a1759863fe2335c679e0798d6bbe7abd91fbd647f22",
+        "guard_inventory_sha256": "2791cbbcfa8bf98bf51b10ae1c49cd5e9cfdb36423b157c6ee2ab47178963f1a",
         "dependency_packages": [
           "keld-compat",
           "keld-core",
@@ -946,7 +946,7 @@
           "status": "reviewed",
           "evidence": "KEL-313: Delegated council reviewed the source and test mapping at f9350fd1c1f4e8066769ae14fbf7bc670b0c54ee (PR #1653). Hosted run 49757457463 tested merge 09a1542116a62893c21d6b424c2b57ce885c41a2. The macOS integration target owns four parent and six witness cases. Four independent deadline_io cases complete its 14-case inventory. Isolated native checks detected both removal of the post-accept deadline and renewal of the read deadline per byte. This decision covers test ownership only. It does not authorize completed-result reuse."
         },
-        "guard_inventory_sha256": "e2ce6ab5273b0d0fe7d354e45c7bf99501c2351248ebf055d1631baf072c5460",
+        "guard_inventory_sha256": "d5cf9d94060f7129e1b8dbde14a517d9ece0df2cd059a7383047333080d5072f",
         "dependency_packages": [
           "keld-compat",
           "keld-core",

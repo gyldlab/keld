@@ -1,6 +1,5 @@
 """Offline proposal checks; no GitHub, product builds or native tests."""
 from copy import deepcopy
-import errno
 import json
 import os
 from pathlib import Path
@@ -19,37 +18,6 @@ class RepositoryBoundaryFixtures(unittest.TestCase):
         for path in workflows.iterdir():
             if path.suffix in {".yml", ".yaml"}:
                 self.assertNotIn("t3_advisory_run.py", path.read_text(encoding="utf-8"), str(path))
-
-
-class LocalIpcPreflightFixtures(unittest.TestCase):
-    def test_linux_checks_listener_and_cleans_up(self):
-        with tempfile.TemporaryDirectory() as parent, patch.dict(os.environ, TMPDIR=parent), \
-                patch.object(run.socket, "socket") as make_socket:
-            listener = make_socket.return_value.__enter__.return_value
-            run.preflight_local_ipc("ubuntu-latest")
-            make_socket.assert_called_once_with(run.socket.AF_UNIX, run.socket.SOCK_STREAM)
-            endpoint = Path(listener.bind.call_args.args[0])
-            self.assertEqual((endpoint.parent.parent, endpoint.name), (Path(parent), "app.sock"))
-            listener.listen.assert_called_once_with(1)
-            listener.setblocking.assert_called_once_with(False)
-            self.assertFalse(endpoint.parent.exists())
-
-    def test_linux_denial_stops_before_dependency_setup(self):
-        with tempfile.TemporaryDirectory() as parent, patch.dict(os.environ, TMPDIR=parent), \
-                patch.object(run.socket, "socket") as make_socket, \
-                patch.object(run, "run_command") as command:
-            listener = make_socket.return_value.__enter__.return_value
-            listener.bind.side_effect = OSError(errno.EPERM, "fixture denial")
-            with self.assertRaisesRegex(ValueError, r"local IPC listener \(errno 1\)"):
-                run.prepare_dependencies(Path(parent), "ubuntu-latest")
-            command.assert_not_called()
-            self.assertEqual(list(Path(parent).iterdir()), [])
-
-    def test_other_platform_does_not_use_linux_pathname_probe(self):
-        with patch.object(run.socket, "socket") as make_socket:
-            run.preflight_local_ipc("windows-latest")
-            run.preflight_local_ipc("macos-latest")
-            make_socket.assert_not_called()
 
 
 class ApprovalFixtures(unittest.TestCase):
