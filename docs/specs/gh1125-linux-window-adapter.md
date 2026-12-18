@@ -1,6 +1,11 @@
 # Spec: Linux MVP native window adapter and facade boot
-Status: approved
-Linear: GH-1125 (#517) · Owner: @0monish · Updated: 2026-10-24
+- Status: approved
+- Tracker: GH-1125
+- Owner: @0monish
+- Updated: 2026-10-24
+- Pin: 6932c3a52c7fbe635b34c077618783f9e1abe943
+
+Linear cross-reference: #517.
 
 Approval: the repository owner approved the bounded design in the active user
 session on 2026-10-24, conditional on independent engineering cross-checks. The
@@ -51,54 +56,141 @@ The Linux program is #1124; #530 remains the cross-platform family owner.
   `run_app_until_quit` removes the view on `CloseRequested`; Core's direct runner
   always creates its initial window. Neither behavior proves facade support.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
 Each cell runs on Linux; native X11 and native Wayland results are recorded separately.
 NC means a temporary negative-control fault that must fail that cell's own oracle.
+
+### AC-1: Boot and first Create
 
 1. **Boot and first Create.** Authenticated schema 2 reaches the real Init milestone
    with zero application toplevels; public readiness waits for accepted Subscribe and
    complete replay. A constructor in the ready callback creates one native window,
    with the exact Host-minted WindowRef. NCs: retain `create_app`, signal before Init,
    skip the subscription barrier, or mint a facade id. Each fails its own assertion.
+
+- **Given:** An authenticated schema-2 Linux facade starts.
+- **When:** The host reports Init; the app completes Subscribe and replay and constructs a window in its ready callback.
+- **Then:** At Init there are zero application toplevels. Public readiness waits for accepted Subscribe and complete replay. The ready-callback constructor creates exactly one native window with the exact Host-minted WindowRef.
+- **Negative control:**
+  - **Single fault:** Apply one of the listed boot, readiness, subscription or identity faults at a time.
+  - **At-risk precondition:** The authenticated boot reaches the Init milestone and the ready callback can create its first window.
+  - **Expected RED:** The corresponding zero-window, readiness-order, replay or window-identity assertion fails.
+
+### AC-2: Create and observed state
+
 2. **Create and observed state.** A live-loop Create yields one `WindowBuilt` and an
    OS-read snapshot, followed by ordered facts. Build failure retires its reference
    without `Created` or an orphan window. Native maximize/fullscreen/focus/resize
    changes agree with the mirror inside listeners. Wayland positions are `[0,0]`;
    X11 geometry is compared with the same window's native frame. NCs: request-derived
    state, an early fullscreen fact, or a failed-build handle leak.
+
+- **Given:** The Linux UI loop is live. The test can observe native operations and state.
+- **When:** Create builds or fails, and native maximize, fullscreen, focus and resize state reaches listeners.
+- **Then:** A successful build emits one WindowBuilt and reports OS-read state in order. A failed build leaves no Created event or orphan. Compare X11 geometry to the native frame; Wayland positions are [0,0].
+- **Negative control:**
+  - **Single fault:** Apply one listed request-derived-state, early-fullscreen or failed-build-handle fault.
+  - **At-risk precondition:** The native window state or failed-build cleanup can be observed independently.
+  - **Expected RED:** The affected state, ordering or cleanup assertion fails.
+
+### AC-3: Veto
+
 3. **Veto.** A compositor/window-manager close request reaches one `close` listener;
    `preventDefault()` leaves the same visible native window and document usable.
    Repeat while pending merges; after veto a new request has a new close sequence.
    Advancing the registry test clock never closes it. NCs: restore today's immediate
    removal, insert a timer, or admit a second pending close. A facade `close()` call
    alone cannot satisfy the native-request cell.
+
+- **Given:** A real native close can reach the listener for a visible Linux window with a usable document.
+- **When:** The native close is repeated while pending and the listener calls preventDefault(); a fresh close follows the veto.
+- **Then:** One listener sees the pending close. Veto preserves the window and document. The new close has a new sequence, and the test clock cannot close the window.
+- **Negative control:**
+  - **Single fault:** Apply one listed immediate-removal, timer or second-pending-close fault.
+  - **At-risk precondition:** The compositor or window manager, not facade close(), generates the request.
+  - **Expected RED:** The affected native window, callback ordering or pending-close assertion fails.
+
+### AC-4: Accepted close and release
+
 4. **Accepted close and release.** Allow or Destroy produces exactly one webview
    destruction observation before one window destruction observation, then one
    `WindowReleased`. The shared registry writes `Destroyed`, then any
    `LastWindowClosed`, before the correlated reply. No fact follows `Destroyed`;
    callbacks cannot affect a later window. NCs: reverse native destruction order,
    acknowledge on command enqueue, or retain a stale state callback.
+
+- **Given:** A Linux native window and its webview exist.
+- **When:** Allow or Destroy accepts close, and the existing owner releases the native resources.
+- **Then:** Observe one webview destruction before one window destruction and one release. The registry writes Destroyed and any LastWindowClosed before reply; stale facts and callbacks cannot act.
+- **Negative control:**
+  - **Single fault:** Apply one listed destruction-order, early-acknowledgement or stale-callback fault.
+  - **At-risk precondition:** Independent native observations and the correlated reply can be compared.
+  - **Expected RED:** The affected release, reply order or stale-callback assertion fails.
+
+### AC-5: Identity and authority
+
 5. **Identity and authority.** Destroy A, create B, then send A's WindowRef, a forged
    incarnation, an old-role reply, and a renderer-originated window call. Each is
    refused by its existing owner and B is unchanged. A native number or WebviewId
    cannot substitute for WindowRef. NCs independently remove incarnation comparison,
    role ownership, or receive-policy enforcement; a GTK test is not authority proof.
+
+- **Given:** One native window was destroyed and a new live window exists.
+- **When:** The existing owners receive the unqualified requests described in this criterion.
+- **Then:** Each existing owner refuses the request, and the live window is unchanged. Native IDs cannot replace WindowRef.
+- **Negative control:**
+  - **Single fault:** Remove one of the listed existing checks at a time in the acceptance fixture.
+  - **At-risk precondition:** The relevant existing owner handles the case and the live window can be observed independently.
+  - **Expected RED:** The affected authority or unchanged-window assertion fails.
+
+### AC-6: Mirror and transport
+
 6. **Mirror and transport.** Existing shared window conformance runs against the Linux
    host: facts precede listeners and blocking-call return, and 1,000 synchronous reads
    produce zero additional app-link frames. NCs: dispatch-before-apply or a getter
    round trip. No Linux mirror or socket reader exists.
+
+- **Given:** The existing shared conformance suite runs against the Linux host.
+- **When:** The app receives window facts and performs 1,000 synchronous window reads.
+- **Then:** Facts precede listeners and blocking-call return; the 1,000 reads produce no additional app-link frames.
+- **Negative control:**
+  - **Single fault:** Apply one listed dispatch-order or getter round-trip fault.
+  - **At-risk precondition:** Observe the existing mirror with listeners and an independent frame counter.
+  - **Expected RED:** The affected fact-order or zero-extra-frames assertion fails.
+
+### AC-7: Failure and recovery
+
 7. **Failure and recovery.** Pre-Ready install failure, lost event channel, missing
    Init or terminal shutdown emits no Ready and cannot arm recovery. After Ready,
    the shared approved role-loss/adoption cells retain native identity and document,
    reject old authority, replay before Subscribe completion, and avoid a second
    allocation for an eligible survivor. NCs: early Ready, reusing retired authority,
    skipping replay, or rebuilding an adopted window. Source support is not a pass.
+
+- **Given:** The Linux host has the listed pre-Ready failures or an eligible surviving native window after Ready.
+- **When:** The host fails or shuts down before Ready, or applies the approved post-Ready role-loss and adoption flow.
+- **Then:** No pre-Ready failure publishes Ready or arms recovery. A survivor keeps identity and document, rejects retired authority, replays before Subscribe finishes and avoids a second allocation.
+- **Negative control:**
+  - **Single fault:** Apply one listed early-Ready, retired-authority, skipped-replay or duplicate-window fault.
+  - **At-risk precondition:** The test observes the applicable failure before Ready or follows an eligible native survivor after Ready.
+  - **Expected RED:** The corresponding Ready, authority, replay or allocation assertion fails.
+
+### AC-8: Legacy and cleanup
+
 8. **Legacy and cleanup.** Schema 1 retains navigation-before-Ready, immediate legacy
    close, GPU preparation and ordered shutdown. Empty schema 2 emits no synthetic
    last-window event. After close, failed build, Quit and fatal exit, a fresh process
    can create and close its next window; no owned Bun child remains. NCs: reuse the
    facade close arm for schema 1, skip child reap, or fabricate last-window at Init.
+
+- **Given:** Schema 1 uses its legacy window path; schema 2 can start empty.
+- **When:** Observe startup, then the listed close, failed build, Quit or fatal exit, and start a fresh process.
+- **Then:** Schema 1 preserves its readiness, close, GPU and shutdown order. Empty schema 2 emits no synthetic last-window event. A fresh process can create and close a window; no owned Bun child remains.
+- **Negative control:**
+  - **Single fault:** Apply one listed wrong-close-arm, skipped-reap or synthetic-Init-event fault.
+  - **At-risk precondition:** The legacy path or empty facade and the shutdown observable remain identifiable.
+  - **Expected RED:** The corresponding legacy close, owned-child or last-window event assertion fails.
 
 ## 4. Design
 
@@ -110,14 +202,14 @@ minter is proposed. Every atom below is a design input; native outcomes remain
 
 | Atom / owner | Boundary: input → output | Failure / independent observable |
 |---|---|---|
-| Registry / Core, #449/#450 | admitted requests and UI facts → identities, transitions, ordered replies | second close/identity owner; inspect owning transition and AC5 (fact: gh531 owns it) |
-| GTK adapter / keld-wv | Copy commands/native signals → handles and Copy observations | off-thread access, false state or premature drop; AC2–4 (fact: existing UI seam) |
-| Boot / Core + gh446 | validated boot, installed services, genuine Init → raw Ready | duplicate initial window or early recovery; AC1/7/8 (Linux runtime unknown) |
-| Identity / Core registry | Host-minted WindowRef → exact live incarnation | native-number substitution; AC5 with reused native number (approved owner, integration unknown) |
-| Authentication / runtime + IPC | existing authenticated role link → admitted identity | stale/unbound sender; AC5 old-role negative control (unchanged mechanism) |
-| Authorization / receive policy + guard | admitted principal/channel → operation or typed denial | renderer gains app authority; AC5 denied-operation oracle (no grant change) |
+| Registry / Core, #449/#450 | admitted requests and UI facts → identities, transitions, ordered replies | second close/identity owner; inspect owning transition and AC-5 (fact: gh531 owns it) |
+| GTK adapter / keld-wv | Copy commands/native signals → handles and Copy observations | off-thread access, false state or premature drop; AC-2 through AC-4 (fact: existing UI seam) |
+| Boot / Core + gh446 | validated boot, installed services, genuine Init → raw Ready | duplicate initial window or early recovery; AC-1, AC-7 and AC-8 (Linux runtime unknown) |
+| Identity / Core registry | Host-minted WindowRef → exact live incarnation | native-number substitution; AC-5 with reused native number (approved owner, integration unknown) |
+| Authentication / runtime + IPC | existing authenticated role link → admitted identity | stale/unbound sender; AC-5 old-role negative control (unchanged mechanism) |
+| Authorization / receive policy + guard | admitted principal/channel → operation or typed denial | renderer gains app authority; AC-5 denied-operation oracle (no grant change) |
 | OS containment / existing runtime profile | supervised child → existing OS boundary | unsupported containment claim; existing Linux profile receipts only, no claim added here |
-| Lifecycle/revocation / registry + runtime | accepted close, role loss, terminal end → tombstone/release or approved adoption | stale callback or authority survives; AC4/7/8 |
+| Lifecycle/revocation / registry + runtime | accepted close, role loss, terminal end → tombstone/release or approved adoption | stale callback or authority survives; AC-4, AC-7 and AC-8 |
 | Evidence / test owner | versioned source and raw native observations → scoped receipt | source/mock substituted for native execution; distinct §7 cells and mutation records |
 
 Independence edges: boot depends on installed registry/services, not on a created
@@ -174,7 +266,7 @@ Subscribe/replay barrier remain gh446/#449's; no Linux readiness boolean in Type
 Reuse the shared first-milestone deadline/error/terminal owner for failed or absent
 Init and event-channel loss. Loop return before Init is a typed startup failure,
 not successful empty boot. Do not import AppKit custody objects or assume the macOS
-pre-Init implementation proves GTK termination. AC7 must prove the Linux fail-closed
+pre-Init implementation proves GTK termination. AC-7 must prove the Linux fail-closed
 path, including a blocked UI thread, before platform enablement. Recovery/adoption
 cannot be omitted as a shortcut: the integrated Linux role owner must satisfy the
 approved gh531/gh446 rules or schema-2 enablement remains blocked.
@@ -295,24 +387,38 @@ spec amendments and public status updates belong to their owners at integration.
 Must not touch in this specification PR: production code, manifests/lockfiles, active
 macOS specs, wire/schema generators, identity/guard policy, CI or agent instructions.
 
-## 6. Tasks (each ≈ one PR; ordered; no placeholders — vertical slices only)
+## 6. Tasks
 
-- [x] T1, #1125: owner approval recorded above after independent lifecycle/API and
+### T-1: Record the owner approval
+
+- **Blocked by:** none
+
+- [x] T-1, #1125: owner approval recorded above after independent lifecycle/API and
   authority/dependency review; exact technical content hash and §10 decisions bound.
-- [ ] T2, #1125 implementation claim: after shared #446/#449/#450 dependencies, one
+
+### T-2: Implement the Linux window slice
+
+- **Blocked by:** B-1
+
+- [ ] T-2, #1125 implementation claim: after shared #446/#449/#450 dependencies, one
   Linux boot-to-Create/state/close vertical slice, regression/conformance first,
   together with the shared-owner platform amendments. No enabled half-adapter.
-- [ ] T3, Linux proof owner under #1124: execute the pinned native X11 and Wayland
-  cells and negative controls at T2's exact head; publish scoped conformance and
+
+### T-3: Verify the Linux window slice
+
+- **Blocked by:** T-2
+
+- [ ] T-3, Linux proof owner under #1124: execute the pinned native X11 and Wayland
+  cells and negative controls at T-2's exact head; publish scoped conformance and
   dependency/OS receipts before advancing any MVP qualification.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-AC1/2/3/4/7/8 use isolated real Linux host subprocesses. Reuse the no-flag lifecycle
+AC-1, AC-2, AC-3, AC-4, AC-7 and AC-8 use isolated real Linux host subprocesses. Reuse the no-flag lifecycle
 and KEL-132 native observation harnesses; extend their independent native census,
-widget-destruction, document-continuity and child-reap oracles. AC3 starts with the
-current immediate-close failure. AC5 uses real authenticated links plus forged/retired
-requests; AC6 reuses the shared Bun/window conformance and frame counter. Every NC
+widget-destruction, document-continuity and child-reap oracles. AC-3 starts with the
+current immediate-close failure. AC-5 uses real authenticated links plus forged/retired
+requests; AC-6 reuses the shared Bun/window conformance and frame counter. Every NC
 names one removed/reversed transition and retains failing output plus restored pass.
 
 Use condition-driven acknowledgements, isolated display/resources and bounded kill
@@ -341,12 +447,19 @@ Architecture 01 §5 startup, first-paint and retained-memory budgets may move. R
 not first paint. This specification claims no improvement; implementing evidence must
 separate native census, work, queues/copies, clocks, statistic and attributed artifact.
 
-## 10. Open questions
+## 10. Open questions, blockers & unknowns
 
 None for the current design decisions. The owner approved extending the shared
 schema-2/registry contract to Linux with the same recovery/replay rules, safe existing
 GTK access and the reviewed direct GTK 0.18.2 edge, and documented Wayland zero global
-coordinates with separate native qualification. T2 remains blocked until the shared
+coordinates with separate native qualification. T-2 remains blocked until the shared
 implementation dependencies and their ownership handoffs exist. Those are code and
 acceptance prerequisites, not another request for the same design approval.
 No macOS approval, spec-only merge, or X11 pass supplies a Linux native pass.
+
+### B-1: Shared implementation handoffs
+
+- **Status:** open
+- **Owner:** Shared implementation owners for #446, #449 and #450.
+- **Impact:** The Linux implementation claim cannot start.
+- **Check:** The shared implementations are accepted and their owners supply the documented handoffs.
