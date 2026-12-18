@@ -1393,6 +1393,7 @@ case "$(uname -s)" in
     *) python_command=python3 ;;
 esac
 "$python_command" -B "$repo_root/tools/test_ci_local.py" InputContractTests ProductionConsumerTests RouterFailureBoundaryTests SelectionTests TempRepositoryMaintenanceTests FmtIncludedBashCompatibilityTests
+"$python_command" -B "$repo_root/tools/test_ci_impact.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_receipt.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_run.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_execute.py"

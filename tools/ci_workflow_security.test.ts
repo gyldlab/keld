@@ -3929,3 +3929,27 @@ test("Windows Nextest action and Unix combined action have exact complementary r
     expect(() => check(f), mutation).toThrow();
   }
 });
+
+test("Mac GUI restores the check cache without a writer", () => {
+  const f = fixture();
+  expect(b3CacheStep(f, "macos-gui").with).toEqual({
+    "shared-key": "check",
+    "save-if": "false",
+  });
+  expect(() => check(f)).not.toThrow();
+  for (const field of ["save-if", "shared-key"]) {
+    const changed = fixture();
+    (b3CacheStep(changed, "macos-gui").with as Step)[field] = "true";
+    expect(() => check(changed)).toThrow("read-only check cache");
+  }
+});
+
+test("PR impact identity and test focus cannot be supplied by a caller", () => {
+  const name = fixture();
+  (name as unknown as Step)["run-name"] =
+    "${{ github.event.pull_request.title }}";
+  expect(() => check(name)).toThrow("impact identity");
+  const f = fixture();
+  (step(f, "check", "test").env as Step).KELD_CI_FOCUS = "echo";
+  expect(() => check(f)).toThrow("reviewed native environment");
+});
