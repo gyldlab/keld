@@ -1,0 +1,12 @@
+{
+  "schema": "keld.private-t3-advisory-lock/v1",
+  "enabled": false,
+  "harness_repository": null,
+  "pr": null,
+  "base": null,
+  "head": null,
+  "preview": null,
+  "tree": null,
+  "preimage": null,
+  "postimage": null
+}

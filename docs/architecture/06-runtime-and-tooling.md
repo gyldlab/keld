@@ -49,17 +49,27 @@ a matching compiler/host pair from an integrated revision.
   send `Ready` again and continue echo/lifecycle dispatch. Status-zero
   self-termination remains terminal; a status-zero exit after an accepted
   correlated Quit is host-authorized and is not added to that ledger. Shipping
-  `keld dev` now compiles the same
-  owner-private stage, launches that host with no Keld argument, directly
-  forwards its stdout/stderr, places it in a process group separate from the
-  terminal-facing CLI, and retains only the host process handle plus the write
-  end of a private stdin-v1 liveness pipe. The host makes its reader
+  `keld dev` stages the app and launches that host with no Keld argument in
+  a separate process group. The host inherits the CLI's stdout and stderr
+  (`crates/keld-cli/src/dev.rs`: `run_dev_host`). On macOS, the guardian
+  forwards captured Bun output at shutdown, not as a live stream. If
+  supervision returns no report, forwarding is skipped. If cleanup alone
+  fails, the guardian forwards the captured output before returning the error
+  (`crates/keld-host/src/main.rs`: `run_supervised_guardian`). The CLI retains
+  the host process handle and the write end of a private stdin-v1 liveness
+  pipe. The host makes its reader
   non-inheritable before guardian/Bun spawn. CLI death yields EOF and enters
   the host's existing accepted-shutdown attribution, quiesce, link-close,
-  guardian-reap and UI-exit tail without a fabricated lifecycle reply. The
-  dev-leased host removes its own validated `.keld/dev/<nonce>` root on every
-  ordered return, including CLI loss; an uncatchable host `SIGKILL` can retain
-  that owner-private stage for a future bounded GC policy.
+  guardian-reap and UI-exit tail without a fabricated lifecycle reply.
+  On ordinary return the host attempts cleanup of its validated
+  `.keld/dev/<nonce>` unless it retains main custody. The guardian also
+  attempts cleanup after supervision unless the facade host owns that stage
+  (`crates/keld-host/src/main.rs`: `main`, `run_supervised_guardian`;
+  `crates/keld-core/src/app_session.rs`: `KELD_HOST_OWNS_FACADE_STAGE_CLEANUP`).
+  The [CLI lease-loss test](../../crates/keld-host/tests/no_flag/macos/dev_lifecycle.rs)
+  checks the stage count. The [host `SIGKILL` test](../../crates/keld-host/tests/no_flag/macos/support/recovery_cycle.rs)
+  checks process-group cleanup, not stage deletion. Stage retention after
+  host `SIGKILL` is therefore an open test question (KEL-96).
 - **Windows no-flag primary (KEL-96/T4 Windows slice):** `keld dev` creates a
   fresh protected-current-user stage and an unnamed, non-inheritable,
   kill-on-close outer attempt Job, then launches `keld-host.exe` with no Keld
@@ -364,7 +374,7 @@ roles follow only after those slices and their shipping integration gates.
 | Verb | Contract |
 |---|---|
 | `keld create` / `create-keld` | templates: vanilla-ts, react, vue, svelte, solid, electron-migration; first window < 60 s from cold |
-| `keld dev` | **Today:** on macOS, Windows, and Linux compiles an owner-private stage and launches its no-flag host; the CLI owns logs, the host handle and a liveness writer but no window, app link, token or Bun supervisor. Linux also stages the strict-role launcher and removes the exact nonce after normal, lease-loss, or observed abnormal host exit. **Destination:** also starts the app's own dev server (delegation, Deno lesson D4) and adds the dev permission recorder, hot-restart on change via Bun watch, and devtools policy. |
+| `keld dev` | **Today:** on macOS, Windows, and Linux compiles an owner-private stage and launches its no-flag host; the CLI passes through host output and holds the host handle and liveness writer, but owns no window, app link, token or Bun supervisor. On Windows it also owns the outer attempt Job, startup directory pins and cleanup release (§1; `crates/keld-cli/src/dev.rs`: `finish_windows_dev_host`, `WindowsStageCleanupSentinel::wait`; `crates/keld-cli/src/boot.rs`: `DevBootStage`). Linux also stages the strict-role launcher and removes the exact nonce after normal, lease-loss, or observed abnormal host exit. **Destination:** also starts the app's own dev server (delegation, Deno lesson D4) and adds the dev permission recorder, hot-restart on change via Bun watch, and devtools policy. |
 | `keld build` | app bundle via the app's bundler → `keld-pack` → signed installers + update artifacts; `--frozen-permissions` gate |
 | `keld migrate` | Electron analyzer + config generator + compat report (see 04-electron-compat) |
 | `keld doctor` | env checks, native-module DB scan, permission diffs, web-baseline scan (`--web-compat`), Linux GPU matrix probe |
@@ -1484,6 +1494,8 @@ attempt. Delta never changes provenance, journal, health, trust-floor, LKG or ro
 - Unified logs: host (tracing, JSON), app process (stdout), renderer (console capture)
   interleaved in one stream with principal tags; `keld dev --inspect-ipc` is **planned**
   (decoded kipc JSON dump). Today the flag is `KELD-CLI-044` (not live).
-- DevTools: system engines expose what they have (CDP on WebView2, Safari inspector on
-  macOS, WebKitGTK inspector); `keld dev` prints exact attach instructions per OS —
-  no pretending parity exists where it doesn't.
+- **DevTools target:** print engine-specific attach instructions (CDP on
+  WebView2, Safari inspector on macOS, WebKitGTK inspector). These are not
+  part of today's `keld dev` output; `--devtools` is rejected
+  (`crates/keld-cli/src/dev.rs`: `run_dev_host`;
+  `crates/keld-cli/src/flags.rs`: `dev_watch_and_inspect_are_044`).

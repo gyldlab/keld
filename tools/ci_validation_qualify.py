@@ -385,7 +385,7 @@ def _compiler_input_mapping(compiler_inputs, field):
     return value
 
 
-def observation(root: Path, directory: Path):
+def observation(root: Path, directory: Path, *, bind_invocation: bool = False):
     receipt_bytes = (directory / "receipt.json").read_bytes()
     receipt = outcomes._inventory_json(receipt_bytes)
     invocation = receipt["invocation"]
@@ -466,10 +466,18 @@ def observation(root: Path, directory: Path):
                     raw["rust-suites"][key]["binary-name"]):
                 raise ValueError("compiler input suite identity disagrees")
             build_inputs.validated_direct_inputs(row)
-    return {"receipt": verified, "candidate": identity, "scope": scope, "context": context,
-            "inventory": package_inventory, "suites": raw["rust-suites"],
-            "inventory_document": raw,
-            "compiler_inputs": compiler_inputs}
+    result = {"receipt": verified, "candidate": identity, "scope": scope, "context": context,
+              "inventory": package_inventory, "suites": raw["rust-suites"],
+              "inventory_document": raw, "compiler_inputs": compiler_inputs}
+    if bind_invocation:
+        standalone = (directory / "invocation.json").read_bytes()
+        if "".join(native.json_record_chunks(verified["invocation"])).encode("utf-8") != standalone:
+            raise ValueError("standalone invocation differs from canonical receipt invocation")
+        result["evidence_sha256"] = {
+            "receipt": details["receipt_sha256"],
+            "invocation": hashlib.sha256(standalone).hexdigest(),
+        }
+    return result
 
 
 def suite_identity(suite):
@@ -478,7 +486,11 @@ def suite_identity(suite):
 
 
 def target_parity(root: Path, full_dir: Path, target_dir: Path):
-    full, target = observation(root, full_dir), observation(root, target_dir)
+    return target_parity_observations(observation(root, full_dir), observation(root, target_dir))
+
+
+def target_parity_observations(full, target):
+    """Compare the exact in-memory observations from successful stock verification."""
     fscope, tscope = full["scope"], target["scope"]
     if fscope["target"]["kind"] != "all" or tscope["target"]["kind"] == "all":
         raise ValueError("expected full-package and specific-target observations")

@@ -166,6 +166,42 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(reads, [receipt_path])
         self.assertEqual(result["receipt"], expected_receipt)
 
+    def test_bound_stock_observations_use_verified_receipt_and_standalone_bytes(self):
+        full, target = self.bundle("full-bound"), self.bundle("target-bound", lib=True)
+        baseline = qualify.target_parity(self.root, full, target)
+        evidence = {}
+        for directory in (full, target):
+            receipt = directory / "receipt.json"
+            # A valid noncanonical receipt distinguishes exact bytes from re-serialization.
+            receipt.write_bytes(receipt.read_bytes() + b" ")
+            invocation = directory / "invocation.json"
+            native.write_json(invocation, qualify.read_json(receipt)["invocation"])
+            evidence[directory] = {"receipt": native.digest(receipt), "invocation": native.digest(invocation)}
+        original = Path.read_bytes
+        reads = []
+
+        def counted(path):
+            if path.name in ("receipt.json", "invocation.json"):
+                reads.append(path)
+            return original(path)
+
+        with mock.patch.object(Path, "read_bytes", counted):
+            full_observed, target_observed = (qualify.observation(self.root, d, bind_invocation=True)
+                                               for d in (full, target))
+            compared = qualify.target_parity_observations(full_observed, target_observed)
+        self.assertEqual(reads, [directory / name for directory in (full, target)
+                                 for name in ("receipt.json", "invocation.json")])
+        self.assertEqual(full_observed["evidence_sha256"], evidence[full])
+        self.assertEqual(target_observed["evidence_sha256"], evidence[target])
+        self.assertEqual(compared, baseline)
+        invocation = target / "invocation.json"
+        invocation.write_bytes(invocation.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "standalone invocation differs"):
+            qualify.observation(self.root, target, bind_invocation=True)
+        invocation.unlink()
+        with self.assertRaises(FileNotFoundError):
+            qualify.observation(self.root, target, bind_invocation=True)
+
     @staticmethod
     def archive_fixture(directory, receipt):
         # Fixture bytes exercise the receipt contract, not native archive creation.
