@@ -728,14 +728,24 @@ def logged_execution(text):
             raise ValueError("invalid focused job")
         seen = set()
         for row in targets:
-            key = (row["package"], row["target"]["kind"], row["target"]["name"])
-            result = row["outcomes"]
-            if (key in seen or key[0] not in names or result["complete"] is not True
+            package, target, result = row["package"], row["target"], row["outcomes"]
+            suite = package if target["kind"] == "lib" else package + "::" + target["name"]
+            if (suite in seen or package not in names or result["complete"] is not True
                     or result["schema"] != outcomes.SCHEMA or not result["passed"]
-                    or result["native_exit_code"] != 0 or result["undiscovered_suites"]):
+                    or result["scope"] != "one-nextest-invocation"
+                    or type(result["native_exit_code"]) is not int or result["native_exit_code"] != 0
+                    or result["undiscovered_suites"]
+                    or check_normalized_dispositions(row["inventory"], result) != {suite}
+                    or any(not isinstance(row.get(key), str) or not re.fullmatch("[0-9a-f]{64}", row[key])
+                           for key in ("inventory_sha256", "junit_sha256"))):
                 raise ValueError("invalid focused target")
-            check_normalized_dispositions(row["inventory"], result)
-            seen.add(key)
+            args = row.get("command")
+            cases = [case["test_name"] for case in result["passed"]] if result["filtered"] else None
+            if (not isinstance(args, list) or len(args) < 8 or not isinstance(args[6], str)
+                    or not args[6].startswith("keld-ci:") or not args[6].endswith("/reporting.toml")
+                    or args != executor.focused_args(package, target, args[6], cases)):
+                raise ValueError("invalid focused command")
+            seen.add(suite)
         return {"schema": FOCUSED_SCHEMA, "job": job, "origin_authenticated": False,
                 "required_check_authority": False, "reuse": {"admissible": False}}
     if (names != selected
