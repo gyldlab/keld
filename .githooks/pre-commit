@@ -7,7 +7,8 @@ cd "$root"
 
 js_types=(':(glob)**/*.js' ':(glob)**/*.jsx' ':(glob)**/*.mjs' ':(glob)**/*.cjs'
           ':(glob)**/*.ts' ':(glob)**/*.tsx' ':(glob)**/*.mts' ':(glob)**/*.cts')
-type_inputs=(':(glob)packages/@keld/**/*.ts' ':(glob)packages/@keld/**/tsconfig*.json'
+type_inputs=(':(glob)packages/@keld/**/*.ts' ':(glob)packages/@keld/**/*.tsx'
+             ':(glob)packages/@keld/**/*.mts' ':(glob)packages/@keld/**/*.cts' ':(glob)packages/@keld/**/tsconfig*.json'
              ':(glob)packages/@keld/**/package.json' ':(glob)packages/@keld/**/bun.lock'
              ':(glob)crates/keld-cli/templates/hello/**/*.ts')
 # Treat renames as a removal and an addition, so removed imports also get checked.
@@ -18,7 +19,7 @@ git diff --cached --no-renames --no-ext-diff --quiet -- "${type_inputs[@]}" || {
     check_types=true
 }
 if [[ "$check_types" == false ]] &&
-    git diff --cached --no-renames --no-ext-diff --diff-filter=ACM --quiet -- "${js_types[@]}"; then
+    git diff --cached --no-renames --no-ext-diff --diff-filter=ACMT --quiet -- "${js_types[@]}"; then
     exit 0
 fi
 bun="$(command -v bun || true)"
@@ -39,12 +40,20 @@ trap 'rm -rf -- "$scratch"' EXIT
 unset BUN_OPTIONS
 : > "$scratch/empty"
 mkdir "$scratch/source"
-git diff --cached --no-renames --no-ext-diff --diff-filter=ACM --name-only -z -- \
+git diff --cached --no-renames --no-ext-diff --diff-filter=ACMT --name-only -z -- \
     "${js_types[@]}" > "$scratch/changed"
 files=()
 while IFS= read -r -d '' path; do
-    mkdir -p -- "$scratch/source/$(dirname -- "$path")"
-    git cat-file blob ":$path" > "$scratch/source/$path"
+    record="$(git ls-files --stage -- ":(literal)$path")"
+    read -r mode oid stage _ <<< "$record"
+    if [[ "$stage" != 0 || ( "$mode" != 100644 && "$mode" != 100755 ) ]]; then
+        printf 'keld pre-commit: unsupported staged JS/TS entry: %s\n' "$path" >&2
+        exit 1
+    fi
+    if [[ "$path" == */* ]]; then
+        mkdir -p -- "$scratch/source/${path%/*}"
+    fi
+    git cat-file blob "$oid" > "$scratch/source/$path"
     files+=("./$path")
 done < "$scratch/changed"
 
