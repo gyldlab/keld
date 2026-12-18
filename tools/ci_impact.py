@@ -227,8 +227,8 @@ def run(root, env):
                                          cwd=root, stdout=subprocess.PIPE)
             if filtered.returncode:
                 return native.process_status(filtered.returncode)
-            raw, projected = outcomes.inventory_details(filtered.stdout)
-            if ({case["test_name"] for case in projected["selected"]} != selected
+            raw, inventory = outcomes.inventory_details(filtered.stdout)
+            if ({case["test_name"] for case in inventory["selected"]} != selected
                     or target_digest(raw, spec, platform, version) != spec["inventory"][platform]):
                 raise ValueError("Nextest filter does not match the reviewed inventory")
         before = inputs.observe(root, listing.stdout, tracked=tracked)
@@ -242,10 +242,10 @@ def run(root, env):
             raise ValueError("test inputs or checkout changed during execution")
         reports.append({"package": spec["package"], "target": target, "command": args,
                         "inventory_sha256": target_digest(raw, spec, platform, version),
-                        "junit_sha256": native.digest(junit), "outcomes": verified})
+                        "junit_sha256": native.digest(junit), "inventory": inventory, "outcomes": verified})
     if not reports or set(inputs.tracked_names(root)) != tracked or hosted.route(root, env) != record:
         raise ValueError("incomplete or changed focused test run")
-    report = {**record, "schema": "keld.focused-tests/v1", "targets": reports}
+    report = {**record, "schema": hosted.FOCUSED_SCHEMA, "targets": reports}
     hosted.emit("job", platform, report)
     native.write_json(work / "execution.json", report)
     return 0
