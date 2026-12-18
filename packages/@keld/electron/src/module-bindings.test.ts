@@ -8,8 +8,8 @@
  * (an isolated temp file, `file://` specifier), so the oracle is Bun's own ESM linker: a
  * missing export is `SyntaxError: Export named '<name>' not found in module '…'.`, exit 1
  * (Bun 1.4.4, measured 2026-10-31); the deliberately unexported `MenuItem` proves it live.
- * `ipcMain`, the twelfth name of that statement, is the GH-466 registration slice's export
- * (PR #1365, spec D5) and has no case here.
+ * The twelve-name fixture includes GH-466's `ipcMain` registration binding; it does
+ * not run draw.io or exercise message delivery.
  *
  * The remaining cases hold the spec's other criteria
  * (`docs/specs/gh565-link-time-electron-bindings/contract.md` §3): default-export parity, zero
@@ -56,12 +56,6 @@ const DRAWIO_IMPORT = [
   "BrowserWindow",
 ] as const;
 
-/**
- * The eleven names of that statement this facade exports. `ipcMain` is the GH-466
- * registration slice's (PR #1365; decision recorded on gyldlab/keld#466, 2026-10-31); the
- * PR that lands second restores the full twelve-name case.
- */
-const LINKED_HERE = DRAWIO_IMPORT.filter((name) => name !== "ipcMain");
 const IS_MACOS = process.platform === "darwin";
 const IS_LINUX = process.platform === "linux";
 const IS_WINDOWS = process.platform === "win32";
@@ -402,8 +396,8 @@ describe("link (electron-main-bindings-v1 cells)", () => {
     });
   }
 
-  test("the eleven names of draw.io's import statement (electron.js:5-6) that this facade exports link in one module graph; ipcMain is PR #1365's", () => {
-    const result = linkProbe(LINKED_HERE);
+  test("all twelve names in draw.io's import statement (electron.js:5-6) link in one module graph", () => {
+    const result = linkProbe(DRAWIO_IMPORT);
     expect(result.stderr).toBe("");
     expect(result.code).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual([
@@ -413,6 +407,7 @@ describe("link (electron-main-bindings-v1 cells)", () => {
       "object",
       "object",
       "function",
+      "object",
       "object",
       "object",
       "object",
@@ -430,8 +425,8 @@ describe("link (electron-main-bindings-v1 cells)", () => {
     expect(member(electron.default, "MenuItem")).toBeUndefined();
   });
 
-  test("the default export carries every binding draw.io imports that this facade exports, including app and BrowserWindow", () => {
-    for (const name of LINKED_HERE) {
+  test("the default export carries all twelve bindings in draw.io's import statement", () => {
+    for (const name of DRAWIO_IMPORT) {
       const named = member(electron, name);
       expect(named).toBeDefined();
       expect(member(electron.default, name)).toBe(named);

@@ -12,12 +12,13 @@
  * GH-565: nine further bindings draw.io's main imports by name link here
  * (`./unsupported-bindings.ts`); each of their members refuses with
  * `KELD-COMPAT-013` naming its owning issue until that slice lands. `ipcMain`
- * arrives with the GH-466 registration slice (PR #1365). Evaluating this module
- * sends no kipc frame.
+ * provides GH-466 local registration only, without message delivery. Evaluating
+ * this module sends no kipc frame.
  */
 
 import { app } from "./app";
 import { BrowserWindow } from "./browser-window";
+import { ipcMain } from "./ipc-main";
 import {
   ClipboardItem,
   Menu,
@@ -50,6 +51,7 @@ export {
   Menu,
   clipboard,
   dialog,
+  ipcMain,
   nativeImage,
   nativeTheme,
   screen,
@@ -64,6 +66,14 @@ export type {
   WebContentsEventMap,
   WebPreferences,
 } from "./browser-window";
+export type {
+  IpcMain,
+  IpcMainEvent,
+  IpcMainInvokeEvent,
+  IpcMainInvokeHandler,
+  IpcMainListener,
+  WebFrameMain,
+} from "./ipc-main";
 export { isCallError, type KeldCallError } from "./link";
 export {
   UNSUPPORTED_MEMBER_CODE,
@@ -80,6 +90,7 @@ const electron = {
   Menu,
   clipboard,
   dialog,
+  ipcMain,
   nativeImage,
   nativeTheme,
   screen,

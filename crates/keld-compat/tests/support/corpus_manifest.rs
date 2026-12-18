@@ -355,16 +355,23 @@ pub const MAIN_BINDINGS_V1: Registration = Registration {
     }],
 };
 
-/// Main-process IPC listener absence baseline (GH-464; implementation GH-466).
+/// Main-process `ipcMain` cells (GH-464 baseline; GH-466 registration slice). Registration
+/// cells pass; delivery cells stay red for GH-466 (listeners) and GH-547 (invoke).
 pub const IPC_V1: Registration = Registration {
     corpus_id: "electron-ipc-v1",
     fixture_dir: "fixtures/ipc-corpus",
     shape: Shape::V1,
     platforms: &[Platform::Macos],
-    targets: &[TestTarget {
-        path: "packages/@keld/electron/src/ipc.test.ts",
-        runner: Runner::Bun,
-    }],
+    targets: &[
+        TestTarget {
+            path: "packages/@keld/electron/src/ipc.test.ts",
+            runner: Runner::Bun,
+        },
+        TestTarget {
+            path: "packages/@keld/electron/src/ipc-main.test.ts",
+            runner: Runner::Bun,
+        },
+    ],
 };
 
 /// Every committed corpus. A consumer appends one entry (gh566 §4.4).
