@@ -333,12 +333,16 @@ class NativeValidationFixture(unittest.TestCase):
         # An unknown full inventory widens to all active cases. The reader
         # is a separate binary and must also have a real passing outcome.
         self.assertEqual([t["outcomes"]["counts"]["passed"] for t in report["targets"]], [6, 1])
-        for fault in ("duplicate", "exit", "scope", "command", "digest"):
+        for fault in ("duplicate", "lib_name", "missing_name", "exit", "scope", "command", "digest"):
             with self.subTest(fault=fault):
                 changed = copy.deepcopy(report)
                 row = changed["targets"][0]
                 if fault == "duplicate":
                     changed["targets"].append(dict(row, target={"kind":"test", "name":"never_ran"}))
+                elif fault == "lib_name":
+                    row["target"]["name"] = "never_ran"
+                elif fault == "missing_name":
+                    del row["target"]["name"]
                 elif fault == "exit":
                     row["outcomes"]["native_exit_code"] = False
                 elif fault == "scope":
