@@ -707,11 +707,18 @@ revision, and `just competitors-sync` for the pinned local competitor trees.
 `just research-push` applies only to the nested research repository; never stage that
 repository from the Keld root.
 
-After reviewing their bytes, `just hooks-install` copies notification-only hooks into
-the clone's Git common directory and sets its local `core.hooksPath`. Checkout and
-merge do not run incoming repository code. The hooks print the explicit sync commands;
-Git does not enable them on clone. Rerun installation only when intending to trust
-updated hook bytes.
+After reviewing their bytes, run `just hooks-install` to copy the hooks into the
+clone's Git common directory. Git does not enable them on clone. Rerun installation
+only when intending to trust updated hook bytes. Checkout and merge hooks only print
+sync instructions. They do not run code from the checked-out branch.
+
+The installed hook uses the reviewed copy of `bunfig.toml`, not your worktree
+copy. It checks staged JS/TS for lint and formatting errors. Changes to
+a TypeScript package or its shared inputs also run the three package type checks on
+staged source. The hook never stages or changes source files. Use the pinned Bun
+and install package dependencies with the staged manifest and frozen lockfile before
+committing package changes. The hook does not install dependencies or replace CI.
+Run `just js-lint-check` for a full local lint pass. `just js-fmt-check` also runs it.
 
 ### Agent session hooks
 
