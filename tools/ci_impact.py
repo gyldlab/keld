@@ -6,8 +6,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import urllib.request
-from http.client import HTTPException
 
 import ci_inputs
 
@@ -18,8 +16,9 @@ def git(root, *args):
 
 def github(url):
     # Public metadata only. No token, PR-supplied endpoint, logs or cache payload.
-    with urllib.request.urlopen(url, timeout=5) as stream:
-        return json.loads(stream.read(1024 * 1024))
+    return json.loads(subprocess.check_output(
+        ["curl", "-q", "--fail", "--silent", "--show-error", "--max-time", "5",
+         "--max-filesize", "1048576", url]))
 
 
 def previous(root, event, repo, base, source, get=github):
@@ -45,6 +44,14 @@ def previous(root, event, repo, base, source, get=github):
             or len(run["pull_requests"]) != 1 or run["pull_requests"][0]["number"] != event["number"]
             or run["pull_requests"][0]["base"]["ref"] != "main"):
         return None
+    # Workflow success alone need not imply a required job ran.
+    jobs = get(f"{api}/actions/runs/{run['id']}/jobs?per_page=100")
+    required = [job for job in jobs["jobs"] if job["name"] == "CI required"]
+    if (jobs["total_count"] != len(jobs["jobs"]) or len(required) != 1
+            or required[0]["head_sha"] != before or required[0]["run_id"] != run["id"]
+            or required[0]["run_attempt"] != 1 or required[0]["status"] != "completed"
+            or required[0]["conclusion"] != "success"):
+        return None
     # Previous merge refs are replaced on synchronize. Reproduce the tree
     # locally and compare it to the actual GitHub commit before using it.
     old = get(f"{api}/git/commits/{match[1]}")
@@ -60,13 +67,25 @@ def changed(root, base, tip):
     return git(root, "diff", "--no-renames", "--name-only", "-z", base, tip, "--").split("\0")[:-1]
 
 
+def targets(policy):
+    # Only reviewed standalone Cargo tests have no second binary owner.
+    # Run the whole integration binary, including newly discovered cases.
+    owners = dict(policy.get("test_targets", {}))
+    for package, names in policy.get("integration_tests", {}).items():
+        for name in names:
+            owners[f"{package}-{name}"] = {
+                "path": f"crates/{package}/tests/{name}.rs", "package": package,
+                "target": {"kind": "test", "name": name}, "whole": True}
+    return owners
+
+
 def focus(root, paths):
-    owners = ci_inputs.load(root).get("test_targets", {})
+    owners = targets(ci_inputs.load(root))
     by_path = {value["path"]: name for name, value in owners.items()}
     if not paths or not all(path in by_path for path in paths):
         return ""
     names = {by_path[path] for path in paths}
-    if any(not re.fullmatch("[a-z0-9-]+", name) for name in names):
+    if any(not re.fullmatch("[a-z0-9_-]+", name) for name in names):
         raise ValueError("invalid test group identity")
     return " ".join(sorted(names))
 
@@ -75,15 +94,32 @@ def supported(root, base, tip):
     # Only existing source and prose edits may build on a previous green run.
     # Configuration, policies, new/deleted files and reader changes stay fresh.
     paths = changed(root, base, tip)
-    if not paths or any(not re.fullmatch(
+    if not paths or len(paths) > 200 or any(not re.fullmatch(
             r"(?:crates/[^/]+/(?:src|tests)/.+\.rs|packages/[^/]+/[^/]+/src/.+\.tsx?|docs/.+\.md|README\.md)",
             path) for path in paths):
         return False
     for revision in (base, tip):
-        rows = git(root, "ls-tree", "-z", revision, "--", *paths).split("\0")[:-1]
+        rows = git(root, "--literal-pathspecs", "ls-tree", "-z", revision, "--", *paths).split("\0")[:-1]
         if len(rows) != len(paths) or not all(row.startswith("100644 blob ") for row in rows):
             return False
     return not ci_inputs.classify(root, paths, base=base)["input_all"]
+
+
+def independent(root, base, earlier, head):
+    if not changed(root, earlier, head):
+        return True
+    prior_sources = [path for path in changed(root, base, earlier) if not path.endswith(".md")]
+    if not prior_sources:
+        return True
+    if not focus(root, prior_sources):
+        return False
+    # Ownership applies to the reviewed code. Changing a test vector or
+    # deadline in place preserves it; new expressions can add arbitrary reads.
+    # Retain punctuation, identifiers, paths and line boundaries verbatim.
+    def shape(revision, path):
+        text = git(root, "show", f"{revision}:{path}")
+        return re.sub(r"(?<![\w./])(?:0x[0-9a-fA-F_]+|[0-9][0-9_]*)(?![\w./])", "#", text)
+    return all(shape(base, path) == shape(earlier, path) for path in prior_sources)
 
 
 def plan(root, base, head, source, env, get=github):
@@ -95,13 +131,17 @@ def plan(root, base, head, source, env, get=github):
         try:
             event = json.loads(Path(event_path).read_bytes())
             prior = previous(root, event, env["GITHUB_REPOSITORY"], base, source, get)
-            if prior and supported(root, base, prior[0]):
+            # An earlier edit can introduce a new consumer of today's input.
+            # Unreviewed executable changes remain in scope even after success.
+            if prior and supported(root, base, prior[0]) and independent(root, base, prior[0], head):
                 reference = prior[0]
                 print(f"CI impact: using verified run {prior[1]}, tree {reference}", file=sys.stderr)
-        except (OSError, ValueError, TypeError, KeyError, HTTPException, subprocess.CalledProcessError) as exc:
+        except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as exc:
             print(f"CI impact: prior proof unavailable ({type(exc).__name__}), checking PR", file=sys.stderr)
     paths = changed(root, reference, head)
     scope = focus(root, paths)
+    if scope and not focus(root, changed(root, base, head)):
+        scope = ""
     if scope:
         # Only the registry and ordinary crate owners are represented below.
         edges = ci_inputs.classify(root, paths, base=reference)
@@ -132,7 +172,9 @@ def selection(raw, inventory, spec, platform, version):
     digest = target_digest(raw, spec, platform, version)
     active = {case["test_name"] for case in inventory["selected"]}
     ignored = {case["test_name"] for case in inventory["ignored"]}
-    required = set(spec.get("macos_cases", spec["cases"]) if platform == "macos-latest" else spec["cases"])
+    required = set(spec.get("cases", active))
+    if platform == "macos-latest" and "macos_cases" in spec:
+        required = set(spec["macos_cases"])
     if (not required or not required <= active or not set(spec.get("ignored", [])) <= ignored
             or inventory["filtered"] or inventory["undiscovered_suites"]):
         raise ValueError("required native test missing, filtered or unexpectedly ignored")
@@ -151,7 +193,8 @@ def run(root, env):
     record = hosted.route(root, env)
     platform = record["platform"]
     policy = ci_inputs.load(root)
-    owners = [policy["test_targets"][name] for name in env["KELD_CI_FOCUS"].split()]
+    approved = targets(policy)
+    owners = [approved[name] for name in env["KELD_CI_FOCUS"].split()]
     readers = policy["registry_tests"]
     if not owners or not readers or {row["package"] for row in owners + readers} != set(record["packages"]):
         raise ValueError("test owners disagree with selected packages")
@@ -160,6 +203,7 @@ def run(root, env):
         raise ValueError("unexpected Nextest version")
     tracked = set(inputs.tracked_names(root))
     work = native.allocate_output(root, Path(env["RUNNER_TEMP"]) / ("keld-focus-" + os.urandom(16).hex()))
+    reports = []
     for index, spec in enumerate(owners + readers):
         if "inventory" in spec and platform not in spec["inventory"]:
             continue
@@ -196,8 +240,14 @@ def run(root, env):
         if (before != inputs.observe(root, listing.stdout, tracked=tracked)
                 or hosted.route(root, env) != record):
             raise ValueError("test inputs or checkout changed during execution")
-        native.write_json(directory / "receipt.json", {"candidate": record["candidate"],
-                          "origin": record["origin"], "command": args, "outcomes": verified})
+        reports.append({"package": spec["package"], "target": target, "command": args,
+                        "inventory_sha256": target_digest(raw, spec, platform, version),
+                        "junit_sha256": native.digest(junit), "outcomes": verified})
+    if not reports or set(inputs.tracked_names(root)) != tracked or hosted.route(root, env) != record:
+        raise ValueError("incomplete or changed focused test run")
+    report = {**record, "schema": "keld.focused-tests/v1", "targets": reports}
+    hosted.emit("job", platform, report)
+    native.write_json(work / "execution.json", report)
     return 0
 
 

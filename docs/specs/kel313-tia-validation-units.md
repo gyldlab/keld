@@ -1,4 +1,4 @@
-# Spec: Change-based CI and fresh package results
+# Spec: Incremental CI for tested pull requests
 
 - Status: implementing
 - Tracker: KEL-313
@@ -10,7 +10,8 @@
 
 Run fresh checks for the changes a pull request introduces into its base.
 Use one package selection for each tested merge. Keep security checks and native test evidence.
-Per-case selection, historical result reuse and advisory comparisons are out of scope.
+Reuse a verified successful comparison when independent changes permit it.
+Select exact cases only for reviewed test inputs. Keep build caches separate from pass evidence.
 
 ## 2. Spec refs
 
@@ -69,6 +70,36 @@ The [CI playbook](../../.agents/ci.md) owns required checks.
   - **At-risk precondition:** Only the updater helper changes.
   - **Expected RED:** The package assertion detects an unrelated Host selection.
 
+### AC-7: Require compatible completed evidence for reuse
+
+- **Given:** A successful first attempt on the previous source of the same PR.
+- **When:** The verified merge base stays unchanged and the earlier edits preserve input ownership.
+- **Then:** Build and test the delta against the verified tree. Keep full PR policy and security coverage.
+- **Negative control:**
+  - **Single fault:** The required aggregate job was skipped.
+  - **At-risk precondition:** The provider reports overall success.
+  - **Expected RED:** The two-commit test detects a missing first target.
+
+### AC-10: Preserve focused execution evidence
+
+- **Given:** A change to a reviewed test file.
+- **When:** Native discovery confirms its target and case inventory.
+- **Then:** Run its selected cases and all registered reader tests. Verify the exact JUnit outcomes.
+- **Negative control:**
+  - **Single fault:** Fail the selected test.
+  - **At-risk precondition:** The reader still passes.
+  - **Expected RED:** The workflow must return the failing status and publish no success.
+
+### AC-11: Restore shared dependency builds
+
+- **Given:** A macOS GUI shard.
+- **When:** The runner restores Rust dependencies.
+- **Then:** Use the native check key and prohibit writes from shards.
+- **Negative control:**
+  - **Single fault:** Enable saving in a GUI job.
+  - **At-risk precondition:** The key still matches.
+  - **Expected RED:** Workflow security rejects the changed cache writer.
+
 ## 4. Design
 
 No boundary change.
@@ -93,7 +124,29 @@ Keep all native platforms for source changes. Preserve separate documentation ru
 
 Use the selected packages for fresh Nextest runs. Verify discovered cases against their actual results.
 Keep the independent macOS GUI inventory and required aggregate.
-Do not use a second planner, a cached verdict or a repeated target run for admission.
+The input registry lists the reviewed Core, Update, Runtime and IPC tests and standalone Cargo integration binaries.
+A PR with other edits keeps package coverage. A test-only edit does not change a library consumed by other crates.
+Keep the CLI source scanners. Missing required cases fail. Inventory drift runs the whole affected target.
+Use native Nextest discovery to check the exact filter before execution. Emit verified outcomes in the job log.
+
+### D-4: Reuse is an explicit admission state
+
+On synchronize, query the public GitHub API for the previous source. Require one successful first attempt and a successful CI required job.
+Bind the repository, workflow, PR and previous merge. Reproduce the previous merge tree from its ordered parents.
+The current base must equal the previous base. The event must identify a same-repository PR against main.
+Keep push, fork, ambiguous history and failed comparisons on fresh PR or push coverage.
+Shared inputs and changes to the workflow or policy cannot narrow their own run.
+
+Reuse identical trees or earlier prose changes. For changed programs, accept earlier reviewed test data edits only.
+The initial data rule compares the earlier file with the base, permitting in-place numeric changes.
+A new expression can introduce a dependency. Leave earlier unqualified source edits in scope.
+The router retains security and policy lanes from the complete PR.
+Build caches never provide a verdict. The three Mac shards read the protected check cache without writing.
+
+GitHub references for the run identity and results, retrieved 2026-12-19:
+[Workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax),
+[workflow runs](https://docs.github.com/en/rest/actions/workflow-runs) and
+[workflow jobs](https://docs.github.com/en/rest/actions/workflow-jobs).
 
 ## 5. Boundaries
 
@@ -107,7 +160,11 @@ Keep direct workspace commands available. Unknown inputs must retain broad cover
 - **Blocked by:** none
 
 Verify AC-1, AC-3, AC-4, AC-5 and AC-9. Retire the experimental planner, comparison jobs and reuse commands.
-The earlier per-case rollout tasks remain historical at the pin.
+### T-6: Verify incremental execution
+
+- **Blocked by:** T-5
+
+Verify AC-7, AC-10 and AC-11. Compare a successful follow-up with failed and cancelled controls.
 
 ## 7. Test plan & evidence
 
@@ -128,3 +185,4 @@ No product runtime changes. Compare selected jobs and commands separately from e
 ### U-1: Native evidence coverage
 
 UNKNOWN: Hosted results for the revised workflow on all three operating systems.
+Require a reviewed base containing the workflow before relying on prior successes. Confirm a cache restore and the selected targets on hosted runners.
