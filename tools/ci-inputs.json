@@ -635,5 +635,130 @@
       "docs/specs/kel53-full-package-activation.md"
     ]
   },
-  "rust_package_documentation_contract": "Each listed document is read only as text by its package's own #[cfg(test)] code (keld-update: include_str! in src/records/tests.rs), so no reverse dependent compiles or reads it. A diff whose only matching paths are these documents selects that package without Cargo reverse dependents (#624); any other input of the same package keeps the expansion."
+  "rust_package_documentation_contract": "Each listed document is read only as text by its package's own #[cfg(test)] code (keld-update: include_str! in src/records/tests.rs), so no reverse dependent compiles or reads it. A diff whose only matching paths are these documents selects that package without Cargo reverse dependents (#624); any other input of the same package keeps the expansion.",
+  "test_targets": {
+    "core": {
+      "path": "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs",
+      "package": "keld-core",
+      "target": {
+        "kind": "lib",
+        "name": "keld_core"
+      },
+      "inventory": {
+        "ubuntu-latest": "a543d1ec9758d8649bef440409bbaeabaac619a795157b7503db47d563696591",
+        "windows-latest": "7a354876b53eb6df007c04c90c9ac7cb61e25471a2d3b4df0db8e4e655ad5df6",
+        "macos-latest": "13aaba5f49171cb694f69da56b7157fa8bbf5e9f60643188b2fa05190a180b3a"
+      },
+      "cases": [
+        "app_session::tests::handover_quit_deadline::a_natural_last_window_close_does_not_start_the_handover_deadline",
+        "app_session::tests::handover_quit_deadline::a_quit_admitted_inside_d_keeps_its_claim_through_its_fs_drain",
+        "app_session::tests::handover_quit_deadline::a_quit_inside_d_claims_the_session_and_is_answered",
+        "app_session::tests::handover_quit_deadline::a_quit_retired_during_its_fs_drain_no_longer_holds_the_deadline",
+        "app_session::tests::handover_quit_deadline::a_quit_that_fails_in_its_fs_drain_past_d_lets_the_deadline_claim",
+        "app_session::tests::handover_quit_deadline::an_admitted_quit_holds_an_expired_deadline_until_it_is_released",
+        "app_session::tests::keld_core_source_holds_no_authenticode_ffi"
+      ],
+      "macos_cases": [
+        "app_session::tests::keld_core_source_holds_no_authenticode_ffi"
+      ]
+    },
+    "update": {
+      "path": "crates/keld-update/src/windows_extraction/lpac_probe.rs",
+      "package": "keld-update",
+      "target": {
+        "kind": "lib",
+        "name": "keld_update"
+      },
+      "inventory": {
+        "windows-latest": "d16a187217834347ec7a5a6d00be3455cbc9577a52d4d556c2031b3f4a07d6ac"
+      },
+      "ignored": [
+        "windows_baseline::tests::role::real_lpac_cannot_mutate_committed_baseline",
+        "windows_extraction::tests::lpac_stage_mutation_child"
+      ],
+      "cases": [
+        "windows_baseline::tests::per_user::real_lpac_role_cannot_mutate_per_user_baseline_or_updater_state",
+        "windows_extraction::tests::real_lpac_role_cannot_mutate_released_protected_stage"
+      ]
+    },
+    "runtime": {
+      "path": "crates/keld-runtime/tests/macos_host_death_guardian/witness.rs",
+      "package": "keld-runtime",
+      "target": {
+        "kind": "test",
+        "name": "macos_host_death_guardian"
+      },
+      "inventory": {
+        "macos-latest": "e93f94f9d25932f5df2e31d0a6e5cf77d0d58b63f90fe45094914f7316722f84"
+      },
+      "cases": [
+        "app_link_eof_witness_detects_a_leaked_server_descriptor",
+        "guardian_death_is_fatal_to_the_live_host_and_leaves_no_group",
+        "guardian_reaps_the_enrolled_group_after_host_sigkill_and_allows_relaunch",
+        "macos_host_death_guardian_role",
+        "witness::tests::already_queued_eof_peer_cannot_bypass_expired_accept_deadline",
+        "witness::tests::fragmented_eof_witness_cannot_renew_original_deadline",
+        "witness::tests::native_eof_witness_requires_exact_utf8_newline_and_bounded_length",
+        "witness::tests::nonblocking_eof_witness_waits_for_observed_eof_and_preserves_release",
+        "witness::tests::oversized_unterminated_eof_witness_is_rejected_before_peer_closes",
+        "witness::tests::timely_native_accept_cannot_cross_original_deadline_before_storage"
+      ]
+    },
+    "echo": {
+      "path": "crates/keld-ipc/tests/echo_unicode.rs",
+      "package": "keld-ipc",
+      "target": {
+        "kind": "test",
+        "name": "echo_unicode"
+      },
+      "cases": [
+        "echo_preserves_unicode_scalars_and_exact_postcard_bytes",
+        "echo_rejects_non_scalar_and_malformed_utf8"
+      ]
+    }
+  },
+  "registry_tests": [
+    {
+      "package": "keld-cli",
+      "whole": true,
+      "target": {
+        "kind": "test",
+        "name": "error_registry"
+      },
+      "inventory": {
+        "ubuntu-latest": "9b560f1ad682104b37c039203d2f057cb819b5bfddc1177370d2db8b00f3a531",
+        "macos-latest": "5ec5721f78624fa092207eec6ce3803494e6add2ec6ee0a585a3b77cb53be3ae",
+        "windows-latest": "0caad6cff44c6272d920ee910eb10cbb438961bb363e0bb2c315be0c34c57f7a"
+      },
+      "cases": [
+        "api_emitter_is_scanned_without_a_rust_shadow",
+        "electron_emitter_is_scanned_without_a_rust_shadow",
+        "scanned_source_codes_match_registry"
+      ]
+    },
+    {
+      "package": "keld-cli",
+      "whole": true,
+      "target": {
+        "kind": "test",
+        "name": "channel_table_scan"
+      },
+      "inventory": {
+        "ubuntu-latest": "fc3d5829fcc35987dc72243300fa65f64b8c8d03bf4709ef8e063f012740639b",
+        "macos-latest": "aaade64979f15dc02743e529c6e956bf666a2e5893572ca0aa3c3c9a8c3c97e8",
+        "windows-latest": "4679f43dfefe08f4937200623d6ab37e8d960776d2d89ff3f3347e0d10c44e5e"
+      },
+      "cases": [
+        "production_rust_has_no_hand_written_channel_id_outside_the_table",
+        "scan_input_is_crate_sources_and_fuzz_targets_never_tests_directories",
+        "named_criterion_six_controls_fail_on_real_sources",
+        "live_test_only_literals_are_real_matches_and_stay_excluded",
+        "scanned_capability_names_are_read_from_keld_guard_exports",
+        "production_rust_has_no_capability_literal_outside_keld_guard",
+        "criterion_fifteen_controls_fail_on_real_sources",
+        "only_the_table_constructs_channel_entries",
+        "bridge_admitted_id_is_never_a_positional_literal"
+      ]
+    }
+  ]
 }
