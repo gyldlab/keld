@@ -2,13 +2,14 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::process::Command;
 
 use keld_core::{
     DEFAULT_ENTRY, DEFAULT_RENDERER, initial_window_from_config_ts, read_config_entry,
     read_config_renderer,
 };
+use keld_runtime::primary::strip_verbatim_prefix;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -120,26 +121,9 @@ pub fn renderer_path_problem(renderer: &str) -> Option<&'static str> {
     }
 }
 
-/// Strips a Windows verbatim prefix so displayed paths match `current_dir`.
-///
-/// `fs::canonicalize` on Windows yields `\\?\C:\...` (and `\\?\UNC\server\share`
-/// for UNC). MCP may pass that as `project_root`; CLI `doctor --json` from cwd
+/// MCP may pass a verbatim `project_root` (`\\?\C:\...`); CLI `doctor --json` from cwd
 /// does not. Doctor JSON is a human/`current_dir` path (`C:\...`), not the NT
 /// namespace prefix.
-#[must_use]
-fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    let Some(s) = path.to_str() else {
-        return path.to_path_buf();
-    };
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        path.to_path_buf()
-    }
-}
-
 #[must_use]
 fn display_project_path(path: &Path) -> String {
     strip_verbatim_prefix(path).display().to_string()
@@ -227,8 +211,7 @@ fn check_project_layout(project_root: Option<&Path>) -> Check {
     // Match the boot compiler's entry resolver, not a hard-coded template
     // location. Real facade apps often have no src/main.ts or index.html.
     let entry = read_config_entry(root).unwrap_or_else(|| DEFAULT_ENTRY.to_owned());
-    let portable_entry = crate::boot::validate_relative("entry", &entry).is_ok();
-    let has_main = portable_entry && root.join(&entry).is_file();
+    let has_main = renderer_path_problem(&entry).is_none() && root.join(&entry).is_file();
     let shown = display_project_path(root);
     if has_config && has_main {
         Check {
@@ -238,12 +221,7 @@ fn check_project_layout(project_root: Option<&Path>) -> Check {
             error: None,
         }
     } else {
-        let fix = if portable_entry {
-            format!("missing keld.config.ts or {entry} — run `keld create <name>` first")
-        } else {
-            "Set entry in keld.config.ts to a portable project-relative path such as src/main.ts."
-                .to_owned()
-        };
+        let fix = format!("missing keld.config.ts or {entry} — run `keld create <name>` first");
         Check {
             label: "project",
             ok: false,
@@ -308,14 +286,14 @@ fn check_renderer(root: &Path) -> Check {
         }
     }
     let renderer = read_config_renderer(root).unwrap_or_else(|| DEFAULT_RENDERER.to_owned());
-    let rel = renderer.as_str();
-    let reason = if crate::boot::validate_relative("renderer", rel).is_err() {
-        Some(renderer_path_problem(rel).unwrap_or("path is not portable and project-relative"))
-    } else if !root.join(rel).is_file() {
-        Some("file is missing")
-    } else {
-        None
-    };
+    let rel = renderer.trim();
+    let reason = renderer_path_problem(&renderer).or_else(|| {
+        if root.join(rel).is_file() {
+            None
+        } else {
+            Some("file is missing")
+        }
+    });
     if let Some(reason) = reason {
         let path = Path::new(rel);
         Check {
@@ -599,25 +577,6 @@ mod tests {
     }
 
     #[test]
-    fn project_layout_uses_default_entry_but_rejects_dot_prefixed_entry() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let config = dir.path().join("keld.config.ts");
-        fs::create_dir(dir.path().join("src")).expect("src");
-        fs::write(dir.path().join("src/main.ts"), "export {};\n").expect("entry");
-        fs::write(&config, "export default {} as const;\n").expect("default config");
-        assert!(project_check(Some(dir.path())).ok);
-
-        fs::write(
-            &config,
-            "export default {\n  entry: \"./src/main.ts\",\n} as const;\n",
-        )
-        .expect("invalid configured entry");
-        let project = project_check(Some(dir.path()));
-        assert!(!project.ok, "{project:?}");
-        assert!(project.detail.contains("portable project-relative path"));
-    }
-
-    #[test]
     fn renderer_follows_config_path_and_rejects_traversal() {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(
@@ -665,37 +624,10 @@ mod tests {
         );
     }
 
+    /// The prefix rules themselves are tested beside their owner, keld-runtime
+    /// `strip_verbatim_prefix`; this cell pins doctor's display of a verbatim root.
     #[test]
-    fn renderer_check_rejects_boot_invalid_dot_component() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        fs::write(dir.path().join("index.html"), "<!DOCTYPE html>\n").expect("renderer");
-        fs::write(
-            dir.path().join("keld.config.ts"),
-            "export default {\n  renderer: \"./index.html\",\n} as const;\n",
-        )
-        .expect("config");
-
-        let renderer = renderer_check(dir.path());
-        assert!(!renderer.ok, "{renderer:?}");
-        assert!(renderer.detail.contains("portable and project-relative"));
-        assert_eq!(
-            renderer.error.as_ref().map(|e| e.code.as_str()),
-            Some(RENDERER_LOAD_CODE)
-        );
-    }
-
-    #[test]
-    fn strip_verbatim_prefix_disk_and_unc() {
-        assert_eq!(
-            strip_verbatim_prefix(Path::new(r"\\?\C:\foo")),
-            PathBuf::from(r"C:\foo")
-        );
-        assert_eq!(
-            strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share")),
-            PathBuf::from(r"\\server\share")
-        );
-        let ordinary = Path::new("/var/tmp/app");
-        assert_eq!(strip_verbatim_prefix(ordinary), ordinary);
+    fn display_project_path_drops_the_verbatim_prefix() {
         assert_eq!(
             display_project_path(Path::new(r"\\?\C:\Users\runneradmin\app")),
             r"C:\Users\runneradmin\app"

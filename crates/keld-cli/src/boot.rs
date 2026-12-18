@@ -5,7 +5,9 @@ use std::fs;
 use std::fs::{File, OpenOptions};
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path, PathBuf};
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use sha2::{Digest, Sha256};
@@ -377,9 +379,9 @@ where
         .unwrap_or_else(|| keld_core::DEFAULT_ENTRY.to_owned());
     let facade = keld_core::initial_window_from_config_ts(&config)
         .map_err(|source| BootCompileError::new("project config", source.to_string()))?;
-    // macOS owns the initial facade implementation; Linux and Windows must
-    // refuse an unsupported declaration before staging a bootable descriptor.
-    #[cfg(not(target_os = "macos"))]
+    // Linux must refuse an unsupported declaration before staging a bootable
+    // descriptor. Windows stages it: its host owns the boot admission (GH-1188 D2).
+    #[cfg(target_os = "linux")]
     if facade {
         return Err(BootCompileError::new(
             "project config",
@@ -742,8 +744,8 @@ fn create_launch_root(dev_root: &Path) -> Result<PathBuf, BootCompileError> {
     ))
 }
 
-/// Shared lexical path check for boot staging and Doctor's configured entry.
-pub(crate) fn validate_relative(kind: &'static str, value: &str) -> Result<(), BootCompileError> {
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn validate_relative(kind: &'static str, value: &str) -> Result<(), BootCompileError> {
     if value.is_empty()
         || value.contains('\\')
         || value.contains(':')

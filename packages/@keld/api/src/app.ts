@@ -59,7 +59,7 @@ let nextListenerId = 1;
 const lastWindowClosedListeners = stateMap<number, () => void>();
 const windowFactListeners = new Set<(fact: WindowEvent) => void>();
 const deliveredWindowCloses = new WindowCloseReceipts();
-const readyWindowCatchUps = new Map<() => void, symbol>();
+const readyWindowCatchUps = new Set<() => void>();
 
 function onWindowFact(fact: WindowEvent): void {
   deliveredWindowCloses.observe(fact);
@@ -102,19 +102,14 @@ function onHostReady(): void {
     readyWaiters = [];
     for (const waiter of waiters) waiter.resolve();
     // Late Electron imports get a one-shot authenticated mirror catch-up.
-    for (const [catchUp, owner] of [...readyWindowCatchUps]) {
-      setImmediate(() => safelyCatchUpWindow(catchUp, owner));
+    for (const catchUp of [...readyWindowCatchUps]) {
+      setImmediate(() => safelyCatchUpWindow(catchUp));
     }
   });
 }
 
-function safelyCatchUpWindow(catchUp: () => void, owner: symbol): void {
-  if (
-    !hostReady ||
-    linkDead !== undefined ||
-    readyWindowCatchUps.get(catchUp) !== owner
-  )
-    return;
+function safelyCatchUpWindow(catchUp: () => void): void {
+  if (!hostReady || linkDead !== undefined) return;
   try {
     catchUp();
   } catch (error) {
@@ -285,21 +280,13 @@ export function onWindowFactApplied(
   onReadyCatchUp?: () => void,
 ): Unsubscribe {
   windowFactListeners.add(listener);
-  const catchUpOwner = onReadyCatchUp
-    ? (readyWindowCatchUps.get(onReadyCatchUp) ?? Symbol())
-    : undefined;
-  if (onReadyCatchUp && catchUpOwner !== undefined) {
-    readyWindowCatchUps.set(onReadyCatchUp, catchUpOwner);
-    if (hostReady)
-      setImmediate(() => safelyCatchUpWindow(onReadyCatchUp, catchUpOwner));
+  if (onReadyCatchUp) {
+    readyWindowCatchUps.add(onReadyCatchUp);
+    if (hostReady) setImmediate(() => safelyCatchUpWindow(onReadyCatchUp));
   }
   return () => {
     windowFactListeners.delete(listener);
-    if (
-      onReadyCatchUp &&
-      readyWindowCatchUps.get(onReadyCatchUp) === catchUpOwner
-    )
-      readyWindowCatchUps.delete(onReadyCatchUp);
+    if (onReadyCatchUp) readyWindowCatchUps.delete(onReadyCatchUp);
   };
 }
 

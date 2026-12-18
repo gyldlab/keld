@@ -50,9 +50,8 @@ function ignoreIfUnawaited(promise: Promise<unknown>): void {
 }
 
 function observeReady(): Promise<void> {
-  // Suppressing a late ready event does not settle the pending API promise.
-  if (readyObservation) return readyObservation;
   if (readyEventEmitted) return Promise.resolve();
+  if (readyObservation) return readyObservation;
   // The API has already consumed the one-shot Host Ready when it is true
   // here. An observer installed later cannot retroactively emit Electron
   // `ready`, even though whenReady() must remain fulfilled.
