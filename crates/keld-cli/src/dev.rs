@@ -1016,8 +1016,14 @@ mod tests {
     fn finds_config_from_nested_dir() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().join("app");
-        fs::create_dir_all(root.join("src")).expect("src");
-        fs::write(root.join("keld.config.ts"), "export default {}\n").expect("config");
+        #[cfg(windows)]
+        crate::boot::create_owned_windows_project_fixture(&root)
+            .expect("current-user-owned project fixture");
+        #[cfg(not(windows))]
+        {
+            fs::create_dir_all(root.join("src")).expect("src");
+            fs::write(root.join("keld.config.ts"), "export default {}\n").expect("config");
+        }
         assert_eq!(
             find_project_root(&root.join("src"))
                 .expect("owned project discovery")
