@@ -324,7 +324,10 @@ class NativeValidationFixture(unittest.TestCase):
                "GITHUB_SHA": self.command("git", "rev-parse", "HEAD").stdout.strip(),
                "GITHUB_OUTPUT": str(directory / "outputs")}
         result = self.command(*command, extra=env)
-        report = hosted.decode_records(result.stdout)[("job", platform)]
+        decoded = hosted.logged_execution(result.stdout)
+        self.assertFalse(decoded["origin_authenticated"])
+        self.assertFalse(decoded["reuse"]["admissible"])
+        report = decoded["job"]
         self.assertEqual(report["schema"], "keld.focused-tests/v1")
         # An unknown full inventory widens to all active cases. The reader
         # is a separate binary and must also have a real passing outcome.
