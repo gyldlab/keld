@@ -1,4 +1,4 @@
-"""Consumer input contract shared by the CI router and validation planner.
+"""Consumer input contract for local and hosted CI.
 
 tools/ci-inputs.json owns the reviewed consumer scopes: which changed inputs select
 which gates, and which reader sources implement each consumer. The contract is
@@ -17,7 +17,6 @@ from pathlib import Path
 import subprocess
 import sys
 
-import ci_validation_plan
 from ci_validation_receipt import unique_json_members
 
 SCHEMA = "keld.ci-inputs/v2"
@@ -60,7 +59,8 @@ def ignored_reader_inputs(root: Path) -> list[str]:
 
 def tree_paths(root: Path, revision: str) -> set[str]:
     """Every path tracked at `revision`; the comparison side of membership changes."""
-    data = ci_validation_plan._git(root, "ls-tree", "-r", "-z", "--name-only", revision)
+    data = subprocess.check_output(
+        ["git", "--no-replace-objects", "ls-tree", "-r", "-z", "--name-only", revision], cwd=root)
     return {item.decode("utf-8", "strict") for item in data.split(b"\0") if item}
 
 
@@ -73,36 +73,8 @@ def require_observable_index(root: Path) -> None:
             raise ValueError("candidate index uses assume-unchanged or skip-worktree flags")
 
 
-class CommittedInputs:
-    """Immutable Git inputs for one plan; never cache live checkout observations."""
-
-    def __init__(self, root: Path):
-        self.root = root
-        self._trees = {}
-        self._registries = {}
-
-    def tree(self, revision: str) -> dict:
-        if revision not in self._trees:
-            self._trees[revision] = ci_validation_plan._tree(self.root, revision)
-        return self._trees[revision]
-
-    def registry(self, revision: str) -> dict:
-        if revision not in self._registries:
-            self._registries[revision] = load(self.root, revision=revision, _committed=self)
-        return self._registries[revision]
-
-
-def load(root: Path, *, revision: str | None = None, _committed: CommittedInputs | None = None) -> dict:
-    """Load the ordinary contract, or its exact committed revision for planning."""
-    path = "tools/ci-inputs.json"
-    if revision is None:
-        raw = (root / path).read_text(encoding="utf-8")
-    else:
-        revision = ci_validation_plan._revision(root, revision)
-        tree = _committed.tree(revision) if _committed is not None else ci_validation_plan._tree(root, revision)
-        if not ci_validation_plan._regular(tree, path):
-            raise ValueError("committed consumer input contract must be a regular file")
-        raw = ci_validation_plan._git(root, "cat-file", "blob", tree[path][2]).decode("utf-8")
+def load(root: Path) -> dict:
+    raw = (root / "tools/ci-inputs.json").read_text(encoding="utf-8")
     data = json.loads(raw, object_pairs_hook=unique_json_members)
     if isinstance(data, dict) and data.get("schema") == "keld.ci-inputs/v1":
         raise ValueError(
@@ -129,7 +101,6 @@ def load(root: Path, *, revision: str | None = None, _committed: CommittedInputs
         if retired:
             raise ValueError(f"rust_source_census still records {', '.join(retired)}; CI-INPUTS-V1-RETIRED: "
                              "membership is compared against the base tree, delete the entry (GH-1275)")
-    ci_validation_plan.validate_contract(data)
     return data
 
 
@@ -140,19 +111,19 @@ def patterns_list(value, label: str, *, allow_empty: bool) -> list[str]:
     return value
 
 
-def documentation_only(changed: list[str], other: list[str], documentation: list[str]) -> bool:
-    """True when this edge matched only reviewed documentation reads.
+def only_matches(changed: list[str], other: list[str], inputs: list[str]) -> bool:
+    """True when this edge matched only the specified reads.
 
-    A path that also matches a non-documentation input or reader pattern is
-    never documentation-only, so a real source or build input keeps the
+    A path that also matches another input or reader pattern is
+    never exclusive, so a real source or build input keeps the
     caller's reverse-dependent expansion.
     """
-    return (any(matches(path, documentation) for path in changed)
+    return (any(matches(path, inputs) for path in changed)
             and not any(matches(path, other) for path in changed))
 
 
 def membership_changed(root: Path, changed: list[str], patterns: list[str], base: str | None,
-                       census: list[str], committed: CommittedInputs | None = None) -> bool:
+                       census: list[str]) -> bool:
     """A changed path under the census patterns that the comparison base did not track.
 
     With a base revision (the router's range and worktree modes) the base tree is the
@@ -167,10 +138,6 @@ def membership_changed(root: Path, changed: list[str], patterns: list[str], base
     if not candidates:
         return False
     if base:
-        if committed is not None:
-            tree = committed.tree(base)
-            # tree_paths excludes directory nodes but includes Git links.
-            return any(path not in tree or tree[path][1] == "tree" for path in candidates)
         before = tree_paths(root, base)
         return any(path not in before for path in candidates)
     try:
@@ -194,8 +161,7 @@ def changed_reader_sets(contract: dict, changed: list[str]) -> list[str]:
 
 
 def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_only=False,
-             base: str | None = None, revision: str | None = None,
-             _committed: CommittedInputs | None = None) -> dict[str, bool]:
+             base: str | None = None) -> dict[str, bool]:
     selected = {"local_" + gate: True for gate in MANDATORY}
     selected.update({"input_rust": False, "input_ts": False, "input_all": False,
                      "input_router": False, "local_default": True})
@@ -203,13 +169,10 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
     # only widen a selection, never turn on narrowing.
     narrowing: dict[str, bool] = {}
     try:
-        if revision is not None and _committed is not None:
-            contract = _committed.registry(revision)
-        else:
-            contract = load(root) if revision is None else load(root, revision=revision)
+        contract = load(root)
         census = files(root)
         rust_census = contract.get("rust_source_census")
-        if rust_census and membership_changed(root, changed, rust_census["patterns"], base, census, _committed):
+        if rust_census and membership_changed(root, changed, rust_census["patterns"], base, census):
             # A new crate source can be a new cross-tree reader with no edge
             # registered yet. Its package or platform exclusions are not proven.
             selected["input_all"] = True
@@ -236,14 +199,16 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
                 selected["input_all"] = True
             documentation = patterns_list(consumer.get("documentation_inputs", []),
                                           "consumer documentation inputs", allow_empty=True)
+            tests = patterns_list(consumer.get("test_inputs", []), "test inputs", allow_empty=True)
             other = consumer["inputs"] + reader_set["patterns"]
-            relevant = uncertain or drift or any(matches(path, other + documentation) for path in changed)
+            relevant = uncertain or drift or any(matches(path, other + documentation + tests) for path in changed)
             for output in outputs:
                 selected[output] = selected.get(output, False) or relevant
             if "input_registry" in outputs:
                 # `other` contains the reader patterns, so a reader change in the
-                # diff is never documentation-only.
-                narrowing["documentation_only_registry"] = documentation_only(changed, other, documentation)
+                # diff is never exclusive.
+                narrowing["documentation_only_registry"] = only_matches(changed, other + tests, documentation)
+                narrowing["test_only_registry"] = only_matches(changed, other, tests)
         package_inputs = contract.get("rust_package_inputs", {})
         package_documentation = contract.get("rust_package_documentation_inputs", {})
         if not isinstance(package_inputs, dict) or not isinstance(package_documentation, dict):
@@ -259,7 +224,7 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
                                           allow_empty=package not in package_documentation)
             relevant = any(matches(path, inputs + documentation) for path in changed)
             selected["input_package_" + package] = relevant
-            narrowing["documentation_only_package_" + package] = documentation_only(
+            narrowing["documentation_only_package_" + package] = only_matches(
                 changed, inputs, documentation)
             if relevant:
                 selected["input_rust"] = True

@@ -24,7 +24,6 @@ import xml.etree.ElementTree as ET
 
 import ci_validation_build_inputs as build_inputs
 import ci_validation_execute as executor
-import ci_validation_plan as planner
 import ci_validation_receipt as outcomes
 import ci_validation_run as native
 
@@ -67,7 +66,7 @@ def selected_packages(lists, native_os):
     for key in ("KELD_CI_PACKAGES", "KELD_CI_UBUNTU_PACKAGES"):
         names = lists[key]
         if (not isinstance(names, list)
-                or any(not isinstance(n, str) or not planner.IDENTIFIER.fullmatch(n) for n in names)
+                or any(not isinstance(n, str) or not executor.IDENTIFIER.fullmatch(n) for n in names)
                 or len(names) != len(set(names))):
             raise ValueError("invalid existing package handoff")
     if not set(lists["KELD_CI_UBUNTU_PACKAGES"]).issubset(lists["KELD_CI_PACKAGES"]):
@@ -163,11 +162,52 @@ def package_commands(package, native_os, config):
     return listed, run
 
 
+def dependency_key(root):
+    try:
+        graph = native.capture(root, ["cargo", "tree", "--locked", "-p", "keld-ipc", "--offline",
+                                      "--target", "aarch64-apple-darwin", "--edges", "normal,build,dev",
+                                      "--prefix", "depth", "--format", "{p}|{f}"])
+    except (OSError, subprocess.CalledProcessError, UnicodeError):
+        return None
+    if not graph.startswith("0keld-ipc v") or "\n1" not in graph:
+        return None
+    return native.json_record_digest(graph)
+
+
 def ipc_dependencies(root, package, platform_name):
     if (package, platform_name) == ("keld-ipc", "macos-latest"):
-        from ci_validation_local_reuse import dependency_key
         return dependency_key(root)
     return None
+
+
+def hosted_decision(record: dict, package: str, inspected: dict) -> dict:
+    """Partition a validated Nextest inventory before the hosted runner starts.
+
+    The current hosted route supplies no authenticated prior execution. Keep
+    every active case fresh. Ignored cases and separately routed GUI suites
+    must never be counted as either passed or reused here.
+    """
+    if (package not in record["packages"] or record["platform"] not in executor.NATIVE_PLATFORMS.values()
+            or record["candidate"]["dirty"] is not False
+            or record["required_check_authority"] is not False
+            or record["reuse"].get("admissible") is not False):
+        raise ValueError("unsupported hosted decision context")
+    fresh, ignored = inspected["selected"], inspected["ignored"]
+    identities = {(row["binary_id"], row["test_name"]) for row in fresh + ignored}
+    if (inspected["filtered"] or len(identities) != len(fresh) + len(ignored)
+            or len(identities) != inspected["discovered_count"]):
+        raise ValueError("hosted inventory is filtered, overlapping or incomplete")
+    deferred = inspected["undiscovered_suites"]
+    if deferred and (package != "keld-host" or record["platform"] != "macos-latest"
+                     or len(deferred) != 1):
+        raise ValueError("unexpected deferred hosted suite")
+    # The adapter validates the exact omitted binary against native metadata.
+    return {"schema": "keld.hosted-case-decision/v1", "candidate": record["candidate"],
+            "platform": record["platform"], "architecture": record["architecture"],
+            "origin": record["origin"], "package": package,
+            "fresh": fresh, "fresh_reason": "no-authenticated-prior-execution",
+            "reused": [], "ignored": ignored, "deferred_suites": deferred,
+            "required_check_authority": False}
 
 
 def prepare(root, directory, environment, package):
@@ -194,8 +234,6 @@ def prepare(root, directory, environment, package):
     dependencies = ipc_dependencies(root, package, record["platform"])
     if dependencies:
         invocation["ipc_dependency_sha256"] = dependencies
-        invocation["adapter_sha256"]["ci_validation_local_reuse.py"] = native.digest(
-            Path(__file__).with_name("ci_validation_local_reuse.py"))
     native.write_json(dest / "invocation.json", invocation)
     started = time.monotonic()
     with (dest / "inventory.json").open("xb") as stream:
@@ -204,12 +242,12 @@ def prepare(root, directory, environment, package):
     if result.returncode:
         return native.preserve_native_failure(dest, "discovery", result.returncode)
     inventory = (dest / "inventory.json").read_bytes()
-    spec = executor.ordinary_invocation(package, record["platform"], hosted_ordinary=True)
+    spec = executor.ordinary_invocation(package, record["platform"])
     raw, inspected = outcomes.inventory_details(inventory)
     actual = executor._package_inventory(raw, inspected, spec["omitted_binary"])
     if set(actual) - {package}:
         raise ValueError("native discovery returned an unexpected package")
-    native.write_json(dest / "decision.json", planner.hosted_decision(record, package, inspected))
+    native.write_json(dest / "decision.json", hosted_decision(record, package, inspected))
     native.write_json(dest / "build-inputs.json",
                       build_inputs._observe_validated(root, raw, inspected, tracked=tracked))
     checked_route(root, directory, environment)
@@ -283,12 +321,12 @@ def complete(root, directory, environment, package):
     before = outcomes._inventory_json(snapshots["build-inputs.json"])
     junit = (dest / "junit.xml").read_bytes()
     raw, normalized, verified = outcomes.reconcile_details(inventory, junit, 0, allow_empty=True)
-    spec = executor.ordinary_invocation(package, record["platform"], hosted_ordinary=True)
+    spec = executor.ordinary_invocation(package, record["platform"])
     if set(executor._package_inventory(raw, normalized, spec["omitted_binary"])) - {package}:
         raise ValueError("native outcomes returned an unexpected package")
     # The decision and its recorded digest are mutable during the native run.
     # Recompute from the reconciled inventory, then require actual case identities.
-    decision = planner.hosted_decision(record, package, normalized)
+    decision = hosted_decision(record, package, normalized)
     if (native.json_record_digest(decision) != prepared["artifacts"]["decision.json"]
             or decision["fresh"] != verified["passed"]
             or decision["ignored"] != verified["ignored"]
@@ -373,7 +411,7 @@ def finish(root, directory, environment):
     package_records = []
     for package in record["packages"]:
         dest = directory / package
-        spec = executor.ordinary_invocation(package, record["platform"], hosted_ordinary=True)
+        spec = executor.ordinary_invocation(package, record["platform"])
         receipt, inventory, details = executor.completed_details(
             dest, record["candidate"], allow_empty=True, omitted_binary=spec["omitted_binary"])
         if set(inventory) - {package}:
@@ -565,7 +603,7 @@ def check_ordinary_package(package, job, invocation, inventory, compiler_suites,
     # Ordinary hosted discovery permits only the existing macOS keld-host
     # split, where Nextest reports no cases for the separately run GUI binary.
     omitted = executor.ordinary_invocation(
-        package, job["platform"], hosted_ordinary=True)["omitted_binary"]
+        package, job["platform"])["omitted_binary"]
     expected_skipped = [] if omitted is None else [(*omitted, "test")]
     actual_skipped = [
         (compiler_suites[row["binary_id"]]["package"],
@@ -678,7 +716,7 @@ def logged_execution(text):
             or job["required_check_authority"] is not False):
         raise ValueError("unsupported hosted job observation")
     names = job["packages"]
-    if platform_name not in planner.PLATFORMS:
+    if platform_name not in executor.NATIVE_PLATFORMS.values():
         raise ValueError("unsupported recorded native platform")
     selected = selected_packages(job["existing_route"], platform_name)
     if (names != selected
