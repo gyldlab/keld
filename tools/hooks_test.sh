@@ -133,3 +133,43 @@ git -C "$fixture" add "name with space.ts"
 git -C "$fixture" commit -qm 'staged source with a space'
 grep -Fxq 'This is not a trusted Bun config.' "$fixture/bunfig.toml"
 echo 'hooks quoted path and reviewed config test ok'
+
+# Adding a first-party package must not silently omit its staged type errors.
+# A failing script marker ensures that the hook calls native Bun, not package scripts.
+for package in kipc api electron fourth; do
+  dir="$fixture/packages/@keld/$package"
+  mkdir -p "$dir/node_modules"
+  printf '%s\n' '{"scripts":{"typecheck":"exit 9"}}' >"$dir/package.json"
+  printf '%s\n' '{}' >"$dir/bun.lock"
+  printf '%s\n' '{"compilerOptions":{"strict":true},"include":["*.ts"]}' >"$dir/tsconfig.json"
+  printf '%s\n' 'export const count: number = 1;' >"$dir/index.ts"
+done
+dir="$fixture/packages/@keld/fourth"
+printf '%s\n' 'export const count: number = "wrong";' >"$dir/index.ts"
+git -C "$fixture" add packages/@keld
+printf '%s\n' 'export const count: number = 1;' >"$dir/index.ts"
+if git -C "$fixture" commit -qm 'new package with staged type error' >"$fixture/type.out" 2>&1; then
+  echo 'error: pre-commit missed a staged type error in a new first-party package' >&2
+  exit 1
+fi
+grep -Fq 'TS2322' "$fixture/type.out"
+git -C "$fixture" add packages/@keld/fourth/index.ts
+git -C "$fixture" commit -qm 'valid staged package'
+echo 'hooks staged package discovery test ok'
+
+# Native typecheck can pass without parsing the package's own manifest.
+manifest=packages/@keld/kipc/package.json
+cp "$fixture/$manifest" "$fixture/core-manifest"
+printf '%s\n' '{"scripts":' >"$fixture/$manifest"
+git -C "$fixture" add "$manifest"
+git -C "$fixture" show ":$manifest" >"$fixture/staged-manifest"
+if git -C "$fixture" commit -qm 'malformed staged core package manifest' >"$fixture/manifest.out" 2>&1; then
+  echo 'error: pre-commit accepted malformed staged JSON in a core package manifest' >&2
+  exit 1
+fi
+grep -Fq 'invalid staged JSON in packages/@keld/kipc/package.json.' "$fixture/manifest.out"
+git -C "$fixture" show ":$manifest" | cmp - "$fixture/staged-manifest"
+cmp "$fixture/$manifest" "$fixture/staged-manifest"
+cp "$fixture/core-manifest" "$fixture/$manifest"
+git -C "$fixture" add "$manifest"
+echo 'hooks staged core manifest test ok'

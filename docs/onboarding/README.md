@@ -207,10 +207,11 @@ and transport stamps through their generator. `just js-fmt-check` checks without
 writing; it is included in `just ci` and the hosted hygiene check. `just fmt` also
 normalizes Rust first, then runs JS/TS generation, native formatting and restamping.
 
-New `keld create` applications include `bun run format` and `bun run format:check`
-for their JavaScript/TypeScript, with no formatter package to install. Use native
-`bun fmt` directly for other supported file kinds. Native lint remains tracked on
-[issue 1091](https://github.com/gyldlab/keld/issues/1091) until Bun ships it in stable.
+New `keld create` applications include `bun run lint`, `bun run format`, and
+`bun run format:check` for JavaScript and TypeScript. These commands use Bun 1.5.0
+and do not need separate lint or format packages. Lint uses Bun's defaults unless
+you set rules in the app's own `bunfig.toml`. Use `bun fmt` directly for other
+supported file types.
 
 On Windows, run the shell-based full gate from Git Bash or another environment with
 the required GNU tools. Keep the interactive PowerShell session for the separate

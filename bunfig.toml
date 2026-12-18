@@ -16,3 +16,5 @@ no-self-compare = "error"
 no-unsafe-optional-chaining = "error"
 use-isnan = "error"
 valid-typeof = "error"
+# Make type-only module edges explicit without banning type queries in fixtures.
+"typescript/consistent-type-imports" = ["error", { disallowTypeAnnotations = false }]

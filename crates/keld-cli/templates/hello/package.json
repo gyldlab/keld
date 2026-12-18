@@ -5,6 +5,7 @@
   "packageManager": "bun@1.5.0",
   "scripts": {
     "start": "bun run src/main.ts",
+    "lint": "bun lint --no-script",
     "format": "bun fmt --no-script '**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}'",
     "format:check": "bun run format --check"
   }
