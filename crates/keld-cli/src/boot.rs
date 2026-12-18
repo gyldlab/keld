@@ -1656,6 +1656,53 @@ fn create_windows_stage_root(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(all(test, windows))]
+#[allow(unsafe_code)] // Test-only atomic creation of a new file in disposable scratch.
+pub(super) fn create_owned_windows_project_fixture(root: &Path) -> io::Result<()> {
+    use std::os::windows::{ffi::OsStrExt as _, io::FromRawHandle as _};
+    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL};
+
+    // Default object ownership can differ from TokenUser. Set the existing
+    // current-user policy when creating each new object; never repair an ACL.
+    create_windows_stage_root(root)?;
+    create_windows_stage_root(&root.join("src"))?;
+    let descriptor = keld_guard::windows_owner_private_file_security()?;
+    let mut path = root
+        .join("keld.config.ts")
+        .as_os_str()
+        .encode_wide()
+        .collect::<Vec<_>>();
+    path.push(0);
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>())
+            .map_err(io::Error::other)?,
+        lpSecurityDescriptor: descriptor.as_ptr().cast(),
+        bInheritHandle: 0,
+    };
+    // SAFETY: The NUL-terminated path, attributes and self-relative descriptor
+    // are live throughout the call. CREATE_NEW refuses a pre-existing path and
+    // the caller's TempDir owns the newly created app hierarchy.
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &raw const attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: A successful CreateFileW returns a new owned handle. Transfer
+    // it exactly once to File, which closes it before the fixture is observed.
+    let mut config = unsafe { File::from_raw_handle(handle) };
+    config.write_all(b"export default {}\n")
+}
+
 #[cfg(windows)]
 fn verify_windows_stage_acl(path: &Path) -> Result<(), BootCompileError> {
     keld_core::app_session::validate_windows_dev_stage_acl(path)

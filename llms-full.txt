@@ -1070,13 +1070,17 @@ Three principal classes, with host-minted instances inside each class:
    host-owned supervised primary-child echo slice with restart/backoff/output capture
    co-lived with the hello window (KEL-30), plus KEL-96's macOS, Windows, and Linux no-flag
    `keld-host` owner with a strict staged boot descriptor, one multiplexed
-   echo/lifecycle link, native window, ordered Quit cleanup, and a shipping
-   `keld dev` launcher that owns only staging, logs, the host process handle,
-   and a private stdin-v1 liveness writer,
-   plus KEL-75 T1b/T2 Unix authenticated role generations: the host binds an
-   accepted link to a principal and mints a fresh role generation on restart. It
-   does not yet preserve a live renderer through restart, implement window-bound
-   roles, or attach per-role grants.
+   echo/lifecycle link, native window and ordered Quit cleanup. The shipping
+   `keld dev` launcher stages the app, passes through host output and holds
+   the host process handle and private stdin-v1 liveness writer. On Windows
+   it also owns the outer attempt Job, holds the launch directory pins until it
+   sends the Host start token, and releases the cleanup sentinel after host exit
+   (`crates/keld-cli/src/dev.rs`: `run_dev_host`, `finish_windows_dev_host`;
+   `crates/keld-cli/src/boot.rs`: `DevBootStage`). KEL-75 T1b/T2 adds Unix
+   authenticated role generations: the host binds an accepted link to a
+   principal and mints a fresh role generation on restart. The no-flag primary
+   can recover in the same window (architecture 02 §7); this does not establish
+   renderer continuity, window binding or per-role grants for arbitrary roles.
 3. **Webviews** (system or pinned engine): untrusted UI documents. Talk to the host over
    the native bridge; talk to the app process only through host-mediated routed channels.
 
@@ -1383,10 +1387,14 @@ require a 32-byte session token in the v2 `HELLO` payload,
 minted by the host and passed to the child in `KELD_APP_LINK` as
 `<endpoint>#<64 hex chars>`. Invalid endpoint/token text is `KELD-IPC-007`
 before connect. On the wire, a wrong `HELLO` shape is `KELD-IPC-005`, while
-`KELD-IPC-007` is reserved for an exactly shaped foreign token (§2). The
-shipping `keld dev` path keeps the listener and supervised Bun live for the hello
-window duration; `keld-cli` diagnostics (`ipc-echo` / `ipc-client`) re-export the
-same listener. Decimal loopback endpoints remain explicit client-only diagnostic
+`KELD-IPC-007` is reserved for an exactly shaped foreign token (§2). In
+shipping `keld dev`, the staged no-flag host owns the listener and Bun
+supervision, not the CLI. The hello-window session belongs to the retained
+diagnostic/test path (`crates/keld-cli/src/dev.rs`: compare `run_dev_host`
+with `run_dev_with_window`). The separate `ipc-echo` diagnostic starts an
+`EchoServer`; `ipc-client echo` takes an explicit link
+(`crates/keld-cli/src/main.rs`: `run_ipc_echo_demo`, `run_ipc_client_echo`).
+Decimal loopback endpoints remain explicit client-only diagnostic
 compatibility; no shipping Windows app-link producer binds or falls back to TCP.
 Real Windows KEL-101/T4 evidence observed `ERROR_ACCESS_DENIED` from a distinct
 ordinary-user token before admission, followed by an authorized same-user echo
@@ -1596,15 +1604,15 @@ payload:= postcard-encoded schema type (structured) | raw bytes (flags.RAW)
   `KELD-RUNTIME-002`: three crashes really happened. A crash after any echo REPLY
   is strictly after the record. Before GH-674 those successors were restarted, failed to
   connect, and tripped the crash-loop breaker whenever teardown came late.
-  `keld dev` does not paper over the death. It reports it
-  rather than pretending the app is alive: teardown reads the supervisor's
-  `CrashLedger`, which records unrequested self-termination independently of exit
-  status, and the window path exits 1 with `KELD-CORE-033` quoting the nested
+  This retained hello-window path reports the death rather than pretending
+  the app is alive: teardown reads the supervisor's `CrashLedger`, which
+  records unrequested self-termination independently of exit status. The
+  window-phase error is `KELD-CORE-033` quoting the nested
   `KELD-RUNTIME-*` cause (KEL-105/KEL-116 option (a), SURFACE). A completed
   windowless echo explicitly accepts status-zero self-termination after its reply;
-  it does not change the ledger fact or weaken the window policy. The
-  fresh-generation macOS product path is the KEL-96/T3 owner described above;
-  it does not change this retained diagnostic/legacy contract.
+  it does not change the ledger fact or weaken the window policy. The shipping
+  no-flag primary uses fresh generations (§7); it does not change this
+  retained diagnostic contract.
 - **v0 session:** one `HELLO` per connection, then N `CALL`/`REPLY` pairs until
   stream EOF. `echo_call` is the one-shot helper (deadline + handshake + one
   CALL). Further CALLs on the same stream use `echo_invoke` and must not send a
@@ -1778,17 +1786,25 @@ compromised keeps the host's threat model uniform).
   messages; everything else completes on I/O threads.
 - Frame header parse is branch-lean; struct layouts audited (`#[repr]`, size asserts in
   tests — the Bun port's "56-byte Path" lesson).
-- Benchmarks in `bench/ipc/`: small-call RTT, 64 KiB/1 MiB/16 MiB inline bulk (a
+- **Benchmark targets:** small-call RTT, 64 KiB/1 MiB/16 MiB inline bulk (a
   shared-memory lane, once one exists, is measured as its own lane), 1M-msg soak with
   backpressure, restart-storm. Budgets: RTT p99 ≤ 100 µs; bulk ≥ 1 GB/s only when a shm
-  lane is enabled (architecture 01 §5); zero drops.
+  lane is enabled (architecture 01 §5); zero drops. See the
+  [budget scoreboard](../engineering/budget-scoreboard.md) for the KEL-99
+  Windows RTT diagnostic, not a qualification of these targets.
 
 ## 7. Failure & lifecycle semantics
 
-- App-role crash: the destination host parks only that role's channels, buffers nothing
-  (credit hits zero), emits a role-qualified `runtime-crashed` event and restarts per
-  policy. Its in-flight calls reject with a registered role-qualified `KELD-*` error;
-  other principals continue. KEL-70 currently proves generic child restart only.
+- **App-role crash today:** KEL-70 covers child restart. The KEL-96 no-flag
+  primary can recover from a qualifying Bun crash by authenticating a fresh
+  generation in the same window (see `crates/keld-host/tests/no_flag/`:
+  [macOS](../../crates/keld-host/tests/no_flag/macos/recovery.rs),
+  [Windows](../../crates/keld-host/tests/no_flag/windows/recovery.rs) and
+  [Linux](../../crates/keld-host/tests/no_flag/linux/recovery.rs)).
+- **App-role crash target:** the host parks only that role's channels, buffers
+  nothing (credit hits zero), emits a role-qualified `runtime-crashed` event
+  and restarts per policy. Its in-flight calls reject with a registered
+  role-qualified `KELD-*` error; other principals continue.
   Under GH-527 (approved spec), the death of a role's transport Worker is that role's link
   loss and follows this path. A parked caller wakes with `KELD-IPC-025`, not at its
   call deadline; if the link had already ended with another code, the first recorded
@@ -2839,17 +2855,27 @@ a matching compiler/host pair from an integrated revision.
   send `Ready` again and continue echo/lifecycle dispatch. Status-zero
   self-termination remains terminal; a status-zero exit after an accepted
   correlated Quit is host-authorized and is not added to that ledger. Shipping
-  `keld dev` now compiles the same
-  owner-private stage, launches that host with no Keld argument, directly
-  forwards its stdout/stderr, places it in a process group separate from the
-  terminal-facing CLI, and retains only the host process handle plus the write
-  end of a private stdin-v1 liveness pipe. The host makes its reader
+  `keld dev` stages the app and launches that host with no Keld argument in
+  a separate process group. The host inherits the CLI's stdout and stderr
+  (`crates/keld-cli/src/dev.rs`: `run_dev_host`). On macOS, the guardian
+  forwards captured Bun output at shutdown, not as a live stream. If
+  supervision returns no report, forwarding is skipped. If cleanup alone
+  fails, the guardian forwards the captured output before returning the error
+  (`crates/keld-host/src/main.rs`: `run_supervised_guardian`). The CLI retains
+  the host process handle and the write end of a private stdin-v1 liveness
+  pipe. The host makes its reader
   non-inheritable before guardian/Bun spawn. CLI death yields EOF and enters
   the host's existing accepted-shutdown attribution, quiesce, link-close,
-  guardian-reap and UI-exit tail without a fabricated lifecycle reply. The
-  dev-leased host removes its own validated `.keld/dev/<nonce>` root on every
-  ordered return, including CLI loss; an uncatchable host `SIGKILL` can retain
-  that owner-private stage for a future bounded GC policy.
+  guardian-reap and UI-exit tail without a fabricated lifecycle reply.
+  On ordinary return the host attempts cleanup of its validated
+  `.keld/dev/<nonce>` unless it retains main custody. The guardian also
+  attempts cleanup after supervision unless the facade host owns that stage
+  (`crates/keld-host/src/main.rs`: `main`, `run_supervised_guardian`;
+  `crates/keld-core/src/app_session.rs`: `KELD_HOST_OWNS_FACADE_STAGE_CLEANUP`).
+  The [CLI lease-loss test](../../crates/keld-host/tests/no_flag/macos/dev_lifecycle.rs)
+  checks the stage count. The [host `SIGKILL` test](../../crates/keld-host/tests/no_flag/macos/support/recovery_cycle.rs)
+  checks process-group cleanup, not stage deletion. Stage retention after
+  host `SIGKILL` is therefore an open test question (KEL-96).
 - **Windows no-flag primary (KEL-96/T4 Windows slice):** `keld dev` creates a
   fresh protected-current-user stage and an unnamed, non-inheritable,
   kill-on-close outer attempt Job, then launches `keld-host.exe` with no Keld
@@ -3154,7 +3180,7 @@ roles follow only after those slices and their shipping integration gates.
 | Verb | Contract |
 |---|---|
 | `keld create` / `create-keld` | templates: vanilla-ts, react, vue, svelte, solid, electron-migration; first window < 60 s from cold |
-| `keld dev` | **Today:** on macOS, Windows, and Linux compiles an owner-private stage and launches its no-flag host; the CLI owns logs, the host handle and a liveness writer but no window, app link, token or Bun supervisor. Linux also stages the strict-role launcher and removes the exact nonce after normal, lease-loss, or observed abnormal host exit. **Destination:** also starts the app's own dev server (delegation, Deno lesson D4) and adds the dev permission recorder, hot-restart on change via Bun watch, and devtools policy. |
+| `keld dev` | **Today:** on macOS, Windows, and Linux compiles an owner-private stage and launches its no-flag host; the CLI passes through host output and holds the host handle and liveness writer, but owns no window, app link, token or Bun supervisor. On Windows it also owns the outer attempt Job, startup directory pins and cleanup release (§1; `crates/keld-cli/src/dev.rs`: `finish_windows_dev_host`, `WindowsStageCleanupSentinel::wait`; `crates/keld-cli/src/boot.rs`: `DevBootStage`). Linux also stages the strict-role launcher and removes the exact nonce after normal, lease-loss, or observed abnormal host exit. **Destination:** also starts the app's own dev server (delegation, Deno lesson D4) and adds the dev permission recorder, hot-restart on change via Bun watch, and devtools policy. |
 | `keld build` | app bundle via the app's bundler → `keld-pack` → signed installers + update artifacts; `--frozen-permissions` gate |
 | `keld migrate` | Electron analyzer + config generator + compat report (see 04-electron-compat) |
 | `keld doctor` | env checks, native-module DB scan, permission diffs, web-baseline scan (`--web-compat`), Linux GPU matrix probe |
@@ -4274,9 +4300,11 @@ attempt. Delta never changes provenance, journal, health, trust-floor, LKG or ro
 - Unified logs: host (tracing, JSON), app process (stdout), renderer (console capture)
   interleaved in one stream with principal tags; `keld dev --inspect-ipc` is **planned**
   (decoded kipc JSON dump). Today the flag is `KELD-CLI-044` (not live).
-- DevTools: system engines expose what they have (CDP on WebView2, Safari inspector on
-  macOS, WebKitGTK inspector); `keld dev` prints exact attach instructions per OS —
-  no pretending parity exists where it doesn't.
+- **DevTools target:** print engine-specific attach instructions (CDP on
+  WebView2, Safari inspector on macOS, WebKitGTK inspector). These are not
+  part of today's `keld dev` output; `--devtools` is rejected
+  (`crates/keld-cli/src/dev.rs`: `run_dev_host`;
+  `crates/keld-cli/src/flags.rs`: `dev_watch_and_inspect_are_044`).
 
 ---
 
@@ -4364,16 +4392,23 @@ docs      https://keld.dev/e/KELD-<area><nnn> (task-oriented page, works in llms
 
 ## 4. Official Keld MCP server
 
-Ships with the CLI (`keld mcp serve`, stdio transport; part of `@keld/cli`). Small,
-task-level, namespaced toolset — not an endpoint wrapper. v1 tools:
+**Today:** `keld mcp serve` exposes three read-only tools over stdio.
+The [v1 spec](../specs/keld-mcp-server-v1.md) and the
+[tools/list snapshot test](../../crates/keld-cli/tests/doctor_mcp.rs)
+fix this set. See `crates/keld-cli/src/mcp/server.rs` for the handlers.
+
+| v1 tool | Does |
+|---|---|
+| `keld_doctor` | checks the local environment and project |
+| `keld_docs_search` | searches the embedded docs and error registry |
+| `keld_permissions_explain` | explains a permission decision; an applicable denial can include a suggested manifest patch, which is never applied automatically |
+
+**Follow-up targets, not v1 tools:**
 
 | Tool | Does | Notes |
 |---|---|---|
-| `keld_docs_search` | search docs/API/error registry; returns titled chunks + URLs | Context7/Stripe pattern: docs live in the same surface as actions |
 | `keld_scaffold_app` | run create-keld with template/features; returns file map + next steps | idempotent into an empty dir |
 | `keld_migrate_analyze` | run the Electron analyzer; returns compat report (score, per-API status, fix list) | read-only |
-| `keld_doctor` | env/native-module/permission/web-baseline checks; structured findings, each with a `fix` | wraps `keld doctor --json` |
-| `keld_permissions_explain` | why a call was denied + the exact manifest patch that would grant it | reads recorder output (dev) |
 | `keld_dev_inspect` | running dev app: windows (id, title, url, state), app-process status, recent restarts | dev-mode only |
 | `keld_ipc_trace` | recent kipc frames on a channel, decoded, summarized; `sample_limit`/`channel` filters | dev-mode only; JSON debug codec |
 | `keld_logs_search` | query unified log (host/app/renderer, principal-tagged) by pattern/severity/time | `search`, never `read_all` |
@@ -4385,10 +4420,10 @@ size-bounded with truncation hints ("narrow `channel` or lower `sample_limit`");
 tool descriptions state cross-tool order ("call `keld_dev_inspect` to get `window_id`
 before `keld_ipc_trace`").
 
-Security: runtime-introspection tools (`keld_dev_inspect`, `keld_ipc_trace`,
-`keld_logs_search`) bind to the local dev session only — they ride the same dev-mode
-channel as `keld dev --inspect-ipc` and do not exist against release builds. The MCP
-server holds no elevated authority: it can do exactly what the CLI can do.
+Security target: runtime-introspection tools (`keld_dev_inspect`, `keld_ipc_trace`,
+`keld_logs_search`) must bind only to the local dev session over the planned
+`keld dev --inspect-ipc` channel, never to release builds. The MCP server must
+not gain more authority than the CLI.
 
 ## 5. Agent-eval harness (CI metric: one-shot buildability)
 
@@ -4448,9 +4483,17 @@ covered:
 Every `keld` verb: non-interactive by default when flags suffice (`--yes` where a
 prompt would exist), `--json` on anything with output worth parsing, stable exit codes
 (0 ok · 1 failure · 2 misuse · 3 environment), errors in the §2 shape, and no TTY
-tricks in `--json` mode. `keld dev` centralizes host/app/renderer logs into one
-principal-tagged stream (the thing agents actually read). The CLI is the de-facto MCP
-for agents that don't speak MCP; both surfaces wrap the same internals.
+tricks in `--json` mode. **Today:** `keld dev` passes through host output;
+on normal shutdown, the demo's captured Bun output is forwarded rather than
+streamed. On macOS, supervision failures that return no report (such as a
+crash loop) skip forwarding. If cleanup alone fails, the guardian forwards
+the captured output before returning the error. See `crates/keld-cli/src/dev.rs`:
+`run_dev_host`;
+`crates/keld-host/src/main.rs`:
+`run_supervised_guardian`; `crates/keld-core/src/app_session.rs`:
+`forward_direct_primary_output`. **Target:** one principal-tagged stream
+combining host, app and renderer logs (architecture 06 §5). The CLI is the
+de-facto MCP for agents that don't speak MCP; both surfaces wrap the same internals.
 Spec-named verbs that are not in this binary (`build`, `migrate`, `gen`, `ext`)
 are `KELD-CLI-045` (exit 2): tracking issue plus the Phase 2 workaround — never a
 bare "unknown command" or "not implemented". Garbage verbs are `KELD-CLI-046`
@@ -4461,9 +4504,10 @@ bare "unknown command" or "not implemented". Garbage verbs are `KELD-CLI-046`
 
 - Phase 1: §2 error standard wired into crates as they gain real errors; CLI `--json`
   from the first verb; docs skeleton adopts §3 structure.
-- Phase 2: MCP server v1 (docs/doctor/permissions tools + dev inspect/trace on the
-  dev-mode channel); llms.txt pipeline with docs-site seed; eval harness v0 (scaffold
-  + migrate scenarios) beside the corpus harness.
+- Phase 2: MCP server v1 (docs/doctor/permissions tools); dev inspect/trace
+  are follow-ups once the dev-mode channel exists. The phase also targets the
+  llms.txt pipeline with docs-site seed and eval harness v0 (scaffold + migrate
+  scenarios) beside the corpus harness.
 - Phase 3: attack-mode doctor; `create-keld`-emitted AGENTS.md; eval pass rate becomes
   a release gate.
 
@@ -4501,7 +4545,7 @@ This ledger owns repository **Current/Target/Evidence** facts. Architecture owns
 | `crate.keld-pack` | All | **Partial** — Windows hosts can stream canonical Windows v0 tar/zstd update packages with the fixed no-migration policy and byte-domain size/BLAKE3 receipts; other hosts refuse production before I/O. It also owns the canonical build-time ExpectedAppIdentity payload codec (KEL-254 T2b): a domain-tagged app id, channel, target and Ed25519 update key with fixed bounds, no control characters and exact EOF, pinned by a golden vector; KEL-19 T1 adds the host container (#386): a pure writer embeds the payload as a dedicated `.keldeai` PE section of the unsigned host before its final signature, and a positioned-read reader over a byte slice (every target) or an open Windows file handle shares one stack-bounded structure parser; the reader authenticates nothing, so a result is authentic only when read from the handle KEL-135 has just verified. The KEL-254 T3 Part B host consumer reads the container at boot through keld-update's from_signed_image; KEL-19 T2 adds the Windows acceptance rows (#515): an embedded but unsigned release host is refused with KELD-WV-009 and WinVerifyTrust 0x800b0100 before any listener, child or window, and a once-signed image fails the KEL-135 verifier with 0x80096010 when a payload, padding or section-size byte covered by the Authenticode hash is flipped while an excluded CheckSum byte still verifies; these are ignored operator rows with a hash-chained receipt, run on one Windows 11 machine, and the KEL-135 verifier still accepts an image with a second, unauthenticated WIN_CERTIFICATE entry, which only the T2 single-entry test assert catches; the owner assigned the single-entry check to the KEL-19 T3 AC11 post-sign check. KEL-270 T4d S9a (#608) makes the helper a required package member: canonical Windows v0 content requires exactly one root regular-file `keld-updater-helper.exe` (the producer refuses before any I/O, the verifier decides after the content digest, and the golden fixture was regenerated), and the container error texts (KELD-PACK-005 to KELD-PACK-012) name either image. KEL-19 T3 (`keld build` integration) remains absent. Installers, signing, notarization, CLI build integration and cross-host assembly remain absent. | [code](../../crates/keld-pack/src/lib.rs), [code](../../crates/keld-pack/src/producer.rs), [code](../../crates/keld-pack/src/expected_identity.rs), [code](../../crates/keld-pack/src/host_identity.rs), [test](../../crates/keld-pack/src/tests.rs), [test](../../crates/keld-pack/src/expected_identity/tests.rs) | [Specified](../../docs/architecture/06-runtime-and-tooling.md) | KEL-19, KEL-53, KEL-263 | `2848a65df86e3362ad05fc1cac3ff82aab55cf7c` |
 | `crate.keld-compat` | All | **Partial** — Compatibility evidence types, scoring, and lifecycle conformance exist; broad Electron host emulation is absent. | [code](../../crates/keld-compat/src/lib.rs), [test](../../crates/keld-compat/tests/electron_lifecycle.rs) | [Specified](../../docs/architecture/04-electron-compat.md) | KEL-72, KEL-74 | `43cab25dd13b3d7379e03c4662482d3f40ea1a40` |
 | `crate.keld-host` | All | **Partial** — The shipping host owns hello and macOS/Windows/Linux no-flag sessions; the destination registry and release packaging remain absent. | [code](../../crates/keld-host/src/main.rs), [test](../../crates/keld-host/tests/no_flag_windows.rs), [test](../../crates/keld-host/tests/no_flag_linux.rs) | [Specified](../../docs/architecture/01-overview.md) | KEL-96 | `c41ec5e117db284d191ee508f42a4d8812869a00` |
-| `crate.keld-cli` | All | **Partial** — create emits the checked-in Rust-derived echo payload declarations; dev, doctor, MCP, hello, and IPC diagnostics exist, while build, migrate, gen, and ext remain reserved. | [code](../../crates/keld-cli/src/template.rs), [test](../../crates/keld-cli/src/create.rs) | [Specified](../../docs/architecture/06-runtime-and-tooling.md) | KEL-29, KEL-42, KEL-96, KEL-98 | `e328446f54424cd7848ad8b580cc24af19cd0004` |
+| `crate.keld-cli` | All | **Partial** — create emits the checked-in Rust-derived echo payload declarations; dev, doctor, MCP, hello, and IPC diagnostics exist, while build, migrate, gen, and ext remain reserved. The dev command launches the staged host. File watching, warm restart on edit, unified principal-tagged logs and DevTools attach instructions remain targets. | [code](../../crates/keld-cli/src/template.rs), [test](../../crates/keld-cli/src/create.rs), [code](../../crates/keld-cli/src/dev.rs), [test](../../crates/keld-cli/src/flags.rs) | [Specified](../../docs/architecture/06-runtime-and-tooling.md) | KEL-29, KEL-42, KEL-96, KEL-98 | `acd4f3e5ec31245a0225459bdd293b951d0438b3` |
 | `crate.keld-updater-helper` | Windows | **Partial** — The elevated updater helper keld-updater-helper.exe is specified by KEL-53 §4 "Helper launch and self-anchor". KEL-270 T4d S9c adds its binary crate (#619): a per-binary static C runtime with System32-only import resolution, main's first statement the System32-only DLL search, the one-argument check (exactly one exact keld-attempt rendezvous or the exact `--recovery-role` selector, decided before any open and never echoed), and one KEL-135 verification of its own image that feeds keld-update's self-anchor (KELD-HELPER-001 to KELD-HELPER-004). Both roles still refuse after a passing self-anchor: the activation role until S11 and the recovery role until S10, so the helper performs no activation, recovery or write. A release-build CI step checks the PE import allowlist and KEL-19 AC1 and AC2 on the release helper. No Machine-UAC operator acceptance of the helper anchor exists yet, and the running-image binding is KEL-53 T4d slice S9d (KEL-270 owner decision 740998f4, item 1), open, which lands before S10 and S11 add a write path. | [code](../../crates/keld-updater-helper/src/main.rs), [code](../../crates/keld-updater-helper/src/helper.rs), [code](../../crates/keld-updater-helper/src/error.rs), [test](../../crates/keld-updater-helper/src/helper/tests.rs), [test](../../crates/keld-updater-helper/tests/invocation.rs), [test](../../crates/keld-updater-helper/tests/first_statement.rs), [test](../../crates/keld-updater-helper/tests/edge_set.rs) | [Specified](../../docs/specs/kel53-full-package-activation.md) | KEL-53, KEL-270 | `2848a65df86e3362ad05fc1cac3ff82aab55cf7c` |
 
 ## Packages
@@ -4639,6 +4683,13 @@ multiple restart cycles, `crates/keld-runtime/src/lib.rs`
 `-D warnings`/nextest green on Windows (this machine); Unix/Windows test-shell branches
 (`sh -c` / `cmd /C`) compile under both `cfg`s but only the Windows path was executed
 here — Linux/macOS re-verification is still open.
+
+**Superseded for shipping `keld dev` (2026-12-15, KEL-96/T2 and platform
+follow-ups).** The CLI now stages and launches the no-flag host; the host
+owns the window and Bun supervision. The caller-owned hello window remains
+a diagnostic/test path. Compare `run_dev_host` and `run_dev_with_window` in
+[`dev.rs`](../../crates/keld-cli/src/dev.rs) and see
+[architecture 06 §1](../architecture/06-runtime-and-tooling.md).
 
 **Update (2026-08-17, KEL-69).** ACL fixtures (KEL-45) proved the matcher but not that a
 privileged `Call` is denied on the wire without its handler running — Unique #4 was
@@ -5101,10 +5152,10 @@ does not operate.
 
 **Specified vs shipped.** Architecture 07 §4 lists a larger destination toolset
 (`keld_scaffold_app`, migrate analyze, dev inspect/trace, logs, build errors).
-Architecture 07 §8 puts “MCP server v1 (docs/doctor/permissions **+** dev
-inspect/trace)” in an AX Phase 2 that is **not** the same numbering as Linear
-Phase 2 (see [`linear-roadmap-mapping.md`](./linear-roadmap-mapping.md)). What runs
-today is the three-tool stdio slice.
+The three-tool stdio MCP v1 (docs/doctor/permissions) is the AX Phase 2
+slice. Dev inspect/trace remain follow-ups once the dev-mode channel exists.
+AX Phase 2 is **not** Linear Phase 2 (see
+[`linear-roadmap-mapping.md`](./linear-roadmap-mapping.md)).
 
 ### `$VARS`
 

@@ -1717,7 +1717,7 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
     );
     expect(installer).toBeDefined();
     expect(installer!.uses).toBe(
-      "taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721",
+      "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02",
     );
     expect((installer!.with as Step).tool).toBe(reviewed);
     expect((installer!.with as Step).fallback).toBe("none");
@@ -3789,7 +3789,7 @@ test("Mac router installers run exactly when their native contract is selected",
     const matches = f.jobs[job]!.steps.filter(
       (s) =>
         s.uses ===
-        "taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721",
+        "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02",
     );
     expect(matches.length).toBe(1);
     return matches[0]!;
