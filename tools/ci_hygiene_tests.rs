@@ -2187,7 +2187,14 @@ fn bun_ci_accepts_only_the_requested_stable_version() {
     let requested = valid_workflow();
     assert!(requested.contains("bun-version: \"1.5.0\""));
     check_bun_test_job(&requested).expect("the requested stable CI pin must pass");
-    for version in ["1.4.0", "1.4.2", "1.4.4", "latest", "1.5.0-canary.1", "1.5.00"] {
+    for version in [
+        "1.4.0",
+        "1.4.2",
+        "1.4.4",
+        "latest",
+        "1.5.0-canary.1",
+        "1.5.00",
+    ] {
         let changed = requested.replace("\"1.5.0\"", &format!("\"{version}\""));
         assert!(
             check_bun_test_job(&changed).is_err(),
