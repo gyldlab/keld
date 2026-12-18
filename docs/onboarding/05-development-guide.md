@@ -31,7 +31,7 @@ Install the exact CPython version in `.python-version` before running the full
 verification gate; hosted Python jobs use the same exact version, checked by CI policy. Check `python --version`
 on Windows or `python3 --version` elsewhere.
 
-Use the pinned Rust toolchain and **Bun 1.4.4 for the full workspace gate**, matching
+Use the pinned Rust toolchain and **Bun 1.5.0 for the full workspace gate**, matching
 CI and the exact Linux strict-fixture assertion. Record the selected version/revision;
 a demo observed with Bun 1.4.2 is separate evidence. The
 [quick-start prerequisites](README.md#prerequisites) also explain Linux trusted-checkout

@@ -302,7 +302,7 @@ jobs:
       # Exact pin (KEL-194); retain KEL-77 kill-after-exit regression coverage.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
       - name: clippy (warnings deny)
         shell: bash
@@ -779,7 +779,7 @@ jobs:
       # Exact pin (KEL-194); retain KEL-77 kill-after-exit regression coverage.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
       # GH-502's real installed-package oracle requires Node 26. The hosted
       # runner's ambient Node 24 must not silently substitute for that test.
@@ -997,7 +997,7 @@ jobs:
           python-version: "3.15.2"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
       - name: Native JavaScript formatting
         run: |
@@ -1260,7 +1260,7 @@ jobs:
           python-version: "3.15.2"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: true
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
         with:
@@ -1324,7 +1324,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: true
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
         if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')

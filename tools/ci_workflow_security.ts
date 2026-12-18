@@ -488,7 +488,7 @@ function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
     inputsMatch(
       mapping(bunSetup.with, `jobs.${jobName} Bun setup inputs`),
       {
-        "bun-version": "1.4.4",
+        "bun-version": "1.5.0",
         "no-cache":
           jobName === "macos-gui" || jobName === "macos-router"
             ? "true"
