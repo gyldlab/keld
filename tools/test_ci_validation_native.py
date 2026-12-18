@@ -6,6 +6,7 @@ acceptance, an execution omission rule, or a reusable result receipt.
 
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -157,7 +158,7 @@ class NativeValidationFixture(unittest.TestCase):
     def copy_receipt_tools(self):
         for name in ("ci_validation_hosted_receipt.py", "ci_validation_execute.py",
                      "ci_validation_run.py", "ci_validation_receipt.py",
-                     "ci_validation_build_inputs.py", "ci_inputs.py"):
+                     "ci_validation_build_inputs.py", "ci_inputs.py", "ci_impact.py"):
             self.write("tools/" + name, (WRAPPER.parent / name).read_text(encoding="utf-8"))
 
     def test_receipt_io_failure_keeps_native_packages_running_and_fails_finish(self):
@@ -298,6 +299,42 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertEqual(len(destinations), 1)
         self.assertFalse((destinations[0] / "execution.json").exists())
         self.assertNotIn(hosted.LOG_PREFIX, result.stdout)
+
+    def test_focused_workflow_retains_real_discovery_and_rejects_failure(self):
+        import ci_validation_hosted_receipt as hosted
+
+        self.copy_receipt_tools()
+        platform = hosted.executor.NATIVE_PLATFORMS[sys.platform]
+        package = "tia-native-fixture"
+        owner = {"package": package, "target": {"kind": "lib", "name": "tia_native_fixture"},
+                 "cases": ["tests::alpha"], "inventory": {platform: "changed"}}
+        reader = {"package": package, "target": {"kind": "test", "name": "basic"},
+                  "cases": ["integration"], "whole": True}
+        self.write("tools/ci-inputs.json", json.dumps({
+            "schema": "keld.ci-inputs/v2", "consumers": [], "reader_sets": {},
+            "test_targets": {"fixture": owner}, "registry_tests": [reader]}))
+        self.command("git", "add", ".")
+        self.command("git", "commit", "-qm", "focused execution")
+        directory = self.root / "target"
+        directory.mkdir()
+        script = hosted_step_script("test").replace("${{ matrix.os }}", platform)
+        command = [shutil.which("bash"), "--noprofile", "--norc", "-eo", "pipefail", "-c", script]
+        env = {"KELD_CI_FOCUS": "fixture", "KELD_CI_PACKAGES": package,
+               "KELD_CI_UBUNTU_PACKAGES": package, "RUNNER_TEMP": str(directory),
+               "GITHUB_SHA": self.command("git", "rev-parse", "HEAD").stdout.strip(),
+               "GITHUB_OUTPUT": str(directory / "outputs")}
+        result = self.command(*command, extra=env)
+        report = hosted.decode_records(result.stdout)[("job", platform)]
+        self.assertEqual(report["schema"], "keld.focused-tests/v1")
+        # An unknown full inventory widens to all active cases. The reader
+        # is a separate binary and must also have a real passing outcome.
+        self.assertEqual([t["outcomes"]["counts"]["passed"] for t in report["targets"]], [6, 1])
+        self.assertEqual(Path(env["GITHUB_OUTPUT"]).read_text().splitlines(), ["receipt_ok=true"])
+        Path(env["GITHUB_OUTPUT"]).unlink()
+        failed = self.command(*command, extra=env | {"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)
+        self.assertEqual(failed.returncode, 100, failed.stderr)
+        self.assertNotIn(hosted.LOG_PREFIX, failed.stdout)
+        self.assertFalse(Path(env["GITHUB_OUTPUT"]).exists())
 
     def test_literal_hosted_receipt_loop_fresh_coverage_and_failure(self):
         import ci_validation_hosted_receipt as hosted

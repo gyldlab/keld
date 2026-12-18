@@ -75,7 +75,11 @@ authority, process ownership, permissions, wire bytes, or performance claims.
   The Ubuntu Rust job reuses its dependencies for MSRV. Linux GUI smoke retains its apt step.
 - For a PR, compare the event base with the checked-out merge after verifying its
   identity and ordered base and source parents. An unverified preview selects all lanes.
-  A push compares the before and after commits. See [KEL-313](kel313-tia-validation-units.md).
+  A push compares the before and after commits.
+  For follow-up builds and tests, [KEL-313](kel313-tia-validation-units.md) permits
+  a verified previous merge on the same base. Security checks keep the whole PR comparison.
+  Reviewed test-only changes select their native test owners and source readers.
+  Other Rust changes retain Cargo reverse dependencies.
 - A test that scans other crates selects its own package. That scan alone does not
   change its library. Expand actual Cargo changes independently, including dev dependencies.
 - Build graph, workflow, router and unknown inputs fail safe to all affected lanes.
