@@ -880,6 +880,12 @@ match the crate that already emits the code. Do not invent a third spelling.
 - message: An Electron main-process member that `@keld/electron` links but does not implement yet was called, read or constructed; the message names the member and its gyldlab/keld tracking issue
 - fix: Follow the named tracking issue for the first supported release and guard or remove the call site until then. The binding exists only so the module links; a silent stub is forbidden.
 
+## KELD-COMPAT-014
+
+- crate: @keld/electron
+- message: A `process.type`, `process.defaultApp` or `process.versions.electron` descriptor conflicts with the required fact, or the fact is absent on a non-extensible owner, so the main-role process facts were not installed
+- fix: Remove the conflicting definition, or install the facts before making their owners non-extensible. For ordinary objects, planning refuses before any fact is written; arbitrary Proxy traps are outside this guarantee.
+
 ## KELD-CORE-030
 
 - crate: keld-core
