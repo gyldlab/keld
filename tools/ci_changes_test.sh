@@ -397,7 +397,7 @@ expect_flags "unknown path selects every lane" "$all_true" "$unknown_codeql"
 expect_codeql "unknown path selects every CodeQL language" "$codeql_all" "$unknown_codeql"
 # (Negative control: docs_only_pr above is a known path that selects none.)
 for input in tools/ci_changes.sh tools/ci_required.sh tools/ci_inputs.py tools/ci-inputs.json \
-    tools/ci_validation_plan.py tools/test_ci_validation_plan.py; do
+    tools/ci_validation_run.py tools/test_ci_validation_run.py; do
     expect_codeql "router owner $input selects every CodeQL language" "$codeql_all" "$(result_for_paths "$input")"
 done
 
@@ -609,13 +609,17 @@ wv_classification="$(result_for_paths crates/keld-wv/src/lib.rs)"
 expect_flags "keld-wv change enables GUI smoke and Ubuntu WebKitGTK apt" "$wv_flags" "$wv_classification"
 expect_package_token "keld-wv change includes host consumer" keld-host "$wv_classification"
 
+ipc_fuzz_classification="$(result_for_paths crates/keld-ipc/fuzz/Cargo.toml)"
+expect_output_package_token "IPC fuzz changes build the harness and hook" ubuntu_packages keld-ipc "$ipc_fuzz_classification"
+
 wv_fuzz_classification="$(result_for_paths crates/keld-wv/fuzz/Cargo.toml)"
+expect_output_package_token "WV fuzz changes build the harness" ubuntu_packages keld-wv "$wv_fuzz_classification"
 expect_flags "keld-wv fuzz workspace routes through the owning Rust closure" "$wv_flags" "$wv_fuzz_classification"
 expect_package_token "keld-wv fuzz workspace includes host consumer" keld-host "$wv_fuzz_classification"
 
 update_fuzz_classification="$(result_for_paths crates/keld-update/fuzz/Cargo.toml)"
 expect_flags "keld-update fuzz workspace routes through the owning Rust closure" "$runtime_flags" "$update_fuzz_classification"
-expect_package_token "keld-update fuzz workspace includes its owner package" keld-update "$update_fuzz_classification"
+expect_output_package_token "keld-update fuzz workspace includes its owner package" ubuntu_packages keld-update "$update_fuzz_classification"
 # keld-core reads keld-update on Windows (KEL-254 T3 Part B), so the closure reaches the host.
 expect_package_token "keld-update fuzz workspace includes host consumer" keld-host "$update_fuzz_classification"
 
@@ -623,7 +627,7 @@ expect_package_token "keld-update fuzz workspace includes host consumer" keld-ho
 # the same rust-routed lane that builds the keld-update fuzz workspace.
 pack_classification="$(result_for_paths crates/keld-pack/src/host_identity.rs)"
 expect_flags "keld-pack change routes the Rust lane that builds the keld-update fuzz workspace" "$runtime_flags" "$pack_classification"
-expect_package_token "keld-pack change includes its keld-update consumer" keld-update "$pack_classification"
+expect_output_package_token "keld-pack change includes its keld-update consumer" ubuntu_packages keld-update "$pack_classification"
 
 # The elevated updater helper's ban list is a cargo-deny input as well as a crate file
 # that its edge-set test reads (KEL-53 §4, KEL-270 T4d S9c); its other files are not.
@@ -635,6 +639,14 @@ expect_package_token "updater helper ban list selects the helper" keld-updater-h
 helper_source_classification="$(result_for_paths crates/keld-updater-helper/src/main.rs)"
 expect_flags "updater helper source routes only the Rust lane" "$helper_source_flags" "$helper_source_classification"
 expect_package_token "updater helper source selects the helper" keld-updater-helper "$helper_source_classification"
+
+# The CLI integration tests scan crate sources. Their reads do not change
+# the CLI library used by Host tests, so they cannot select Host GUI shards.
+expect_exact_output "helper edit runs the helper and CLI registry only" packages \
+    "keld-cli keld-updater-helper" "$helper_source_classification"
+expect_exact_output "registry scan keeps all native OS checks" check_os "$check_os_all" "$helper_source_classification"
+mixed_helper="$(result_for_paths crates/keld-updater-helper/src/main.rs crates/keld-cli/src/lib.rs)"
+expect_package_token "real CLI edit still selects Host" keld-host "$mixed_helper"
 
 manifest_classification="$(result_for_paths Cargo.lock)"
 expect_flags "workspace manifest routes every dependent Rust lane" "$manifest" "$manifest_classification"
@@ -671,18 +683,11 @@ required_script_classification="$(result_for_paths tools/ci_required.sh)"
 expect_flags "required-result evaluator edit still exercises all jobs" "$workflow_all" "$required_script_classification"
 expect_mermaid_flag "router and required-result changes run the full Mermaid lane" true "$router_script_classification"
 for input in tools/ci_inputs.py tools/ci_local.py tools/test_ci_local.py tools/ci-inputs.json \
-    tools/ci_validation_plan.py tools/test_ci_validation_plan.py \
     tools/ci_validation_receipt.py tools/test_ci_validation_receipt.py \
     tools/ci_validation_run.py tools/test_ci_validation_run.py \
-    tools/ci_validation_observe.py tools/test_ci_validation_observe.py \
     tools/ci_validation_execute.py tools/test_ci_validation_execute.py \
-    tools/ci_validation_hosted.py tools/test_ci_validation_hosted.py \
-    tools/ci_validation_qualify.py tools/test_ci_validation_qualify.py \
-    tools/ci_validation_local_reuse.py tools/test_ci_validation_local_reuse.py \
     tools/ci_validation_build_inputs.py tools/test_ci_validation_build_inputs.py \
     tools/ci_validation_hosted_receipt.py tools/test_ci_validation_hosted_receipt.py \
-    tools/ci_validation_impact.py tools/test_ci_validation_impact.py tools/ci_validation_bun_inputs.ts \
-    tools/ci_validation_partitions.py tools/test_ci_validation_partitions.py \
     tools/test_ci_validation_native.py; do
     helper_classification="$(result_for_paths "$input")"
     expect_flags "router owner $input selects every job, with Ubuntu WebKitGTK apt" "$workflow_all" "$helper_classification"
@@ -727,13 +732,13 @@ import ci_inputs
 native = next(consumer for consumer in ci_inputs.load(source)["consumers"]
               if consumer["owner"] == "Native JavaScript formatting")
 shutil.copyfile(source / "tools/ci_inputs.py", fixture / "tools/ci_inputs.py")
-shutil.copyfile(source / "tools/ci_validation_plan.py", fixture / "tools/ci_validation_plan.py")
-reader = {"patterns": ["tools/ci_inputs.py", "tools/ci_validation_plan.py"]}
+shutil.copyfile(source / "tools/ci_validation_receipt.py", fixture / "tools/ci_validation_receipt.py")
+reader = {"patterns": ["tools/ci_inputs.py", "tools/ci_validation_receipt.py"]}
 contract = {"schema": ci_inputs.SCHEMA, "known_inputs": ["*"],
             "reader_sets": {native["reader_set"]: reader}, "consumers": [native]}
 (fixture / "tools/ci-inputs.json").write_text(json.dumps(contract) + "\n", encoding="utf-8")
 PY
-git -C "$temp_dir" add README.md .gitignore tools/ci-inputs.json tools/ci_inputs.py tools/ci_validation_plan.py packages crates/keld-host/Cargo.toml
+git -C "$temp_dir" add README.md .gitignore tools/ci-inputs.json tools/ci_inputs.py tools/ci_validation_receipt.py packages crates/keld-host/Cargo.toml
 git -C "$temp_dir" commit -qm base
 base_sha="$(git -C "$temp_dir" rev-parse HEAD)"
 real_jq="$(command -v jq)"
@@ -795,8 +800,31 @@ printf 'runtime\n' >"$temp_dir/crates/keld-runtime/src/lib.rs"
 git -C "$temp_dir" add crates/keld-runtime/src/lib.rs
 git -C "$temp_dir" commit -qm runtime
 runtime_sha="$(git -C "$temp_dir" rev-parse HEAD)"
+# These single-branch fixtures already have the source tree at HEAD. Model
+# the provider's merge commit without overwriting deliberate worktree fixtures.
+run_pr_router() (
+    if [[ "$1" != github ]]; then
+        "$router" "$@"
+        return
+    fi
+    local old_head old_ref tested
+    old_head="$(git rev-parse HEAD)"
+    old_ref="$(git symbolic-ref -q HEAD || true)"
+    tested="$(printf 'router PR fixture merge\n' | git commit-tree "${KELD_CI_HEAD_SHA}^{tree}" \
+        -p "$KELD_CI_BASE_SHA" -p "$KELD_CI_HEAD_SHA")"
+    restore_pr_fixture_head() {
+        if [[ -n "$old_ref" ]]; then
+            git symbolic-ref HEAD "$old_ref"
+        else
+            git update-ref --no-deref HEAD "$old_head"
+        fi
+    }
+    trap restore_pr_fixture_head EXIT
+    git update-ref --no-deref HEAD "$tested"
+    GITHUB_SHA="$tested" "$router" "$@"
+)
 : >"$metadata_calls"
-pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github)"
+pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router github)"
 expect_metadata_once "pull-request classification"
 fake_runtime_flags=$'rust=true\ndocs=false\nhygiene=false\ngui=false\nmsrv=true\ndeny=false\nts=false\nwebkitgtk=false'
 expect_flags "pull-request base/head classifies the actual diff" "$fake_runtime_flags" "$pr_result"
@@ -891,7 +919,7 @@ METADATA_FIXTURE
         exit 1
     fi
     metadata_output="$failed_metadata_dir/$metadata_fault-output"
-    if failed_metadata="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$metadata_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github 2>&1)"; then
+    if failed_metadata="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$metadata_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router github 2>&1)"; then
         echo "FAIL: $metadata_fault metadata published a router selection" >&2
         exit 1
     fi
@@ -918,7 +946,7 @@ chmod +x "$failed_metadata_dir/cargo"
 for router_mode in host-dirs github; do
     missing_host_error="$failed_metadata_dir/$router_mode-required-host-error"
     missing_host_output="$failed_metadata_dir/$router_mode-required-host-output"
-    if missing_host_result="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$missing_host_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" "$router_mode" 2>"$missing_host_error")"; then
+    if missing_host_result="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$missing_host_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router "$router_mode" 2>"$missing_host_error")"; then
         echo "FAIL: $router_mode accepted a catalog missing the required Host" >&2
         exit 1
     fi
@@ -942,7 +970,7 @@ printf '%s\n' '#!/usr/bin/env bash' \
     "exec \"$temp_dir/fake-bin/jq\" \"\$@\"" >"$failing_jq_dir/jq"
 chmod +x "$failing_jq_dir/jq"
 rm -f "$temp_dir/target/failed-library-output"
-if failed_library="$(cd "$temp_dir" && PATH="$failing_jq_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$temp_dir/target/failed-library-output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github 2>&1)"; then
+if failed_library="$(cd "$temp_dir" && PATH="$failing_jq_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$temp_dir/target/failed-library-output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router github 2>&1)"; then
     echo "FAIL: a failed library-target read published a router selection" >&2
     printf '%s\n' "$failed_library" >&2
     exit 1
@@ -969,7 +997,7 @@ for graph_root in keld-runtime keld-wv; do
         keld-wv) expected_error="cannot derive WebKitGTK package dependents" ;;
     esac
     graph_output="$temp_dir/target/failed-graph-$graph_root"
-    if failed_graph="$(cd "$temp_dir" && PATH="$failing_jq_dir:$temp_dir/fake-bin:$PATH" KELD_FIXTURE_FAIL_ROOT="$graph_root" GITHUB_OUTPUT="$graph_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github 2>&1)"; then
+    if failed_graph="$(cd "$temp_dir" && PATH="$failing_jq_dir:$temp_dir/fake-bin:$PATH" KELD_FIXTURE_FAIL_ROOT="$graph_root" GITHUB_OUTPUT="$graph_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router github 2>&1)"; then
         echo "FAIL: a failed dependency query published a router selection" >&2
         exit 1
     fi
@@ -982,7 +1010,7 @@ for graph_root in keld-runtime keld-wv; do
 done
 # Negative control: the same invocation with a working jq publishes doctests.
 rm -f "$temp_dir/target/library-output"
-(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$temp_dir/target/library-output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github >/dev/null)
+(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$temp_dir/target/library-output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router github >/dev/null)
 if ! grep -Fxq 'doctest=true' "$temp_dir/target/library-output"; then
     echo "FAIL: the working library-target read did not publish the doctest selection" >&2
     exit 1
@@ -1001,7 +1029,7 @@ case "$(uname -s)" in
         git -C "$temp_dir" add -- "$literal_dir/src/lib.rs"
         git -C "$temp_dir" commit -qm literal-backslash
         literal_sha="$(git -C "$temp_dir" rev-parse HEAD)"
-        literal_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$runtime_sha" KELD_CI_HEAD_SHA="$literal_sha" "$router" github)"
+        literal_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$runtime_sha" KELD_CI_HEAD_SHA="$literal_sha" run_pr_router github)"
         expect_flags "Unix backslash component remains one package path" "$fake_runtime_flags" "$literal_result"
         expect_package_token "Unix backslash component selects its exact package" keld-literal "$literal_result"
         runtime_sha=$literal_sha
@@ -1021,9 +1049,82 @@ expect_empty_output "docs-only push doctests nothing" doctest_packages "$push_re
 expect_mermaid_flag "prose-only docs outside diagrams skip Mermaid" false "$push_result"
 expect_codeql "docs-only push still analyses every CodeQL language" "$codeql_all" "$push_result"
 # Negative control: the identical docs-only diff as a pull request skips CodeQL.
-docs_pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$runtime_sha" KELD_CI_HEAD_SHA="$docs_sha" "$router" github)"
+docs_pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$runtime_sha" KELD_CI_HEAD_SHA="$docs_sha" run_pr_router github)"
 expect_flags "docs-only pull request classifies the same diff" "$docs_only" "$docs_pr_result"
 expect_codeql "docs-only pull request selects no CodeQL language" "$codeql_none" "$docs_pr_result"
+
+# A base-only CI input must not pull in the entire matrix for a docs PR.
+# A merge-only affected path must still reach its owner, even if a source-head
+# comparison or a three-dot comparison would never see it.
+(
+    cd "$temp_dir"
+    export PATH="$temp_dir/fake-bin:$PATH"
+    old_branch="$(git symbolic-ref --short HEAD)"
+    trap 'git checkout -q "$old_branch"' EXIT
+    git checkout -q --detach "$runtime_sha"
+    mkdir -p .github/workflows
+    printf 'base-only fixture\n' > .github/workflows/preview-test.yml
+    git add .github/workflows/preview-test.yml
+    git commit -qm 'base-only workflow'
+    advanced="$(git rev-parse HEAD)"
+    mkdir -p docs
+    git show "$docs_sha:docs/guide.md" > docs/guide.md
+    git add docs/guide.md
+    preview_tree="$(git write-tree)"
+    docs_preview="$(printf 'docs preview\n' | git commit-tree "$preview_tree" \
+        -p "$advanced" -p "$docs_sha")"
+    read_preview() {
+        KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$advanced" \
+            KELD_CI_HEAD_SHA="$docs_sha" GITHUB_SHA="$1" "$router" github
+    }
+    git checkout -q --detach "$docs_preview"
+    got="$(read_preview "$docs_preview")"
+    expect_flags "behind PR ignores base-only workflow and keeps docs" "$docs_only" "$got"
+    expect_codeql "behind docs PR skips unrelated base-only workflow" "$codeql_none" "$got"
+
+    # The same feature delta must survive either way of syncing main.
+    for sync in merge rebase; do
+        git checkout -q --detach "$docs_sha"
+        if [[ "$sync" == merge ]]; then
+            git merge -q --no-edit "$advanced"
+        else
+            git rebase -q "$advanced"
+        fi
+        got="$(KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$advanced" \
+            KELD_CI_HEAD_SHA="$(git rev-parse HEAD)" run_pr_router github)"
+        expect_flags "$sync sync retains only the feature docs" "$docs_only" "$got"
+        expect_codeql "$sync sync ignores the base workflow" "$codeql_none" "$got"
+    done
+    git checkout -q --detach "$docs_preview"
+
+    printf 'merge-only fixture\n' > .github/CODEOWNERS
+    git add .github/CODEOWNERS
+    mixed_tree="$(git write-tree)"
+    mixed="$(printf 'merge adds hygiene input\n' | git commit-tree "$mixed_tree" \
+        -p "$advanced" -p "$docs_sha")"
+    git checkout -q --detach "$mixed"
+    got="$(read_preview "$mixed")"
+    expect_exact_output "tested merge-only owner is retained" hygiene true "$got"
+    expect_exact_output "tested merge-only owner does not select Rust" rust false "$got"
+
+    printf 'unknown fixture\n' > unknown-preview-input.bin
+    git add unknown-preview-input.bin
+    unknown_tree="$(git write-tree)"
+    unknown="$(printf 'merge adds unknown input\n' | git commit-tree "$unknown_tree" \
+        -p "$advanced" -p "$docs_sha")"
+    git checkout -q --detach "$unknown"
+    got="$(read_preview "$unknown")"
+    expect_flags "unknown tested merge input retains full fallback" "$all_true" "$got"
+
+    wrong="$(printf 'swapped preview parents\n' | git commit-tree "$preview_tree" \
+        -p "$docs_sha" -p "$advanced")"
+    git checkout -q --detach "$wrong"
+    for sha in "$wrong" "$docs_preview" ""; do
+        got="$(read_preview "$sha")"
+        expect_flags "unbound tested preview retains full fallback" "$all_true" "$got"
+        expect_codeql "unbound tested preview retains all CodeQL languages" "$codeql_all" "$got"
+    done
+)
 
 cat >"$temp_dir/diagram.md" <<'MERMAID'
 # Diagram
@@ -1083,7 +1184,7 @@ git -C "$temp_dir" add packages
 git -C "$temp_dir" commit -qm untested
 untested_sha="$(git -C "$temp_dir" rev-parse HEAD)"
 mv "$temp_dir/packages/@fake/bootstrap/src/unit.test.ts" "$temp_dir/fake-bin/bootstrap-test"
-if no_suite_output="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$docs_sha" KELD_CI_HEAD_SHA="$untested_sha" "$router" github 2>&1)"; then
+if no_suite_output="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$docs_sha" KELD_CI_HEAD_SHA="$untested_sha" run_pr_router github 2>&1)"; then
     echo "FAIL: a selected TypeScript lane with no Bun suite must fail before it emits a skipped-green success" >&2
     printf '%s\n' "$no_suite_output" >&2
     exit 1
@@ -1119,7 +1220,7 @@ discovery_shape_case() {
     # happened to appear in its error text.
     local status=0
     out="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request \
-        KELD_CI_BASE_SHA="$before" KELD_CI_HEAD_SHA="$after" "$router" github)" || status=$?
+        KELD_CI_BASE_SHA="$before" KELD_CI_HEAD_SHA="$after" run_pr_router github)" || status=$?
     if [[ "$expectation" == selected ]]; then
         if [[ "$status" -ne 0 ]]; then
             echo "FAIL: router exited $status for $filename ($label); a selected shape must classify cleanly" >&2
@@ -1196,7 +1297,7 @@ git -C "$temp_dir" add packages
 git -C "$temp_dir" commit -qm packages
 ts_sha="$(git -C "$temp_dir" rev-parse HEAD)"
 : >"$metadata_calls"
-ts_pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$untested_sha" KELD_CI_HEAD_SHA="$ts_sha" "$router" github)"
+ts_pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$untested_sha" KELD_CI_HEAD_SHA="$ts_sha" run_pr_router github)"
 expect_metadata_once "TypeScript classification"
 fake_ts_flags=$'rust=false\ndocs=false\nhygiene=true\ngui=false\nmsrv=false\ndeny=false\nts=true\nwebkitgtk=false'
 expect_flags "pull-request TypeScript-only diff runs the Bun lane with no Rust consumer" "$fake_ts_flags" "$ts_pr_result"
@@ -1272,7 +1373,7 @@ printf '%s\n' \
     >"$temp_dir/empty-bin/cargo"
 chmod +x "$temp_dir/empty-bin/cargo"
 
-if empty_metadata_output="$(cd "$temp_dir" && PATH="$temp_dir/empty-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github 2>&1)"; then
+if empty_metadata_output="$(cd "$temp_dir" && PATH="$temp_dir/empty-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router github 2>&1)"; then
     echo "FAIL: missing workspace metadata must fail before it can emit an empty Ubuntu package set" >&2
     printf '%s\n' "$empty_metadata_output" >&2
     exit 1
@@ -1292,16 +1393,9 @@ case "$(uname -s)" in
     *) python_command=python3 ;;
 esac
 "$python_command" -B "$repo_root/tools/test_ci_local.py" InputContractTests ProductionConsumerTests RouterFailureBoundaryTests SelectionTests TempRepositoryMaintenanceTests FmtIncludedBashCompatibilityTests
-"$python_command" -B "$repo_root/tools/test_ci_validation_plan.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_receipt.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_run.py"
-"$python_command" -B "$repo_root/tools/test_ci_validation_observe.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_execute.py"
-"$python_command" -B "$repo_root/tools/test_ci_validation_hosted.py"
-"$python_command" -B "$repo_root/tools/test_ci_validation_qualify.py"
-"$python_command" -B "$repo_root/tools/test_ci_validation_local_reuse.py" Admission
 "$python_command" -B "$repo_root/tools/test_ci_validation_build_inputs.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_hosted_receipt.py"
-"$python_command" -B "$repo_root/tools/test_ci_validation_impact.py"
-"$python_command" -B "$repo_root/tools/test_ci_validation_partitions.py"
 "$python_command" -B "$repo_root/tools/test_typescript_full.py"
