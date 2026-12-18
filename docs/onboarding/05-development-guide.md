@@ -714,8 +714,9 @@ sync instructions. They do not run code from the checked-out branch.
 
 The installed hook uses the reviewed copy of `bunfig.toml`, not your worktree
 copy. It checks staged JS/TS for lint and formatting errors. Changes to
-a TypeScript package or its shared inputs also run the three package type checks on
-staged source. The hook never stages or changes source files. Use the pinned Bun
+a TypeScript package or its shared inputs also run native type checks on staged source for the three core packages
+and additional first-party packages that declare a `typecheck` script. The hook
+never stages or changes source files. Use the pinned Bun
 and install package dependencies with the staged manifest and frozen lockfile before
 committing package changes. The hook does not install dependencies or replace CI.
 Run `just js-lint-check` for a full local lint pass. Both local CI modes run it

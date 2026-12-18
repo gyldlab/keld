@@ -525,15 +525,44 @@ mod tests {
     }
 
     #[test]
-    fn created_app_omits_unavailable_native_lint_script() {
+    fn created_app_native_lint_reports_configured_errors_without_writing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = create_project(dir.path(), "demo").expect("create");
-        let package = fs::read_to_string(root.join("package.json")).expect("package");
-        let manifest: serde_json::Value = serde_json::from_str(&package).expect("package JSON");
+        let git = formatter_fixture_command("git", dir.path())
+            .args(["init", "-q", "--template="])
+            .current_dir(&root)
+            .status()
+            .expect("isolate app file discovery");
+        assert!(git.success());
+        let lint = || {
+            formatter_fixture_command("bun", dir.path())
+                .args(["run", "lint"])
+                .current_dir(&root)
+                .output()
+                .expect("run generated app lint")
+        };
+        let fresh = lint();
+        assert!(fresh.status.success(), "fresh app: {fresh:?}");
+
+        fs::write(
+            root.join("bunfig.toml"),
+            "[lint.rules]\nno-dupe-keys = 'error'\n",
+        )
+        .expect("select a blocking native lint rule");
+        let path = root.join("src/lint control.ts");
+        let duplicate = b"export const demo = { value: 1, value: 2 };\n";
+        fs::write(&path, duplicate).expect("plant duplicate key");
+        let rejected = lint();
+        assert!(!rejected.status.success(), "duplicate key passed");
         assert!(
-            manifest["scripts"].get("lint").is_none(),
-            "native lint remains deferred until stable Bun supports it: {package}"
+            [&rejected.stdout, &rejected.stderr]
+                .iter()
+                .any(|bytes| String::from_utf8_lossy(bytes).contains("no-dupe-keys")),
+            "expected native lint diagnostic: {rejected:?}"
         );
+        assert_eq!(fs::read(&path).expect("read after lint"), duplicate);
+        fs::write(path, b"export const demo = { value: 1 };\n").expect("correct duplicate key");
+        assert!(lint().status.success());
     }
 
     #[test]

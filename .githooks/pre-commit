@@ -82,9 +82,28 @@ if [[ "$check_types" == true ]]; then
         mkdir -p -- "$scratch/tree/${path%/*}"
         git cat-file blob "$oid" > "$scratch/tree/$path"
     done < "$scratch/index"
-    # KIPC and the hello fixture have cross-package importers. Check the three
-    # existing projects; never substitute a partial file check or stale result.
-    for package in kipc api electron; do
+    # Keep the existing typecheck obligations even if a staged manifest drops
+    # its script. Include new first-party packages that declare a typecheck.
+    packages=(kipc api electron)
+    for manifest in "$scratch/tree/packages/@keld"/*/package.json; do
+        [[ -f "$manifest" ]] || continue
+        dir="${manifest%/*}"
+        package="${dir##*/}"
+        # Read staged JSON as data. Never execute a package's typecheck script.
+        if ! typed="$(cd "$scratch" && "$bun" --config="$config" -e '
+            const script = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))?.scripts?.typecheck;
+            console.log(typeof script === "string" && script.trim().length > 0);
+        ' "$manifest")"; then
+            printf 'keld pre-commit: invalid staged JSON in packages/@keld/%s/package.json.\n' "$package" >&2
+            exit 1
+        fi
+        [[ "$typed" == true ]] || continue
+        for required in "${packages[@]}"; do
+            [[ "$package" != "$required" ]] || continue 2
+        done
+        packages+=("$package")
+    done
+    for package in "${packages[@]}"; do
         (
             cd "$scratch/tree/packages/@keld/$package"
             local_package="$root/packages/@keld/$package"
