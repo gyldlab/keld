@@ -53,7 +53,10 @@ if (process.argv[2] === "link-death") {
   ) {
     throw new Error("GH445_LATE_WAITERS_DISAGREED_ON_LINK_DEATH");
   }
-  writeSync(1, "GH445_API_FIRST_READY_REJECTED hostReady=false lateListener=0\n");
+  writeSync(
+    1,
+    "GH445_API_FIRST_READY_REJECTED hostReady=false lateListener=0\n",
+  );
 } else {
   if (first !== second) {
     throw new Error("GH445_LATE_WAITERS_DID_NOT_SHARE_API_READINESS");

@@ -28,7 +28,10 @@ const fixtures = join(import.meta.dir, "..", "fixtures");
  */
 const OBSERVER_KILL_MS = 4_000;
 
-function observe(script: string, ...args: string[]): {
+function observe(
+  script: string,
+  ...args: string[]
+): {
   code: number | null;
   stderr: string;
   lines: string[];
