@@ -55,6 +55,30 @@ while IFS= read -r -d '' path; do
     fi
     git cat-file blob "$oid" > "$scratch/source/$path"
     files+=("./$path")
+    # Bun uses the nearest package type to parse .js and .jsx. Stage only that
+    # field, never unreviewed scripts or configuration from a manifest.
+    case "$path" in
+        *.js|*.jsx)
+            dir="./$path"
+            while [[ "$dir" == */* ]]; do
+                dir="${dir%/*}"
+                manifest="$dir/package.json"
+                [[ ! -f "$scratch/source/$manifest" ]] || break
+                entry="$(git ls-files --stage -- ":(literal)${manifest#./}")"
+                [[ -n "$entry" ]] || continue
+                read -r mode oid stage _ <<< "$entry"
+                if [[ "$stage" != 0 || ( "$mode" != 100644 && "$mode" != 100755 ) ]]; then
+                    printf 'keld pre-commit: unsupported staged manifest: %s\n' "$manifest" >&2
+                    exit 1
+                fi
+                git cat-file blob "$oid" | (cd "$scratch" && "$bun" --config="$config" -e '
+                    const type = Bun.JSONC.parse(await Bun.stdin.text())?.type;
+                    console.log(JSON.stringify(type === "module" || type === "commonjs" ? {type} : {}));
+                ') > "$scratch/source/$manifest"
+                break
+            done
+            ;;
+    esac
 done < "$scratch/changed"
 
 (
