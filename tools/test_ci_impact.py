@@ -234,6 +234,14 @@ esac
         self.preview["tree"]["sha"] = self.git("rev-parse",self.second+"^{tree}")
         self.assertIsNone(self.prior())
 
+    def test_same_tree_rewrite_keeps_fresh_execution(self):
+        # Same base, same resulting content, only the parent chain changes.
+        self.assertEqual(self.plan()[0]["run"], 37)
+        tree = self.git("rev-parse", self.second + "^{tree}")
+        self.second = self.git("commit-tree", tree, "-p", self.base, "-m", "squash")
+        self.event["pull_request"]["head"]["sha"] = self.second
+        self.assertEqual(self.plan(), ({}, "a b"))
+
     def test_no_reuse_for_first_push_or_unrelated_history(self):
         for overrides in ({"action":"opened"}, {"before":"0"*40}, {"before":self.second}):
             with patch.dict(self.event, overrides):
@@ -250,9 +258,12 @@ esac
         root = Path(__file__).resolve().parents[1]
         core = "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"
         mac = "crates/keld-runtime/tests/macos_host_death_guardian/witness.rs"
-        self.assertEqual(impact.focus(root, [core,mac]), "core runtime")
+        echo = "crates/keld-ipc/tests/echo_unicode.rs"
+        self.assertEqual(impact.focus(root, [echo, mac]), "echo runtime")
+        self.assertEqual(impact.focus(root, [core]), "")
+        self.assertEqual(impact.focus(root, [core, mac]), "")
         for extra in ["Cargo.lock", "crates/keld-core/src/lib.rs", "unknown.test.rs"]:
-            self.assertEqual(impact.focus(root, [core, extra]), "")
+            self.assertEqual(impact.focus(root, [mac, extra]), "")
 
 if __name__ == "__main__":
     unittest.main()

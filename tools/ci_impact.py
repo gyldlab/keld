@@ -32,6 +32,10 @@ def previous(root, event, repo, base, source, get=github):
             or not pr["base"]["ref"] or pr["base"]["repo"]["full_name"] != repo
             or pr["base"]["sha"] != base):
         return None
+    # A force-push can keep the same base and tree while replacing history.
+    if subprocess.run(["git", "--no-replace-objects", "merge-base", "--is-ancestor",
+                       before, source], cwd=root).returncode != 0:
+        return None
     api = f"https://api.github.com/repos/{repo}"
     runs = get(f"{api}/actions/workflows/ci.yml/runs?event=pull_request&head_sha={before}")
     if runs["total_count"] != 1 or len(runs["workflow_runs"]) != 1:
@@ -221,8 +225,6 @@ def selection(raw, inventory, spec, platform, version):
     active = {case["test_name"] for case in inventory["selected"]}
     ignored = {case["test_name"] for case in inventory["ignored"]}
     required = set(spec.get("cases", active))
-    if platform == "macos-latest" and "macos_cases" in spec:
-        required = set(spec["macos_cases"])
     if (not required or not required <= active or not set(spec.get("ignored", [])) <= ignored
             or inventory["filtered"] or inventory["undiscovered_suites"]):
         raise ValueError("required native test missing, filtered or unexpectedly ignored")
