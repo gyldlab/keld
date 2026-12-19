@@ -6,15 +6,19 @@
 # See KEL-81 and AGENTS.md "CI dependency routing".
 set -euo pipefail
 
-# Match the validation planner's original-object comparison for every Git
-# child, including consumers invoked from this process. Do not change the
-# caller's configuration or replacement refs.
+# Compare original Git objects, including in child processes.
 export GIT_NO_REPLACE_OBJECTS=1
+
+# Never export the lookup credential to Git, Cargo, or consumer scripts.
+lookup_token="${KELD_CI_LOOKUP_TOKEN:-}"
+unset KELD_CI_LOOKUP_TOKEN
 
 readonly TRUE=true
 readonly FALSE=false
 
 rust="$FALSE"
+test_focus=""
+test_proofs=""
 docs="$FALSE"
 mermaid="$FALSE"
 markdown_changed="$FALSE"
@@ -48,9 +52,8 @@ host_dependency_dirs_cache=""
 consumer_contract=""
 local_force_all="$FALSE"
 declare -a changed_package_roots=()
-# Packages selected only because a reviewed documentation read changed. They
-# are tested themselves, without Cargo reverse-dependent expansion (#624).
-declare -a documentation_reader_roots=()
+# Direct test readers run alongside the changed packages and their Cargo dependents.
+declare -a direct_reader_roots=()
 declare -a changed_ts_package_dirs=()
 
 usage() {
@@ -156,6 +159,9 @@ mark_unknown() {
 }
 
 emit() {
+    if [[ -n "$test_focus" ]]; then
+        printf 'test_focus=%s\ntest_proofs=%s\n' "$test_focus" "$test_proofs"
+    fi
     printf 'rust=%s\n' "$rust"
     printf 'docs=%s\n' "$docs"
     printf 'mermaid=%s\n' "$mermaid"
@@ -388,17 +394,14 @@ add_changed_package_root() {
     changed_package_roots+=("$package_name")
 }
 
-# An external consumer edge (the CLI registry reader or a declared
-# input_package_* reader) adds its package. When tools/ci_inputs.py reports
-# that every changed path behind that edge is a reviewed documentation read,
-# the package is tested without its Cargo reverse dependents: documentation
-# bytes change no reverse dependent's compiled API or test input. Any other
-# matching path keeps today's reverse-dependent expansion.
+# Reading source as test data cannot change the reader's library. Only
+# narrow a source scan alongside a real package root, which keeps all OSes.
 add_consumer_package_root() {
     local package_name="$1"
     local edge="$2"
-    if grep -Fxq "documentation_only_${edge}=true" <<<"$consumer_contract"; then
-        documentation_reader_roots+=("$package_name")
+    if grep -Fxq "documentation_only_${edge}=true" <<<"$consumer_contract" || \
+        { [[ ${#changed_package_roots[@]} -gt 0 ]] && grep -Fxq "test_only_${edge}=true" <<<"$consumer_contract"; }; then
+        direct_reader_roots+=("$package_name")
     else
         add_changed_package_root "$package_name"
     fi
@@ -586,7 +589,12 @@ finalize_rust_packages() {
     local expanded=""
     if [[ "$all_workspace_packages" == "$TRUE" ]]; then
         expanded="$(all_workspace_package_names)"
-    elif [[ ${#changed_package_roots[@]} -gt 0 || ${#documentation_reader_roots[@]} -gt 0 ]]; then
+    elif [[ -n "$test_focus" ]]; then
+        # These files are compiled only into reviewed tests. Include their
+        # source readers, but do not turn test code into a library change.
+        expanded="$(printf '%s\n' "${changed_package_roots[@]}" "${direct_reader_roots[@]}")"
+        gui="$FALSE"
+    elif [[ ${#changed_package_roots[@]} -gt 0 || ${#direct_reader_roots[@]} -gt 0 ]]; then
         if [[ ${#changed_package_roots[@]} -gt 0 ]]; then
             if ! expanded="$(reverse_dependency_closure "${changed_package_roots[@]}")"; then
                 echo "ci router: cannot expand workspace package dependents" >&2
@@ -594,8 +602,8 @@ finalize_rust_packages() {
             fi
             expanded+=$'\n'
         fi
-        if [[ ${#documentation_reader_roots[@]} -gt 0 ]]; then
-            for package_name in "${documentation_reader_roots[@]}"; do
+        if [[ ${#direct_reader_roots[@]} -gt 0 ]]; then
+            for package_name in "${direct_reader_roots[@]}"; do
                 expanded+="$package_name"$'\n'
             done
         fi
@@ -635,7 +643,7 @@ finalize_rust_packages() {
     # Any changed package keeps all three OSes (#624).
     local ubuntu_leg="$TRUE"
     if [[ "$all_workspace_packages" != "$TRUE" && ${#changed_package_roots[@]} -eq 0 && \
-        ${#documentation_reader_roots[@]} -gt 0 ]]; then
+        ${#direct_reader_roots[@]} -gt 0 ]]; then
         check_os="$DOCUMENTATION_CHECK_OS"
         rust_documentation_only="$TRUE"
         ubuntu_leg="$FALSE"
@@ -867,7 +875,7 @@ classify_path() {
         # false-green check while skipping the contracts that would expose it.
         .github/workflows/* | tools/ci_changes.sh | tools/ci_changes_test.sh | tools/ci_required.sh | \
         tools/ci_inputs.py | tools/ci_local.py | tools/test_ci_local.py | tools/ci-inputs.json | \
-        tools/ci_validation*.py | tools/test_ci_validation*.py)
+        tools/ci_impact.py | tools/test_ci_impact.py | tools/ci_validation*.py | tools/test_ci_validation*.py)
             mark_all
             ;;
 
@@ -1047,6 +1055,9 @@ classify_stream() {
     else
         apply_consumer_contract ${contract_options[@]+"${contract_options[@]}"} </dev/null
     fi
+    if [[ "$all_workspace_packages" == true ]]; then
+        test_focus=""
+    fi
     finalize_selection
     if [[ "$mode" == worktree && "$markdown_changed" != "$TRUE" ]]; then
         local root research_root research_top
@@ -1084,7 +1095,15 @@ classify_github_event() {
     case "$event_name" in
         pull_request)
             base_sha="${KELD_CI_BASE_SHA:-}"
-            head_sha="${KELD_CI_HEAD_SHA:-${GITHUB_SHA:-}}"
+            # Route the tree actually tested. Comparing base to the source
+            # directly also counts changes that landed only on the base.
+            local source_sha="${KELD_CI_HEAD_SHA:-}" preview
+            preview="$(git show -s --format='%H %P' HEAD)" || preview=""
+            if [[ "$source_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && "$preview" == "${GITHUB_SHA:-} $base_sha $source_sha" ]] && \
+                git cat-file -e "${source_sha}^{commit}" 2>/dev/null; then
+                head_sha="$GITHUB_SHA"
+            fi
+            # Missing or mismatched checkout/parents use the full fallback below.
             ;;
         push)
             base_sha="${KELD_CI_BEFORE_SHA:-}"
@@ -1113,7 +1132,13 @@ classify_github_event() {
         return
     fi
 
-    local result
+    # A previous result never changes the PR range or skips a whole job.
+    # Discovery on the current native runner owns the final comparison.
+    local result scope
+    if [[ "$event_name" == pull_request && -n "${KELD_CI_PR:-}" ]]; then
+        scope="$(printf '%s' "$lookup_token" | python3 -B "$(dirname "${BASH_SOURCE[0]}")/ci_impact.py" "$base_sha" "$head_sha" "$source_sha")"
+        read -r test_proofs test_focus <<<"$scope"
+    fi
     result="$(git diff --no-renames --name-only -z "$base_sha" "$head_sha" | classify_stream range "$base_sha" "$head_sha")"
     publish "$result"
 }

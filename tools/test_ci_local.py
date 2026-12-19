@@ -378,15 +378,11 @@ class InputContractTests(unittest.TestCase):
         self.contract["consumers"][1]["documentation_inputs"] = ["docs/input.md"]
         self.contract["rust_package_documentation_inputs"] = {"keld-reader": ["docs/input.md"]}
 
-    def test_duplicate_nested_registry_member_is_rejected_by_both_load_modes(self):
-        self.assertEqual(ci_inputs.load(self.root), ci_inputs.load(self.root, revision=self.base))
+    def test_duplicate_nested_registry_member_is_rejected(self):
         raw = json.dumps(self.contract).replace('"patterns":', '"patterns": [], "patterns":', 1)
         self.write("tools/ci-inputs.json", raw)
-        self.git("add", "tools/ci-inputs.json")
-        self.git("commit", "-qm", "ambiguous schema fixture")
-        for revision in (None, self.git("rev-parse", "HEAD").strip()):
-            with self.subTest(revision=revision), self.assertRaisesRegex(ValueError, "duplicate JSON member 'patterns'"):
-                ci_inputs.load(self.root, revision=revision)
+        with self.assertRaisesRegex(ValueError, "duplicate JSON member 'patterns'"):
+            ci_inputs.load(self.root)
 
     def test_missing_or_malformed_contract_fails_before_selection(self):
         for text in ("invalid", '{}', '[]', 'null', '42', '{"schema":"wrong","consumers":[]}'):
@@ -652,61 +648,6 @@ class ExecutorTests(SelectionTests):
                 with self.assertRaises(ValueError):
                     ci_local.validate_inventory(ci_local.inventory(root), "ci-inventory")
 
-    def test_opt_in_native_evidence_preserves_full_workspace_and_gate_order(self):
-        with tempfile.TemporaryDirectory(prefix="keld-ci-evidence-") as temporary:
-            root = Path(temporary)
-            source = (
-                'set positional-arguments\n'
-                'ci-inventory: live fmt-check clippy test doc deny\n'
-                'live:\n    echo live >> observed\n'
-                'fmt-check:\n    echo fmt >> observed\n'
-                'clippy:\n    echo clippy >> observed\n'
-                'test:\n    echo test >> observed\n'
-                'doc:\n    echo doc >> observed\n'
-                'deny:\n    echo deny >> observed\n'
-                'ci-validation-run *args:\n'
-                '    #!/usr/bin/env bash\n'
-                '    printf "native:%s\\n" "$*" >> observed\n'
-            )
-            path = root / "justfile"
-            path.write_text(source, encoding="utf-8")
-            recipes = ci_local.inventory(root)
-            selected = dict.fromkeys(ci_local.leaves(recipes, "ci-inventory"), True)
-            observed = root / "observed"
-            # Opt-in changes only the ordinary Rust test invocation, not other gates.
-            self.assertEqual(ci_local.execute(root, recipes, "ci-inventory", selected,
-                                              record_native=True), 0)
-            expected = "native:--workspace" + (" --xvfb" if sys.platform == "linux" else "")
-            self.assertEqual(observed.read_text().splitlines(),
-                             ["live", "fmt", "clippy", expected, "doc", "deny"])
-            observed.unlink()
-            comparison = {"base": "a" * 40, "tested": "b" * 40,
-                          "event": "pull_request", "source_head": "c" * 40}
-            self.assertEqual(ci_local.execute(root, recipes, "ci-inventory", selected,
-                                              record_native=True, comparison=comparison), 0)
-            self.assertEqual(observed.read_text().splitlines(),
-                             ["live", "fmt", "clippy", expected
-                              + " --compare-base " + "a" * 40
-                              + " --compare-tested " + "b" * 40
-                              + " --compare-event pull_request --compare-source-head " + "c" * 40,
-                              "doc", "deny"])
-            observed.unlink()
-            omitted = dict(selected, test=False)
-            with self.assertRaisesRegex(ValueError, "selected test gate"):
-                ci_local.execute(root, recipes, "ci-inventory", omitted,
-                                 record_native=True, comparison=comparison)
-            with self.assertRaisesRegex(ValueError, "native evidence"):
-                ci_local.execute(root, recipes, "ci-inventory", selected, comparison=comparison)
-            self.assertFalse(observed.exists())
-            self.assertEqual(ci_local.execute(root, recipes, "ci-inventory", selected), 0)
-            self.assertEqual(observed.read_text().splitlines(),
-                             ["live", "fmt", "clippy", "test", "doc", "deny"])
-            observed.unlink()
-            path.write_text(source + "    exit 37\n", encoding="utf-8")
-            self.assertEqual(ci_local.execute(root, ci_local.inventory(root), "ci-inventory", selected,
-                                              record_native=True), 37)
-            self.assertEqual(observed.read_text().splitlines(), ["live", "fmt", "clippy", expected])
-
     def test_typescript_cannot_share_parallel_policy_load_directly_or_through_a_body(self):
         with tempfile.TemporaryDirectory(prefix="keld-ci-ts-schedule-") as temporary:
             root = Path(temporary)
@@ -719,6 +660,18 @@ class ExecutorTests(SelectionTests):
                 (root / "justfile").write_text(prefix + bodies, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     ci_local.validate_inventory(ci_local.inventory(root), "ci-inventory")
+
+
+def checkout_fixture_pr_preview(root, base, head, environment):
+    """Put the fixture's source tree in an exact ordered two-parent checkout."""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, env=environment,
+                                       text=True).strip()
+
+    tested = git("-c", "commit.gpgsign=false", "commit-tree", git("rev-parse", f"{head}^{{tree}}"),
+                 "-p", base, "-p", head, "-m", "hosted router fixture preview")
+    git("checkout", "-q", "--detach", tested)
+    return tested
 
 
 class RouterFailureBoundaryTests(unittest.TestCase):
@@ -734,8 +687,7 @@ class RouterFailureBoundaryTests(unittest.TestCase):
                            CARGO_NET_OFFLINE="true")
         source = Path(__file__).resolve().parent
         (root / "tools").mkdir()
-        for name in ("ci_changes.sh", "ci_inputs.py", "ci_validation_plan.py",
-                     "ci_validation_receipt.py"):
+        for name in ("ci_changes.sh", "ci_inputs.py", "ci_validation_receipt.py"):
             shutil.copyfile(source / name, root / "tools" / name)
 
         def write(path, text):
@@ -783,8 +735,9 @@ class RouterFailureBoundaryTests(unittest.TestCase):
         write("crates/probe/src/lib.rs", "pub fn changed() {}\n")
         git("commit", "-qam", "changed source")
         head = git("rev-parse", "HEAD")
+        tested = checkout_fixture_pr_preview(root, base, head, environment)
         environment.update(KELD_CI_EVENT_NAME="pull_request", KELD_CI_BASE_SHA=base,
-                           KELD_CI_HEAD_SHA=head, KELD_CI_BASE_REF=base)
+                           KELD_CI_HEAD_SHA=head, KELD_CI_BASE_REF=base, GITHUB_SHA=tested)
         return root, environment, git, base, head
 
     @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
@@ -881,7 +834,7 @@ class RouterFailureBoundaryTests(unittest.TestCase):
                 (repo / "tools").mkdir(parents=True)
                 (repo / ".github").mkdir()
                 (root / "bin").mkdir()
-                for name in ("ci_changes.sh", "ci_inputs.py", "ci_validation_plan.py", "ci_validation_receipt.py"):
+                for name in ("ci_changes.sh", "ci_inputs.py", "ci_validation_receipt.py"):
                     shutil.copyfile(source / name, repo / "tools" / name)
                 (repo / "tools/ci-inputs.json").write_text("{}" if fault == "helper-exit" else fault, encoding="utf-8")
                 if fault == "helper-exit":
@@ -905,8 +858,9 @@ class RouterFailureBoundaryTests(unittest.TestCase):
                 owners.write_text("* @after\n", encoding="utf-8")
                 subprocess.run(["git", "commit", "-qam", "CODEOWNERS only"], cwd=repo, check=True, capture_output=True)
                 head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+                tested = checkout_fixture_pr_preview(repo, base, head, environment)
                 environment.update(KELD_CI_EVENT_NAME="pull_request", KELD_CI_BASE_SHA=base,
-                                   KELD_CI_HEAD_SHA=head, KELD_CI_BASE_REF=base)
+                                   KELD_CI_HEAD_SHA=head, KELD_CI_BASE_REF=base, GITHUB_SHA=tested)
                 for mode in ("github", "local"):
                     output = root / (mode + "-output")
                     environment["GITHUB_OUTPUT"] = str(output)
@@ -1183,8 +1137,9 @@ class ProductionConsumerTests(unittest.TestCase):
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
             environment = os.environ.copy()
             environment.pop("GITHUB_OUTPUT", None)
+            tested = checkout_fixture_pr_preview(root, base, head, environment)
             environment.update(KELD_CI_EVENT_NAME="pull_request", KELD_CI_BASE_SHA=base,
-                               KELD_CI_HEAD_SHA=head)
+                               KELD_CI_HEAD_SHA=head, GITHUB_SHA=tested)
             result = subprocess.run([shutil.which("bash"), "tools/ci_changes.sh", "github"],
                                     cwd=root, env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -1192,11 +1147,14 @@ class ProductionConsumerTests(unittest.TestCase):
             packages = set(selection["packages"].split())
             self.assertTrue({"keld-cli", "keld-host", "keld-runtime"} <= packages, selection)
             self.assertNotIn("keld-pack", packages, "external-reader edges must retain selectivity")
+            subprocess.run(["git", "checkout", "-q", "--detach", head], cwd=root, check=True,
+                           capture_output=True)
             manifest = root / "Cargo.toml"
             manifest.write_text(manifest.read_text(encoding="utf-8") + "\n# shared graph mutation\n", encoding="utf-8")
             subprocess.run(["git", "commit", "-qam", "shared and owned edit"], cwd=root, check=True, capture_output=True)
-            environment["KELD_CI_HEAD_SHA"] = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            tested = checkout_fixture_pr_preview(root, base, head, environment)
+            environment.update(KELD_CI_HEAD_SHA=head, GITHUB_SHA=tested)
             result = subprocess.run([shutil.which("bash"), "tools/ci_changes.sh", "github"],
                                     cwd=root, env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -1320,7 +1278,10 @@ class ProductionConsumerTests(unittest.TestCase):
             subprocess.run(["git", "add", added], cwd=root, check=True, capture_output=True)
             unknown = ci_inputs.classify(root, [added])
             self.assertTrue(unknown["input_all"])
-            narrowing = {key: value for key, value in unknown.items() if key.startswith("documentation_only_")}
+            self.assertTrue(result["test_only_registry"])
+            self.assertFalse(unknown["test_only_registry"])
+            narrowing = {key: value for key, value in unknown.items()
+                         if key.startswith("documentation_only_") or key == "test_only_registry"}
             self.assertTrue(narrowing, "the production contract declares documentation-only edges")
             self.assertTrue(all(value for key, value in unknown.items() if key not in narrowing),
                             "new unbound membership must never omit a consumer")

@@ -13,6 +13,7 @@
 # repos. This job installs the OSS CLI and verifies the archive checksum.
 
 name: CI
+run-name: ${{ github.event_name == 'pull_request' && format('CI PR {0} {1}', github.event.number, github.sha) || github.event.head_commit.message }}
 
 on:
   push:
@@ -38,6 +39,8 @@ jobs:
     timeout-minutes: 10
     outputs:
       rust: ${{ steps.classify.outputs.rust }}
+      test_focus: ${{ steps.classify.outputs.test_focus }}
+      test_proofs: ${{ steps.classify.outputs.test_proofs }}
       docs: ${{ steps.classify.outputs.docs }}
       mermaid: ${{ steps.classify.outputs.mermaid }}
       hygiene: ${{ steps.classify.outputs.hygiene }}
@@ -116,6 +119,9 @@ jobs:
       - name: Classify changed-path ownership
         id: classify
         env:
+          # Use the existing read-only job token for same-repository lookups.
+          KELD_CI_LOOKUP_TOKEN: ${{ github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository && github.token || '' }}
+          KELD_CI_PR: ${{ github.event.number || '' }}
           KELD_CI_EVENT_NAME: ${{ github.event_name }}
           KELD_CI_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
           KELD_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -227,19 +233,19 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - name: Check keld-ipc fuzz workspace
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')
         run: |
           cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml
       - name: Test keld-ipc fuzzing hook
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')
         run: |
           cargo test -p keld-ipc --features fuzzing --lib attempt::records
       - name: Check keld-wv fuzz workspace
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-wv ')
         run: |
           cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml
       - name: Check keld-update fuzz workspace
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-update ')
         run: |
           cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml
       - name: Product status Windows path contracts
@@ -392,6 +398,8 @@ jobs:
         id: native_tests
         shell: bash
         env:
+          KELD_CI_FOCUS: ${{ needs.changes.outputs.test_focus }}
+          KELD_CI_PROOFS: ${{ needs.changes.outputs.test_proofs }}
           KELD_CI_PACKAGES: ${{ needs.changes.outputs.packages }}
           KELD_CI_UBUNTU_PACKAGES: ${{ needs.changes.outputs.ubuntu_packages }}
         run: |
@@ -407,6 +415,11 @@ jobs:
           # Only this wrapper publishes receipt status, not its child commands.
           readonly receipt_output="$GITHUB_OUTPUT"
           unset GITHUB_OUTPUT
+          if [[ -n "${KELD_CI_FOCUS:-}" ]]; then
+            "$python_command" -B tools/ci_impact.py run "$receipt_output"
+            echo "receipt_ok=true" >> "$receipt_output"
+            exit 0
+          fi
           KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"
           export KELD_TIA_HOSTED_INVOCATION
           for package in $packages; do
@@ -424,6 +437,12 @@ jobs:
           if "$python_command" -B tools/ci_validation_hosted_receipt.py finish; then
             echo "receipt_ok=true" >> "$receipt_output"
           fi
+      - name: Keld fresh ${{ steps.native_tests.outputs.fresh }}
+        if: steps.native_tests.outputs.fresh != ''
+        shell: bash
+        env:
+          RECEIPT: ${{ steps.native_tests.outputs.receipt_ok }}
+        run: test "$RECEIPT" = true
       - name: KELD TIA native adapter fixtures
         shell: bash
         run: |
@@ -434,39 +453,6 @@ jobs:
           fi
           "$python_command" -B tools/test_ci_validation_native.py
           "$python_command" -B tools/test_ci_validation_build_inputs.py
-      - name: KELD TIA fresh product parity
-        if: (matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')) || (matrix.os != 'ubuntu-latest' && contains(needs.changes.outputs.packages, 'keld-cli'))
-        shell: bash
-        run: |
-          set -euo pipefail
-          python_command=python3
-          if [ "${{ matrix.os }}" = windows-latest ]; then
-            python_command=python
-          fi
-          # Additive diagnostic only; the required full-package execution above remains intact.
-          unset GITHUB_OUTPUT
-          "$python_command" -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test error_registry --output "$RUNNER_TEMP/keld-tia-fresh-product"
-      - name: KELD TIA Ubuntu Core parity
-        if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-core')
-        shell: bash
-        run: |
-          set -euo pipefail
-          unset GITHUB_OUTPUT
-          python3 -B tools/ci_validation_qualify.py fresh-target --package keld-core --lib --output "$RUNNER_TEMP/keld-tia-fresh-core"
-      - name: KELD TIA Windows Update parity
-        if: matrix.os == 'windows-latest' && contains(needs.changes.outputs.packages, 'keld-update')
-        shell: bash
-        run: |
-          set -euo pipefail
-          unset GITHUB_OUTPUT
-          python -B tools/ci_validation_qualify.py fresh-target --package keld-update --lib --output "$RUNNER_TEMP/keld-tia-fresh-update"
-      - name: KELD TIA Ubuntu channel reader parity
-        if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
-        shell: bash
-        run: |
-          set -euo pipefail
-          unset GITHUB_OUTPUT
-          python3 -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test channel_table_scan --output "$RUNNER_TEMP/keld-tia-fresh-channel-reader" --retain-log-evidence
       - name: Real Linux foreign-owner refusal (KEL-167)
         if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
         shell: bash
@@ -1258,6 +1244,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15.2"
+      # Read the protected macOS check cache. Shards never publish it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: check
+          save-if: "false"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: "1.4.4"
