@@ -291,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=["check", "describe"])
     parser.add_argument("paths", nargs="*")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
     try:
         if args.command == "describe":
             print(json.dumps(describe(args.root, args.paths), indent=2, ensure_ascii=False))

@@ -1,7 +1,9 @@
 """Real temporary-repository tests for the learning record contract."""
 from __future__ import annotations
 
+from contextlib import redirect_stdout
 import hashlib
+from io import StringIO
 import json
 from pathlib import Path
 import re
@@ -269,6 +271,15 @@ class LearningRecordsTests(unittest.TestCase):
         self.assertEqual(calls, [path]);self.assertEqual(len(result), 1)
         self.assertEqual(set(result[0]), {"filename", "name", "description", "tags", "platform", "source", "status", "verified", "retired"})
         self.assertEqual(result[0]["filename"], selected)
+
+    def test_describe_accepts_root_option_between_selected_paths(self):
+        first = self.add_new("2026-10-31-first-fact")
+        second = self.add_new("2026-10-31-second-fact")
+        stdout = StringIO()
+        with redirect_stdout(stdout):
+            code = lr.main(["describe", first, "--root", str(self.root), second])
+        self.assertEqual(code, 0)
+        self.assertEqual([record["filename"] for record in json.loads(stdout.getvalue())], [first, second])
 
     def test_describe_exposes_platform_and_source_changes(self):
         selected = self.add_new()
