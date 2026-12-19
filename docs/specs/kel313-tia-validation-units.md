@@ -124,7 +124,9 @@ Keep all native platforms for source changes. Preserve separate documentation ru
 
 Use the selected packages for fresh Nextest runs. Verify discovered cases against their actual results.
 Keep the independent macOS GUI inventory and required aggregate.
-The input registry lists the reviewed Core, Update, Runtime and IPC tests and standalone Cargo integration binaries.
+The input registry lists the reviewed Update, Runtime and IPC tests and standalone Cargo integration binaries.
+Keep Core handover deadline changes on the full package route.
+Before narrowing them, independently compare full and focused cases and both CLI readers on the same tree across all three platforms.
 A PR with other edits keeps package coverage. A test-only edit does not change a library consumed by other crates.
 Keep the CLI source scanners. Missing required cases fail. Inventory drift runs the whole affected target.
 Use native Nextest discovery to check the exact filter before execution. Emit verified outcomes in the job log.
@@ -132,7 +134,7 @@ Use native Nextest discovery to check the exact filter before execution. Emit ve
 ### D-4: Reuse is an explicit admission state
 
 On synchronize, query the public GitHub API for the previous source. Require a successful first attempt within 24 hours.
-Require the same PR, repository, base ref and base commit. Verify the original merge parents and reconstructed tree.
+Require the same PR, repository, base ref and base commit. Require the previous source to be an ancestor of the new source. Verify the original merge parents and reconstructed tree.
 Require CI required and the three native jobs to succeed. Each must identify the same run, attempt and source.
 Missing metadata, changed history or an unavailable comparison retains fresh execution.
 
