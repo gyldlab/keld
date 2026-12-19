@@ -122,9 +122,9 @@ impl RecoveryCycle {
             .expect("terminate current T3 generation");
         let mut successor = match RecoveryGeneration::try_accept(&self.listener, "replacement") {
             Ok(successor) => successor,
-            Err(error) => {
+            Err(_) => {
                 let output = self.wait_host();
-                panic!("{error}; host output: {output:?}");
+                panic!("{}", replacement_control_failure_summary(&output));
             }
         };
         successor.expect_ready_and_echoes();
@@ -246,6 +246,15 @@ impl RecoveryCycle {
         assert_eq!(native_windows(self.host_pid, TITLE), [] as [u32; 0]);
         self.process_groups.clear();
     }
+}
+
+fn replacement_control_failure_summary(output: &Output) -> String {
+    format!(
+        "recovery replacement unavailable host_success={} stdout_bytes={} stderr_bytes={}",
+        output.status.success(),
+        output.stdout.len(),
+        output.stderr.len()
+    )
 }
 
 impl Drop for RecoveryCycle {
@@ -384,4 +393,32 @@ fn recovery_accept_refuses_a_queued_control_peer_after_the_original_deadline() {
         listener.accept().is_ok(),
         "the late peer was dequeued instead of left unaccepted"
     );
+}
+
+#[cfg(test)]
+mod replacement_diagnostics_tests {
+    use super::{Output, replacement_control_failure_summary};
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::process::ExitStatus;
+
+    #[test]
+    fn replacement_control_failure_reports_only_status_and_sizes() {
+        let output = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: b"fixture out".to_vec(),
+            stderr: b"fixture stderr".to_vec(),
+        };
+        assert_eq!(
+            replacement_control_failure_summary(&output),
+            "recovery replacement unavailable host_success=false stdout_bytes=11 stderr_bytes=14",
+        );
+        let (implementation, _) = include_str!("recovery_cycle.rs")
+            .split_once("\n#[cfg(test)]\nmod replacement_diagnostics_tests {")
+            .expect("adjacent regression owns the source boundary");
+        assert!(
+            implementation
+                .contains("panic!(\"{}\", replacement_control_failure_summary(&output));"),
+            "the replacement failure must use the bounded summary"
+        );
+    }
 }
