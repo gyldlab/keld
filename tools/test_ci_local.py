@@ -721,6 +721,18 @@ class ExecutorTests(SelectionTests):
                     ci_local.validate_inventory(ci_local.inventory(root), "ci-inventory")
 
 
+def checkout_fixture_pr_preview(root, base, head, environment):
+    """Put the fixture's source tree in an exact ordered two-parent checkout."""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, env=environment,
+                                       text=True).strip()
+
+    tested = git("-c", "commit.gpgsign=false", "commit-tree", git("rev-parse", f"{head}^{{tree}}"),
+                 "-p", base, "-p", head, "-m", "hosted router fixture preview")
+    git("checkout", "-q", "--detach", tested)
+    return tested
+
+
 class RouterFailureBoundaryTests(unittest.TestCase):
     def real_router_fixture(self):
         temporary = tempfile.TemporaryDirectory(prefix="keld-ci-real-router-")
@@ -783,8 +795,9 @@ class RouterFailureBoundaryTests(unittest.TestCase):
         write("crates/probe/src/lib.rs", "pub fn changed() {}\n")
         git("commit", "-qam", "changed source")
         head = git("rev-parse", "HEAD")
+        tested = checkout_fixture_pr_preview(root, base, head, environment)
         environment.update(KELD_CI_EVENT_NAME="pull_request", KELD_CI_BASE_SHA=base,
-                           KELD_CI_HEAD_SHA=head, KELD_CI_BASE_REF=base)
+                           KELD_CI_HEAD_SHA=head, KELD_CI_BASE_REF=base, GITHUB_SHA=tested)
         return root, environment, git, base, head
 
     @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
@@ -905,8 +918,9 @@ class RouterFailureBoundaryTests(unittest.TestCase):
                 owners.write_text("* @after\n", encoding="utf-8")
                 subprocess.run(["git", "commit", "-qam", "CODEOWNERS only"], cwd=repo, check=True, capture_output=True)
                 head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+                tested = checkout_fixture_pr_preview(repo, base, head, environment)
                 environment.update(KELD_CI_EVENT_NAME="pull_request", KELD_CI_BASE_SHA=base,
-                                   KELD_CI_HEAD_SHA=head, KELD_CI_BASE_REF=base)
+                                   KELD_CI_HEAD_SHA=head, KELD_CI_BASE_REF=base, GITHUB_SHA=tested)
                 for mode in ("github", "local"):
                     output = root / (mode + "-output")
                     environment["GITHUB_OUTPUT"] = str(output)
@@ -1183,8 +1197,9 @@ class ProductionConsumerTests(unittest.TestCase):
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
             environment = os.environ.copy()
             environment.pop("GITHUB_OUTPUT", None)
+            tested = checkout_fixture_pr_preview(root, base, head, environment)
             environment.update(KELD_CI_EVENT_NAME="pull_request", KELD_CI_BASE_SHA=base,
-                               KELD_CI_HEAD_SHA=head)
+                               KELD_CI_HEAD_SHA=head, GITHUB_SHA=tested)
             result = subprocess.run([shutil.which("bash"), "tools/ci_changes.sh", "github"],
                                     cwd=root, env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -1192,11 +1207,14 @@ class ProductionConsumerTests(unittest.TestCase):
             packages = set(selection["packages"].split())
             self.assertTrue({"keld-cli", "keld-host", "keld-runtime"} <= packages, selection)
             self.assertNotIn("keld-pack", packages, "external-reader edges must retain selectivity")
+            subprocess.run(["git", "checkout", "-q", "--detach", head], cwd=root, check=True,
+                           capture_output=True)
             manifest = root / "Cargo.toml"
             manifest.write_text(manifest.read_text(encoding="utf-8") + "\n# shared graph mutation\n", encoding="utf-8")
             subprocess.run(["git", "commit", "-qam", "shared and owned edit"], cwd=root, check=True, capture_output=True)
-            environment["KELD_CI_HEAD_SHA"] = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            tested = checkout_fixture_pr_preview(root, base, head, environment)
+            environment.update(KELD_CI_HEAD_SHA=head, GITHUB_SHA=tested)
             result = subprocess.run([shutil.which("bash"), "tools/ci_changes.sh", "github"],
                                     cwd=root, env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
