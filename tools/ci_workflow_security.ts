@@ -1436,6 +1436,7 @@ export function checkWorkflowSecurity(source: string): void {
   // if a PR can replace the producer bindings with false or Windows-only.
   const routerOutputNames = [
     "test_focus",
+    "test_proofs",
     "rust",
     "docs",
     "mermaid",
@@ -1796,7 +1797,7 @@ export function checkWorkflowSecurity(source: string): void {
         'readonly receipt_output="$GITHUB_OUTPUT"',
         "unset GITHUB_OUTPUT",
         'if [[ -n "${KELD_CI_FOCUS:-}" ]]; then',
-        '  "$python_command" -B tools/ci_impact.py run',
+        '  "$python_command" -B tools/ci_impact.py run "$receipt_output"',
         '  echo "receipt_ok=true" >> "$receipt_output"',
         "  exit 0",
         "fi",
@@ -1842,7 +1843,10 @@ export function checkWorkflowSecurity(source: string): void {
       mapping(selected.env, `jobs.check ${name}.env`),
       {
         ...(name === "test"
-          ? { KELD_CI_FOCUS: "${{ needs.changes.outputs.test_focus }}" }
+          ? {
+              KELD_CI_FOCUS: "${{ needs.changes.outputs.test_focus }}",
+              KELD_CI_PROOFS: "${{ needs.changes.outputs.test_proofs }}",
+            }
           : {}),
         KELD_CI_PACKAGES: "${{ needs.changes.outputs.packages }}",
         KELD_CI_UBUNTU_PACKAGES: "${{ needs.changes.outputs.ubuntu_packages }}",
@@ -2231,7 +2235,7 @@ export function checkWorkflowSecurity(source: string): void {
     fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
       "1a6b0907c7a21f265414dac54e8cc9974b888d9dd87f6d17832d45d738203ca9",
-    check: "c66ae0638c147bb6d4db653e0e2731c323fe46e20990f0c896a4f15575f72774",
+    check: "b2676fe639b4a0ee1b2dd87173680dc105ad2b370d35bade949bde7a80e69948",
     "codeql-rust":
       "e6518f225869e114423159817d6c6c3734d651bafe083ac320b16abd97805191",
     "codeql-javascript-typescript":

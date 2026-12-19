@@ -13,6 +13,7 @@ This is deliberately a proof boundary, not a source-code dependency guesser.
 
 import fnmatch
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -20,6 +21,8 @@ import sys
 from ci_validation_receipt import unique_json_members
 
 SCHEMA = "keld.ci-inputs/v2"
+NATIVE_PLATFORMS = {"linux": "ubuntu-latest", "darwin": "macos-latest",
+                    "win32": "windows-latest"}
 RETIRED_DIGEST_KEYS = ("sha256", "membership_sha256")
 MANDATORY = {"agent-context", "audit-docs", "product-status-check", "deny"}
 IGNORED_READER_ROOTS = ("crates", "packages", "tools", "docs", ".agents", ".github", ".config", ".cargo")
@@ -101,7 +104,33 @@ def load(root: Path) -> dict:
         if retired:
             raise ValueError(f"rust_source_census still records {', '.join(retired)}; CI-INPUTS-V1-RETIRED: "
                              "membership is compared against the base tree, delete the entry (GH-1275)")
+    for row in [*data.get("test_targets", {}).values(), *data.get("registry_tests", [])]:
+        platforms = row.get("platforms", list(NATIVE_PLATFORMS.values()))
+        pins = row.get("inventory", {})
+        if (not isinstance(platforms, list) or not platforms
+                or not set(platforms).issubset(NATIVE_PLATFORMS.values())
+                or not isinstance(pins, dict) or not set(pins).issubset(platforms)
+                or any(not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin)
+                       for pin in pins.values())):
+            raise ValueError("invalid native platforms or inventory pins")
+    for reader in data.get("registry_tests", []):
+        patterns_list(reader["cases"], "required reader cases", allow_empty=False)
     return data
+
+
+def applies(row, platform):
+    # A missing inventory pin widens to the whole target, never an OS exclusion.
+    return platform in row.get("platforms", NATIVE_PLATFORMS.values())
+
+
+def check_readers(readers, package, platform, active):
+    selected = {(case["binary_id"], case["test_name"]) for case in active}
+    for reader in readers:
+        if reader["package"] == package and applies(reader, platform):
+            binary = package + "::" + reader["target"]["name"]
+            for name in reader["cases"]:
+                if (binary, name) not in selected:
+                    raise ValueError(f"missing or ignored required reader {binary}::{name}")
 
 
 def patterns_list(value, label: str, *, allow_empty: bool) -> list[str]:

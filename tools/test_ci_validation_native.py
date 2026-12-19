@@ -159,7 +159,7 @@ class NativeValidationFixture(unittest.TestCase):
     def copy_receipt_tools(self):
         for name in ("ci_validation_hosted_receipt.py", "ci_validation_execute.py",
                      "ci_validation_run.py", "ci_validation_receipt.py",
-                     "ci_validation_build_inputs.py", "ci_inputs.py", "ci_impact.py"):
+                     "ci_validation_build_inputs.py", "ci_inputs.py", "ci_impact.py", "ci-inputs.json"):
             self.write("tools/" + name, (WRAPPER.parent / name).read_text(encoding="utf-8"))
 
     def test_receipt_io_failure_keeps_native_packages_running_and_fails_finish(self):
@@ -308,7 +308,7 @@ class NativeValidationFixture(unittest.TestCase):
         platform = hosted.executor.NATIVE_PLATFORMS[sys.platform]
         package = "tia-native-fixture"
         owner = {"package": package, "target": {"kind": "lib", "name": "tia_native_fixture"},
-                 "cases": ["tests::alpha"], "inventory": {platform: "changed"}}
+                 "cases": ["tests::alpha"], "inventory": {platform: "0"*64}}
         reader = {"package": package, "target": {"kind": "test", "name": "basic"},
                   "cases": ["integration"], "whole": True}
         self.write("tools/ci-inputs.json", json.dumps({
@@ -333,7 +333,7 @@ class NativeValidationFixture(unittest.TestCase):
         # An unknown full inventory widens to all active cases. The reader
         # is a separate binary and must also have a real passing outcome.
         self.assertEqual([t["outcomes"]["counts"]["passed"] for t in report["targets"]], [6, 1])
-        for fault in ("duplicate", "lib_name", "missing_name", "exit", "scope", "command", "digest"):
+        for fault in ("duplicate", "lib_name", "missing_name", "exit", "scope", "command", "digest", "identities"):
             with self.subTest(fault=fault):
                 changed = copy.deepcopy(report)
                 row = changed["targets"][0]
@@ -347,6 +347,9 @@ class NativeValidationFixture(unittest.TestCase):
                     row["outcomes"]["native_exit_code"] = False
                 elif fault == "scope":
                     row["outcomes"]["scope"] = "workspace"
+                elif fault == "identities":
+                    for group in ("inventory", "outcomes"):
+                        row[group]["ignored"][0]["test_name"] = "different"
                 elif fault == "command":
                     del row["command"]
                 else:
@@ -362,6 +365,61 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertEqual(failed.returncode, 100, failed.stderr)
         self.assertNotIn(hosted.LOG_PREFIX, failed.stdout)
         self.assertFalse(Path(env["GITHUB_OUTPUT"]).exists())
+
+        # An invalid OS in a pin must never skip a failing owner.
+        policy = json.loads((self.root / "tools/ci-inputs.json").read_text())
+        owner = policy["test_targets"]["fixture"]
+        for inventory, status in (({}, 100), ({"macos-latset": "0"*64}, 1)):
+            owner["inventory"] = inventory
+            self.write("tools/ci-inputs.json", json.dumps(policy))
+            self.command("git", "commit", "-qam", "exercise invalid or missing pin")
+            env["GITHUB_SHA"] = self.command("git", "rev-parse", "HEAD").stdout.strip()
+            failed = self.command(*command, extra=env | {"KELD_TIA_FIXTURE_FAIL": "1"}, check=False)
+            self.assertEqual(failed.returncode, status, failed.stderr)
+            self.assertFalse(Path(env["GITHUB_OUTPUT"]).exists())
+
+    def test_direct_fresh_proof_is_not_forwarded_and_image_changes_rerun(self):
+        import ci_validation_hosted_receipt as hosted
+
+        self.copy_receipt_tools()
+        platform = hosted.executor.NATIVE_PLATFORMS[sys.platform]
+        package = "tia-native-fixture"
+        policy = {"schema": "keld.ci-inputs/v2", "consumers": [], "reader_sets": {},
+                  "test_targets": {package+"-basic": {"path":"tests/basic.rs","package":package,
+                                  "target":{"kind":"test","name":"basic"}, "whole":True}},
+                  "reusable_tests": [package+"-basic"],
+                  "registry_tests": [{"package":package, "target":{"kind":"lib","name":"tia_native_fixture"},
+                                      "cases":["tests::alpha"], "whole":True}]}
+        self.write("tools/ci-inputs.json", json.dumps(policy))
+        self.command("git", "add", ".")
+        self.command("git", "commit", "-qm", "workflow base")
+        base = self.command("git", "rev-parse", "HEAD").stdout.strip()
+        self.command("git", "commit", "--allow-empty", "-qm", "fixture")
+        merge = self.command("git", "commit-tree", "HEAD^{tree}", "-p",base,"-p","HEAD","-m","preview").stdout.strip()
+        self.command("git", "checkout", "-q", "--detach", merge)
+        directory = self.root / "target"
+        directory.mkdir()
+        out = directory / "outputs"
+        script = hosted_step_script("test").replace("${{ matrix.os }}", platform)
+        command = [shutil.which("bash"), "--noprofile", "--norc", "-eo", "pipefail", "-c", script]
+        env = {"KELD_CI_FOCUS": package+"-basic", "KELD_CI_PACKAGES":package,
+               "KELD_CI_UBUNTU_PACKAGES":package, "RUNNER_TEMP":str(directory), "GITHUB_SHA":merge,
+               "GITHUB_OUTPUT":str(out), "ImageOS":"test", "ImageVersion":"1", "RUNNER_ARCH":"fixture"}
+        first = self.command(*command, extra=env)
+        self.assertIn("CI impact: tia-native-fixture basic", first.stdout)
+        lines = dict(line.split("=",1) for line in out.read_text().splitlines())
+        self.assertRegex(lines["fresh"], "^[0-9a-f]{64}$")
+        env["KELD_CI_PROOFS"] = json.dumps({"run":37,"tree":base,"jobs":{platform:[lines["fresh"]]}})
+        out.unlink()
+        second = self.command(*command, extra=env)
+        self.assertIn("reusing tia-native-fixture-basic from run 37", second.stdout)
+        self.assertNotIn("CI impact: tia-native-fixture basic", second.stdout)
+        self.assertIn("CI impact: tia-native-fixture tia_native_fixture", second.stdout)
+        self.assertEqual(out.read_text().splitlines(), ["receipt_ok=true"])
+        out.unlink()
+        changed = self.command(*command, extra=env | {"ImageVersion":"2"})
+        self.assertIn("CI impact: tia-native-fixture basic", changed.stdout)
+        self.assertNotIn(lines["fresh"], out.read_text())
 
     def test_literal_hosted_receipt_loop_fresh_coverage_and_failure(self):
         import ci_validation_hosted_receipt as hosted
