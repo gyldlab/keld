@@ -120,12 +120,10 @@ impl RecoveryCycle {
             .writer
             .write_all(command)
             .expect("terminate current T3 generation");
-        let mut successor = match RecoveryGeneration::try_accept(&self.listener, "replacement") {
-            Ok(successor) => successor,
-            Err(_) => {
-                let output = self.wait_host();
-                panic!("{}", replacement_control_failure_summary(&output));
-            }
+        let Ok(mut successor) = RecoveryGeneration::try_accept(&self.listener, "replacement")
+        else {
+            let output = self.wait_host();
+            panic!("{}", replacement_control_failure_summary(&output));
         };
         successor.expect_ready_and_echoes();
         assert_eq!(
