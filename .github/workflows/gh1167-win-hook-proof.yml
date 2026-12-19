@@ -1,0 +1,76 @@
+name: GH-1167 Windows Git Bash hook proof
+on:
+  push:
+    branches: [agent/verify-1675-windows-f29920ea]
+permissions:
+  contents: read
+jobs:
+  staged-hook-proof:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: keld hook proof
+    env:
+      TEST_SHA: f29920ea73fcc801be58a43c5e019f845a687a05
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: gyldlab/keld
+          ref: f29920ea73fcc801be58a43c5e019f845a687a05
+          persist-credentials: false
+          set-safe-directory: false
+          path: keld hook proof
+      - name: Verify source and Windows Git Bash
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$TEST_SHA" ]]
+          [[ "$RUNNER_OS" == Windows && "$PWD" == *' '* ]]
+          case "$(uname -s)" in MINGW*|MSYS*) ;; *) exit 1 ;; esac
+          git --version | grep -E '^git version [^[:space:]]*[.]windows[.]'
+          printf 'runner=%s Git Bash=%s source=%s\n' "${ImageVersion:-unknown}" "$BASH_VERSION" "$TEST_SHA"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.5.0'
+          no-cache: true
+      - name: Install the real frozen dependencies without scripts
+        run: |
+          [[ "$(bun --version)" == 1.5.0 ]]
+          for package in api electron kipc; do
+            (cd "packages/@keld/$package" && bun install --frozen-lockfile --ignore-scripts)
+            test -f "packages/@keld/$package/node_modules/@types/bun/package.json"
+          done
+          [[ -z "$(git status --porcelain)" ]]
+      - name: Verify real commits check staged TypeScript only
+        run: |
+          git config --local user.name 'KELD hosted fixture'
+          git config --local user.email 'hook-proof@keld.invalid'
+          bash tools/hooks_install.sh
+          probe='packages/@keld/api/src/keld hook probe.ts'
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          bad='export const keldHookProof: number = "wrong";'
+          good='export const keldHookProof: number = 1;'
+          printf '%s\n' "$bad" > "$probe"
+          git add -- "$probe"
+          staged_bad=$(git rev-parse ":$probe")
+          printf '%s\n' "$good" > "$probe"
+          working_good=$(git hash-object --no-filters "$probe")
+          if git -c commit.gpgsign=false commit -m 'fixture: staged type mismatch' > "$log" 2>&1; then
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          grep -F 'TS2322' "$log"
+          [[ "$(git rev-parse HEAD)" == "$TEST_SHA" ]]
+          [[ "$(git rev-parse ":$probe")" == "$staged_bad" ]]
+          [[ "$(git hash-object --no-filters "$probe")" == "$working_good" ]]
+          git add -- "$probe"
+          staged_good=$(git rev-parse ":$probe")
+          printf '%s\n' "$bad" > "$probe"
+          working_bad=$(git hash-object --no-filters "$probe")
+          git -c commit.gpgsign=false commit -m 'fixture: valid staged type'
+          [[ "$(git rev-parse HEAD^)" == "$TEST_SHA" ]]
+          [[ "$(git rev-parse "HEAD:$probe")" == "$staged_good" ]]
+          [[ "$(git hash-object --no-filters "$probe")" == "$working_bad" ]]
+          printf '%s\n' 'PASS: Windows Git Bash rejected staged TS2322 and preserved valid/invalid unstaged copies.'
