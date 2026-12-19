@@ -528,12 +528,16 @@ mod tests {
     fn created_app_native_lint_reports_configured_errors_without_writing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = create_project(dir.path(), "demo").expect("create");
-        let git = formatter_fixture_command("git", dir.path())
-            .args(["init", "-q", "--template="])
-            .current_dir(&root)
-            .status()
-            .expect("isolate app file discovery");
-        assert!(git.success());
+        let git = |args: &[&str]| {
+            let result = formatter_fixture_command("git", dir.path())
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .expect("configure isolated app Git repository");
+            assert!(result.success(), "git {args:?} failed: {result}");
+        };
+        git(&["init", "-q", "--template="]);
+        git(&["config", "maintenance.auto", "false"]);
         let lint = || {
             formatter_fixture_command("bun", dir.path())
                 .args(["run", "lint"])
