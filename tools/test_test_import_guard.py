@@ -718,23 +718,27 @@ class TestDiffGuard(unittest.TestCase):
         self.assertEqual([], guard.violations(self.repo, base, head))
 
     def test_retained_interior_identifies_a_comment_edited_anonymous_scope(self):
-        def source(header, import_note, helper):
+        def source(header, import_note, helper, other_note):
             return (
                 f"const _: () = {{ // {header}\n"
                 f"    use crate::items::*; // {import_note}\n"
                 f"    let {helper} = 0;\n"
                 "    let _retained_first = 1;\n"
                 "};\n"
-                "const _: () = {\n"
+                f"const _: () = {{ // {other_note}\n"
                 "    let _retained_second = 2;\n"
                 "};\n"
             )
 
-        self.put(EXISTING, source("old header", "old import", "_before"))
+        self.put(EXISTING, source("old header", "old import", "_before", "old comment"))
         base = self.commit()
-        self.put(EXISTING, source("new header", "new import", "_after"))
+        self.put(EXISTING, source("new header", "new import", "_after", "new comment"))
         head = self.commit()
-        self.assertEqual([], guard.violations(self.repo, base, head))
+        # Joining the two hunks would hide the unchanged interior witness.
+        for context in ("0", "2"):
+            with self.subTest(context=context):
+                self.run_git("config", "diff.interHunkContext", context)
+                self.assertEqual([], guard.violations(self.repo, base, head))
 
     def test_source_only_legacy_removed_and_added_in_different_file(self):
         self.put(EXISTING, "use super::*;\n")

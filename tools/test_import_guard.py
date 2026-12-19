@@ -459,6 +459,7 @@ def violations(repo, base, head):
             continue
         content = git(repo, "show", head + ":" + path).decode("utf-8")
         diff = git(repo, "diff", "--no-color", "--no-renames", "-U0",
+                   "--inter-hunk-context=0",
                    f"{base}...{head}", "--", path).decode("utf-8")
         prior = git(repo, "show", merge_base + ":" + path).decode("utf-8") if status == "M" else ""
         masked = masked_code(content)
