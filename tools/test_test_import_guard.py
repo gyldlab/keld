@@ -57,6 +57,459 @@ class TestDiffGuard(unittest.TestCase):
         head = self.commit()
         self.assertEqual([(EXISTING, 2)], guard.violations(self.repo, base, head))
 
+    def test_git_color_config_does_not_hide_added_glob(self):
+        self.run_git("config", "color.ui", "always")
+        self.put(EXISTING, "use std::time::Duration;\n")
+        base = self.commit()
+        self.put(EXISTING, "use std::time::Duration;\npub(crate) use super::*;\n")
+        head = self.commit()
+        self.assertEqual([(EXISTING, 2)], guard.violations(self.repo, base, head))
+
+    def test_non_lf_whitespace_keeps_git_line_numbers(self):
+        self.put(EXISTING, "\x0b\n")
+        base = self.commit()
+        self.put(EXISTING, "\x0b\nuse super::*;\n")
+        head = self.commit()
+        self.assertEqual([(EXISTING, 2)], guard.violations(self.repo, base, head))
+
+    def test_visibility_qualified_globs_are_rejected_on_added_lines(self):
+        self.put(PRODUCTION, "pub fn example() {}\n")
+        base = self.commit()
+        self.put(NEW, (
+            "pub use super::*;\n"
+            "pub(crate) use crate::helpers::*;\n"
+            "pub(self) use self::helpers::*;\n"
+            "pub(super) use super::{named, *};\n"
+            "pub(in crate::tests) use crate::support::*;\n"
+        ))
+        head = self.commit()
+        self.assertEqual([(NEW, line) for line in range(1, 6)],
+                         guard.violations(self.repo, base, head))
+
+    def test_visibility_qualified_multiline_import_keeps_exact_added_line(self):
+        self.put(EXISTING, "pub(crate) use super::{\n    named,\n};\n")
+        base = self.commit()
+        self.put(EXISTING, "pub(crate) use super::{\n    named,\n    *,\n};\n")
+        head = self.commit()
+        self.assertEqual([(EXISTING, 3)], guard.violations(self.repo, base, head))
+        self.assertEqual({1, 2, 3}, guard.active_glob_lines(
+            "pub(in crate::tests)\nuse super::{\n    named, *};\n"))
+
+    def test_pub_visibility_delimiters_can_follow_newlines_and_comments(self):
+        # rustc accepts whitespace between pub and the visibility group.
+        content = (
+            "pub\n(crate) use crate::helpers::*;\n"
+            "pub\n(in crate::tests) use crate::support::*;\n"
+            "pub /* comment */ (super) use super::*;\n"
+        )
+        self.assertEqual({1, 2, 3, 4, 5}, guard.active_glob_lines(content))
+        self.put(PRODUCTION, "pub fn example() {}\n")
+        base = self.commit()
+        self.put(NEW, content)
+        head = self.commit()
+        self.assertEqual([(NEW, line) for line in range(1, 6)],
+                         guard.violations(self.repo, base, head))
+
+    def test_pub_group_may_touch_use_and_use_body_may_start_next_line(self):
+        # Rust token spacing need not follow the canonical rustfmt layout.
+        content = (
+            "pub(crate)use super::*;\n"
+            "pub(in crate::tests)use crate::support::*;\n"
+            "pub use\nsuper::*;\n"
+            "use\ncrate::support::*;\n"
+        )
+        self.put(PRODUCTION, "pub fn example() {}\n")
+        base = self.commit()
+        self.put(NEW, content)
+        head = self.commit()
+        self.assertEqual({1, 2, 3, 4, 5, 6}, guard.active_glob_lines(content))
+        self.assertEqual([(NEW, line) for line in range(1, 7)],
+                         guard.violations(self.repo, base, head))
+
+    def test_import_tree_tokens_need_no_space_after_use(self):
+        # Verified with rustc --edition=2024: punctuation separates use tokens.
+        content = (
+            "use::std::io::*;\n"
+            "pub(crate)use::std::io::*;\n"
+            "use{crate::support::*};\n"
+            "pub(super)use{crate::support::*};\n"
+        )
+        self.put(PRODUCTION, "pub fn example() {}\n")
+        base = self.commit()
+        self.put(NEW, content)
+        head = self.commit()
+        self.assertEqual({1, 2, 3, 4}, guard.active_glob_lines(content))
+        self.assertEqual([(NEW, line) for line in range(1, 5)],
+                         guard.violations(self.repo, base, head))
+        self.assertEqual(set(), guard.active_glob_lines(
+            "pub(crate)use::std::io::Error;\nuse{crate::support::named};\n"))
+
+    def test_visible_explicit_imports_and_masked_decoys_are_allowed(self):
+        self.put(PRODUCTION, "pub use super::*;\n")
+        base = self.commit()
+        self.put(NEW, (
+            "pub use super::named;\n"
+            "pub(crate) use super::{left, right};\n"
+            "pub(in crate::tests) use crate::support::helper;\n"
+            "// pub(super) use super::*;\n"
+            "/*\npub(self) use self::*;\n*/\n"
+            'const S: &str = "\npub(crate) use super::*;\n";\n'
+            'const RAW: &str = r##"\npub(in crate::tests) use super::*;\n"##;\n'
+        ))
+        head = self.commit()
+        self.assertEqual(set(), guard.active_glob_lines(
+            (self.repo / NEW).read_text(encoding="utf-8")))
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_unchanged_visible_legacy_and_new_production_glob_are_allowed(self):
+        self.put(EXISTING, "pub(super) use super::*;\n")
+        self.put(PRODUCTION, "pub fn example() {}\n")
+        base = self.commit()
+        self.put(EXISTING, "pub(super) use super::*;\nfn added() {}\n")
+        self.put(PRODUCTION, "pub fn example() {}\npub(crate) use crate::*;\n")
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_comment_only_edit_inside_legacy_visible_import_is_not_code(self):
+        self.put(EXISTING, "pub(crate) use super::{\n    *,\n};\n")
+        base = self.commit()
+        self.put(EXISTING, "pub(crate) use super::{\n    /* detail */\n    *,\n};\n")
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_changed_inline_comment_is_not_a_new_visible_glob(self):
+        self.put(EXISTING, "pub(crate) use super::{/* old note */ *};\n")
+        base = self.commit()
+        self.put(EXISTING, "pub(crate) use super::{/* revised note */ *};\n")
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_new_duplicate_visible_glob_still_fails_with_edited_legacy(self):
+        self.put(EXISTING, "pub(crate) use super::{/* old note */ *};\n")
+        base = self.commit()
+        self.put(EXISTING, (
+            "pub(crate) use super::{/* revised note */ *};\n"
+            "pub(crate) use super::{*};\n"
+        ))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 2)], guard.violations(self.repo, base, head))
+
+    def test_new_duplicate_before_edited_legacy_reports_added_line(self):
+        self.put(EXISTING, "pub(crate) use super::{/* old note */ *};\n")
+        base = self.commit()
+        self.put(EXISTING, (
+            "pub(crate) use super::{*};\n"
+            "pub(crate) use super::{/* revised note */ *};\n"
+        ))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 1)], guard.violations(self.repo, base, head))
+
+    def test_legacy_glob_removed_in_one_module_cannot_excuse_new_in_another(self):
+        self.put(EXISTING, (
+            "mod alpha {\n"
+            "    pub(crate) use crate::items::*;\n"
+            "}\n\n"
+            "mod beta {\n"
+            "    pub(crate) use crate::items::named;\n"
+            "}\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "mod alpha {\n"
+            "    pub(crate) use crate::items::named;\n"
+            "}\n\n"
+            "mod beta {\n"
+            "    pub(crate) use crate::items::*;\n"
+            "}\n"
+        ))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 6)], guard.violations(self.repo, base, head))
+
+    def test_deleted_legacy_duplicate_cannot_credit_new_glob_elsewhere(self):
+        self.put(EXISTING, (
+            "mod alpha {\n"
+            "    pub(crate) use crate::items::*;\n"
+            "}\n\n"
+            "mod beta {\n"
+            "    pub(crate) use crate::items::named;\n"
+            "}\n\n"
+            "mod gamma {\n"
+            "    pub(crate) use crate::items::*;\n"
+            "}\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "mod alpha {\n"
+            "    pub(crate) use crate::items::*;\n"
+            "}\n\n"
+            "mod beta {\n"
+            "    pub(crate) use crate::items::*;\n"
+            "}\n\n"
+            "mod gamma {\n"
+            "    pub(crate) use crate::items::named;\n"
+            "}\n"
+        ))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 6)], guard.violations(self.repo, base, head))
+
+    def test_identical_brace_headers_do_not_erase_new_glob_in_another_scope(self):
+        # Two anonymous consts share a lexical header but are distinct blocks.
+        self.put(EXISTING, (
+            "pub mod items {\n    pub fn f() {}\n}\n"
+            "#[rustfmt::skip] const _: () = { /* old first */\n"
+            "    use crate::items::*; // old first import\n"
+            "    let _old_first = f;\n"
+            "}; // old first\n"
+            "#[rustfmt::skip] const _: () = { /* old second */\n"
+            "    use crate::items::f; // old second import\n"
+            "    let _old_second = f;\n"
+            "}; // old second\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "pub mod items {\n    pub fn f() {}\n}\n"
+            "#[rustfmt::skip] const _: () = { /* new first */\n"
+            "    use crate::items::f; // new first import\n"
+            "    let _new_first = f;\n"
+            "}; // new first\n"
+            "#[rustfmt::skip] const _: () = { /* new second */\n"
+            "    use crate::items::*; // new second import\n"
+            "    let _new_second = f;\n"
+            "}; // new second\n"
+        ))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 9)], guard.violations(self.repo, base, head))
+
+    def test_inserted_anonymous_scope_cannot_take_old_glob_identity(self):
+        self.put(EXISTING, (
+            "pub mod items {\n    pub fn f() {}\n}\n"
+            "#[rustfmt::skip] const _: () = { /* old first */\n"
+            "    use crate::items::*; // old original import\n"
+            "    let _old_first = f;\n"
+            "}; // old first\n"
+            "#[rustfmt::skip] const _: () = { /* old second */\n"
+            "    use crate::items::f; // old second explicit\n"
+            "    let _old_second = f;\n"
+            "}; // old second\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "pub mod items {\n    pub fn f() {}\n}\n"
+            "#[rustfmt::skip] const _: () = { /* inserted first */\n"
+            "    use crate::items::*; // new first import\n"
+            "    let _new_first = f;\n"
+            "}; // inserted first\n"
+            "#[rustfmt::skip] const _: () = { /* old first is now second */\n"
+            "    use crate::items::f; // now explicit\n"
+            "    let _shifted = f;\n"
+            "}; // shifted first\n"
+            "#[rustfmt::skip] const _: () = { /* old second is now third */\n"
+            "    use crate::items::f; // old second remains explicit\n"
+            "    let _old_second_changed = f;\n"
+            "}; // changed second\n"
+        ))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 5)], guard.violations(self.repo, base, head))
+
+    def test_inserted_anonymous_scope_keeps_old_commented_glob(self):
+        self.put(EXISTING, (
+            "pub mod items {\n    pub fn f() {}\n}\n"
+            "#[rustfmt::skip] const _: () = { /* original */\n"
+            "    use crate::items::*; // previous comment\n"
+            "    let _old = f;\n"
+            "}; // original\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "pub mod items {\n    pub fn f() {}\n}\n"
+            "#[rustfmt::skip] const _: () = { /* inserted */\n"
+            "    use crate::items::f; // new explicit\n"
+            "    let _inserted = f;\n"
+            "}; // inserted\n"
+            "#[rustfmt::skip] const _: () = { /* original */\n"
+            "    use crate::items::*; // comment revised\n"
+            "    let _old = f;\n"
+            "}; // original\n"
+        ))
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_comment_only_edits_to_scope_header_and_legacy_glob_are_allowed(self):
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            "mod tests { /* old header comment */\n"
+            "    pub(crate) use crate::items::{/* old inline comment */ *};\n"
+            "}\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            "mod tests { /* changed header comment */\n"
+            "    pub(crate) use crate::items::{/* changed inline comment */ *};\n"
+            "}\n"
+        ))
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_trivia_hunk_requires_unchanged_enclosing_scope(self):
+        def source(scope, comment):
+            return (
+                "pub mod items { pub fn f() {} }\n"
+                f"mod {scope} {{\n"
+                "    fn retained() {}\n"
+                f"    pub(crate) use crate::items::*; // {comment}\n"
+                "}\n"
+            )
+
+        self.put(EXISTING, source("original", "old"))
+        base = self.commit()
+        self.put(EXISTING, source("original", "revised"))
+        control = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, control))
+        # The retained helper splits the scope rename and import comment
+        # into separate zero-context Git hunks.
+        self.put(EXISTING, source("replacement", "revised"))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 4)], guard.violations(self.repo, base, head))
+
+    def test_scope_header_comments_and_helper_rename_keep_legacy_glob(self):
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            "mod tests { /* old header */\n"
+            "    pub(crate) use crate::items::{/* old import */ *};\n"
+            "    fn previous() {}\n"
+            "}\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            "mod tests { /* new header */\n"
+            "    pub(crate) use crate::items::{/* new import */ *};\n"
+            "    fn renamed() {}\n"
+            "}\n"
+        ))
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_changed_cfg_string_does_not_inherit_old_glob(self):
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            '#[cfg(feature = "before")]\n'
+            "const _: () = { /* old comment */\n"
+            "    use crate::items::*; // old import\n"
+            "    let _before = f;\n"
+            "};\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            '#[cfg(feature = "after")]\n'
+            "const _: () = { /* new comment */\n"
+            "    use crate::items::*; // new import\n"
+            "    let _after = f;\n"
+            "};\n"
+        ))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 5)], guard.violations(self.repo, base, head))
+
+    def test_cfg_literal_whitespace_is_not_trivia(self):
+        for before_literal, after_literal in [('"a b"', '"ab"'),
+                                               ('r#"a b"#', 'r#"ab"#')]:
+            for rename_helper in (False, True):
+                with self.subTest(literal=before_literal, rename=rename_helper):
+                    def source(literal, comment, helper):
+                        return (f'#[cfg(feature = {literal})]\n'
+                                f'const _: () = {{ /* {comment} */\n'
+                                f'    use crate::items::*; // {comment}\n'
+                                f'    let _{helper} = f;\n'
+                                '};\n')
+                    self.put(EXISTING, source(before_literal, 'old', 'before'))
+                    base = self.commit()
+                    self.put(EXISTING, source(after_literal, 'new',
+                                             'after' if rename_helper else 'before'))
+                    head = self.commit()
+                    self.assertEqual([(EXISTING, 3)], guard.violations(self.repo, base, head))
+
+    def test_literal_text_separators_do_not_shift_git_line_identity(self):
+        for separator in ('\u2028', '\u0085', '\v'):
+            with self.subTest(separator=repr(separator)):
+                prefix = f'const TEXT: &str = "a{separator}b";\n'
+                self.put(EXISTING, prefix + 'use super::f;\n')
+                base = self.commit()
+                self.put(EXISTING, prefix + 'use super::*;\n')
+                head = self.commit()
+                self.assertEqual([(EXISTING, 2)], guard.violations(self.repo, base, head))
+
+    def test_unchanged_cfg_string_keeps_comment_only_legacy_glob(self):
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            '#[cfg(feature = "before")]\n'
+            "const _: () = { /* old comment */\n"
+            "    use crate::items::*; // old import\n"
+            "    let _before = f;\n"
+            "};\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "#[rustfmt::skip]\n"
+            '#[cfg(feature = "before")]\n'
+            "const _: () = { /* new comment */\n"
+            "    use crate::items::*; // new import comment\n"
+            "    let _after = f;\n"
+            "};\n"
+        ))
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_shifted_unchanged_scope_maps_legacy_glob_with_other_code_edits(self):
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "mod tests {\n"
+            "    pub(crate) use crate::items::{/* old */ *};\n"
+            "    fn old() {}\n"
+            "}\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "pub mod items { pub fn f() {} }\n"
+            "mod inserted { pub fn x() {} }\n"
+            "mod tests {\n"
+            "    pub(crate) use crate::items::{/* updated */ *};\n"
+            "    fn renamed() {}\n"
+            "}\n"
+        ))
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_intra_hunk_module_move_cannot_hide_new_visible_glob(self):
+        self.put(EXISTING, (
+            "mod old_alpha {\n"
+            "    pub(crate) use crate::items::{/* old alpha scope */ *};\n"
+            "} // old alpha\n"
+            "mod old_beta {\n"
+            "    pub fn old_beta_helper() {}\n"
+            "} // old beta\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "mod new_alpha {\n"
+            "    pub fn new_alpha_helper() {}\n"
+            "} // new alpha\n"
+            "mod new_beta {\n"
+            "    pub(crate) use crate::items::{/* new beta scope */ *};\n"
+            "} // new beta\n"
+        ))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 5)], guard.violations(self.repo, base, head))
+
     def test_unchanged_legacy_and_non_test_rust_do_not_block(self):
         self.put(EXISTING, "use super::*;\n")
         base = self.commit()
@@ -208,6 +661,84 @@ class TestDiffGuard(unittest.TestCase):
         self.put(NEW, 'const MSG: &str = "first \\\n    second";\nfn added() {}\nuse super::*;\n')
         head = self.commit()
         self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_compact_module_imports_preserve_macro_and_attribute_exclusions(self):
+        content = (
+            "mod outer { mod inner { pub(crate) use crate::helpers::*; } }\n"
+            "macro_rules! emit { () => {\n"
+            "mod decoy { pub(crate) use crate::helpers::*; }\n"
+            "}; }\n"
+            "emit!(mod inline { pub(crate) use crate::helpers::*; });\n"
+            "#[cfg(test)] mod attributed { pub(crate) use crate::helpers::*; }\n"
+            "mod sibling { use super::*; }\n"
+        )
+        self.assertEqual({1, 7}, guard.active_glob_lines(content))
+        self.put(PRODUCTION, "pub fn example() {}\n")
+        base = self.commit()
+        self.put(NEW, content)
+        head = self.commit()
+        self.assertEqual([(NEW, 1), (NEW, 7)], guard.violations(self.repo, base, head))
+
+    def test_trivia_matching_preserves_identifier_boundaries(self):
+        self.put(EXISTING, "use crate::{a as b, *};\nfn previous() {}\n")
+        base = self.commit()
+        self.put(EXISTING, "use crate::{aasb, *};\nfn renamed() {}\n")
+        head = self.commit()
+        self.assertEqual([(EXISTING, 1)], guard.violations(self.repo, base, head))
+
+    def test_trivia_matching_uses_the_complete_ordered_import(self):
+        self.put(EXISTING, (
+            "use crate::{\n    a:: // old first\n    b:: // old second\n    *,\n};\n"
+        ))
+        base = self.commit()
+        self.put(EXISTING, (
+            "use crate::{\n    b:: // new first\n    a:: // new second\n    *,\n};\n"
+        ))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 2), (EXISTING, 3)],
+                         guard.violations(self.repo, base, head))
+
+    def test_ordered_import_matching_still_allows_whitespace_reflow(self):
+        self.put(EXISTING, "use crate::items::{named, *};\n")
+        base = self.commit()
+        self.put(EXISTING, "use crate::items::{\n    named,\n    *\n};\n")
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_many_distinct_legacy_imports_compare_only_matching_pairs(self):
+        def source(note, helper):
+            return "".join(
+                f"use crate::module_{n}::*; // {note}\n" for n in range(65)
+            ) + f"fn {helper}() {{}}\n"
+
+        self.put(EXISTING, source("old", "previous"))
+        base = self.commit()
+        self.put(EXISTING, source("reworded", "renamed"))
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+
+    def test_retained_interior_identifies_a_comment_edited_anonymous_scope(self):
+        def source(header, import_note, helper, other_note):
+            return (
+                f"const _: () = {{ // {header}\n"
+                f"    use crate::items::*; // {import_note}\n"
+                f"    let {helper} = 0;\n"
+                "    let _retained_first = 1;\n"
+                "};\n"
+                f"const _: () = {{ // {other_note}\n"
+                "    let _retained_second = 2;\n"
+                "};\n"
+            )
+
+        self.put(EXISTING, source("old header", "old import", "_before", "old comment"))
+        base = self.commit()
+        self.put(EXISTING, source("new header", "new import", "_after", "new comment"))
+        head = self.commit()
+        # Joining the two hunks would hide the unchanged interior witness.
+        for context in ("0", "2"):
+            with self.subTest(context=context):
+                self.run_git("config", "diff.interHunkContext", context)
+                self.assertEqual([], guard.violations(self.repo, base, head))
 
     def test_source_only_legacy_removed_and_added_in_different_file(self):
         self.put(EXISTING, "use super::*;\n")
