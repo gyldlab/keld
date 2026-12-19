@@ -134,6 +134,26 @@ git -C "$fixture" commit -qm 'staged source with a space'
 grep -Fxq 'This is not a trusted Bun config.' "$fixture/bunfig.toml"
 echo 'hooks quoted path and reviewed config test ok'
 
+# An unstaged manifest must not change how Bun parses a staged .js file.
+module_dir='module fixture'
+mkdir -p "$fixture/$module_dir/inner"
+printf '%s\n' '{"type":"module"}' >"$fixture/$module_dir/package.json"
+printf '%s\n' 'return;' >"$fixture/$module_dir/entry.js"
+git -C "$fixture" add "$module_dir"
+printf '%s\n' '{}' >"$fixture/$module_dir/package.json"
+if git -C "$fixture" commit -qm 'invalid staged ES module' >"$fixture/module.out" 2>&1; then
+  echo 'error: pre-commit parsed a staged ES module as CommonJS' >&2
+  exit 1
+fi
+grep -Fq 'entry.js:1:1' "$fixture/module.out"
+# An empty nested manifest ends the outer module scope. Keep this return valid.
+mv "$fixture/$module_dir/entry.js" "$fixture/$module_dir/inner/entry.js"
+printf '%s\n' '{}' >"$fixture/$module_dir/inner/package.json"
+git -C "$fixture" rm -q --cached -- "$module_dir/entry.js"
+git -C "$fixture" add "$module_dir/inner"
+git -C "$fixture" commit -qm 'valid staged nested CommonJS'
+echo 'hooks staged module scope test ok'
+
 # Adding a first-party package must not silently omit its staged type errors.
 # A failing script marker ensures that the hook calls native Bun, not package scripts.
 for package in kipc api electron fourth; do
@@ -145,9 +165,15 @@ for package in kipc api electron fourth; do
   printf '%s\n' 'export const count: number = 1;' >"$dir/index.ts"
 done
 dir="$fixture/packages/@keld/fourth"
-printf '%s\n' 'export const count: number = "wrong";' >"$dir/index.ts"
+type_import='import type { Count } from "keld-hook-fixture-types";'
+printf '%s\n' "$type_import" '' 'export const count: Count = "wrong";' >"$dir/index.ts"
 git -C "$fixture" add packages/@keld
-printf '%s\n' 'export const count: number = 1;' >"$dir/index.ts"
+# Keep this dependency untracked. The check must obtain it from node_modules.
+types="$dir/node_modules/keld-hook-fixture-types"
+mkdir -p "$types"
+printf '%s\n' '{"name":"keld-hook-fixture-types","types":"index.d.ts"}' >"$types/package.json"
+printf '%s\n' 'export type Count = number;' >"$types/index.d.ts"
+printf '%s\n' "$type_import" '' 'export const count: Count = 1;' >"$dir/index.ts"
 if git -C "$fixture" commit -qm 'new package with staged type error' >"$fixture/type.out" 2>&1; then
   echo 'error: pre-commit missed a staged type error in a new first-party package' >&2
   exit 1
@@ -156,6 +182,23 @@ grep -Fq 'TS2322' "$fixture/type.out"
 git -C "$fixture" add packages/@keld/fourth/index.ts
 git -C "$fixture" commit -qm 'valid staged package'
 echo 'hooks staged package discovery test ok'
+
+# Do not reuse local dependencies when the staged lockfile differs.
+lock=packages/@keld/kipc/bun.lock
+printf '\n' >>"$fixture/$lock"
+git -C "$fixture" add "$lock"
+staged_lock="$(git -C "$fixture" rev-parse ":$lock")"
+git -C "$fixture" restore --source=HEAD --worktree -- "$lock"
+if git -C "$fixture" commit -qm 'staged lockfile differs' >"$fixture/lock.out" 2>&1; then
+  echo 'error: pre-commit accepted dependencies from a different lockfile snapshot' >&2
+  exit 1
+fi
+grep -Fq 'install kipc dependencies with the staged manifest and frozen lockfile.' "$fixture/lock.out"
+test "$(git -C "$fixture" rev-parse ":$lock")" = "$staged_lock"
+git -C "$fixture" show "HEAD:$lock" | cmp - "$fixture/$lock"
+git -C "$fixture" restore --worktree -- "$lock"
+git -C "$fixture" commit -qm 'matching staged lockfile'
+echo 'hooks staged lockfile match test ok'
 
 # Native typecheck can pass without parsing the package's own manifest.
 manifest=packages/@keld/kipc/package.json
