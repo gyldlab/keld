@@ -108,6 +108,8 @@ jobs:
       # or treats a successful rerun as a first-attempt success.
       - name: CI attempt timing reporter regression tests
         run: python3 -B tools/test_ci_attempt_metrics.py
+      - name: draw.io patch custody regression tests
+        run: python3 -B tools/test_drawio_patch_admission.py
       # The agent playbook router and unsafe-coverage inventory reads crates/*.rs
       # as well as AGENTS and .agents files, so it runs here, where every diff
       # reaches it (#650; it was local-only before).
