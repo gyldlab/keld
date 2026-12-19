@@ -1,2 +1,20 @@
 [fmt]
 ignorePatterns = []
+
+# Start with correctness checks, not a repository-wide style rewrite.
+[lint.categories]
+all = "off"
+
+[lint.rules]
+for-direction = "error"
+no-duplicate-case = "error"
+no-unreachable = "error"
+no-constant-binary-expression = "error"
+no-dupe-keys = "error"
+no-loss-of-precision = "error"
+no-self-compare = "error"
+no-unsafe-optional-chaining = "error"
+use-isnan = "error"
+valid-typeof = "error"
+# Make type-only module edges explicit without banning type queries in fixtures.
+"typescript/consistent-type-imports" = ["error", { disallowTypeAnnotations = false }]
