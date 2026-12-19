@@ -3953,3 +3953,10 @@ test("PR impact identity and test focus cannot be supplied by a caller", () => {
   (step(f, "check", "test").env as Step).KELD_CI_FOCUS = "echo";
   expect(() => check(f)).toThrow("reviewed native environment");
 });
+
+test("router lookup credential stays scoped to same-repository synchronize events", () => {
+  const f = fixture();
+  const env = step(f, "changes", "Classify changed-path ownership").env as Step;
+  env.KELD_CI_LOOKUP_TOKEN = "${{ github.token }}";
+  expect(() => check(f)).toThrow("change router classifier");
+});
