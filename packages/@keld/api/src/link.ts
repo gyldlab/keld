@@ -98,10 +98,14 @@ export type LifecycleHandler = {
   /** Endpoint consumer of native-stamped facts; never an authority minter. */
   onCompatEvent?: CompatConsumer;
   onCompatError?: (error: unknown) => void;
+  /** Authenticated raw Ready handoff. This consumer owns original-intent retention before public Ready. */
+  onRawReady?: (session: LifecycleLink) => void;
   onReady: () => void;
   onLastWindowClosed: () => void;
   /** Scoped Host intent; the captured live session is rechecked by the consumer. */
   onQuitRequested?: (session: LifecycleLink) => void;
+  onReopenRequested?: (session: LifecycleLink) => void;
+  onOpenFileRequested?: (session: LifecycleLink, path: string) => void;
   /** The singleton belongs to @keld/api before a Ready callback may construct. */
   onConnected?: (session: LifecycleLink) => void;
   /** Host-owned window facts, dispatched only after the mirror applied them. */
@@ -291,15 +295,28 @@ export class LifecycleLink {
       const event = decodeEvent(payload);
       if (event === "ready") {
         rawReady = true;
+        handlers.onRawReady?.(session);
         maybePublishReady();
       } else if (event === "quit-requested") {
         // A buffered old/terminal event cannot become a successor's app effect.
         // The API owner additionally selects the exact original composition.
         if (!rawReady || !session.windowAdmissionOpen) return;
-        if (readyPublished) handlers.onQuitRequested?.(session);
-        // Core can publish a qualified intent before the compat replay ACK.
-        // Keep at most one intent on this original link through that gap.
-        else if (facadeCompat) pendingNativeQuit = true;
+        if (readyPublished || handlers.onRawReady !== undefined) {
+          handlers.onQuitRequested?.(session);
+        } else if (facadeCompat) {
+          // Direct consumers keep the parent replay gate. The API's raw-Ready
+          // handoff instead owns Quit ordering with the other original intents.
+          pendingNativeQuit = true;
+        }
+      } else if (event === "reopen-requested") {
+        if (rawReady && session.windowAdmissionOpen)
+          handlers.onReopenRequested?.(session);
+      } else if (
+        typeof event === "object" &&
+        event.kind === "open-file-requested"
+      ) {
+        if (rawReady && session.windowAdmissionOpen)
+          handlers.onOpenFileRequested?.(session, event.path);
       } else {
         session.#dispatchedLastWindowClosed += 1;
         // A native Destroy may already have claimed this Host milestone

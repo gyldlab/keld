@@ -896,7 +896,7 @@ describe("original preload runtime only", () => {
       const first = f.sends().at(-1)!;
       const terminal = f.app.__keldAppNativeTerminal as (
         value: unknown,
-      ) => void;
+      ) => number | undefined;
       const disposition = {
         status: "refused",
         code: "KELD-WV-011",
@@ -909,7 +909,7 @@ describe("original preload runtime only", () => {
         document: token,
         disposition,
       };
-      terminal({ ...receipt, message: otherMessage });
+      expect(terminal({ ...receipt, message: otherMessage })).toBeUndefined();
       expect(released).toEqual([]);
       const setRoute = f.app.__keldAppRouteState as (
         document: string,
@@ -921,7 +921,10 @@ describe("original preload runtime only", () => {
         message: first.message,
         localBeforeEnqueue: true,
       };
-      terminal(local);
+      expect(terminal({ ...local, document: "1".repeat(32) })).toBeUndefined();
+      expect(terminal({ ...local, message: 1000 })).toBeUndefined();
+      expect(released).toEqual([]);
+      expect(terminal(local)).toBe(refused.call as number);
       expect(errors).toEqual([
         "KELD-WV-011: original send was not dispatched: renderer endpoint unavailable",
         "KELD-WV-011: original send was not dispatched: renderer endpoint unavailable",
@@ -929,7 +932,7 @@ describe("original preload runtime only", () => {
       expect(observed).toEqual([]);
       expect(released).toEqual([refused.call]);
       expect(released).not.toContain(other.call);
-      terminal(local);
+      expect(terminal(local)).toBeUndefined();
       expect(released).toEqual([refused.call]);
       // A duplicate private terminal is neither a second callback cleanup
       // nor a second observable refusal. The original response map is intact.
@@ -946,6 +949,34 @@ describe("original preload runtime only", () => {
       expect(observed).toEqual([]);
     } finally {
       console.error = previousError;
+      f.restore();
+    }
+  });
+  test("local watch refusal releases both charges even for an empty path", () => {
+    const f = fixture();
+    const previous = console.error;
+    console.error = () => {};
+    try {
+      const terminal = f.app.__keldAppNativeTerminal as (
+        value: unknown,
+      ) => void;
+      for (let i = 0; i < 100; i++) {
+        f.call(
+          "request",
+          { action: "watchFile", path: "", listener: () => {} },
+          () => {},
+          () => {},
+        );
+        expect(f.sends()).toHaveLength(i + 1);
+        terminal({
+          document: token,
+          message: f.sends().at(-1)!.message,
+          localBeforeEnqueue: true,
+          disposition: { status: "refused", code: "KELD-WV-011" },
+        });
+      }
+    } finally {
+      console.error = previous;
       f.restore();
     }
   });

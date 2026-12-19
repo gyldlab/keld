@@ -23,6 +23,8 @@ assert.ok(
     "installed-basic",
     "installed-original",
     "installed-original-missing",
+    "installed-original-invalidated",
+    "installed-original-no-mirror",
     "installed-renderer",
     "mac-valid",
     "mac-missing",
@@ -53,7 +55,9 @@ let hostCalls = 0;
 const source = new WindowSource(() => {});
 const session = {
   get windowSource() {
-    return mode === "mac-no-mirror" || mode === "other-renderer"
+    return mode === "mac-no-mirror" ||
+      mode === "installed-original-no-mirror" ||
+      mode === "other-renderer"
       ? undefined
       : source;
   },
@@ -85,7 +89,13 @@ mock.module("./link.ts", () => ({
 process.env.KELD_APP_LINK = `/controlled-no-socket#${"a".repeat(64)}`;
 const { app, getDesktopSnapshot, isDesktopS1Selected } =
   await import("./app.ts");
-assert.equal(isDesktopS1Selected(), mode?.startsWith("mac-"));
+const s1Selected =
+  mode?.startsWith("mac-") ||
+  mode === "installed-original" ||
+  mode === "installed-original-missing" ||
+  mode === "installed-original-invalidated" ||
+  mode === "installed-original-no-mirror";
+assert.equal(isDesktopS1Selected(), s1Selected);
 const ready = app.whenReady();
 assert.ok(callbacks, "the real app installs exactly one lifecycle handler");
 
@@ -114,11 +124,12 @@ if (
   mode === "mac-valid" ||
   mode === "mac-invalidated" ||
   mode === "installed-original" ||
+  mode === "installed-original-invalidated" ||
   mode === "installed-renderer"
 ) {
   apply(captured(1n, false));
 }
-if (mode === "mac-invalidated") {
+if (mode === "mac-invalidated" || mode === "installed-original-invalidated") {
   apply({ variant: "DesktopSnapshot", epoch: 2n, snapshot: null });
 }
 
@@ -145,10 +156,15 @@ assert.equal(
 if (
   mode === "mac-missing" ||
   mode === "mac-invalidated" ||
-  mode === "mac-no-mirror"
+  mode === "mac-no-mirror" ||
+  mode === "installed-original-missing" ||
+  mode === "installed-original-invalidated" ||
+  mode === "installed-original-no-mirror"
 ) {
   const expectedCode =
-    mode === "mac-no-mirror" ? "KELD-CORE-045" : "KELD-CORE-049";
+    mode === "mac-no-mirror" || mode === "installed-original-no-mirror"
+      ? "KELD-CORE-045"
+      : "KELD-CORE-049";
   await assert.rejects(
     ready,
     (error: unknown) =>
@@ -174,11 +190,11 @@ if (
 if (
   mode === "other-facade" ||
   mode === "other-renderer" ||
-  mode?.startsWith("installed-")
+  mode === "installed-basic" ||
+  mode === "installed-renderer"
 ) {
-  // Windows/Linux facade (or renderer) without the macOS-only immutable
-  // development record MUST preserve the previous public Ready contract.
-  // It does not manufacture desktop support on these platforms.
+  // Ordinary installed schema 6, non-facade renderer and unqualified
+  // platforms cannot use the Host's authenticated installed-original mirror.
   const { screen } = await import(
     pathToFileURL(join(privateElectronSource, "screen.ts")).href
   );
@@ -196,7 +212,7 @@ if (
         (error as { code?: string } | null)?.code === "KELD-COMPAT-013",
     );
   }
-} else if (mode === "mac-valid") {
+} else if (mode === "mac-valid" || mode === "installed-original") {
   const { screen } = await import(
     pathToFileURL(join(privateElectronSource, "screen.ts")).href
   );
@@ -222,17 +238,19 @@ if (
     assert.equal(screen.getPrimaryDisplay().workArea.y, 24);
   }
   assert.equal(hostCalls, 0, "local getter read must not call the Host seam");
-  apply({ variant: "DesktopSnapshot", epoch: 2n, snapshot: null });
-  assert.throws(
-    () => getDesktopSnapshot(),
-    (error: unknown) =>
-      (error as { code?: string } | null)?.code === "KELD-CORE-049",
-  );
-  assert.equal(
-    app.isReady(),
-    true,
-    "post-Ready loss only invalidates desktop reads",
-  );
+  if (mode === "mac-valid") {
+    apply({ variant: "DesktopSnapshot", epoch: 2n, snapshot: null });
+    assert.throws(
+      () => getDesktopSnapshot(),
+      (error: unknown) =>
+        (error as { code?: string } | null)?.code === "KELD-CORE-049",
+    );
+    assert.equal(
+      app.isReady(),
+      true,
+      "post-Ready loss only invalidates desktop reads",
+    );
+  }
 }
 if (mode?.startsWith("installed-")) {
   const diagnostics: string[] = [];
@@ -256,14 +274,18 @@ if (mode?.startsWith("installed-")) {
           (error as { code?: string })?.code === "KELD-CORE-049",
       );
       assert.equal(diagnostics.length, 1);
+      assert.throws(
+        () => getDesktopSnapshot(),
+        (error: unknown) =>
+          (error as { code?: string })?.code === "KELD-CORE-049",
+      );
     } else {
+      // Missing/invalid desktop S1 already rejected public Ready above.
+      // No unready facade registration may reach native effects.
       assert.throws(
         register,
         (error: unknown) =>
-          (error as { code?: string })?.code ===
-          (mode === "installed-original-missing"
-            ? "KELD-CORE-049"
-            : "KELD-COMPAT-013"),
+          (error as { code?: string })?.code === "KELD-COMPAT-013",
       );
       assert.equal(diagnostics.length, 0);
     }

@@ -6,6 +6,7 @@ import {
   decodeRuntimeProcessInit,
   decodeRuntimeInitialized,
   snapshotRuntimeProcessFacts,
+  decodeLifecycleEvent,
 } from "./runtime-process.generated.ts";
 import { encodeVarint, encodePostcardString } from "./transport.ts";
 const rust = readFileSync(
@@ -90,9 +91,99 @@ test("GH563 generated lifecycle unit events preserve literal bytes and reject ma
   expect(decodeLifecycleEvent(Uint8Array.of(2))).toBe("quit-requested");
   for (const bytes of [
     new Uint8Array(),
-    Uint8Array.of(3),
+    Uint8Array.of(4),
+    Uint8Array.of(5),
     Uint8Array.of(2, 0),
     Uint8Array.of(0x82, 0),
   ])
     expect(() => decodeLifecycleEvent(bytes)).toThrow("KELD-IPC-003");
+});
+
+test("native original reopen/open-file codecs admit exact bounded local paths", async () => {
+  const { decodeLifecycleEvent } =
+    await import("./runtime-process.generated.ts");
+  expect(decodeLifecycleEvent(Uint8Array.of(3))).toBe("reopen-requested");
+  const open = (path: string) =>
+    Buffer.concat([Uint8Array.of(4), encodePostcardString(path)]);
+  const valid = open("/private/tmp/diagram-é.drawio");
+  expect(decodeLifecycleEvent(valid)).toEqual({
+    kind: "open-file-requested",
+    path: "/private/tmp/diagram-é.drawio",
+  });
+  for (const path of [
+    "relative",
+    "/private/tmp/../x",
+    "/private/tmp/\0x",
+    "/private/tmp/a\\b",
+    "/" + "x".repeat(4096),
+  ])
+    expect(() => decodeLifecycleEvent(open(path))).toThrow("KELD-IPC-003");
+  for (const bytes of [
+    Uint8Array.of(3, 0),
+    Buffer.concat([valid, Uint8Array.of(0)]),
+    Uint8Array.of(4, 5, 47),
+  ])
+    expect(() => decodeLifecycleEvent(bytes)).toThrow("KELD-IPC-003");
+});
+
+test("file-open decode uses no app-mutable methods or iterators in state application", () => {
+  const path = "/private/tmp/é/./diagram..drawio";
+  const valid = Buffer.concat([Uint8Array.of(4), encodePostcardString(path)]);
+  const invalid = [
+    Buffer.concat([Uint8Array.of(4), encodePostcardString("/tmp/../x")]),
+    Buffer.concat([Uint8Array.of(4), encodePostcardString("/tmp/a\\b")]),
+    Uint8Array.of(4, 3, 47, 0xc0, 0xaf),
+    Buffer.concat([
+      Uint8Array.of(4),
+      encodePostcardString("/" + "é".repeat(2048)),
+    ]),
+  ];
+  const nativeError = Error;
+  const originals: (() => void)[] = [];
+  let hooks = 0;
+  function replace(
+    owner: object,
+    key: PropertyKey,
+    replacement: unknown,
+  ): void {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, key)!;
+    Object.defineProperty(owner, key, { ...descriptor, value: replacement });
+    originals.push(() => Object.defineProperty(owner, key, descriptor));
+  }
+  const poison = () => {
+    hooks += 1;
+    throw new nativeError("USER_HOOK_EXECUTED");
+  };
+  let decoded: unknown;
+  const refused: unknown[] = [];
+  try {
+    replace(String.prototype, "startsWith", poison);
+    replace(String.prototype, "includes", poison);
+    replace(String.prototype, "split", poison);
+    replace(Array.prototype, "includes", poison);
+    replace(Buffer, "byteLength", poison);
+    replace(Object, "freeze", () => {
+      hooks += 1;
+      return "quit-requested";
+    });
+    replace(Array.prototype, Symbol.iterator, poison);
+    decoded = decodeLifecycleEvent(valid);
+    for (let i = 0; i < invalid.length; i++) {
+      try {
+        decodeLifecycleEvent(invalid[i]!);
+      } catch (error) {
+        refused[i] = error;
+      }
+    }
+  } finally {
+    for (let i = originals.length - 1; i >= 0; i--) originals[i]!();
+  }
+  expect(hooks).toBe(0);
+  expect(decoded).toEqual({ kind: "open-file-requested", path });
+  expect(Object.isFrozen(decoded)).toBe(true);
+  expect(refused).toHaveLength(invalid.length);
+  for (const error of refused) {
+    expect(error).toBeInstanceOf(nativeError);
+    expect((error as Error).message).toContain("KELD-IPC-003:");
+  }
 });

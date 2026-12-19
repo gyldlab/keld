@@ -744,6 +744,11 @@ fn observe_bun_hello(bun_source: &Path, digest: &str, repetition: u32) {
     remove_reaped_bun_fixture(Duration::from_secs(2), || fs::remove_dir_all(&fixture))
         .map_err(|err| (fixture.as_path(), err))
         .expect("Bun resource cleanup after reap");
+    assert!(
+        matches!(fs::symlink_metadata(&fixture), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+        "owned Bun fixture remains after cleanup: {}",
+        fixture.display()
+    );
     println!(
         "KEL210_BUN repetition={repetition} sha256={digest} wrong_token=rejected intended=authenticated echoes=2 descriptor={descriptor}"
     );
