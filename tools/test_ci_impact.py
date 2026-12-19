@@ -33,7 +33,12 @@ class IncrementalTests(unittest.TestCase):
                                 "reader_set":"source","outputs":["input_registry","input_rust"]}],
                   "test_targets":{"a":{"path":self.a}, "b":{"path":self.b}}}
         self.other = "crates/b/tests/reader.rs"
-        self.base = self.commit({self.a:"assert_eq!(n, 1);", self.b:"assert_eq!(m, 2);", self.other:"old read", "Cargo.lock":"shared",
+        reviewed = self.commit({self.a:"assert_eq!(n, 1);", self.b:"assert_eq!(m, 2);",
+                                "Cargo.lock":"shared", "crates/guard/src/lib.rs":"pub fn guard() {}",
+                                "crates/guard/Cargo.toml":'[package]\nname="guard"\nversion="0.1.0"\n'})
+        policy["reuse_review"] = {"commit": reviewed, "inputs": ["crates/guard/src", "Cargo.lock"]}
+        policy["reusable_tests"] = ["a", "b"]
+        self.base = self.commit({self.other:"old read",
                                  "tools/ci-inputs.json":json.dumps(policy)})
         self.first = self.commit({self.a:"assert_eq!(n, 3);"})
         self.second = self.commit({self.b:"assert_eq!(m, 4);"})
@@ -115,6 +120,14 @@ class IncrementalTests(unittest.TestCase):
         self.preview.update(sha=self.old_merge, parents=[{"sha":self.base},{"sha":self.first}],
                             tree={"sha":self.git("rev-parse",self.first+"^{tree}")})
         self.assertEqual(self.plan(), ({},""))
+
+    def test_new_base_invalidates_previous_test_ownership(self):
+        for path in (self.a, "crates/guard/src/lib.rs", "Cargo.lock"):
+            with self.subTest(path=path):
+                self.git("checkout", "-q", "--detach", self.base)
+                drift = self.commit({path: 'include_str!("second.rs"); assert_eq!(n, 1);'})
+                earlier = self.commit({self.b: "assert_eq!(m, 100);"})
+                self.assertFalse(impact.independent(self.root, drift, earlier))
 
     def test_reviewed_file_can_gain_a_reader(self):
         self.git("checkout", "-q", "--detach", self.base)
