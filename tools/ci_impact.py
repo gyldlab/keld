@@ -15,11 +15,13 @@ def git(root, *args):
     return subprocess.check_output(["git", "--no-replace-objects", *args], cwd=root).decode().rstrip("\n")
 
 
-def github(url):
-    # Public metadata only. No token, PR-supplied endpoint, logs or cache payload.
+def github(url, token=""):
+    # Use a fixed API origin, never redirect, and keep credentials out of argv.
+    auth = ["--header", "@-"] if token else []
     return json.loads(subprocess.check_output(
         ["curl", "-q", "--fail", "--silent", "--show-error", "--max-time", "5",
-         "--max-filesize", "1048576", url]))
+         "--max-filesize", "1048576", *auth, url],
+        input=f"Authorization: Bearer {token}\n".encode() if token else b""))
 
 
 def previous(root, event, repo, base, source, get=github):
@@ -322,5 +324,6 @@ def run(root, env, output=None):
 if __name__ == "__main__":
     if sys.argv[1] == "run":
         sys.exit(run(Path.cwd(), os.environ, *sys.argv[2:]))
-    prior, scope = plan(Path.cwd(), *sys.argv[1:], os.environ)
+    token = sys.stdin.read().strip()
+    prior, scope = plan(Path.cwd(), *sys.argv[1:], os.environ, lambda url: github(url, token))
     print(json.dumps(prior, separators=(",", ":")), scope)

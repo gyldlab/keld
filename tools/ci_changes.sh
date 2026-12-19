@@ -9,6 +9,10 @@ set -euo pipefail
 # Compare original Git objects, including in child processes.
 export GIT_NO_REPLACE_OBJECTS=1
 
+# Never export the lookup credential to Git, Cargo, or consumer scripts.
+lookup_token="${KELD_CI_LOOKUP_TOKEN:-}"
+unset KELD_CI_LOOKUP_TOKEN
+
 readonly TRUE=true
 readonly FALSE=false
 
@@ -1132,7 +1136,7 @@ classify_github_event() {
     # Discovery on the current native runner owns the final comparison.
     local result scope
     if [[ "$event_name" == pull_request && -n "${KELD_CI_PR:-}" ]]; then
-        scope="$(python3 -B "$(dirname "${BASH_SOURCE[0]}")/ci_impact.py" "$base_sha" "$head_sha" "$source_sha")"
+        scope="$(printf '%s' "$lookup_token" | python3 -B "$(dirname "${BASH_SOURCE[0]}")/ci_impact.py" "$base_sha" "$head_sha" "$source_sha")"
         read -r test_proofs test_focus <<<"$scope"
     fi
     result="$(git diff --no-renames --name-only -z "$base_sha" "$head_sha" | classify_stream range "$base_sha" "$head_sha")"
