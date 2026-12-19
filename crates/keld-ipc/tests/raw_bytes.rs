@@ -126,13 +126,13 @@ fn exhaustive_kind_byte_sweep_terminates_and_admits_only_declared_kinds() {
     }
 }
 
-/// 4096 seeded pseudo-random buffers per policy shape class: decode always
+/// 4098 seeded pseudo-random buffers across the policy shapes: decode always
 /// terminates, never panics, and every admission satisfies the policy.
 #[test]
 fn seeded_byte_soup_never_panics_and_never_admits_undeclared_frames() {
     let mut lcg = Lcg(0x4B49_3133_0000_0001); // "KI" KEL-133, fixed seed
     let policies = policies();
-    for case in 0u32..4096 {
+    for case in 0u32..4098 {
         let len = (lcg.next_byte() as usize) % 64;
         let mut bytes = Vec::with_capacity(len);
         for _ in 0..len {
