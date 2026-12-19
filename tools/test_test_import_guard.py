@@ -57,6 +57,14 @@ class TestDiffGuard(unittest.TestCase):
         head = self.commit()
         self.assertEqual([(EXISTING, 2)], guard.violations(self.repo, base, head))
 
+    def test_git_color_config_does_not_hide_added_glob(self):
+        self.run_git("config", "color.ui", "always")
+        self.put(EXISTING, "use std::time::Duration;\n")
+        base = self.commit()
+        self.put(EXISTING, "use std::time::Duration;\npub(crate) use super::*;\n")
+        head = self.commit()
+        self.assertEqual([(EXISTING, 2)], guard.violations(self.repo, base, head))
+
     def test_non_lf_whitespace_keeps_git_line_numbers(self):
         self.put(EXISTING, "\x0b\n")
         base = self.commit()

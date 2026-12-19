@@ -458,7 +458,8 @@ def violations(repo, base, head):
         if not is_owner_test(path):
             continue
         content = git(repo, "show", head + ":" + path).decode("utf-8")
-        diff = git(repo, "diff", "--no-renames", "-U0", f"{base}...{head}", "--", path).decode("utf-8")
+        diff = git(repo, "diff", "--no-color", "--no-renames", "-U0",
+                   f"{base}...{head}", "--", path).decode("utf-8")
         prior = git(repo, "show", merge_base + ":" + path).decode("utf-8") if status == "M" else ""
         masked = masked_code(content)
         changed = added_lines(diff) - trivia_only_changed_lines(diff, prior, content)
