@@ -34,7 +34,9 @@ describe("a release build of the transport strips the WorkerLink test hooks", ()
     const dir = mkdtempSync(join(tmpdir(), "keld-rel-cwd-"));
     try {
       const kipc = join(import.meta.dir, "..");
-      const producer = pathToFileURL(join(kipc, "scripts/package-artifacts.ts"));
+      const producer = pathToFileURL(
+        join(kipc, "scripts/package-artifacts.ts"),
+      );
       const probe = `
         import assert from "node:assert/strict";
         import { realpathSync } from "node:fs";
