@@ -644,6 +644,7 @@
     "keld-runtime": ["window_bound_contract"],
     "keld-wv": ["wv_link"]
   },
+  "reusable_tests": ["echo", "keld-ipc-raw_bytes"],
   "test_targets": {
     "core": {
       "path": "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs",
@@ -677,6 +678,7 @@
         "kind": "lib",
         "name": "keld_update"
       },
+      "platforms": ["windows-latest"],
       "inventory": {
         "windows-latest": "d16a187217834347ec7a5a6d00be3455cbc9577a52d4d556c2031b3f4a07d6ac"
       },
@@ -696,6 +698,7 @@
         "kind": "test",
         "name": "macos_host_death_guardian"
       },
+      "platforms": ["macos-latest"],
       "inventory": {
         "macos-latest": "e93f94f9d25932f5df2e31d0a6e5cf77d0d58b63f90fe45094914f7316722f84"
       },

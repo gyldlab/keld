@@ -5,12 +5,11 @@ import json
 from pathlib import Path
 import re
 
+from ci_inputs import NATIVE_PLATFORMS
 import ci_validation_receipt as outcomes
 import ci_validation_run as native
 
 IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*\Z")
-NATIVE_PLATFORMS = {"linux": "ubuntu-latest", "darwin": "macos-latest",
-                    "win32": "windows-latest"}
 
 
 def focused_args(package, target, reporting, cases=None):

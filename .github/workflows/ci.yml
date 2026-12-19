@@ -40,6 +40,7 @@ jobs:
     outputs:
       rust: ${{ steps.classify.outputs.rust }}
       test_focus: ${{ steps.classify.outputs.test_focus }}
+      test_proofs: ${{ steps.classify.outputs.test_proofs }}
       docs: ${{ steps.classify.outputs.docs }}
       mermaid: ${{ steps.classify.outputs.mermaid }}
       hygiene: ${{ steps.classify.outputs.hygiene }}
@@ -396,6 +397,7 @@ jobs:
         shell: bash
         env:
           KELD_CI_FOCUS: ${{ needs.changes.outputs.test_focus }}
+          KELD_CI_PROOFS: ${{ needs.changes.outputs.test_proofs }}
           KELD_CI_PACKAGES: ${{ needs.changes.outputs.packages }}
           KELD_CI_UBUNTU_PACKAGES: ${{ needs.changes.outputs.ubuntu_packages }}
         run: |
@@ -412,7 +414,7 @@ jobs:
           readonly receipt_output="$GITHUB_OUTPUT"
           unset GITHUB_OUTPUT
           if [[ -n "${KELD_CI_FOCUS:-}" ]]; then
-            "$python_command" -B tools/ci_impact.py run
+            "$python_command" -B tools/ci_impact.py run "$receipt_output"
             echo "receipt_ok=true" >> "$receipt_output"
             exit 0
           fi
@@ -433,6 +435,12 @@ jobs:
           if "$python_command" -B tools/ci_validation_hosted_receipt.py finish; then
             echo "receipt_ok=true" >> "$receipt_output"
           fi
+      - name: Keld fresh ${{ steps.native_tests.outputs.fresh }}
+        if: steps.native_tests.outputs.fresh != ''
+        shell: bash
+        env:
+          RECEIPT: ${{ steps.native_tests.outputs.receipt_ok }}
+        run: test "$RECEIPT" = true
       - name: KELD TIA native adapter fixtures
         shell: bash
         run: |
