@@ -14,6 +14,7 @@ readonly FALSE=false
 
 rust="$FALSE"
 test_focus=""
+test_proofs=""
 docs="$FALSE"
 mermaid="$FALSE"
 markdown_changed="$FALSE"
@@ -155,7 +156,7 @@ mark_unknown() {
 
 emit() {
     if [[ -n "$test_focus" ]]; then
-        printf 'test_focus=%s\n' "$test_focus"
+        printf 'test_focus=%s\ntest_proofs=%s\n' "$test_focus" "$test_proofs"
     fi
     printf 'rust=%s\n' "$rust"
     printf 'docs=%s\n' "$docs"
@@ -1127,21 +1128,14 @@ classify_github_event() {
         return
     fi
 
-    local result
-    result="$(git diff --no-renames --name-only -z "$base_sha" "$head_sha" | classify_stream range "$base_sha" "$head_sha")"
-    # Preserve full-PR policy, dependency and security checks. Only the build
-    # and test lanes may use an earlier green merge as their comparison.
-    if [[ "$event_name" == pull_request && -n "${KELD_CI_PR:-}" ]] &&
-        grep -Fxq 'workspace=false' <<<"$result"; then
-        local scope reference delta
+    # A previous result never changes the PR range or skips a whole job.
+    # Discovery on the current native runner owns the final comparison.
+    local result scope
+    if [[ "$event_name" == pull_request && -n "${KELD_CI_PR:-}" ]]; then
         scope="$(python3 -B "$(dirname "${BASH_SOURCE[0]}")/ci_impact.py" "$base_sha" "$head_sha" "$source_sha")"
-        read -r reference test_focus <<<"$scope"
-        if [[ "$reference" != "$base_sha" || -n "$test_focus" ]]; then
-            delta="$(git diff --no-renames --name-only -z "$reference" "$head_sha" | classify_stream range "$reference" "$head_sha")"
-            local live='^(codeql_[a-z_]+|deny|hygiene|workspace|docs|mermaid)='
-            result="$(grep -E "$live" <<<"$result"; grep -Ev "$live" <<<"$delta")"
-        fi
+        read -r test_proofs test_focus <<<"$scope"
     fi
+    result="$(git diff --no-renames --name-only -z "$base_sha" "$head_sha" | classify_stream range "$base_sha" "$head_sha")"
     publish "$result"
 }
 

@@ -1,4 +1,5 @@
 """PR range, evidence and exact native selection contracts."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -40,8 +41,8 @@ class IncrementalTests(unittest.TestCase):
         self.repo = "example/project"
         self.event = {"action":"synchronize", "before":self.first, "number":12,
                       "pull_request":{"head":{"repo":{"full_name":self.repo}, "sha":self.second},
-                                      "base":{"ref":"main","sha":self.base}}}
-        self.run = {"id":37, "event":"pull_request", "head_sha":self.first, "status":"completed",
+                                      "base":{"ref":"main","sha":self.base,"repo":{"full_name":self.repo}}}}
+        self.run = {"created_at":datetime.now(timezone.utc).isoformat(), "id":37, "event":"pull_request", "head_sha":self.first, "status":"completed",
                     "path":".github/workflows/ci.yml", "run_attempt":1, "conclusion":"success",
                     "display_title":f"CI PR 12 {self.old_merge}", "head_repository":{"full_name":self.repo},
                     "pull_requests":[{"number":12, "base":{"ref":"main"}}]}
@@ -50,6 +51,11 @@ class IncrementalTests(unittest.TestCase):
 
         self.job = {"name":"CI required", "run_id":37, "run_attempt":1, "status":"completed",
                     "conclusion":"success","head_sha":self.first}
+
+        self.native_jobs = [dict(self.job, name=f"clippy + test ({platform})",
+                                 steps=[{"status":"completed","conclusion":"success","name":step}
+                                        for step in ("test", "Keld fresh " + "a"*64)])
+                            for platform in impact.ci_inputs.NATIVE_PLATFORMS.values()]
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
@@ -67,7 +73,7 @@ class IncrementalTests(unittest.TestCase):
         if "/runs?" in url:
             return {"total_count":1, "workflow_runs":[self.run]}
         if "/jobs?" in url:
-            return {"total_count":1, "jobs":[self.job]}
+            return {"total_count":1+len(self.native_jobs), "jobs":[self.job,*self.native_jobs]}
         self.assertTrue(url.endswith("/git/commits/" + self.old_merge))
         return self.preview
 
@@ -84,15 +90,18 @@ class IncrementalTests(unittest.TestCase):
 
     def test_first_pr_then_second_test_and_failed_runs(self):
         with patch.dict(self.event, action="opened"):
-            self.assertEqual(self.plan(), (self.base,"a b"))
-        self.assertEqual(self.plan(), (self.preview["tree"]["sha"], "b"))
+            self.assertEqual(self.plan(), ({},"a b"))
+        prior, scope = self.plan()
+        self.assertEqual(scope, "a b")
+        self.assertEqual(prior["tree"], self.preview["tree"]["sha"])
+        self.assertEqual(prior["jobs"]["macos-latest"], ["a"*64])
         for outcome in ("failure","skipped","cancelled",None):
             with self.subTest(outcome=outcome), patch.dict(self.job, conclusion=outcome):
-                self.assertEqual(self.plan(), (self.base,"a b"))
+                self.assertEqual(self.plan(), ({},"a b"))
         def offline(url):
             raise TimeoutError()
-        self.assertEqual(self.plan(offline), (self.base,"a b"))
-        self.assertEqual(self.plan(lambda _: {}), (self.base,"a b"))
+        self.assertEqual(self.plan(offline), ({},"a b"))
+        self.assertEqual(self.plan(lambda _: {}), ({},"a b"))
 
     def test_earlier_unreviewed_reader_prevents_focused_followup(self):
         self.git("checkout", "-q", "--detach", self.base)
@@ -105,18 +114,16 @@ class IncrementalTests(unittest.TestCase):
         self.run.update(head_sha=self.first,display_title=f"CI PR 12 {self.old_merge}")
         self.preview.update(sha=self.old_merge, parents=[{"sha":self.base},{"sha":self.first}],
                             tree={"sha":self.git("rev-parse",self.first+"^{tree}")})
-        self.assertEqual(self.plan(), (self.base,""))
+        self.assertEqual(self.plan(), ({},""))
 
     def test_reviewed_file_can_gain_a_reader(self):
         self.git("checkout", "-q", "--detach", self.base)
         prior = self.commit({self.a:'assert!(!include_str!("../b/tests/second.rs").is_empty());'})
-        current = self.commit({self.b:"different"})
-        self.assertFalse(impact.independent(self.root, self.base, prior, current))
-        self.assertTrue(impact.independent(self.root, self.base, prior, prior))
+        self.assertFalse(impact.independent(self.root, self.base, prior))
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),
                          "real Cargo and Bash route requires Unix tooling")
-    def test_workflow_routes_only_second_binary_and_keeps_security(self):
+    def test_workflow_keeps_native_discovery_and_security_on_followup(self):
         router = Path(__file__).with_name("ci_changes.sh").resolve()
         fixture = self.root / ".git"
         for package in ("a", "b", "keld-cli"):
@@ -150,17 +157,17 @@ esac
                             "GITHUB_EVENT_PATH":str(fixture/"event"), "GITHUB_RUN_ATTEMPT":"1",
                             "GITHUB_REPOSITORY":self.repo, "GITHUB_OUTPUT":"",
                             "PATH":str(fixture)+os.pathsep+os.environ["PATH"]}
-        for status, expected, packages in (("success","b","b keld-cli"),
-                                           ("cancelled","a b","a b keld-cli")):
+        for status in ("success", "cancelled"):
             with self.subTest(status=status):
                 self.job["conclusion"] = status
                 (fixture / "jobs").write_text(json.dumps(self.provider("/jobs?")))
                 output = subprocess.check_output(["bash", str(router), "github"], cwd=self.root,
                                                  text=True, env=env)
                 result = dict(line.split("=",1) for line in output.splitlines())
-                self.assertEqual(result["test_focus"], expected)
-                self.assertEqual(result["packages"], packages)
-                self.assertEqual(result["ubuntu_packages"], packages)
+                self.assertEqual(result["test_focus"], "a b")
+                self.assertEqual(result["packages"], "a b keld-cli")
+                self.assertEqual(result["ubuntu_packages"], "a b keld-cli")
+                self.assertEqual(bool(json.loads(result["test_proofs"])), status == "success")
                 self.assertEqual(result["codeql_rust"], "true")
                 self.assertEqual(result["gui"], "false")
 
@@ -171,10 +178,34 @@ esac
                 tip = self.commit({path:"invalidates reuse"})
                 self.assertFalse(impact.supported(self.root,self.base,tip))
 
+    def test_ordinary_reader_requires_active_registered_cases(self):
+        policy = impact.ci_inputs.load(Path(__file__).resolve().parents[1])
+        readers = policy["registry_tests"]
+        selected = [{"binary_id":"keld-cli::"+spec["target"]["name"], "test_name":case}
+                    for spec in readers for case in spec["cases"]]
+        impact.ci_inputs.check_readers(readers, "keld-cli", "macos-latest", selected)
+        for spec in readers:
+            name = spec["cases"][0]
+            siblings = [case for case in selected if case["test_name"] != name]
+            siblings.append({"binary_id":"different", "test_name":name})
+            with self.assertRaisesRegex(ValueError, "required reader"):
+                impact.ci_inputs.check_readers(readers, "keld-cli", "macos-latest", siblings)
+
+    def test_prior_aggregate_without_native_execution_is_not_evidence(self):
+        for changes in ({"steps":[]}, {"conclusion":"skipped"}, {"head_sha":self.second},
+                        {"run_attempt":2}, {"status":"in_progress"}):
+            with self.subTest(changes=changes), patch.dict(self.native_jobs[0],changes):
+                self.assertIsNone(self.prior())
+        with patch.dict(self.run, created_at="2020-01-01T00:00:00Z"):
+            self.assertIsNone(self.prior())
+        self.native_jobs.clear()
+        self.assertIsNone(self.prior())
+
     def test_two_successive_edits(self):
         self.assertEqual(self.git("diff","--name-only",self.base,self.second).splitlines(),[self.a,self.b])
-        tree, number = self.prior()
-        self.assertEqual(number, 37)
+        prior = self.prior()
+        tree = prior["tree"]
+        self.assertEqual(prior["run"], 37)
         self.assertEqual(self.git("diff","--name-only",tree,self.second),self.b)
 
     def test_refuse_failed_unrelated_incomplete_or_ambiguous_results(self):
@@ -196,6 +227,11 @@ esac
                 self.assertIsNone(self.prior())
         with patch.dict(self.event["pull_request"]["head"]["repo"], full_name="someone/else"):
             self.assertIsNone(self.prior())
+
+    def test_prior_must_match_current_base_repo_and_branch(self):
+        for override in ({"ref":"other"}, {"repo":{"full_name":"other/project"}}):
+            with patch.dict(self.event["pull_request"]["base"], override):
+                self.assertIsNone(self.prior())
 
     def test_only_known_test_owners_narrow(self):
         root = Path(__file__).resolve().parents[1]

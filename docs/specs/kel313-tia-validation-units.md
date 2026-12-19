@@ -74,7 +74,7 @@ The [CI playbook](../../.agents/ci.md) owns required checks.
 
 - **Given:** A successful first attempt on the previous source of the same PR.
 - **When:** The verified merge base stays unchanged and the earlier edits preserve input ownership.
-- **Then:** Build and test the delta against the verified tree. Keep full PR policy and security coverage.
+- **Then:** Keep all compilation and security checks. Reuse only matching original native test results.
 - **Negative control:**
   - **Single fault:** The required aggregate job was skipped.
   - **At-risk precondition:** The provider reports overall success.
@@ -131,16 +131,17 @@ Use native Nextest discovery to check the exact filter before execution. Emit ve
 
 ### D-4: Reuse is an explicit admission state
 
-On synchronize, query the public GitHub API for the previous source. Require one successful first attempt and a successful CI required job.
-Bind the repository, workflow, PR and previous merge. Reproduce the previous merge tree from its ordered parents.
-The current base must equal the previous base. The event must identify a same-repository PR against main.
-Keep push, fork, ambiguous history and failed comparisons on fresh PR or push coverage.
-Shared inputs and changes to the workflow or policy cannot narrow their own run.
+On synchronize, query the public GitHub API for the previous source. Require a successful first attempt within 24 hours.
+Require the same PR, repository, base ref and base commit. Verify the original merge parents and reconstructed tree.
+Require CI required and the three native jobs to succeed. Each must identify the same run, attempt and source.
+Missing metadata, changed history or an unavailable comparison retains fresh execution.
 
-Reuse identical trees or earlier prose changes. For changed programs, accept earlier reviewed test data edits only.
-The initial data rule compares the earlier file with the base, permitting in-place numeric changes.
-A new expression can introduce a dependency. Leave earlier unqualified source edits in scope.
-The router retains security and policy lanes from the complete PR.
+Retain current compilation and discovery on every platform. Limit reuse to reviewed deterministic IPC byte-vector integration tests.
+Reject prior executable edits outside reviewed inputs or beyond numeric substitutions in those files.
+Require fresh original job metadata for each omitted test target. Never forward an earlier reuse as fresh.
+Check the same target source, tracked compiler inputs, base, inventory, toolchain, resolved Cargo features, runner image and architecture.
+Verify each fresh result against JUnit before recording a fresh target digest. Reconcile all required reader identities on ordinary runs too.
+Keep the full PR policy and security comparison. Missing inventory pins widen selection. Only explicit platforms can exclude a target.
 Build caches never provide a verdict. The three Mac shards read the protected check cache without writing.
 
 GitHub references for the run identity and results, retrieved 2026-12-19:

@@ -22,6 +22,7 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 
+import ci_inputs
 import ci_validation_build_inputs as build_inputs
 import ci_validation_execute as executor
 import ci_validation_receipt as outcomes
@@ -410,6 +411,7 @@ def finish(root, directory, environment):
         raise ValueError("hosted route record digest differs")
     rows = []
     package_records = []
+    readers = ci_inputs.load(Path(__file__).resolve().parents[1])["registry_tests"]
     for package in record["packages"]:
         dest = directory / package
         spec = executor.ordinary_invocation(package, record["platform"])
@@ -417,6 +419,7 @@ def finish(root, directory, environment):
             dest, record["candidate"], allow_empty=True, omitted_binary=spec["omitted_binary"])
         if set(inventory) - {package}:
             raise ValueError("receipt differs from the existing package handoff")
+        ci_inputs.check_readers(readers, package, record["platform"], receipt["outcomes"]["passed"])
         compiler = outcomes._inventory_json(details["build_inputs"])
         if native.json_record_digest(receipt) != details["receipt_sha256"]:
             raise ValueError("hosted package receipt digest differs")
@@ -739,6 +742,10 @@ def logged_execution(text):
                     or any(not isinstance(row.get(key), str) or not re.fullmatch("[0-9a-f]{64}", row[key])
                            for key in ("inventory_sha256", "junit_sha256"))):
                 raise ValueError("invalid focused target")
+            expected = outcomes.target_digest(row["inventory"], package=package, target=target,
+                                              platform=platform_name, version=native.NEXTEST_VERSION)
+            if expected != row["inventory_sha256"]:
+                raise ValueError("focused inventory digest differs")
             args = row.get("command")
             cases = [case["test_name"] for case in result["passed"]] if result["filtered"] else None
             if (not isinstance(args, list) or len(args) < 8 or not isinstance(args[6], str)
