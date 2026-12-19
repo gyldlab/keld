@@ -150,6 +150,11 @@ class IncrementalTests(unittest.TestCase):
         # actual event bytes, the Cargo graph and the reviewed test policy.
         curl = fixture / "curl"
         curl.write_text("""#!/bin/sh
+# The lookup token arrives only via stdin, never via child argv or env.
+test -z "$KELD_CI_LOOKUP_TOKEN" || exit 5
+case "$*" in *fixture-credential*) exit 6 ;; esac
+read -r header
+test "$header" = "Authorization: Bearer fixture-credential" || exit 7
 for arg in "$@"; do url="$arg"; done
 case "$url" in
   */ci.yml/runs*) cat .git/runs ;;
@@ -169,6 +174,7 @@ esac
                             "KELD_CI_HEAD_SHA":self.second, "KELD_CI_PR":"12", "GITHUB_SHA":tested,
                             "GITHUB_EVENT_PATH":str(fixture/"event"), "GITHUB_RUN_ATTEMPT":"1",
                             "GITHUB_REPOSITORY":self.repo, "GITHUB_OUTPUT":"",
+                            "KELD_CI_LOOKUP_TOKEN":"fixture-credential",
                             "PATH":str(fixture)+os.pathsep+os.environ["PATH"]}
         for status in ("success", "cancelled"):
             with self.subTest(status=status):

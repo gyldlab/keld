@@ -1617,6 +1617,8 @@ export function checkWorkflowSecurity(source: string): void {
   inputsMatch(
     mapping(classifier.env, "changes classifier env"),
     {
+      KELD_CI_LOOKUP_TOKEN:
+        "${{ github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository && github.token || '' }}",
       KELD_CI_PR: "${{ github.event.number || '' }}",
       KELD_CI_EVENT_NAME: "${{ github.event_name }}",
       KELD_CI_BASE_SHA: "${{ github.event.pull_request.base.sha || '' }}",
@@ -2219,7 +2221,7 @@ export function checkWorkflowSecurity(source: string): void {
     fail(changesContract);
   }
   const routerStepsSha256 =
-    "b92cf3ea36b9441c8c4ad69e7ddd5b43c0a0ccd30ccfabe7d157cb4ddab2e9d8";
+    "484fffea2877c9455a4edbb3112f6be98229fc19aedc548dd335fe273691fe6a";
   if (
     createHash("sha256")
       .update(JSON.stringify(classifierSteps))
