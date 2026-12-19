@@ -1,0 +1,146 @@
+# GH-1188 supplemental evidence only; not a required check or device receipt.
+name: T2 Windows advisory
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: t2-windows-advisory-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  supplemental:
+    name: T2 advisory Windows (${{ matrix.lane }})
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.head_ref == 'agent/gh-1188-t2-hosted-advisory-20261210' &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.sha == '159e99955fe2175ed19ab9ad86e0981bcad9ae22' &&
+      github.event.pull_request.head.sha == 'ed8621436198d22be3d0fdded8f411d9b4377c2b'
+    runs-on: windows-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        # Run 48436325838 preserved packet/runtime/wv passes at the identical product SHA.
+        # Historical Host refusal run is bound to ed862143; never redispatch it on the new composition head.
+        lane: [host]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "1"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: advisory
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          ref: 42feb516c4e8d6e7f7ce2c091c73e51324a4121f
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.lane == 'packet'
+        with:
+          python-version: "3.15.2"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        if: matrix.lane != 'packet'
+        with:
+          toolchain: 1.99.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: matrix.lane == 'runtime' || matrix.lane == 'host'
+        with:
+          bun-version: "1.4.4"
+          no-cache: true
+      - name: Execute pinned supplemental selectors
+        shell: pwsh
+        env:
+          T2_LANE: ${{ matrix.lane }}
+        run: |
+          & (Join-Path $env:GITHUB_WORKSPACE 'advisory/.github/scripts/t2-windows-advisory.ps1') -Lane $env:T2_LANE
+      - name: Retain advisory logs and receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: t2-advisory-${{ matrix.lane }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/keld-t2-advisory-${{ matrix.lane }}
+          retention-days: 7
+          if-no-files-found: error
+
+  composed-lifecycle:
+    name: T2 composed lifecycle (${{ matrix.os }})
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.head_ref == 'agent/gh-1188-t2-hosted-advisory-20261210' &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.sha == '12649ada87fe5c9f1f340cee96afb7fd6cb83168' &&
+      github.event.pull_request.head.sha != 'ed8621436198d22be3d0fdded8f411d9b4377c2b'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # New exact shared CI ancestry changes the composed tree. Preserve
+        # previous receipts and qualify both real hosted platforms anew.
+        os: [windows-latest, ubuntu-latest]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "1"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          path: advisory
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.99.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+          no-cache: true
+      # Same signed-repository dependency list as ordinary ci.yml's Ubuntu WebKitGTK build.
+      # No cache, source changes, privileged trigger, or test exclusions.
+      - name: Install existing Ubuntu WebKitGTK build dependencies
+        if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev pkg-config build-essential xvfb xauth
+      - name: Execute composed workspace and native runtime boundary
+        shell: pwsh
+        run: |
+          python -B advisory/.github/scripts/t2-composed-advisory.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain composed receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: t2-composed-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/keld-t2-composed-evidence
+          retention-days: 7
+          if-no-files-found: error
