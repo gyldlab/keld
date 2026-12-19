@@ -581,7 +581,7 @@ function checkGH502NodeOracle(
     fail(`${label} must run its complete reviewed three-platform matrix.`);
   }
   const reviewedBunTestStepsSha256 =
-    "29aec1a983d657b877625a1ba8b4f3159dffe6953ba517c39d23b8894afeb66b";
+    "499ceb55a2173e3f74a6f547f01ea5e7f592a8bc73788699d88b67be7596bdb8";
   const bunSteps = stepsByJob.get("bun-test");
   if (
     !bunSteps ||
@@ -1978,9 +1978,9 @@ export function checkWorkflowSecurity(source: string): void {
   // order for both jobs that now own required macOS work.
   for (const [name, digest] of Object.entries({
     "macos-gui":
-      "d0e675e08a02dc44a6515910db28fdb3228ce358162ab91ea9891ae764974ba9",
+      "50bdcc88f0c9c09474edc674cf8c87e395f9e6a74dba1ffd19e38bc5cab6c7c7",
     "macos-router":
-      "7d8884e6b33d5f35d18cc631ecea66412eb2c25be245f5a62da761eb63465699",
+      "cfca0abde3face5f5aba46be10013bb176ae1fd006427a540be830d4a6c00700",
     "workspace-contracts":
       "c5fe077760130c05d941cbc2424a55f1dd50f9bbbb8fc635e51313b18b8d1961",
   })) {
@@ -2207,7 +2207,7 @@ export function checkWorkflowSecurity(source: string): void {
       "1a6b0907c7a21f265414dac54e8cc9974b888d9dd87f6d17832d45d738203ca9",
     // Preserve the required full-package loop; the exact TIA fresh-target
     // diagnostics are additive and cannot authorize package omission or reuse.
-    check: "9233cd0669b8b22557e57bfcd249f7d1cf21258a77c6b86d069ef86762b146fb",
+    check: "46a962efe9e6978c0ef159d4e32d95b0fbfcedc2ad2ae43456ed53a3f6e063df",
     "codeql-rust":
       "e6518f225869e114423159817d6c6c3734d651bafe083ac320b16abd97805191",
     "codeql-javascript-typescript":
