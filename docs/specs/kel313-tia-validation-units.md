@@ -138,6 +138,8 @@ Missing metadata, changed history or an unavailable comparison retains fresh exe
 
 Retain current compilation and discovery on every platform. Limit reuse to reviewed deterministic IPC byte-vector integration tests.
 Reject prior executable edits outside reviewed inputs or beyond numeric substitutions in those files.
+Compare the base against the reviewed IPC tests, production dependencies and configuration recorded in the registry.
+Changes to those inputs disable reuse until independent review updates the pinned commit.
 Require fresh original job metadata for each omitted test target. Never forward an earlier reuse as fresh.
 Check the same target source, tracked compiler inputs, base, inventory, toolchain, resolved Cargo features, runner image and architecture.
 Verify each fresh result against JUnit before recording a fresh target digest. Reconcile all required reader identities on ordinary runs too.

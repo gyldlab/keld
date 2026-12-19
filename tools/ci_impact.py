@@ -129,10 +129,20 @@ def supported(root, base, tip):
 
 
 def independent(root, base, earlier):
-    prior_sources = [path for path in changed(root, base, earlier) if not path.endswith(".md")]
-    if not prior_sources:
-        return True
-    if not focus(root, prior_sources):
+    policy = ci_inputs.load(root)
+    review = policy.get("reuse_review", {})
+    commit = review.get("commit", "")
+    if not re.fullmatch("[a-f0-9]{40}", commit) or not review.get("inputs"):
+        return False
+    # An older assessment of runtime reads cannot authorize a later base
+    # with different sources. Compare only the reviewed crate closure.
+    owners = targets(policy)
+    paths = [owners[name]["path"] for name in policy["reusable_tests"]]
+    if git(root, "--literal-pathspecs", "diff", "--name-only", commit, base, "--",
+           *review["inputs"], *paths):
+        return False
+    prior_sources = changed(root, base, earlier)
+    if not prior_sources or not set(prior_sources).issubset(paths):
         return False
     # Ownership applies to the reviewed code. Changing a test vector or
     # deadline in place preserves it; new expressions can add arbitrary reads.

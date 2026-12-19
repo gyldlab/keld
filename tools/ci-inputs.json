@@ -644,6 +644,14 @@
     "keld-runtime": ["window_bound_contract"],
     "keld-wv": ["wv_link"]
   },
+  "reuse_review": {
+    "commit": "e9b2464e3303afb04997879a3ec069dd0c25b886",
+    "inputs": [
+      "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo", ".config",
+      "crates/keld-guard", "crates/keld-ipc/src", "crates/keld-ipc/Cargo.toml",
+      "crates/keld-ipc/build.rs"
+    ]
+  },
   "reusable_tests": ["echo", "keld-ipc-raw_bytes"],
   "test_targets": {
     "core": {
