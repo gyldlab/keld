@@ -1,0 +1,75 @@
+name: KEL-313 Core parity proof (do not merge)
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  parity:
+    name: Core parity (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      KELD_WEBKITGTK_PACKAGES: libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev pkg-config build-essential xvfb xauth
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dfa220ab17fdd362e9e397fb63599e6bfad42854
+          persist-credentials: false
+      - name: Verify exact landed tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = dfa220ab17fdd362e9e397fb63599e6bfad42854
+          test "$(git rev-parse 'HEAD^{tree}')" = b9dc16d27a9f70ee4a2aa513893ee595738290ac
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD 'HEAD^{tree}'
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.99.1
+      - name: Install WebKitGTK build dependencies
+        if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 15
+        run: tools/ci_webkitgtk_apt.sh install ~/.cache/keld-webkitgtk-debs
+      - name: Enable unprivileged namespaces
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.4.4'
+          no-cache: true
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
+        with:
+          tool: nextest@0.9.149
+          fallback: none
+      - name: Install Bun workspace links
+        shell: bash
+        run: |
+          set -euo pipefail
+          for package in kipc api electron; do
+            (cd "packages/@keld/$package" && bun install --frozen-lockfile)
+          done
+      - name: Capture full and focused native identities and outcomes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest --version
+          filter='test(/handover_quit_deadline::/) | test(=app_session::tests::keld_core_source_holds_no_authenticode_ffi)'
+          for mode in full-core focused-core full-cli readers; do
+            case "$mode" in
+              full-core) args=(-p keld-core);;
+              focused-core) args=(-p keld-core --lib -E "$filter");;
+              full-cli) args=(-p keld-cli);;
+              readers) args=(-p keld-cli --test error_registry --test channel_table_scan);;
+            esac
+            echo "NATIVE INVENTORY START $mode"
+            cargo nextest list --locked --profile ci "${args[@]}" --message-format json
+            echo "NATIVE INVENTORY END $mode"
+            echo "NATIVE OUTCOMES START $mode"
+            cargo nextest run --locked --profile ci "${args[@]}"
+            echo "NATIVE OUTCOMES END $mode"
+          done
+          test "$(git rev-parse 'HEAD^{tree}')" = b9dc16d27a9f70ee4a2aa513893ee595738290ac
