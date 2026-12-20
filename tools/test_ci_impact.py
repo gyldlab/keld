@@ -260,14 +260,110 @@ esac
             with patch.dict(self.event["pull_request"]["base"], override):
                 self.assertIsNone(self.prior())
 
+    def test_registered_base_reader_widens_but_unrelated_prose_does_not(self):
+        self.git("checkout", "-q", "--detach", self.base)
+        prose_base = self.commit({"docs/unrelated.md": "unrelated prose"})
+        prose_head = self.commit({self.a: "assert_eq!(n, 9);"})
+        self.assertEqual(impact.plan(self.root, prose_base, prose_head, prose_head, {}), ({}, "a"))
+
+        self.git("checkout", "-q", "--detach", self.base)
+        policy = json.loads((self.root / "tools/ci-inputs.json").read_text())
+        policy["reader_sets"]["source"]["patterns"].append(self.other)
+        policy["rust_package_inputs"] = {"keld-b": [self.a]}
+        reader_base = self.commit({self.other: 'include_str!("../../a/tests/first.rs");',
+                                   "tools/ci-inputs.json": json.dumps(policy)})
+        head = self.commit({self.a: "assert_eq!(n, 9);"})
+        edges = impact.ci_inputs.classify(self.root, [self.a], base=reader_base)
+        self.assertTrue(edges["input_package_keld-b"])
+        self.assertEqual(impact.plan(self.root, reader_base, head, head, {}), ({}, ""))
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),
+                         "real Cargo and Bash route requires Unix tooling")
+    def test_router_includes_registered_base_reader_and_its_dependents(self):
+        self.git("checkout", "-q", "--detach", self.base)
+        files = {"Cargo.toml": '[workspace]\nmembers=["crates/a","crates/b",'
+                 '"crates/upstream","crates/keld-cli"]\nresolver="2"\n'}
+        for directory, name, dependencies in (
+                ("a", "keld-a", ""), ("b", "keld-b", ""),
+                ("upstream", "keld-upstream", '[dependencies]\nkeld-b={path="../b"}\n'),
+                ("keld-cli", "keld-cli", "")):
+            files[f"crates/{directory}/Cargo.toml"] = (
+                f'[package]\nname="{name}"\nversion="0.1.0"\nedition="2021"\n{dependencies}')
+            files[f"crates/{directory}/src/lib.rs"] = "pub fn witness() {}\n"
+        clean = self.commit(files)
+
+        def route(base):
+            head = self.commit({self.a: "assert_eq!(n, 9);"})
+            tested = self.git("commit-tree", head + "^{tree}", "-p", base, "-p", head, "-m", "preview")
+            self.git("checkout", "-q", "--detach", tested)
+            env = os.environ | {"KELD_CI_EVENT_NAME": "pull_request", "KELD_CI_BASE_SHA": base,
+                                "KELD_CI_HEAD_SHA": head, "KELD_CI_PR": "12", "GITHUB_SHA": tested,
+                                "GITHUB_OUTPUT": "", "GITHUB_RUN_ATTEMPT": "1"}
+            output = subprocess.check_output(["bash", str(Path(__file__).with_name("ci_changes.sh")),
+                                              "github"], cwd=self.root, text=True, env=env)
+            return dict(line.split("=", 1) for line in output.splitlines())
+
+        prose = self.commit({"docs/unrelated.md": "unrelated prose"})
+        narrow = route(prose)
+        self.assertEqual(narrow["test_focus"], "a")
+        self.assertEqual(set(narrow["packages"].split()), {"keld-a", "keld-cli"})
+
+        self.git("checkout", "-q", "--detach", clean)
+        policy = json.loads((self.root / "tools/ci-inputs.json").read_text())
+        policy["reader_sets"]["source"]["patterns"].append(self.other)
+        policy["rust_package_inputs"] = {"keld-b": [self.a]}
+        reader = self.commit({self.other: 'include_str!("../../a/tests/first.rs");',
+                              "tools/ci-inputs.json": json.dumps(policy)})
+        widened = route(reader)
+        self.assertNotIn("test_focus", widened)
+        self.assertEqual(set(widened["packages"].split()),
+                         {"keld-a", "keld-b", "keld-cli", "keld-upstream"})
+
+    def test_platform_case_override_preserves_required_and_inventory_fallback(self):
+        reader = "core::reader"
+        handover = [f"core::handover::{i}" for i in range(6)]
+        common = [reader, *handover]
+        spec = {"cases": common, "cases_by_platform": {"macos-latest": [reader]},
+                "inventory": {platform: "reviewed" for platform in
+                              ("macos-latest", "ubuntu-latest", "windows-latest")}}
+        inventory = {"selected": [{"test_name": name} for name in [*common, "unrelated"]],
+                     "ignored": [], "filtered": [], "undiscovered_suites": []}
+        with patch.object(impact, "target_digest", return_value="reviewed"):
+            self.assertEqual(impact.selection({}, inventory, spec, "macos-latest", "v"), {reader})
+            for platform in ("ubuntu-latest", "windows-latest"):
+                self.assertEqual(impact.selection({}, inventory, spec, platform, "v"), set(common))
+            inventory["selected"] = [x for x in inventory["selected"] if x["test_name"] != handover[0]]
+            with self.assertRaisesRegex(ValueError, "required native test"):
+                impact.selection({}, inventory, spec, "ubuntu-latest", "v")
+            inventory["ignored"].append({"test_name": handover[0]})
+            with self.assertRaisesRegex(ValueError, "required native test"):
+                impact.selection({}, inventory, spec, "windows-latest", "v")
+            inventory["selected"].append({"test_name": handover[0]})
+            inventory["ignored"].clear()
+        with patch.object(impact, "target_digest", return_value="drifted"):
+            self.assertEqual(impact.selection({}, inventory, spec, "macos-latest", "v"),
+                             set(common) | {"unrelated"})
+
+    def test_malformed_platform_overrides_fail_closed(self):
+        policy_path = self.root / "tools/ci-inputs.json"
+        original = json.loads(policy_path.read_text())
+        for overrides in ([], {"not-a-platform": ["case"]}, {"macos-latest": []},
+                          {"macos-latest": "case"}):
+            with self.subTest(overrides=overrides):
+                policy = json.loads(json.dumps(original))
+                policy["test_targets"]["a"]["cases_by_platform"] = overrides
+                policy_path.write_text(json.dumps(policy))
+                with self.assertRaises(ValueError):
+                    impact.ci_inputs.load(self.root)
+
     def test_only_known_test_owners_narrow(self):
         root = Path(__file__).resolve().parents[1]
         core = "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"
         mac = "crates/keld-runtime/tests/macos_host_death_guardian/witness.rs"
         echo = "crates/keld-ipc/tests/echo_unicode.rs"
         self.assertEqual(impact.focus(root, [echo, mac]), "echo runtime")
-        self.assertEqual(impact.focus(root, [core]), "")
-        self.assertEqual(impact.focus(root, [core, mac]), "")
+        self.assertEqual(impact.focus(root, [core]), "core")
+        self.assertEqual(impact.focus(root, [core, mac]), "core runtime")
         for extra in ["Cargo.lock", "crates/keld-core/src/lib.rs", "unknown.test.rs"]:
             self.assertEqual(impact.focus(root, [mac, extra]), "")
 
