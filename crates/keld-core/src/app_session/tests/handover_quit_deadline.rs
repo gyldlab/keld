@@ -30,7 +30,7 @@ const TEST_D: Duration = Duration::from_secs(1);
 const PAST_DEADLINE: Duration = Duration::from_millis(250);
 /// Kill switch over every join and poll, never a synchronization wait.
 const KILL_SWITCH: Duration = Duration::from_secs(30);
-const FS_CORRELATION: CorrelationId = CorrelationId(90);
+const FS_CORRELATION: CorrelationId = CorrelationId(92);
 const QUIT_CORRELATION: CorrelationId = CorrelationId(77);
 
 /// One frame the application read: its kind, `"lifecycle"`, `"fs"` or `"other"`, and
