@@ -1320,7 +1320,7 @@ export function checkRustToolchainPins(
 // unreviewed mirror, or ambient interpreter. The local pin must agree.
 const approvedPythonAction =
   "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0";
-const approvedPythonVersion = "3.15.2";
+const approvedPythonVersion = "3.15.3";
 const pythonInstallerPositions = new Map([
   ["changes", 2],
   ["router-contracts", 2],
@@ -2010,11 +2010,11 @@ export function checkWorkflowSecurity(source: string): void {
   // order for both jobs that now own required macOS work.
   for (const [name, digest] of Object.entries({
     "macos-gui":
-      "0c2467f5f8cdef0952d7eb6764137e4577c968dc4fb4435a1b37010e69a2219c",
+      "262e27fcf47cdada204489eccfaeb015b85a165d5d9ad18a9ea1f963816eb614",
     "macos-router":
-      "d960e24d714c2ac24e862dad7fd95f2d33d660e966f35384dece47ff9613a5af",
+      "e4c8c911c58d6a4e1fdb2f0442bd1c509aebaa2ac9acbb9552fe5dcacda07862",
     "workspace-contracts":
-      "c5fe077760130c05d941cbc2424a55f1dd50f9bbbb8fc635e51313b18b8d1961",
+      "ecd357b2ad1c23b8a7eaf3dd4fe59e03168c54831bb6a85758d1d6744bed279d",
   })) {
     if (
       !jobs[name] ||
@@ -2221,7 +2221,7 @@ export function checkWorkflowSecurity(source: string): void {
     fail(changesContract);
   }
   const routerStepsSha256 =
-    "484fffea2877c9455a4edbb3112f6be98229fc19aedc548dd335fe273691fe6a";
+    "a0faacfebf87d781643e7b78d5236f0fd2fd65ef82365db9fb5be0bc23b33879";
   if (
     createHash("sha256")
       .update(JSON.stringify(classifierSteps))
@@ -2237,7 +2237,7 @@ export function checkWorkflowSecurity(source: string): void {
     fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
       "4d9979d522577c6bd851c79b8cb7e717874cacebe92851fe247e2ab32071c8fb",
-    check: "f2b89b2247c8365711d0925833ba39a85546cea3f86451f477cbb37d9e86eb73",
+    check: "bee639e5376bde211b2f5732f2c25ddbffd3825872d25693310e387243faa6f7",
     "codeql-rust":
       "69450afae9f191ffd42488c4fc89d5d6ff9585263b363e47c7ca42d401722ab6",
     "codeql-javascript-typescript":
