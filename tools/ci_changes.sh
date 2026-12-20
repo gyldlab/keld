@@ -1084,7 +1084,20 @@ classify_github_event() {
     case "$event_name" in
         pull_request)
             base_sha="${KELD_CI_BASE_SHA:-}"
-            head_sha="${KELD_CI_HEAD_SHA:-${GITHUB_SHA:-}}"
+            local source_sha="${KELD_CI_HEAD_SHA:-}"
+            local tested_sha="${GITHUB_SHA:-}"
+            local checkout parents
+            if [[ "$base_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && \
+                  "$source_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && \
+                  "$tested_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] && \
+                checkout="$(git --no-replace-objects rev-parse --verify 'HEAD^{commit}')" && \
+                [[ "$checkout" == "$tested_sha" ]] && \
+                git --no-replace-objects cat-file -e "${source_sha}^{commit}" 2>/dev/null && \
+                parents="$(git --no-replace-objects show -s --format=%P "$tested_sha")" && \
+                [[ "$parents" == "$base_sha $source_sha" ]]; then
+                head_sha="$tested_sha"
+            fi
+            # An unbound preview leaves head_sha empty: use the existing full fallback.
             ;;
         push)
             base_sha="${KELD_CI_BEFORE_SHA:-}"

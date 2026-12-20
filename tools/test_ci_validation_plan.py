@@ -806,7 +806,7 @@ class PlanTests(unittest.TestCase):
             plan.build_plan(self.root, _router=self.router, base=source, tested=merge,
                             event="pull_request", source_head=self.base, _metadata=self.metadata)
 
-    def test_local_pr_execution_refuses_missing_merge_only_package(self):
+    def test_pr_route_covers_merge_only_package_and_local_fixture_cannot_omit_it(self):
         # The source branch changes the owner; the tested merge also changes
         # unrelated production source. Both parents and the checkout are exact.
         source = self.edit_leaf()
@@ -822,31 +822,28 @@ class PlanTests(unittest.TestCase):
         args = dict(base=self.base, tested=merge, event="pull_request", source_head=source,
                     _metadata=self.metadata)
 
-        def route(root, candidate, *, comparison_head=None):
-            revision = comparison_head or candidate["source_head"]
-            changes = self.git("diff", "--name-only", candidate["base_commit"], revision).splitlines()
-            return tested_route if "crates/consumer/src/lib.rs" in changes else source_route
+        with mock.patch.object(plan, "derive_router", return_value=tested_route) as route:
+            tested = plan.build_plan(self.root, **args, require_local_coverage=True)
+            self.assertEqual(tested["preserved_router"], tested_route)
+            self.assertEqual(tested["mode"], "packages")
+            self.assertEqual({unit["package"] for unit in tested["units"]},
+                             {"keld-owner", "keld-reader", "keld-consumer"})
+            route.assert_called_once_with(self.root, tested["candidate"])
+            self.assertEqual(tested["candidate"]["source_head"], source)
+            self.assertEqual(tested["candidate"]["tested_commit"], merge)
 
-        with mock.patch.object(plan, "derive_router", side_effect=route):
-            parity = plan.build_plan(self.root, **args)
-            self.assertEqual(parity["preserved_router"], source_route)
-            self.assertEqual(parity["mode"], "packages")
             import ci_validation_execute as executor
 
             build = plan.build_plan
             comparison = {key: value for key, value in args.items() if key != "_metadata"}
             with (mock.patch.object(plan, "build_plan", side_effect=lambda root, **kwargs:
-                                    build(root, _metadata=self.metadata, **kwargs)),
+                                    build(root, _metadata=self.metadata, _router=source_route, **kwargs)),
                   mock.patch.object(executor.native, "output_path", return_value=None),
                   mock.patch.object(executor.native, "allocate_output",
                                     side_effect=AssertionError("incomplete route reached dispatch")) as allocate):
                 with self.assertRaisesRegex(ValueError, "local.*omits.*keld-consumer"):
                     executor.execute(self.root, comparison, None)
                 allocate.assert_not_called()
-            source_route.update(tested_route)
-            complete = plan.build_plan(self.root, **args, require_local_coverage=True)
-            self.assertEqual({unit["package"] for unit in complete["units"]},
-                             {"keld-owner", "keld-reader", "keld-consumer"})
 
     def test_precision_cannot_override_router_no_rust(self):
         self.router["rust"] = "false"

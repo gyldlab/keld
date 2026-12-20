@@ -795,8 +795,31 @@ printf 'runtime\n' >"$temp_dir/crates/keld-runtime/src/lib.rs"
 git -C "$temp_dir" add crates/keld-runtime/src/lib.rs
 git -C "$temp_dir" commit -qm runtime
 runtime_sha="$(git -C "$temp_dir" rev-parse HEAD)"
+# These single-branch fixtures already have the source tree at HEAD. Model
+# the provider's merge commit without overwriting deliberate worktree fixtures.
+run_pr_router() (
+    if [[ "$1" != github ]]; then
+        "$router" "$@"
+        return
+    fi
+    local old_head old_ref tested
+    old_head="$(git rev-parse HEAD)"
+    old_ref="$(git symbolic-ref -q HEAD || true)"
+    tested="$(printf 'router PR fixture merge\n' | git commit-tree "${KELD_CI_HEAD_SHA}^{tree}" \
+        -p "$KELD_CI_BASE_SHA" -p "$KELD_CI_HEAD_SHA")"
+    restore_pr_fixture_head() {
+        if [[ -n "$old_ref" ]]; then
+            git symbolic-ref HEAD "$old_ref"
+        else
+            git update-ref --no-deref HEAD "$old_head"
+        fi
+    }
+    trap restore_pr_fixture_head EXIT
+    git update-ref --no-deref HEAD "$tested"
+    GITHUB_SHA="$tested" "$router" "$@"
+)
 : >"$metadata_calls"
-pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github)"
+pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router github)"
 expect_metadata_once "pull-request classification"
 fake_runtime_flags=$'rust=true\ndocs=false\nhygiene=false\ngui=false\nmsrv=true\ndeny=false\nts=false\nwebkitgtk=false'
 expect_flags "pull-request base/head classifies the actual diff" "$fake_runtime_flags" "$pr_result"
@@ -891,7 +914,7 @@ METADATA_FIXTURE
         exit 1
     fi
     metadata_output="$failed_metadata_dir/$metadata_fault-output"
-    if failed_metadata="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$metadata_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github 2>&1)"; then
+    if failed_metadata="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$metadata_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router github 2>&1)"; then
         echo "FAIL: $metadata_fault metadata published a router selection" >&2
         exit 1
     fi
@@ -918,7 +941,7 @@ chmod +x "$failed_metadata_dir/cargo"
 for router_mode in host-dirs github; do
     missing_host_error="$failed_metadata_dir/$router_mode-required-host-error"
     missing_host_output="$failed_metadata_dir/$router_mode-required-host-output"
-    if missing_host_result="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$missing_host_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" "$router_mode" 2>"$missing_host_error")"; then
+    if missing_host_result="$(cd "$temp_dir" && PATH="$failed_metadata_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$missing_host_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router "$router_mode" 2>"$missing_host_error")"; then
         echo "FAIL: $router_mode accepted a catalog missing the required Host" >&2
         exit 1
     fi
@@ -942,7 +965,7 @@ printf '%s\n' '#!/usr/bin/env bash' \
     "exec \"$temp_dir/fake-bin/jq\" \"\$@\"" >"$failing_jq_dir/jq"
 chmod +x "$failing_jq_dir/jq"
 rm -f "$temp_dir/target/failed-library-output"
-if failed_library="$(cd "$temp_dir" && PATH="$failing_jq_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$temp_dir/target/failed-library-output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github 2>&1)"; then
+if failed_library="$(cd "$temp_dir" && PATH="$failing_jq_dir:$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$temp_dir/target/failed-library-output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router github 2>&1)"; then
     echo "FAIL: a failed library-target read published a router selection" >&2
     printf '%s\n' "$failed_library" >&2
     exit 1
@@ -969,7 +992,7 @@ for graph_root in keld-runtime keld-wv; do
         keld-wv) expected_error="cannot derive WebKitGTK package dependents" ;;
     esac
     graph_output="$temp_dir/target/failed-graph-$graph_root"
-    if failed_graph="$(cd "$temp_dir" && PATH="$failing_jq_dir:$temp_dir/fake-bin:$PATH" KELD_FIXTURE_FAIL_ROOT="$graph_root" GITHUB_OUTPUT="$graph_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github 2>&1)"; then
+    if failed_graph="$(cd "$temp_dir" && PATH="$failing_jq_dir:$temp_dir/fake-bin:$PATH" KELD_FIXTURE_FAIL_ROOT="$graph_root" GITHUB_OUTPUT="$graph_output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router github 2>&1)"; then
         echo "FAIL: a failed dependency query published a router selection" >&2
         exit 1
     fi
@@ -982,7 +1005,7 @@ for graph_root in keld-runtime keld-wv; do
 done
 # Negative control: the same invocation with a working jq publishes doctests.
 rm -f "$temp_dir/target/library-output"
-(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$temp_dir/target/library-output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github >/dev/null)
+(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" GITHUB_OUTPUT="$temp_dir/target/library-output" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router github >/dev/null)
 if ! grep -Fxq 'doctest=true' "$temp_dir/target/library-output"; then
     echo "FAIL: the working library-target read did not publish the doctest selection" >&2
     exit 1
@@ -1001,7 +1024,7 @@ case "$(uname -s)" in
         git -C "$temp_dir" add -- "$literal_dir/src/lib.rs"
         git -C "$temp_dir" commit -qm literal-backslash
         literal_sha="$(git -C "$temp_dir" rev-parse HEAD)"
-        literal_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$runtime_sha" KELD_CI_HEAD_SHA="$literal_sha" "$router" github)"
+        literal_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$runtime_sha" KELD_CI_HEAD_SHA="$literal_sha" run_pr_router github)"
         expect_flags "Unix backslash component remains one package path" "$fake_runtime_flags" "$literal_result"
         expect_package_token "Unix backslash component selects its exact package" keld-literal "$literal_result"
         runtime_sha=$literal_sha
@@ -1021,9 +1044,67 @@ expect_empty_output "docs-only push doctests nothing" doctest_packages "$push_re
 expect_mermaid_flag "prose-only docs outside diagrams skip Mermaid" false "$push_result"
 expect_codeql "docs-only push still analyses every CodeQL language" "$codeql_all" "$push_result"
 # Negative control: the identical docs-only diff as a pull request skips CodeQL.
-docs_pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$runtime_sha" KELD_CI_HEAD_SHA="$docs_sha" "$router" github)"
+docs_pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$runtime_sha" KELD_CI_HEAD_SHA="$docs_sha" run_pr_router github)"
 expect_flags "docs-only pull request classifies the same diff" "$docs_only" "$docs_pr_result"
 expect_codeql "docs-only pull request selects no CodeQL language" "$codeql_none" "$docs_pr_result"
+
+# A base-only CI input must not pull in the entire matrix for a docs PR.
+# A merge-only affected path must still reach its owner, even if a source-head
+# comparison or a three-dot comparison would never see it.
+(
+    cd "$temp_dir"
+    export PATH="$temp_dir/fake-bin:$PATH"
+    old_branch="$(git symbolic-ref --short HEAD)"
+    trap 'git checkout -q "$old_branch"' EXIT
+    git checkout -q --detach "$runtime_sha"
+    mkdir -p .github/workflows
+    printf 'base-only fixture\n' > .github/workflows/preview-test.yml
+    git add .github/workflows/preview-test.yml
+    git commit -qm 'base-only workflow'
+    advanced="$(git rev-parse HEAD)"
+    mkdir -p docs
+    git show "$docs_sha:docs/guide.md" > docs/guide.md
+    git add docs/guide.md
+    preview_tree="$(git write-tree)"
+    docs_preview="$(printf 'docs preview\n' | git commit-tree "$preview_tree" \
+        -p "$advanced" -p "$docs_sha")"
+    read_preview() {
+        KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$advanced" \
+            KELD_CI_HEAD_SHA="$docs_sha" GITHUB_SHA="$1" "$router" github
+    }
+    git checkout -q --detach "$docs_preview"
+    got="$(read_preview "$docs_preview")"
+    expect_flags "behind PR ignores base-only workflow and keeps docs" "$docs_only" "$got"
+    expect_codeql "behind docs PR skips unrelated base-only workflow" "$codeql_none" "$got"
+
+    printf 'merge-only fixture\n' > .github/CODEOWNERS
+    git add .github/CODEOWNERS
+    mixed_tree="$(git write-tree)"
+    mixed="$(printf 'merge adds hygiene input\n' | git commit-tree "$mixed_tree" \
+        -p "$advanced" -p "$docs_sha")"
+    git checkout -q --detach "$mixed"
+    got="$(read_preview "$mixed")"
+    expect_exact_output "tested merge-only owner is retained" hygiene true "$got"
+    expect_exact_output "tested merge-only owner does not select Rust" rust false "$got"
+
+    printf 'unknown fixture\n' > unknown-preview-input.bin
+    git add unknown-preview-input.bin
+    unknown_tree="$(git write-tree)"
+    unknown="$(printf 'merge adds unknown input\n' | git commit-tree "$unknown_tree" \
+        -p "$advanced" -p "$docs_sha")"
+    git checkout -q --detach "$unknown"
+    got="$(read_preview "$unknown")"
+    expect_flags "unknown tested merge input retains full fallback" "$all_true" "$got"
+
+    wrong="$(printf 'swapped preview parents\n' | git commit-tree "$preview_tree" \
+        -p "$docs_sha" -p "$advanced")"
+    git checkout -q --detach "$wrong"
+    for sha in "$wrong" "$docs_preview" ""; do
+        got="$(read_preview "$sha")"
+        expect_flags "unbound tested preview retains full fallback" "$all_true" "$got"
+        expect_codeql "unbound tested preview retains all CodeQL languages" "$codeql_all" "$got"
+    done
+)
 
 cat >"$temp_dir/diagram.md" <<'MERMAID'
 # Diagram
@@ -1083,7 +1164,7 @@ git -C "$temp_dir" add packages
 git -C "$temp_dir" commit -qm untested
 untested_sha="$(git -C "$temp_dir" rev-parse HEAD)"
 mv "$temp_dir/packages/@fake/bootstrap/src/unit.test.ts" "$temp_dir/fake-bin/bootstrap-test"
-if no_suite_output="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$docs_sha" KELD_CI_HEAD_SHA="$untested_sha" "$router" github 2>&1)"; then
+if no_suite_output="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$docs_sha" KELD_CI_HEAD_SHA="$untested_sha" run_pr_router github 2>&1)"; then
     echo "FAIL: a selected TypeScript lane with no Bun suite must fail before it emits a skipped-green success" >&2
     printf '%s\n' "$no_suite_output" >&2
     exit 1
@@ -1119,7 +1200,7 @@ discovery_shape_case() {
     # happened to appear in its error text.
     local status=0
     out="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request \
-        KELD_CI_BASE_SHA="$before" KELD_CI_HEAD_SHA="$after" "$router" github)" || status=$?
+        KELD_CI_BASE_SHA="$before" KELD_CI_HEAD_SHA="$after" run_pr_router github)" || status=$?
     if [[ "$expectation" == selected ]]; then
         if [[ "$status" -ne 0 ]]; then
             echo "FAIL: router exited $status for $filename ($label); a selected shape must classify cleanly" >&2
@@ -1196,7 +1277,7 @@ git -C "$temp_dir" add packages
 git -C "$temp_dir" commit -qm packages
 ts_sha="$(git -C "$temp_dir" rev-parse HEAD)"
 : >"$metadata_calls"
-ts_pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$untested_sha" KELD_CI_HEAD_SHA="$ts_sha" "$router" github)"
+ts_pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$untested_sha" KELD_CI_HEAD_SHA="$ts_sha" run_pr_router github)"
 expect_metadata_once "TypeScript classification"
 fake_ts_flags=$'rust=false\ndocs=false\nhygiene=true\ngui=false\nmsrv=false\ndeny=false\nts=true\nwebkitgtk=false'
 expect_flags "pull-request TypeScript-only diff runs the Bun lane with no Rust consumer" "$fake_ts_flags" "$ts_pr_result"
@@ -1272,7 +1353,7 @@ printf '%s\n' \
     >"$temp_dir/empty-bin/cargo"
 chmod +x "$temp_dir/empty-bin/cargo"
 
-if empty_metadata_output="$(cd "$temp_dir" && PATH="$temp_dir/empty-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" "$router" github 2>&1)"; then
+if empty_metadata_output="$(cd "$temp_dir" && PATH="$temp_dir/empty-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router github 2>&1)"; then
     echo "FAIL: missing workspace metadata must fail before it can emit an empty Ubuntu package set" >&2
     printf '%s\n' "$empty_metadata_output" >&2
     exit 1

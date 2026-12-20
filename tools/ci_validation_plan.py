@@ -731,8 +731,8 @@ def legacy_units(router: dict, packages: dict) -> list[dict]:
     return units
 
 
-def derive_router(root: Path, candidate: dict, *, comparison_head: str | None = None) -> dict:
-    """Ask the existing router for the source route or a local coverage comparison."""
+def derive_router(root: Path, candidate: dict) -> dict:
+    """Ask the existing router for the actual tested checkout route."""
     environment = os.environ.copy()
     for key in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STEP_SUMMARY"):
         environment.pop(key, None)
@@ -742,9 +742,8 @@ def derive_router(root: Path, candidate: dict, *, comparison_head: str | None = 
         "GITHUB_SHA": candidate["tested_commit"],
         "KELD_CI_EVENT_NAME": candidate["event"],
         "KELD_CI_BASE_SHA": candidate["base_commit"],
-        # The router's PR comparison is base -> source branch. GITHUB_SHA
-        # remains the tested merge commit used by candidate_identity().
-        "KELD_CI_HEAD_SHA": comparison_head or candidate["source_head"],
+        # Keep the event source head distinct from the tested merge checkout.
+        "KELD_CI_HEAD_SHA": candidate["source_head"],
         "KELD_CI_BEFORE_SHA": candidate["base_commit"],
     })
     bash = shutil.which("bash")
@@ -815,13 +814,10 @@ def build_plan(root: Path, *, base: str, tested: str, event: str,
     router = derive_router(root, candidate) if _router is None else dict(_router)
     _require_consistent_fallback(router, selected, precision, packages, contract)
     fallback = legacy_units(router, packages)
-    if (require_local_coverage and event == "pull_request"
-            and _git(root, "rev-parse", candidate["source_head"] + "^{tree}").decode().strip()
-            != candidate["tested_tree"]):
-        # PR parity routes the source head. A manually resolved/edited merge
-        # may introduce additional obligations in the tested tree. Ask the
-        # same router about that tree, preserving the original PR route.
-        tested_route = derive_router(root, candidate, comparison_head=candidate["tested_commit"])
+    if require_local_coverage and event == "pull_request" and _router is not None:
+        # Production derives the tested route above already. An injected fixture
+        # route still must cover the actual merge tree before local execution.
+        tested_route = derive_router(root, candidate)
         required = {(unit["package"], platform) for unit in legacy_units(tested_route, packages)
                     for platform in unit["platforms"]}
         available = {(unit["package"], platform) for unit in fallback for platform in unit["platforms"]}
