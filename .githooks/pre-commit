@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Check staged source with the installed hook. Never run a working-tree script.
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"
+hook_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
+cd "$root"
+
+js_types=(':(glob)**/*.js' ':(glob)**/*.jsx' ':(glob)**/*.mjs' ':(glob)**/*.cjs'
+          ':(glob)**/*.ts' ':(glob)**/*.tsx' ':(glob)**/*.mts' ':(glob)**/*.cts')
+type_inputs=(':(glob)packages/@keld/**/*.ts' ':(glob)packages/@keld/**/*.tsx'
+             ':(glob)packages/@keld/**/*.mts' ':(glob)packages/@keld/**/*.cts' ':(glob)packages/@keld/**/tsconfig*.json'
+             ':(glob)packages/@keld/**/package.json' ':(glob)packages/@keld/**/bun.lock'
+             ':(glob)crates/keld-cli/templates/hello/**/*.ts')
+# Treat renames as a removal and an addition, so removed imports also get checked.
+check_types=false
+git diff --cached --no-renames --no-ext-diff --quiet -- "${type_inputs[@]}" || {
+    status=$?
+    [[ "$status" == 1 ]] || exit "$status"
+    check_types=true
+}
+if [[ "$check_types" == false ]] &&
+    git diff --cached --no-renames --no-ext-diff --diff-filter=ACMT --quiet -- "${js_types[@]}"; then
+    exit 0
+fi
+bun="$(command -v bun || true)"
+if [[ -z "$bun" && -n "${HOME:-}" && -x "$HOME/.bun/bin/bun" ]]; then
+    bun="$HOME/.bun/bin/bun"
+fi
+if [[ -z "$bun" ]]; then
+    echo "keld pre-commit: install KELD's pinned Bun before committing JS/TS changes." >&2
+    exit 1
+fi
+config="$hook_dir/bunfig.toml"
+if [[ ! -f "$config" ]]; then
+    echo "keld pre-commit: reviewed Bun config missing. Rerun just hooks-install from a reviewed checkout." >&2
+    exit 1
+fi
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/keld-precommit.XXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
+unset BUN_OPTIONS
+: > "$scratch/empty"
+mkdir "$scratch/source"
+git diff --cached --no-renames --no-ext-diff --diff-filter=ACMT --name-only -z -- \
+    "${js_types[@]}" > "$scratch/changed"
+files=()
+while IFS= read -r -d '' path; do
+    record="$(git ls-files --stage -- ":(literal)$path")"
+    read -r mode oid stage _ <<< "$record"
+    if [[ "$stage" != 0 || ( "$mode" != 100644 && "$mode" != 100755 ) ]]; then
+        printf 'keld pre-commit: unsupported staged JS/TS entry: %s\n' "$path" >&2
+        exit 1
+    fi
+    if [[ "$path" == */* ]]; then
+        mkdir -p -- "$scratch/source/${path%/*}"
+    fi
+    git cat-file blob "$oid" > "$scratch/source/$path"
+    files+=("./$path")
+    # Bun uses the nearest package type to parse .js and .jsx. Stage only that
+    # field, never unreviewed scripts or configuration from a manifest.
+    case "$path" in
+        *.js|*.jsx)
+            dir="./$path"
+            while [[ "$dir" == */* ]]; do
+                dir="${dir%/*}"
+                manifest="$dir/package.json"
+                [[ ! -f "$scratch/source/$manifest" ]] || break
+                entry="$(git ls-files --stage -- ":(literal)${manifest#./}")"
+                [[ -n "$entry" ]] || continue
+                read -r mode oid stage _ <<< "$entry"
+                if [[ "$stage" != 0 || ( "$mode" != 100644 && "$mode" != 100755 ) ]]; then
+                    printf 'keld pre-commit: unsupported staged manifest: %s\n' "$manifest" >&2
+                    exit 1
+                fi
+                git cat-file blob "$oid" | (cd "$scratch" && "$bun" --config="$config" -e '
+                    const type = Bun.JSONC.parse(await Bun.stdin.text())?.type;
+                    console.log(JSON.stringify(type === "module" || type === "commonjs" ? {type} : {}));
+                ') > "$scratch/source/$manifest"
+                break
+            done
+            ;;
+    esac
+done < "$scratch/changed"
+
+(
+    cd "$scratch/source"
+    # A script named lint must not masquerade as Bun's native linter.
+    "$bun" --config="$config" lint --no-script --help >/dev/null
+    if [[ -s "$scratch/changed" ]]; then
+        "$bun" --config="$config" lint --no-script --no-ignore "${files[@]}"
+        "$bun" --config="$config" fmt --no-script --check --no-config --no-editorconfig \
+            --ignore-path="$scratch/empty" "${files[@]}"
+    fi
+)
+
+if [[ "$check_types" == true ]]; then
+    mkdir "$scratch/tree"
+    git ls-files --stage -z -- packages/@keld crates/keld-cli/templates/hello > "$scratch/index"
+    while IFS= read -r -d '' row; do
+        path="${row#*$'\t'}"
+        entry="${row%%$'\t'*}"
+        read -r mode oid stage <<< "$entry"
+        if [[ "$stage" != 0 || ( "$mode" != 100644 && "$mode" != 100755 ) ]]; then
+            printf 'keld pre-commit: unsupported staged entry: %s\n' "$path" >&2
+            exit 1
+        fi
+        mkdir -p -- "$scratch/tree/${path%/*}"
+        git cat-file blob "$oid" > "$scratch/tree/$path"
+    done < "$scratch/index"
+    # Keep the existing typecheck obligations even if a staged manifest drops
+    # its script. Include new first-party packages that declare a typecheck.
+    packages=(kipc api electron)
+    for manifest in "$scratch/tree/packages/@keld"/*/package.json; do
+        [[ -f "$manifest" ]] || continue
+        dir="${manifest%/*}"
+        package="${dir##*/}"
+        # Read staged JSON as data. Never execute a package's typecheck script.
+        if ! typed="$(cd "$scratch" && "$bun" --config="$config" -e '
+            const script = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))?.scripts?.typecheck;
+            console.log(typeof script === "string" && script.trim().length > 0);
+        ' "$manifest")"; then
+            printf 'keld pre-commit: invalid staged JSON in packages/@keld/%s/package.json.\n' "$package" >&2
+            exit 1
+        fi
+        [[ "$typed" == true ]] || continue
+        for required in "${packages[@]}"; do
+            [[ "$package" != "$required" ]] || continue 2
+        done
+        packages+=("$package")
+    done
+    for package in "${packages[@]}"; do
+        (
+            cd "$scratch/tree/packages/@keld/$package"
+            local_package="$root/packages/@keld/$package"
+            if [[ ! -d "$local_package/node_modules" ]] ||
+                ! cmp -s package.json "$local_package/package.json" ||
+                ! cmp -s bun.lock "$local_package/bun.lock"; then
+                echo "keld pre-commit: install $package dependencies with the staged manifest and frozen lockfile." >&2
+                exit 1
+            fi
+            ln -s -- "$local_package/node_modules" node_modules
+            "$bun" --config="$config" check --no-script --noEmit -p tsconfig.json
+        )
+    done
+fi

@@ -1003,6 +1003,9 @@ jobs:
         run: |
           bun packages/@keld/kipc/scripts/echo-codegen.ts check
           bun fmt --no-script --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+      - name: Native JavaScript lint
+        run: |
+          bun lint --no-script
       # doc-placeholders scans docs/, .agents/, llms.txt, llms-full.txt, AGENTS.md
       # and README.md, every one of which selects this job; it runs whenever the
       # job does (#650; #639 merged an unknown `{A}` placeholder that only the
