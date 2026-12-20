@@ -3,10 +3,11 @@
 Status: approved
 Linear: KEL-77 · Owner: GYLDLAB · Updated: 2026-08-21 (Bun 1.4.0 CI pin + kill-after-exit rebaseline)
 
-Current CI pin (GH-1091, owner-requested 2026-10-23): **Bun 1.4.4**. This supersedes
-the earlier CI-pin instructions below; Bun 1.4.0 and 1.4.2 observations remain
-historical evidence. All child-process oracles, failure semantics and revision
-recording stay unchanged. [Selected release](https://bun.sh/blog/bun-v1.4.4).
+Current CI pin (GH-1673): **Bun 1.5.0**. This supersedes the earlier CI-pin
+instructions below and the GH-1091 pin (Bun 1.4.4, owner-requested 2026-10-23).
+Previous version observations remain historical evidence. All child-process
+oracles, failure semantics and revision recording stay unchanged.
+[Selected release](https://bun.com/blog/bun-v1.5).
 
 ## 1. Goal & non-goals
 
