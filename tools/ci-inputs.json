@@ -654,6 +654,28 @@
   },
   "reusable_tests": ["echo", "keld-ipc-raw_bytes"],
   "test_targets": {
+    "core": {
+      "path": "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs",
+      "package": "keld-core",
+      "target": {"kind": "lib", "name": "keld_core"},
+      "inventory": {
+        "ubuntu-latest": "a543d1ec9758d8649bef440409bbaeabaac619a795157b7503db47d563696591",
+        "macos-latest": "13aaba5f49171cb694f69da56b7157fa8bbf5e9f60643188b2fa05190a180b3a",
+        "windows-latest": "7a354876b53eb6df007c04c90c9ac7cb61e25471a2d3b4df0db8e4e655ad5df6"
+      },
+      "cases": [
+        "app_session::tests::handover_quit_deadline::a_natural_last_window_close_does_not_start_the_handover_deadline",
+        "app_session::tests::handover_quit_deadline::a_quit_admitted_inside_d_keeps_its_claim_through_its_fs_drain",
+        "app_session::tests::handover_quit_deadline::a_quit_inside_d_claims_the_session_and_is_answered",
+        "app_session::tests::handover_quit_deadline::a_quit_retired_during_its_fs_drain_no_longer_holds_the_deadline",
+        "app_session::tests::handover_quit_deadline::a_quit_that_fails_in_its_fs_drain_past_d_lets_the_deadline_claim",
+        "app_session::tests::handover_quit_deadline::an_admitted_quit_holds_an_expired_deadline_until_it_is_released",
+        "app_session::tests::keld_core_source_holds_no_authenticode_ffi"
+      ],
+      "cases_by_platform": {
+        "macos-latest": ["app_session::tests::keld_core_source_holds_no_authenticode_ffi"]
+      }
+    },
     "update": {
       "path": "crates/keld-update/src/windows_extraction/lpac_probe.rs",
       "package": "keld-update",
