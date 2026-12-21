@@ -211,7 +211,7 @@ fn the_process_id_lister_accepts_the_maximum_initial_capacity() {
     })
     .expect("an empty list fits in a maximum-capacity buffer");
     assert_eq!(calls, 1);
-    assert!(snapshot.ids.is_empty());
+    assert_eq!(snapshot.ids, [] as [u32; 0]);
     assert!(snapshot.is_settled());
 }
 
