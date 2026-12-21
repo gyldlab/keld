@@ -198,6 +198,68 @@ fn an_oversized_initial_capacity_refuses_before_any_kernel_query() {
 }
 
 #[test]
+fn the_process_id_lister_accepts_the_maximum_initial_capacity() {
+    let mut calls = 0_u32;
+    let snapshot = list_job_process_ids_with(JOB_PROCESS_ID_LIST_MAX_IDS, "test list", |buffer| {
+        calls += 1;
+        assert_eq!(
+            buffer.len() - JOB_PROCESS_ID_LIST_HEADER_WORDS,
+            JOB_PROCESS_ID_LIST_MAX_IDS
+        );
+        write_process_id_record(buffer, 0, &[]);
+        Ok(())
+    })
+    .expect("an empty list fits in a maximum-capacity buffer");
+    assert_eq!(calls, 1);
+    assert!(snapshot.ids.is_empty());
+    assert!(snapshot.is_settled());
+}
+
+#[test]
+fn the_process_id_lister_clamps_optional_growth_to_the_capacity_limit() {
+    let wanted: Vec<u32> =
+        (1..u32::try_from(JOB_PROCESS_ID_LIST_MAX_IDS).expect("bound fits u32")).collect();
+    let assigned = u32::try_from(wanted.len()).expect("the ID count fits u32");
+    let mut capacities = Vec::new();
+    let snapshot = list_job_process_ids_with(1, "test list", |buffer| {
+        let capacity = buffer.len() - JOB_PROCESS_ID_LIST_HEADER_WORDS;
+        capacities.push(capacity);
+        assert!(capacity <= JOB_PROCESS_ID_LIST_MAX_IDS);
+        if capacity < wanted.len() {
+            write_process_id_record(buffer, assigned, &wanted[..capacity]);
+            return Err(io::Error::from_raw_os_error(ERROR_MORE_DATA.cast_signed()));
+        }
+        write_process_id_record(buffer, assigned, &wanted);
+        Ok(())
+    })
+    .expect("optional slack must not prevent a retry that can fit the full list");
+    assert_eq!(capacities, [1, JOB_PROCESS_ID_LIST_MAX_IDS]);
+    assert_eq!(snapshot.ids, wanted);
+    assert!(snapshot.is_settled());
+}
+
+#[test]
+fn the_process_id_lister_refuses_a_full_success_at_the_capacity_limit() {
+    let ids = vec![7; JOB_PROCESS_ID_LIST_MAX_IDS];
+    let assigned = u32::try_from(ids.len()).expect("the ID count fits u32");
+    let mut calls = 0_u32;
+    let refusal = list_job_process_ids_with(JOB_PROCESS_ID_LIST_MAX_IDS, "test list", |buffer| {
+        calls += 1;
+        assert_eq!(calls, 1, "a saturated buffer must not be retaken");
+        write_process_id_record(buffer, assigned, &ids);
+        Ok(())
+    })
+    .expect_err("a full success cannot be confirmed with a larger buffer");
+    assert_eq!(calls, 1);
+    assert!(
+        refusal
+            .to_string()
+            .contains("exceeds bounded Job snapshot capacity"),
+        "{refusal}"
+    );
+}
+
+#[test]
 fn the_process_id_lister_growth_limit_still_bounds_genuine_growth() {
     // Control for the F54 fix: a Job that outruns every buffer is refused after
     // the growth limit, not queried without end.

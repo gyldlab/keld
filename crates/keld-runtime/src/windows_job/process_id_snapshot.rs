@@ -169,16 +169,17 @@ pub(super) fn list_job_process_ids_with(
             ));
         }
         if short_buffer || listed == capacity {
-            let next_capacity = assigned
-                .max(capacity.saturating_mul(2))
-                .saturating_add(JOB_PROCESS_ID_LIST_GROWTH_SLACK);
-            if next_capacity > JOB_PROCESS_ID_LIST_MAX_IDS {
+            if assigned > JOB_PROCESS_ID_LIST_MAX_IDS || capacity == JOB_PROCESS_ID_LIST_MAX_IDS {
                 return Err(WindowsHostJobError::contract(
                     phase,
                     "process-ID request exceeds bounded Job snapshot capacity",
                 ));
             }
-            capacity = next_capacity;
+            // Doubling and slack are optional; only the reported count must fit.
+            capacity = assigned
+                .max(capacity.saturating_mul(2))
+                .saturating_add(JOB_PROCESS_ID_LIST_GROWTH_SLACK)
+                .min(JOB_PROCESS_ID_LIST_MAX_IDS);
             continue;
         }
         let ids = buffer
