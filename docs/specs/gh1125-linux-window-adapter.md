@@ -65,17 +65,21 @@ NC means a temporary negative-control fault that must fail that cell's own oracl
 
 1. **Boot and first Create.** Authenticated schema 2 reaches the real Init milestone
    with zero application toplevels; public readiness waits for accepted Subscribe and
-   complete replay. A constructor in the ready callback creates one native window,
-   with the exact Host-minted WindowRef. NCs: retain `create_app`, signal before Init,
-   skip the subscription barrier, or mint a facade id. Each fails its own assertion.
+   complete replay. An independent process-wide census also sees zero application
+   toplevels at public Ready, before the callback constructs the first window. That
+   constructor leaves exactly one native window with the exact Host-minted WindowRef.
+   NCs: retain either Linux CLI refusal, retain `create_app`, signal before Init,
+   skip the subscription barrier, open a window between Init and public Ready, or
+   mint a facade id. Each fails its own assertion.
 
-- **Given:** An authenticated schema-2 Linux facade starts.
-- **When:** The host reports Init; the app completes Subscribe and replay and constructs a window in its ready callback.
-- **Then:** At Init there are zero application toplevels. Public readiness waits for accepted Subscribe and complete replay. The ready-callback constructor creates exactly one native window with the exact Host-minted WindowRef.
+- **Given:** A fresh authenticated schema-2 Linux facade starts through the normal developer workflow (`keld doctor`, then `keld dev`) with `initialWindow: "none"`.
+- **When:** Doctor accepts the configuration, dev stages and launches it, the host reports Init, and the app reaches public Ready after Subscribe and replay. The ready callback is fenced before its first constructor.
+- **Then:** At Init and at public Ready (before the first constructor), an independent successful process-wide native census sees zero application toplevels, including hidden/untitled windows; unavailable census is not zero.
+  After the constructor the total is one, with the exact Host-minted WindowRef. This is the initial boot cell, not a zero-survivor requirement for recovery.
 - **Negative control:**
   - **Single fault:** Apply one of the listed boot, readiness, subscription or identity faults at a time.
-  - **At-risk precondition:** The authenticated boot reaches the Init milestone and the ready callback can create its first window.
-  - **Expected RED:** The corresponding zero-window, readiness-order, replay or window-identity assertion fails.
+  - **At-risk precondition:** The normal CLI path reaches authenticated Init and public Ready; the independent native census can observe both milestones and the first constructor.
+  - **Expected RED:** The corresponding CLI admission, zero-window, readiness-order, replay or window-identity assertion fails.
 
 ### AC-2: Create and observed state
 
@@ -115,14 +119,18 @@ NC means a temporary negative-control fault that must fail that cell's own oracl
 
 4. **Accepted close and release.** Allow or Destroy produces exactly one webview
    destruction observation before one window destruction observation, then one
-   `WindowReleased`. The shared registry writes `Destroyed`, then any
-   `LastWindowClosed`, before the correlated reply. No fact follows `Destroyed`;
-   callbacks cannot affect a later window. NCs: reverse native destruction order,
-   acknowledge on command enqueue, or retain a stale state callback.
+   `WindowReleased`. Allow's correlated `ReplyApplied` proves the exact pending close has entered
+   `Closing`, not physical release. Blocking Destroy defers its correlated
+   `Destroyed` reply until `WindowReleased`, registry `Destroyed`, and any
+   `LastWindowClosed` under the existing live-link/session rules. No fact follows
+   `Destroyed`; callbacks cannot affect a later window. NCs: reverse native
+   destruction order, acknowledge Allow on enqueue instead of Closing, return
+   Destroy before release/terminal facts, or retain a stale state callback.
 
 - **Given:** A Linux native window and its webview exist.
 - **When:** Allow or Destroy accepts close, and the existing owner releases the native resources.
-- **Then:** Observe one webview destruction before one window destruction and one release. The registry writes Destroyed and any LastWindowClosed before reply; stale facts and callbacks cannot act.
+- **Then:** In both cases observe one webview destruction before one window destruction and one release. In the Allow cell hold native release and observe correlated `ReplyApplied` after the transition to `Closing`, without requiring `Destroyed`.
+  In the blocking Destroy cell observe the reply only after release, `Destroyed` and any required `LastWindowClosed`. Stale facts and callbacks cannot act.
 - **Negative control:**
   - **Single fault:** Apply one listed destruction-order, early-acknowledgement or stale-callback fault.
   - **At-risk precondition:** Independent native observations and the correlated reply can be compared.
@@ -162,19 +170,23 @@ NC means a temporary negative-control fault that must fail that cell's own oracl
 ### AC-7: Failure and recovery
 
 7. **Failure and recovery.** Pre-Ready install failure, lost event channel, missing
-   Init or terminal shutdown emits no Ready and cannot arm recovery. After Ready,
+   Init or terminal shutdown emits no Ready and cannot arm recovery. A stalled
+   Init (including a blocked UI thread) must reach the existing typed startup
+   failure and bounded, UI-independent terminal observation exactly once; a
+   watchdog kill or silence is not a passing observation. After Ready,
    the shared approved role-loss/adoption cells retain native identity and document,
    reject old authority, replay before Subscribe completion, and avoid a second
-   allocation for an eligible survivor. NCs: early Ready, reusing retired authority,
+   allocation for an eligible survivor. NCs: early Ready, an unbounded wait for Init, reusing retired authority,
    skipping replay, or rebuilding an adopted window. Source support is not a pass.
 
 - **Given:** The Linux host has the listed pre-Ready failures or an eligible surviving native window after Ready.
 - **When:** The host fails or shuts down before Ready, or applies the approved post-Ready role-loss and adoption flow.
-- **Then:** No pre-Ready failure publishes Ready or arms recovery. A survivor keeps identity and document, rejects retired authority, replays before Subscribe finishes and avoids a second allocation.
+- **Then:** No pre-Ready failure publishes Ready or arms recovery. For stalled Init, observe the existing first-milestone typed error (`KELD-CORE-037`) and exactly-once terminal callback within the existing bounded cleanup/termination contract,
+  followed by the applicable child failure exit; a harness kill switch is rescue only and fails the cell. A survivor keeps identity and document, rejects retired authority, replays before Subscribe finishes and avoids a second allocation.
 - **Negative control:**
-  - **Single fault:** Apply one listed early-Ready, retired-authority, skipped-replay or duplicate-window fault.
+  - **Single fault:** Apply one listed early-Ready, unbounded-Init-wait, retired-authority, skipped-replay or duplicate-window fault.
   - **At-risk precondition:** The test observes the applicable failure before Ready or follows an eligible native survivor after Ready.
-  - **Expected RED:** The corresponding Ready, authority, replay or allocation assertion fails.
+  - **Expected RED:** The corresponding Ready, typed/bounded terminal failure, authority, replay or allocation assertion fails.
 
 ### AC-8: Legacy and cleanup
 
@@ -207,7 +219,7 @@ minter is proposed. Every atom below is a design input; native outcomes remain
 | Boot / Core + gh446 | validated boot, installed services, genuine Init → raw Ready | duplicate initial window or early recovery; AC-1, AC-7 and AC-8 (Linux runtime unknown) |
 | Identity / Core registry | Host-minted WindowRef → exact live incarnation | native-number substitution; AC-5 with reused native number (approved owner, integration unknown) |
 | Authentication / runtime + IPC | existing authenticated role link → admitted identity | stale/unbound sender; AC-5 old-role negative control (unchanged mechanism) |
-| Authorization / receive policy + guard | admitted principal/channel → operation or typed denial | renderer gains app authority; AC-5 denied-operation oracle (no grant change) |
+| Authorization / receive policy + registry ownership | admitted principal/channel → operation or typed denial | renderer gains app authority; AC-5 denied-operation oracle (no grant change) |
 | OS containment / existing runtime profile | supervised child → existing OS boundary | unsupported containment claim; existing Linux profile receipts only, no claim added here |
 | Lifecycle/revocation / registry + runtime | accepted close, role loss, terminal end → tombstone/release or approved adoption | stale callback or authority survives; AC-4, AC-7 and AC-8 |
 | Evidence / test owner | versioned source and raw native observations → scoped receipt | source/mock substituted for native execution; distinct §7 cells and mutation records |
@@ -381,7 +393,8 @@ and conformance; no persisted state, generated codec change or temporary adapter
 ## 5. Boundaries
 
 Implement in: `keld-wv` Linux backend and its native fixtures; `keld-core` existing
-boot/direct runner and shared coordinator; shared conformance owner for Linux cells.
+boot/direct runner and shared coordinator; `keld-cli` Linux dev boot staging and
+Doctor renderer/config diagnosis; shared conformance owner for Linux cells.
 GTK workspace pin/direct edge requires the designated Cargo writer. Existing shared
 spec amendments and public status updates belong to their owners at integration.
 Must not touch in this specification PR: production code, manifests/lockfiles, active
@@ -402,7 +415,13 @@ macOS specs, wire/schema generators, identity/guard policy, CI or agent instruct
 
 - [ ] T-2, #1125 implementation claim: after shared #446/#449/#450 dependencies, one
   Linux boot-to-Create/state/close vertical slice, regression/conformance first,
-  together with the shared-owner platform amendments. No enabled half-adapter.
+  together with the shared-owner platform amendments. Include the existing CLI
+  owners: `stage_dev_boot` must stage the qualified `initialWindow: "none"`
+  declaration and `keld doctor` must accept it through the same support/config
+  decision. Retain refusal until the complete Host slice is enabled; no CLI-only
+  enablement or new policy owner. AC-1 must exercise normal Doctor and dev before
+  public Ready and first Create. Existing renderer boot remains a control.
+  No enabled half-adapter.
 
 ### T-3: Verify the Linux window slice
 
@@ -414,7 +433,9 @@ macOS specs, wire/schema generators, identity/guard policy, CI or agent instruct
 
 ## 7. Test plan & evidence
 
-AC-1, AC-2, AC-3, AC-4, AC-7 and AC-8 use isolated real Linux host subprocesses. Reuse the no-flag lifecycle
+AC-1 includes the normal Linux `keld doctor` and `keld dev` entry points and their
+staged Host subprocess; AC-2, AC-3, AC-4, AC-7 and AC-8 use isolated real Linux host
+subprocesses. Reuse the no-flag lifecycle
 and KEL-132 native observation harnesses; extend their independent native census,
 widget-destruction, document-continuity and child-reap oracles. AC-3 starts with the
 current immediate-close failure. AC-5 uses real authenticated links plus forged/retired
