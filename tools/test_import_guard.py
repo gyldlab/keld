@@ -334,8 +334,24 @@ def trivia_only_changed_lines(diff, before, after):
         return by_line, owners, identities
 
     def touched_imports(changed, owners, identities):
-        indices = dict.fromkeys(i for n in changed for i in owners.get(n, ()))
-        return tuple(identities[i] for i in indices)
+        by_item = defaultdict(list)
+        for n in changed:
+            for i in owners.get(n, ()):
+                by_item[i].append(n)
+        return [(identities[i], lines) for i, lines in by_item.items()]
+
+    def complete_unique_items(touched, source):
+        counts = Counter(identity for identity, _ in touched)
+        result = {}
+        for identity, lines in touched:
+            modules, item = identity
+            if counts[identity] != 1:
+                continue
+            # Require the whole item, with no other code sharing its lines.
+            parts = tuple(source[n - 1] for n in lines)
+            if tuple(token for part in parts for token in part) == modules + item:
+                result[identity] = (lines, parts)
+        return result
 
     old_glob, old_owners, old_imports = imports_by_line(before_code)
     new_glob, new_owners, new_imports = imports_by_line(after_code)
@@ -377,13 +393,23 @@ def trivia_only_changed_lines(diff, before, after):
         new_hunk = tuple(token for n in new_changed for token in new_identity[n - 1])
         old_items = touched_imports(old_changed, old_owners, old_imports)
         new_items = touched_imports(new_changed, new_owners, new_imports)
-        if old_hunk == new_hunk and old_items == new_items and (
+        if old_hunk == new_hunk and (
+            [key for key, _ in old_items] == [key for key, _ in new_items]
+        ) and (
             not old_hunk or same_scope(old_changed[0], new_changed[0])
         ):
             unchanged.update(n for n in new_changed if n in new_glob)
             old_changed.clear()
             new_changed.clear()
             return
+        # A nearby edit may change the hunk without changing an import. Match
+        # reflowed items before falling back to individual physical lines.
+        old_complete = complete_unique_items(old_items, old_identity)
+        for key, (lines, parts) in complete_unique_items(new_items, new_identity).items():
+            if key in old_complete:
+                previous, old_parts = old_complete[key]
+                if old_parts != parts and same_scope(previous[0], lines[0]):
+                    unchanged.update(lines)
         # Only lines containing actual glob-import code can need a trivia
         # exemption. Other changed comments never influence the guard.
         old_changed[:] = [n for n in old_changed if n in old_glob and old_code[n - 1].strip()]

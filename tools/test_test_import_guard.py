@@ -705,6 +705,36 @@ class TestDiffGuard(unittest.TestCase):
         head = self.commit()
         self.assertEqual([], guard.violations(self.repo, base, head))
 
+    def test_mixed_hunk_reflows_legacy_glob_beside_helper_rename(self):
+        compact = "pub(crate) use crate::items::{named, *};\n"
+        expanded = "pub(crate) use crate::items::{\n    named,\n    *\n};\n"
+        self.put(EXISTING, compact + "fn previous() {}\n")
+        base = self.commit()
+        self.put(EXISTING, expanded + "fn renamed() {}\n")
+        head = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, head))
+        self.put(EXISTING, compact + "fn final_helper() {}\n")
+        collapsed = self.commit()
+        self.assertEqual([], guard.violations(self.repo, head, collapsed))
+
+    def test_mixed_hunk_reflow_cannot_credit_new_or_moved_globs(self):
+        compact = "pub(crate) use crate::items::{named, *};\n"
+        expanded = "pub(crate) use crate::items::{\n    named,\n    *\n};\n"
+        for scenario, old, new, flagged in (
+            ("changed import", compact, expanded.replace("named", "other"), range(1, 5)),
+            ("new import", compact, expanded + "use crate::other::*;\n", [5]),
+            ("ambiguous duplicate", compact, expanded * 2, range(1, 9)),
+            ("different scope", "mod alpha {\n" + compact + "}\n",
+             "mod beta {\n" + expanded + "}\n", range(2, 6)),
+        ):
+            with self.subTest(scenario=scenario):
+                self.put(EXISTING, old + "fn previous() {}\n")
+                base = self.commit()
+                self.put(EXISTING, new + "fn renamed() {}\n")
+                head = self.commit()
+                self.assertEqual([(EXISTING, n) for n in flagged],
+                                 guard.violations(self.repo, base, head))
+
     def test_many_distinct_legacy_imports_compare_only_matching_pairs(self):
         def source(note, helper):
             return "".join(
