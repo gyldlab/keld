@@ -78,8 +78,10 @@ NC means a temporary negative-control fault that must fail that cell's own oracl
   After the constructor the total is one, with the exact Host-minted WindowRef. This is the initial boot cell, not a zero-survivor requirement for recovery.
 - **Negative control:**
   - **Single fault:** Apply one of the listed boot, readiness, subscription or identity faults at a time.
-  - **At-risk precondition:** The normal CLI path reaches authenticated Init and public Ready; the independent native census can observe both milestones and the first constructor.
-  - **Expected RED:** The corresponding CLI admission, zero-window, readiness-order, replay or window-identity assertion fails.
+  - **At-risk precondition:**
+    - CLI refusal: valid facade config reaches the targeted Doctor or dev staging gate. For a staging fault, Doctor has accepted the config.
+    - Downstream faults: Doctor and dev admit and launch the valid facade. Reach the affected owner's observable boundary; the fault-free control proves the census at Init and public Ready and observes the first constructor. The fault run need not complete the very milestone or ordering it violates.
+  - **Expected RED:** CLI refusal faults must demonstrate refusal at the targeted admission gate. Downstream faults fail the corresponding zero-window, readiness-order, replay or window-identity assertion.
 
 ### AC-2: Create and observed state
 
@@ -263,7 +265,8 @@ Use gh446's **same** `ParsedBoot.initial: InitialWindow` and `ReadyTrigger`:
 schema 1 selects `Renderer`/`InitialNavigation`; schema 2 selects
 `None`/`HostInitialized`. The closed schema-2 document, config resolver and lifecycle
 Ready bytes are unchanged. Amend gh446 §4.9's Linux refusal only after the Linux
-vertical slice passes; Windows continues refusing with its existing typed error.
+vertical slice passes; its pinned Windows refusal is historical. Preserve Windows
+GH-1188's independent admission/support gates unchanged.
 The shared owner, not this spec branch, applies that amendment and the corresponding
 gh531 Linux unsupported-platform/implementation-boundary wording together with code.
 
@@ -276,7 +279,10 @@ The common guarded Ready transition and the facade's raw-Ready plus
 Subscribe/replay barrier remain gh446/#449's; no Linux readiness boolean in TypeScript.
 
 Reuse the shared first-milestone deadline/error/terminal owner for failed or absent
-Init and event-channel loss. Loop return before Init is a typed startup failure,
+Init and event-channel loss. Extend the existing binary-owned `keld-host`
+pre-Init terminal callback wiring to Linux; today Linux calls `run_guarded`
+without that callback. Keep the existing terminal owner and typed failure contract.
+Loop return before Init is a typed startup failure,
 not successful empty boot. Do not import AppKit custody objects or assume the macOS
 pre-Init implementation proves GTK termination. AC-7 must prove the Linux fail-closed
 path, including a blocked UI thread, before platform enablement. Recovery/adoption
@@ -393,8 +399,9 @@ and conformance; no persisted state, generated codec change or temporary adapter
 ## 5. Boundaries
 
 Implement in: `keld-wv` Linux backend and its native fixtures; `keld-core` existing
-boot/direct runner and shared coordinator; `keld-cli` Linux dev boot staging and
-Doctor renderer/config diagnosis; shared conformance owner for Linux cells.
+boot/direct runner and shared coordinator; `keld-host` existing pre-Init typed
+terminal callback wiring; `keld-cli` Linux dev boot staging and Doctor
+renderer/config diagnosis; shared conformance owner for Linux cells.
 GTK workspace pin/direct edge requires the designated Cargo writer. Existing shared
 spec amendments and public status updates belong to their owners at integration.
 Must not touch in this specification PR: production code, manifests/lockfiles, active
