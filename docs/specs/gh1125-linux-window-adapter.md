@@ -143,17 +143,17 @@ NC means a temporary negative-control fault that must fail that cell's own oracl
 
 5. **Identity and authority.** Destroy A, create B, then send A's WindowRef, a forged
    incarnation, an old-role reply, and a renderer-originated window call. Each is
-   refused by its existing owner and B is unchanged. A native number or WebviewId
-   cannot substitute for WindowRef. NCs independently remove incarnation comparison,
-   role ownership, or receive-policy enforcement; a GTK test is not authority proof.
+   refused by its existing owner and B is unchanged; schema 2 also denies native page
+   `window.close()`. A native number or WebviewId cannot substitute for WindowRef.
+   NCs remove incarnation, role or receive-policy checks, or restore unguarded page close; GTK alone is not IPC authority proof.
 
-- **Given:** One native window was destroyed and a new live window exists.
-- **When:** The existing owners receive the unqualified requests described in this criterion.
-- **Then:** Each existing owner refuses the request, and the live window is unchanged. Native IDs cannot replace WindowRef.
+- **Given:** One native window was destroyed and a new live window exists. For page close use a schema-2 top-level document with at most one history entry and no unload veto.
+- **When:** The existing owners receive the unqualified requests. The page separately invokes `window.close()` at the native protection boundary.
+- **Then:** Each owner refuses, and the live window is unchanged. Page close preserves native identity, the same usable document and `window.closed === false`; no native destruction, registry close/release or Host terminal event occurs, and the Host stays live.
 - **Negative control:**
-  - **Single fault:** Remove one of the listed existing checks at a time in the acceptance fixture.
-  - **At-risk precondition:** The relevant existing owner handles the case and the live window can be observed independently.
-  - **Expected RED:** The affected authority or unchanged-window assertion fails.
+  - **Single fault:** Remove one listed check or restore the unguarded Wry native page-close path.
+  - **At-risk precondition:** Observe the relevant owner and live window independently. For page close verify eligibility and receipt at the protection boundary; witness WebKit's actual close signal on the unguarded path.
+  - **Expected RED:** The affected authority or unchanged-window/document assertion fails; unguarded page close cannot pass by terminating the Host.
 
 ### AC-6: Mirror and transport
 
@@ -243,8 +243,8 @@ Configuration is captured at ResolveBoot; Create values at registry admission.
 The one approved additional dependency edge is Linux `gtk = 0.18.2`, already locked
 transitively by tao/wry, workspace-pinned under the designated manifest owner. It
 provides safe `WidgetExt` signal/state access through tao's `WindowExtUnix::gtk_window`
-and wry's `WebViewExtUnix::webview`. No direct WebKit binding or production unsafe is
-needed. Published 0.18.2 package metadata still marks that release UNMAINTAINED;
+and wry's `WebViewExtUnix::webview`. This spec authorizes neither direct WebKit bindings
+nor production unsafe. Published 0.18.2 package metadata still marks that release UNMAINTAINED;
 current [RustSec RUSTSEC-2024-0415](https://rustsec.org/advisories/RUSTSEC-2024-0415.html)
 was withdrawn on 2026-08-14 after upstream development resumed. The independent
 dependency review supports this existing-package edge with unchanged features and
@@ -342,6 +342,9 @@ Tao's GTK `delete-event` callback emits `CloseRequested` and returns
 event to `WindowCloseRequested` and retain the View. Core alone owns pending state,
 close sequence, veto, allowed close, role loss and terminal transitions. Schema 1
 keeps its existing immediate teardown arm as a permanent compatibility path.
+For schema 2, gh531 §4.g denies page `window.close()`: wry's [GTK close handler](https://github.com/tauri-apps/wry/blob/14be44842747a62c4110bd982f61f6c1acd705c3/src/webkitgtk/mod.rs#L458-L464) destroys the webview.
+WebKit 2.52.6 [marks the page closing first](https://github.com/WebKit/WebKit/blob/4fb33923db2f945803df49546f75867980365c08/Source/WebCore/page/DOMWindow.cpp#L121-L146).
+Prevent that destructive transition or prove equivalent denial with intact document; ignoring a later UI notification is insufficient.
 
 Only an admitted shared `DestroyWindow` or terminal session cleanup removes a View.
 Retire its observation routing, disconnect Keld state handlers, tear down any owned
@@ -394,10 +397,9 @@ and conformance; no persisted state, generated codec change or temporary adapter
 - Refresh: independent architecture and dependency reviews on 2026-10-24 support
   the approved source seams. RustSec's current advisory and raw frontmatter confirm
   the withdrawn maintenance advisory; selected-release metadata remains historical.
-- Fallback/blocker: no API-source blocker; real compositor, lifecycle/recovery and
-  callback-quiescence acceptance are unknown. The actual GTK-edge manifest,
-  cargo-deny/build and native checks remain mandatory; documented APIs and design
-  approval do not prove Keld integration.
+- Fallback/blocker: safe page-close denial remains unproved; AC-5 must pass before schema-2 admission. Native compositor, lifecycle/recovery and callback-quiescence acceptance are unknown.
+  If no safe seam exists, retain Linux refusal; any new API/dependency/unsafe work needs separate review.
+  Actual GTK-edge manifest, cargo-deny/build and native checks remain mandatory; documented APIs and design approval do not prove Keld integration.
 
 ## 5. Boundaries
 
@@ -444,12 +446,12 @@ macOS specs, wire/schema generators, identity/guard policy, CI or agent instruct
 ## 7. Test plan & evidence
 
 AC-1 includes the normal Linux `keld doctor` and `keld dev` entry points and their
-staged Host subprocess; AC-2, AC-3, AC-4, AC-7 and AC-8 use isolated real Linux host
+staged Host subprocess; AC-2 through AC-5, AC-7 and AC-8 use isolated real Linux host
 subprocesses. Reuse the no-flag lifecycle
 and KEL-132 native observation harnesses; extend their independent native census,
 widget-destruction, document-continuity and child-reap oracles. AC-3 starts with the
-current immediate-close failure. AC-5 uses real authenticated links plus forged/retired
-requests; AC-6 reuses the shared Bun/window conformance and frame counter. Every NC
+current immediate-close failure. AC-5 uses real authenticated links, forged/retired requests
+and a separate eligible native page-close fixture; AC-6 reuses shared Bun/window conformance and frame counter. Every NC
 names one removed/reversed transition and retains failing output plus restored pass.
 
 Use condition-driven acknowledgements, isolated display/resources and bounded kill
