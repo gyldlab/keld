@@ -90,15 +90,16 @@ NC means a temporary negative-control fault that must fail that cell's own oracl
    without `Created` or an orphan window. Native maximize/fullscreen/focus/resize
    changes agree with the mirror inside listeners. Wayland positions are `[0,0]`;
    X11 geometry is compared with the same window's native frame. NCs: request-derived
-   state, an early fullscreen fact, or a failed-build handle leak.
+   state, an early fullscreen fact, stale buffered state after `WindowBuilt`, or a failed-build handle leak.
 
 - **Given:** The Linux UI loop is live. The test can observe native operations and state.
 - **When:** Create builds or fails, and native maximize, fullscreen, focus and resize state reaches listeners.
 - **Then:** A successful build emits one WindowBuilt and reports OS-read state in order. A failed build leaves no Created event or orphan. Compare X11 geometry to the native frame; Wayland positions are [0,0].
+  Buffer a native state transition true then false before the snapshot; Created and subsequent listeners must see false until a genuine later transition.
 - **Negative control:**
-  - **Single fault:** Apply one listed request-derived-state, early-fullscreen or failed-build-handle fault.
-  - **At-risk precondition:** The native window state or failed-build cleanup can be observed independently.
-  - **Expected RED:** The affected state, ordering or cleanup assertion fails.
+  - **Single fault:** Apply one listed request-derived-state, early-fullscreen, stale-buffer replay or failed-build-handle fault.
+  - **At-risk precondition:** The native window state or failed-build cleanup can be observed independently. For stale replay, witness both transitions and the false snapshot.
+  - **Expected RED:** The affected state, ordering or cleanup assertion fails; replay of the buffered true observation makes the mirror regress after Created.
 
 ### AC-3: Veto
 
@@ -309,7 +310,9 @@ Extract the existing constructor's live helper to take
 `&EventLoopWindowTarget<LinuxUiEvent>`; both pre-loop schema-1 creation and the
 live-loop `CreateWindow` arm use it. Keep guarded initial-content construction; no
 bare wry builder bypass. On success read `WindowSnapshot` from native GTK/GDK state,
-send `WindowBuilt` before buffered facts, then permit ordinary state delivery. If
+incorporating or subsuming buffered observations made before that snapshot (gh531 §4.e).
+After `WindowBuilt`, deliver only post-snapshot state observations in order; do not replay
+older queued state. Preserve distinct lifecycle/close events. If
 the native snapshot cannot be read, unwind the partial build and report the shared
 `WindowBuildFailed` stage; never fill it from requested geometry. Registry build
 tokens and its Opening-state rules own late success after shutdown.
