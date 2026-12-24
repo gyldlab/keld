@@ -615,7 +615,7 @@ export const codeqlLanguages = [
 // Both actions must use the same *reviewed* immutable revision. Merely
 // requiring equal 40-hex SHAs would allow all six init/analyze uses to drift
 // together to an unreviewed action while the security admission stays green.
-const approvedCodeqlActionSha = "819595899d1cfe1cc8699600736abce75d59edb3"; // v4.39.6
+const approvedCodeqlActionSha = "536ab0cf61cdc964bbc218ac93b5274e7c297b2c"; // v4.39.7
 
 /**
  * One language's job condition: its router output (tools/ci_changes.sh), or a
@@ -1386,7 +1386,7 @@ const reviewedWorkflowActionRefs = new Set([
   // ships Node 24. This SHA is the commit actions/setup-node v7.2.0 resolves to
   // (verified against the tag), pinned the same way as setup-bun above.
   "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
-  "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02",
+  "taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112",
   `github/codeql-action/init@${approvedCodeqlActionSha}`,
   `github/codeql-action/analyze@${approvedCodeqlActionSha}`,
   "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec",
@@ -2010,9 +2010,9 @@ export function checkWorkflowSecurity(source: string): void {
   // order for both jobs that now own required macOS work.
   for (const [name, digest] of Object.entries({
     "macos-gui":
-      "789feb12fe68ffba122e6b427eb41496f98c31d1ce6b63e632b2c97161ca79b2",
+      "0c2467f5f8cdef0952d7eb6764137e4577c968dc4fb4435a1b37010e69a2219c",
     "macos-router":
-      "7d8884e6b33d5f35d18cc631ecea66412eb2c25be245f5a62da761eb63465699",
+      "d960e24d714c2ac24e862dad7fd95f2d33d660e966f35384dece47ff9613a5af",
     "workspace-contracts":
       "c5fe077760130c05d941cbc2424a55f1dd50f9bbbb8fc635e51313b18b8d1961",
   })) {
@@ -2236,14 +2236,14 @@ export function checkWorkflowSecurity(source: string): void {
   const reviewedStepInventories: Record<string, string> = {
     fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
-      "1a6b0907c7a21f265414dac54e8cc9974b888d9dd87f6d17832d45d738203ca9",
-    check: "b2676fe639b4a0ee1b2dd87173680dc105ad2b370d35bade949bde7a80e69948",
+      "4d9979d522577c6bd851c79b8cb7e717874cacebe92851fe247e2ab32071c8fb",
+    check: "f2b89b2247c8365711d0925833ba39a85546cea3f86451f477cbb37d9e86eb73",
     "codeql-rust":
-      "e6518f225869e114423159817d6c6c3734d651bafe083ac320b16abd97805191",
+      "69450afae9f191ffd42488c4fc89d5d6ff9585263b363e47c7ca42d401722ab6",
     "codeql-javascript-typescript":
-      "47558ad8780319f4224bdfaa09d33a1796ad176bbb2afccf77485e5ccd00f212",
+      "24393adaf86b052be252da161bb6ed510e6612a039dcd6247e64de09b315b717",
     "codeql-actions":
-      "d5fbd63f98eb71645db7132ebebf4fc35cb9e4c9321a044071e43bdb6c8f5735",
+      "dfeebfc8b55e306e8d0d0c680c6fe76c8e7c700c6c336fca0423c9d4039d4a4e",
   };
   for (const [jobName, digest] of Object.entries(reviewedStepInventories)) {
     const steps = stepsByJob.get(jobName);

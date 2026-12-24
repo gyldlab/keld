@@ -1717,7 +1717,7 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
     );
     expect(installer).toBeDefined();
     expect(installer!.uses).toBe(
-      "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02",
+      "taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112",
     );
     expect((installer!.with as Step).tool).toBe(reviewed);
     expect((installer!.with as Step).fallback).toBe("none");
@@ -1728,6 +1728,7 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
       "8cca0918f8471c33515202b73f56ab27f2bed283",
       "ab49d3c64680143e184118bed66a46419fc15519",
       "fe3acb53a98b62c772db35de75ce0e4595e7ca8c",
+      "062d82859d20a0f57c83c675991076a8024f2d02",
     ]) {
       const oldAction = fixture();
       const staleInstaller = oldAction.jobs[jobName]!.steps.find((candidate) =>
@@ -2132,6 +2133,7 @@ for (const language of codeqlLanguages) {
     for (const unreviewedSha of [
       "0".repeat(40),
       "33d7b85da1a04171e211befe2c739303b9a4c066",
+      "819595899d1cfe1cc8699600736abce75d59edb3",
     ]) {
       const f = fixture();
       const init = step(f, job, "Initialize CodeQL");
@@ -3715,7 +3717,7 @@ test("Mac router installers run exactly when their native contract is selected",
     const matches = f.jobs[job]!.steps.filter(
       (s) =>
         s.uses ===
-        "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02",
+        "taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112",
     );
     expect(matches.length).toBe(1);
     return matches[0]!;
