@@ -58,10 +58,19 @@ class TestDiffGuard(unittest.TestCase):
         self.assertEqual([(EXISTING, 2)], guard.violations(self.repo, base, head))
 
     def test_git_color_config_does_not_hide_added_glob(self):
-        self.run_git("config", "color.ui", "always")
+        self.run_git("config", "color.diff", "always")
         self.put(EXISTING, "use std::time::Duration;\n")
         base = self.commit()
         self.put(EXISTING, "use std::time::Duration;\npub(crate) use super::*;\n")
+        head = self.commit()
+        self.assertEqual([(EXISTING, 2)], guard.violations(self.repo, base, head))
+
+    def test_git_external_diff_is_not_needed_for_guard(self):
+        # A developer's optional diff viewer need not be installed in CI.
+        self.run_git("config", "diff.external", str(self.repo / "absent-diff-viewer"))
+        self.put(EXISTING, "use std::time::Duration;\n")
+        base = self.commit()
+        self.put(EXISTING, "use std::time::Duration;\nuse super::*;\n")
         head = self.commit()
         self.assertEqual([(EXISTING, 2)], guard.violations(self.repo, base, head))
 
@@ -734,6 +743,46 @@ class TestDiffGuard(unittest.TestCase):
                 head = self.commit()
                 self.assertEqual([(EXISTING, n) for n in flagged],
                                  guard.violations(self.repo, base, head))
+
+    def test_compact_module_reflow_preserves_the_import_owner(self):
+        expanded = "mod local {\n    use crate::items::*;\n}\n"
+        compact = "mod local { use crate::items::*; }\n"
+        for adjacent in (False, True):
+            with self.subTest(adjacent=adjacent):
+                self.put(EXISTING, expanded + "fn previous() {}\n")
+                base = self.commit()
+                self.put(EXISTING, compact + ("fn revised() {}\n" if adjacent else
+                                              "fn previous() {}\n"))
+                head = self.commit()
+                self.assertEqual([], guard.violations(self.repo, base, head))
+                self.put(EXISTING, expanded + "fn final_helper() {}\n")
+                self.assertEqual([], guard.violations(self.repo, head, self.commit()))
+
+    def test_partial_import_reflow_uses_retained_opener(self):
+        self.put(EXISTING, "use crate::items::{\n    named, *\n}; // old\nfn previous() {}\n")
+        base = self.commit()
+        self.put(EXISTING, "use crate::items::{\n    named,\n    *\n}; // revised\nfn renamed() {}\n")
+        self.assertEqual([], guard.violations(self.repo, base, self.commit()))
+
+    def test_compact_owner_move_still_reports_a_glob(self):
+        self.put(EXISTING, "mod alpha {\n    use crate::items::*;\n}\nfn previous() {}\n")
+        base = self.commit()
+        self.put(EXISTING, "mod beta { use crate::items::*; }\nfn revised() {}\n")
+        self.assertEqual([(EXISTING, 1)], guard.violations(self.repo, base, self.commit()))
+
+    def test_partial_reflow_does_not_excuse_changed_or_copied_import(self):
+        old = "use crate::items::{\n    named, *\n}; // old\n"
+        expanded = "use crate::items::{\n    named,\n    *\n}; // revised\n"
+        for after, expected in (
+            (expanded.replace("named", "other"), [2, 3, 4]),
+            (expanded + "use crate::other::*;\n", [5]),
+        ):
+            with self.subTest(after=after):
+                self.put(EXISTING, old + "fn previous() {}\n")
+                base = self.commit()
+                self.put(EXISTING, after + "fn renamed() {}\n")
+                self.assertEqual([(EXISTING, n) for n in expected],
+                                 guard.violations(self.repo, base, self.commit()))
 
     def test_many_distinct_legacy_imports_compare_only_matching_pairs(self):
         def source(note, helper):

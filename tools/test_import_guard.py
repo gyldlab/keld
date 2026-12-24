@@ -7,7 +7,7 @@ not a retroactive build gate. This is part of the test-layout acceptance check.
 import argparse
 import re
 import subprocess
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, namedtuple
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -187,8 +187,11 @@ def compact_opaque_ranges(masked):
         yield start[1], len(masked)
 
 
+GlobImport = namedtuple("GlobImport", "lines offset tokens prefix")
+
+
 def glob_imports(masked):
-    """Yield physical line sets and ordered identities of glob use items."""
+    """Record each use item independently of the layout of its enclosing modules."""
     imports = []
     opaque = iter(compact_opaque_ranges(masked))
     region = next(opaque, None)
@@ -204,16 +207,16 @@ def glob_imports(masked):
             continue
         start_line = masked.count("\n", 0, offset) + 1
         end_line = start_line + item.count("\n")
-        imports.append((set(range(start_line, end_line + 1)),
-                        (tuple(TOKEN.findall(modules)), tuple(TOKEN.findall(item)))))
+        imports.append(GlobImport(range(start_line, end_line + 1), offset,
+                                  tuple(TOKEN.findall(item)), tuple(TOKEN.findall(modules))))
     return imports
 
 
 def active_glob_lines(content, code_lines_only=False):
     masked = masked_code(content)
     found = set()
-    for lines, _identity in glob_imports(masked):
-        found.update(lines)
+    for item in glob_imports(masked):
+        found.update(item.lines)
     if code_lines_only:
         # A comment-only insertion inside a legacy multiline import is not
         # a new source import, even though its line lies inside the match.
@@ -240,19 +243,23 @@ def added_lines(diff):
     return selected
 
 
-def block_scopes(masked, content=None, literal_spans=()):
-    """Track enclosing brace opening lines and headers in the current revision."""
+def block_scopes(masked, content, literal_spans, items):
+    """Record brace provenance at line starts and at the use token itself."""
     scopes = {1: ()}
+    at_item = dict.fromkeys(item.offset for item in items)
+    headers = Counter()
     blocks = []
     start = 0
     line = 1
     for offset, ch in enumerate(masked):
+        if offset in at_item:
+            at_item[offset] = tuple(blocks)
         if ch == "\n":
             line += 1
             scopes[line] = tuple(blocks)
         elif ch == "{":
-            header = source_identity(masked, content if content is not None else masked,
-                                     literal_spans, start, offset)
+            header = source_identity(masked, content, literal_spans, start, offset)
+            headers[header] += 1
             blocks.append((line, header))
             start = offset + 1
         elif ch == "}":
@@ -261,7 +268,7 @@ def block_scopes(masked, content=None, literal_spans=()):
             start = offset + 1
         elif ch == ";":
             start = offset + 1
-    return scopes
+    return scopes, at_item, headers
 
 
 def unchanged_line_provenance(diff, old_count, new_count):
@@ -303,8 +310,9 @@ def trivia_only_changed_lines(diff, before, after):
     before_code = masked_code(before, literal_spans=old_literals)
     after_code = masked_code(after, literal_spans=new_literals)
     old_code, new_code = before_code.split("\n"), after_code.split("\n")
-    old_scopes = block_scopes(before_code, before, old_literals)
-    new_scopes = block_scopes(after_code, after, new_literals)
+    old_imports, new_imports = glob_imports(before_code), glob_imports(after_code)
+    old_scopes, old_at_item, old_headers = block_scopes(before_code, before, old_literals, old_imports)
+    new_scopes, new_at_item, new_headers = block_scopes(after_code, after, new_literals, new_imports)
     def line_identities(masked, content, spans):
         result, offset = [], 0
         # Git hunks count LF physical lines, not Unicode text separators.
@@ -315,46 +323,40 @@ def trivia_only_changed_lines(diff, before, after):
         return result
     old_identity = line_identities(before_code, before, old_literals)
     new_identity = line_identities(after_code, after, new_literals)
-    old_headers = Counter(header for _, header in {
-        item for chain in old_scopes.values() for item in chain
-    })
-    new_headers = Counter(header for _, header in {
-        item for chain in new_scopes.values() for item in chain
-    })
     retained_lines = unchanged_line_provenance(diff, len(old_code), len(new_code))
-    def imports_by_line(masked):
-        owners = defaultdict(list)
-        identities = []
-        for lines, identity in glob_imports(masked):
-            for n in lines:
-                owners[n].append(len(identities))
-            identities.append(identity)
-        by_line = {n: tuple(identities[i] for i in items)
-                   for n, items in owners.items()}
-        return by_line, owners, identities
+    retained_before = {new: old for old, new in retained_lines.items()}
 
-    def touched_imports(changed, owners, identities):
-        by_item = defaultdict(list)
+    def imports_by_line(items):
+        owners = defaultdict(list)
+        for item in items:
+            for n in item.lines:
+                owners[n].append(item)
+        return owners, {n: tuple(item.tokens for item in group) for n, group in owners.items()}
+
+    def touched_imports(changed, owners):
+        touched = defaultdict(list)
         for n in changed:
-            for i in owners.get(n, ()):
-                by_item[i].append(n)
-        return [(identities[i], lines) for i, lines in by_item.items()]
+            for item in owners.get(n, ()):
+                touched[item].append(n)
+        return touched
 
     def complete_unique_items(touched, source):
-        counts = Counter(identity for identity, _ in touched)
+        counts = Counter(item.tokens for item in touched)
         result = {}
-        for identity, lines in touched:
-            modules, item = identity
-            if counts[identity] != 1:
+        for item in touched:
+            if counts[item.tokens] != 1:
                 continue
-            # Require the whole item, with no other code sharing its lines.
-            parts = tuple(source[n - 1] for n in lines)
-            if tuple(token for part in parts for token in part) == modules + item:
-                result[identity] = (lines, parts)
+            # Read the whole span, even when Git retained the opening line.
+            # The only other tokens allowed on its lines are module wrappers.
+            parts = tuple(source[n - 1] for n in item.lines)
+            flat = tuple(token for part in parts for token in part)
+            expected = item.prefix + item.tokens
+            if flat[:len(expected)] == expected and all(t == "}" for t in flat[len(expected):]):
+                result[item.tokens] = (item, parts)
         return result
 
-    old_glob, old_owners, old_imports = imports_by_line(before_code)
-    new_glob, new_owners, new_imports = imports_by_line(after_code)
+    old_owners, old_glob = imports_by_line(old_imports)
+    new_owners, new_glob = imports_by_line(new_imports)
     old_witnesses, new_witnesses = defaultdict(set), defaultdict(set)
     for old_line, new_line in retained_lines.items():
         if not old_code[old_line - 1].strip(" \t\r{};"):
@@ -370,8 +372,7 @@ def trivia_only_changed_lines(diff, before, after):
     old_changed, new_changed = [], []
     unchanged = set()
 
-    def same_scope(old_line, new_line):
-        old_chain, new_chain = old_scopes[old_line], new_scopes[new_line]
+    def same_scope(old_chain, new_chain):
         return len(old_chain) == len(new_chain) and all(
             old_header == new_header and (
                 retained_lines.get(old_open) == new_open
@@ -391,12 +392,12 @@ def trivia_only_changed_lines(diff, before, after):
         # This also covers a comment-only change on an enclosing brace line.
         old_hunk = tuple(token for n in old_changed for token in old_identity[n - 1])
         new_hunk = tuple(token for n in new_changed for token in new_identity[n - 1])
-        old_items = touched_imports(old_changed, old_owners, old_imports)
-        new_items = touched_imports(new_changed, new_owners, new_imports)
+        old_items = touched_imports(old_changed, old_owners)
+        new_items = touched_imports(new_changed, new_owners)
         if old_hunk == new_hunk and (
-            [key for key, _ in old_items] == [key for key, _ in new_items]
+            [i.tokens for i in old_items] == [i.tokens for i in new_items]
         ) and (
-            not old_hunk or same_scope(old_changed[0], new_changed[0])
+            not old_hunk or same_scope(old_scopes[old_changed[0]], new_scopes[new_changed[0]])
         ):
             unchanged.update(n for n in new_changed if n in new_glob)
             old_changed.clear()
@@ -405,11 +406,15 @@ def trivia_only_changed_lines(diff, before, after):
         # A nearby edit may change the hunk without changing an import. Match
         # reflowed items before falling back to individual physical lines.
         old_complete = complete_unique_items(old_items, old_identity)
-        for key, (lines, parts) in complete_unique_items(new_items, new_identity).items():
-            if key in old_complete:
-                previous, old_parts = old_complete[key]
-                if old_parts != parts and same_scope(previous[0], lines[0]):
-                    unchanged.update(lines)
+        for key, (item, parts) in complete_unique_items(new_items, new_identity).items():
+            if key not in old_complete:
+                continue
+            previous, old_parts = old_complete[key]
+            # Retained pieces must map into this same pair of items in both directions.
+            if (old_parts != parts and same_scope(old_at_item[previous.offset], new_at_item[item.offset])
+                    and all(retained_lines[n] in item.lines for n in previous.lines if n in retained_lines)
+                    and all(retained_before[n] in previous.lines for n in item.lines if n in retained_before)):
+                unchanged.update(new_items[item])
         # Only lines containing actual glob-import code can need a trivia
         # exemption. Other changed comments never influence the guard.
         old_changed[:] = [n for n in old_changed if n in old_glob and old_code[n - 1].strip()]
@@ -430,7 +435,7 @@ def trivia_only_changed_lines(diff, before, after):
             new_line = new_changed[new_index]
             for old_index in old_by_token.get(new_token, []):
                 old_line = old_changed[old_index]
-                if not same_scope(old_line, new_line):
+                if not same_scope(old_scopes[old_line], new_scopes[new_line]):
                     continue
                 left, right = old_raw[old_line - 1], new_raw[new_line - 1]
                 score = (2.0 if left == right
@@ -484,7 +489,7 @@ def violations(repo, base, head):
         if not is_owner_test(path):
             continue
         content = git(repo, "show", head + ":" + path).decode("utf-8")
-        diff = git(repo, "diff", "--no-color", "--no-renames", "-U0",
+        diff = git(repo, "diff", "--no-ext-diff", "--no-color", "--no-renames", "-U0",
                    "--inter-hunk-context=0",
                    f"{base}...{head}", "--", path).decode("utf-8")
         prior = git(repo, "show", merge_base + ":" + path).decode("utf-8") if status == "M" else ""
@@ -492,8 +497,10 @@ def violations(repo, base, head):
         changed = added_lines(diff) - trivia_only_changed_lines(diff, prior, content)
         # Git hunks and the import scanner count only LF line breaks.
         code_lines = masked.split("\n")
-        for lines, _identity in glob_imports(masked):
-            for line in sorted(lines & changed):
+        for item in glob_imports(masked):
+            for line in item.lines:
+                if line not in changed:
+                    continue
                 if code_lines[line - 1].strip():
                     results.append((path, line))
     return results
