@@ -938,6 +938,13 @@ impl PrimaryRouterHandle {
         &self,
         request: RendererBridgeRequest,
     ) -> Result<Option<RendererBridgeRequest>, HostAppError> {
+        // Waiting calls go first, so no newcomer can overtake one forever.
+        if matches!(
+            request.operation(),
+            RendererBridgeOperation::Preflight { .. }
+        ) {
+            self.dispatch_parked_preflights()?;
+        }
         let legacy = match request.operation() {
             RendererBridgeOperation::Invoke => Some(request),
             RendererBridgeOperation::LaneReleased => None,
@@ -948,10 +955,15 @@ impl PrimaryRouterHandle {
         };
         // Every dequeue ends here, so a preflight parked behind the lane runs
         // as soon as it is free, whichever request or thread released it.
+        self.dispatch_parked_preflights()?;
+        Ok(legacy)
+    }
+
+    fn dispatch_parked_preflights(&self) -> Result<(), HostAppError> {
         while let Some(parked) = self.next_parked_preflight()? {
             self.dispatch_owned_renderer_request(parked)?;
         }
-        Ok(legacy)
+        Ok(())
     }
 
     /// Install the dispatcher's own queue before native windows can use it.

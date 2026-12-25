@@ -9,6 +9,8 @@ use keld_wv::wkwebview::{
 };
 use std::sync::{Arc, mpsc};
 
+const NONE: [u32; 0] = [];
+
 fn dispatch(fixture: &SendFixture, request: u32, operation: RendererBridgeOperation) -> TestResult {
     let role = RendererRoleWitness::new(Arc::clone(&fixture.caller.reader_stop));
     let request = fixture.native.request(request, operation, role)?;
@@ -65,8 +67,12 @@ fn busy_lane_parks_a_permitted_preflight_until_the_real_release() -> TestResult 
         assert!(fixture.outcomes.try_recv().is_err());
         assert_eq!(parked(&fixture), [42]);
 
+        let role = RendererRoleWitness::new(Arc::clone(&fixture.caller.reader_stop));
         if queue_full {
-            wake.try_send(RendererBridgeRequest::lane_released())?;
+            // A competing newcomer owns the only slot when the lane is freed.
+            let channel = String::from("rendererReq");
+            let newcomer = RendererBridgeOperation::Preflight { channel };
+            wake.try_send(fixture.native.request(43, newcomer, role)?)?;
         }
         let release = CompatControlRequest::ReleaseConsumed {
             webview: fixture.key.webview,
@@ -98,7 +104,8 @@ fn busy_lane_parks_a_permitted_preflight_until_the_real_release() -> TestResult 
         ));
         assert!(fixture.outcomes.try_recv().is_err(), "admitted once");
         assert_eq!(admitted(&fixture), Some(42));
-        assert!(parked(&fixture).is_empty());
+        let behind: &[u32] = if queue_full { &[43] } else { &NONE };
+        assert_eq!(parked(&fixture), behind, "a newcomer cannot overtake");
     }
     Ok(())
 }
@@ -113,7 +120,7 @@ fn abandoned_parked_preflight_never_takes_the_lane() -> TestResult {
         preflight(&fixture, 42, "rendererReq")?;
         assert_eq!(parked(&fixture), [42]);
         dispatch(&fixture, 42, operation)?;
-        assert!(parked(&fixture).is_empty());
+        assert_eq!(parked(&fixture), NONE);
         // The holder's own abort then leaves a free lane, not a ghost admission.
         dispatch(&fixture, 41, RendererBridgeOperation::PreflightAborted)?;
         assert_eq!(admitted(&fixture), None);
@@ -134,7 +141,7 @@ fn busy_lane_still_refuses_an_ungranted_channel_at_once() -> TestResult {
             ..
         }
     ));
-    assert!(parked(&fixture).is_empty());
+    assert_eq!(parked(&fixture), NONE);
     assert_eq!(admitted(&fixture), Some(41));
     Ok(())
 }
