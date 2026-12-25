@@ -933,6 +933,81 @@ class ProductionConsumerTests(unittest.TestCase):
                         self.assertEqual(selected["test_focus"], "echo")
                         self.assertEqual(set(selected["packages"].split()), {"keld-cli", "keld-ipc"})
 
+    @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
+                         "verified routing requires POSIX Bash, jq and Cargo")
+    def test_core_runtime_cross_tree_readers_keep_the_review_boundary(self):
+        source = Path(__file__).resolve().parent.parent
+        readers = (
+            "crates/keld-core/src/app_session/tests/accepted_primary_identity.rs",
+            "crates/keld-core/src/app_session/tests/native_deadline_e2e.rs",
+            "crates/keld-core/src/app_session/tests/public_fs_ring_e2e.rs",
+            "crates/keld-core/src/app_session/tests/fixtures/accepted_primary_identity_role.ts",
+            "crates/keld-core/src/app_session/tests/fixtures/public_fs_deadline_role.ts",
+            "crates/keld-core/src/app_session/tests/fixtures/public_fs_role.ts",
+            "crates/keld-core/src/echo_link/ac9_macos_tests.rs",
+            "crates/keld-runtime/src/macos_guardian/tests/generation_host/clear_authority.rs",
+        )
+        # The owning Rust invocations and Bun roles read canonical TS/IPC
+        # files from outside their crate. These are existing cross-tree reads,
+        # not newly added paths whose membership would widen the route anyway.
+        inputs = (
+            ("packages/@keld/kipc/src/transport.ts", {"keld-core", "keld-runtime"}),
+            ("packages/@keld/api/src/index.ts", {"keld-core"}),
+            ("crates/keld-cli/templates/hello/src/kipc.ts", {"keld-core"}),
+            ("crates/keld-ipc/tests/support/receiver_corpus.rs", {"keld-core"}),
+            ("crates/keld-ipc/tests/support/macos_child.rs", {"keld-core"}),
+            ("crates/keld-ipc/tests/support/socket_probe.rs", {"keld-core"}),
+        )
+        with tempfile.TemporaryDirectory(prefix="keld-ci-core-runtime-readers-") as temporary:
+            root = Path(temporary).resolve()
+            tracked_snapshot(source, root)
+            registry = root / "tools/ci-inputs.json"
+            original = registry.read_bytes()
+            environment = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+            environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", CARGO_NET_OFFLINE="true")
+
+            def route(paths):
+                result = subprocess.check_output(
+                    ["bash", "tools/ci_changes.sh", "classify"], cwd=root, env=environment,
+                    input="".join(path + "\0" for path in paths).encode())
+                return dict(line.split("=", 1) for line in result.decode().splitlines())
+
+            metadata = json.loads(subprocess.check_output(
+                ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+                cwd=root, env=environment))
+            members = set(metadata["workspace_members"])
+            all_packages = {item["name"] for item in metadata["packages"] if item["id"] in members}
+            echo = "crates/keld-ipc/tests/echo_unicode.rs"
+            for reader in readers:
+                with self.subTest(reader=reader):
+                    self.assertTrue((root / reader).is_file(), reader)
+                    contract = ci_inputs.load(root)
+                    self.assertIn(reader, contract["reader_sets"]["rust-readers"]["patterns"])
+                    self.assertTrue(ci_inputs.classify(root, [reader], paths_only=True)["input_all"])
+                    self.assertIn("rust-readers", ci_inputs.changed_reader_sets(contract, [reader]))
+                    selected = route([reader, echo])
+                    self.assertEqual(set(selected["packages"].split()), all_packages)
+                    self.assertEqual(set(selected["ubuntu_packages"].split()), all_packages)
+                    self.assertEqual(json.loads(selected["check_os"]),
+                                     ["ubuntu-latest", "macos-latest", "windows-latest"])
+                    # Removing only this declaration loses review widening,
+                    # despite the existing path and its already-known crate.
+                    contract["reader_sets"]["rust-readers"]["patterns"].remove(reader)
+                    registry.write_text(json.dumps(contract), encoding="utf-8")
+                    try:
+                        self.assertFalse(ci_inputs.classify(root, [reader], paths_only=True)["input_all"])
+                    finally:
+                        registry.write_bytes(original)
+
+            for path, consumers in inputs:
+                with self.subTest(input=path):
+                    self.assertTrue((root / path).is_file(), path)
+                    edges = ci_inputs.classify(root, [path], paths_only=True)
+                    self.assertFalse(edges["input_all"], edges)
+                    selected = route([path])
+                    self.assertEqual(selected["workspace"], "false")
+                    self.assertTrue(consumers <= set(selected["packages"].split()), selected)
+
     def test_host_and_compat_package_reader_coverage(self):
         source = Path(__file__).resolve().parent.parent
         for path in (
