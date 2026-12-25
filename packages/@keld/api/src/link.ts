@@ -73,6 +73,7 @@ import {
 
 import {
   APP_LINK_IO_DEADLINE_MS,
+  MAX_BLOCKING_CALL_DEADLINE_MS,
   ECHO_CHANNEL,
   FS_CHANNEL,
   AUTH_CHANNEL,
@@ -136,6 +137,8 @@ export class LifecycleLink {
   readonly #link: WorkerLink;
   readonly #windowSource: WindowSource | undefined;
   #compatSource: CompatSource | undefined;
+  /** Settles when the newest admitted or waiting delivery releases the Host lane. */
+  #lastDelivery: Promise<void> | undefined;
   #closed = false;
   /** The error that ended the link without a local close: later quits rethrow it. */
   #dead: Error | undefined;
@@ -411,13 +414,38 @@ export class LifecycleLink {
     return session;
   }
 
-  /** Existing single-link carriage; native/role/Guard admission remains Host-owned. */
+  /** Existing single-link carriage; native/role/Guard admission remains Host-owned.
+   * The Host owns one main-to-renderer lane for all windows and this link is its
+   * only producer. Each delivery therefore waits, in order, for the previous
+   * terminal: a busy lane is backpressure, never a lost reply. */
   async callCompat(
     request: CompatControlRequest,
     current: () => boolean,
     payload = encodeCompatControlRequest(request),
   ): Promise<CompatControlResponse> {
     const operation = request.variant;
+    if (operation === "ReleaseConsumed")
+      return this.#callCompatNow(operation, current, payload);
+    const previous = this.#lastDelivery;
+    let release!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.#lastDelivery = turn;
+    try {
+      if (previous !== undefined) await previous;
+      return await this.#callCompatNow(operation, current, payload);
+    } finally {
+      if (this.#lastDelivery === turn) this.#lastDelivery = undefined;
+      release();
+    }
+  }
+
+  async #callCompatNow(
+    operation: CompatControlRequest["variant"],
+    current: () => boolean,
+    payload: Uint8Array,
+  ): Promise<CompatControlResponse> {
     if (
       this.#closed ||
       this.#quitPromise !== undefined ||
@@ -436,10 +464,15 @@ export class LifecycleLink {
         "KELD-CORE-043",
         "compat target retired before link admission",
       );
+    // A delivery ends when its page consumes it or its document or link ends,
+    // not after an I/O interval: abandoning a slow page would let the next
+    // delivery meet a Host lane that is still occupied.
     const raw = await this.#link.call(
       COMPAT_CONTROL_CHANNEL,
       payload,
-      APP_LINK_IO_DEADLINE_MS,
+      operation === "ReleaseConsumed"
+        ? APP_LINK_IO_DEADLINE_MS
+        : MAX_BLOCKING_CALL_DEADLINE_MS,
     );
     const response = decodeCompatControlResponse(raw);
     const expected = operation === "ReleaseConsumed" ? "Released" : "Deliver";
