@@ -1,0 +1,40 @@
+{
+  "schema": "gh451-platform-reproduction/v1",
+  "scope": "disposable fixture; not Keld runtime, product acceptance, or adoption",
+  "os": "26.7.3",
+  "os_build": "25G342",
+  "arch": "arm64",
+  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "clang": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+  "dependency_source_commit": "a696a41285f8f9dc106c949996daefc14344e3c2",
+  "dependency_source_tree": "3c9a8ff54d4b863d03498e2393afe424c65fcb36",
+  "dependency_inputs": {
+    "tao": {
+      "version": "0.35.3",
+      "archive_sha256": "d1c93047acf68669466a34690ac58cca7010bd1b201e1ec86f1fd0a75d3dd4a9",
+      "rlib_name": "libtao-8289eedd25ee9a89.rlib",
+      "rlib_sha256": "fb23218de05e0887ad60868b01661ae73ebcd3c860c3d243c607363e348663cb"
+    },
+    "wry": {
+      "version": "0.56.1",
+      "archive_sha256": "375becb4aded9913f736443cf88000c6311478db69814cc06070465e4cc44c98",
+      "rlib_name": "libwry-f3dc5c6019034c6e.rlib",
+      "rlib_sha256": "855c4ac883ff0cf119dc821ef17ce4330942e42e46bccd78ce1401fa79f6aaf5"
+    }
+  },
+  "fixture_executable_sha256": "a7b579a2cd59fa17e6071252119a8b330b3260244ebb6b17ae2a8b8b87317da7",
+  "sender_executable_sha256": "36735dd12f43476d76f5d5ab68f90c5e34b6518fa428d5d32dc23e8e3f3b8e4f",
+  "strict_signature_verification": "PASS for fixture bundle and sender",
+  "binary_retention": "Exact executables retained privately in the task-owned evidence directory. The fixture contains local build-path strings and is not committed. The published sources and run receipts are independently retrievable; a fresh build need not be byte-identical.",
+  "build_note": "First direct link failed because system LLVM could not consume Rust bitcode. Matching rustc thin LTO linked the same pinned inputs successfully. No dependency, OS trust or production changes.",
+  "run_source_hashes": {
+    "fixture.rs": "defc6b254c490d46ca03d48d69ac7ca832406957980eada2334779d08a481cc3",
+    "fixture.m": "ba9b005b31e77862eb1a2d545b521062e51343ab05f94f74534845414e409ebd",
+    "sender.m": "06c092a021092116232ba24a931f2eec69ea52501945d453f1ce54d3aaf83001",
+    "run.py": "d7ca44b9c7a24a4bbf2b69b3fd3a5b92946732351f424f876102120c328d14b1"
+  },
+  "result_hashes": {
+    "clean": "e8ce4aa4534dd39aa96965d92e0f85760be894e04121b4a4bdcbcb39260d2c6e",
+    "veto": "756c065921b3f33971d66a44c741205547173f01b1d2437782d7cfbde6a5cc93"
+  }
+}
