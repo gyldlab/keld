@@ -38,6 +38,46 @@ async function checkDeliveryTerminals(link: LifecycleLink): Promise<void> {
     disposition: { variant: "Consumed" },
   });
 }
+/** Two windows reply at once: the shared Host lane must queue, never lose one. */
+async function checkConcurrentDeliveries(link: LifecycleLink): Promise<void> {
+  let successorCurrent = true;
+  const send = (value: number, current = () => true) =>
+    link.callCompat(
+      {
+        variant: "DeliverToOriginalDocument",
+        webview: value,
+        navigation: 2,
+        topic: "result",
+        payload: Uint8Array.of(value),
+      },
+      current,
+    );
+  const refused = assert.rejects(send(1), { code: "KELD-COMPAT-103" });
+  const second = send(2);
+  const retired = assert.rejects(
+    send(3, () => successorCurrent),
+    { code: "KELD-CORE-043" },
+  );
+  const last = send(4);
+  // Posted after all four: it reaches the peer second only if 2..4 waited.
+  const marker = assert.rejects(
+    link.callWindow({
+      variant: "SetMaximized",
+      window: { id: 7, incarnation: 258n },
+      maximized: true,
+    }),
+    { code: "KELD-GUARD003" },
+  );
+  successorCurrent = false;
+  await marker;
+  await refused;
+  await retired;
+  for (const delivery of [second, last])
+    assert.deepEqual(await delivery, {
+      variant: "Deliver",
+      disposition: { variant: "Consumed" },
+    });
+}
 let connected: LifecycleLink | undefined;
 let complete!: () => void;
 let fail!: (error: unknown) => void;
@@ -54,6 +94,10 @@ const session = await LifecycleLink.connect(process.env.KELD_APP_LINK!, {
       assert(connected);
       if (outcome === "terminals") {
         void checkDeliveryTerminals(connected).then(complete, fail);
+        return;
+      }
+      if (outcome === "concurrent") {
+        void checkConcurrentDeliveries(connected).then(complete, fail);
         return;
       }
       // Capture directly in Ready: all ordered replay facts must already apply.

@@ -51,8 +51,45 @@ async function exerciseTerminals(
   }
 }
 
+/** One Host lane serves every window. The peer answers like Core: one at a time. */
+async function exerciseConcurrent(
+  reader: FrameReader,
+  writer: WriteQueue,
+): Promise<void> {
+  const delivery = async (value: number) => {
+    const { header, payload } = await withIoDeadline(reader.readFrame());
+    expect(header.channel).toBe(COMPAT_CONTROL_CHANNEL);
+    expect(payload).toEqual(
+      Uint8Array.of(1, value, 2, 6, 114, 101, 115, 117, 108, 116, 1, value),
+    );
+    return header.corr;
+  };
+  const settle = (corr: number, response: Uint8Array) =>
+    writer.writeFrame(
+      FrameKind.Reply,
+      0,
+      COMPAT_CONTROL_CHANNEL,
+      corr,
+      response,
+    );
+  const first = await delivery(1);
+  const marker = await withIoDeadline(reader.readFrame());
+  expect(marker.header.channel).toBe(WINDOW_CHANNEL);
+  await writer.writeFrame(
+    FrameKind.Err,
+    0,
+    WINDOW_CHANNEL,
+    marker.header.corr,
+    encodeCallError("KELD-GUARD003", "ordering marker only"),
+  );
+  // A refused delivery still hands the lane on; a retired one takes no turn.
+  await settle(first, Uint8Array.of(0, 1));
+  await settle(await delivery(2), Uint8Array.of(0, 0));
+  await settle(await delivery(4), Uint8Array.of(0, 0));
+}
+
 async function exchange(
-  outcome: "fresh" | "successor" | "denied" | "terminals",
+  outcome: "fresh" | "successor" | "denied" | "terminals" | "concurrent",
 ): Promise<void> {
   const root =
     process.platform === "win32"
@@ -209,6 +246,8 @@ async function exchange(
     );
     if (outcome === "terminals") {
       await exerciseTerminals(reader, writer);
+    } else if (outcome === "concurrent") {
+      await exerciseConcurrent(reader, writer);
     } else {
       const call = await withIoDeadline(reader.readFrame());
       expect(call.header.kind).toBe(FrameKind.Call);
@@ -273,6 +312,10 @@ const nativeCompatTest = test.skipIf(process.platform !== "darwin");
 nativeCompatTest(
   "only Consumed confirms delivery and a refusal leaves the same link usable",
   () => exchange("terminals"),
+);
+nativeCompatTest(
+  "concurrent deliveries wait for the shared Host lane instead of losing one",
+  () => exchange("concurrent"),
 );
 nativeCompatTest(
   "main sends from Ready over the existing link before any renderer DATA",
