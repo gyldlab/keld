@@ -1,5 +1,6 @@
 /** GH467/GH484 original-only runtime. Native owns all document/role authority. */
 import {
+  ENDPOINT_VALUE_LIMIT,
   encodeEndpointArguments,
   decodeEndpointArguments,
 } from "@keld/kipc/endpoint-value-codec";
@@ -58,7 +59,7 @@ interface NativeEvent {
   document: string;
   delivery: number;
   channel: string;
-  payload: number[];
+  payload: string;
 }
 export interface PreloadFacts {
   argv: string[];
@@ -76,8 +77,14 @@ const PAGE_CALL_EVENT = "__keld_page_call_data_v1";
 const PAGE_REFUSAL_EVENT = "__keld_page_refusal_data_v1";
 const CALLBACK_EVENT = "__keld_app_callback_data_v1";
 const CALLBACK_RESULT = "__keld_page_callback_result_v1";
-const MAX_RETAINED = 524_288;
-const MAX_PAGE_CALL_TEXT = 512 * 1024;
+// The page is refused, synchronously and in its own call, before the endpoint
+// value (this text plus its tags, lengths and topic arguments) can overflow.
+const MAX_LOCAL_TEXT = ENDPOINT_VALUE_LIMIT - 65_536;
+// Escaping at most doubles document text. Stays below the native app envelope.
+const MAX_PAGE_CALL_TEXT = 2 * ENDPOINT_VALUE_LIMIT + 448 * 1024;
+// One maximum call is charged twice its text; smaller calls keep their room.
+const MAX_RETAINED = 2 * MAX_PAGE_CALL_TEXT + 524_288;
+const MAX_CALLBACK_TEXT = 2 * ENDPOINT_VALUE_LIMIT;
 const MAX_KEYS = 256;
 const MAX_LOCAL_ARGUMENTS = 16; // Matches the native BoundedLocalArguments limit.
 const MAX_CALLBACKS = 60; // Four fixed method proxies share the 64 endpoint cap.
@@ -101,13 +108,37 @@ const decodeText = TextDecoder.prototype.decode;
 function refuse(detail: string): never {
   throw new Error("KELD-COMPAT-103: " + detail);
 }
+const toBase64 = btoa;
+const fromBase64 = atob;
+const charCodeAt = String.prototype.charCodeAt;
+const fromCharCode = String.fromCharCode;
+/** Encodes in 3-byte multiples, so the pieces concatenate without padding. */
+function encodeBase64(bytes: Uint8Array): string {
+  let text = "";
+  for (let start = 0; start < bytes.length; start += 8_190) {
+    const end = Math.min(start + 8_190, bytes.length);
+    const units: number[] = [];
+    for (let i = start; i < end; i++) units[i - start] = bytes[i]!;
+    text += toBase64(apply(fromCharCode, undefined, units) as string);
+  }
+  return text;
+}
+function decodeBase64(text: string): Uint8Array {
+  const binary = fromBase64(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++)
+    bytes[i] = apply(charCodeAt, binary, [i]) as number;
+  return bytes;
+}
 function boundedText(value: string): number {
-  if (value.length > 65_536) refuse("local crossing string bound exceeded");
+  if (value.length > MAX_LOCAL_TEXT)
+    refuse("local crossing string exceeds " + MAX_LOCAL_TEXT + " bytes");
   const encoded = apply(encodeText, encoder, [value]) as Uint8Array;
   if (apply(decodeText, decoder, [encoded]) !== value)
     refuse("local crossing contains invalid Unicode scalar data");
   const bytes = encoded.byteLength;
-  if (bytes > 65_536) refuse("local crossing UTF-8 bound exceeded");
+  if (bytes > MAX_LOCAL_TEXT)
+    refuse("local crossing string exceeds " + MAX_LOCAL_TEXT + " bytes");
   return bytes;
 }
 function method(value: unknown): value is Method {
@@ -161,7 +192,8 @@ export function installPage(facts: PreloadFacts): void {
     const newlyOwned: number[] = [];
     const chargeText = (value: string) => {
       bytes += boundedText(value);
-      if (bytes > 65_536) refuse("local crossing data bound exceeded");
+      if (bytes > MAX_LOCAL_TEXT)
+        refuse("local crossing data exceeds " + MAX_LOCAL_TEXT + " bytes");
     };
     function copy(value: unknown, depth: number): Local {
       if (depth > 16 || ++keys > MAX_KEYS)
@@ -297,13 +329,13 @@ export function installPage(facts: PreloadFacts): void {
   });
   dom.addEventListener(CALLBACK_EVENT, (event: Event) => {
     const text = (event as CustomEvent<unknown>).detail;
-    if (typeof text !== "string" || text.length > 65_536) return;
+    if (typeof text !== "string" || text.length > MAX_CALLBACK_TEXT) return;
     let response: { id: number; ok: boolean; message?: string } | undefined;
     try {
-      const data = parse(text) as { id: number; payload: number[] };
+      const data = parse(text) as { id: number; payload: unknown };
       const fn = callbacks.get(data.id);
-      if (!fn || !isArray(data.payload) || data.payload.length > 4096) return;
-      const args = decodeEndpointArguments(new Uint8Array(data.payload));
+      if (!fn || typeof data.payload !== "string") return;
+      const args = decodeEndpointArguments(decodeBase64(data.payload));
       try {
         apply(fn, undefined, args);
         response = { id: data.id, ok: true };
@@ -510,7 +542,7 @@ export function installApp(
         document: credential,
         message: ++message,
         channel: topic,
-        payload: Array.from(payload),
+        payload: encodeBase64(payload),
       });
     },
     on(topic: string, fn: Listener) {
@@ -575,7 +607,7 @@ export function installApp(
       return value;
     if (typeof value === "string") {
       state.bytes += boundedText(value);
-      if (state.bytes > 65_536) refuse("local byte bound exceeded");
+      if (state.bytes > MAX_LOCAL_TEXT) refuse("local byte bound exceeded");
       return value;
     }
     if (!value || typeof value !== "object") refuse("malformed local argument");
@@ -590,7 +622,7 @@ export function installApp(
       if (callbackProxies.size >= MAX_CALLBACKS)
         refuse("local callback slot limit exhausted");
       const callback: Listener = (...args: unknown[]) => {
-        const payload = Array.from(encodeEndpointArguments(args));
+        const payload = encodeBase64(encodeEndpointArguments(args));
         let result: { id: number; ok: boolean; message?: string } | undefined;
         const receive = (event: Event) => {
           const text = (event as CustomEvent<unknown>).detail;
@@ -636,7 +668,7 @@ export function installApp(
         )
           refuse("local key refused");
         state.bytes += boundedText(key);
-        if (state.bytes > 65_536) refuse("local byte bound exceeded");
+        if (state.bytes > MAX_LOCAL_TEXT) refuse("local byte bound exceeded");
         define(result, key, {
           value: revive(item, depth + 1, state),
           enumerable: true,
@@ -1003,7 +1035,7 @@ export function installApp(
     let settleTerminalResponse: (() => void) | undefined;
     try {
       const topic = event.channel;
-      const args = decodeEndpointArguments(new Uint8Array(event.payload));
+      const args = decodeEndpointArguments(decodeBase64(event.payload));
       if (topic === "mainResp") {
         const response = args[0] as { reqId?: unknown; error?: unknown };
         const id = response?.reqId;

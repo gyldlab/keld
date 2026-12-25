@@ -16,6 +16,7 @@ import {
 } from "node:worker_threads";
 
 import {
+  COMPAT_CONTROL_CHANNEL,
   ECHO_CHANNEL,
   FrameKind,
   LIFECYCLE_CHANNEL,
@@ -694,6 +695,58 @@ function overflow(bound: "bytes" | "records"): () => Promise<void> {
     await events.all;
     await nextTask();
     reportOrder("overflow", events.seqs);
+  };
+}
+
+// GH-545: a document-sized compat EVENT travels beside the default 1 MiB ring.
+function detachedEvent(parked: boolean): () => Promise<void> {
+  return async () => {
+    const { link, control } = await open({
+      receive: {
+        eventChannels: [LIFECYCLE_CHANNEL, COMPAT_CONTROL_CHANNEL],
+        callReceivers: [],
+      },
+    });
+    const events = collector(parked ? 1 : 5);
+    let exact = true;
+    const check = (payload: Uint8Array): number => {
+      const seq = seqOf(payload);
+      for (let i = 4; i < payload.length; i += 1)
+        if (payload[i] !== ((seq + i) & 0xff)) exact = false;
+      return seq;
+    };
+    // The app reads this channel twice: state first, delivery later.
+    const applied: number[] = [];
+    link.setStateApplier(COMPAT_CONTROL_CHANNEL, (payload) => {
+      applied.push(check(payload));
+    });
+    const accept = (payload: Uint8Array): void => {
+      const seq = check(payload);
+      report(`detached-${seq}-bytes`, payload.length);
+      events.accept(seq);
+    };
+    link.onEvent(LIFECYCLE_CHANNEL, accept);
+    link.onEvent(COMPAT_CONTROL_CHANNEL, accept);
+    if (parked) {
+      expectThrow("call", () =>
+        link.callBlocking(ECHO_CHANNEL, text("detached"), 30_000),
+      );
+      await events.all;
+      await nextTask();
+    } else {
+      await link.call(ECHO_CHANNEL, text("detached"), 30_000);
+      while (events.seqs.length < 4) await nextTask();
+      report("detached-ring", word(control, WORKER_LINK_CONTROL.W_BYTES));
+      // Released: the next document is admitted on the same link. It is applied
+      // inside this blocking call and delivered only after it.
+      link.callBlocking(ECHO_CHANNEL, text("again"), 30_000);
+      report("detached-applied", applied.join());
+      report("detached-early", events.seqs.length);
+      await events.all;
+      report("detached-exact", exact);
+      link.close();
+    }
+    reportOrder("detached", events.seqs);
   };
 }
 
@@ -1636,6 +1689,8 @@ const SCENARIOS: Record<string, () => Promise<void>> = {
   "worker-throw": workerFault("throw"),
   "worker-exit": workerFault("exit"),
   "worker-wedge": workerFault("wedge"),
+  "detached-event": detachedEvent(false),
+  "detached-second": detachedEvent(true),
   "overflow-bytes": overflow("bytes"),
   "overflow-records": overflow("records"),
   "second-link": () => secondLink(true),

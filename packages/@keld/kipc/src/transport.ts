@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:7bf6341f4aaebb13a00a238e7a3a65e1853c179d6714e91d7848e4063239e6f7
+// @keld/kipc-transport sha256:c76943d878dd812815b9618a7cf1448a41d589dcc79587da5a10ce268fd4ff1b
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -905,6 +905,9 @@ function payloadTooLarge(detail?: string): Error {
   );
 }
 
+/** Compat CALL/EVENT payload budget; equals keld-ipc's `COMPAT_DATA_FRAME_BYTES`. */
+const COMPAT_DATA_FRAME_BYTES = 8_400_896;
+
 // Fixed transport envelope only. Worker role, channel subscriptions and
 // pending-correlation policy are still selected separately by the dispatcher.
 function compatControlPayloadLimit(
@@ -912,7 +915,8 @@ function compatControlPayloadLimit(
   kind: number,
 ): number | undefined {
   if (channel !== COMPAT_CONTROL_CHANNEL) return undefined;
-  if (kind === FrameKind.Call || kind === FrameKind.Event) return 16_384;
+  if (kind === FrameKind.Call || kind === FrameKind.Event)
+    return COMPAT_DATA_FRAME_BYTES;
   if (kind === FrameKind.Reply || kind === FrameKind.Err) return 4_096;
   return undefined;
 }
@@ -2938,6 +2942,26 @@ type ToWorker =
 type FromWorker =
   { t: "open" } | { t: "open-failed"; message: string } | { t: "kick" };
 
+/**
+ * A compat EVENT payload above this travels beside the ring (GH-545). The ring
+ * keeps its record header, so order and release are unchanged, and a role that
+ * never receives a document does not pay for a document-sized ring.
+ */
+const DETACHED_PAYLOAD_BYTES = 65_536;
+
+function isDetached(header: FrameHeader): boolean {
+  return (
+    header.channel === COMPAT_CONTROL_CHANNEL &&
+    header.kind === FrameKind.Event &&
+    header.len > DETACHED_PAYLOAD_BYTES
+  );
+}
+
+/** Ring bytes one record occupies. */
+function recordBytes(header: FrameHeader): number {
+  return HEADER_LEN + (isDetached(header) ? 0 : header.len);
+}
+
 /** A cause the Worker posts before its `STATE` compare-and-exchange (§4.4 detail). */
 interface WorkerCause {
   state: number;
@@ -3032,6 +3056,8 @@ export class WorkerLink {
   #blockingCorr = 0;
   #localCause: string | undefined;
   #workerCause: string | undefined;
+  /** Received ahead of its record; the Worker keeps at most one outstanding. */
+  #detachedPayload: Uint8Array | undefined;
   #deliveryStopAt: number | undefined;
   #deliveryStopped = false;
   #finalized = false;
@@ -3442,10 +3468,39 @@ export class WorkerLink {
     while (this.#workerCause === undefined) {
       const received = receiveMessageOnPort(this.#causePort);
       if (received === undefined) break;
-      const cause = received.message as WorkerCause;
+      const cause = received.message as WorkerCause | Uint8Array;
+      if (stateIsUint8Array(cause)) {
+        this.#detachedPayload = cause;
+        continue;
+      }
       if (cause.state === state) this.#workerCause = cause.detail;
     }
     return this.#workerCause;
+  }
+
+  /** The payload the Worker posted before it published this detached record. */
+  /**
+   * One record's payload, for its state applier and then its delivery. A
+   * detached payload is kept until `#drainRing` releases the record; the Worker
+   * admits no second one before that. `undefined` means the link has failed.
+   */
+  #recordPayload(pos: number, header: FrameHeader): Uint8Array | undefined {
+    if (!isDetached(header))
+      return ringCopy(this.#ring, this.#mask, pos + HEADER_LEN, header.len);
+    while (this.#detachedPayload === undefined) {
+      const received = receiveMessageOnPort(this.#causePort);
+      if (received === undefined) break;
+      const message = received.message as WorkerCause | Uint8Array;
+      if (stateIsUint8Array(message)) this.#detachedPayload = message;
+      else this.#workerCause ??= message.detail;
+    }
+    const payload = this.#detachedPayload;
+    if (payload !== undefined && stateByteLength(payload) === header.len)
+      return payload;
+    this.#deliveryStopAt = pos;
+    this.#deliveryStopped = true;
+    this.#failLink("a detached EVENT record has no matching payload");
+    return undefined;
   }
 
   /**
@@ -3640,7 +3695,7 @@ export class WorkerLink {
       if (!this.#applyRecord(a, header)) {
         throw this.#terminalError(atomicLoad(this.#ctrl, STATE));
       }
-      a = (a + HEADER_LEN + header.len) >>> 0;
+      a = (a + recordBytes(header)) >>> 0;
       atomicStore(this.#ctrl, A_BYTES, a | 0);
     }
   }
@@ -3650,9 +3705,11 @@ export class WorkerLink {
     if (header.kind !== stateEventKind) return true;
     const applier = stateMapGet(this.#appliers, header.channel);
     if (applier === undefined) return true;
+    const payload = this.#recordPayload(pos, header);
+    if (payload === undefined) return false;
     this.#applying = true;
     try {
-      applier(ringCopy(this.#ring, this.#mask, pos + HEADER_LEN, header.len));
+      applier(payload);
       return true;
     } catch (err) {
       // A mirror that cannot apply a fact must not serve stale state: stop
@@ -3720,7 +3777,7 @@ export class WorkerLink {
     let firstError: unknown;
     while (r !== end) {
       const header = ringHeader(this.#ring, this.#mask, r);
-      const envelope = HEADER_LEN + header.len;
+      const envelope = recordBytes(header);
       if (r === this.#deliveryStopAt) this.#deliveryStopped = true;
       // After finalize only frames that arrived after a main-recorded end
       // remain; the link is gone, so they are released, never delivered.
@@ -3730,9 +3787,8 @@ export class WorkerLink {
         if (deliver) atomicStore(ctrl, A_BYTES, (r + envelope) | 0);
         else this.#deliveryStopped = true;
       }
-      const payload = deliver
-        ? ringCopy(this.#ring, this.#mask, r + HEADER_LEN, header.len)
-        : undefined;
+      const payload = deliver ? this.#recordPayload(r, header) : undefined;
+      if (isDetached(header)) this.#detachedPayload = undefined;
       const release = (): void => {
         r = (r + envelope) >>> 0;
         rRecs = (rRecs + 1) >>> 0;
@@ -3997,6 +4053,8 @@ class TransportWorker {
   readonly #drain = new DrainSignal();
   readonly #header = new Uint8Array(HEADER_LEN);
   readonly #headerView = new DataView(this.#header.buffer);
+  /** Ring position after the newest detached record. */
+  #detachedEnd: number | undefined;
   readonly #words: Int32Array | undefined;
   readonly #hooks: WorkerHookData | undefined;
   readonly #heartbeat: ReturnType<typeof setInterval>;
@@ -4208,8 +4266,8 @@ class TransportWorker {
   /** Appends one admitted frame as a ring record, or fails closed with 26 (§4.7). */
   #append(frame: DecodedFrame): void {
     const ctrl = this.#ctrl;
-    const len = frame.payload.byteLength;
-    const envelope = HEADER_LEN + len;
+    const envelope = recordBytes(frame.header);
+    const detached = isDetached(frame.header);
     const w = Atomics.load(ctrl, W_BYTES) >>> 0;
     const free =
       this.#ringBytes - ((w - (Atomics.load(ctrl, R_BYTES) >>> 0)) >>> 0);
@@ -4229,6 +4287,17 @@ class TransportWorker {
       );
       return;
     }
+    if (
+      detached &&
+      this.#detachedEnd !== undefined &&
+      ((Atomics.load(ctrl, R_BYTES) - this.#detachedEnd) | 0) < 0
+    ) {
+      this.#end(
+        STATE_OVERFLOW,
+        "a second document-sized EVENT arrived before the first was released",
+      );
+      return;
+    }
     const view = this.#headerView;
     const header = frame.header;
     this.#header.set(MAGIC_BYTES, 0);
@@ -4239,7 +4308,14 @@ class TransportWorker {
     view.setUint32(8, header.corr, true);
     view.setUint32(12, header.len, true);
     this.#ringWrite(w, this.#header);
-    this.#ringWrite((w + HEADER_LEN) >>> 0, frame.payload);
+    if (detached) {
+      // Posted before W_BYTES publishes the record, as a cause is before STATE.
+      const owned = frame.payload.slice();
+      this.#causePort.postMessage(owned, [owned.buffer]);
+      this.#detachedEnd = (w + envelope) >>> 0;
+    } else {
+      this.#ringWrite((w + HEADER_LEN) >>> 0, frame.payload);
+    }
     Atomics.store(ctrl, W_BYTES, (w + envelope) | 0);
     Atomics.store(ctrl, W_RECS, (wRecs + 1) | 0);
     this.#kick();

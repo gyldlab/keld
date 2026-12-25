@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
 use objc2::{DeclaredClass, MainThreadOnly, define_class, msg_send};
@@ -1571,7 +1573,7 @@ impl MacRendererBridge {
             || state.pending_event.is_some()
             || request == 0
             || channel.len() > 256
-            || payload.len() > 4096
+            || payload.len() > crate::wv_link::MAX_COMPAT_PAYLOAD_LEN
             || !state.registered
         {
             return Err(bridge_error(
@@ -1592,7 +1594,7 @@ impl MacRendererBridge {
             .app_credential
             .clone()
             .ok_or_else(|| bridge_error("addressed event has no current app binding"))?;
-        let json=serde_json::to_string(&serde_json::json!({"v":2,"kind":"event","document":token,"delivery":request,"channel":channel,"payload":payload})).map_err(|_|bridge_error("addressed event serialization failed"))?;
+        let json=serde_json::to_string(&serde_json::json!({"v":2,"kind":"event","document":token,"delivery":request,"channel":channel,"payload":BASE64.encode(payload)})).map_err(|_|bridge_error("addressed event serialization failed"))?;
         state.pending_event = Some(PendingAppEvent {
             id: request,
             lease: lease.clone(),
@@ -2248,7 +2250,9 @@ fn reject_detail(reason: WvLinkRejectReason) -> &'static str {
     match reason {
         WvLinkRejectReason::MalformedEnvelope => "malformed renderer envelope",
         WvLinkRejectReason::UnsupportedVersion => "unsupported renderer envelope version",
-        WvLinkRejectReason::PayloadTooLarge => "renderer payload exceeds 4096 bytes",
+        WvLinkRejectReason::PayloadTooLarge => {
+            "renderer payload exceeds 4096 bytes for an invoke or 8388608 bytes for a named send"
+        }
         WvLinkRejectReason::ZeroRequest => "renderer request id is zero",
         WvLinkRejectReason::ZeroChannel => "renderer channel id is zero",
         WvLinkRejectReason::InvalidNamedChannel => "invalid literal renderer topic",
@@ -2533,7 +2537,7 @@ mod tests {
 const APP_HANDLER_NAME: &str = "__keld_app_world";
 const PRELOAD_RUNTIME: &str = include_str!("macos_preload_runtime.generated.js");
 const MAX_LOCAL_CALL_RECORDS: usize = 64;
-const MAX_LOCAL_CALL_BYTES: usize = 524_288;
+const MAX_LOCAL_CALL_BYTES: usize = crate::wv_link::MAX_APP_WV_LINK_ENVELOPE_LEN;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HandlerRole {
@@ -3164,7 +3168,7 @@ fn bind_compat_document(
     let token = slot.clone().ok_or_else(|| {
         bridge_error("real committed document has no native-prepared world credential")
     })?;
-    let bound=serde_json::to_string(&serde_json::json!({"v":2,"kind":"bound","document":token,"limits":{"payload_bytes":4096,"channel_utf8_bytes":256,"send_records":1,"event_records":1},"ready":false})).map_err(|_|bridge_error("private binding serialization failed"))?;
+    let bound=serde_json::to_string(&serde_json::json!({"v":2,"kind":"bound","document":token,"limits":{"payload_bytes":crate::wv_link::MAX_COMPAT_PAYLOAD_LEN,"channel_utf8_bytes":256,"send_records":1,"event_records":1},"ready":false})).map_err(|_|bridge_error("private binding serialization failed"))?;
     let script = if ivars.role == HandlerRole::App {
         format!("globalThis.__keldAppNativeBind({bound});")
     } else {
@@ -3483,7 +3487,7 @@ impl LocalCallBudget {
             .bytes
             .checked_add(bytes)
             .filter(|value| *value <= MAX_LOCAL_CALL_BYTES)
-            .ok_or_else(|| bridge_error("post-bind local call byte limit (524288) exhausted"))?;
+            .ok_or_else(|| bridge_error("post-bind local call byte limit (17301504) exhausted"))?;
         self.records = records;
         self.bytes = total;
         Ok(())

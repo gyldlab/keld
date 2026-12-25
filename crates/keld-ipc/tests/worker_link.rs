@@ -1056,6 +1056,74 @@ fn criterion10_record_bound_overflow_fails_closed_with_026() {
     overflow("overflow-records", 20, "8");
 }
 
+fn compat_event(stream: &mut BootstrapStream, seq: u32, len: usize) {
+    host_write(
+        stream,
+        FrameKind::Event,
+        keld_ipc::channel_table::COMPAT_CONTROL.id(),
+        CorrelationId(0),
+        &seq_payload(seq, len),
+    );
+}
+
+/// GH-545: the largest compat EVENT, eight times the ring, arrives whole and in
+/// order between ordinary EVENTs, and costs the ring only its header.
+#[test]
+fn document_sized_event_keeps_order_beside_a_default_ring() {
+    let maximum = keld_ipc::compat_control::COMPAT_DATA_FRAME_BYTES;
+    let (mut stream, role) = start("detached-event");
+    long_reads(&stream);
+    let call = read_call_named(&mut stream, "detached");
+    host_event(&mut stream, 0, 8);
+    compat_event(&mut stream, 1, maximum);
+    host_event(&mut stream, 2, 8);
+    compat_event(&mut stream, 3, 65_536);
+    host_reply(&mut stream, call, b"ok");
+    let again = read_call_named(&mut stream, "again");
+    compat_event(&mut stream, 4, maximum);
+    host_reply(&mut stream, again, b"ok");
+    let output = role.finish();
+    // Five records: two 8-byte events, a bare header, 64 KiB inline, "ok".
+    let ring = (5 * 16 + 8 + 8 + 65_536 + 2).to_string();
+    expect_report(
+        &output,
+        &[
+            ("detached-1-bytes", maximum.to_string().as_str()),
+            ("detached-3-bytes", "65536"),
+            ("detached-ring", ring.as_str()),
+            ("detached-applied", "1,3,4"),
+            ("detached-early", "4"),
+            ("detached-4-bytes", maximum.to_string().as_str()),
+            ("detached-exact", "true"),
+            ("detached-events", "5"),
+            ("detached-in-order", "true"),
+            ("done", "true"),
+        ],
+    );
+}
+
+/// GH-545: a second document before the first is released fails closed, so the
+/// memory beside the ring is one document, not one per free record.
+#[test]
+fn second_unreleased_document_fails_closed_with_026() {
+    let (mut stream, role) = start("detached-second");
+    long_reads(&stream);
+    read_call_named(&mut stream, "detached");
+    compat_event(&mut stream, 0, 65_537);
+    compat_event(&mut stream, 1, 65_537);
+    read_until_link_loss(&mut stream);
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("call-code", "KELD-IPC-026"),
+            ("detached-events", "1"),
+            ("detached-0-bytes", "65537"),
+            ("done", "true"),
+        ],
+    );
+}
+
 /// Criterion 11: a second `open` in the realm is `KELD-IPC-005` before any
 /// connect; a second connect to the consumed locator is refused by the OS;
 /// the first link keeps working.

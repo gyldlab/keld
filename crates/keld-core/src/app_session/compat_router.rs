@@ -70,7 +70,10 @@ enum Admission {
     TooLarge,
     InvalidNativeIdentity,
 }
-const MAX_DATA_RETAINED_BYTES: usize = 262_144;
+/// One lane retains one encoded frame; both bridges admit the same value.
+const MAX_DATA_RETAINED_BYTES: usize = compat_control::COMPAT_DATA_FRAME_BYTES;
+const _: () =
+    assert!(keld_wv::wv_link::MAX_COMPAT_PAYLOAD_LEN == compat_control::COMPAT_VALUE_BYTES);
 const MAX_CONTROL_BYTES: usize = compat_control::COMPAT_CONTROL_FRAME_BYTES;
 
 struct Charge {
@@ -2202,7 +2205,12 @@ mod tests {
             );
         }
         assert_eq!(
-            ledger.reserve(Direction::RendererToMain, stamp(1), &owner, 262_145),
+            ledger.reserve(
+                Direction::RendererToMain,
+                stamp(1),
+                &owner,
+                MAX_DATA_RETAINED_BYTES + 1
+            ),
             Err(Admission::TooLarge)
         );
         assert!(!ledger.occupied(Direction::RendererToMain));

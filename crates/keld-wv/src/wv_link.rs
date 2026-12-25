@@ -7,11 +7,17 @@
 use core::fmt;
 use core::num::{NonZeroU16, NonZeroU32};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Maximum application bytes admitted by one renderer invoke.
 pub const MAX_RENDERER_PAYLOAD_LEN: usize = 4096;
+
+/// Maximum endpoint value bytes one named Send or addressed event carries.
+/// Equals `keld_ipc::compat_control::COMPAT_VALUE_BYTES`; keld-core asserts it.
+pub const MAX_COMPAT_PAYLOAD_LEN: usize = 8 * 1024 * 1024;
 
 /// Maximum encoded private renderer envelope accepted by the pure decoder.
 ///
@@ -21,8 +27,9 @@ pub const MAX_RENDERER_PAYLOAD_LEN: usize = 4096;
 pub const MAX_WV_LINK_ENVELOPE_LEN: usize = 64 * 1024;
 
 /// Maximum copied app-role local argument envelope before strict decoding.
-/// Transport v2 still uses its narrower own envelope/control bounds.
-pub const MAX_APP_WV_LINK_ENVELOPE_LEN: usize = 512 * 1024;
+/// JSON escaping at most doubles document text (quote, backslash, newline), and
+/// one base64 Send is smaller. Every other v2 kind keeps its narrower bound.
+pub const MAX_APP_WV_LINK_ENVELOPE_LEN: usize = 2 * MAX_COMPAT_PAYLOAD_LEN + 512 * 1024;
 
 /// Fail-closed reason produced before renderer work reaches app dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +38,8 @@ pub enum WvLinkRejectReason {
     MalformedEnvelope,
     /// The private envelope version is not `1`.
     UnsupportedVersion,
-    /// The application payload exceeds [`MAX_RENDERER_PAYLOAD_LEN`].
+    /// The payload exceeds [`MAX_RENDERER_PAYLOAD_LEN`] for an invoke or
+    /// [`MAX_COMPAT_PAYLOAD_LEN`] for a named Send.
     PayloadTooLarge,
     /// The renderer-local request identifier is zero.
     ZeroRequest,
@@ -128,6 +136,53 @@ impl<'de> Deserialize<'de> for BoundedPayload {
         }
 
         deserializer.deserialize_seq(PayloadVisitor)
+    }
+}
+
+/// A numeric invoke carries a byte array; a named Send carries base64 text, so a
+/// document does not cross the JSON boundary as one number per byte.
+#[derive(Debug)]
+enum CompatPayload {
+    Bytes(BoundedPayload),
+    Base64(BoundedPayload),
+}
+
+impl<'de> Deserialize<'de> for CompatPayload {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PayloadVisitor;
+        impl<'de> Visitor<'de> for PayloadVisitor {
+            type Value = CompatPayload;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a bounded byte array or base64 text")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                BoundedPayload::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
+                    .map(CompatPayload::Bytes)
+            }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                let too_large = |bytes| BoundedPayload {
+                    bytes,
+                    too_large: true,
+                };
+                if text.len() > MAX_COMPAT_PAYLOAD_LEN.div_ceil(3) * 4 {
+                    return Ok(CompatPayload::Base64(too_large(Vec::new())));
+                }
+                let bytes = BASE64
+                    .decode(text)
+                    .map_err(|_| E::custom("payload is not canonical base64"))?;
+                Ok(CompatPayload::Base64(
+                    if bytes.len() > MAX_COMPAT_PAYLOAD_LEN {
+                        too_large(Vec::new())
+                    } else {
+                        BoundedPayload {
+                            bytes,
+                            too_large: false,
+                        }
+                    },
+                ))
+            }
+        }
+        deserializer.deserialize_any(PayloadVisitor)
     }
 }
 
@@ -273,7 +328,7 @@ enum CompatChannel {
 // depth adds at most3 JSON levels. Fixed tag/key spelling adds less than16KiB.
 const MAX_LOCAL_SYNTAX_NODES: usize = 2_048;
 const MAX_LOCAL_SYNTAX_DEPTH: usize = 64;
-const MAX_LOCAL_SYNTAX_BYTES: usize = 65_536 + 16_384;
+const MAX_LOCAL_SYNTAX_BYTES: usize = MAX_COMPAT_PAYLOAD_LEN + 16_384;
 #[derive(Default)]
 struct LocalSyntaxBudget {
     nodes: usize,
@@ -422,7 +477,7 @@ struct RawCompatEnvelope {
     #[serde(default)]
     channel: Field<CompatChannel>,
     #[serde(default)]
-    payload: Field<BoundedPayload>,
+    payload: Field<CompatPayload>,
     #[serde(default)]
     disposition: Field<WvConsumerDisposition>,
     #[serde(default)]
@@ -487,7 +542,8 @@ fn decode_raw_compat(
     raw: RawCompatEnvelope,
     input_len: usize,
 ) -> Result<WvLinkEnvelope, WvLinkRejectReason> {
-    if input_len > MAX_WV_LINK_ENVELOPE_LEN || !local_fields_absent(&raw) {
+    // Only a named Send carries a document; its payload has its own bound.
+    if (input_len > MAX_WV_LINK_ENVELOPE_LEN && raw.kind != "send") || !local_fields_absent(&raw) {
         return Err(WvLinkRejectReason::MalformedEnvelope);
     }
     if raw.v != 2 {
@@ -505,7 +561,7 @@ fn decode_raw_compat(
                 Field::Present(document),
                 Field::Present(request),
                 Field::Present(CompatChannel::Numeric(channel)),
-                Field::Present(payload),
+                Field::Present(CompatPayload::Bytes(payload)),
             ) = (raw.document, raw.request, raw.channel, raw.payload)
             else {
                 return Err(WvLinkRejectReason::MalformedEnvelope);
@@ -533,7 +589,7 @@ fn decode_raw_compat(
                 Field::Present(document),
                 Field::Present(message),
                 Field::Present(CompatChannel::Named(channel)),
-                Field::Present(payload),
+                Field::Present(CompatPayload::Base64(payload)),
             ) = (raw.document, raw.message, raw.channel, raw.payload)
             else {
                 return Err(WvLinkRejectReason::MalformedEnvelope);
@@ -634,6 +690,12 @@ mod compat_v2_tests {
     fn decode(value: &str) -> Result<WvLinkEnvelope, WvLinkRejectReason> {
         decode_wv_link_for_mode(value.as_bytes(), WvLinkMode::CompatV2)
     }
+    fn send_of(payload: &[u8]) -> String {
+        format!(
+            r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"el:x","payload":"{}"}}"#,
+            BASE64.encode(payload)
+        )
+    }
     #[test]
     fn protocol_mode_never_negotiates_or_downgrades() {
         assert_eq!(
@@ -671,9 +733,24 @@ mod compat_v2_tests {
     #[test]
     fn named_send_and_consumer_have_closed_distinct_shapes() {
         let send = format!(
-            r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"el:rendererReq","payload":[0,255]}}"#
+            r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"el:rendererReq","payload":"AP8="}}"#
         );
-        assert!(matches!(decode(&send),Ok(WvLinkEnvelope::Send {message,..}) if message.get()==1));
+        assert!(
+            matches!(decode(&send),Ok(WvLinkEnvelope::Send {message, payload, ..}) if message.get()==1 && payload == [0, 255])
+        );
+        // One encoding per kind: no number list, padding-free or stray base64.
+        for payload in [
+            "[0,255]",
+            r#""AP8""#,
+            r#""AP9=""#,
+            r#""AP8=\n""#,
+            r#""A P8=""#,
+        ] {
+            assert!(
+                decode(&send.replace(r#""AP8=""#, payload)).is_err(),
+                "{payload}"
+            );
+        }
         for extra in [
             r#", "request":1"#,
             r#", "message":2"#,
@@ -696,18 +773,29 @@ mod compat_v2_tests {
     }
     #[test]
     fn payload_and_literal_utf8_channel_boundaries_are_independent() {
-        for (size, allowed) in [(4096, true), (4097, false)] {
-            let payload = vec![255_u8; size];
-            let value = format!(
-                r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"el:x","payload":{}}}"#,
-                serde_json::to_string(&payload).expect("JSON")
-            );
-            assert_eq!(decode(&value).is_ok(), allowed);
+        for (size, allowed) in [
+            (4097, true),
+            (MAX_COMPAT_PAYLOAD_LEN, true),
+            (MAX_COMPAT_PAYLOAD_LEN + 1, false),
+            (MAX_COMPAT_PAYLOAD_LEN + 64, false),
+        ] {
+            let value = send_of(&vec![255_u8; size]);
+            // The app role alone carries a document; the trusted role cannot.
+            assert_eq!(decode(&value).is_ok(), size == 4097);
+            match decode_app_wv_link(value.as_bytes()) {
+                Ok(AppWvLinkEnvelope::Transport(WvLinkEnvelope::Send { payload, .. })) => {
+                    assert!(allowed && payload.len() == size);
+                }
+                other => assert!(
+                    !allowed && matches!(other, Err(WvLinkRejectReason::PayloadTooLarge)),
+                    "{size}"
+                ),
+            }
         }
         for (count, allowed) in [(128, true), (129, false)] {
             let topic = "é".repeat(count);
             let value = format!(
-                r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"{topic}","payload":[]}}"#
+                r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"{topic}","payload":""}}"#
             );
             assert_eq!(decode(&value).is_ok(), allowed);
         }
@@ -735,20 +823,14 @@ mod compat_v2_tests {
             Err(WvLinkRejectReason::MalformedEnvelope)
         ));
 
-        for kind in ["invoke", "send"] {
+        {
+            let kind = "invoke";
             for count in [MAX_RENDERER_PAYLOAD_LEN, MAX_RENDERER_PAYLOAD_LEN + 1] {
                 let payload = vec![255_u8; count];
-                let input = if kind == "invoke" {
-                    serde_json::to_vec(&serde_json::json!({
-                        "v": 2, "kind": "invoke", "document": DOC,
-                        "request": 1, "channel": 1, "payload": payload,
-                    }))
-                } else {
-                    serde_json::to_vec(&serde_json::json!({
-                        "v": 2, "kind": "send", "document": DOC,
-                        "message": 1, "channel": "el:rendererReq", "payload": payload,
-                    }))
-                }
+                let input = serde_json::to_vec(&serde_json::json!({
+                    "v": 2, "kind": "invoke", "document": DOC,
+                    "request": 1, "channel": 1, "payload": payload,
+                }))
                 .expect("bounded test envelope");
                 assert!(input.len() <= MAX_WV_LINK_ENVELOPE_LEN);
 
@@ -756,7 +838,7 @@ mod compat_v2_tests {
                 let app = decode_app_wv_link(&input);
                 if count == MAX_RENDERER_PAYLOAD_LEN {
                     assert!(
-                        matches!(&v2, Ok(WvLinkEnvelope::Invoke { payload, .. } | WvLinkEnvelope::Send { payload, .. }) if payload.len() == count),
+                        matches!(&v2, Ok(WvLinkEnvelope::Invoke { payload, .. }) if payload.len() == count),
                         "{kind} must admit its exact 4096-byte bound"
                     );
                     assert!(
