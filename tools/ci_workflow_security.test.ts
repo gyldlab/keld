@@ -3672,6 +3672,16 @@ test("macOS required evaluation binds and checks one inventory per shard", () =>
   }
 });
 
+test("Ubuntu workspace execution follows only the workspace route", () => {
+  const jobs = fixture().jobs;
+  const runs = jobs.hygiene!.steps.filter((item) =>
+    String(item.run).includes("tools/test_workspace.py"),
+  );
+  expect(runs).toHaveLength(1);
+  expect(runs[0]!.if).toBe("needs.changes.outputs.workspace == 'true'");
+  expect(runs[0]!.run).toBe("python3 -B tools/test_workspace.py");
+});
+
 test("consolidated native checks preserve all selected commands and routes", () => {
   for (const name of ["cargo check on MSRV toolchain", "cargo test --doc"]) {
     const skipped = fixture();
@@ -3698,12 +3708,18 @@ test("consolidated native checks preserve all selected commands and routes", () 
   const missingMac = fixture();
   missingMac.jobs["macos-router"]!.if = "false";
   expect(() => check(missingMac)).toThrow();
-  const wrongWorkspaceMatrix = fixture();
-  wrongWorkspaceMatrix.jobs["workspace-contracts"]!.strategy = {
+  const wrongUbuntu = fixture();
+  wrongUbuntu.jobs.hygiene!["runs-on"] = "windows-latest";
+  expect(() => check(wrongUbuntu)).toThrow("Ubuntu workspace");
+  const duplicateHygiene = fixture();
+  duplicateHygiene.jobs.hygiene!.strategy = { matrix: { run: [1, 2] } };
+  expect(() => check(duplicateHygiene)).toThrow("Ubuntu workspace");
+  const duplicateUbuntu = fixture();
+  duplicateUbuntu.jobs["workspace-contracts"]!.strategy = {
     "fail-fast": false,
-    matrix: { os: ["ubuntu-latest"] },
+    matrix: { os: ["ubuntu-latest", "windows-latest"] },
   };
-  expect(() => check(wrongWorkspaceMatrix)).toThrow();
+  expect(() => check(duplicateUbuntu)).toThrow();
 });
 
 test("Mac router installers run exactly when their native contract is selected", () => {

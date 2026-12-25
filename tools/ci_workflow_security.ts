@@ -2006,15 +2006,18 @@ export function checkWorkflowSecurity(source: string): void {
   // Perform the B3 cache-owner/write-policy pass after the formatter-specific
   // negative controls, preserving their established fail-closed diagnostics.
   checkB3RustCacheWritePolicy(stepsByJob);
-  // Freeze the routed runner eligibility, matrix count and complete executable
-  // order for both jobs that now own required macOS work.
+  // The hygiene step owns the only Ubuntu workspace run.
+  const hygieneJob = mapping(jobs.hygiene, "jobs.hygiene");
+  if (hygieneJob["runs-on"] !== "ubuntu-latest" || "strategy" in hygieneJob)
+    fail("Ubuntu workspace contracts require a single Ubuntu hygiene job.");
+  // Freeze the routed runner eligibility, matrix count and executable order.
   for (const [name, digest] of Object.entries({
     "macos-gui":
       "262e27fcf47cdada204489eccfaeb015b85a165d5d9ad18a9ea1f963816eb614",
     "macos-router":
       "e4c8c911c58d6a4e1fdb2f0442bd1c509aebaa2ac9acbb9552fe5dcacda07862",
     "workspace-contracts":
-      "ecd357b2ad1c23b8a7eaf3dd4fe59e03168c54831bb6a85758d1d6744bed279d",
+      "fd0a149e9ec4e5eb6b438751e13ec0e161d2cf5f97659a2ed038a303c169951d",
   })) {
     if (
       !jobs[name] ||
