@@ -1,0 +1,418 @@
+# Spec: Windows desktop facts through the shared mirror
+
+- Status: draft
+- Tracker: GH-1186
+- Owner: 0monish (draft owner; GH-481 and GH-446 retain shared approval)
+- Updated: 2026-12-14
+- Pin: 1b452353588b1c151d499150c78c08bb5821413b
+
+GH-1186 uses the #517 tracker exception.
+
+## 1. Goal & non-goals
+
+Qualify native Windows display identity, bounds, work area, scale and effective
+application appearance for the existing desktop snapshot mirror. A selected application
+must receive its first qualified snapshot before its accepted window Subscribe permits
+facade Ready. Later observations and a recovered primary role must use the same shared
+snapshot, writer and generation fences. Synchronous screen/theme reads must be local.
+The executable fixture in this change supplies native feasibility and contract
+evidence; it does not activate the production Windows facade.
+
+This is a Windows-specific amendment proposal to the canonical GH481 contract, not a
+replacement desktop specification. Shared rules below are references to the existing
+owner decisions, not new authority. The [bounded S1
+decision](https://github.com/gyldlab/keld/issues/481#issuecomment-6556306946) defines
+the shared snapshot and pending-subscription behavior. Its [selection
+follow-up](https://github.com/gyldlab/keld/issues/481#issuecomment-6557264649) approves
+only a macOS development path. Windows selection, identity interpretation, projection
+and post-Init admission still require owner approval. Status remains draft until those
+exact decisions receive review.
+
+Explicit non-goals:
+
+- No second desktop mirror, RPC per getter, new transport channel or new Ready/security rule.
+- No concurrent edit to the W2 lead's native loop, Core coordinator, Host lifecycle or release paths.
+- No change to global display, DPI, text-size, theme or accessibility settings for testing.
+- No claim of mixed-DPI multi-monitor layout, forced-colors conversion, live display/theme notification delivery, stable cross-reboot IDs or Electron display-ID equality.
+- No main merge, auto-merge, capability enablement, renderer source carrier or managed BrowserWindow integration.
+
+## 2. Spec refs
+
+| Authority | Governing contract |
+| --- | --- |
+| [Architecture overview](../architecture/01-overview.md), [IPC](../architecture/02-ipc.md), [security](../architecture/03-security.md) | Existing process ownership, authenticated channels, default-deny admission and bounded messages. |
+| [Electron compatibility](../architecture/04-electron-compat.md), [native webview](../architecture/05-webview-and-native.md) | Compatibility requires measured native behavior and one native owner. |
+| [GH531 window registry](gh531-window-registry-close-state-machine.md) | One window subscription, ordered writer, current role/generation and survivor replay. |
+| [GH1188 Windows adapter](gh1188-windows-window-adapter.md) | Lead-owned real Windows Init and lifecycle. This proposal does not supersede its prerequisites. |
+| [GH481 S1 approval](https://github.com/gyldlab/keld/issues/481#issuecomment-6556306946) | Tag 7 complete optional desktop snapshot, bounded cache, pending Subscribe, typed unavailable, fixed deadlines. |
+| [GH481 follow-up](https://github.com/gyldlab/keld/issues/481#issuecomment-6557264649) | At most one preceding desktop event on the existing Init deadline; macOS-only development selection. |
+| [GH446 Ready approval](https://github.com/gyldlab/keld/issues/446#issuecomment-6371650353) | Facade Ready requires raw Ready, applied replay and accepted correlated Subscribe. |
+
+Inspected source bases are main `df99602ef10abd2cd6f3b5c633ba6d1cffee97bc`, immutable S1 `e09b520eaee1e4bd69bd0bde2137ec52f0fed18a`, and tested W2 PR1403 `fe9a4ab8d69823c8ead58281ab1715a811a75835`. Earlier PR1397/PR1400 applicability checks are historical. Current-head equivalence is recorded below and never implies complete integration or compilation.
+
+S1 exists in the Mac composition and is absent from current main and PR1397. The exact
+eleven shared fixture inputs are pinned by Git blob in
+`tools/windows_desktop_facts/shared-pin.json:1`. They are exported
+without edits for testing, not committed as a second implementation. The shared owner
+must publish a portable dependency. Do not cherry-pick the 50-file S1 composition
+wholesale.
+
+## 3. Acceptance criteria
+
+AC-1 through AC-8 correspond to historical feasibility cells F1 through F8.
+AC-9 through AC-13 correspond to production gates P1 through P5. This draft
+cannot authorize those gates. A test plan is not a result. Executed counts,
+failures, and hashes stay in the evidence report and PR.
+
+### AC-1: Capture complete native facts (F1)
+- **Given:** Ramani's unchanged desktop and an isolated native probe.
+- **When:** Run the probe in the exact per-monitor-v2 process awareness context.
+- **Then:** Return the actual DisplayConfig target set, physical monitor/work rectangles, and effective DPI.
+  Report high contrast and application/system theme. Retain every native failure as unavailable.
+  The probe owns no window or persistent native handle.
+- **Negative control:**
+  - **Single fault:** Omit the complete DisplayConfig target set from a native sample.
+  - **At-risk precondition:** The owned probe captures a valid sample from the unchanged Windows desktop.
+  - **Expected RED:** The complete-facts assertion rejects the incomplete sample.
+
+### AC-2: Qualify the single-primary projection (F2)
+- **Given:** One primary display at physical origin and no forced colors.
+- **When:** Combine the actual WinRT text-scale observation with native DPI.
+- **Then:** Return enclosing logical rectangles, positive effective scale, and the system application dark/light choice.
+  The independent physical mode/SPI and exact Electron oracle agree on current geometry and theme.
+- **Negative control:**
+  - **Single fault:** Use physical geometry directly as logical geometry.
+  - **At-risk precondition:** The independently measured scale is not one.
+  - **Expected RED:** The independently observed geometry differs from the projected geometry.
+
+### AC-3: Retain native refusals (F3)
+- **Given:** An invalid monitor, invalid DPI enum, or malformed high-contrast query size.
+- **When:** Call the same native wrappers as the valid probe. Also check an unaware process at non-unit DPI.
+- **Then:** Each native API failure exits nonzero and emits no sample. Physical-unit validation refuses the unaware process.
+  Do not fabricate an HRESULT or change global settings.
+- **Negative control:**
+  - **Single fault:** Convert the actual invalid-monitor failure to a default sample.
+  - **At-risk precondition:** The normal monitor wrapper receives the isolated invalid monitor control.
+  - **Expected RED:** The process exits successfully or emits a sample where the control requires a refusal.
+
+### AC-4: Retain bounded Host-session display IDs (F4)
+- **Given:** The deterministic control supplies distinct complete native target sets.
+- **When:** Reorder or disconnect targets, recover a Bun role, and attempt a 33rd distinct lifetime identity.
+- **Then:** Known retained targets map to their original nonzero u32 IDs. A different set maps differently.
+  Refuse the 33rd identity without eviction or partial allocation.
+  The raw live target tuple is a separate native measurement, not this synthetic proof.
+- **Negative control:**
+  - **Single fault:** Return one constant ID for every distinct target set.
+  - **At-risk precondition:** One synthetic Host session observes two different complete target sets.
+  - **Expected RED:** The distinct-target assertion observes equal IDs.
+
+### AC-5: Apply the first snapshot before accepting Subscribe (F5)
+- **Given:** A real S1 LifecycleLink/WorkerLink on a Windows named pipe with a scripted test Host.
+- **When:** Send a valid Subscribe before the first sample. The native-selected test starts its sampler only after it proves the pending state.
+- **Then:** Subscribe remains pending until the client applies desktop replay before the correlated Subscribed reply permits resolution.
+  The scripted Host does not establish Windows Core admission.
+- **Negative control:**
+  - **Single fault:** Accept Subscribe before the first sample.
+  - **At-risk precondition:** A valid request is pending, and the sampler has not run.
+  - **Expected RED:** The pending-state or replay-before-Subscribe assertion fails.
+
+### AC-6: Apply ordered invalidation and keep reads local (F6)
+- **Given:** The exact shared source has an accepted subscription on the real client pipe.
+- **When:** Deliver newer complete snapshots or invalidation, an equal epoch with equal facts, and contradictory or regressing epochs.
+- **Then:** Apply valid events in order. Equal epoch and equal facts are idempotent.
+  Reject contradictory or regressing epochs. Local reads add no Host CALL frames.
+- **Negative control:**
+  - **Single fault:** Accept an equal epoch with contradictory facts.
+  - **At-risk precondition:** A source with an existing snapshot observes different facts at the same epoch.
+  - **Expected RED:** The source accepts the contradictory update instead of rejecting it.
+
+### AC-7: Replay the latest snapshot to a new primary (F7)
+- **Given:** A retired client mirror and a fresh primary link with survivor/latest replay.
+- **When:** Send the replay to the new primary.
+- **Then:** The fresh role sees the latest desktop. The retired source refuses further application.
+  The real Core stale-generation completion fence remains in AC-10 and AC-12.
+- **Negative control:**
+  - **Single fault:** Replay an earlier snapshot to the fresh role.
+  - **At-risk precondition:** The original role applied a newer snapshot before retirement.
+  - **Expected RED:** The fresh-role latest-snapshot assertion fails.
+
+### AC-8: Keep the existing Subscribe timeout (F8)
+- **Given:** The first desktop observation never completes.
+- **When:** Let the original 5,000-ms Subscribe caller deadline expire.
+- **Then:** The actual client rejects Subscribe and retains that rejected state through retirement.
+  The test checks the 5,000-ms setting separately from elapsed time
+  (`tools/windows_desktop_facts/subscribe_contract.test.ts:159-169`).
+  The elapsed window is 4,900 ms inclusive to 7,000 ms exclusive.
+  The test does not establish the 15-second Core watchdog.
+- **Negative control:**
+  - **Single fault:** Shorten the configured Subscribe caller timeout.
+  - **At-risk precondition:** The fixture imports the actual shared caller timeout before sending Subscribe.
+  - **Expected RED:** The configuration assertion rejects a timeout other than 5,000 ms.
+
+### AC-9: Bind first capture to approved Windows Init (P1)
+- **Given:** The owner approves the Windows selector and applies the first-Init seam.
+- **When:** Run genuine first Tao Init for selected and unselected starts, including a selected native failure.
+- **Then:** For the selected start, collect one native sample. Emit DesktopObserved before HostInitialized.
+  The unselected path performs no capture. Native failure takes the shared unavailable path.
+- **Negative control:**
+  - **Single fault:** Run the capture for an unselected start.
+  - **At-risk precondition:** The actual Windows Host has no selected desktop scope.
+  - **Expected RED:** The observed native capture count is not zero.
+
+### AC-10: Keep real Core Subscribe pending until atomic replay (P2)
+- **Given:** The current authenticated primary uses the portable S1 router/coordinator composition.
+- **When:** Send Subscribe before the first sample and complete the sample, or refuse it.
+- **Then:** Retain at most one pending correlation and no subscriber or replay while pending.
+  On completion the existing writer emits desktop, survivor windows, then correlated Subscribed in one batch.
+  Refusal returns KELD-CORE-049 with zero replay.
+- **Negative control:**
+  - **Single fault:** Write correlated Subscribed before its desktop replay.
+  - **At-risk precondition:** The authenticated primary has one pending correlation when the desktop sample completes.
+  - **Expected RED:** The real Core replay sequence is incorrect.
+
+### AC-11: Refresh without replaying Ready (P3)
+- **Given:** Init is accepted and the owners have approved a later native refresh path.
+- **When:** Deliver a genuine complete desktop refresh or invalidation to the existing router.
+- **Then:** Advance or invalidate the snapshot without republishing Ready or resetting its epoch or deadlines.
+  The current S1 coordinator rejects this path until the reviewed amendment is present.
+- **Negative control:**
+  - **Single fault:** Republish Ready when a later refresh arrives.
+  - **At-risk precondition:** A real subsequent refresh arrives after the first Ready.
+  - **Expected RED:** The Ready publication count is greater than one.
+
+### AC-12: Preserve the watchdog and current role (P4)
+- **Given:** An actual Windows Core coordinator has an Init watchdog and a role can retire.
+- **When:** Deliver duplicate or late desktop observations, including an observation after retirement.
+- **Then:** Do not extend the 15-second Init watchdog, reauthorize the stale role, or publish Ready.
+  The integrated owner tests duplicate correlations and late native completion.
+- **Negative control:**
+  - **Single fault:** Rearm the Init watchdog on a duplicate desktop observation.
+  - **At-risk precondition:** A duplicate arrives while the original watchdog is active.
+  - **Expected RED:** The measured watchdog no longer expires at its original deadline.
+
+### AC-13: Keep facade reads and consumers windowless (P5)
+- **Given:** The production facade has recovered from a selected desktop replay.
+- **When:** Read screen and theme. Deliver a desktop event to both actual window-only consumers.
+- **Then:** The getters read local state without a Host CALL. Neither window-only consumer dereferences a window for a desktop event.
+  Use the S1 consumer corrections and the reviewed Windows facade selection.
+- **Negative control:**
+  - **Single fault:** Treat the desktop event as a window event in one consumer.
+  - **At-risk precondition:** The integrated consumer receives a valid desktop event with no window.
+    The other consumer retains its original behavior.
+  - **Expected RED:** The affected consumer fails the windowless event assertion.
+
+## 4. Design
+
+### Ownership, trust and reuse
+
+The Host/UI owner obtains native facts. Core owns the admitted primary role, latest desktop epoch/snapshot, window registry and one ordered writer. Bun owns the existing S1 WindowSource view. Native IDs are references to observations, not identities for authorization. A test Host may exercise the real client but cannot prove Core's role admission.
+
+| Option | Decision and unmet requirement |
+| --- | --- |
+| Reuse S1 WindowSource, codec, LifecycleLink and WorkerLink | Selected. These already define snapshot validation, local reads, ordering and retirement. Exact original bytes are required by the fixture. |
+| Copy S1 into a new W4 mirror or add screen/theme getter calls | Rejected. This would introduce another state owner or change the synchronous local-read contract. |
+| Import the complete Mac composition | Rejected. It would overwrite unrelated Host, Ready, renderer and lifecycle work owned by other agents. |
+| Use HMONITOR, GDI name, array index or a constant singleton ID | Rejected. None proves identity across a reordered/recovered observation. |
+| Truncate/hash the native identity to u32 without history | Rejected. It cannot refuse collisions with disconnected identities. A keyed hash with historical full keys has more machinery than the bounded map. |
+| Use default DPI 1, zero rectangles, registry text-scale absence or default light mode on API failure | Rejected. These would manufacture facts from unavailable observations. |
+| Independent per-monitor division for arbitrary mixed-DPI layouts | Deferred. Chromium's logical arrangement must be qualified before claiming multi-display parity. |
+
+There is no production compatibility fallback. Existing unselected Windows behavior remains default-deny. The fixture has no performance claim and never runs in the shipping process.
+
+### Native acquisition and units
+
+The isolated Rust executable is a standalone workspace under
+`tools/windows_desktop_facts/native`. It uses the repository's existing dependency
+versions without changing root manifests or lockfiles. It calls Windows APIs through
+documented unsafe boundaries, checks their results and bounds topology races. The raw
+record identifies the process, OS build, requested/effective DPI context, API inputs,
+source identity and cleanup.
+
+1. Select and verify the exact per-monitor-v2 DPI awareness context. No per-monitor-v1 fallback is accepted. Awareness is process-local; no global display preference changes.
+2. Enumerate monitor rectangles and work areas. Match complete active DisplayConfig source/target paths, retaining clone targets and both signed/unsigned adapter LUID words. A LUID is Windows' locally unique adapter identifier; it is not a permanent hardware serial.
+3. Read physical display-mode dimensions independently with EnumDisplaySettingsW and the primary work area through SystemParametersInfoW. These cross-check unit assumptions and the monitor query.
+4. Read effective monitor DPI (dots per inch) and preserve its source. Device scale is DPI / 96.
+5. Read actual WinRT UISettings.TextScaleFactor in Windows PowerShell 5.1. Registry absence is not substituted for this native value.
+6. Read application and system theme registry results, high-contrast state and system colors. A registry failure remains unavailable. The qualified effective-dark projection uses application appearance only when forced colors are absent.
+
+The current adapter admits one primary logical display whose physical origin is (0,0).
+It refuses mixed-display layouts and forced colors while retaining their raw evidence.
+For qualified input, effective scale is device scale × native text scale. A DIP is a
+device-independent pixel. Logical rectangle edges are floor(left / scale), floor(top /
+scale), ceil(right / scale), ceil(bottom / scale); width/height are differences of
+those enclosing edges. The conversion is tested against the actual oracle and
+negative/fractional deterministic cases.
+
+The conservative single-primary proposal requires the physical work area to remain within its monitor before identity allocation. GH481 must approve or amend this bounded qualification rule; it is not asserted as a universal Windows guarantee.
+
+Native failure, malformed identity, missing/contradicted appearance, nonphysical coordinates, invalid scale, impossible rectangle or unsupported projection produces unavailable. There is no synthetic desktop fallback.
+
+### Proposed Host-session display IDs
+
+The map key is the explicit lexicographically sorted set of serialized target tuples:
+
+`[adapterLuid.highPart, adapterLuid.lowPart, targetId, completeTargetDevicePath.toLowerCase()]`
+
+Each high word is a signed 32-bit integer; low word and target ID are unsigned 32-bit integers. There are 1–32 unique target tuples per logical identity. The full path is retained, not truncated to fit the u32 output. Missing, duplicated or overlong native paths are refused.
+
+The bounded map retains at most 32 distinct identities for one Host session. After all
+input/rectangle validation succeeds, a new complete identity gets the next nonzero u32.
+Existing keys keep their IDs across removal, enumeration reorder and Bun-role recovery.
+No eviction or reuse is permitted. The 33rd distinct identity yields unavailable
+without changing the map; a later known identity can still resolve. A Host restart may
+start a new map. The map stores only native-key/opaque-ID associations; Core and
+WindowSource remain the only desktop snapshot owners.
+
+On a single-display machine, live ID 1 is an expected allocation result, not sufficient evidence by itself. Distinct-target and history controls must detect a constant-ID implementation. Case normalization, clone-group meaning and the 32-lifetime bound are explicit review decisions.
+
+### Existing types, channel and ordering
+
+Reuse the existing S1 data:
+
+```rust
+DesktopSnapshot { epoch: u64, snapshot: Option<DesktopFacts> }
+```
+
+The existing nonzero u64 epoch is checked and cannot wrap. Snapshot absence invalidates the desktop. Retain tag 7, at most 32 active displays, unique nonzero u32 display IDs, exactly one primary, representable positive rectangles, finite positive scales and a complete event no larger than 32 KiB. Equal epoch/equal facts is idempotent; regression or equal-epoch contradiction is a protocol failure.
+
+No channel, frame version, manifest capability, OS grant, public callback or permission
+rule is added. Production uses the same authenticated current-primary window
+subscription and writer. The caller deadline remains 5,000 ms and the native Init
+watchdog remains 15 seconds. Pending is not subscribed. Role retirement removes pending
+state and must make late capture inert in Core. Correlation counters restart per
+WorkerLink; correlation matching alone cannot distinguish an old completion sent to a
+successor link. The fixture does not claim that Core fence.
+
+The first selected replay is one existing-writer batch: desktop snapshot, all surviving windows, then the correlated Subscribed acknowledgement. Facade Ready remains the already-approved conjunction of raw Ready, replay application and accepted Subscribe.
+
+### Runtime seam and post-Init gap
+
+The unapplied patch `tools/windows_desktop_facts/integration.patch:1` proposes
+only a Host-supplied `Option<Box<dyn FnOnce() -> Option<crate::AppDesktopFacts>>>` at
+the existing W2 native entry. Outer None means unselected. A selected capture returning
+None means native unavailable. The capture runs once on genuine first Init. After
+capture completes, it records the timestamp before sending DesktopObserved and then
+HostInitialized with that recorded time. Time before capture would backdate slow work;
+time after the first enqueue could make timely work late. No app-supplied environment
+toggle selects it.
+
+This is not a standalone compiling patch. Its prerequisite definitions and caller changes are enumerated in [integration-notes.md](../../tools/windows_desktop_facts/integration-notes.md). The lead applies it only after exact-hunk agreement and approval. It must compose with the lead's current release/lifecycle changes.
+
+The exact S1 router accepts updates, but its coordinator rejects DesktopObserved after
+Init or a previous desktop observation. Its native producer emits only at Init.
+Production refresh therefore needs an owner-reviewed distinction between the unique
+pre-Init requirement and later ordinary selected observations. Later updates must not
+rearm the watchdog, reset epochs or republish Ready. This fixture does not install a
+notification observer or claim delivery of global changes.
+
+### Migration unit and platforms
+
+The portable dependency comprises the existing desktop types/reexports, wire codec and
+error code, router/pending state, ordered transport application, WindowSource and both
+window-only consumer guards. Selection must be captured once by the Host and carried by
+the canonical preload; native capture, Core requirement and facade selection must
+agree. W4 does not fabricate Mac launch facts or widen selectors by OS string.
+
+The shared owner retains the permanent compatibility facade and removes any temporary composition patch after a reviewed integrated commit. Native probe/fixture stays test-only. Mac and Linux behavior is unchanged by this PR; they are not exercised as production targets here.
+
+## 5. Boundaries
+
+Implement the authorized executable proposal only in:
+
+- `docs/specs/gh1186-windows-desktop-facts.md`.
+- `docs/engineering/keld-error-codes.md`, only the exact already approved S1 `KELD-CORE-049` entry, under the [narrow catalog-key claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646655855). Its original macOS S1 classification and error meaning are unchanged; registration is not Windows activation.
+- `llms-full.txt`, regenerated from that catalog entry with the current repository generator under the [generated-corpus claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646939854). The only generated delta is the same seven-line entry; `llms.txt` is unchanged.
+- `tools/windows_desktop_facts/`: standalone native probe, native-to-existing-schema adapter, real-client test Host/roles, immutable shared-input manifest/export helper, receipts/report, and the unapplied integration patch.
+- Owned session evidence under the common Git closeout directory.
+
+Do not edit the lead's worktree or product `crates/keld-wv/src/webview2/mod.rs`, `crates/keld-core/src/app_session.rs`, Host lifecycle/main/release paths, root Cargo manifests/lockfile, shared mirror/transport, generated public contracts or BrowserWindow implementation. No product file imports the fixture. Read-only exact-source inspection and patch applicability checks are allowed.
+
+## 6. Tasks
+
+### T-1: Deliver the feasibility draft
+- **Blocked by:** none
+- Deliver the isolated native probe, shared-client tests, and failure-first controls for AC-1 through AC-8.
+- Record independent native review and measured evidence. Keep the proposal draft and open.
+
+### T-2: Publish the portable shared dependency
+- **Blocked by:** T-1
+- Shared owners review the exact Windows identity, units, appearance, selection, and post-Init decisions (Q-1 through Q-4).
+- Publish the minimal portable S1 dependency. Record the GH-481 and GH-446 approvals and the immutable source (Q-5).
+
+### T-3: Compose and qualify the first-Init seam
+- **Blocked by:** T-2
+- The W2 and Core owners compose the reviewed first-Init seam and the Windows router, coordinator, and consumer gates (Q-6).
+- Prove AC-9, AC-10, AC-12, and AC-13 on the current approved baseline. Preserve the W2 release semantics.
+
+### T-4: Qualify later native observations
+- **Blocked by:** T-3
+- The shared and native owners implement and qualify the approved refresh and invalidation source.
+- Prove AC-11 using actual observations without changing global settings.
+- Qualify mixed-DPI layout and forced-colors behavior before widening the supported cases.
+
+T-2 through T-4 are dependencies. The W4 agent cannot use this draft to implement unapproved shared semantics.
+
+## 7. Test plan & evidence
+
+| Criteria | Executable / method | Required control |
+| --- | --- | --- |
+| AC-1, AC-3 (F1/F3) | Standalone Rust probe `--mode pmv2`, `--mode unaware`, `--control invalid-monitor`, `--control failed-dpi`, `--control high-contrast-size`. | Actual invalid Windows API inputs must exit nonzero and omit sample. Wrong process units must be distinguishable. |
+| AC-2 (F2) | `text_scale.ps1`, `native_adapter.ts`, a fresh independently pinned Electron oracle run. | Physical-as-logical geometry is rejected at non-unit scale; query failures never become defaults. |
+| AC-4, AC-6 (F4/F6) | `native_adapter.test.ts` and original S1 `window-desktop-source.test.ts`. | Distinct identity, changed history, 33rd lifetime identity, invalid units/theme, stale/equal contradictory epoch and retired-source mutation. |
+| AC-5, AC-7, AC-8 (F5/F7/F8) | `subscribe_contract.test.ts` with real S1 LifecycleLink/WorkerLink on Windows pipes. Native case gated by `W4_RUN_NATIVE=1`. | Early acceptance, missing replay, unavailable, retired-source refusal, latest-role replay, deadline, semantic source mutations. |
+| AC-9 through AC-13 (P1–P5) | Exact owner-integrated Core/native/facade tests. | Authenticated early Subscribe, unselected Windows, duplicate pre-Init observations, post-expiry capture, same-correlation duplicate, windowless consumers and generation fences. Not replaced by the scripted Host. |
+
+All synthetic records are labelled. Native receipts retain current observations; historical machine dimensions are never expected constants. Native runs are serialized through the GH1188 queue, with bounded owned processes, a private oracle profile, before/after census and cleanup release. Code and non-GUI tests may run in parallel. The fixture never kills another agent's process.
+
+The original shared files are hash-verified before testing. Semantic mutants use isolated owned copies and must fail assertions/protocol expectations, not fail to compile or select a missing test. Original shared hashes are checked afterward. A source/readback failure is not counted as a contract falsifier.
+
+Record exact source HEAD, tool versions, command, exit status, test count, logs, fixture/oracle hashes and cleanup. Production-wide format/Clippy/test gates are reported separately from the isolated probe. Unrun or failed gates remain visible.
+
+### E-1: Historical W2 source-blob comparison
+- **Run:** Compare the WebView2 implementation blob at the tested W2 input and the later W2 head.
+- **n:** 1 implementation blob.
+- **Environment:** W2 source comparison on 2026-11-05 11:36:57Z. W2 head `f7b5848556154aa1c356a214270e342369267c0e` matched the tested input
+  `fe9a4ab8d69823c8ead58281ab1715a811a75835` at blob `ec493b0bc16250a19dd4cc0d8615d7870a364748`.
+- **Limits:** The draft v3 helper results carry only for that unchanged source. No complete integration or compilation is established.
+  Portable composition and production gate approval remain pending.
+
+## 8. Review gates triggered
+
+- **Unsafe:** direct Windows FFI in the standalone probe needs an independent API, lifetime and cleanup review. Product import of this code would require a new review of its UI-thread/observer lifetime.
+- **Public API:** proposed Windows interpretation of existing display ID, logical units, effective appearance and unsupported cases needs GH481 review. This PR exports no production API.
+- **Permission model:** no change. Existing authenticated role/default-deny behavior is retained; the fixture cannot approve Windows activation.
+- **Dependency addition:** standalone fixture manifest/lock only, reusing existing pinned versions; independent review must confirm no root dependency or shipping closure change.
+- **Wire protocol:** no new schema invented; use exact S1 tag 7/049. Porting that unlanded dependency into Windows requires the shared owner gate and exact codec/conformance tests.
+
+Independent fixture review cannot substitute for the named shared owners' approval of P1–P5.
+
+## 9. Perf impact
+
+None on production: this PR is unimported feasibility code and documentation. Local reads are checked by counting Host CALL frames, not by claiming an unmeasured speedup. Native probe duration is evidence about the test run only. Production sampling cadence/notification coalescing needs measurement in the integrated owner work; no refresh budget is approved here.
+
+## 10. Open questions, blockers & unknowns
+
+### Q-1: Approve the display identity rules
+GH-481: approve or amend the full target-set identity, case normalization, clone grouping, and 32 retained lifetime IDs.
+Confirm the one-display and non-forced qualification boundary.
+
+### Q-2: Approve the display projection
+GH-481: approve effective scale, text scale, and enclosing logical geometry for Windows.
+Define mixed-DPI layout and forced-colors conversion before widening support.
+
+### Q-3: Approve one Windows selector
+GH-446 and GH-1188: approve one immutable Host-owned selection for native capture, pending Subscribe, and facade Ready.
+Specify its canonical carrier without app-controlled environment selection.
+
+### Q-4: Approve post-Init refresh
+GH-481 and GH-446: approve the separate refresh and invalidation admission path.
+Preserve Ready, the watchdog, epochs, and role retirement.
+
+### Q-5: Publish the portable S1 source
+The shared owner publishes the portable S1 subset and both window-only consumer fixes at one immutable public review head.
+The Mac-local object is a test dependency, not a consumable merged baseline.
+
+### Q-6: Qualify the integration
+The W2 lead applies the first-Init patch after the preceding decisions and qualification of the current release baseline.
+Run the actual Core and native tests for AC-9, AC-10, AC-12, and AC-13 in T-3.
+Qualify post-Init refresh for AC-11 in T-4 after T-3.
