@@ -31,7 +31,9 @@ mod rejected_registration_deadline;
 pub(super) mod retained_ack;
 
 mod active_generation_shutdown;
+mod fatal_cleanup_custody;
 mod guarded_primary_shutdown;
+mod host_guardian_failed_custody;
 mod worker_outcome;
 
 pub(super) mod bootstrap_shutdown_race;
@@ -66,4 +68,5 @@ mod runtime_race_validation {
 }
 
 mod test_support;
+pub(super) use self::test_support::verified_real_bun;
 use self::test_support::{assert_gone, liveness_pipe, long_running_command};
