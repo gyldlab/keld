@@ -106,7 +106,10 @@ check_results() {
     require_routed_result "CodeQL javascript-typescript analysis and upload" "${20}" "${23}" || return 1
     require_routed_result "CodeQL actions analysis and upload" "${21}" "${24}" || return 1
     require_success "dependency review" "${25}" || return 1
-    require_routed_result "workspace path and process contracts" "${26}" "${27}" || return 1
+    require_routed_result "Windows workspace path and process contracts" "${26}" "${27}" || return 1
+    if [[ "${27}" == true ]]; then
+        require_success "Ubuntu workspace contracts in hygiene" "$9" || return 1
+    fi
     require_push_codeql "${28}" "${22}" "${23}" "${24}" || return 1
     require_check_os "${11}" "${29}" "${30}" || return 1
     # Doctests are a Rust lane (#632): selected only within a Rust selection.
@@ -402,11 +405,18 @@ codeql_self_test() {
 workspace_self_test() {
     local -a prefix=("${docs_only_prefix[@]}" skipped skipped skipped false false false success)
     expect_pass "unselected workspace contracts skip" "${prefix[@]}" skipped false
+    expect_fail "workspace selection cannot omit Ubuntu hygiene" "${prefix[@]}" success true
+    prefix[15]=true  # Select the hygiene job for the Ubuntu workspace suite.
+    local result
+    for result in skipped failure cancelled missing ''; do
+        prefix[8]="$result"
+        expect_fail "Ubuntu workspace contracts require hygiene success, got '$result'" "${prefix[@]}" success true
+    done
+    prefix[8]=success
     expect_pass "selected workspace contracts succeed" "${prefix[@]}" success true
-    # Negative controls for the two rows above.
+    # The dedicated Windows job must also agree with its route.
     expect_fail "selected workspace contracts cannot be skipped" "${prefix[@]}" skipped true
     expect_fail "unselected workspace contracts must not run" "${prefix[@]}" success false
-    local result
     for result in failure cancelled missing ''; do
         expect_fail "selected workspace contracts '$result' is not evidence" "${prefix[@]}" "$result" true
     done
