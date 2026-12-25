@@ -3,8 +3,9 @@
  *
  * A test-owned authenticated app-link Host captures the actual Window Create
  * request bytes. These tests prove only that the current BrowserWindow facade
- * sends geometry and no preload/argv admission frame. They do NOT run WKWebView,
- * observe first-inline execution, admit a preload path, or inspect renderer argv.
+ * asks the Host to admit the exact path and ordered arguments in that one
+ * request. They do NOT run WKWebView, observe first-inline execution, admit a
+ * preload path, or inspect renderer argv.
  * All three compatibility cells remain expected-fail under GH-484.
  */
 import { describe, expect, test } from "bun:test";
@@ -15,6 +16,7 @@ import { join } from "node:path";
 import { freshWin32AppLinkPipe } from "../../kipc/test/app-link-host.ts";
 import {
   APP_LINK_IO_DEADLINE_MS,
+  COMPAT_CONTROL_CHANNEL,
   DrainSignal,
   FrameKind,
   FrameReader,
@@ -34,9 +36,26 @@ import type { BrowserWindowOptions } from "./index.ts";
 const TOKEN_HEX = "72".repeat(32);
 const TOKEN = new Uint8Array(32).fill(0x72);
 const WINDOW = { id: 7, incarnation: 300n } as const;
-const CREATE_GEOMETRY_GOLDEN = Uint8Array.from([
-  0x00, 0x80, 0x05, 0xe0, 0x03, 0x01, 0x05, 0x01, 0x08,
-]);
+// Geometry bytes match the Rust-owned request-create-positioned golden in
+// crates/keld-ipc/tests/fixtures/window-v0.tsv; tag 6 is CreateWithPreload.
+const CREATE_WITH_PRELOAD_GEOMETRY = [
+  0x06, 0x80, 0x05, 0xe0, 0x03, 0x01, 0x05, 0x01, 0x08,
+];
+
+// Built here, not by the facade's own encoder, so a codec fault cannot agree
+// with itself.
+function admissionBytes(preload: string, args: readonly string[]): Uint8Array {
+  const text = (value: string) => {
+    const bytes = new TextEncoder().encode(value);
+    return [...encodeVarint(bytes.byteLength), ...bytes];
+  };
+  return Uint8Array.from([
+    ...CREATE_WITH_PRELOAD_GEOMETRY,
+    ...text(preload),
+    ...encodeVarint(args.length),
+    ...args.flatMap(text),
+  ]);
+}
 
 function reportSecondaryCleanupFailure(): void {
   try {
@@ -171,14 +190,26 @@ async function captureCreateRequest(
       Uint8Array.of(1),
     );
 
+    // The facade enrolls its renderer channel before any native window exists.
+    const compat = await next();
+    expect(compat.header.kind).toBe(FrameKind.Call);
+    expect(compat.header.channel).toBe(LIFECYCLE_CHANNEL);
+    expect(Array.from(compat.payload)).toEqual([
+      1,
+      ...encodeVarint(COMPAT_CONTROL_CHANNEL),
+    ]);
+    await writer.writeFrame(
+      FrameKind.Reply,
+      0,
+      LIFECYCLE_CHANNEL,
+      compat.header.corr,
+      Uint8Array.of(1),
+    );
+
     const create = await next();
     expect(create.header.kind).toBe(FrameKind.Call);
     expect(create.header.channel).toBe(WINDOW_CHANNEL);
     const requestBytes = new Uint8Array(create.payload);
-
-    // Independent Rust-owned golden: request-create-positioned in
-    // crates/keld-ipc/tests/fixtures/window-v0.tsv.
-    expect(requestBytes).toEqual(CREATE_GEOMETRY_GOLDEN);
 
     const state = {
       bounds: { x: -3, y: 4, width: 640, height: 480 },
@@ -223,11 +254,12 @@ async function captureCreateRequest(
 
     await withIoDeadline(closed, APP_LINK_IO_DEADLINE_MS);
     // Count bytes independently: a reader failure can discard unread input.
-    // Exactly the Hello, Subscribe and Create frames must have arrived.
+    // Exactly the Hello, both Subscribe and the Create frames must have arrived.
     expect(receivedBytes).toBe(
-      3 * HEADER_LEN +
+      4 * HEADER_LEN +
         hello.payload.byteLength +
         subscribe.payload.byteLength +
+        compat.payload.byteLength +
         create.payload.byteLength,
     );
     expect(reader.bufferedBytes()).toBe(0);
@@ -255,7 +287,7 @@ async function captureCreateRequest(
 }
 
 describe("GH-567 pending renderer preload conformance", () => {
-  test("renderer.preload.before-first-inline facade sends no preload admission frame", async () => {
+  test("renderer.preload.before-first-inline facade requests preload admission in Create only", async () => {
     await withPreloadFixture(async (preload) => {
       const request = await captureCreateRequest({
         width: 640,
@@ -264,11 +296,11 @@ describe("GH-567 pending renderer preload conformance", () => {
         y: 4,
         webPreferences: { contextIsolation: true, preload },
       });
-      expect(request).toEqual(CREATE_GEOMETRY_GOLDEN);
+      expect(request).toEqual(admissionBytes(preload, []));
     });
   }, 30_000);
 
-  test("renderer.preload.absolute-file-path facade does not forward the absolute path", async () => {
+  test("renderer.preload.absolute-file-path facade requests admission of the exact absolute path", async () => {
     await withPreloadFixture(async (preload) => {
       const request = await captureCreateRequest({
         width: 640,
@@ -277,21 +309,25 @@ describe("GH-567 pending renderer preload conformance", () => {
         y: 4,
         webPreferences: { contextIsolation: true, preload },
       });
-      expect(request).toEqual(CREATE_GEOMETRY_GOLDEN);
+      expect(request).toEqual(admissionBytes(preload, []));
     });
   }, 30_000);
 
-  test("renderer.additional-arguments.argv facade does not forward ordered arguments", async () => {
-    const request = await captureCreateRequest({
-      width: 640,
-      height: 480,
-      x: -3,
-      y: 4,
-      webPreferences: {
-        contextIsolation: true,
-        additionalArguments: ["--gh567=first", "second arg with spaces"],
-      },
+  test("renderer.additional-arguments.argv facade requests admission of the ordered arguments", async () => {
+    await withPreloadFixture(async (preload) => {
+      const additionalArguments = ["--gh567=first", "second arg with spaces"];
+      const request = await captureCreateRequest({
+        width: 640,
+        height: 480,
+        x: -3,
+        y: 4,
+        webPreferences: {
+          contextIsolation: true,
+          preload,
+          additionalArguments,
+        },
+      });
+      expect(request).toEqual(admissionBytes(preload, additionalArguments));
     });
-    expect(request).toEqual(CREATE_GEOMETRY_GOLDEN);
   }, 30_000);
 });

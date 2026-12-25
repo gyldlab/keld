@@ -368,7 +368,7 @@ pub const IPC_V1: Registration = Registration {
 };
 
 /// GH-567 initial F07 renderer/preload conformance baseline. Pending macOS cells
-/// observe a geometry-only Create request, not native renderer preload or argv.
+/// observe the Create admission request, not native renderer preload or argv.
 pub const RENDERER_PRELOAD_V1: Registration = Registration {
     corpus_id: "electron-renderer-preload-v1",
     fixture_dir: "fixtures/renderer-preload-corpus",
