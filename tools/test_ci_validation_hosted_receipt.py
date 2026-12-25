@@ -63,7 +63,7 @@ class HostedFormatTests(unittest.TestCase):
             self.assertIsNone(hosted.retain_junit(raw, {}))
 
     def test_ipc_dependency_observation_is_scoped(self):
-        with mock.patch("ci_validation_local_reuse.dependency_key", return_value="a"*64) as key:
+        with mock.patch.object(hosted, "dependency_key", return_value="a"*64) as key:
             for package, platform in (("keld-host", "macos-latest"), ("keld-ipc", "windows-latest")):
                 self.assertIsNone(hosted.ipc_dependencies(Path.cwd(), package, platform))
             key.assert_not_called()
@@ -80,7 +80,7 @@ class HostedFormatTests(unittest.TestCase):
         gui = {"binary_id": "keld-host::no_flag_macos", "status": "skipped"}
         inventory = {"selected": [active], "ignored": [ignored], "filtered": [],
                      "undiscovered_suites": [gui], "discovered_count": 2}
-        decide = hosted.planner.hosted_decision
+        decide = hosted.hosted_decision
         result = decide(record, "keld-host", inventory)
         self.assertEqual(result["fresh"], [active])
         self.assertEqual(result["ignored"], [ignored])
@@ -936,7 +936,7 @@ class HostedReceiptTests(unittest.TestCase):
                          if availability == "observed" else {})
         hosted.native.write_json(dest / "build-inputs.json", observed)
         inventory = hosted.outcomes.inventory_details((dest / "inventory.json").read_bytes())[1]
-        hosted.native.write_json(dest / "decision.json", hosted.planner.hosted_decision(record, "fixture", inventory))
+        hosted.native.write_json(dest / "decision.json", hosted.hosted_decision(record, "fixture", inventory))
         hosted.native.write_json(dest / "prepared.json", {
             "artifacts": {name: hosted.native.digest(dest / name) for name in (
                 "invocation.json", "inventory.json", "reporting.toml", "build-inputs.json", "decision.json")},
@@ -969,7 +969,7 @@ class HostedReceiptTests(unittest.TestCase):
             dest = directory / "fixture"
             inventory = hosted.outcomes.inventory_details((dest / "inventory.json").read_bytes())[1]
             inventory["selected"][0]["test_name"] = "aardvark"
-            decision = hosted.planner.hosted_decision(hosted.read(directory / "route.json"), "fixture", inventory)
+            decision = hosted.hosted_decision(hosted.read(directory / "route.json"), "fixture", inventory)
             self.assertNotEqual(decision, hosted.read(dest / "decision.json"))
             # Rebind the artifact digest so only the inventory identity check can reject it.
             (dest / "decision.json").unlink()

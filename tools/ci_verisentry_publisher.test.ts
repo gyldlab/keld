@@ -7,7 +7,7 @@ const workflow = Bun.YAML.parse(source) as Record<string, any>;
 const verify = workflow.jobs.provenance;
 const publish = workflow.jobs.publish;
 const action =
-  "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc";
+  "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e";
 const githubScript =
   "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3";
 const body = publish.steps[1].with.script as string;

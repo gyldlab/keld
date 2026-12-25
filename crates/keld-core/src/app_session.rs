@@ -2881,11 +2881,12 @@ fn run_app(
         .map_err(HostRunFailure::from);
     }
 
-    let renderer_dispatch = match start_renderer_dispatch(
-        renderer_requests_rx,
-        renderer_outcomes_tx,
-        router.handle(),
-    ) {
+    let renderer_dispatch = match router
+        .handle()
+        .install_lane_wake(renderer_requests_tx.clone())
+        .and_then(|()| {
+            start_renderer_dispatch(renderer_requests_rx, renderer_outcomes_tx, router.handle())
+        }) {
         Ok(dispatch) => dispatch,
         Err(primary) => {
             drop(renderer_requests_tx);

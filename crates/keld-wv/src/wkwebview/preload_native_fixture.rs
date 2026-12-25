@@ -19,7 +19,7 @@ use tao::event_loop::ControlFlow;
 use tao::platform::run_return::EventLoopExtRunReturn;
 use wry::WebViewExtMacOS;
 
-mod send_refusal;
+mod send_backpressure;
 
 fn failure(detail: impl Into<String>) -> WvError {
     WvError::EventLoop(format!("preload native fixture: {}", detail.into()))
@@ -110,7 +110,7 @@ pub(super) fn run(source: &Arc<AdmittedWebAppSource>, case: &str) -> Result<Valu
         "preload-origin"
             | "preload-preflight-facts"
             | "preload-postbind-burst"
-            | "preload-send-refusal-recovery"
+            | "preload-send-backpressure"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -395,7 +395,7 @@ impl<'a> PreloadFixture<'a> {
         let Some(id) = self.selected else {
             return Ok(());
         };
-        if self.case == "preload-send-refusal-recovery" && !self.release_full_receiver(id)? {
+        if self.case == "preload-send-backpressure" && !self.release_full_receiver(id)? {
             return Ok(());
         }
         self.consume_renderer_requests(id)?;
@@ -406,7 +406,7 @@ impl<'a> PreloadFixture<'a> {
             "preload-attempt-hook-denied" | "preload-attempt-hook-reentrant" => {}
             "preload-control-error" => self.advance_control(id)?,
             "preload-preflight-facts" => self.advance_preflight(id)?,
-            "preload-send-refusal-recovery" => self.advance_send_refusal(id)?,
+            "preload-send-backpressure" => self.advance_send_backpressure(id)?,
             "preload-postbind-burst"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
@@ -599,7 +599,7 @@ impl<'a> PreloadFixture<'a> {
             }
             match request.operation() {
                 RendererBridgeOperation::Preflight { .. }
-                    if self.case == "preload-send-refusal-recovery" =>
+                    if self.case == "preload-send-backpressure" =>
                 {
                     if self.accept_request_preflight(id, request)? {
                         // The original preflight occupies the single slot until
@@ -608,14 +608,9 @@ impl<'a> PreloadFixture<'a> {
                     }
                 }
                 RendererBridgeOperation::Send { .. }
-                    if self.case == "preload-send-refusal-recovery" =>
+                    if self.case == "preload-send-backpressure" =>
                 {
-                    self.accept_followup(id, &request)?;
-                }
-                RendererBridgeOperation::PreflightAborted
-                    if self.case == "preload-send-refusal-recovery" =>
-                {
-                    self.observe_aborted_preflight(id, &request)?;
+                    self.accept_send(id, &request)?;
                 }
                 RendererBridgeOperation::Preflight { channel }
                     if self.case == "preload-preflight-facts" =>

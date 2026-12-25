@@ -337,14 +337,14 @@ function check(f: Fixture): void {
 
 test("Python installers and developer pin select the same exact stable version", () => {
   const pin = readFileSync(join(import.meta.dir, "../.python-version"), "utf8");
-  expect(pin).toBe("3.15.2\n");
+  expect(pin).toBe("3.15.3\n");
   expect(() => checkPythonToolchainPin(pin)).not.toThrow();
   for (const bad of [
     "3.15",
-    "3.15.2",
-    "3.15.2rc1\n",
-    "3.15.1\n",
-    "3.15.2\n3.14.10\n",
+    "3.15.3",
+    "3.15.3rc1\n",
+    "3.15.2\n",
+    "3.15.3\n3.14.10\n",
   ]) {
     expect(() => checkPythonToolchainPin(bad)).toThrow(".python-version");
   }
@@ -412,12 +412,12 @@ test("Python installation cannot drift, disappear, move, or accept extra control
       },
       (steps: Step[], index: number) => {
         steps[index]!.with = {
-          "python-version": "3.15.2",
+          "python-version": "3.15.3",
           mirror: "https://example.invalid",
         };
       },
       (steps: Step[], index: number) => {
-        steps[index]!.with = { "python-version": "3.15.2", cache: "pip" };
+        steps[index]!.with = { "python-version": "3.15.3", cache: "pip" };
       },
     ]) {
       const workflow = fixture();
@@ -1717,7 +1717,7 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
     );
     expect(installer).toBeDefined();
     expect(installer!.uses).toBe(
-      "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02",
+      "taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112",
     );
     expect((installer!.with as Step).tool).toBe(reviewed);
     expect((installer!.with as Step).fallback).toBe("none");
@@ -1728,6 +1728,7 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
       "8cca0918f8471c33515202b73f56ab27f2bed283",
       "ab49d3c64680143e184118bed66a46419fc15519",
       "fe3acb53a98b62c772db35de75ce0e4595e7ca8c",
+      "062d82859d20a0f57c83c675991076a8024f2d02",
     ]) {
       const oldAction = fixture();
       const staleInstaller = oldAction.jobs[jobName]!.steps.find((candidate) =>
@@ -1978,80 +1979,6 @@ test("KELD TIA native adapter validates compiler input observations on every OS"
   );
 });
 
-test("KELD TIA fresh product parity is an exact additive diagnostic", () => {
-  const f = fixture();
-  const steps = f.jobs.check!.steps;
-  const selected = step(f, "check", "KELD TIA fresh product parity");
-  expect(selected.if).toBe(
-    "(matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')) || (matrix.os != 'ubuntu-latest' && contains(needs.changes.outputs.packages, 'keld-cli'))",
-  );
-  expect(selected.shell).toBe("bash");
-  expect(selected.run).toBe(
-    [
-      "set -euo pipefail",
-      "python_command=python3",
-      'if [ "${{ matrix.os }}" = windows-latest ]; then',
-      "  python_command=python",
-      "fi",
-      "# Additive diagnostic only; the required full-package execution above remains intact.",
-      "unset GITHUB_OUTPUT",
-      '\"$python_command\" -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test error_registry --output \"$RUNNER_TEMP/keld-tia-fresh-product\"',
-      "",
-    ].join("\n"),
-  );
-  expect(steps.indexOf(selected)).toBeGreaterThan(
-    steps.findIndex((candidate) => candidate.name === "test"),
-  );
-  expect(steps.indexOf(selected)).toBeLessThan(
-    steps.findIndex(
-      (candidate) =>
-        candidate.name === "Real Linux foreign-owner refusal (KEL-167)",
-    ),
-  );
-});
-
-test("KELD TIA additional parity stays additive and platform-specific", () => {
-  const cases = [
-    {
-      name: "KELD TIA Ubuntu Core parity",
-      condition:
-        "matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-core')",
-      command:
-        'python3 -B tools/ci_validation_qualify.py fresh-target --package keld-core --lib --output "$RUNNER_TEMP/keld-tia-fresh-core"',
-    },
-    {
-      name: "KELD TIA Windows Update parity",
-      condition:
-        "matrix.os == 'windows-latest' && contains(needs.changes.outputs.packages, 'keld-update')",
-      command:
-        'python -B tools/ci_validation_qualify.py fresh-target --package keld-update --lib --output "$RUNNER_TEMP/keld-tia-fresh-update"',
-    },
-    {
-      name: "KELD TIA Ubuntu channel reader parity",
-      condition:
-        "matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')",
-      command:
-        'python3 -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test channel_table_scan --output "$RUNNER_TEMP/keld-tia-fresh-channel-reader" --retain-log-evidence',
-    },
-  ];
-  for (const { name, condition, command } of cases) {
-    const f = fixture();
-    const steps = f.jobs.check!.steps;
-    const selected = step(f, "check", name);
-    expect(selected.if).toBe(condition);
-    expect(selected.shell).toBe("bash");
-    expect(selected.run).toBe(
-      ["set -euo pipefail", "unset GITHUB_OUTPUT", command, ""].join("\n"),
-    );
-    expect(steps.indexOf(selected)).toBeGreaterThan(
-      steps.findIndex((candidate) => candidate.name === "test"),
-    );
-    expect(() => check(f)).not.toThrow();
-    steps.splice(steps.indexOf(selected), 1);
-    expect(() => check(f)).toThrow("native check reviewed step inventory");
-  }
-});
-
 test("native jobs reject missing, duplicate or delayed reviewed Nextest installers", () => {
   for (const jobName of ["check", "windows-media"] as const) {
     for (const kind of ["missing", "duplicate", "delayed"] as const) {
@@ -2206,6 +2133,7 @@ for (const language of codeqlLanguages) {
     for (const unreviewedSha of [
       "0".repeat(40),
       "33d7b85da1a04171e211befe2c739303b9a4c066",
+      "819595899d1cfe1cc8699600736abce75d59edb3",
     ]) {
       const f = fixture();
       const init = step(f, job, "Initialize CodeQL");
@@ -3789,7 +3717,7 @@ test("Mac router installers run exactly when their native contract is selected",
     const matches = f.jobs[job]!.steps.filter(
       (s) =>
         s.uses ===
-        "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02",
+        "taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112",
     );
     expect(matches.length).toBe(1);
     return matches[0]!;
@@ -4002,4 +3930,35 @@ test("Windows Nextest action and Unix combined action have exact complementary r
     else steps.splice(i, 0, structuredClone(selected));
     expect(() => check(f), mutation).toThrow();
   }
+});
+
+test("Mac GUI restores the check cache without a writer", () => {
+  const f = fixture();
+  expect(b3CacheStep(f, "macos-gui").with).toEqual({
+    "shared-key": "check",
+    "save-if": "false",
+  });
+  expect(() => check(f)).not.toThrow();
+  for (const field of ["save-if", "shared-key"]) {
+    const changed = fixture();
+    (b3CacheStep(changed, "macos-gui").with as Step)[field] = "true";
+    expect(() => check(changed)).toThrow("read-only check cache");
+  }
+});
+
+test("PR impact identity and test focus cannot be supplied by a caller", () => {
+  const name = fixture();
+  (name as unknown as Step)["run-name"] =
+    "${{ github.event.pull_request.title }}";
+  expect(() => check(name)).toThrow("impact identity");
+  const f = fixture();
+  (step(f, "check", "test").env as Step).KELD_CI_FOCUS = "echo";
+  expect(() => check(f)).toThrow("reviewed native environment");
+});
+
+test("router lookup credential stays scoped to same-repository synchronize events", () => {
+  const f = fixture();
+  const env = step(f, "changes", "Classify changed-path ownership").env as Step;
+  env.KELD_CI_LOOKUP_TOKEN = "${{ github.token }}";
+  expect(() => check(f)).toThrow("change router classifier");
 });
