@@ -875,6 +875,64 @@ class RouterFailureBoundaryTests(unittest.TestCase):
 
 
 class ProductionConsumerTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
+                         "verified PR routing requires POSIX Bash, jq and Cargo")
+    def test_core_handover_change_keeps_unregistered_guard_reader_selected(self):
+        source = Path(__file__).resolve().parent.parent
+        handover = "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"
+        reader = "crates/keld-guard/tests/manifest_parser.rs"
+        echo = "crates/keld-ipc/tests/echo_unicode.rs"
+        with tempfile.TemporaryDirectory(prefix="keld-ci-handover-reader-") as temporary:
+            root = Path(temporary).resolve()
+            tracked_snapshot(source, root)
+            environment = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+            environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", CARGO_NET_OFFLINE="true")
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, env=environment, text=True).strip()
+
+            with (root / reader).open("a", encoding="utf-8") as fixture:
+                fixture.write(
+                    '\n#[test]\nfn unregistered_handover_reader() {\n'
+                    '    let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))\n'
+                    f'        .join("../{handover.removeprefix("crates/")}");\n'
+                    '    let text = std::fs::read_to_string(input).expect("handover input");\n'
+                    '    assert!(!text.contains("// handover reader input changed"));\n'
+                    '}\n'
+                )
+            git("commit", "-qm", "existing Guard test gains an unregistered runtime read", "--", reader)
+            base = git("rev-parse", "HEAD")
+            metadata = json.loads(subprocess.check_output(
+                ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=root, env=environment))
+            members = set(metadata["workspace_members"])
+            packages = {item["name"] for item in metadata["packages"] if item["id"] in members}
+            self.assertIn("keld-guard", packages)
+
+            for paths in ((handover,), (handover, echo), (echo,)):
+                with self.subTest(paths=paths):
+                    git("checkout", "-q", "--detach", base)
+                    for path in paths:
+                        with (root / path).open("a", encoding="utf-8") as edited:
+                            edited.write("\n// handover reader input changed\n")
+                    git("commit", "-qm", "candidate source edit", "--", *paths)
+                    head = git("rev-parse", "HEAD")
+                    tested = checkout_fixture_pr_preview(root, base, head, environment)
+                    output = subprocess.check_output(
+                        ["bash", "tools/ci_changes.sh", "github"], cwd=root, text=True,
+                        env={**environment, "KELD_CI_EVENT_NAME": "pull_request", "KELD_CI_BASE_SHA": base,
+                             "KELD_CI_HEAD_SHA": head, "GITHUB_SHA": tested, "KELD_CI_PR": "12",
+                             "GITHUB_EVENT_PATH": "", "GITHUB_OUTPUT": ""})
+                    selected = dict(line.split("=", 1) for line in output.splitlines())
+                    if handover in paths:
+                        self.assertNotIn("test_focus", selected)
+                        self.assertEqual(set(selected["packages"].split()), packages)
+                        self.assertEqual(set(selected["ubuntu_packages"].split()), packages)
+                        self.assertEqual(json.loads(selected["check_os"]),
+                                         ["ubuntu-latest", "macos-latest", "windows-latest"])
+                    else:
+                        self.assertEqual(selected["test_focus"], "echo")
+                        self.assertEqual(set(selected["packages"].split()), {"keld-cli", "keld-ipc"})
+
     def test_host_and_compat_package_reader_coverage(self):
         source = Path(__file__).resolve().parent.parent
         for path in (
