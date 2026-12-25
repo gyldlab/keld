@@ -107,13 +107,19 @@ def load(root: Path) -> dict:
     for row in [*data.get("test_targets", {}).values(), *data.get("registry_tests", [])]:
         platforms = row.get("platforms", list(NATIVE_PLATFORMS.values()))
         pins = row.get("inventory", {})
+        overrides = row.get("cases_by_platform", {})
         if (not isinstance(platforms, list) or not platforms
                 or not set(platforms).issubset(NATIVE_PLATFORMS.values())
                 or not isinstance(pins, dict) or not set(pins).issubset(platforms)
+                or not isinstance(overrides, dict) or not set(overrides).issubset(platforms)
                 or any(not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin)
                        for pin in pins.values())):
             raise ValueError("invalid native platforms or inventory pins")
+        for platform, cases in overrides.items():
+            patterns_list(cases, f"required cases for {platform}", allow_empty=False)
     for reader in data.get("registry_tests", []):
+        if "cases_by_platform" in reader:
+            raise ValueError("registry_tests cannot use cases_by_platform; specify common cases")
         patterns_list(reader["cases"], "required reader cases", allow_empty=False)
     return data
 

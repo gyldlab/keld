@@ -3,7 +3,7 @@
 - Status: implementing
 - Tracker: KEL-313
 - Owner: Monish Khandelwal
-- Updated: 2026-12-19
+- Updated: 2026-12-25
 - Pin: ef0e0ea288004ce0708810b99ae7e2e64d54dd7d
 
 ## 1. Goal & non-goals
@@ -124,9 +124,21 @@ Keep all native platforms for source changes. Preserve separate documentation ru
 
 Use the selected packages for fresh Nextest runs. Verify discovered cases against their actual results.
 Keep the independent macOS GUI inventory and required aggregate.
-The input registry lists the reviewed Update, Runtime and IPC tests and standalone Cargo integration binaries.
-Keep Core handover deadline changes on the full package route.
-Before narrowing them, independently compare full and focused cases and both CLI readers on the same tree across all three platforms.
+The input registry lists the reviewed Core, Update, Runtime and IPC tests and standalone Cargo integration binaries.
+Use platform-specific cases only for test targets. Require common cases for registry readers.
+
+FACT: The [three-platform comparison](https://github.com/gyldlab/keld/actions/runs/50677816714) ran full and focused Core and CLI tests at `dfa220ab17fdd362e9e397fb63599e6bfad42854`.
+It selected Core cases by the handover pattern and the exact source scanner name.
+It also ran both CLI reader binaries.
+The checkout lacked the proposed Core entry, so the run did not validate its case lists or inventory pins.
+See `.github/workflows/kel313-core-parity.yml:20@39410a1ba4059956c5bb5743a5c6e56408b64c78` and `.github/workflows/kel313-core-parity.yml:60@39410a1ba4059956c5bb5743a5c6e56408b64c78`.
+
+Register each new cross-tree reader and its input edge in the same change.
+Registered readers widen the route. Unrelated base prose does not.
+An edit to `handover_quit_deadline.rs` alone can select focused cases instead of the full Core and CLI packages.
+An unregistered runtime reader in another binary could then lose coverage even when every selected case passes.
+Keep activation on hold pending independent review of reader coverage and trusted approval of the focused route.
+
 A PR with other edits keeps package coverage. A test-only edit does not change a library consumed by other crates.
 Keep the CLI source scanners. Missing required cases fail. Inventory drift runs the whole affected target.
 Use native Nextest discovery to check the exact filter before execution. Emit verified outcomes in the job log.

@@ -226,7 +226,13 @@ def selection(raw, inventory, spec, platform, version):
     digest = target_digest(raw, spec, platform, version)
     active = {case["test_name"] for case in inventory["selected"]}
     ignored = {case["test_name"] for case in inventory["ignored"]}
-    required = set(spec.get("cases", active))
+    platform_cases = spec.get("cases_by_platform", {})
+    if not isinstance(platform_cases, dict):
+        raise ValueError("invalid platform-specific native test cases")
+    cases = platform_cases.get(platform, spec.get("cases", active))
+    if not isinstance(cases, (list, set)) or any(not isinstance(case, str) or not case for case in cases):
+        raise ValueError("invalid platform-specific native test cases")
+    required = set(cases)
     if (not required or not required <= active or not set(spec.get("ignored", [])) <= ignored
             or inventory["filtered"] or inventory["undiscovered_suites"]):
         raise ValueError("required native test missing, filtered or unexpectedly ignored")
