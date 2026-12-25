@@ -77,6 +77,13 @@
       "reader_set": "rust-readers"
     },
     {
+      "owner": "Unverified Core handover source readers",
+      "outputs": ["input_all"],
+      "inputs": ["crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"],
+      "contract": "A change to this file selects the entire workspace, including in a mixed diff. An unregistered runtime reader in another package can read this file without a Cargo dependency edge.",
+      "reader_set": "rust-readers"
+    },
+    {
       "owner": "Bun package readers",
       "outputs": [
         "input_ts",

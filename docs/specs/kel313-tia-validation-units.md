@@ -125,8 +125,10 @@ Keep all native platforms for source changes. Preserve separate documentation ru
 Use the selected packages for fresh Nextest runs. Verify discovered cases against their actual results.
 Keep the independent macOS GUI inventory and required aggregate.
 The input registry lists the reviewed Update, Runtime and IPC tests and standalone Cargo integration binaries.
-Keep Core handover deadline changes on the full package route.
-Before narrowing them, independently compare full and focused cases and both CLI readers on the same tree across all three platforms.
+Run the full workspace when a diff changes `handover_quit_deadline.rs`, including mixed diffs.
+An unregistered runtime reader can read that file from a package outside Core's Cargo reverse dependencies.
+Before narrowing this route, independently verify cross-tree reader coverage.
+Compare full and focused Core cases and both CLI readers on the same tree across all three platforms.
 A PR with other edits keeps package coverage. A test-only edit does not change a library consumed by other crates.
 Keep the CLI source scanners. Missing required cases fail. Inventory drift runs the whole affected target.
 Use native Nextest discovery to check the exact filter before execution. Emit verified outcomes in the job log.
