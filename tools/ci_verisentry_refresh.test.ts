@@ -341,7 +341,7 @@ test("refresh is a protected-main-only cron and authorized manual dispatch, with
     VERISENTRY_BATCH_INDEX: "${{ inputs.batch_index || 'auto' }}",
   });
   expect(job.steps[0].uses).toBe(
-    "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
+    "actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e",
   );
   expect(job.steps[0].with).toEqual({
     "app-id": "5550363",

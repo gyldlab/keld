@@ -153,19 +153,19 @@ fn valid_workflow() -> String {
             "        with:",
             "          bun-version: '1.4.4'",
             "      - name: Check keld-ipc fuzz workspace",
-            "        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')",
             "        run: |",
             "          cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml",
             "      - name: Test keld-ipc fuzzing hook",
-            "        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')",
             "        run: |",
             "          cargo test -p keld-ipc --features fuzzing --lib attempt::records",
             "      - name: Check keld-wv fuzz workspace",
-            "        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-wv ')",
             "        run: |",
             "          cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml",
             "      - name: Check keld-update fuzz workspace",
-            "        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-update ')",
             "        run: |",
             "          cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml",
             "      - name: clippy (warnings deny)",
@@ -1963,7 +1963,7 @@ fn check_job_if_must_not_use_matrix() {
 #[test]
 fn missing_fuzz_workspace_step_fails() {
     let temp = complete_fixture();
-    let step = "      - name: Check keld-ipc fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'\n        run: |\n          cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml\n";
+    let step = "      - name: Check keld-ipc fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')\n        run: |\n          cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml\n";
     temp.write(WORKFLOW, &valid_workflow().replace(step, ""));
     let error = check(temp.path()).expect_err("missing fuzz workspace check must fail");
     assert!(error.contains("Check keld-ipc fuzz workspace"), "{error}");
@@ -1973,7 +1973,7 @@ fn missing_fuzz_workspace_step_fails() {
 fn missing_ipc_fuzzing_hook_test_step_fails() {
     let temp = complete_fixture();
     let step = "      - name: Test keld-ipc fuzzing hook
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')
         run: |
           cargo test -p keld-ipc --features fuzzing --lib attempt::records
 ";
@@ -1985,7 +1985,7 @@ fn missing_ipc_fuzzing_hook_test_step_fails() {
 #[test]
 fn missing_wv_fuzz_workspace_step_fails() {
     let temp = complete_fixture();
-    let step = "      - name: Check keld-wv fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'\n        run: |\n          cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml\n";
+    let step = "      - name: Check keld-wv fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-wv ')\n        run: |\n          cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml\n";
     temp.write(WORKFLOW, &valid_workflow().replace(step, ""));
     let error = check(temp.path()).expect_err("missing keld-wv fuzz workspace check must fail");
     assert!(error.contains("Check keld-wv fuzz workspace"), "{error}");
@@ -1994,7 +1994,7 @@ fn missing_wv_fuzz_workspace_step_fails() {
 #[test]
 fn missing_update_fuzz_workspace_step_fails() {
     let temp = complete_fixture();
-    let step = "      - name: Check keld-update fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'\n        run: |\n          cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml\n";
+    let step = "      - name: Check keld-update fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-update ')\n        run: |\n          cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml\n";
     temp.write(WORKFLOW, &valid_workflow().replace(step, ""));
     let error = check(temp.path()).expect_err("missing keld-update fuzz workspace check must fail");
     assert!(
@@ -2004,12 +2004,12 @@ fn missing_update_fuzz_workspace_step_fails() {
 }
 
 #[test]
-fn fuzz_workspace_step_must_be_ubuntu_and_rust_routed() {
+fn fuzz_workspace_step_must_be_ubuntu_and_package_routed() {
     let temp = complete_fixture();
     temp.write(
         WORKFLOW,
         &valid_workflow().replace(
-            "matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')",
             "matrix.os == 'ubuntu-latest'",
         ),
     );
