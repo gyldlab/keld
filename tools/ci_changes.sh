@@ -163,6 +163,7 @@ emit() {
         printf 'test_focus=%s\ntest_proofs=%s\n' "$test_focus" "$test_proofs"
     fi
     printf 'rust=%s\n' "$rust"
+    printf 'rustfmt=%s\n' "$rustfmt"
     printf 'docs=%s\n' "$docs"
     printf 'mermaid=%s\n' "$mermaid"
     printf 'hygiene=%s\n' "$hygiene"
@@ -766,6 +767,7 @@ finalize_selection() {
         all_workspace_packages="$TRUE"
     fi
     finalize_rust_packages
+    rustfmt="$rust"
     finalize_doctest_packages
     finalize_ts_packages
 }
@@ -1059,6 +1061,17 @@ classify_stream() {
         test_focus=""
     fi
     finalize_selection
+    # A Rust reader may be the only selected package even when unrelated
+    # source or formatter config changed. Exempt only entirely textual inputs.
+    if [[ "$rust_documentation_only" == "$TRUE" ]]; then
+        rustfmt="$FALSE"
+        for changed_file in "${changed_files[@]}"; do
+            case "$changed_file" in
+                docs/*.md | docs/engineering/product-status.tsv | README.md | llms.txt | llms-full.txt) ;;
+                *) rustfmt="$TRUE"; break ;;
+            esac
+        done
+    fi
     if [[ "$mode" == worktree && "$markdown_changed" != "$TRUE" ]]; then
         local root research_root research_top
         root="$(git rev-parse --show-toplevel)"

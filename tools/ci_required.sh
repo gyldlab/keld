@@ -58,17 +58,18 @@ require_embedded_rust_result() {
     esac
 }
 
-# Argument layout (35): 1 change router; 2-10 core job results; 11-18 lane
+# Argument layout (36): 1 change router; 2-10 core job results; 11-18 lane
 # router outputs; 19-21 CodeQL rust, javascript-typescript and actions job
 # results; 22-24 their router outputs; 25 dependency review; 26 workspace
 # contracts job result; 27 its router output; 28 the triggering event name;
 # 29 the router's rust_documentation_only output; 30 its check_os output;
 # 31 native matrix result for embedded doctests; 32 its router output; 33 Windows media acceptance
-# job result; 34 its router output; 35 independent router contract test result.
-readonly CHECK_ARGUMENT_COUNT=35
+# job result; 34 its router output; 35 independent router contract test result;
+# 36 rustfmt applicability.
+readonly CHECK_ARGUMENT_COUNT=36
 check_results() {
     if [[ "$#" -ne "$CHECK_ARGUMENT_COUNT" ]]; then
-        fail "expected 10 routed/core job results, 8 router outputs, 3 CodeQL job results, 3 CodeQL router outputs, 1 dependency review result, workspace contracts, event and OS routes, doctests, Windows media and independent router contract test result, got $#; restore the required job's complete needs and applicability handoff."
+        fail "expected 10 routed/core job results, 8 router outputs, 3 CodeQL job results, 3 CodeQL router outputs, 1 dependency review result, workspace contracts, event and OS routes, doctests, Windows media, independent router contract test result and rustfmt route, got $#; restore the required job's complete needs and applicability handoff."
         return
     fi
 
@@ -76,7 +77,11 @@ check_results() {
     # This independent job is unconditionally required even if no Rust/TS/docs
     # sources changed. Its tests must not delay the router's output emission.
     require_success "independent router contract tests" "${35}" || return 1
-    require_routed_result "rustfmt" "$2" "${11}" || return 1
+    if [[ "${36}" != "${11}" && ( "${36}" != false || "${29}" != true ) ]]; then
+        fail "Only a documentation-only Rust selection may omit rustfmt."
+        return 1
+    fi
+    require_routed_result "rustfmt" "$2" "${36}" || return 1
     require_routed_result "cross-platform clippy + test" "$3" "${11}" || return 1
     require_routed_result "Bun TypeScript tests" "$4" "${12}" || return 1
     require_routed_result "Linux GUI smoke" "$5" "${13}" || return 1
@@ -291,7 +296,7 @@ macos_shard_self_test() {
 
 # Older self-test rows predate Mermaid (18 arguments) and per-language CodeQL
 # routing (20 arguments, one always-selected CodeQL result). Widen them with
-# the meaning they had then; check_results accepts only the current 35.
+# the meaning they had then; check_results accepts only the current 36.
 normalize_self_test_args() {
     local -a args=("$@")
     if [[ "${#args[@]}" -eq 18 ]]; then
@@ -322,6 +327,10 @@ normalize_self_test_args() {
     # rejects 34 arguments and demands the separate result from GitHub.
     if [[ "${#args[@]}" -eq 34 ]]; then
         args=("${args[@]}" success)
+    fi
+    # Historical fixtures tied rustfmt to the Rust job.
+    if [[ "${#args[@]}" -eq 35 ]]; then
+        args=("${args[@]}" "${args[10]}")
     fi
     normalized_args=("${args[@]}")
 }
@@ -555,6 +564,35 @@ windows_media_self_test() {
     echo "ok: Windows media acceptance is independently required when routed"
 }
 
+rustfmt_self_test() {
+    local -a row=(success skipped success skipped skipped success skipped success success skipped
+        true false false false false false true false
+        skipped skipped skipped false false false success skipped false pull_request
+        true "$DOCUMENTATION_CHECK_OS" success true skipped false success)
+    expect_pass "reader-only Rust can omit formatting" "${row[@]}" false
+    expect_fail "mixed reader change cannot skip formatting" "${row[@]}" true
+    local route result
+    for route in missing '' TRUE; do
+        expect_fail "invalid rustfmt route '$route'" "${row[@]}" "$route"
+    done
+    if check_results "${row[@]}" >/dev/null 2>&1; then
+        fail "missing rustfmt applicability was accepted"
+        return 1
+    fi
+    for result in failure cancelled missing ''; do
+        row[1]="$result"
+        expect_fail "rustfmt '$result' cannot satisfy a required job" "${row[@]}" true
+        expect_fail "rustfmt '$result' cannot replace an explicit skip" "${row[@]}" false
+    done
+    row[1]=success
+    expect_pass "mixed reader change checks formatting" "${row[@]}" true
+    expect_fail "inapplicable formatting must skip" "${row[@]}" false
+    row[1]=skipped
+    row[28]=false
+    row[29]="$ALL_CHECK_OS"
+    expect_fail "Rust source cannot drop formatting" "${row[@]}" false
+}
+
 router_contract_self_test() {
     # Even a docs-only run must execute the independent router contract suite.
     local -a row=("${docs_only_prefix[@]}" skipped skipped skipped false false false success
@@ -642,6 +680,7 @@ self_test() {
     push_and_check_os_self_test
     doctest_self_test
     windows_media_self_test
+    rustfmt_self_test
     router_contract_self_test
     macos_shard_self_test
 
