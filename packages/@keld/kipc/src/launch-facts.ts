@@ -75,11 +75,21 @@ export type HostLaunchFacts =
   | InstalledOriginalHostLaunchFacts;
 
 function invalidLaunchFacts(): never {
-  throw Object.assign(
+  // Define the typed code directly: inherited setters or read-only fields
+  // must not intercept refusal. Keep the former own property attributes.
+  const descriptor = {
+    __proto__: null,
+    value: "KELD-IPC-029",
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  };
+  throw Object.defineProperty(
     new Error(
       "KELD-IPC-029: invalid Host launch facts; restage through the qualified Host startup path",
     ),
-    { code: "KELD-IPC-029" },
+    "code",
+    descriptor,
   );
 }
 
@@ -134,7 +144,13 @@ export function captureHostLaunchFacts(
   const validText = (text: unknown): text is string =>
     typeof text === "string" &&
     text.length > 0 &&
+    // UTF-8 uses at least as many bytes as the input has UTF-16 code units.
+    // Refuse an already overlong string before allocating an encoded copy.
+    text.length <= 4096 &&
     !text.includes("\0") &&
+    // Native installed-original facts contain Unicode scalar values only.
+    // Older schema admission retains its original string contract.
+    (schema !== 7 || text.isWellFormed()) &&
     encoder.encode(text).byteLength <= 4096;
   if (
     !validText(record.name) ||
