@@ -403,6 +403,9 @@ pub enum RendererBridgeOperation {
         /// True only when `WebKit` reported no evaluation error.
         completed: bool,
     },
+    /// Core's own wake for its dispatcher: the DATA lane became free while a
+    /// preflight waited for it. Never minted from a page or native callback.
+    LaneReleased,
 }
 
 /// Native-only observation of the existing authenticated role's stop witness.
@@ -449,6 +452,42 @@ pub struct RendererBridgeRequest {
 }
 
 impl RendererBridgeRequest {
+    /// Wake the existing dispatcher; carries no document, payload or authority.
+    #[must_use]
+    pub const fn lane_released() -> Self {
+        Self {
+            webview: WebviewId(0),
+            navigation: 0,
+            request: 0,
+            channel: 0,
+            payload: Vec::new(),
+            operation: RendererBridgeOperation::LaneReleased,
+            document_lease: None,
+            native_facts: None,
+            role_witness: None,
+        }
+    }
+    /// Model one admitted native request for Core component tests.
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    pub(super) fn fixture(
+        lease: super::MacNativeDocumentLease,
+        sequence: u32,
+        operation: RendererBridgeOperation,
+        role: RendererRoleWitness,
+        url: super::MacNavigationUrl,
+        origin: super::MacNavigationUrl,
+    ) -> Self {
+        let mut request = request_for_lease(lease, sequence, operation, Vec::new());
+        request.role_witness = Some(role);
+        request.native_facts = Some(NativeMessageFacts {
+            url,
+            protocol: None,
+            host: None,
+            port: 0,
+            serialized_origin: Some(origin),
+        });
+        request
+    }
     /// Select operation before using the legacy numeric accessors.
     #[must_use]
     pub const fn operation(&self) -> &RendererBridgeOperation {
@@ -2311,6 +2350,46 @@ mod tests {
     }
 
     #[test]
+    fn full_endpoint_retains_one_send_and_delivers_it_exactly_once() {
+        let request = |id| {
+            let mut state = BridgeState::new(WebviewId(7), ADMITTED);
+            state.bind_webview(0x7000).expect("bind WebView");
+            let nonce = state.bind().expect("bind");
+            state
+                .admit_invoke(&nonce, id, ADMITTED, vec![])
+                .expect("admit")
+        };
+        let (requests, endpoint) = std::sync::mpsc::sync_channel(1);
+        requests
+            .try_send(request(1))
+            .expect("another window fills the slot");
+
+        let mut unsent = Some(request(2));
+        for _ in 0..3 {
+            assert!(offer_send(&requests, &mut unsent));
+            assert_eq!(
+                unsent.as_ref().map(RendererBridgeRequest::request),
+                Some(2),
+                "a full endpoint must keep the Send, not refuse or drop it"
+            );
+        }
+        assert_eq!(endpoint.try_recv().expect("occupant").request(), 1);
+        assert!(offer_send(&requests, &mut unsent));
+        assert!(unsent.is_none());
+        assert!(offer_send(&requests, &mut unsent));
+        assert_eq!(endpoint.try_recv().expect("retained Send").request(), 2);
+        assert!(endpoint.try_recv().is_err(), "handed over exactly once");
+
+        drop(endpoint);
+        let mut unsent = Some(request(3));
+        assert!(
+            !offer_send(&requests, &mut unsent),
+            "a lost endpoint is terminal"
+        );
+        assert!(unsent.is_none());
+    }
+
+    #[test]
     fn one_pending_call_and_declared_channel_are_independent_guards() {
         let mut state = BridgeState::new(WebviewId(3), ADMITTED);
         state.bind_webview(0x3000).expect("bind WebView");
@@ -3219,10 +3298,12 @@ fn send_compat_message(
         payload,
     );
     request.native_facts = facts;
-    if state.requests.try_send(request).is_err() {
-        // No request reached Core. Return the private local refusal on the
-        // same authenticated document, without taking a pending send slot.
-        // The existing call completion owns separate preflight retirement.
+    // A full endpoint is backpressure, never a refusal: Core has admitted this
+    // call, so its one Send keeps the pending slot until the capacity wake.
+    let mut unsent = Some(request);
+    if !offer_send(&state.requests, &mut unsent) {
+        // Core is gone and no request reached it. Return the private local
+        // refusal on the same authenticated document, without taking a slot.
         return local_send_refusal(
             document,
             message.get(),
@@ -3232,6 +3313,7 @@ fn send_compat_message(
     state.pending_send = Some(PendingAppSend {
         id: message.get(),
         lease,
+        unsent,
     });
     if let Some(active) = state.active_call.as_mut() {
         active.send_forwarded = true;
@@ -3481,6 +3563,26 @@ struct ActiveAppCall {
 struct PendingAppSend {
     id: u32,
     lease: super::MacNativeDocumentLease,
+    /// Still ours only while the shared endpoint is full; `None` once handed over.
+    unsent: Option<RendererBridgeRequest>,
+}
+/// Hand the retained Send to the endpoint at most once. A full endpoint returns
+/// the same record to its slot. Returns false only when the endpoint is gone.
+fn offer_send(
+    requests: &SyncSender<RendererBridgeRequest>,
+    unsent: &mut Option<RendererBridgeRequest>,
+) -> bool {
+    let Some(request) = unsent.take() else {
+        return true;
+    };
+    match requests.try_send(request) {
+        Ok(()) => true,
+        Err(TrySendError::Full(request)) => {
+            *unsent = Some(request);
+            true
+        }
+        Err(TrySendError::Disconnected(_)) => false,
+    }
 }
 struct PendingAppEvent {
     id: u32,
@@ -3844,6 +3946,13 @@ impl AppNativeState {
     }
     fn flush_controls(&mut self) {
         self.reconcile_queued_originals();
+        // Deliver even after document retirement: Core refuses the stale Send
+        // and frees the exact preflight it still holds for this call.
+        if let Some(send) = self.pending_send.as_mut()
+            && !offer_send(&self.requests, &mut send.unsent)
+        {
+            self.control_fault = true;
+        }
         if let Some(event) = self.pending_event.as_ref()
             && !event.consumed_sent
             && let Some(disposition) = event.disposition.clone()
@@ -3945,6 +4054,10 @@ impl AppNativeState {
             && self.local_calls.is_empty()
             && self.local_budget.records == 0
             && self.local_budget.bytes == 0
+            && self
+                .pending_send
+                .as_ref()
+                .is_none_or(|send| send.unsent.is_none())
             && controls
             && !self.control_fault
     }
@@ -4399,7 +4512,7 @@ impl MacRendererBridge {
             "local_queue_records":state.local_calls.len(),"local_retained_records":state.local_budget.records,"local_retained_bytes":state.local_budget.bytes,
             "pending_call":state.pending_call.as_ref().map(|call|serde_json::json!({"id":call.queued.invocation.id,"lease_current":call.queued.invocation.lease.is_current(),"locals_before":call.locals_before,"admission":format!("{:?}",call.admission)})),
             "active_call":state.active_call.as_ref().map(|call|serde_json::json!({"id":call.id,"lease_current":call.lease.is_current(),"function_finished":call.function_finished,"evaluation_finished":call.evaluation_finished,"send_forwarded":call.send_forwarded})),
-            "pending_send":state.pending_send.as_ref().map(|send|serde_json::json!({"id":send.id,"lease_current":send.lease.is_current()})),
+            "pending_send":state.pending_send.as_ref().map(|send|serde_json::json!({"id":send.id,"lease_current":send.lease.is_current(),"unsent":send.unsent.is_some()})),
             "pending_event":state.pending_event.as_ref().map(|event|serde_json::json!({"id":event.id,"lease_current":event.lease.is_current(),"consumed_sent":event.consumed_sent,"quiesced":event.quiesced,"quiesced_sent":event.quiesced_sent}))
         })
     }

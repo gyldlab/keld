@@ -29,9 +29,13 @@ use keld_wv::wkwebview::{
     RendererRoleWitness,
 };
 use keld_wv::wv_link::{WvConsumerDisposition, WvTerminalDisposition};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, mpsc::Sender};
+use std::sync::{
+    Mutex,
+    mpsc::{Sender, SyncSender},
+};
 
 /// A native-checked source stamp. These numeric fields are not credentials.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -356,6 +360,13 @@ fn preflight_role_matches(
     role.is_some_and(|witness| witness.matches(&caller.reader_stop))
 }
 
+/// A busy lane is not an answer. The dispatcher keeps the owned request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NamedDispatch {
+    Settled,
+    LaneBusy,
+}
+
 struct PreflightAdmission {
     caller: PrimaryCallerContext,
     document: MacNativeDocumentLease,
@@ -370,6 +381,12 @@ pub(super) struct CompatSession {
     outcomes: Sender<RendererBridgeOutcome>,
     subscribed: Option<PrimaryCallerContext>,
     ledger: CompatLedger,
+    /// Permitted preflights that met the occupied DATA lane, at most one per
+    /// view. Busy is backpressure: only a real refusal may answer "denied",
+    /// because the original call is then dropped without running.
+    parked: VecDeque<RendererBridgeRequest>,
+    /// The dispatcher's own bounded queue, used only to wake it for `parked`.
+    lane_wake: Option<SyncSender<RendererBridgeRequest>>,
 }
 impl CompatSession {
     pub(super) fn new(verified: VerifiedManifest, outcomes: Sender<RendererBridgeOutcome>) -> Self {
@@ -378,6 +395,21 @@ impl CompatSession {
             outcomes,
             subscribed: None,
             ledger: CompatLedger::new(),
+            parked: VecDeque::new(),
+            lane_wake: None,
+        }
+    }
+    fn lane_busy(&self) -> bool {
+        self.ledger.occupied(Direction::RendererToMain) || self.ledger.preflight.is_some()
+    }
+    /// Call after another thread may have freed the lane. A full queue needs no
+    /// wake: its next dequeue re-examines `parked` after this release.
+    fn wake_parked(&self) {
+        if !self.parked.is_empty()
+            && !self.lane_busy()
+            && let Some(wake) = &self.lane_wake
+        {
+            let _ = wake.try_send(RendererBridgeRequest::lane_released());
         }
     }
     fn send(&self, outcome: RendererBridgeOutcome) -> Result<(), HostAppError> {
@@ -906,9 +938,53 @@ impl PrimaryRouterHandle {
         &self,
         request: RendererBridgeRequest,
     ) -> Result<Option<RendererBridgeRequest>, HostAppError> {
-        if matches!(request.operation(), RendererBridgeOperation::Invoke) {
-            return Ok(Some(request));
+        let legacy = match request.operation() {
+            RendererBridgeOperation::Invoke => Some(request),
+            RendererBridgeOperation::LaneReleased => None,
+            _ => {
+                self.dispatch_owned_renderer_request(request)?;
+                None
+            }
+        };
+        // Every dequeue ends here, so a preflight parked behind the lane runs
+        // as soon as it is free, whichever request or thread released it.
+        while let Some(parked) = self.next_parked_preflight()? {
+            self.dispatch_owned_renderer_request(parked)?;
         }
+        Ok(legacy)
+    }
+
+    /// Install the dispatcher's own queue before native windows can use it.
+    pub(super) fn install_lane_wake(
+        &self,
+        wake: SyncSender<RendererBridgeRequest>,
+    ) -> Result<(), HostAppError> {
+        if let Some(compat) = &self.compat {
+            compat
+                .lock()
+                .map_err(|_| app_detail("compat lane wake", "session lock poisoned"))?
+                .lane_wake = Some(wake);
+        }
+        Ok(())
+    }
+
+    fn next_parked_preflight(&self) -> Result<Option<RendererBridgeRequest>, HostAppError> {
+        let Some(compat) = &self.compat else {
+            return Ok(None);
+        };
+        let mut state = compat
+            .lock()
+            .map_err(|_| app_detail("compat parked preflight", "session lock poisoned"))?;
+        if state.lane_busy() {
+            return Ok(None);
+        }
+        Ok(state.parked.pop_front())
+    }
+
+    fn dispatch_owned_renderer_request(
+        &self,
+        request: RendererBridgeRequest,
+    ) -> Result<(), HostAppError> {
         let physical_input = if matches!(request.operation(), RendererBridgeOperation::Send { .. })
         {
             key(&request).zip(request.document_lease().cloned())
@@ -916,6 +992,19 @@ impl PrimaryRouterHandle {
             None
         };
         let result = self.dispatch_named_renderer_request(&request);
+        if matches!(result, Ok(NamedDispatch::LaneBusy))
+            && let Some(compat) = &self.compat
+        {
+            let mut state = compat
+                .lock()
+                .map_err(|_| app_detail("compat parked preflight", "session lock poisoned"))?;
+            // A view owns one pending call, so a newer one replaces a dead one.
+            state
+                .parked
+                .retain(|parked| parked.webview() != request.webview());
+            state.parked.push_back(request);
+            return Ok(());
+        }
         drop(request); // releases the actual native payload and charged frame facts
         if let (Some(compat), Some((key, document))) = (&self.compat, physical_input) {
             let mut state = compat.lock().map_err(|_| {
@@ -934,8 +1023,7 @@ impl PrimaryRouterHandle {
                 state.ledger.native_quiesced(Direction::RendererToMain, key);
             }
         }
-        result?;
-        Ok(None)
+        result.map(|_| ())
     }
 
     /// Operates on borrowed input while this owner retains its physical charge.
@@ -943,12 +1031,9 @@ impl PrimaryRouterHandle {
     fn dispatch_named_renderer_request(
         &self,
         request: &RendererBridgeRequest,
-    ) -> Result<bool, HostAppError> {
-        if matches!(request.operation(), RendererBridgeOperation::Invoke) {
-            return Ok(false);
-        }
+    ) -> Result<NamedDispatch, HostAppError> {
         let Some(compat) = &self.compat else {
-            return Ok(true);
+            return Ok(NamedDispatch::Settled);
         };
         let Some(key) = key(request) else {
             return Err(app_detail(
@@ -958,7 +1043,26 @@ impl PrimaryRouterHandle {
         };
         if matches!(request.operation(), RendererBridgeOperation::Registered) {
             self.note_renderer_registered(request, key)?;
-            return Ok(true);
+            return Ok(NamedDispatch::Settled);
+        }
+        // An abandoned call must not be admitted later: nobody would send for
+        // it, and its reservation would hold the lane for every window.
+        let retired = matches!(request.operation(), RendererBridgeOperation::Retired);
+        if retired
+            || matches!(
+                request.operation(),
+                RendererBridgeOperation::PreflightAborted
+            )
+        {
+            compat
+                .lock()
+                .map_err(|_| app_detail("compat parked preflight", "session lock poisoned"))?
+                .parked
+                .retain(|parked| {
+                    parked.webview() != request.webview()
+                        || parked.navigation() != request.navigation()
+                        || !(retired || parked.request() == request.request())
+                });
         }
         let caller = {
             let state = compat
@@ -1020,7 +1124,7 @@ impl PrimaryRouterHandle {
                 }
                 _ => {}
             }
-            return Ok(true);
+            return Ok(NamedDispatch::Settled);
         };
         // Completion may outlive current role/document. It updates only the original
         // retained charge; final response still goes through that caller's fence.
@@ -1030,9 +1134,10 @@ impl PrimaryRouterHandle {
                 | RendererBridgeOperation::EventQuiesced { .. }
         ) {
             self.complete_native_event(compat, &caller, key, request)?;
-            return Ok(true);
+            return Ok(NamedDispatch::Settled);
         }
         let mut dispatched_to_owner = false;
+        let mut settled = NamedDispatch::Settled;
         self.with_native_compat_caller(&caller, |current, failed| {
             dispatched_to_owner = true;
             let active = current
@@ -1112,8 +1217,6 @@ impl PrimaryRouterHandle {
             match request.operation() {
                 RendererBridgeOperation::Preflight { channel } => {
                     let accepted = accepted
-                        && !state.ledger.occupied(Direction::RendererToMain)
-                        && state.ledger.preflight.is_none()
                         && route.as_ref().is_some_and(|route| {
                             let (Some(url), Some(origin)) = (request.url(), request.origin())
                             else {
@@ -1140,6 +1243,10 @@ impl PrimaryRouterHandle {
                                 )
                                 .is_ok()
                         });
+                    if accepted && state.lane_busy() {
+                        settled = NamedDispatch::LaneBusy;
+                        return Ok(());
+                    }
                     if accepted {
                         let route = route.as_ref().ok_or_else(|| {
                             app_detail("compat preflight", "admitted native route disappeared")
@@ -1325,7 +1432,7 @@ impl PrimaryRouterHandle {
                 _ => {}
             }
         }
-        Ok(true)
+        Ok(settled)
     }
 
     /// Only deferred replies retain a CALL correlation across reader turns.
@@ -1422,6 +1529,7 @@ impl PrimaryRouterHandle {
                         request: message,
                         disposition: native_terminal(disposition),
                     })?;
+                    state.wake_parked();
                 }
                 let result = write_response(active, correlation, &CompatControlResponse::Released);
                 state.ledger.release_control(caller, correlation.0);
@@ -1845,6 +1953,7 @@ impl PrimaryRouterHandle {
             state
                 .ledger
                 .framework_quiesced_after_drain(direction, key, caller);
+            state.wake_parked();
         }
         Ok(())
     }

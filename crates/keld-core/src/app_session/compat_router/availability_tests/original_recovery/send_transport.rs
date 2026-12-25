@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, mpsc::Receiver};
 use std::time::Duration;
 
 mod completed_delivery;
+mod parked_preflight;
 
 struct SendFixture {
     handle: PrimaryRouterHandle,
