@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import ci_impact as impact
+from test_ci_local import tracked_snapshot
 
 
 class IncrementalTests(unittest.TestCase):
@@ -189,6 +190,56 @@ esac
                 self.assertEqual(bool(json.loads(result["test_proofs"])), status == "success")
                 self.assertEqual(result["codeql_rust"], "true")
                 self.assertEqual(result["gui"], "false")
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),
+                         "real Cargo and Bash route requires Unix tooling")
+    def test_guard_runtime_fixture_keeps_the_native_package_route_fresh(self):
+        repo = Path(__file__).resolve().parents[1]
+        snapshot = self.root / "guard-runtime-fixture"
+        tracked_snapshot(repo, snapshot)
+        self.root = snapshot
+        base = self.git("rev-parse", "HEAD")
+        echo = "crates/keld-ipc/tests/echo_unicode.rs"
+        fixture = "crates/keld-guard/tests/fixtures/empty.jsonc"
+        # The actual ACL test opens this fixture at runtime. Its contents can
+        # invalidate a passing case without changing the binary or inventory.
+        echo_source = (snapshot / echo).read_text(encoding="utf-8")
+        self.assertIn("0x01, 0xff, 0x00", echo_source)
+        previous = self.commit({
+            echo: echo_source.replace("0x01, 0xff, 0x00", "0x01, 0xfe, 0x00", 1),
+        })
+        current = self.commit({fixture: "invalid JSON fixture\n"})
+        self.assertEqual(impact.changed(snapshot, previous, current), [fixture])
+        tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")
+        self.git("checkout", "-q", "--detach", tested)
+
+        lookup = snapshot / ".git" / "curl"
+        lookup.write_text("#!/bin/sh\ntouch .git/prior-proof-requested\nexit 1\n", encoding="utf-8")
+        lookup.chmod(0o755)
+        event = snapshot / ".git" / "event.json"
+        branch = {"repo": {"full_name": self.repo}}
+        event.write_text(json.dumps({
+            "action": "synchronize", "before": previous, "number": 12,
+            "pull_request": {"head": {**branch, "sha": current},
+                             "base": {**branch, "ref": "main", "sha": base}},
+        }), encoding="utf-8")
+        env = os.environ | {
+            "KELD_CI_EVENT_NAME": "pull_request", "KELD_CI_BASE_SHA": base,
+            "KELD_CI_HEAD_SHA": current, "KELD_CI_PR": "12", "GITHUB_SHA": tested,
+            "GITHUB_EVENT_PATH": str(event), "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_REPOSITORY": self.repo, "GITHUB_OUTPUT": "", "KELD_CI_LOOKUP_TOKEN": "",
+            "PATH": str(lookup.parent) + os.pathsep + os.environ["PATH"],
+        }
+        output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
+                                         cwd=snapshot, text=True, env=env)
+        route = dict(line.split("=", 1) for line in output.splitlines())
+        self.assertEqual(route["rust"], "true")
+        self.assertCountEqual(json.loads(route["check_os"]), ["ubuntu-latest", "macos-latest", "windows-latest"])
+        for key in ("packages", "ubuntu_packages"):
+            self.assertIn("keld-guard", route[key].split())
+        self.assertNotIn("test_focus", route)
+        self.assertNotIn("test_proofs", route)
+        self.assertFalse((lookup.parent / "prior-proof-requested").exists())
 
     def test_global_or_membership_change_forces_current_pr(self):
         for path in ("Cargo.lock", "crates/a/tests/new.rs", ".github/workflows/ci.yml"):
