@@ -364,21 +364,25 @@ const WINDOWS_MEDIA_ACCEPTANCE_COMMANDS: &[&str] = &[
     "if ($invalidRows.Count -ne 0) { throw 'Windows media guard returned an invalid acceptance row' }",
 ];
 
-const FUZZ_WORKSPACE_STEPS: &[(&str, &str)] = &[
+const FUZZ_WORKSPACE_STEPS: &[(&str, &str, &str)] = &[
     (
         "Check keld-ipc fuzz workspace",
+        "keld-ipc",
         "cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml",
     ),
     (
         "Test keld-ipc fuzzing hook",
+        "keld-ipc",
         "cargo test -p keld-ipc --features fuzzing --lib attempt::records",
     ),
     (
         "Check keld-wv fuzz workspace",
+        "keld-wv",
         "cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml",
     ),
     (
         "Check keld-update fuzz workspace",
+        "keld-update",
         "cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml",
     ),
 ];
@@ -1275,9 +1279,11 @@ fn check_fuzz_workspace_step(text: &str) -> Result<(), String> {
             "CI-HYGIENE: `{WORKFLOW}` has no cross-platform `check` job for the stable fuzz workspaces."
         ));
     };
-    let condition = "matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'";
     let expected_keys = ["if".to_owned(), "run".to_owned()];
-    for (step, command) in FUZZ_WORKSPACE_STEPS {
+    for (step, package, command) in FUZZ_WORKSPACE_STEPS {
+        let condition = format!(
+            "matrix.os == 'ubuntu-latest' && contains(format(' {{0}} ', needs.changes.outputs.ubuntu_packages), ' {package} ')"
+        );
         let count = workflow_direct_named_step_count(&check_job, step);
         if count != 1 {
             return Err(format!(
@@ -1294,9 +1300,11 @@ fn check_fuzz_workspace_step(text: &str) -> Result<(), String> {
                 "CI-HYGIENE: `{WORKFLOW}` `{step}` must contain only its exact Ubuntu/router condition and direct run command."
             ));
         }
-        if workflow_named_step_direct_value(&block, step, "if").as_deref() != Some(condition) {
+        if workflow_named_step_direct_value(&block, step, "if").as_deref()
+            != Some(condition.as_str())
+        {
             return Err(format!(
-                "CI-HYGIENE: `{WORKFLOW}` `{step}` must use the exact condition `{condition}` so the stable fuzz build runs only on the rust-routed Ubuntu row."
+                "CI-HYGIENE: `{WORKFLOW}` `{step}` must use the exact condition `{condition}` so the stable fuzz build runs on Ubuntu with its owning package."
             ));
         }
         let commands = workflow_named_step_shell_commands(&block, step).ok_or_else(|| {

@@ -80,6 +80,61 @@ fn doctor_json_emits_findings_array_matching_library() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn doctor_json_uses_one_bun_probe_for_output_and_exit_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = empty_path_dir();
+    let probe = bin.path().join("bun");
+    std::fs::write(
+        &probe,
+        r#"#!/bin/sh
+[ "$1" = --version ] || exit 64
+count=0
+if [ -f probe-count ]; then
+    IFS= read -r count < probe-count
+fi
+printf '%s\n' "$((count + 1))" > probe-count
+code=$KELD_DOCTOR_PROBE_FIRST
+if [ "$count" -gt 0 ]; then
+    code=$((1 - code))
+fi
+if [ "$code" -eq 0 ]; then
+    printf '1.4.4\n'
+fi
+exit "$code"
+"#,
+    )
+    .expect("write Bun version probe");
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700))
+        .expect("make probe executable");
+
+    for first_exit in [0, 1] {
+        let cwd = tempfile::tempdir().expect("probe cwd");
+        let project = create_project(cwd.path(), "app").expect("create isolated project");
+        let output = Command::new(keld_bin())
+            .args(["doctor", "--json"])
+            .current_dir(&project)
+            .env("PATH", bin.path())
+            .env("KELD_DOCTOR_PROBE_FIRST", first_exit.to_string())
+            .output()
+            .expect("spawn doctor");
+        let value: Value = serde_json::from_slice(&output.stdout).expect("parse findings");
+        let findings = value.as_array().expect("findings array");
+        let bun = findings
+            .iter()
+            .find(|item| item["label"] == "bun")
+            .expect("Bun finding");
+        assert_eq!(bun["ok"].as_bool(), Some(first_exit == 0));
+        assert_eq!(output.status.code(), Some(first_exit));
+        assert_eq!(
+            std::fs::read_to_string(project.join("probe-count")).expect("read probe count"),
+            "1\n"
+        );
+    }
+}
+
 #[test]
 fn doctor_json_bun_missing_fix_exact_with_empty_path() {
     let dir = tempfile::tempdir().expect("tempdir");
