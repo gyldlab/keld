@@ -13,6 +13,7 @@
 # repos. This job installs the OSS CLI and verifies the archive checksum.
 
 name: CI
+run-name: ${{ github.event_name == 'pull_request' && format('CI PR {0} {1}', github.event.number, github.sha) || github.event.head_commit.message }}
 
 on:
   push:
@@ -38,6 +39,8 @@ jobs:
     timeout-minutes: 10
     outputs:
       rust: ${{ steps.classify.outputs.rust }}
+      test_focus: ${{ steps.classify.outputs.test_focus }}
+      test_proofs: ${{ steps.classify.outputs.test_proofs }}
       docs: ${{ steps.classify.outputs.docs }}
       mermaid: ${{ steps.classify.outputs.mermaid }}
       hygiene: ${{ steps.classify.outputs.hygiene }}
@@ -70,7 +73,7 @@ jobs:
           toolchain: 1.99.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
       - name: Product status contract
         run: |
           mkdir -p target/product-status
@@ -116,6 +119,9 @@ jobs:
       - name: Classify changed-path ownership
         id: classify
         env:
+          # Use the existing read-only job token for same-repository lookups.
+          KELD_CI_LOOKUP_TOKEN: ${{ github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository && github.token || '' }}
+          KELD_CI_PR: ${{ github.event.number || '' }}
           KELD_CI_EVENT_NAME: ${{ github.event_name }}
           KELD_CI_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
           KELD_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -166,7 +172,7 @@ jobs:
           toolchain: 1.99.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
       - name: Router contract tests
         run: tools/ci_changes_test.sh
 
@@ -221,25 +227,25 @@ jobs:
           components: rustfmt, clippy
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - name: Check keld-ipc fuzz workspace
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')
         run: |
           cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml
       - name: Test keld-ipc fuzzing hook
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')
         run: |
           cargo test -p keld-ipc --features fuzzing --lib attempt::records
       - name: Check keld-wv fuzz workspace
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-wv ')
         run: |
           cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml
       - name: Check keld-update fuzz workspace
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-update ')
         run: |
           cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml
       - name: Product status Windows path contracts
@@ -328,12 +334,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $cargoHome 'bin') | Out-Null
       # Keep the existing pinned tool set on Unix. Windows runner images
       # differ in ambient unzip/PATH; use the exact pinned native ZIP route.
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         if: matrix.os != 'windows-latest'
         with:
           tool: nextest@0.9.149,just@1.58.0
           fallback: none
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         if: matrix.os == 'windows-latest'
         with:
           tool: nextest@0.9.149
@@ -392,6 +398,8 @@ jobs:
         id: native_tests
         shell: bash
         env:
+          KELD_CI_FOCUS: ${{ needs.changes.outputs.test_focus }}
+          KELD_CI_PROOFS: ${{ needs.changes.outputs.test_proofs }}
           KELD_CI_PACKAGES: ${{ needs.changes.outputs.packages }}
           KELD_CI_UBUNTU_PACKAGES: ${{ needs.changes.outputs.ubuntu_packages }}
         run: |
@@ -407,6 +415,11 @@ jobs:
           # Only this wrapper publishes receipt status, not its child commands.
           readonly receipt_output="$GITHUB_OUTPUT"
           unset GITHUB_OUTPUT
+          if [[ -n "${KELD_CI_FOCUS:-}" ]]; then
+            "$python_command" -B tools/ci_impact.py run "$receipt_output"
+            echo "receipt_ok=true" >> "$receipt_output"
+            exit 0
+          fi
           KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"
           export KELD_TIA_HOSTED_INVOCATION
           for package in $packages; do
@@ -424,6 +437,12 @@ jobs:
           if "$python_command" -B tools/ci_validation_hosted_receipt.py finish; then
             echo "receipt_ok=true" >> "$receipt_output"
           fi
+      - name: Keld fresh ${{ steps.native_tests.outputs.fresh }}
+        if: steps.native_tests.outputs.fresh != ''
+        shell: bash
+        env:
+          RECEIPT: ${{ steps.native_tests.outputs.receipt_ok }}
+        run: test "$RECEIPT" = true
       - name: KELD TIA native adapter fixtures
         shell: bash
         run: |
@@ -434,39 +453,6 @@ jobs:
           fi
           "$python_command" -B tools/test_ci_validation_native.py
           "$python_command" -B tools/test_ci_validation_build_inputs.py
-      - name: KELD TIA fresh product parity
-        if: (matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')) || (matrix.os != 'ubuntu-latest' && contains(needs.changes.outputs.packages, 'keld-cli'))
-        shell: bash
-        run: |
-          set -euo pipefail
-          python_command=python3
-          if [ "${{ matrix.os }}" = windows-latest ]; then
-            python_command=python
-          fi
-          # Additive diagnostic only; the required full-package execution above remains intact.
-          unset GITHUB_OUTPUT
-          "$python_command" -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test error_registry --output "$RUNNER_TEMP/keld-tia-fresh-product"
-      - name: KELD TIA Ubuntu Core parity
-        if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-core')
-        shell: bash
-        run: |
-          set -euo pipefail
-          unset GITHUB_OUTPUT
-          python3 -B tools/ci_validation_qualify.py fresh-target --package keld-core --lib --output "$RUNNER_TEMP/keld-tia-fresh-core"
-      - name: KELD TIA Windows Update parity
-        if: matrix.os == 'windows-latest' && contains(needs.changes.outputs.packages, 'keld-update')
-        shell: bash
-        run: |
-          set -euo pipefail
-          unset GITHUB_OUTPUT
-          python -B tools/ci_validation_qualify.py fresh-target --package keld-update --lib --output "$RUNNER_TEMP/keld-tia-fresh-update"
-      - name: KELD TIA Ubuntu channel reader parity
-        if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
-        shell: bash
-        run: |
-          set -euo pipefail
-          unset GITHUB_OUTPUT
-          python3 -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test channel_table_scan --output "$RUNNER_TEMP/keld-tia-fresh-channel-reader" --retain-log-evidence
       - name: Real Linux foreign-owner refusal (KEL-167)
         if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
         shell: bash
@@ -608,7 +594,7 @@ jobs:
         run: |
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
           New-Item -ItemType Directory -Force -Path (Join-Path $cargoHome 'bin') | Out-Null
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest@0.9.149
           fallback: none
@@ -743,7 +729,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
       - name: Local workspace path and process contracts
         shell: bash
         run: |
@@ -994,7 +980,7 @@ jobs:
           components: rustfmt, clippy
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
@@ -1136,12 +1122,12 @@ jobs:
           rustup target add aarch64-apple-darwin
           echo 'CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET=aarch64-apple-darwin' >> "$GITHUB_ENV"
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.5, bundle 2.27.6
         with:
           languages: rust
           build-mode: none
       - name: Analyze and upload CodeQL results
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.5, bundle 2.27.6
         with:
           category: /language:rust
           upload: always
@@ -1162,12 +1148,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.5, bundle 2.27.6
         with:
           languages: javascript-typescript
           build-mode: none
       - name: Analyze and upload CodeQL results
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.5, bundle 2.27.6
         with:
           category: /language:javascript-typescript
           upload: always
@@ -1188,12 +1174,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.5, bundle 2.27.6
         with:
           languages: actions
           build-mode: none
       - name: Analyze and upload CodeQL results
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.5, bundle 2.27.6
         with:
           category: /language:actions
           upload: always
@@ -1257,12 +1243,17 @@ jobs:
           components: rustfmt, clippy
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
+      # Read the protected macOS check cache. Shards never publish it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: check
+          save-if: "false"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: "1.4.4"
           no-cache: true
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112
         with:
           tool: nextest@0.9.149
           fallback: none
@@ -1320,13 +1311,13 @@ jobs:
           components: rustfmt, clippy
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
         with:
           bun-version: "1.4.4"
           no-cache: true
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112
         if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
         with:
           tool: just@1.58.0

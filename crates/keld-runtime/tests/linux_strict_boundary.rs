@@ -201,6 +201,40 @@ fn strict_profile_constructs_only_from_an_unprivileged_launcher_and_private_root
 }
 
 #[test]
+fn strict_spawn_distinguishes_target_exit_from_exec_failure() {
+    let role = owner_private_tempdir();
+    let target = Path::new("/usr/bin/false");
+    let profile = strict_profile_for_program(role.path(), target);
+    let mut child = profile
+        .command(target, &[], &[])
+        .expect("normal target command")
+        .spawn()
+        .expect("ordinary nonzero target must start")
+        .into_child();
+    assert_eq!(
+        child.wait().expect("ordinary target status").code(),
+        Some(1)
+    );
+
+    let missing_interpreter = role.path().join("missing-interpreter");
+    fs::write(&missing_interpreter, b"#!/not-installed/interpreter\n")
+        .expect("write script with unavailable interpreter");
+    fs::set_permissions(&missing_interpreter, fs::Permissions::from_mode(0o500))
+        .expect("mark script executable");
+    let error = profile
+        .command(&missing_interpreter, &[], &[])
+        .expect("missing-interpreter command")
+        .spawn()
+        .expect_err("a failed exec must not return a child");
+    assert!(
+        error
+            .to_string()
+            .contains("launcher could not exec the target"),
+        "{error}"
+    );
+}
+
+#[test]
 fn strict_profile_rejects_writable_descendant_of_private_ancestor() {
     let parent = tempfile::tempdir_in("/tmp").expect("private stage ancestor");
     fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700)).expect("private mode");

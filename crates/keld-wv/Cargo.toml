@@ -40,7 +40,7 @@ workspace = true
 
 [target.'cfg(target_os="macos")'.dependencies]
 dispatch2 = { workspace = true }
-tao = "0.35.3"
+tao = "0.37.2"
 # KEL-135/T3 reuses Wry's `WKWebView` construction while the host owns one
 # selected WKWebsiteDataStore and reads back its identifier/persistence before
 # the first view. These are the exact objc2 versions already pinned by Wry.
@@ -65,6 +65,8 @@ getrandom = { workspace = true }
 #   extra `unsafe` before the objc2 rewrite; (b) hardcoded Deny without
 #   `keld-guard` — ticket requires capability wiring; (c) bump tao to 0.36 —
 #   wry 0.56 `build` takes `HasWindowHandle`, so tao 0.35.3 still fits.
+# That was the KEL-59 decision; all backends now use tao >=0.37.2 for
+# RUSTSEC-2026-0717. Wry still consumes raw-window-handle 0.6.
 # Breaking: macOS/iOS `transparent`/`fullscreen` features removed (always on);
 #   `protocol` feature removed (always on). Keld used neither flag.
 # License: Apache-2.0 OR MIT (unchanged). MSRV 1.77 < Keld 1.99.
@@ -73,7 +75,7 @@ getrandom = { workspace = true }
 wry = { version = "0.56.1", features = ["devtools"] }
 
 [target.'cfg(target_os="windows")'.dependencies]
-tao = "0.35.3"
+tao = "0.37.2"
 getrandom = { workspace = true }
 windows-permissions = { workspace = true }
 # --- Dependency review (KEL-65 / AGENTS.md gate) ---
@@ -97,7 +99,7 @@ webview2-com = "0.38"
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os="linux")'.dependencies]
-tao = "0.35.3"
+tao = "0.37.2"
 # --- Dependency review (KEL-28 / AGENTS.md gate) ---
 # Name: wry 0.56.1 (same version/pin as macOS)
 # Purpose: interim WebKitGTK backend — same "wry now, direct bindings later
