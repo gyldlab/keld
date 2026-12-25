@@ -709,20 +709,14 @@ jobs:
           $invalidRows = @($result.rows | Where-Object { $_.exit_code -ne 0 -or $_.profile_removed -ne $true -or $_.registration_identity -cne $_.sender_identity -or $_.receipt -cnotlike 'KELD_MEDIA_RESULT * case_ok=true' -or $_.log_sha256 -cnotmatch $hashPattern -or $_.stderr_sha256 -cnotmatch $hashPattern })
           if ($invalidRows.Count -ne 0) { throw 'Windows media guard returned an invalid acceptance row' }
 
-  # The local workspace tool's path and process contracts differ per OS, so this
-  # stays a three-OS job. Its inputs are tools/workspace.py, its test and the
-  # session_closeout.py it imports; the router selects it for those and for
-  # every unknown or all-lane input, not for each Rust change (#624).
+  # Ubuntu runs this suite in hygiene and macOS in the native tooling job.
+  # CI required checks all three results whenever workspace is selected.
   workspace-contracts:
-    name: workspace contracts (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: workspace contracts (windows-latest)
+    runs-on: windows-latest
     timeout-minutes: 10
     needs: changes
     if: needs.changes.outputs.workspace == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -732,12 +726,7 @@ jobs:
           python-version: "3.15.3"
       - name: Local workspace path and process contracts
         shell: bash
-        run: |
-          if [ "${{ matrix.os }}" = windows-latest ]; then
-            python -B tools/test_workspace.py
-          else
-            python3 -B tools/test_workspace.py
-          fi
+        run: python -B tools/test_workspace.py
 
   bun-test:
     name: bun test (TypeScript, ${{ matrix.os }})
@@ -1034,7 +1023,11 @@ jobs:
           python3 -B tools/test_session_closeout.py
           python3 -B tools/test_session_closeout_hook.py
           python3 -B tools/workspace.py check
-          python3 -B tools/test_workspace.py
+      - name: Native Ubuntu workspace path and process contracts
+        if: needs.changes.outputs.workspace == 'true'
+        timeout-minutes: 10
+        shell: bash
+        run: python3 -B tools/test_workspace.py
       - name: Contract tests
         if: needs.changes.outputs.hygiene == 'true'
         run: |

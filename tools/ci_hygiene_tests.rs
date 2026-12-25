@@ -299,7 +299,11 @@ fn valid_workflow() -> String {
             "          python3 -B tools/test_session_closeout.py",
             "          python3 -B tools/test_session_closeout_hook.py",
             "          python3 -B tools/workspace.py check",
-            "          python3 -B tools/test_workspace.py",
+            "      - name: Native Ubuntu workspace path and process contracts",
+            "        if: needs.changes.outputs.workspace == 'true'",
+            "        timeout-minutes: 10",
+            "        shell: bash",
+            "        run: python3 -B tools/test_workspace.py",
             "      - run: rustc --edition=2024 --test tools/ci_hygiene.rs",
             "      - name: Check this checkout",
             "        if: needs.changes.outputs.hygiene == 'true'",
@@ -319,21 +323,13 @@ fn valid_workflow() -> String {
             "      - run: rustc --edition=2024 tools/llms_docs.rs",
             "      - run: llms-docs check .",
             "  workspace-contracts:",
-            "    runs-on: ${{ matrix.os }}",
+            "    runs-on: windows-latest",
             "    needs: changes",
             "    if: needs.changes.outputs.workspace == 'true'",
-            "    strategy:",
-            "      matrix:",
-            "        os: [ubuntu-latest, windows-latest]",
             "    steps:",
             "      - name: Local workspace path and process contracts",
             "        shell: bash",
-            "        run: |",
-            "          if [ \"${{ matrix.os }}\" = windows-latest ]; then",
-            "            python -B tools/test_workspace.py",
-            "          else",
-            "            python3 -B tools/test_workspace.py",
-            "          fi",
+            "        run: python -B tools/test_workspace.py",
             "  mermaid:",
             "    needs:",
             "      - changes",
@@ -1147,7 +1143,6 @@ fn agent_context_step_is_mandatory_and_failure_preserving() {
         "          python3 -B tools/test_session_closeout.py\n",
         "          python3 -B tools/test_session_closeout_hook.py\n",
         "          python3 -B tools/workspace.py check\n",
-        "          python3 -B tools/test_workspace.py\n",
     );
     temp.write(WORKFLOW, &valid_workflow().replacen(context_step, "", 1));
     let error = check(temp.path()).expect_err("missing context gate must fail");
@@ -1373,19 +1368,14 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
     check_workspace_contracts_job(&valid_workflow()).expect("fixture workspace job passes");
     for (old, new, label) in [
         (
-            "    if: needs.changes.outputs.workspace == 'true'\n",
-            "    if: needs.changes.outputs.rust == 'true'\n",
+            "    if: needs.changes.outputs.workspace == 'true'\n    steps:",
+            "    if: needs.changes.outputs.rust == 'true'\n    steps:",
             "gated on another output",
         ),
         (
-            "    if: needs.changes.outputs.workspace == 'true'\n",
-            "",
+            "    if: needs.changes.outputs.workspace == 'true'\n    steps:",
+            "    steps:",
             "ungated",
-        ),
-        (
-            "        os: [ubuntu-latest, windows-latest]\n    steps:\n      - name: Local workspace",
-            "        os: [ubuntu-latest]\n    steps:\n      - name: Local workspace",
-            "single OS",
         ),
         (
             "      - name: Local workspace path and process contracts\n        shell: bash\n",
@@ -1393,8 +1383,8 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
             "skipped step",
         ),
         (
-            "            python3 -B tools/test_workspace.py\n",
-            "            echo python3 -B tools/test_workspace.py\n",
+            "        run: python -B tools/test_workspace.py\n",
+            "        run: echo python -B tools/test_workspace.py\n",
             "echoed command",
         ),
         (
@@ -1402,27 +1392,35 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
             "  workspace-contract:\n",
             "renamed job",
         ),
-        // The doctest job precedes this one in the fixture with the same runner and
-        // dependency lines, so each mutation names the workspace job's `if` too.
         (
-            "    runs-on: ${{ matrix.os }}\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
-            "    runs-on: ${{ matrix.os }}\n    if: needs.changes.outputs.workspace == 'true'\n",
+            "    runs-on: windows-latest\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
+            "    runs-on: windows-latest\n    if: needs.changes.outputs.workspace == 'true'\n",
             "missing router dependency",
         ),
         (
-            "    runs-on: ${{ matrix.os }}\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
+            "    runs-on: windows-latest\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
             "    runs-on: ubuntu-latest\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
-            "fixed runner",
+            "missing Windows runner",
         ),
         (
-            "    runs-on: ${{ matrix.os }}\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
+            "    runs-on: windows-latest\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
             "    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
             "missing runner",
         ),
         (
-            "    if: needs.changes.outputs.workspace == 'true'\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n",
-            "    if: needs.changes.outputs.workspace == 'true'\n    env:\n      NOTE: 'os: [ubuntu-latest, windows-latest]'\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n",
-            "single-OS matrix with the two-OS text elsewhere",
+            "  workspace-contracts:\n    runs-on: windows-latest\n",
+            "  workspace-contracts:\n    runs-on: windows-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n",
+            "duplicate matrix execution",
+        ),
+        (
+            "      - name: Native Ubuntu workspace path and process contracts\n",
+            "      - name: missing Ubuntu workspace contracts\n",
+            "missing native Ubuntu workspace step",
+        ),
+        (
+            "      - name: Native Ubuntu workspace path and process contracts\n        if: needs.changes.outputs.workspace == 'true'\n",
+            "      - name: Native Ubuntu workspace path and process contracts\n        if: needs.changes.outputs.hygiene == 'true'\n",
+            "Ubuntu workspace tests run on the wrong route",
         ),
         (
             "      - name: Native macOS workspace path and process contracts\n",
