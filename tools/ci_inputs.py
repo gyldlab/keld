@@ -118,6 +118,8 @@ def load(root: Path) -> dict:
         for platform, cases in overrides.items():
             patterns_list(cases, f"required cases for {platform}", allow_empty=False)
     for reader in data.get("registry_tests", []):
+        if "cases_by_platform" in reader:
+            raise ValueError("registry_tests cannot use cases_by_platform; specify common cases")
         patterns_list(reader["cases"], "required reader cases", allow_empty=False)
     return data
 

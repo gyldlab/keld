@@ -344,6 +344,24 @@ esac
             self.assertEqual(impact.selection({}, inventory, spec, "macos-latest", "v"),
                              set(common) | {"unrelated"})
 
+    def test_platform_case_overrides_are_for_targets_only(self):
+        policy_path = self.root / "tools/ci-inputs.json"
+        policy = json.loads(policy_path.read_text())
+        overrides = {"macos-latest": ["mac_case"]}
+        policy["test_targets"]["a"]["cases_by_platform"] = overrides
+        reader = {"package": "keld-cli", "target": {"kind": "test", "name": "reader"},
+                  "cases": ["common_case"]}
+        policy["registry_tests"] = [reader]
+        policy_path.write_text(json.dumps(policy))
+        loaded = impact.ci_inputs.load(self.root)
+        self.assertEqual(loaded["test_targets"]["a"]["cases_by_platform"], overrides)
+        for value in (overrides, {}):
+            with self.subTest(value=value):
+                reader["cases_by_platform"] = value
+                policy_path.write_text(json.dumps(policy))
+                with self.assertRaisesRegex(ValueError, "registry_tests.*cases_by_platform"):
+                    impact.ci_inputs.load(self.root)
+
     def test_malformed_platform_overrides_fail_closed(self):
         policy_path = self.root / "tools/ci-inputs.json"
         original = json.loads(policy_path.read_text())
