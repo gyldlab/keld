@@ -190,21 +190,26 @@ async function captureCreateRequest(
       Uint8Array.of(1),
     );
 
-    // The facade enrolls its renderer channel before any native window exists.
-    const compat = await next();
-    expect(compat.header.kind).toBe(FrameKind.Call);
-    expect(compat.header.channel).toBe(LIFECYCLE_CHANNEL);
-    expect(Array.from(compat.payload)).toEqual([
-      1,
-      ...encodeVarint(COMPAT_CONTROL_CHANNEL),
-    ]);
-    await writer.writeFrame(
-      FrameKind.Reply,
-      0,
-      LIFECYCLE_CHANNEL,
-      compat.header.corr,
-      Uint8Array.of(1),
-    );
+    // The macOS facade enrolls its renderer channel before any native window
+    // exists; the other hosts have no compat route yet.
+    let compatBytes = 0;
+    if (process.platform === "darwin") {
+      const compat = await next();
+      expect(compat.header.kind).toBe(FrameKind.Call);
+      expect(compat.header.channel).toBe(LIFECYCLE_CHANNEL);
+      expect(Array.from(compat.payload)).toEqual([
+        1,
+        ...encodeVarint(COMPAT_CONTROL_CHANNEL),
+      ]);
+      await writer.writeFrame(
+        FrameKind.Reply,
+        0,
+        LIFECYCLE_CHANNEL,
+        compat.header.corr,
+        Uint8Array.of(1),
+      );
+      compatBytes = HEADER_LEN + compat.payload.byteLength;
+    }
 
     const create = await next();
     expect(create.header.kind).toBe(FrameKind.Call);
@@ -254,12 +259,13 @@ async function captureCreateRequest(
 
     await withIoDeadline(closed, APP_LINK_IO_DEADLINE_MS);
     // Count bytes independently: a reader failure can discard unread input.
-    // Exactly the Hello, both Subscribe and the Create frames must have arrived.
+    // Exactly the Hello, Subscribe and Create frames, plus the macOS compat
+    // Subscribe, must have arrived.
     expect(receivedBytes).toBe(
-      4 * HEADER_LEN +
+      3 * HEADER_LEN +
         hello.payload.byteLength +
         subscribe.payload.byteLength +
-        compat.payload.byteLength +
+        compatBytes +
         create.payload.byteLength,
     );
     expect(reader.bufferedBytes()).toBe(0);
