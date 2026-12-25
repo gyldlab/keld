@@ -337,14 +337,14 @@ function check(f: Fixture): void {
 
 test("Python installers and developer pin select the same exact stable version", () => {
   const pin = readFileSync(join(import.meta.dir, "../.python-version"), "utf8");
-  expect(pin).toBe("3.15.2\n");
+  expect(pin).toBe("3.15.3\n");
   expect(() => checkPythonToolchainPin(pin)).not.toThrow();
   for (const bad of [
     "3.15",
-    "3.15.2",
-    "3.15.2rc1\n",
-    "3.15.1\n",
-    "3.15.2\n3.14.10\n",
+    "3.15.3",
+    "3.15.3rc1\n",
+    "3.15.2\n",
+    "3.15.3\n3.14.10\n",
   ]) {
     expect(() => checkPythonToolchainPin(bad)).toThrow(".python-version");
   }
@@ -412,12 +412,12 @@ test("Python installation cannot drift, disappear, move, or accept extra control
       },
       (steps: Step[], index: number) => {
         steps[index]!.with = {
-          "python-version": "3.15.2",
+          "python-version": "3.15.3",
           mirror: "https://example.invalid",
         };
       },
       (steps: Step[], index: number) => {
-        steps[index]!.with = { "python-version": "3.15.2", cache: "pip" };
+        steps[index]!.with = { "python-version": "3.15.3", cache: "pip" };
       },
     ]) {
       const workflow = fixture();
