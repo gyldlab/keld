@@ -68,6 +68,30 @@ impl PreloadFixture<'_> {
         Ok(())
     }
 
+    /// `WebKit` fails the evaluation before it reports that the page's process
+    /// died. The runner must end that process while this page is spinning.
+    pub(super) fn advance_event_page_killed(&mut self, id: WebviewId) -> Result<(), WvError> {
+        if self.progress.stage == 0
+            && self.navigation.finished
+            && self.platform.bridge(id)?.fixture_ready()
+        {
+            self.platform
+                .view(id)?
+                .webview
+                .evaluate_script("for(;;);")
+                .map_err(|error| failure(error.to_string()))?;
+            self.navigation.old_lease.clone_from(&self.navigation.lease);
+            self.delivery.id = LOST;
+            self.start_event(id, LOST, "fixture-old", vec![6, 0, 0])?;
+            self.progress.stage = 2;
+            eprintln!("KELD preload fixture: end this page's web process now");
+        } else if self.progress.stage == 3 {
+            self.ending.report = Some(json!({ "lost_event_receipt": "outcome-unknown" }));
+            self.ending.terminal = true;
+        }
+        Ok(())
+    }
+
     pub(super) fn observe_event_retired(
         &mut self,
         request: &super::super::RendererBridgeRequest,

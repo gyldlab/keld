@@ -77,7 +77,8 @@ pub enum CompatControlEvent {
         window_id: u32,
         /// Exact existing Core WindowRef.incarnation, selected by Host.
         window_incarnation: u64,
-        /// Host-stamped committed URL.
+        /// Host-qualified URL the page has now. Its own history calls may have
+        /// changed the query or fragment; `navigation` names the document.
         url: String,
         /// Host-stamped origin serialization, including opaque `null`.
         origin: String,
