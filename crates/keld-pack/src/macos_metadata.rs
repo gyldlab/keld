@@ -162,8 +162,9 @@ impl MacosBundleMetadata {
             return Err(invalid("Info.plist exceeds its byte bound"));
         }
         let text = std::str::from_utf8(bytes).map_err(|_| invalid("Info.plist is not UTF-8"))?;
-        let mut parser = Parser { rest: text };
-        parser.consume(XML_HEADER);
+        let mut parser = Parser {
+            rest: text.strip_prefix(XML_HEADER).unwrap_or(text),
+        };
         parser.consume(XML_DOCTYPE);
         parser.expect("<plist version=\"1.0\">")?;
         let mut fields = parser.dictionary(0)?;
