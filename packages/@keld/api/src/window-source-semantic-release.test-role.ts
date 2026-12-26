@@ -1165,8 +1165,11 @@ const next = () =>
   });
 const live = (refs: WeakRef<object>[]) =>
   refs.filter((x) => x.deref() !== undefined).length;
+// Another thread, such as the JIT compiler, may root an object for a moment. Wait
+// for the condition; a real leak still fails, before the parent's own deadline.
+const collectBy = performance.now() + 3_000;
 const replacement = [];
-for (let i = 0; i < 8; i++) {
+do {
   await next();
   const row = {
     old: live(result.oldWeak),
@@ -1187,7 +1190,7 @@ for (let i = 0; i < 8; i++) {
     row.witness
   )
     break;
-}
+} while (performance.now() < collectBy);
 const repl = replacement.at(-1)!;
 assert.equal(repl.old, callerMode ? snapshotComponents : 0);
 assert.equal(repl.current, snapshotComponents);
@@ -1199,7 +1202,7 @@ assert.equal(
 assert(repl.callback && repl.witness && repl.sourceAlive && repl.externalAlive);
 const terminal = await nextJob(() => endStage(result));
 const ended = [];
-for (let i = 0; i < 8; i++) {
+do {
   await next();
   const row = {
     old: live(result.oldWeak),
@@ -1219,7 +1222,7 @@ for (let i = 0; i < 8; i++) {
     !row.witness
   )
     break;
-}
+} while (performance.now() < collectBy);
 const last = ended.at(-1)!;
 assert.equal(last.old, callerMode ? snapshotComponents : 0);
 assert.equal(live(result.retiredWeak), 0);
@@ -1234,7 +1237,7 @@ assert(
 const afterCallerDrop = [];
 if (callerMode) {
   result.callerRoot.length = 0;
-  for (let i = 0; i < 8; i++) {
+  do {
     await next();
     const row = {
       old: live(result.oldWeak),
@@ -1249,7 +1252,7 @@ if (callerMode) {
     afterCallerDrop.push(row);
     if (row.old === 0 && row.current === 0 && !row.callback && !row.witness)
       break;
-  }
+  } while (performance.now() < collectBy);
   assert.equal(afterCallerDrop.at(-1)?.old, 0);
 }
 console.log(
