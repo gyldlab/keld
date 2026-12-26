@@ -2,7 +2,7 @@
   "name": "{{name}}",
   "private": true,
   "type": "module",
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.5.0",
   "scripts": {
     "start": "bun run src/main.ts",
     "format": "bun fmt --no-script '**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}'",
