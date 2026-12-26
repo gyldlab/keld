@@ -2174,7 +2174,7 @@ mod compat_ingress_tests {
 
     #[test]
     fn a_send_or_call_without_source_facts_keeps_its_answer() {
-        const SEND: &str = r#"{"v":2,"kind":"send","document":"0123456789abcdef0123456789abcdef","message":1,"channel":"topic","payload":[]}"#;
+        const SEND: &str = r#"{"v":2,"kind":"send","document":"0123456789abcdef0123456789abcdef","message":1,"channel":"topic","payload":""}"#;
         const CALL: &str = r#"{"v":1,"kind":"call","document":"0123456789abcdef0123456789abcdef","call":1,"method":"sendMessage","args":[]}"#;
         for input in [SEND, CALL] {
             let refused = || Err(bridge_error("source budget is full"));
