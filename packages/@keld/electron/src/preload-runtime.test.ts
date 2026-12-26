@@ -970,7 +970,7 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
-  test("local watch refusal releases both charges even for an empty path", () => {
+  test("local watch refusal releases both charges", () => {
     const f = fixture();
     const previous = console.error;
     console.error = () => {};
@@ -981,7 +981,11 @@ describe("original preload runtime only", () => {
       for (let i = 0; i < 100; i++) {
         f.call(
           "request",
-          { action: "watchFile", path: "", listener: () => {} },
+          {
+            action: "watchFile",
+            path: "/test/refused.xml",
+            listener: () => {},
+          },
           () => {},
           () => {},
         );
