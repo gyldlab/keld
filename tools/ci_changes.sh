@@ -469,13 +469,19 @@ ts_package_consumer_packages() {
     [[ -d "$repo_root/crates" ]] || return 0
     local hit
     local consumer
+    local matches="" scan_status=0
+    matches="$(grep -rlF --exclude-dir=target -- "$package_dir" "$repo_root/crates" 2>/dev/null)" || scan_status=$?
+    if [[ "$scan_status" -gt 1 ]]; then
+        echo "ci router: TypeScript consumer scan failed; selecting all lanes" >&2
+        return 1
+    fi
     while IFS= read -r hit; do
         [[ -z "$hit" ]] && continue
         if ! consumer="$(package_for_path "${hit#"$repo_root"/}")"; then
             return 1
         fi
         printf '%s\n' "$consumer"
-    done < <(grep -rlF --exclude-dir=target -- "$package_dir" "$repo_root/crates" 2>/dev/null || true)
+    done <<<"$matches"
 }
 
 # Print every file below a package directory that `bun test` would actually

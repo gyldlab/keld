@@ -613,6 +613,25 @@ expect_package_token "Electron #1671 keeps Compat fixture reader" keld-compat "$
 expect_package_token "Electron #1671 keeps native Host fixture reader" keld-host "$electron_1671"
 expect_exact_output "Electron #1671 keeps all native OSes" check_os "$check_os_all" "$electron_1671"
 
+# A failed crate scan is not an empty consumer set. Keep the normal no-match
+# status distinct from an actual read error when classifying the real PR input.
+mkdir -p "$temp_dir/target/grep-failure"
+real_grep="$(command -v grep)"
+cat >"$temp_dir/target/grep-failure/grep" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == -rlF && "${2:-}" == --exclude-dir=target ]]; then
+    exit "$KELD_TEST_SCAN_STATUS"
+fi
+exec "$KELD_TEST_REAL_GREP" "$@"
+EOF
+chmod +x "$temp_dir/target/grep-failure/grep"
+scan_error_classification="$(PATH="$temp_dir/target/grep-failure:$PATH" KELD_TEST_REAL_GREP="$real_grep" KELD_TEST_SCAN_STATUS=2 result_for_paths packages/@keld/electron/src/app.ts)"
+expect_flags "unreadable TypeScript consumer scan fails broad" "$all_true" "$scan_error_classification"
+expect_package_token "unreadable TypeScript consumer scan includes unknown readers" keld-pack "$scan_error_classification"
+expect_exact_output "unreadable TypeScript consumer scan selects workspace contracts" workspace true "$scan_error_classification"
+scan_empty_classification="$(PATH="$temp_dir/target/grep-failure:$PATH" KELD_TEST_REAL_GREP="$real_grep" KELD_TEST_SCAN_STATUS=1 result_for_paths packages/@keld/electron/src/app.ts)"
+expect_exact_output "an empty TypeScript consumer scan does not force workspace contracts" workspace false "$scan_empty_classification"
+
 kipc_classification="$(result_for_paths packages/@keld/kipc/src/transport.ts)"
 expect_flags "shared kipc transport change runs the Bun lane and its Rust embed consumers" "$ts_flags" "$kipc_classification"
 expect_output_package_token "shared kipc transport change selects its Bun suite root" ts_packages packages/@keld/kipc "$kipc_classification"
