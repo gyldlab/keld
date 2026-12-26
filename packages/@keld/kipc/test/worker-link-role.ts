@@ -774,7 +774,7 @@ async function detachedWrap(): Promise<void> {
     WORKER_LINK_CONTROL.A_BYTES,
     WORKER_LINK_CONTROL.R_BYTES,
   ])
-    Atomics.add(control, at, 2 ** 31 | 0);
+    Atomics.add(control, at, (2 ** 31) | 0);
   await link.call(ECHO_CHANNEL, text("second"), 30_000);
   await events.all;
   link.close();
