@@ -19,6 +19,7 @@ use tao::event_loop::ControlFlow;
 use tao::platform::run_return::EventLoopExtRunReturn;
 use wry::WebViewExtMacOS;
 
+mod call_flood;
 mod event_retired;
 mod send_backpressure;
 
@@ -114,6 +115,7 @@ pub(super) fn run(source: &Arc<AdmittedWebAppSource>, case: &str) -> Result<Valu
             | "preload-send-backpressure"
             | "preload-event-retired"
             | "preload-event-page-killed"
+            | "preload-call-flood"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -416,6 +418,7 @@ impl<'a> PreloadFixture<'a> {
             "preload-send-backpressure" => self.advance_send_backpressure(id)?,
             "preload-event-retired" => self.advance_event_retired(native, id)?,
             "preload-event-page-killed" => self.advance_event_page_killed(id)?,
+            "preload-call-flood" => self.advance_call_flood(id)?,
             "preload-postbind-burst"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"

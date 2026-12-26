@@ -211,6 +211,10 @@ fn allowed_resource(path: &str) -> Result<(), MacosPackError> {
                 | "service-account.json"
                 | "id_rsa"
                 | "id_ed25519"
+                | "id_ecdsa"
+                | "id_dsa"
+                | ".git-credentials"
+                | ".envrc"
         ) || lower == ".env"
             || lower.starts_with(".env.")
             || [".pem", ".key", ".p8", ".p12", ".pfx"]

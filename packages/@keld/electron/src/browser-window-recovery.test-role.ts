@@ -122,6 +122,7 @@ mock.module("../../api/src/app.ts", () => ({
 const creationEvents: { name: string; value: unknown }[] = [];
 mock.module("./app.ts", () => ({
   // This controlled window-fact role owns no original Quit handoff attempt.
+  cancelQuitAfterClose: () => {},
   joinOriginalQuitBeforeClose: () => false,
   emitNativeAppEvent: (name: string, _event: unknown, value: unknown) => {
     creationEvents.push({ name, value });

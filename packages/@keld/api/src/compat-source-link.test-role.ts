@@ -1,10 +1,35 @@
 /** Real WorkerLink; peer identities are fixtures, not native authentication proof. */
 import assert from "node:assert/strict";
 import { encodeCompatControlRequest } from "@keld/kipc/compat-control";
+import { WorkerLink } from "@keld/kipc";
 import { LifecycleLink } from "./link.ts";
 
 const outcome = process.argv[2];
+/** A page may take longer to load than any ordinary Host answer. */
+async function checkLoadDeadline(link: LifecycleLink): Promise<void> {
+  const original = WorkerLink.prototype.call;
+  const deadlines: unknown[] = [];
+  WorkerLink.prototype.call = function (_channel, _payload, deadline) {
+    deadlines.push(deadline);
+    return Promise.reject(new Error("captured"));
+  };
+  const window = { id: 7, incarnation: 258n };
+  try {
+    await assert.rejects(
+      link.callWindow({ variant: "LoadUrl", window, uri: "file:///a" }),
+      /captured/,
+    );
+    await assert.rejects(
+      link.callWindow({ variant: "Destroy", window }),
+      /captured/,
+    );
+  } finally {
+    WorkerLink.prototype.call = original;
+  }
+  assert.deepEqual(deadlines, [600_000, 5_000]);
+}
 async function checkDeliveryTerminals(link: LifecycleLink): Promise<void> {
+  await checkLoadDeadline(link);
   const send = (value: number) => {
     const request = {
       variant: "DeliverToOriginalDocument" as const,

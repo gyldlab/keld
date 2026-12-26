@@ -175,6 +175,22 @@ test("wrong pair and stale original perform zero callback/send; async callback r
   ipcMain.removeAllListeners("rendererReq");
 });
 
+test("a reply that cannot be encoded is reported and never thrown at the listener", async () => {
+  live = true;
+  reports.length = 0;
+  sent.length = 0;
+  let survived = false;
+  ipcMain.once("rendererReq", (event) => {
+    event.reply("mainResp", Number.NaN);
+    survived = true;
+  });
+  expect(consume!(message(), () => live)).toEqual({ variant: "Consumed" });
+  expect(survived).toBe(true);
+  expect(sent).toEqual([]);
+  expect(reports).toHaveLength(1);
+  expect(String(reports[0]![0])).toContain("KELD-COMPAT-101");
+});
+
 test("reply after an actual async listener continuation cannot target a retired document", async () => {
   live = true;
   sent.length = 0;

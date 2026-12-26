@@ -42,6 +42,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             | "preload-send-backpressure"
             | "preload-event-retired"
             | "preload-event-page-killed"
+            | "preload-call-flood"
     ) {
         return Err("unsupported original preload native fixture case".into());
     }
