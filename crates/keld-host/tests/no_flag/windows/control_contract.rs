@@ -3,17 +3,17 @@
 use std::io::{BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::windows::process::CommandExt as _;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::support::control::{
-    HandshakeKillSwitches, accept_ready_generation_with_descendant,
+    HandshakeKillSwitches, accept_control_until, accept_ready_generation_with_descendant,
     accept_ready_generation_with_descendant_within, read_control_line_or_host_failure,
     try_read_control_line,
 };
 use crate::support::process::{
-    PIPE_DRAIN_KILL_SWITCH, wait_for_child_process, wait_for_cleanup_sentinel,
+    PIPE_DRAIN_KILL_SWITCH, exited_child_output, wait_for_child_process, wait_for_cleanup_sentinel,
 };
 use crate::{CONTROL_LINE_LIMIT, PRODUCT_DEADLINE, startup_kill_switch, wait_child};
 
@@ -361,24 +361,56 @@ fn delegation_waits_report_an_exited_parent_with_its_output() {
     }
 }
 
+/// Own a descendant's lifetime through a dedicated loopback connection. The
+/// descendant holds the parent's inherited pipes until this connection closes.
+/// Unlike process-name/command-line cleanup, this cannot stop a sibling fixture.
+fn spawn_held_pipe_parent() -> (Child, TcpStream) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind pipe-holder control");
+    let port = listener.local_addr().expect("pipe-holder address").port();
+    // Raw because cmd.exe does not read the backslash-escaped quotes args
+    // emits. start /b leaves the descendant holding the inherited stdio while
+    // exit /b ends the parent. The read timeout is a last-resort lifetime bound.
+    let parent = Command::new("cmd.exe")
+        .raw_arg(format!(
+            r#"/d /c start "" /b powershell.exe -NoProfile -NonInteractive -Command "$client = [System.Net.Sockets.TcpClient]::new('127.0.0.1', {port}); try {{ $client.ReceiveTimeout = 60000; $null = $client.GetStream().ReadByte() }} finally {{ $client.Dispose() }}" & echo GH1182_HELD_STDOUT & echo GH1182_HELD_STDERR 1>&2 & exit /b 31"#
+        ))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("exiting parent with a pipe-holding descendant");
+    // Parent exit is intentional; do not pass it to the control accept helper.
+    let holder = accept_control_until(&listener, None, Instant::now() + PRODUCT_DEADLINE);
+    (parent, holder)
+}
+
 /// A dev CLI's host inherits its stdio, so the CLI can exit while a descendant
 /// still holds its pipes. The exited-parent report must still return, within
 /// `PIPE_DRAIN_KILL_SWITCH`, with what the parent wrote before exiting and a
 /// marker for the held pipe, instead of blocking on it.
 #[test]
 fn delegation_wait_report_does_not_block_on_a_pipe_a_descendant_holds() {
-    const HOLDER: &str = "GH1182_PIPE_HOLDER";
-    // Raw, because cmd.exe does not read the backslash-escaped quotes `args`
-    // would emit: `start /b` must leave the sleeper holding the inherited stdio
-    // while `exit /b 31` ends the parent at once.
-    let mut parent = Command::new("cmd.exe")
-        .raw_arg(format!(
-            "/d /c start \"\" /b powershell.exe -NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 60; '{HOLDER}' | Out-Null\" & echo GH1182_HELD_STDOUT & echo GH1182_HELD_STDERR 1>&2 & exit /b 31"
-        ))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("exiting parent with a pipe-holding descendant");
+    let (mut parent, holder) = spawn_held_pipe_parent();
+    let (mut sibling, sibling_holder) = spawn_held_pipe_parent();
+    // Releasing the sibling must drain only its own inherited pipes. The primary
+    // holder remains connected and must still exercise the held-pipe oracle below.
+    drop(sibling_holder);
+    assert_eq!(
+        wait_child(&mut sibling, Instant::now() + PRODUCT_DEADLINE).code(),
+        Some(31)
+    );
+    let sibling_output = exited_child_output(&mut sibling);
+    assert!(
+        sibling_output.contains("GH1182_HELD_STDOUT"),
+        "{sibling_output}"
+    );
+    assert!(
+        sibling_output.contains("GH1182_HELD_STDERR"),
+        "{sibling_output}"
+    );
+    assert!(
+        !sibling_output.contains("<pipe still open at its kill switch>"),
+        "{sibling_output}"
+    );
     let started = Instant::now();
     let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         wait_for_child_process(
@@ -389,16 +421,7 @@ fn delegation_wait_report_does_not_block_on_a_pipe_a_descendant_holds() {
     }))
     .expect_err("an exited parent cannot delegate");
     let elapsed = started.elapsed();
-    let _ = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &format!(
-                "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -match '{HOLDER}' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}"
-            ),
-        ])
-        .output();
+    drop(holder);
     let message = failure
         .downcast_ref::<String>()
         .map(String::as_str)

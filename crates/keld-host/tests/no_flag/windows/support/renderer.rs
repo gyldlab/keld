@@ -223,26 +223,43 @@ pub(crate) struct HeldRendererRequest {
     pub(crate) port: u16,
     connected: mpsc::Receiver<bool>,
     release: mpsc::Sender<()>,
-    worker: thread::JoinHandle<()>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl HeldRendererRequest {
     pub(crate) fn bind() -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind held renderer");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking held renderer");
         let port = listener.local_addr().expect("held renderer address").port();
         let (connected_tx, connected) = mpsc::channel();
         let (release, release_rx) = mpsc::channel::<()>();
         let worker = thread::spawn(move || {
-            let accepted = listener.accept();
-            let _ = connected_tx.send(accepted.is_ok());
+            // Tuple fields drop in order, even when the worker exits before accepting.
+            let resources = (listener, connected_tx);
+            let accepted = loop {
+                match resources.0.accept() {
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        // The release channel wakes an idle accept immediately; the poll
+                        // only bounds observation of a newly queued connection.
+                        match release_rx.recv_timeout(RENDERER_ACCEPT_POLL) {
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
+                    result => break result,
+                }
+            };
+            let _ = resources.1.send(accepted.is_ok());
             let _ = release_rx.recv();
-            drop((accepted, listener));
+            drop((accepted, resources));
         });
         Self {
             port,
             connected,
             release,
-            worker,
+            worker: Some(worker),
         }
     }
 
@@ -291,8 +308,61 @@ impl HeldRendererRequest {
     }
 
     /// Answers nothing: closes the held connection and joins the worker.
-    pub(crate) fn release(self) {
-        self.release.send(()).expect("release held renderer");
-        self.worker.join().expect("held renderer worker joins");
+    pub(crate) fn release(mut self) {
+        self.stop().expect("held renderer worker joins");
+    }
+
+    fn stop(&mut self) -> thread::Result<()> {
+        let Some(worker) = self.worker.take() else {
+            return Ok(());
+        };
+        let _ = self.release.send(());
+        worker.join()
+    }
+}
+
+impl Drop for HeldRendererRequest {
+    fn drop(&mut self) {
+        // Also cancel a pre-connect worker during unwind. Never double-panic.
+        let _ = self.stop();
+    }
+}
+
+#[cfg(test)]
+mod held_renderer_tests {
+    use super::HeldRendererRequest;
+    use std::{io::Read, net::TcpStream, sync::mpsc, time::Duration};
+
+    #[test]
+    fn dropping_before_connection_releases_listener() {
+        let mut held = HeldRendererRequest::bind();
+        let connected = std::mem::replace(&mut held.connected, mpsc::channel().1);
+        drop(held);
+        assert_eq!(
+            connected.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected),
+            "held renderer worker still owns its listener witness after drop"
+        );
+    }
+
+    #[test]
+    fn connected_request_stays_held_until_release() {
+        let held = HeldRendererRequest::bind();
+        let mut peer = TcpStream::connect(("127.0.0.1", held.port)).expect("connect held peer");
+        assert_eq!(
+            held.connected.recv_timeout(Duration::from_secs(2)),
+            Ok(true)
+        );
+        peer.set_nonblocking(true).expect("nonblocking peer");
+        let mut byte = [0];
+        assert_eq!(
+            peer.read(&mut byte).expect_err("peer is still held").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        held.release();
+        peer.set_nonblocking(false).expect("blocking peer");
+        peer.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("EOF deadline");
+        assert_eq!(peer.read(&mut byte).expect("released peer EOF"), 0);
     }
 }
