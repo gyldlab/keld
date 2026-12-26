@@ -28,7 +28,7 @@ expect_flags() {
     local label="$1"
     local expected="$2"
     local actual="$3"
-    actual="$(grep -Ev '^(local_|codeql_|(mermaid|packages|nongtk_packages|ubuntu_packages|ts_packages|workspace|check_os|rust_documentation_only|doctest|doctest_packages)=)' <<<"$actual")"
+    actual="$(grep -Ev '^(local_|codeql_|(rustfmt|mermaid|packages|nongtk_packages|ubuntu_packages|ts_packages|workspace|check_os|rust_documentation_only|doctest|doctest_packages)=)' <<<"$actual")"
     if [[ "$actual" != "$expected" ]]; then
         echo "FAIL: $label" >&2
         echo "expected:" >&2
@@ -335,6 +335,14 @@ expect_exact_output "reader-doc PR selects keld-cli only" packages keld-cli "$re
 expect_empty_output "reader-doc PR has no Ubuntu leg package set" ubuntu_packages "$reader_doc_pr"
 expect_package_absent "reader-doc PR does not add keld-cli's reverse dependent" keld-host "$reader_doc_pr"
 expect_codeql "reader-doc PR selects no CodeQL language" "$codeql_none" "$reader_doc_pr"
+expect_exact_output "documentation readers need no Rust formatting" rustfmt false "$reader_doc_pr"
+corpus_edit="$(result_for_paths docs/architecture/01-overview.md docs/engineering/product-status.tsv llms-full.txt)"
+expect_exact_output "corpus and status ledger retain the Windows reader" check_os '["windows-latest"]' "$corpus_edit"
+expect_exact_output "corpus and status ledger skip Rust formatting" rustfmt false "$corpus_edit"
+# Reader ownership alone cannot rule out other files in the same change.
+for input in docs/example.rs docs/rustfmt.toml crates/keld-cli/src/lib.rs Cargo.toml rustfmt.toml tools/fmt_included.sh future/file; do
+    expect_exact_output "reader plus $input keeps Rust formatting" rustfmt true "$(result_for_paths llms-full.txt "$input")"
+done
 # Negative control: a real keld-cli source change in the same diff keeps
 # today's reverse-dependent expansion.
 reader_doc_with_source="$(result_for_paths README.md docs/architecture/02-ipc.md llms-full.txt crates/keld-cli/src/lib.rs)"
@@ -826,6 +834,7 @@ run_pr_router() (
 : >"$metadata_calls"
 pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$base_sha" KELD_CI_HEAD_SHA="$runtime_sha" run_pr_router github)"
 expect_metadata_once "pull-request classification"
+expect_exact_output "pull request with Rust source requires formatting" rustfmt true "$pr_result"
 fake_runtime_flags=$'rust=true\ndocs=false\nhygiene=false\ngui=false\nmsrv=true\ndeny=false\nts=false\nwebkitgtk=false'
 expect_flags "pull-request base/head classifies the actual diff" "$fake_runtime_flags" "$pr_result"
 expect_package_token "pull-request base/head selects changed package" keld-runtime "$pr_result"
@@ -837,6 +846,7 @@ expect_exact_output "pull-request Rust change doctests its library package" doct
 : >"$metadata_calls"
 push_rust_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=push KELD_CI_BEFORE_SHA="$base_sha" GITHUB_SHA="$runtime_sha" "$router" github)"
 expect_metadata_once "push classification"
+expect_exact_output "push with Rust source requires formatting" rustfmt true "$push_rust_result"
 expect_exact_output "push Rust change selects the doctest lane" doctest true "$push_rust_result"
 expect_exact_output "push Rust change doctests its library package" doctest_packages keld-runtime "$push_rust_result"
 
@@ -1121,6 +1131,7 @@ expect_codeql "docs-only pull request selects no CodeQL language" "$codeql_none"
     git checkout -q --detach "$wrong"
     for sha in "$wrong" "$docs_preview" ""; do
         got="$(read_preview "$sha")"
+        expect_exact_output "unbound tested preview requires formatting" rustfmt true "$got"
         expect_flags "unbound tested preview retains full fallback" "$all_true" "$got"
         expect_codeql "unbound tested preview retains all CodeQL languages" "$codeql_all" "$got"
     done

@@ -4,12 +4,14 @@
 use super::{SendFixture, TestResult};
 use crate::app_session::compat_router::Direction;
 use keld_ipc::compat_control::{
-    CompatControlRequest, CompatControlResponse, ConsumerDisposition, TerminalDisposition,
-    decode_response, encode_request,
+    CompatControlRequest, CompatControlResponse, ConsumerDisposition, DispatchCertainty,
+    TerminalDisposition, decode_response, encode_request,
 };
 use keld_ipc::link::read_frame;
 use keld_ipc::{CallError, CorrelationId, FrameKind};
-use keld_wv::wkwebview::RendererBridgeOutcome;
+use keld_wv::wkwebview::{RendererBridgeOperation, RendererBridgeOutcome, RendererRoleWitness};
+use keld_wv::wv_link::WvDispatchCertainty;
+use std::sync::Arc;
 
 fn deliver(fixture: &SendFixture, message: u32, topic: &str) -> TestResult {
     let request = CompatControlRequest::DeliverToOriginalDocument {
@@ -40,7 +42,7 @@ fn held_delivery(consumer: bool, native: bool) -> TestResult<SendFixture> {
             .expect("first native delivery");
         charge.consumer_done = consumer;
         charge.native_done = native;
-        charge.terminal = consumer.then_some(ConsumerDisposition::Consumed);
+        charge.terminal = consumer.then_some(TerminalDisposition::Consumed);
     }
     Ok(fixture)
 }
@@ -261,6 +263,107 @@ fn duplicate_live_correlation_stops_the_reader_before_control_payload() -> TestR
     assert!(
         read_frame(&mut fixture.peer).is_err(),
         "no duplicate terminal"
+    );
+    Ok(())
+}
+
+fn expect_retired_then_released(
+    fixture: &mut SendFixture,
+    correlation: u32,
+    certainty: DispatchCertainty,
+) -> TestResult {
+    let (header, payload) = read_frame(&mut fixture.peer)?;
+    assert_eq!(
+        (header.kind, header.corr),
+        (FrameKind::Reply, CorrelationId(correlation))
+    );
+    assert_eq!(
+        decode_response(&payload)?,
+        CompatControlResponse::Deliver {
+            disposition: TerminalDisposition::RouteRetired { certainty }
+        }
+    );
+    assert!(matches!(
+        fixture.outcomes.try_recv()?,
+        RendererBridgeOutcome::EventReleased { request, .. } if request == correlation
+    ));
+    assert!(fixture.outcomes.try_recv().is_err());
+    assert!(
+        !fixture
+            .state
+            .lock()
+            .expect("ledger")
+            .ledger
+            .occupied(Direction::MainToRenderer),
+        "a lost document must not hold every window's lane"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_event_whose_document_is_gone_frees_the_lane_for_the_next_delivery() -> TestResult {
+    let mut fixture = SendFixture::new()?;
+    // Never dispatched: the UI thread answers from the outcome Core sent it.
+    deliver(&fixture, 41, "rendererReq")?;
+    let undelivered = fixture.outcomes.try_recv()?;
+    let receipt = undelivered
+        .receipt_when_undelivered()
+        .ok_or("an event is owed a receipt")?;
+    fixture.handle.dispatch_renderer_request(receipt)?;
+    expect_retired_then_released(&mut fixture, 41, DispatchCertainty::NotDispatched)?;
+
+    // Evaluated, then replaced before its consumer answered. Each receipt may
+    // follow an already recorded evaluation end, and settles exactly once.
+    for (correlation, evaluation_ended_first) in [(42, false), (43, true)] {
+        deliver(&fixture, correlation, "rendererReq")?;
+        assert!(matches!(
+            fixture.outcomes.try_recv()?,
+            RendererBridgeOutcome::Event { request, .. } if request == correlation
+        ));
+        let native = |request, operation| -> TestResult {
+            let role = RendererRoleWitness::new(Arc::clone(&fixture.caller.reader_stop));
+            let receipt = fixture.native.request(request, operation, role)?;
+            fixture.handle.dispatch_renderer_request(receipt)?;
+            Ok(())
+        };
+        let retired = || RendererBridgeOperation::EventRetired {
+            certainty: WvDispatchCertainty::OutcomeUnknown,
+        };
+        native(correlation - 1, retired())?;
+        if evaluation_ended_first {
+            native(
+                correlation,
+                RendererBridgeOperation::EventQuiesced { completed: true },
+            )?;
+        }
+        assert!(
+            fixture.outcomes.try_recv().is_err(),
+            "another delivery's receipt frees nothing"
+        );
+        native(correlation, retired())?;
+        expect_retired_then_released(&mut fixture, correlation, DispatchCertainty::OutcomeUnknown)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_recorded_consumer_result_survives_later_retirement() -> TestResult {
+    let mut fixture = held_delivery(true, false)?;
+    let role = RendererRoleWitness::new(Arc::clone(&fixture.caller.reader_stop));
+    let receipt = fixture.native.request(
+        41,
+        RendererBridgeOperation::EventRetired {
+            certainty: WvDispatchCertainty::OutcomeUnknown,
+        },
+        role,
+    )?;
+    fixture.handle.dispatch_renderer_request(receipt)?;
+    let (_, payload) = read_frame(&mut fixture.peer)?;
+    assert_eq!(
+        decode_response(&payload)?,
+        CompatControlResponse::Deliver {
+            disposition: TerminalDisposition::Consumed
+        }
     );
     Ok(())
 }

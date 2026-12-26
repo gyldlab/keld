@@ -19,6 +19,7 @@ use tao::event_loop::ControlFlow;
 use tao::platform::run_return::EventLoopExtRunReturn;
 use wry::WebViewExtMacOS;
 
+mod event_retired;
 mod send_backpressure;
 
 fn failure(detail: impl Into<String>) -> WvError {
@@ -111,6 +112,7 @@ pub(super) fn run(source: &Arc<AdmittedWebAppSource>, case: &str) -> Result<Valu
             | "preload-preflight-facts"
             | "preload-postbind-burst"
             | "preload-send-backpressure"
+            | "preload-event-retired"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -407,6 +409,7 @@ impl<'a> PreloadFixture<'a> {
             "preload-control-error" => self.advance_control(id)?,
             "preload-preflight-facts" => self.advance_preflight(id)?,
             "preload-send-backpressure" => self.advance_send_backpressure(id)?,
+            "preload-event-retired" => self.advance_event_retired(native, id)?,
             "preload-postbind-burst"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
@@ -671,6 +674,11 @@ impl<'a> PreloadFixture<'a> {
                     self.delivery.consumed = true;
                     self.delivery.disposition = Some(format!("{actual:?}"));
                 }
+                RendererBridgeOperation::EventRetired { certainty }
+                    if self.case == "preload-event-retired" =>
+                {
+                    self.observe_event_retired(&request, *certainty)?;
+                }
                 RendererBridgeOperation::EventQuiesced { completed } => {
                     if request.request() != self.delivery.id || !*completed {
                         return Err(failure("actual WK event evaluation failed"));
@@ -804,15 +812,20 @@ impl<'a> PreloadFixture<'a> {
                 .stamp()
                 .observed_generation(),
         );
-        self.platform.bridge(id)?.deliver(
-            &self.platform.view(id)?.webview.webview(),
-            RendererBridgeOutcome::Event {
-                webview: id,
-                navigation,
-                request,
-                channel: channel.to_owned(),
-                payload,
-            },
+        no_receipt(
+            self.platform
+                .bridge(id)?
+                .deliver(
+                    &self.platform.view(id)?.webview.webview(),
+                    RendererBridgeOutcome::Event {
+                        webview: id,
+                        navigation,
+                        request,
+                        channel: channel.to_owned(),
+                        payload,
+                    },
+                )?
+                .as_ref(),
         )
     }
     fn advance_control(&mut self, id: WebviewId) -> Result<(), WvError> {
@@ -1026,14 +1039,19 @@ impl<'a> PreloadFixture<'a> {
                 (true, successor.clone()),
                 (false, old),
             ] {
-                self.platform.bridge(id)?.deliver(
-                    &self.platform.view(id)?.webview.webview(),
-                    RendererBridgeOutcome::RouteState {
-                        webview: id,
-                        navigation: request.navigation(),
-                        ready,
-                        role,
-                    },
+                no_receipt(
+                    self.platform
+                        .bridge(id)?
+                        .deliver(
+                            &self.platform.view(id)?.webview.webview(),
+                            RendererBridgeOutcome::RouteState {
+                                webview: id,
+                                navigation: request.navigation(),
+                                ready,
+                                role,
+                            },
+                        )?
+                        .as_ref(),
                 )?;
             }
             self.receiver_role = successor;
@@ -1041,14 +1059,19 @@ impl<'a> PreloadFixture<'a> {
         }
         // This admits only the existing local Rust test receiver. It is neither
         // a HostGuard decision nor proof of an authenticated Bun subscription.
-        self.platform.bridge(id)?.deliver(
-            &self.platform.view(id)?.webview.webview(),
-            RendererBridgeOutcome::Preflight {
-                webview: id,
-                navigation: request.navigation(),
-                request: request.request(),
-                accepted: self.case != "preload-postbind-refusal-order",
-            },
+        no_receipt(
+            self.platform
+                .bridge(id)?
+                .deliver(
+                    &self.platform.view(id)?.webview.webview(),
+                    RendererBridgeOutcome::Preflight {
+                        webview: id,
+                        navigation: request.navigation(),
+                        request: request.request(),
+                        accepted: self.case != "preload-postbind-refusal-order",
+                    },
+                )?
+                .as_ref(),
         )
     }
     fn consume_burst_send(
@@ -1089,14 +1112,19 @@ impl<'a> PreloadFixture<'a> {
         self.burst.send_seen = self.burst.send_count == count;
         // Consumption is real at this test port; production transport is not
         // involved. The matching test response is sent only after this observation.
-        self.platform.bridge(id)?.deliver(
-            &self.platform.view(id)?.webview.webview(),
-            RendererBridgeOutcome::SendResult {
-                webview: id,
-                navigation: request.navigation(),
-                request: request.request(),
-                disposition: crate::wv_link::WvTerminalDisposition::Consumed,
-            },
+        no_receipt(
+            self.platform
+                .bridge(id)?
+                .deliver(
+                    &self.platform.view(id)?.webview.webview(),
+                    RendererBridgeOutcome::SendResult {
+                        webview: id,
+                        navigation: request.navigation(),
+                        request: request.request(),
+                        disposition: crate::wv_link::WvTerminalDisposition::Consumed,
+                    },
+                )?
+                .as_ref(),
         )
     }
     fn start_burst(&mut self, id: WebviewId, effect_burst: bool) -> Result<(), WvError> {
@@ -2224,6 +2252,16 @@ fn observe_conditional_successor(
     })
 }
 
+/// These cases address the living document only, so no receipt may be owed.
+fn no_receipt(owed: Option<&super::RendererBridgeRequest>) -> Result<(), WvError> {
+    owed.map_or(Ok(()), |receipt| {
+        Err(failure(format!(
+            "outcome for request {} met no living document",
+            receipt.request()
+        )))
+    })
+}
+
 fn release_event(
     bridges: &BTreeMap<u32, super::MacRendererBridge>,
     views: &BTreeMap<u32, super::View>,
@@ -2231,19 +2269,22 @@ fn release_event(
     lease: &MacNativeDocumentLease,
     delivery: u32,
 ) -> Result<(), WvError> {
-    bridges
-        .get(&id.0)
-        .ok_or_else(|| failure("bridge absent"))?
-        .deliver(
-            &views
-                .get(&id.0)
-                .ok_or_else(|| failure("view absent"))?
-                .webview
-                .webview(),
-            RendererBridgeOutcome::EventReleased {
-                webview: id,
-                navigation: u64::from(lease.stamp().observed_generation()),
-                request: delivery,
-            },
-        )
+    no_receipt(
+        bridges
+            .get(&id.0)
+            .ok_or_else(|| failure("bridge absent"))?
+            .deliver(
+                &views
+                    .get(&id.0)
+                    .ok_or_else(|| failure("view absent"))?
+                    .webview
+                    .webview(),
+                RendererBridgeOutcome::EventReleased {
+                    webview: id,
+                    navigation: u64::from(lease.stamp().observed_generation()),
+                    request: delivery,
+                },
+            )?
+            .as_ref(),
+    )
 }

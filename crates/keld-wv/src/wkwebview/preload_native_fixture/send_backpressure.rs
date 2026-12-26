@@ -4,6 +4,7 @@
 use super::super::RendererBridgeRequest;
 use super::{
     PreloadFixture, RendererBridgeOperation, RendererBridgeOutcome, WebviewId, WvError, failure,
+    no_receipt,
 };
 use serde_json::json;
 use wry::WebViewExtMacOS;
@@ -45,7 +46,11 @@ impl PreloadFixture<'_> {
             self.progress.stage = 2;
         }
         self.burst.preflight_count += 1;
-        bridge.deliver(&self.platform.view(id)?.webview.webview(), admission)?;
+        no_receipt(
+            bridge
+                .deliver(&self.platform.view(id)?.webview.webview(), admission)?
+                .as_ref(),
+        )?;
         Ok(first)
     }
 
@@ -108,14 +113,19 @@ impl PreloadFixture<'_> {
         }
         self.burst.send_count += 1;
         self.progress.stage += 1;
-        self.platform.bridge(id)?.deliver(
-            &self.platform.view(id)?.webview.webview(),
-            RendererBridgeOutcome::SendResult {
-                webview: id,
-                navigation: request.navigation(),
-                request: request.request(),
-                disposition: crate::wv_link::WvTerminalDisposition::Consumed,
-            },
+        no_receipt(
+            self.platform
+                .bridge(id)?
+                .deliver(
+                    &self.platform.view(id)?.webview.webview(),
+                    RendererBridgeOutcome::SendResult {
+                        webview: id,
+                        navigation: request.navigation(),
+                        request: request.request(),
+                        disposition: crate::wv_link::WvTerminalDisposition::Consumed,
+                    },
+                )?
+                .as_ref(),
         )
     }
 
