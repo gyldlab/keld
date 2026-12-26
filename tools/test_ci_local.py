@@ -359,6 +359,71 @@ class InputContractTests(unittest.TestCase):
         # read still narrows.
         self.assertTrue(result["documentation_only_package_keld-reader"])
 
+    def test_verified_rust_reader_drift_separates_independent_lanes(self):
+        reader = "crates/keld-fixture/tests/reader.rs"
+        core = "crates/keld-fixture/tests/core.rs"
+        self.write(reader, "// baseline reader\n")
+        self.write(core, "// uncertain Core input\n")
+        self.contract["known_inputs"].append("crates/*")
+        self.contract["rust_source_census"] = {"patterns": ["crates/*"]}
+        self.contract["reader_sets"]["rust-readers"] = {"patterns": [reader, core, "crates/keld-fixture/tests/new*.rs"]}
+        self.contract["consumers"].extend([
+            {"owner": "fixture Rust reader", "outputs": ["input_rust"],
+             "inputs": ["crates/*"], "reader_set": "rust-readers"},
+            {"owner": "uncertain Core reader", "outputs": ["input_all"],
+             "inputs": [core], "reader_set": "rust-readers"},
+        ])
+        self.save_contract()
+        self.git("add", ".")
+        self.git("commit", "-qm", "tracked reader baseline")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write(reader, "// changed reader\n")
+
+        selected = ci_inputs.classify(self.root, [reader], base=base)
+        self.assertTrue(selected["input_all"], "all Rust and external readers remain selected")
+        self.assertTrue(selected["input_verified_reader_drift_only"])
+        for paths, options in (([reader], {"base": base, "comparison_unknown": True}),
+                               ([reader], {"paths_only": True}),
+                               ([core], {"base": base}),
+                               ([reader, core], {"base": base}),
+                               ([reader, "README.md"], {"base": base})):
+            with self.subTest(paths=paths, options=options):
+                self.assertFalse(ci_inputs.classify(self.root, paths, **options)
+                                 ["input_verified_reader_drift_only"])
+
+        new = "crates/keld-fixture/tests/new_reader.rs"
+        self.write(new, "// new reader\n")
+        self.assertFalse(ci_inputs.classify(self.root, [new], base=base)["input_verified_reader_drift_only"])
+        (self.root / new).unlink()
+        (self.root / reader).unlink()
+        self.assertFalse(ci_inputs.classify(self.root, [reader], base=base)["input_verified_reader_drift_only"])
+        if hasattr(os, "symlink"):
+            try:
+                (self.root / reader).symlink_to("core.rs")
+            except OSError:
+                pass  # Native Windows may not have symlink privileges.
+            else:
+                self.assertFalse(ci_inputs.classify(self.root, [reader], base=base)
+                                 ["input_verified_reader_drift_only"])
+                self.git("add", reader)
+                self.git("commit", "-qm", "symlink reader baseline")
+                symlink_base = self.git("rev-parse", "HEAD").strip()
+                (self.root / reader).unlink()
+                self.write(reader, "// replacement regular reader\n")
+                self.assertFalse(ci_inputs.classify(self.root, [reader], base=symlink_base)
+                                 ["input_verified_reader_drift_only"])
+
+        # The independent Mermaid owner remains authoritative if it ever
+        # gains this reader as an input, even though the file is still Rust.
+        self.write(reader, "// changed reader\n")
+        self.contract["consumers"].append({
+            "owner": "Mermaid fixture", "outputs": ["input_mermaid"],
+            "inputs": [reader], "reader_set": "fixture",
+        })
+        self.save_contract()
+        self.assertFalse(ci_inputs.classify(self.root, [reader], base=base)
+                         ["input_verified_reader_drift_only"])
+
     def test_malformed_documentation_inputs_fail_before_selection(self):
         self.documentation_contract()
         for field, invalid in (("consumer", "docs/input.md"), ("consumer", [""]), ("consumer", [None]),
@@ -1414,7 +1479,8 @@ class ProductionConsumerTests(unittest.TestCase):
             self.assertTrue(result["test_only_registry"])
             self.assertFalse(unknown["test_only_registry"])
             narrowing = {key: value for key, value in unknown.items()
-                         if key.startswith("documentation_only_") or key == "test_only_registry"}
+                         if key.startswith("documentation_only_") or key in (
+                             "test_only_registry", "input_verified_reader_drift_only")}
             self.assertTrue(narrowing, "the production contract declares documentation-only edges")
             self.assertTrue(all(value for key, value in unknown.items() if key not in narrowing),
                             "new unbound membership must never omit a consumer")
