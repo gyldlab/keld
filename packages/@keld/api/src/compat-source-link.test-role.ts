@@ -1,5 +1,6 @@
 /** Real WorkerLink; peer identities are fixtures, not native authentication proof. */
 import assert from "node:assert/strict";
+import { encodeCompatControlRequest } from "@keld/kipc/compat-control";
 import { LifecycleLink } from "./link.ts";
 
 const outcome = process.argv[2];
@@ -78,6 +79,66 @@ async function checkConcurrentDeliveries(link: LifecycleLink): Promise<void> {
       disposition: { variant: "Consumed" },
     });
 }
+/** A page that stops consuming cannot make the main process retain without limit. */
+async function checkSaturation(link: LifecycleLink): Promise<void> {
+  const send = (sequence: number, size: number) => {
+    const request = {
+      variant: "DeliverToOriginalDocument" as const,
+      webview: sequence,
+      navigation: 2,
+      topic: "result",
+      payload: new Uint8Array(size),
+    };
+    const encoded = encodeCompatControlRequest(request);
+    return {
+      bytes: encoded.length,
+      sent: link.callCompat(request, () => true, encoded),
+    };
+  };
+  // Small deliveries meet the count bound, large ones the byte bound. The
+  // second phase needs every reservation of the first one back.
+  for (const [size, admitted] of [
+    [0, 4_096],
+    [4_096, undefined],
+  ] as const) {
+    // One sequence width, so every frame of a phase has one length.
+    const first = send(1_000, size);
+    const bound = admitted ?? Math.floor((8 * 1_048_576) / first.bytes);
+    const order: number[] = [];
+    const settled = [
+      assert.rejects(first.sent, { code: "KELD-COMPAT-103" }).then(() => {
+        order.push(0);
+      }),
+    ];
+    for (let index = 1; index < bound; index++)
+      settled.push(
+        send(1_000 + index, size).sent.then(() => {
+          order.push(index);
+        }),
+      );
+    // Refused while the first delivery is still held, and nothing else ended.
+    for (let extra = 0; extra < 3; extra++)
+      await assert.rejects(send(9_000, size).sent, {
+        code: "KELD-IPC-005",
+        message: /delivery was not queued/,
+      });
+    assert.deepEqual(order, []);
+    await assert.rejects(
+      link.callWindow({
+        variant: "SetMaximized",
+        window: { id: 7, incarnation: 258n },
+        maximized: true,
+      }),
+      { code: "KELD-GUARD003" },
+    );
+    await Promise.all(settled);
+    assert.deepEqual(
+      order,
+      Array.from({ length: bound }, (_, index) => index),
+    );
+  }
+  await send(1, 0).sent;
+}
 let connected: LifecycleLink | undefined;
 let complete!: () => void;
 let fail!: (error: unknown) => void;
@@ -98,6 +159,10 @@ const session = await LifecycleLink.connect(process.env.KELD_APP_LINK!, {
       }
       if (outcome === "concurrent") {
         void checkConcurrentDeliveries(connected).then(complete, fail);
+        return;
+      }
+      if (outcome === "saturated") {
+        void checkSaturation(connected).then(complete, fail);
         return;
       }
       // Capture directly in Ready: all ordered replay facts must already apply.

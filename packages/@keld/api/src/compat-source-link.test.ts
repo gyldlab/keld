@@ -88,8 +88,59 @@ async function exerciseConcurrent(
   await settle(await delivery(4), Uint8Array.of(0, 0));
 }
 
+/** Holds the first delivery of each phase until the role has met its bound. */
+async function exerciseSaturation(
+  reader: FrameReader,
+  writer: WriteQueue,
+): Promise<void> {
+  let held: number | undefined;
+  let sequence = 0;
+  for (;;) {
+    const { header, payload } = await withIoDeadline(reader.readFrame());
+    if (header.channel === WINDOW_CHANNEL) {
+      await writer.writeFrame(
+        FrameKind.Err,
+        0,
+        WINDOW_CHANNEL,
+        header.corr,
+        encodeCallError("KELD-GUARD003", "ordering marker only"),
+      );
+      if (held === undefined) throw new Error("no delivery was held");
+      // A failed terminal returns its reservation too.
+      await writer.writeFrame(
+        FrameKind.Reply,
+        0,
+        COMPAT_CONTROL_CHANNEL,
+        held,
+        Uint8Array.of(0, 1),
+      );
+      held = undefined;
+      continue;
+    }
+    expect(header.channel).toBe(COMPAT_CONTROL_CHANNEL);
+    expect(held).toBeUndefined();
+    const last = payload[1] === 1;
+    const webview = last ? 1 : (payload[1]! & 0x7f) | (payload[2]! << 7);
+    if (webview === 1_000) {
+      held = header.corr;
+      sequence = webview;
+      continue;
+    }
+    if (!last) expect(webview).toBe(++sequence);
+    await writer.writeFrame(
+      FrameKind.Reply,
+      0,
+      COMPAT_CONTROL_CHANNEL,
+      header.corr,
+      Uint8Array.of(0, 0),
+    );
+    if (last) return;
+  }
+}
+
 async function exchange(
-  outcome: "fresh" | "successor" | "denied" | "terminals" | "concurrent",
+  outcome:
+    "fresh" | "successor" | "denied" | "terminals" | "concurrent" | "saturated",
 ): Promise<void> {
   const root =
     process.platform === "win32"
@@ -248,6 +299,8 @@ async function exchange(
       await exerciseTerminals(reader, writer);
     } else if (outcome === "concurrent") {
       await exerciseConcurrent(reader, writer);
+    } else if (outcome === "saturated") {
+      await exerciseSaturation(reader, writer);
     } else {
       const call = await withIoDeadline(reader.readFrame());
       expect(call.header.kind).toBe(FrameKind.Call);
@@ -316,6 +369,10 @@ nativeCompatTest(
 nativeCompatTest(
   "concurrent deliveries wait for the shared Host lane instead of losing one",
   () => exchange("concurrent"),
+);
+nativeCompatTest(
+  "waiting deliveries are bounded by count and bytes, and capacity returns",
+  () => exchange("saturated"),
 );
 nativeCompatTest(
   "main sends from Ready over the existing link before any renderer DATA",

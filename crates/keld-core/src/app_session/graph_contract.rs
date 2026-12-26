@@ -737,13 +737,18 @@ fn read_hash_bounded(
     read_hash(file.take(expected.saturating_add(1)))
 }
 
+/// The first name of one sorted census that the other sorted census lacks.
+fn first_absent<'a, T: Ord>(names: &'a [T], other: &[T]) -> Option<&'a T> {
+    names.iter().find(|name| other.binary_search(name).is_err())
+}
+
 fn check_files(root: &Path, dir: &OwnedFd, doc: &GraphDocument) -> Result<(), HostAppError> {
     let actual = census(root, dir)?;
     let selected: Vec<_> = doc.files.iter().map(|row| row.path.as_str()).collect();
     let present: Vec<_> = actual.iter().map(|row| row.path.as_str()).collect();
     if selected != present {
-        let missing = selected.iter().find(|name| !present.contains(name));
-        let unlisted = present.iter().find(|name| !selected.contains(name));
+        let missing = first_absent(&selected, &present);
+        let unlisted = first_absent(&present, &selected);
         return Err(graph_error(
             "file census",
             format!("missing={missing:?}; unlisted={unlisted:?}"),
@@ -2031,4 +2036,50 @@ fn package_tree_fingerprint(doc: &GraphDocument, prefix: &str) -> Result<[u8; 32
         ));
     }
     Ok(hasher.finalize().into())
+}
+
+#[cfg(test)]
+mod census_difference_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::cmp::Ordering;
+
+    thread_local!(static COMPARISONS: Cell<usize> = const { Cell::new(0) });
+
+    /// A path whose every comparison is counted, so the bound needs no clock.
+    #[derive(Debug, Clone, Copy)]
+    struct Counted(usize);
+    impl Ord for Counted {
+        fn cmp(&self, other: &Self) -> Ordering {
+            COMPARISONS.set(COMPARISONS.get() + 1);
+            self.0.cmp(&other.0)
+        }
+    }
+    impl PartialOrd for Counted {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            self.cmp(other).is_eq()
+        }
+    }
+    impl Eq for Counted {}
+
+    #[test]
+    fn a_late_census_difference_at_the_file_limit_costs_bounded_comparisons() {
+        let full: Vec<_> = (0..MAX_FILES).map(Counted).collect();
+        for absent in [0, MAX_FILES / 2, MAX_FILES - 1] {
+            let mut short = full.clone();
+            short.remove(absent);
+            COMPARISONS.set(0);
+            assert_eq!(first_absent(&full, &short).map(|name| name.0), Some(absent));
+            assert!(first_absent(&short, &full).is_none());
+            // Two lookups of at most 17 comparisons for each of 32,768 files.
+            let spent = COMPARISONS.get();
+            assert!(spent <= 2 * 17 * MAX_FILES, "{spent} comparisons");
+        }
+        assert!(first_absent(&full, &full).is_none());
+    }
 }
