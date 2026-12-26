@@ -781,9 +781,9 @@ describe("original preload runtime only", () => {
         sendMessage: (...args: unknown[]) => void;
       };
       const label = "é".repeat((8_388_608 - 65_536) / 2 - 1);
-      page.sendMessage({ [label]: "ab" });
+      page.sendMessage({ ab: label });
       expect(f.pageMessages).toHaveLength(1);
-      expect(() => page.sendMessage(() => {}, { [label]: "abc" })).toThrow(
+      expect(() => page.sendMessage(() => {}, { abc: label })).toThrow(
         "local crossing data exceeds 8323072 bytes",
       );
       expect(f.pageMessages).toHaveLength(1);
@@ -842,6 +842,52 @@ describe("original preload runtime only", () => {
         () => {},
       );
       expect(f.sends()).toHaveLength(1);
+    } finally {
+      f.restore();
+    }
+  });
+  test("text the native side could not hold is refused in the page's own call", () => {
+    const f = fixture();
+    try {
+      const page = f.page.electron as {
+        request: (...args: unknown[]) => void;
+      };
+      const none = () => {};
+      const save = (data: unknown) =>
+        page.request({ action: "saveFile", data }, none, none);
+      // Control characters grow sixfold when escaped, past the text limit.
+      expect(() => save("\u0001".repeat(3_000_000))).toThrow(
+        "with its escapes exceeds 17235968 bytes",
+      );
+      expect(() => save({ ["k".repeat(65_536)]: 1 })).toThrow(
+        "key exceeds 65535 bytes",
+      );
+      expect(f.pageMessages).toHaveLength(0);
+      // Two whole documents may wait for their answers; a third is refused,
+      // and answering one makes room again.
+      const answers: number[] = [];
+      for (const id of [1, 2])
+        f.call(
+          "request",
+          { action: "saveFile", data: "x".repeat(8_300_000) },
+          () => answers.push(id),
+          none,
+        );
+      expect(() => save("x".repeat(8_300_000))).toThrow(
+        "together exceed 17235968 bytes",
+      );
+      const [first] = decodeEndpointArguments(
+        wireBytes(f.sends()[0]!.payload),
+      ) as [{ reqId: number }];
+      f.event("mainResp", [{ reqId: first.reqId, data: true }]);
+      expect(answers).toEqual([1]);
+      f.call(
+        "request",
+        { action: "saveFile", data: "x".repeat(8_300_000) },
+        none,
+        none,
+      );
+      expect(f.sends()).toHaveLength(3);
     } finally {
       f.restore();
     }

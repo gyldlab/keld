@@ -65,15 +65,20 @@ file API's 8 MiB content ceiling is in architecture 05.
   median is 2,840 bytes and the largest 3,436,350, which draw.io saves back
   uncompressed at 5.1 MB. The Host file API already bounds content at 8 MiB.
 - **Limits.** Value 8,388,608 bytes; frame 8,400,896 (value plus 12 KiB of selectors).
-  The 16 MiB global frame maximum is unchanged. The page is refused at 8,323,072 bytes
-  of text, so the encoded value always fits. `keld-core` asserts that the bridge and
-  link limits agree.
+  The 16 MiB global frame maximum is unchanged. `keld-core` asserts that the bridge and
+  link limits agree. The page's own call is refused above 8,323,072 bytes of text,
+  above 65,535 bytes in one object key, or above 17,235,968 bytes of escaped JSON in
+  one call or in all its unanswered calls together. Quotes, backslashes and newlines
+  double when escaped; other control characters grow sixfold, so text made of them
+  meets the last limit first. The native queue of each window holds everything its
+  page accepts. That bound is per window; the session has no separate byte cap.
 - **Codec.** Tag 10 carries text above 65,535 bytes with a `u32` length. Every value
   that encoded before keeps the same bytes.
 - **WebKit bridge.** Named Send and addressed events carry base64. For 3.4 MB in
   JavaScriptCore that costs about 7 ms, against about 53 ms for a JSON number array.
 - **Beside the ring.** The Worker transfers a compat EVENT payload above 64 KiB on the
-  private port before it publishes a header-only ring record. `recordBytes` owns the
+  private port before it publishes a header-only ring record. It forgets a released
+  document at the next record, so ring positions may wrap. `recordBytes` owns the
   record size and `#recordPayload` owns the read; the payload is kept through its
   applier and delivery, then dropped with the record.
 - **Rejected.** A larger default ring: every role would pay for it (16 MiB measured as
@@ -101,8 +106,10 @@ file API's 8 MiB content ceiling is in architecture 05.
 ## 7. Test plan & evidence
 
 AC-1 and AC-2: `document_sized_event_keeps_order_beside_a_default_ring` and
-`second_unreleased_document_fails_closed_with_026` in the keld-ipc `worker_link` tests.
-AC-3: `preload-runtime.test.ts` and the codec boundary tests.
+`second_unreleased_document_fails_closed_with_026` in the keld-ipc `worker_link` tests,
+with `a_document_after_two_gib_of_ring_traffic_is_still_admitted` for the wrap. AC-3:
+`preload-runtime.test.ts`, the codec boundary tests and the `postbind_queue_limits`
+tests in keld-wv.
 
 ### E-1: Signed draw.io on macOS
 

@@ -750,6 +750,37 @@ function detachedEvent(parked: boolean): () => Promise<void> {
   };
 }
 
+// GH-545: the ring counters pass 2^31 between two documents. An ordinary record
+// follows the first one, then every counter moves as that much traffic would.
+async function detachedWrap(): Promise<void> {
+  const { link, control } = await open({
+    receive: {
+      eventChannels: [LIFECYCLE_CHANNEL, COMPAT_CONTROL_CHANNEL],
+      callReceivers: [],
+    },
+  });
+  const events = collector(3);
+  const accept = (payload: Uint8Array): void => events.accept(seqOf(payload));
+  link.onEvent(LIFECYCLE_CHANNEL, accept);
+  link.onEvent(COMPAT_CONTROL_CHANNEL, accept);
+  await link.call(ECHO_CHANNEL, text("first"), 30_000);
+  while (events.seqs.length < 1) await nextTask();
+  await nextTask();
+  await link.call(ECHO_CHANNEL, text("between"), 30_000);
+  while (events.seqs.length < 2) await nextTask();
+  await nextTask();
+  for (const at of [
+    WORKER_LINK_CONTROL.W_BYTES,
+    WORKER_LINK_CONTROL.A_BYTES,
+    WORKER_LINK_CONTROL.R_BYTES,
+  ])
+    Atomics.add(control, at, 2 ** 31 | 0);
+  await link.call(ECHO_CHANNEL, text("second"), 30_000);
+  await events.all;
+  link.close();
+  reportOrder("detached", events.seqs);
+}
+
 // Criterion 11: a second open in the realm, and a second connect to the locator.
 // `connectAgain` false is the Windows "second-open" case (#528 T5): the host
 // itself proves the OS refuses a second client of the busy pipe, because
@@ -1691,6 +1722,7 @@ const SCENARIOS: Record<string, () => Promise<void>> = {
   "worker-wedge": workerFault("wedge"),
   "detached-event": detachedEvent(false),
   "detached-second": detachedEvent(true),
+  "detached-wrap": detachedWrap,
   "overflow-bytes": overflow("bytes"),
   "overflow-records": overflow("records"),
   "second-link": () => secondLink(true),

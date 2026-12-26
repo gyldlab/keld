@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:c76943d878dd812815b9618a7cf1448a41d589dcc79587da5a10ce268fd4ff1b
+// @keld/kipc-transport sha256:95ed35ce81b1d95727e8e443aea1bd9015d8e4d86126b26d97d784c9abd9e7b1
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -3478,7 +3478,6 @@ export class WorkerLink {
     return this.#workerCause;
   }
 
-  /** The payload the Worker posted before it published this detached record. */
   /**
    * One record's payload, for its state applier and then its delivery. A
    * detached payload is kept until `#drainRing` releases the record; the Worker
@@ -4053,7 +4052,7 @@ class TransportWorker {
   readonly #drain = new DrainSignal();
   readonly #header = new Uint8Array(HEADER_LEN);
   readonly #headerView = new DataView(this.#header.buffer);
-  /** Ring position after the newest detached record. */
+  /** Ring position after a detached record main has not been seen to release. */
   #detachedEnd: number | undefined;
   readonly #words: Int32Array | undefined;
   readonly #hooks: WorkerHookData | undefined;
@@ -4287,11 +4286,14 @@ class TransportWorker {
       );
       return;
     }
+    // Checked on every record: positions wrap at 2^32, so the comparison holds
+    // only while the two are less than half of that apart.
     if (
-      detached &&
       this.#detachedEnd !== undefined &&
-      ((Atomics.load(ctrl, R_BYTES) - this.#detachedEnd) | 0) < 0
-    ) {
+      ((Atomics.load(ctrl, R_BYTES) - this.#detachedEnd) | 0) >= 0
+    )
+      this.#detachedEnd = undefined;
+    if (detached && this.#detachedEnd !== undefined) {
       this.#end(
         STATE_OVERFLOW,
         "a second document-sized EVENT arrived before the first was released",

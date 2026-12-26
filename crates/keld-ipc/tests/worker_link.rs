@@ -1102,6 +1102,32 @@ fn document_sized_event_keeps_order_beside_a_default_ring() {
     );
 }
 
+/// GH-545: a released document must not look unreleased once the ring counters
+/// have moved half their range past it.
+#[test]
+fn a_document_after_two_gib_of_ring_traffic_is_still_admitted() {
+    let (mut stream, role) = start("detached-wrap");
+    long_reads(&stream);
+    let first = read_call_named(&mut stream, "first");
+    compat_event(&mut stream, 0, 65_537);
+    host_reply(&mut stream, first, b"ok");
+    let between = read_call_named(&mut stream, "between");
+    host_event(&mut stream, 1, 8);
+    host_reply(&mut stream, between, b"ok");
+    let second = read_call_named(&mut stream, "second");
+    compat_event(&mut stream, 2, 65_537);
+    host_reply(&mut stream, second, b"ok");
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("detached-events", "3"),
+            ("detached-in-order", "true"),
+            ("done", "true"),
+        ],
+    );
+}
+
 /// GH-545: a second document before the first is released fails closed, so the
 /// memory beside the ring is one document, not one per free record.
 #[test]

@@ -80,12 +80,14 @@ const CALLBACK_RESULT = "__keld_page_callback_result_v1";
 // The page is refused, synchronously and in its own call, before the endpoint
 // value (this text plus its tags, lengths and topic arguments) can overflow.
 const MAX_LOCAL_TEXT = ENDPOINT_VALUE_LIMIT - 65_536;
-// Escaping at most doubles document text. Stays below the native app envelope.
+// A quote, backslash or newline doubles when it is escaped. Bounds one call, and
+// every call this page has open, below what the native queue can retain.
 const MAX_PAGE_CALL_TEXT = 2 * ENDPOINT_VALUE_LIMIT + 448 * 1024;
 // One maximum call is charged twice its text; smaller calls keep their room.
 const MAX_RETAINED = 2 * MAX_PAGE_CALL_TEXT + 524_288;
 const MAX_CALLBACK_TEXT = 2 * ENDPOINT_VALUE_LIMIT;
 const MAX_KEYS = 256;
+const MAX_KEY_TEXT = 65_535; // The endpoint codec writes a key length as u16.
 const MAX_LOCAL_ARGUMENTS = 16; // Matches the native BoundedLocalArguments limit.
 const MAX_CALLBACKS = 60; // Four fixed method proxies share the 64 endpoint cap.
 const apply = Reflect.apply;
@@ -164,8 +166,9 @@ export function installPage(facts: PreloadFacts): void {
     dom.dispatchEvent(new CustomEvent(PAGE_CALL_EVENT, { detail: text }));
   const callbacks = new Map<number, Listener>();
   const functionIds = new WeakMap<Listener, number>();
-  const calls = new Map<number, number[]>();
-  let serial = 0,
+  const calls = new Map<number, { ids: number[]; bytes: number }>();
+  let openText = 0,
+    serial = 0,
     callbackSerial = 0,
     ready = false;
   w.__keldPageReady = (value) => {
@@ -175,10 +178,12 @@ export function installPage(facts: PreloadFacts): void {
     ready = true;
   });
   const releasePageCall = (call: number) => {
-    const ids = calls.get(call) ?? [];
+    const released = calls.get(call);
+    if (!released) return;
     calls.delete(call);
-    for (const id of ids)
-      if (![...calls.values()].some((owned) => owned.includes(id)))
+    openText -= released.bytes;
+    for (const id of released.ids)
+      if (![...calls.values()].some((owned) => owned.ids.includes(id)))
         callbacks.delete(id);
   };
   w.__keldPageRelease = releasePageCall;
@@ -190,10 +195,12 @@ export function installPage(facts: PreloadFacts): void {
       refuse("document callback-registration limit exhausted");
     const owned: number[] = [];
     const newlyOwned: number[] = [];
-    const chargeText = (value: string) => {
-      bytes += boundedText(value);
+    const chargeText = (value: string): number => {
+      const size = boundedText(value);
+      bytes += size;
       if (bytes > MAX_LOCAL_TEXT)
         refuse("local crossing data exceeds " + MAX_LOCAL_TEXT + " bytes");
+      return size;
     };
     function copy(value: unknown, depth: number): Local {
       if (depth > 16 || ++keys > MAX_KEYS)
@@ -278,7 +285,8 @@ export function installPage(facts: PreloadFacts): void {
         )
           refuse("unsupported local key");
         if (++keys > MAX_KEYS) refuse("local key bound exceeded");
-        chargeText(key);
+        if (chargeText(key) > MAX_KEY_TEXT)
+          refuse("local crossing key exceeds " + MAX_KEY_TEXT + " bytes");
         const d = descriptor(value, key);
         if (!d || !("value" in d)) refuse("local accessors are unsupported");
         entries.push([key, copy(d.value, depth + 1)]);
@@ -288,9 +296,22 @@ export function installPage(facts: PreloadFacts): void {
     try {
       const args = values.map((value) => copy(value, 1));
       const text = stringify({ v: 1, kind: "call", call, method, args });
-      if (text.length > MAX_PAGE_CALL_TEXT)
-        refuse("local crossing serialized bound exceeded");
-      calls.set(call, owned);
+      const size = (apply(encodeText, encoder, [text]) as Uint8Array)
+        .byteLength;
+      if (size > MAX_PAGE_CALL_TEXT)
+        refuse(
+          "local crossing with its escapes exceeds " +
+            MAX_PAGE_CALL_TEXT +
+            " bytes",
+        );
+      if (size > MAX_PAGE_CALL_TEXT - openText)
+        refuse(
+          "unanswered local crossings together exceed " +
+            MAX_PAGE_CALL_TEXT +
+            " bytes",
+        );
+      calls.set(call, { ids: owned, bytes: size });
+      openText += size;
       return text;
     } catch (error) {
       for (const id of newlyOwned) callbacks.delete(id);
