@@ -127,10 +127,10 @@ impl PrimaryRouterHandle {
                     &DialogFault::InvalidRequest.call_error(),
                 );
             }
-            if dialog.owns_cancel_correlation(active.identity, active.attempt, correlation)? {
+            if dialog.owns_correlation(active.identity, active.attempt, correlation)? {
                 return Err(app_detail(
-                    "dialog Cancel correlation",
-                    "DIALOG CALL reuses a pending Cancel correlation",
+                    "dialog correlation",
+                    "DIALOG CALL reuses a pending correlation",
                 ));
             }
             if let Err(denied) = dialog.authorize() {

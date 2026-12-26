@@ -56,6 +56,17 @@ installIpcMainDelivery({
     }
   },
 });
+// Electron keeps the main process alive when a promise nobody awaits rejects,
+// and prints a warning; Bun ends the process. An application's own listener
+// replaces this one. Errors during startup never reach it.
+process.on("unhandledRejection", (reason) => {
+  if (process.listenerCount("unhandledRejection") > 1) return;
+  try {
+    console.error("KELD unhandled promise rejection:", reason);
+  } catch {
+    /* diagnostic only */
+  }
+});
 import {
   ClipboardItem,
   clipboard,

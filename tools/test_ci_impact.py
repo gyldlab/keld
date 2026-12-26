@@ -137,6 +137,144 @@ class IncrementalTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),
                          "real Cargo and Bash route requires Unix tooling")
+    def test_verified_rust_reader_keeps_independent_scans_scoped(self):
+        repo = Path(__file__).resolve().parents[1]
+        snapshot = self.root / "reader-drift"
+        tracked_snapshot(repo, snapshot)
+        self.root = snapshot
+        base = self.git("rev-parse", "HEAD")
+        # This is the exact single changed path in merged PR #687.
+        reader = "crates/keld-cli/tests/bun_echo.rs"
+        source = (snapshot / reader).read_text(encoding="utf-8")
+        current = self.commit({reader: source + "\n// independent scan control\n"})
+        tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")
+        self.git("checkout", "-q", "--detach", tested)
+        env = os.environ | {
+            "KELD_CI_EVENT_NAME": "pull_request", "KELD_CI_BASE_SHA": base,
+            "KELD_CI_HEAD_SHA": current, "KELD_CI_PR": "", "GITHUB_SHA": tested,
+            "GITHUB_OUTPUT": "", "KELD_CI_LOOKUP_TOKEN": "",
+        }
+        output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
+                                         cwd=snapshot, text=True, env=env)
+        route = dict(line.split("=", 1) for line in output.splitlines())
+        for gate in ("rust", "ts", "gui", "docs", "hygiene", "workspace", "codeql_rust"):
+            self.assertEqual(route[gate], "true", gate)
+        self.assertEqual(len(route["packages"].split()), 12)
+        self.assertCountEqual(json.loads(route["check_os"]), ["ubuntu-latest", "macos-latest", "windows-latest"])
+        for gate in ("codeql_javascript_typescript", "codeql_actions", "mermaid"):
+            self.assertEqual(route[gate], "false", gate)
+        self.assertNotIn("test_focus", route)
+
+        # A merge sync carries a base-only Markdown change without making it
+        # part of the feature delta or selecting unrelated scanners.
+        self.git("checkout", "-q", "--detach", base)
+        readme = (snapshot / "README.md").read_text(encoding="utf-8")
+        advanced = self.commit({"README.md": readme + "\nbase-only change\n"})
+        self.git("checkout", "-q", "--detach", current)
+        self.git("merge", "-q", "--no-edit", "--no-ff", advanced)
+        synced = self.git("rev-parse", "HEAD")
+        tested = self.git("commit-tree", synced + "^{tree}", "-p", advanced, "-p", synced, "-m", "preview")
+        self.git("checkout", "-q", "--detach", tested)
+        env.update(KELD_CI_BASE_SHA=advanced, KELD_CI_HEAD_SHA=synced, GITHUB_SHA=tested)
+        output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
+                                         cwd=snapshot, text=True, env=env)
+        route = dict(line.split("=", 1) for line in output.splitlines())
+        for gate in ("codeql_javascript_typescript", "codeql_actions", "mermaid"):
+            self.assertEqual(route[gate], "false", ("merge sync", gate))
+        self.assertEqual(len(route["packages"].split()), 12)
+        env["KELD_CI_BASE_SHA"] = base
+
+        # A changed reader may gain a cross-language runtime read. Bun and
+        # every Rust package remain fresh; changing the read input itself or
+        # any other mixed input restores the complete conservative route.
+        cases = {
+            "JS input": {"packages/@keld/api/src/index.ts": "// changed JS input\n"},
+            "Core fallback": {"crates/keld-core/src/app_session/tests/handover_quit_deadline.rs": "// core\n"},
+            "workflow": {".github/workflows/ci.yml": "# changed workflow\n"},
+            "root config": {"Cargo.lock": "# changed lock\n"},
+            "unknown path": {"unknown-input.bin": "unknown\n"},
+            "new crate source": {"crates/keld-cli/tests/new-reader.rs": "// new\n"},
+            "Markdown": {"docs/onboarding/README.md": "```mermaid\ninvalid\n```\n"},
+        }
+        dependency = '\nconst _CI_READER: &str = include_str!("../../../packages/@keld/api/src/index.ts");\n'
+        self.git("checkout", "-q", "--detach", base)
+        current = self.commit({reader: source + dependency})
+        tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")
+        self.git("checkout", "-q", "--detach", tested)
+        env.update(KELD_CI_HEAD_SHA=current, GITHUB_SHA=tested)
+        output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
+                                         cwd=snapshot, text=True, env=env)
+        route = dict(line.split("=", 1) for line in output.splitlines())
+        self.assertEqual(route["ts"], "true", "changed Rust reader keeps all Bun tests fresh")
+        self.assertEqual(len(route["packages"].split()), 12)
+        self.assertEqual(route["codeql_javascript_typescript"], "false")
+        self.assertEqual(route["codeql_actions"], "false")
+        self.assertEqual(route["mermaid"], "false")
+        for label, extra in cases.items():
+            with self.subTest(label=label):
+                self.git("checkout", "-q", "--detach", base)
+                current = self.commit({reader: source + dependency, **extra})
+                tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")
+                self.git("checkout", "-q", "--detach", tested)
+                env.update(KELD_CI_HEAD_SHA=current, GITHUB_SHA=tested)
+                output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
+                                                 cwd=snapshot, text=True, env=env)
+                route = dict(line.split("=", 1) for line in output.splitlines())
+                for gate in ("rust", "ts", "gui", "docs", "hygiene", "workspace", "codeql_rust",
+                             "codeql_javascript_typescript", "codeql_actions", "mermaid"):
+                    self.assertEqual(route[gate], "true", (label, gate))
+
+        self.git("checkout", "-q", "--detach", base)
+        current = self.commit({reader: source + dependency})
+        push = env | {"KELD_CI_EVENT_NAME": "push", "KELD_CI_BEFORE_SHA": base, "GITHUB_SHA": current}
+        output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
+                                         cwd=snapshot, text=True, env=push)
+        route = dict(line.split("=", 1) for line in output.splitlines())
+        for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts"):
+            self.assertEqual(route[gate], "true", ("push", gate))
+
+        # A direct unverified Core input and new/deleted/symlink reader paths
+        # never qualify as an existing regular reader edit.
+        core = "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"
+        self.git("checkout", "-q", "--detach", base)
+        current = self.commit({core: "// direct unverified Core input\n"})
+        tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")
+        self.git("checkout", "-q", "--detach", tested)
+        env.update(KELD_CI_HEAD_SHA=current, GITHUB_SHA=tested)
+        output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
+                                         cwd=snapshot, text=True, env=env)
+        route = dict(line.split("=", 1) for line in output.splitlines())
+        for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts"):
+            self.assertEqual(route[gate], "true", ("direct Core", gate))
+
+        for label in ("deleted", "symlink"):
+            with self.subTest(label=label):
+                self.git("checkout", "-q", "--detach", base)
+                (snapshot / reader).unlink()
+                if label == "symlink":
+                    (snapshot / reader).symlink_to("error_registry.rs")
+                self.git("add", reader)
+                self.git("commit", "-qm", label)
+                current = self.git("rev-parse", "HEAD")
+                tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")
+                self.git("checkout", "-q", "--detach", tested)
+                env.update(KELD_CI_HEAD_SHA=current, GITHUB_SHA=tested)
+                output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
+                                                 cwd=snapshot, text=True, env=env)
+                route = dict(line.split("=", 1) for line in output.splitlines())
+                for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts"):
+                    self.assertEqual(route[gate], "true", (label, gate))
+
+        # An unbound PR preview does not authorize any omission.
+        env.update(KELD_CI_HEAD_SHA=current, GITHUB_SHA="0" * 40)
+        output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
+                                         cwd=snapshot, text=True, env=env)
+        route = dict(line.split("=", 1) for line in output.splitlines())
+        for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts"):
+            self.assertEqual(route[gate], "true", ("unknown preview", gate))
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),
+                         "real Cargo and Bash route requires Unix tooling")
     def test_workflow_keeps_native_discovery_and_security_on_followup(self):
         router = Path(__file__).with_name("ci_changes.sh").resolve()
         fixture = self.root / ".git"

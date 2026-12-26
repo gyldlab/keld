@@ -232,22 +232,26 @@ impl DialogSession {
         Ok(())
     }
 
-    fn owns_cancel_correlation(
+    /// Either CALL this generation still owes a reply: the original whose panel
+    /// is open, or its retained Cancel.
+    fn owns_correlation(
         &self,
         identity: PrimaryLinkIdentity,
         attempt: u32,
         correlation: CorrelationId,
     ) -> Result<bool, HostAppError> {
-        Ok(self
+        let state = self
             .state
             .lock()
-            .map_err(|_| app_detail("dialog Cancel correlation", "custody lock poisoned"))?
-            .pending_cancel
-            .is_some_and(|cancel| {
-                cancel.owner.identity == identity
-                    && cancel.owner.attempt == attempt
-                    && cancel.correlation == correlation
-            }))
+            .map_err(|_| app_detail("dialog correlation", "custody lock poisoned"))?;
+        Ok(
+            state.custody.original_pending_for(identity, attempt) == Some(correlation)
+                || state.pending_cancel.is_some_and(|cancel| {
+                    cancel.owner.identity == identity
+                        && cancel.owner.attempt == attempt
+                        && cancel.correlation == correlation
+                }),
+        )
     }
 
     #[cfg(test)]

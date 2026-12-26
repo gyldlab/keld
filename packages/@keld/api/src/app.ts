@@ -35,6 +35,7 @@ import {
   stateMapSet,
   stateMapSize,
   stateMapValues,
+  stateOwnData,
 } from "@keld/kipc";
 import type {
   WindowEvent,
@@ -839,7 +840,7 @@ export function captureOriginalWindowRecoveryDocument(
   const ref = stateFreeze({ id: window.id, incarnation: window.incarnation });
   let generation: number | undefined;
   try {
-    generation = source.get(ref)?.document?.generation;
+    generation = stateOwnData(source.get(ref), "document")?.generation;
   } catch {
     return undefined;
   }
@@ -855,12 +856,13 @@ export function captureOriginalWindowRecoveryDocument(
       return false;
     try {
       const snapshot = source.get(ref);
+      const document = stateOwnData(snapshot, "document");
       return (
         snapshot !== undefined &&
         !snapshot.host_destroyed &&
-        snapshot.document?.current === true &&
-        snapshot.document.finished &&
-        snapshot.document.generation === generation
+        document?.current === true &&
+        document.finished &&
+        document.generation === generation
       );
     } catch {
       return false;
@@ -887,10 +889,11 @@ export function captureOriginalWindowQuitScope(
       return undefined;
     try {
       const snapshot = source.get(ref);
+      const document = stateOwnData(snapshot, "document");
       return snapshot &&
         !snapshot.host_destroyed &&
-        snapshot.document?.current &&
-        snapshot.document.finished
+        document?.current &&
+        document.finished
         ? snapshot
         : undefined;
     } catch {

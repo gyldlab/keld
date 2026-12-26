@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 import subprocess
+import sys
 
 import macos_local_package_acceptance as smoke
 import macos_local_package_launch_facts as facts
@@ -209,6 +210,85 @@ class PositiveReceiptBinding(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "not proven retired"):
                 refusal.cleanup_refusal(evidence, self.app, "fixture", None, None, witness, None)
         self.assertEqual(evidence.record.call_args.kwargs["census"], [{"pid": 42}])
+
+
+@unittest.skipUnless(sys.platform == "darwin", "the shared watcher is macOS only")
+class NativeObserverHandshake(unittest.TestCase):
+    """The real shared watcher, compiled from this checkout, over inert shells."""
+    SOURCE = Path(__file__).resolve().parents[4]
+
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory(prefix="gh1404-native-observer-")
+        cls.addClassCleanup(scratch.cleanup)
+        cls.base = Path(scratch.name).resolve()
+        evidence = Mock(root=cls.base)
+        evidence.command.side_effect = lambda _step, argv, timeout: subprocess.run(
+            argv, check=True, timeout=timeout)
+        cls.watcher = refusal.compile_existing_watcher(evidence, cls.SOURCE)
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(dir=self.base))
+        self.output = Path(tempfile.mkdtemp(dir=self.base)) / "native.stdout"
+
+    def child(self, script):
+        child = subprocess.Popen(["/bin/sh", "-c", "kill -STOP $$; " + script, "fixture",
+                                  str(self.root)], stdin=subprocess.DEVNULL)
+        self.addCleanup(lambda: (child.poll() is None and child.kill(), child.wait()))
+        refusal.wait_stopped(child)
+        return child
+
+    def observe(self, child, argv, timeout=20):
+        with self.output.open("xb") as out:
+            watcher = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=out,
+                                       stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (watcher.poll() is None and watcher.kill(), watcher.wait(),
+                                 watcher.stdin.close()))
+        return refusal.observe_stopped_child(child, watcher, self.output, timeout)
+
+    def test_missing_watcher_definition_is_refused(self):
+        source = self.root / "crates/keld-host/tests/no_flag/macos/support/admission.rs"
+        source.parent.mkdir(parents=True)
+        source.write_text("const OTHER: &str = r#\"import Darwin\"#;\n", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "watcher source not found"):
+            refusal.compile_existing_watcher(Mock(root=self.root), self.root)
+
+    def test_quiet_child_completes_and_keeps_its_exit_code(self):
+        child = self.child("exit 7")
+        census = refusal.SessionCensus([self.root])
+        self.assertEqual(self.observe(child, [
+            self.watcher, str(child.pid), *census.watcher_arguments(child.pid)]), (7, []))
+
+    def test_only_a_session_directory_made_after_the_census_is_reported(self):
+        child = self.child('mkdir "$1/kb-$(printf %x $$)-new"; exit 7')
+        (self.root / f"kb-{child.pid:x}-old").mkdir()
+        census = refusal.SessionCensus([self.root])
+        self.assertEqual(len(census.watcher_arguments(child.pid)), 3)
+        code, observed = self.observe(child, [
+            self.watcher, str(child.pid), *census.watcher_arguments(child.pid)])
+        # A sample may also catch the shell's own short-lived mkdir process.
+        self.assertEqual((code, [row for row in observed if not row.startswith("CHILD ")]),
+                         (7, [f"SESSION {self.root}/kb-{child.pid:x}-new"]))
+
+    def test_an_invalid_watcher_never_resumes_the_child(self):
+        for script, reason in (("echo INVALID; read x", "invalid watcher READY"),
+                               ("exit 3", "watcher retired before final sample: exit 3")):
+            with self.subTest(script):
+                self.setUp()
+                child = self.child('touch "$1/resumed"')
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self.observe(child, ["/bin/sh", "-c", script])
+                self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_completion_must_echo_this_run_after_the_final_request(self):
+        for script in ("echo READY; read x; echo DONE", "echo READY; read x; echo DONE 0123456789abcdef",
+                       'echo READY; read x; echo DONE; echo "DONE ${x#F}"',
+                       'echo READY; read x; echo "DONE ${x#F}"; exit 1', "echo READY; read x"):
+            with self.subTest(script):
+                self.setUp()
+                child = self.child("exit 7")
+                with self.assertRaisesRegex(RuntimeError, "did not complete this run's final sample"):
+                    self.observe(child, ["/bin/sh", "-c", script])
 
 
 if __name__ == "__main__":

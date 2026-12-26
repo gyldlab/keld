@@ -37,8 +37,8 @@ type DocumentObservation = {
 /** One bounded decoded ring fact, including its endpoint-only consumer outcome. */
 export interface CompatFact {
   readonly event: CompatControlEvent;
-  disposition?: ConsumerDisposition;
-  released?: boolean;
+  disposition: ConsumerDisposition | undefined;
+  released: boolean;
 }
 export type CompatConsumer = (
   event: CompatControlEvent,
@@ -67,7 +67,12 @@ export class CompatSource implements MirrorSource<CompatFact> {
     this.#release = release;
   }
   decode(payload: Uint8Array): CompatFact {
-    return { event: decodeCompatControlEvent(payload) };
+    // Own slots: application code shares this realm and may add inherited ones.
+    return {
+      event: decodeCompatControlEvent(payload),
+      disposition: undefined,
+      released: false,
+    };
   }
   apply(fact: CompatFact): void {
     if (this.#ended) return;

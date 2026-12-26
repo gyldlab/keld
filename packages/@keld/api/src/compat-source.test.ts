@@ -79,6 +79,31 @@ test("exact native facts apply once; receipt waits for independent ring-release 
   ]);
 });
 
+test("inherited application fields neither suppress a receipt nor invent its outcome", () => {
+  const f = fixture();
+  const prototype = Object.prototype as unknown as Record<string, unknown>;
+  try {
+    prototype.released = true;
+    prototype.disposition = { variant: "Refused" };
+    for (const message of [1, 2]) {
+      const fact = f.source.decode(
+        encodeCompatControlEvent(f.event(2, message)),
+      );
+      f.source.apply(fact);
+      f.source.dispatch(fact);
+      f.source.released(fact);
+      f.source.released(fact);
+    }
+  } finally {
+    delete prototype.released;
+    delete prototype.disposition;
+  }
+  expect(f.releases).toMatchObject([
+    { message: 1, disposition: { variant: "Consumed" } },
+    { message: 2, disposition: { variant: "Consumed" } },
+  ]);
+});
+
 test("retirement applied before deferred dispatch cannot revive A or revoke B", () => {
   const f = fixture();
   const a = f.source.decode(encodeCompatControlEvent(f.event()));
