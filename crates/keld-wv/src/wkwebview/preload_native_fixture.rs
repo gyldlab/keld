@@ -113,6 +113,7 @@ pub(super) fn run(source: &Arc<AdmittedWebAppSource>, case: &str) -> Result<Valu
             | "preload-postbind-burst"
             | "preload-send-backpressure"
             | "preload-event-retired"
+            | "preload-event-page-killed"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -394,6 +395,9 @@ impl<'a> PreloadFixture<'a> {
         }
         self.consume_platform_event(event)?;
         self.consume_app_observations(native)?;
+        for bridge in self.platform.bridges.values() {
+            bridge.settle_event_after_turn();
+        }
         let Some(id) = self.selected else {
             return Ok(());
         };
@@ -410,6 +414,7 @@ impl<'a> PreloadFixture<'a> {
             "preload-preflight-facts" => self.advance_preflight(id)?,
             "preload-send-backpressure" => self.advance_send_backpressure(id)?,
             "preload-event-retired" => self.advance_event_retired(native, id)?,
+            "preload-event-page-killed" => self.advance_event_page_killed(id)?,
             "preload-postbind-burst"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
@@ -572,6 +577,8 @@ impl<'a> PreloadFixture<'a> {
                 );
                 self.ending.terminal = true;
             }
+            crate::engine::MacOriginalNavigationFact::Failed { .. }
+                if self.case == "preload-event-page-killed" && self.progress.stage >= 2 => {}
             crate::engine::MacOriginalNavigationFact::Failed { attempt, revoked } => {
                 self.navigation.last_fact = json!({"kind":"failed","operation":context.operation().get(),"view":context.view().0,"attempt_view":attempt.view().0,"revoked":revoked.is_some()});
                 return Err(failure(format!(
@@ -675,7 +682,7 @@ impl<'a> PreloadFixture<'a> {
                     self.delivery.disposition = Some(format!("{actual:?}"));
                 }
                 RendererBridgeOperation::EventRetired { certainty }
-                    if self.case == "preload-event-retired" =>
+                    if self.case.starts_with("preload-event-") =>
                 {
                     self.observe_event_retired(&request, *certainty)?;
                 }

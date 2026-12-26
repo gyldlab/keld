@@ -1173,7 +1173,7 @@ impl WkWebViewEngine {
                     return;
             }
             for bridge in renderer_bridges.values() {
-                bridge.retire_lost_event();
+                bridge.settle_event_after_turn();
             }
             if let Some((requests, _)) = renderer_endpoint.as_ref() {
                 // A full endpoint keeps the receipt here; Core's next dequeue

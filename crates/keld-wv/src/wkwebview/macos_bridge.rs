@@ -1486,10 +1486,14 @@ impl MacRendererBridge {
             app.borrow_mut().flush_controls();
         }
     }
-    /// A lease can be revoked without any script or capacity wake following it.
-    pub(super) fn retire_lost_event(&self) {
+    /// Run on every UI-loop turn, never inside a `WebKit` callback. A lease can
+    /// be revoked with no script or capacity wake, and a failed evaluation can
+    /// be judged only after `WebKit` has said whether its page died.
+    pub(super) fn settle_event_after_turn(&self) {
         if let Some(app) = &self.app {
-            app.borrow_mut().retire_lost_event();
+            let mut state = app.borrow_mut();
+            state.retire_lost_event();
+            state.report_failed_event();
         }
     }
     pub(super) fn service_original_calls(&self, webview: &wry::WryWebView) -> Result<(), WvError> {
@@ -4108,6 +4112,32 @@ impl AppNativeState {
             event.quiesced_sent = true;
         }
     }
+    /// When a page's process dies, `WebKit` fails its evaluations first and
+    /// reports the death afterwards, in one call. This runs on a later turn, so
+    /// a lease that is still current means a fault in a living document.
+    fn report_failed_event(&mut self) {
+        if self.pending_event.as_ref().is_some_and(|event| {
+            event.quiesced == Some(false) && !event.quiesced_sent && event.lease.is_current()
+        }) {
+            self.send_quiesced(false);
+        }
+    }
+    fn send_quiesced(&mut self, completed: bool) {
+        let Some(event) = self.pending_event.as_ref().filter(|e| !e.quiesced_sent) else {
+            return;
+        };
+        let request = request_for_lease(
+            event.lease.clone(),
+            event.id,
+            RendererBridgeOperation::EventQuiesced { completed },
+            Vec::new(),
+        );
+        if self.enqueue_control(request)
+            && let Some(event) = self.pending_event.as_mut()
+        {
+            event.quiesced_sent = true;
+        }
+    }
     fn flush_controls(&mut self) {
         self.reconcile_queued_originals();
         // Deliver even after document retirement: Core refuses the stale Send
@@ -4133,24 +4163,12 @@ impl AppNativeState {
                 event.consumed_sent = true;
             }
         }
-        if let Some(event) = self.pending_event.as_ref()
-            && !event.quiesced_sent
-            && let Some(completed) = event.quiesced
-            // WebKit also reports failure when the document it ran in is gone.
-            // That is retirement, below, and not a fault in this bridge.
-            && (completed || event.lease.is_current())
+        if self
+            .pending_event
+            .as_ref()
+            .is_some_and(|event| event.quiesced == Some(true))
         {
-            let request = request_for_lease(
-                event.lease.clone(),
-                event.id,
-                RendererBridgeOperation::EventQuiesced { completed },
-                Vec::new(),
-            );
-            if self.enqueue_control(request)
-                && let Some(event) = self.pending_event.as_mut()
-            {
-                event.quiesced_sent = true;
-            }
+            self.send_quiesced(true);
         }
         self.retire_lost_event();
         if let Some(call) = self.active_call.as_ref()
