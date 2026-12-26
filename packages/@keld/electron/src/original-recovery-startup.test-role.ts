@@ -167,6 +167,7 @@ export function makeFixture() {
       sendCurrentWindowEvent: () => Promise.resolve(),
       getDispatchedPendingWindowCloses: () => [],
       flushAppliedLastWindowClosedAfterDestroy: () => {},
+      cancelQuitAfterClose: () => {},
       joinOriginalQuitBeforeClose: () => false,
       emitNativeAppEvent: (name: string) => appEvents.push(name),
       onWindowFactApplied: (listener: (event: HostFact) => void) => {

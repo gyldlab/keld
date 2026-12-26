@@ -98,13 +98,27 @@ crate version, not an Electron release) and `process.type` is `"browser"`
 in this main-process package. The Electron `app` facade delegates to
 `@keld/api`'s singleton lifecycle link, which uses `@keld/kipc`'s
 Worker-owned transport; the shim does not open a second link. Bundler-side
-alias (`keld build`) is deferred because `keld build` is not live.
+alias is deferred: today's `keld build` packages an application without bundling it.
 
 Match (scoreboard ✔): with no `window-all-closed` listener, a host
 `LastWindowClosed` event quits the app — Electron's documented default
 ([`event-window-all-closed`](https://www.electronjs.org/docs/latest/api/app#event-window-all-closed)).
 A registered listener owns whether the app quits (no auto-quit). Recorded on
 [`docs/engineering/compat-scoreboard.md`](../engineering/compat-scoreboard.md).
+A quit that closes the last window does not emit `window-all-closed`; it goes on to
+end the application, as Electron does. A `close` listener that keeps the window ends
+that quit.
+
+Match: a promise rejection nobody handles is reported on standard error and the main
+process keeps running. An application's own `unhandledRejection` listener replaces the
+report. A rejection or throw during startup still ends the process. Divergence: an
+uncaught exception after startup also ends it, where Electron shows a dialog.
+
+`webContents.send()` and `event.reply()` return nothing, as in Electron. When Keld cannot
+encode or deliver a message it reports the failure on standard error. `send()` throws
+only for a destroyed window or a channel that is not a string. Divergence: Electron also
+throws for a value it cannot clone; Keld reports it, because its size and type limits
+refuse some values that Electron accepts.
 
 Divergence (scoreboard ▲, not a §5 quirks-flag toggle): Electron
 [`app.quit(): void`](https://www.electronjs.org/docs/latest/api/app#appquit)

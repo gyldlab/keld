@@ -71,6 +71,47 @@ class FramedRecordTests(unittest.TestCase):
 
 
 
+class ReadySnapshotTests(unittest.TestCase):
+    def snapshot_while(self, name: str, action) -> dict:
+        """Run `action` between the enumeration and the stat of `name`."""
+        real, armed = Path.lstat, [True]
+
+        def lstat(path):
+            if path.name == name and armed.pop() if armed else False:
+                action(path)
+            return real(path)
+
+        with patch.object(Path, "lstat", lstat):
+            return smoke.ready_snapshot(self.directory)
+
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+
+    def test_rename_between_listing_and_stat_reports_the_published_witness(self):
+        partial = self.directory / "7.json.partial"
+        partial.write_text("{}")
+        final = self.directory / "7.json"
+        self.assertEqual(set(self.snapshot_while(partial.name, lambda p: p.rename(final))),
+                         {final.name})
+
+    def test_vanished_final_witness_is_refused(self):
+        final = self.directory / "7.json"
+        final.write_text("{}")
+        with self.assertRaises(FileNotFoundError):
+            self.snapshot_while(final.name, Path.unlink)
+
+    def test_link_and_overfull_directory_are_refused(self):
+        (self.directory / "7.json").symlink_to("/dev/null")
+        with self.assertRaisesRegex(RuntimeError, "non-regular"):
+            smoke.ready_snapshot(self.directory)
+        for index in range(smoke.READY_WITNESS_LIMIT):
+            (self.directory / f"extra-{index}").touch()
+        with self.assertRaisesRegex(RuntimeError, "test bound"):
+            smoke.ready_snapshot(self.directory)
+
+
 class LaunchFactsExitTests(unittest.TestCase):
     def exercise(self, exit_code=0, fatal="", wait_error=None, quit_error=None):
         with TemporaryDirectory() as temporary:
@@ -132,7 +173,7 @@ class LaunchFactsExitTests(unittest.TestCase):
                     (smoke, "current_exact_role", {"return_value": True}),
                     (smoke, "request_native_quit", {"side_effect": quit}),
                     (smoke, "wait_roles_gone", {"side_effect": lambda *_: order.append("gone")}),
-                    (facts, "witness_snapshot", {"return_value": {}}),
+                    (smoke, "ready_snapshot", {"return_value": {}}),
                     (facts, "wait_ready", {"side_effect": ready}),
                     (facts, "verify_facts", {}),
                 ]:

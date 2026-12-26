@@ -124,6 +124,10 @@ const LIFECYCLE_RECEIVE: WorkerReceiveTable = {
   callReceivers: [{ policy: "echoReceiver" }],
 };
 
+/** Native work whose length the user or the page decides: a dialog, a page load.
+ * The Host answers when it ends; this only bounds a Host that never does. */
+const NATIVE_COMPLETION_DEADLINE_MS = 600_000;
+
 /** Main-to-renderer deliveries one link retains; past either bound it refuses. */
 const MAX_RETAINED_DELIVERIES = 4_096;
 const MAX_RETAINED_DELIVERY_BYTES = 8 * 1_048_576;
@@ -607,7 +611,10 @@ export class LifecycleLink {
       .call(
         WINDOW_CHANNEL,
         encodeWindowRequest(request),
-        APP_LINK_IO_DEADLINE_MS,
+        // The Host answers LoadUrl only once the page has finished loading.
+        request.variant === "LoadUrl"
+          ? NATIVE_COMPLETION_DEADLINE_MS
+          : APP_LINK_IO_DEADLINE_MS,
       )
       .then(decodeWindowResponse);
   }
@@ -738,7 +745,7 @@ export class LifecycleLink {
     }
     const nonce = this.#nextDialogNonce++;
     const payload = encodeDialogRequest(request(nonce));
-    const deadlineMs = 600_000;
+    const deadlineMs = NATIVE_COMPLETION_DEADLINE_MS;
     const receive = (raw: Uint8Array): DialogReplyV1 => {
       const value = decodeDialogReply(raw);
       if (value.variant !== expected) {

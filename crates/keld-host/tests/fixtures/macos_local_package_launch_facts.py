@@ -147,29 +147,18 @@ def stage_fixture(args: argparse.Namespace, evidence: smoke.Evidence, witness: P
     return project, output
 
 
-def witness_snapshot(directory: Path) -> dict[str, tuple[int, int, int, int]]:
-    entries = list(directory.iterdir())
-    smoke.require(len(entries) <= 32, "unexpectedly large Ready witness directory")
-    result = {}
-    for path in entries:
-        metadata = path.lstat()
-        smoke.require(stat.S_ISREG(metadata.st_mode), f"non-file Ready witness: {path}")
-        result[path.name] = (metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns, metadata.st_size)
-    return result
-
-
 def wait_ready(evidence: smoke.Evidence, directory: Path, nonce: str,
                bun: smoke.ProcessFact, before: dict[str, tuple[int, int, int, int]]) -> dict[str, object]:
     path = directory / f"{bun.pid}.json"
     deadline = time.monotonic() + smoke.PROCESS_TIMEOUT
     while time.monotonic() < deadline:
         smoke.require(smoke.current_exact_role(bun), "Bun retired before its actual Ready witness")
-        snapshot = witness_snapshot(directory)
+        snapshot = smoke.ready_snapshot(directory)
         identity = snapshot.get(path.name)
         if identity is not None and identity != before.get(path.name):
             smoke.require(identity[3] <= WITNESS_LIMIT, "Ready witness exceeds 64 KiB")
             value = json.loads(path.read_text(encoding="utf-8"))
-            smoke.require(witness_snapshot(directory).get(path.name) == identity,
+            smoke.require(smoke.ready_snapshot(directory).get(path.name) == identity,
                           "Ready witness changed while read")
             smoke.require(set(value) == {"nonce", "pid", "ppid", "ready", "facts"},
                           "Ready witness has an unexpected record shape")
@@ -272,7 +261,7 @@ def launch_facts(evidence: smoke.Evidence, app: Path, census: Path, witness_dir:
     for path in logs:
         with path.open("xb"):
             pass
-    before = witness_snapshot(witness_dir)
+    before = smoke.ready_snapshot(witness_dir)
     allowed = evidence.root / "broker-allowed/sentinel.txt"
     denied = evidence.root / "broker-denied/sentinel.txt"
     smoke.require(denied.read_bytes() == b"GH1404_DENIED_SENTINEL\n", "outside sentinel changed before launch")
@@ -361,7 +350,7 @@ def bootstrap_controls(evidence: smoke.Evidence, app: Path, install_root: Path,
                              "--timestamp=none", "--identifier", smoke.APP_ID, str(copied)], timeout=60)
             evidence.command(name + "-valid-outer-signature", ["/usr/bin/codesign", "--verify",
                              "--deep", "--strict", "--verbose=2", str(copied)], timeout=60)
-            before = witness_snapshot(witness_dir)
+            before = smoke.ready_snapshot(witness_dir)
             refusal = security.refusal(evidence, copied, name, empty_path)
             stem = f"{evidence.count:03d}-{name}-launch"
             output = bounded_logs((evidence.root / "logs" / (stem + ".stdout"),
@@ -370,7 +359,7 @@ def bootstrap_controls(evidence: smoke.Evidence, app: Path, install_root: Path,
                           f"{name}: refusal did not reach the exact generated-owner check")
             smoke.require(FIRST not in output and BEFORE_READY not in output and READY not in output,
                           f"{name}: application dependency or Ready effect occurred")
-            smoke.require(witness_snapshot(witness_dir) == before, f"{name}: a new Ready witness appeared")
+            smoke.require(smoke.ready_snapshot(witness_dir) == before, f"{name}: a new Ready witness appeared")
             row = {**refusal, "generated_path": relative, "mutation": mutation,
                    "original_sha256": original_hash, "changed_sha256": changed_hash,
                    "outer_signature_valid": True, "same_size_comment_tamper": mutation == "tamper",

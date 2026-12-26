@@ -705,15 +705,28 @@ def instrument_hello_lifecycle(project: pathlib.Path, evidence: Evidence) -> tup
     return directory, nonce
 
 
+READY_WITNESS_LIMIT = 32
+
+
 def ready_snapshot(directory: pathlib.Path) -> dict[str, tuple[int, int, int, int]]:
-    paths = list(directory.iterdir())
-    require(len(paths) <= 32, "Ready witness directory exceeded its test bound")
-    result = {}
-    for path in paths:
-        metadata = path.lstat()
-        require(stat.S_ISREG(metadata.st_mode), "non-regular Ready witness")
-        result[path.name] = (metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns, metadata.st_size)
-    return result
+    """One coherent listing. The producer renames `<pid>.json.partial` to its
+    final name, so a staging file that vanishes means: list the directory again."""
+    for _ in range(READY_WITNESS_LIMIT + 1):
+        paths = list(directory.iterdir())
+        require(len(paths) <= READY_WITNESS_LIMIT, "Ready witness directory exceeded its test bound")
+        result = {}
+        try:
+            for path in paths:
+                metadata = path.lstat()
+                require(stat.S_ISREG(metadata.st_mode), f"non-regular Ready witness: {path.name}")
+                result[path.name] = (metadata.st_dev, metadata.st_ino,
+                                     metadata.st_mtime_ns, metadata.st_size)
+        except FileNotFoundError:
+            if not path.name.endswith(".json.partial"):
+                raise
+            continue
+        return result
+    raise RuntimeError("Ready witness directory never settled")
 
 
 def wait_ready_echo(evidence: Evidence, role: ProcessFact, directory: pathlib.Path,

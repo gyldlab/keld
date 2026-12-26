@@ -117,7 +117,17 @@ function removeAppListener(event: string, listener: AppListener): void {
 // Keld profile handover (an in-session update), where the host closes the window,
 // delivers this event and ends the application session 10 s later if it has not
 // requested quit by then (KEL-53 §4 "Profile handover", the quit deadline D).
+/** A quit is closing the only window. Ends with that window, or its veto. */
+let quitAfterClose = false;
+
+/** @internal The window's `close` listener kept it open, so the quit is over. */
+export function cancelQuitAfterClose(): void {
+  quitAfterClose = false;
+}
+
 function onLastWindowClosed(): void {
+  const finishingQuit = quitAfterClose;
+  quitAfterClose = false;
   // GH531's Host wrote LastWindowClosed when the registry reached zero, but
   // a synchronous `closed` listener may construct a replacement BrowserWindow
   // before that event reaches this Bun role. Electron's native window list
@@ -133,6 +143,12 @@ function onLastWindowClosed(): void {
     } catch {
       return;
     }
+  }
+  // Electron does not emit `window-all-closed` for a quit: it goes on to end
+  // the application, whose `before-quit` has already run.
+  if (finishingQuit) {
+    ignoreIfUnawaited(apiApp.quit());
+    return;
   }
   if (hasListeners("window-all-closed")) {
     emit("window-all-closed");
@@ -169,7 +185,9 @@ export function joinOriginalQuitBeforeClose(
   closeSeq: bigint,
 ): boolean {
   const attempt = activeQuitAttempt;
+  quitAfterClose = false;
   if (!attempt?.handoff?.isCurrentPending(window, closeSeq)) return false;
+  quitAfterClose = true;
   fulfillQuitAttempt(attempt);
   return true;
 }

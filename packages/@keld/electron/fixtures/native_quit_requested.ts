@@ -101,7 +101,8 @@ if (lateObserver) {
     await apiApp.quit();
   }
 }
-const { app } = await import("../src/app.ts");
+const { app, cancelQuitAfterClose, joinOriginalQuitBeforeClose } =
+  await import("../src/app.ts");
 const { captureOriginalWindowQuitScope } = await import("../../api/src/app.ts");
 let before = 0;
 let nested: Promise<void> | undefined;
@@ -229,6 +230,26 @@ if (lateObserver) {
     assert.equal(before, 1);
     assert.equal(requests, 1);
     assert.equal(terminals, 0);
+  } else if (mode === "closed-after-quit" || mode === "kept-after-quit") {
+    // The standard macOS listener: a closed window alone must not end the app.
+    let allClosed = 0;
+    app.on("window-all-closed", () => void allClosed++);
+    await requestObserved;
+    snapshot.pending_close = 1n;
+    assert.equal(joinOriginalQuitBeforeClose(window, 1n), true);
+    await nested;
+    if (mode === "kept-after-quit") {
+      // The listener kept the window; the user closes it later without Quit.
+      cancelQuitAfterClose();
+      snapshot.pending_close = 2n;
+      assert.equal(joinOriginalQuitBeforeClose(window, 2n), false);
+    }
+    snapshot.host_destroyed = true;
+    handlers.onLastWindowClosed();
+    const quit = mode === "closed-after-quit";
+    assert.equal(allClosed, quit ? 0 : 1);
+    assert.equal(terminals, quit ? 1 : 0);
+    assert.equal(before, 1, "one Quit runs before-quit once");
   } else {
     assert.equal(mode, "request");
     handlers.onQuitRequested?.(session as unknown as LifecycleLink);

@@ -120,6 +120,9 @@ pub(super) fn disclose_profile(profile: ProfileState, bound: bool) -> Result<(),
             Ok(())
         }
     })
+    // Only a forfeit must be seen. Without one, a closed sink is no reason to
+    // refuse an application that asked for no profile.
+    .or_else(|source| if profile == ProfileState::Legacy { Err(source) } else { Ok(()) })
     .map_err(|source| {
         HostAppError::io(
             "KELD-CORE-037",

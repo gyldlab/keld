@@ -128,6 +128,7 @@ mock.module("../../api/src/app.ts", () => ({
 }));
 mock.module("./app.ts", () => ({
   // This controlled window-fact role owns no original Quit handoff attempt.
+  cancelQuitAfterClose: () => {},
   joinOriginalQuitBeforeClose: () => false,
   emitNativeAppEvent: (name: string, _event: unknown, value: unknown) => {
     creationEvents.push({ name, value });
@@ -218,17 +219,32 @@ if (mode === "unknown-create-outcome") {
 } else if (mode.startsWith("web-contents-send-")) {
   const win = new BrowserWindow();
   const contents = win.webContents;
-  assert.throws(
-    () => contents.send("isModified", "unqualified"),
+  const consoleError = console.error;
+  const refused: unknown[][] = [];
+  console.error = (...values: unknown[]) => void refused.push(values);
+  contents.send("isModified", "unqualified");
+  assert.match(
+    String(refused[0]?.[1]),
     /KELD-CORE-043/,
-    "no native document is a synchronous refusal",
+    "no native document is reported and never thrown at the caller",
   );
+  Object.defineProperty(Object.prototype, "document", {
+    configurable: true,
+    get: () =>
+      assert.fail("an absent document must not read application state"),
+  });
+  try {
+    assert.equal(contents.getURL(), "", "no committed document has no URL");
+  } finally {
+    delete (Object.prototype as { document?: unknown }).document;
+  }
   fact({
     variant: "NavigationCommitted",
     window: ref,
     document_generation: 2,
     native_url: "keld-app://original/index.html",
   });
+  assert.equal(contents.getURL(), "keld-app://original/index.html");
   const original = { note: "before" };
   const uniqueId = "original-close-unique-id";
   let closes = 0;
@@ -250,7 +266,14 @@ if (mode === "unknown-create-outcome") {
   );
   const cyclic: { self?: unknown } = {};
   cyclic.self = cyclic;
-  assert.throws(() => contents.send("isModified", cyclic), /KELD-COMPAT-101/);
+  contents.send("isModified", cyclic);
+  assert.match(String(refused[1]?.[1]), /KELD-COMPAT-101/);
+  assert.equal(refused.length, 2);
+  assert.throws(
+    () => contents.send(undefined as unknown as string),
+    /Missing required channel argument/,
+  );
+  console.error = consoleError;
   assert.equal(deliveries.length, 1, "invalid bytes never reach the sender");
   assert.deepEqual(
     calls.filter((call) => call.variant === "CloseReply"),

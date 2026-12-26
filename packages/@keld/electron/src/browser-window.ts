@@ -31,11 +31,16 @@ import {
   stateMapGet,
   stateMapHas,
   stateMapSet,
+  stateOwnData,
   stateWeakMap,
   stateWeakMapGet,
   stateWeakMapSet,
 } from "@keld/kipc";
-import { emitNativeAppEvent, joinOriginalQuitBeforeClose } from "./app.ts";
+import {
+  cancelQuitAfterClose,
+  emitNativeAppEvent,
+  joinOriginalQuitBeforeClose,
+} from "./app.ts";
 import { encodeEndpointArguments } from "@keld/kipc/endpoint-value-codec";
 
 /** Known draw.io preferences; other fields are reported, never made authoritative. */
@@ -323,17 +328,23 @@ class BrowserWindowWebContents extends EventEmitter {
   send(channel: string, ...args: unknown[]): void {
     if (this.#destroyed)
       throw new Error("KELD-COMPAT-011: Object has been destroyed");
-    const payload = encodeEndpointArguments(args);
-    // Capture the Host-selected document before yielding. Never substitute a
-    // window id for a native webview id or retry an unknown native effect.
-    const delivery = sendCurrentWindowEvent(
-      this.#windowRef(),
-      channel,
-      payload,
-    );
-    void delivery.catch((error: unknown) =>
-      reportNativeCallbackError("KELD webContents.send failed:", error),
-    );
+    if (typeof channel !== "string")
+      throw new TypeError("Missing required channel argument");
+    const failed = (error: unknown): void =>
+      reportNativeCallbackError("KELD webContents.send failed:", error);
+    // A message that cannot be sent is reported, never thrown:
+    // a page may be navigating while a main-process timer fires.
+    try {
+      // Capture the Host-selected document before yielding. Never substitute a
+      // window id for a native webview id or retry an unknown native effect.
+      void sendCurrentWindowEvent(
+        this.#windowRef(),
+        channel,
+        encodeEndpointArguments(args),
+      ).catch(failed);
+    } catch (error) {
+      failed(error);
+    }
   }
   getURL(): string {
     if (this.#destroyed)
@@ -341,7 +352,7 @@ class BrowserWindowWebContents extends EventEmitter {
     const snapshot = getWindowSnapshot(this.#windowRef());
     if (!snapshot || snapshot.host_destroyed)
       throw new Error("KELD-COMPAT-011: Object has been destroyed");
-    return snapshot.document?.native_url ?? "";
+    return stateOwnData(snapshot, "document")?.native_url ?? "";
   }
 
   /** Only the module-private Host release capability can flip this bit. */
@@ -809,10 +820,11 @@ export class BrowserWindow extends EventEmitter {
     const current = getWindowSnapshot(ref);
     if (this.#destroyed || !current || current.host_destroyed)
       throw new Error("KELD-COMPAT-011: Object has been destroyed");
+    const document = stateOwnData(current, "document");
     if (
       response.variant !== "Loaded" ||
-      !current.document?.current ||
-      !current.document.finished
+      !document?.current ||
+      !document.finished
     )
       throw diagnostic(
         "native LoadUrl settled without its current Finished fact",
@@ -967,6 +979,7 @@ export class BrowserWindow extends EventEmitter {
         error,
       );
     }
+    if (prevented) cancelQuitAfterClose();
     // The application may synchronously call win.destroy() from its `close`
     // callback. Native Released then wins and retires the pending sequence;
     // no delayed Allow/Veto for a physically destroyed Host window is legal.
@@ -1170,12 +1183,15 @@ export class BrowserWindow extends EventEmitter {
           return;
         switch (fact.variant) {
           case "NavigationFinished": {
-            const current = getWindowSnapshot(window.#ref);
+            const document = stateOwnData(
+              getWindowSnapshot(window.#ref),
+              "document",
+            );
             if (
               !window.#destroyed &&
-              current?.document?.current &&
-              current.document.generation === fact.document_generation &&
-              current.document.finished
+              document?.current &&
+              document.generation === fact.document_generation &&
+              document.finished
             ) {
               try {
                 window.#contents.emit("did-finish-load");

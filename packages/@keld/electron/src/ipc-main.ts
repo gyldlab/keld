@@ -259,22 +259,27 @@ export function installIpcMainDelivery(owner: IpcMainDeliveryOwner): void {
         return eligible() ? { url, origin } : null;
       },
       reply(topic: string, ...values: unknown[]): void {
-        const payload = encodeEndpointArguments(values);
         if (!eligible()) return;
-        void owner
-          .send(
-            {
-              variant: "DeliverToOriginalDocument",
-              webview,
-              navigation,
-              topic,
-              payload,
-            },
-            eligible,
-          )
-          .catch((error: unknown) =>
-            owner.report(error, { webview, navigation, message }),
-          );
+        const failed = (error: unknown): void =>
+          owner.report(error, { webview, navigation, message });
+        // A reply that cannot be sent is reported, never thrown
+        // into the listener that is answering.
+        try {
+          void owner
+            .send(
+              {
+                variant: "DeliverToOriginalDocument",
+                webview,
+                navigation,
+                topic,
+                payload: encodeEndpointArguments(values),
+              },
+              eligible,
+            )
+            .catch(failed);
+        } catch (error) {
+          failed(error);
+        }
       },
     };
     // The event capability captures native selectors before application code.

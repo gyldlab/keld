@@ -76,7 +76,8 @@ impl DialogCustody {
     pub(super) fn active_owner(&self) -> Option<DialogOwner> {
         self.active.map(|active| active.owner)
     }
-    #[cfg(all(test, target_os = "macos"))]
+    /// The original CALL this generation still awaits, until its one terminal.
+    #[cfg(target_os = "macos")]
     pub(super) fn original_pending_for(
         &self,
         identity: PrimaryLinkIdentity,

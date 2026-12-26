@@ -587,7 +587,8 @@ fn local_guardian_bun_command(
     native_facade: bool,
     app_link: &str,
 ) -> Result<Command, keld_runtime::RuntimeError> {
-    if retained.is_none() {
+    let first_generation = retained.is_none();
+    if first_generation {
         let admitted = match handoff.host_facts.as_deref() {
             Some(text) => {
                 keld_core::app_session::MacLocalGuardianFacts::from_current_exe_with_host_facts(
@@ -604,7 +605,15 @@ fn local_guardian_bun_command(
     facts
         .verify_parent_entry(root, entry, expected_entry.0, expected_entry.1)
         .and_then(|()| facts.verify_parent_integrity(handoff.pins))
-        .and_then(|()| facts.revalidate_generation())
+        // The admission above has just made these exact checks. They cost time
+        // in proportion to the bundle, inside Bun's own start deadline.
+        .and_then(|()| {
+            if first_generation {
+                Ok(())
+            } else {
+                facts.revalidate_generation()
+            }
+        })
         .map_err(|error| guardian_entry_error(error.to_string()))?;
     if facts.native_facade() != native_facade
         || facts.original_graph() != handoff.host_facts.is_some()

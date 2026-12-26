@@ -60,6 +60,8 @@ const installedFacts = JSON.parse(
 const modes = [
   "request",
   "request-error",
+  "closed-after-quit",
+  "kept-after-quit",
   "veto",
   "zero",
   "multi",

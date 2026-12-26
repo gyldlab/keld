@@ -124,6 +124,66 @@ fn terminal_write_loss(fault: Fault, outcome: MacDialogUiOutcome) {
     assert_successor_roundtrip(&handle);
 }
 
+#[test]
+fn reused_pending_original_correlation_writes_no_second_terminal() {
+    let (mut handle, mut peer, _guardian, _ui) =
+        app::tests::initial_ready_router_with_window_loop();
+    let (session, _wake, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+    let session = Arc::new(session);
+    handle.dialog = Some(Arc::clone(&session));
+    peer.set_app_link_deadlines(Some(Duration::from_secs(5)))
+        .expect("bounded observation");
+    let owner = DialogOwner {
+        parent: None,
+        ..original(702)
+    };
+    session
+        .reserve(owner, options(), WebviewId(1))
+        .expect("one open panel");
+    let caller = {
+        let current = handle.current.lock().expect("current");
+        let active = current.as_ref().expect("generation one");
+        app::PrimaryCallerContext {
+            attempt: active.attempt,
+            identity: active.identity,
+            reader_stop: Arc::clone(&active.reader_stop),
+        }
+    };
+    let cancel = encode(&keld_native::dialog::DialogRequestV1::Cancel { nonce: owner.nonce })
+        .expect("Cancel request");
+    // Malformed, or a valid Cancel: neither may answer under the live id.
+    for payload in [&[255_u8][..], &cancel] {
+        let error = handle
+            .dispatch_dialog(&caller, owner.correlation, payload)
+            .expect_err("the open panel still owns this correlation");
+        assert!(error.to_string().contains("pending correlation"), "{error}");
+    }
+    // A separate Cancel still settles, and is the first frame the peer sees.
+    handle
+        .dispatch_dialog(&caller, CorrelationId(703), &cancel)
+        .expect("distinct Cancel");
+    let (header, _) = read_frame(&mut peer).expect("Cancel reply");
+    assert_eq!(
+        (header.kind, header.corr),
+        (FrameKind::Reply, CorrelationId(703))
+    );
+    // Once settled, the id is free again and only then may be reused.
+    session
+        .record_native_outcome(owner, MacDialogUiOutcome::Dismissed, None)
+        .expect("panel closed");
+    session
+        .complete(owner.attempt, owner.nonce, MacDialogUiOutcome::Dismissed)
+        .expect("one terminal");
+    handle
+        .dispatch_dialog(&caller, owner.correlation, &[255])
+        .expect("ordinary typed refusal on a settled id");
+    let (header, _) = read_frame(&mut peer).expect("typed refusal");
+    assert_eq!(
+        (header.kind, header.corr),
+        (FrameKind::Err, owner.correlation)
+    );
+}
+
 fn prepare_terminal(session: &DialogSession, outcome: MacDialogUiOutcome) -> u64 {
     // Parent admission/native presentation have separate tests. This cut owns
     // terminal publication only, so a parent lookup cannot mask the write fault.

@@ -143,6 +143,19 @@ impl FileIdentity {
         Ok(Self::from_metadata(&meta))
     }
 
+    /// A directory's size and times change with a Finder tag or an entry that
+    /// the seal, digests and graph census check for themselves.
+    fn of_directory(file: &File, kind: &'static str) -> Result<Self, HostAppError> {
+        Ok(Self {
+            size: 0,
+            modified_sec: 0,
+            modified_ns: 0,
+            changed_sec: 0,
+            changed_ns: 0,
+            ..Self::of(file, kind)?
+        })
+    }
+
     fn from_metadata(meta: &Metadata) -> Self {
         Self {
             device: meta.dev(),
@@ -341,12 +354,12 @@ impl ValidatedMacLocalBundle {
                 )
             });
         let identities = [
-            FileIdentity::of(&bundle, "bundle root")?,
-            FileIdentity::of(&contents, "Contents")?,
-            FileIdentity::of(&macos, "MacOS")?,
-            FileIdentity::of(&helpers, "Helpers")?,
-            FileIdentity::of(&resources, "Resources")?,
-            FileIdentity::of(&app, "app resources")?,
+            FileIdentity::of_directory(&bundle, "bundle root")?,
+            FileIdentity::of_directory(&contents, "Contents")?,
+            FileIdentity::of_directory(&macos, "MacOS")?,
+            FileIdentity::of_directory(&helpers, "Helpers")?,
+            FileIdentity::of_directory(&resources, "Resources")?,
+            FileIdentity::of_directory(&app, "app resources")?,
             FileIdentity::of(&host, "Host executable")?,
             FileIdentity::of(&bun, "bundled Bun")?,
             FileIdentity::of(&info, "Info.plist")?,
@@ -1023,6 +1036,34 @@ mod tests {
         MacLocalIntegrityPins, hash_bounded_file, open_absolute_directory,
         path_is_local_app_candidate, read_bounded_at,
     };
+
+    #[test]
+    fn bundle_directory_identity_ignores_metadata_but_not_replacement() {
+        use super::FileIdentity;
+
+        let root = tempfile::tempdir().expect("fixture directory");
+        let path = root.path().join("bundle");
+        fs::create_dir(&path).expect("bundle directory");
+        let retained = fs::File::open(&path).expect("retained directory");
+        let of = |file| FileIdentity::of_directory(file, "fixture").expect("identity");
+        let (directory, full) = (of(&retained), FileIdentity::of(&retained, "fixture"));
+
+        // As a Finder tag does, this changes only the directory's own record.
+        fs::File::open(&path)
+            .expect("same directory")
+            .set_modified(std::time::UNIX_EPOCH)
+            .expect("change directory metadata");
+        assert_eq!(of(&retained), directory);
+        assert_ne!(
+            FileIdentity::of(&retained, "fixture").expect("identity"),
+            full.expect("identity"),
+        );
+
+        fs::rename(&path, root.path().join("moved")).expect("move the original");
+        fs::create_dir(&path).expect("replacement directory");
+        let replacement = fs::File::open(&path).expect("replacement");
+        assert_ne!(of(&replacement), directory);
+    }
 
     #[test]
     fn installed_file_open_reads_regular_leaf_and_refuses_directory() {

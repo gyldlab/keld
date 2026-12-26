@@ -842,6 +842,7 @@ await app.whenReady();`,
 
 test("single-graph entry boots the installed API before user code on one Host link", async () => {
   const stage = mkdtempSync(join(tmpdir(), "krp-single-graph-"));
+  const outside = mkdtempSync(join(tmpdir(), "krp-single-graph-outside-"));
   try {
     const producer = join(
       import.meta.dir,
@@ -1134,14 +1135,30 @@ await bootHostSelectedEntry(() => import("./real-user-entry.mjs"));
 
     // An unselected or malformed invocation of the exact generated module
     // must not load arbitrary original code or start an app-link handshake.
-    const outsideRoot = join(tmpdir(), "not-host-admitted.mjs");
-    for (const [name, hasHostSelector, selected, extra] of [
-      ["without-host-selector", false, entry, []],
-      ["relative-original", true, "./real-user-entry.mjs", []],
-      ["outside-app-root", true, outsideRoot, []],
-      ["different-in-root", true, specialEntry, []],
-      ["encoded-parent-directory", true, encodedEntry, []],
-      ["extra-argument", true, entry, ["another-app.mjs"]],
+    // The outside file exists, so only containment can refuse it.
+    const outsideRoot = join(outside, "not-host-admitted.mjs");
+    writeFileSync(outsideRoot, readFileSync(entry));
+    const typed = "KELD-IPC-005";
+    for (const [name, hasHostSelector, selected, extra, reason] of [
+      ["without-host-selector", false, entry, [], typed],
+      ["relative-original", true, "./real-user-entry.mjs", [], typed],
+      [
+        "missing-original",
+        true,
+        join(outside, "absent.mjs"),
+        [],
+        "Host-admitted entry cannot be resolved.",
+      ],
+      [
+        "outside-app-root",
+        true,
+        outsideRoot,
+        [],
+        "Host-selected original entry is outside its app root.",
+      ],
+      ["different-in-root", true, specialEntry, [], typed],
+      ["encoded-parent-directory", true, encodedEntry, [], typed],
+      ["extra-argument", true, entry, ["another-app.mjs"], typed],
     ] as const) {
       const denied = Bun.spawnSync(
         [
@@ -1173,9 +1190,11 @@ await bootHostSelectedEntry(() => import("./real-user-entry.mjs"));
         `${name}: ${denied.stdout.toString()} ${denied.stderr.toString()}`,
       ).toBe(1);
       expect(denied.stdout.toString()).toBe("");
-      expect(denied.stderr.toString()).toContain("KELD-IPC-005");
+      expect(denied.stderr.toString()).toContain(typed);
+      expect(denied.stderr.toString(), name).toContain(reason);
     }
   } finally {
+    rmSync(outside, { recursive: true, force: true });
     rmSync(stage, { recursive: true, force: true });
   }
 }, 30_000);

@@ -918,6 +918,7 @@ export function installApp(
         };
         if (
           typeof request?.path !== "string" ||
+          request.path === "" ||
           typeof request.listener !== "function"
         )
           refuse("original watch requires a path and callback");

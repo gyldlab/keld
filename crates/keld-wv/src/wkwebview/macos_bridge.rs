@@ -4173,6 +4173,24 @@ impl AppNativeState {
             }
         }
     }
+    /// A page reached the evaluation bound, usually by flooding the bridge in
+    /// one script turn. Only that document ends: the script never ran, so its
+    /// owner settles as failed and the window can still close or load again.
+    fn refuse_evaluation(&mut self, purpose: EvaluationPurpose) {
+        eprintln!(
+            "KELD-WV-011: native evaluation bound exhausted by one page; its document is revoked. Load the window again."
+        );
+        if let Some(stamp) = self.current() {
+            self.document.borrow_mut().fail_attempt(stamp.attempt);
+        }
+        settle_evaluation(
+            self,
+            NativeEvaluationReceipt {
+                purpose,
+                completed: false,
+            },
+        );
+    }
     fn evaluations_drained(&self) -> bool {
         let controls = self
             .pending_event
@@ -4234,11 +4252,7 @@ fn evaluate_owned(
     {
         let mut state = app.borrow_mut();
         if state.evaluations >= 64 {
-            state.control_fault = true;
-            state.document.borrow_mut().destroy();
-            eprintln!(
-                "KELD-WV-011: native evaluation record bound exhausted; view/image custody retained as unproved"
-            );
+            state.refuse_evaluation(purpose);
             return;
         }
         state.evaluations += 1;
@@ -4402,6 +4416,10 @@ fn complete_evaluation(app: &SharedAppState, receipt: NativeEvaluationReceipt) {
         return;
     };
     state.evaluations = remaining;
+    settle_evaluation(&mut state, receipt);
+}
+
+fn settle_evaluation(state: &mut AppNativeState, receipt: NativeEvaluationReceipt) {
     match receipt.purpose {
         EvaluationPurpose::Control => {}
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]

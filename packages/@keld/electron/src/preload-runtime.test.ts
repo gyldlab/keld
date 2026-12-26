@@ -292,6 +292,24 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("refused empty-path watches retain no document capacity", () => {
+    const f = fixture();
+    try {
+      const watch = (path: string) =>
+        f.call(
+          "request",
+          { action: "watchFile", path, listener: () => {} },
+          () => {},
+          () => {},
+        );
+      for (let i = 0; i < 100; i++) watch("");
+      expect(f.sends()).toHaveLength(0);
+      watch("/test/after.xml");
+      expect(f.sends()).toHaveLength(1);
+    } finally {
+      f.restore();
+    }
+  });
   test("an acknowledged unwatch releases its watch owner but a failed unwatch preserves it", () => {
     const f = fixture();
     try {

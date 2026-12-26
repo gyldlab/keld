@@ -423,7 +423,7 @@ fn cancel_reply_waits_for_native_begin_return_and_is_claimed_once() {
     );
     assert!(
         session
-            .owns_cancel_correlation(original.identity, original.attempt, ack)
+            .owns_correlation(original.identity, original.attempt, ack)
             .expect("exact waiter")
     );
     assert_eq!(
