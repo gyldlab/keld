@@ -1971,7 +1971,9 @@ manifest decoder.
   `original-editor-offline-empty-style`. The wildcard form and the `default` and
   `static-only` policies below are targets, not values the parser accepts. Earlier
   versions ignored this whole block, so a manifest that uses those values now stops
-  with `KELD-GUARD005` instead of appearing to grant or restrict something.
+  with `KELD-GUARD005`. An accepted value is not yet active everywhere: `web.csp` takes
+  effect only for a migrated original app installed on macOS, and `channels` only for
+  the Electron-compatible page link. An ordinary renderer app gets no policy from them.
 - **`app.system` holds only `"dialog"` and `"menu"` today.** Any other or repeated
   entry denies both, because a mixed list could hide a grant that does nothing.
   Clipboard, notifications, tray and global shortcuts are targets.
