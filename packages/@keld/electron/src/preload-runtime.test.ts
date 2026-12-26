@@ -26,6 +26,9 @@ const facts: PreloadFacts = {
   versions: { keld: "canonical-test-facts", bun: "1.4.4" },
 };
 type Message = Record<string, unknown>;
+/** Node's decoder is the independent oracle for the runtime's own base64. */
+const wireBytes = (payload: unknown) =>
+  new Uint8Array(Buffer.from(payload as string, "base64"));
 function fixture(seed?: string, bound = true, routeReady = true) {
   const dom = new EventTarget();
   const appMessages: Message[] = [];
@@ -114,7 +117,7 @@ function fixture(seed?: string, bound = true, routeReady = true) {
       document: token,
       delivery,
       channel: topic,
-      payload: Array.from(encodeEndpointArguments(args)),
+      payload: Buffer.from(encodeEndpointArguments(args)).toString("base64"),
     });
     return appMessages.at(-1)!;
   };
@@ -232,7 +235,7 @@ describe("original preload runtime only", () => {
       );
       expect(Object.hasOwn(msg, "reqId")).toBe(false);
       const first = decodeEndpointArguments(
-        new Uint8Array(f.sends()[0]!.payload as number[]),
+        wireBytes(f.sends()[0]!.payload),
       )[0] as { reqId: number };
       expect(first.reqId).toBe(1);
       f.event("mainResp", [{ reqId: first.reqId, data: false }]);
@@ -244,7 +247,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const second = decodeEndpointArguments(
-        new Uint8Array(f.sends()[1]!.payload as number[]),
+        wireBytes(f.sends()[1]!.payload),
       )[0] as { reqId: number };
       expect(second.reqId).toBe(2);
       expect(second.reqId).not.toBe(first.reqId);
@@ -270,7 +273,7 @@ describe("original preload runtime only", () => {
       );
       expect(original.listener).toBe(listener);
       const sent = decodeEndpointArguments(
-        new Uint8Array(f.sends()[0]!.payload as number[]),
+        wireBytes(f.sends()[0]!.payload),
       )[0] as { reqId: number; listener?: unknown };
       expect(Object.hasOwn(sent, "listener")).toBe(false);
       f.event("mainResp", [{ reqId: sent.reqId, data: true }]);
@@ -312,7 +315,7 @@ describe("original preload runtime only", () => {
           () => {},
         );
         const { reqId } = decodeEndpointArguments(
-          new Uint8Array(f.sends().at(-1)!.payload as number[]),
+          wireBytes(f.sends().at(-1)!.payload),
         )[0] as { reqId: number };
         return { call: call.call as number, reqId };
       }
@@ -361,7 +364,7 @@ describe("original preload runtime only", () => {
           failure,
         );
         const { reqId } = decodeEndpointArguments(
-          new Uint8Array(f.sends().at(-1)!.payload as number[]),
+          wireBytes(f.sends().at(-1)!.payload),
         )[0] as { reqId: number };
         return { call: call.call as number, reqId };
       }
@@ -433,7 +436,7 @@ describe("original preload runtime only", () => {
           () => {},
         );
         const { reqId } = decodeEndpointArguments(
-          new Uint8Array(f.sends().at(-1)!.payload as number[]),
+          wireBytes(f.sends().at(-1)!.payload),
         )[0] as { reqId: number };
         return { call: call.call as number, reqId };
       }
@@ -465,9 +468,9 @@ describe("original preload runtime only", () => {
       let otherEvents = 0;
       const acknowledge = (delivery: number) => {
         const send = f.sends().at(-1)!;
-        const request = decodeEndpointArguments(
-          new Uint8Array(send.payload as number[]),
-        )[0] as { reqId: number };
+        const request = decodeEndpointArguments(wireBytes(send.payload))[0] as {
+          reqId: number;
+        };
         f.event("mainResp", [{ reqId: request.reqId, data: true }], delivery);
       };
       f.call(
@@ -531,7 +534,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const first = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.call(
         "request",
@@ -540,7 +543,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const second = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: second.reqId, data: true }], 1);
       f.event("mainResp", [{ reqId: first.reqId, data: true }], 2);
@@ -570,7 +573,7 @@ describe("original preload runtime only", () => {
         );
         expect(f.sends()).toHaveLength(before + 1);
         const sent = decodeEndpointArguments(
-          new Uint8Array(f.sends().at(-1)!.payload as number[]),
+          wireBytes(f.sends().at(-1)!.payload),
         )[0] as { reqId: number };
         expect(
           f.event("mainResp", [{ reqId: sent.reqId, error: "denied" }], i + 1)
@@ -592,7 +595,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const sent = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: sent.reqId, data: false }], 200);
       expect(observed).toEqual([false]);
@@ -621,7 +624,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const first = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: first.reqId, data: true }], 1);
       const denied = f.call(
@@ -631,7 +634,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const replacement = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: replacement.reqId, error: "denied" }], 2);
       expect(released).toContain(denied.call as number);
@@ -656,7 +659,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const latest = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: latest.reqId, data: true }], 4);
       expect(
@@ -684,7 +687,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const first = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       expect(
         f.event("mainResp", [{ reqId: first.reqId, data: true }], 1)
@@ -699,7 +702,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const second = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       expect(
         f.event("mainResp", [{ reqId: second.reqId, data: true }], 2)
@@ -777,15 +780,114 @@ describe("original preload runtime only", () => {
       const page = f.page.electron as {
         sendMessage: (...args: unknown[]) => void;
       };
-      const label = "é".repeat(32_767);
-      page.sendMessage({ [label]: "ab" });
+      const label = "é".repeat((8_388_608 - 65_536) / 2 - 1);
+      page.sendMessage({ ab: label });
       expect(f.pageMessages).toHaveLength(1);
-      expect(() => page.sendMessage(() => {}, { [label]: "abc" })).toThrow(
-        "local crossing data bound exceeded",
+      expect(() => page.sendMessage(() => {}, { abc: label })).toThrow(
+        "local crossing data exceeds 8323072 bytes",
       );
       expect(f.pageMessages).toHaveLength(1);
       page.sendMessage("subsequent request", () => {});
       expect(f.pageMessages).toHaveLength(2);
+    } finally {
+      f.restore();
+    }
+  });
+  test("a document larger than draw.io ships is saved and opened whole", () => {
+    const f = fixture();
+    try {
+      // The largest bundled template is 3,436,350 bytes. Quotes, newlines and
+      // multi-byte text exercise JSON escaping and every base64 remainder.
+      const cell = '<mxCell value="é😀 &lt;b&gt;"\n\tstyle="a\\b"/>';
+      const base = cell.repeat(90_000);
+      for (const xml of [base, base + "x", base + "xy"]) {
+        const opened: unknown[] = [];
+        f.call(
+          "request",
+          { action: "saveFile", fileObject: { data: xml } },
+          (value: unknown) => opened.push(value),
+          () => {},
+        );
+        const sent = decodeEndpointArguments(
+          wireBytes(f.sends().at(-1)!.payload),
+        )[0] as { reqId: number; fileObject: { data: string } };
+        expect(sent.fileObject.data === xml).toBe(true);
+        expect(
+          f.event("mainResp", [{ reqId: sent.reqId, data: xml }]).disposition,
+        ).toEqual({ status: "consumed" });
+        expect(opened.length === 1 && opened[0] === xml).toBe(true);
+      }
+    } finally {
+      f.restore();
+    }
+  });
+  test("an oversize save throws in the page's own call and strands nothing", () => {
+    const f = fixture();
+    try {
+      const page = f.page.electron as {
+        request: (...args: unknown[]) => void;
+      };
+      expect(() =>
+        page.request(
+          { action: "saveFile", data: "x".repeat(8_323_073) },
+          () => {},
+          () => {},
+        ),
+      ).toThrow("exceeds 8323072 bytes");
+      expect(f.pageMessages).toHaveLength(0);
+      f.call(
+        "request",
+        { action: "saveFile", data: "x" },
+        () => {},
+        () => {},
+      );
+      expect(f.sends()).toHaveLength(1);
+    } finally {
+      f.restore();
+    }
+  });
+  test("text the native side could not hold is refused in the page's own call", () => {
+    const f = fixture();
+    try {
+      const page = f.page.electron as {
+        request: (...args: unknown[]) => void;
+      };
+      const none = () => {};
+      const save = (data: unknown) =>
+        page.request({ action: "saveFile", data }, none, none);
+      // Control characters grow sixfold when escaped, past the text limit.
+      expect(() => save("\u0001".repeat(3_000_000))).toThrow(
+        "with its escapes exceeds 17235968 bytes",
+      );
+      expect(() => save({ ["k".repeat(65_536)]: 1 })).toThrow(
+        "key exceeds 65535 bytes",
+      );
+      expect(f.pageMessages).toHaveLength(0);
+      // Two whole documents may wait for their answers; a third is refused,
+      // and answering one makes room again.
+      const answers: number[] = [];
+      for (const id of [1, 2])
+        f.call(
+          "request",
+          { action: "saveFile", data: "x".repeat(8_300_000) },
+          () => answers.push(id),
+          none,
+        );
+      expect(() => save("x".repeat(8_300_000))).toThrow(
+        "together exceed 17235968 bytes",
+      );
+      const [first] = decodeEndpointArguments(
+        wireBytes(f.sends()[0]!.payload),
+      ) as [{ reqId: number }];
+      f.event("mainResp", [{ reqId: first.reqId, data: true }]);
+      expect(answers).toEqual([1]);
+      f.call(
+        "request",
+        { action: "saveFile", data: "x".repeat(8_300_000) },
+        none,
+        none,
+      );
+      expect(f.sends()).toHaveLength(3);
     } finally {
       f.restore();
     }
@@ -850,7 +952,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const request = decodeEndpointArguments(
-        new Uint8Array(f.sends()[0]!.payload as number[]),
+        wireBytes(f.sends()[0]!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: request.reqId, data: true }]);
       expect(
@@ -944,7 +1046,7 @@ describe("original preload runtime only", () => {
       expect(f.sends()).toHaveLength(3);
       expect(second.message).not.toBe(first.message);
       expect(
-        decodeEndpointArguments(new Uint8Array(second.payload as number[]))[0],
+        decodeEndpointArguments(wireBytes(second.payload))[0],
       ).toMatchObject({ action: "isFullscreen" });
       expect(observed).toEqual([]);
     } finally {
@@ -1037,7 +1139,7 @@ describe("original preload runtime only", () => {
           () => {},
         );
         const sent = decodeEndpointArguments(
-          new Uint8Array(f.sends().at(-1)!.payload as number[]),
+          wireBytes(f.sends().at(-1)!.payload),
         )[0] as { reqId: number };
         f.event("mainResp", [{ reqId: sent.reqId, data: false }], i + 1);
       }
@@ -1093,7 +1195,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const first = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: first.reqId, data: false }], 1);
       expect(observed).toEqual([false]);
@@ -1108,7 +1210,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const pendingReq = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       const watchPath = "/test/preserved-after-throw.xml";
       let watchEvents = 0;
@@ -1119,7 +1221,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const watchReq = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: watchReq.reqId, data: true }], 2);
 
@@ -1174,7 +1276,7 @@ describe("original preload runtime only", () => {
       );
       expect(f.sends()).toHaveLength(1);
       const sent = decodeEndpointArguments(
-        new Uint8Array(f.sends()[0]!.payload as number[]),
+        wireBytes(f.sends()[0]!.payload),
       )[0] as { reqId: number };
       expect(sent.reqId).toBe(1);
     } finally {
@@ -1210,7 +1312,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const sent = decodeEndpointArguments(
-        new Uint8Array(f.sends()[1]!.payload as number[]),
+        wireBytes(f.sends()[1]!.payload),
       )[0] as { reqId: number };
       expect(sent.reqId).toBe(2);
       f.event("mainResp", [{ reqId: sent.reqId, data: false }]);
@@ -1319,7 +1421,7 @@ describe("original preload runtime only", () => {
       );
       expect(f.sends()).toHaveLength(1);
       const sent = decodeEndpointArguments(
-        new Uint8Array(f.sends()[0]!.payload as number[]),
+        wireBytes(f.sends()[0]!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: sent.reqId, data: false }]);
       expect(values).toEqual([false]);

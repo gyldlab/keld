@@ -27,7 +27,8 @@
  * check; their side-effect-free native brand checks are not established here.
  */
 
-export const ENDPOINT_VALUE_LIMIT = 4_096;
+/** One document-sized value; equals `COMPAT_VALUE_BYTES` in keld-ipc (GH-545). */
+export const ENDPOINT_VALUE_LIMIT = 8_388_608;
 export const ENDPOINT_VALUE_DEPTH = 16;
 export const ENDPOINT_VALUE_NODES = 256;
 /**
@@ -110,6 +111,7 @@ const regexpExec = RegExp.prototype.exec;
 const regexpGlobal = ownDescriptor(RegExp.prototype, "global")!.get!;
 const dateTime = Date.prototype.getTime;
 const getUint16 = DataView.prototype.getUint16;
+const getUint32 = DataView.prototype.getUint32;
 const getFloat64 = DataView.prototype.getFloat64;
 const getBigInt64 = DataView.prototype.getBigInt64;
 const setFloat64 = DataView.prototype.setFloat64;
@@ -330,7 +332,7 @@ function knownExoticName(value: object): string | undefined {
 /** Refuse invalid UTF-16 rather than allowing TextEncoder to repair it. */
 function scalarString(value: string): void {
   if (value.length > ENDPOINT_VALUE_LIMIT)
-    reject("CodecLimit", "string exceeds the bounded UTF-8 domain");
+    reject("CodecLimit", "string exceeds 8388608 bytes");
   for (let i = 0; i < value.length; i++) {
     const unit = apply(charCodeAt, value, [i]);
     if (unit >= 0xd800 && unit <= 0xdbff) {
@@ -349,7 +351,7 @@ function utf8(value: string): Uint8Array {
   scalarString(value);
   const bytes = apply(encodeText, encoder, [value]);
   if (byteSize(bytes) > ENDPOINT_VALUE_LIMIT)
-    reject("CodecLimit", "encoded string exceeds 4096 bytes");
+    reject("CodecLimit", "encoded string exceeds 8388608 bytes");
   return bytes;
 }
 
@@ -368,7 +370,7 @@ class ValueWriter {
    * slot stores, so a planted `Array.prototype` setter cannot redirect them.
    * The explicit length keeps allocation independent of caller state.
    */
-  private readonly storage = new NativeUint8Array(ENDPOINT_VALUE_LIMIT);
+  private storage = new NativeUint8Array(4_096);
   private length = 0;
   private readonly seen = new NativeWeakSet<object>();
   private nodes = 0;
@@ -388,9 +390,19 @@ class ValueWriter {
 
   private reserve(count: number): number {
     if (count > ENDPOINT_VALUE_LIMIT - this.length)
-      reject("CodecLimit", "encoded value exceeds 4096 bytes");
+      reject("CodecLimit", "encoded value exceeds 8388608 bytes");
     const at = this.length;
     this.length += count;
+    const held = byteSize(this.storage);
+    if (this.length > held) {
+      // Double so a small value stays small and a document is not recopied
+      // per field. The captured `set` reads a genuine typed array only.
+      const grown = new NativeUint8Array(
+        this.length > held * 2 ? this.length : held * 2,
+      );
+      apply(byteSet, grown, [this.storage]);
+      this.storage = grown;
+    }
     return at;
   }
 
@@ -403,8 +415,7 @@ class ValueWriter {
   private buffer(value: Uint8Array): void {
     const size = byteSize(value);
     const at = this.reserve(size);
-    for (let index = 0; index < size; index++)
-      this.storage[at + index] = value[index];
+    apply(byteSet, this.storage, [value, at]);
   }
 
   private u16(value: number): void {
@@ -502,8 +513,22 @@ class ValueWriter {
       return this.f64(value);
     }
     if (typeof value === "string") {
-      this.append(5);
-      return this.text(value);
+      const bytes = utf8(value);
+      const size = byteSize(bytes);
+      if (size <= 0xffff) {
+        this.append(5);
+        this.u16(size);
+      } else {
+        // Tag 10 carries only text that tag 5's u16 length cannot.
+        this.append(10);
+        this.append(
+          size & 0xff,
+          (size >>> 8) & 0xff,
+          (size >>> 16) & 0xff,
+          size >>> 24,
+        );
+      }
+      return this.buffer(bytes);
     }
     if (typeof value !== "object")
       reject("UnsupportedValue", `unsupported ${typeof value} value`);
@@ -594,7 +619,7 @@ class ValueWriter {
     this.visits += keys.length;
     const entries = detachedArray<{ bytes: Uint8Array; value: unknown }>();
     // Reserve the object tag/count and each key length plus its value tag.
-    // A key may use 4096 bytes alone; never retain hundreds of those keys
+    // A key may use 65535 bytes alone; never retain hundreds of those keys
     // before the later writer detects that the complete value cannot fit.
     let minimumBytes = this.length + 3;
     if (minimumBytes > ENDPOINT_VALUE_LIMIT)
@@ -656,7 +681,7 @@ class ValueReader {
   constructor(private readonly bytes: Uint8Array) {
     const length: number = apply(byteLength, bytes, []);
     if (length > ENDPOINT_VALUE_LIMIT)
-      reject("CodecLimit", "encoded value exceeds 4096 bytes");
+      reject("CodecLimit", "encoded value exceeds 8388608 bytes");
     this.view = new NativeDataView(
       apply(byteBuffer, bytes, []),
       apply(byteOffset, bytes, []),
@@ -684,8 +709,7 @@ class ValueReader {
     return apply(getUint16, this.view, [this.require(2), true]);
   }
 
-  private text(): { value: string; raw: Uint8Array } {
-    const length = this.u16();
+  private text(length = this.u16()): { value: string; raw: Uint8Array } {
     const start = this.require(length);
     const raw = new NativeUint8Array(length);
     for (let i = 0; i < length; i++) raw[i] = this.bytes[start + i];
@@ -801,6 +825,15 @@ class ValueReader {
         else defineProperty(error, "stack", ownDataDescriptor(stack, false));
         return error;
       }
+      case 10: {
+        const length: number = apply(getUint32, this.view, [
+          this.require(4),
+          true,
+        ]);
+        if (length <= 0xffff)
+          reject("MalformedValue", "noncanonical long string length");
+        return this.text(length).value;
+      }
       default:
         return reject("MalformedValue", "unknown value tag");
     }
@@ -820,7 +853,7 @@ function decodeValueSnapshot(bytes: Uint8Array): unknown {
     reject("MalformedValue", "endpoint payload must be bytes");
   const length: number = apply(byteLength, bytes, []);
   if (length > ENDPOINT_VALUE_LIMIT)
-    reject("CodecLimit", "encoded value exceeds 4096 bytes");
+    reject("CodecLimit", "encoded value exceeds 8388608 bytes");
   const owned = new NativeUint8Array(length);
   apply(byteSet, owned, [bytes]);
   return new ValueReader(owned).decode();

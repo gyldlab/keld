@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
 use objc2::{DeclaredClass, MainThreadOnly, define_class, msg_send};
@@ -1644,7 +1646,7 @@ impl MacRendererBridge {
             || state.pending_event.is_some()
             || request == 0
             || channel.len() > 256
-            || payload.len() > 4096
+            || payload.len() > crate::wv_link::MAX_COMPAT_PAYLOAD_LEN
         {
             return Err(bridge_error(
                 "addressed event cannot enter bounded native delivery",
@@ -1676,7 +1678,7 @@ impl MacRendererBridge {
         };
         #[cfg(not(all(feature = "profile-test-hooks", debug_assertions)))]
         let addressed = &token;
-        let json=serde_json::to_string(&serde_json::json!({"v":2,"kind":"event","document":addressed,"delivery":request,"channel":channel,"payload":payload})).map_err(|_|bridge_error("addressed event serialization failed"))?;
+        let json=serde_json::to_string(&serde_json::json!({"v":2,"kind":"event","document":addressed,"delivery":request,"channel":channel,"payload":BASE64.encode(payload)})).map_err(|_|bridge_error("addressed event serialization failed"))?;
         state.pending_event = Some(PendingAppEvent {
             id: request,
             lease: lease.clone(),
@@ -2332,7 +2334,9 @@ fn reject_detail(reason: WvLinkRejectReason) -> &'static str {
     match reason {
         WvLinkRejectReason::MalformedEnvelope => "malformed renderer envelope",
         WvLinkRejectReason::UnsupportedVersion => "unsupported renderer envelope version",
-        WvLinkRejectReason::PayloadTooLarge => "renderer payload exceeds 4096 bytes",
+        WvLinkRejectReason::PayloadTooLarge => {
+            "renderer payload exceeds 4096 bytes for an invoke or 8388608 bytes for a named send"
+        }
         WvLinkRejectReason::ZeroRequest => "renderer request id is zero",
         WvLinkRejectReason::ZeroChannel => "renderer channel id is zero",
         WvLinkRejectReason::InvalidNamedChannel => "invalid literal renderer topic",
@@ -2617,7 +2621,7 @@ mod tests {
 const APP_HANDLER_NAME: &str = "__keld_app_world";
 const PRELOAD_RUNTIME: &str = include_str!("macos_preload_runtime.generated.js");
 const MAX_LOCAL_CALL_RECORDS: usize = 64;
-const MAX_LOCAL_CALL_BYTES: usize = 524_288;
+const MAX_LOCAL_CALL_BYTES: usize = crate::wv_link::MAX_APP_WV_LINK_ENVELOPE_LEN;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HandlerRole {
@@ -2933,6 +2937,29 @@ fn pump_original_call(
     }
     Ok(())
 }
+/// One exact allocation: this can hold a whole document, and a growing string
+/// would retain, and be charged for, up to twice its text.
+fn original_call_source(token: &str, json: &str, effect: bool) -> String {
+    if effect {
+        [
+            "globalThis.__keldAppRouteState(",
+            token,
+            ",true);globalThis.__keldAppNativeCall(",
+            json,
+            ");",
+        ]
+        .concat()
+    } else {
+        ["globalThis.__keldAppNativeCall(", json, ");"].concat()
+    }
+}
+fn retained_call_bytes(source: &String, credential: &str, channel: Option<&str>) -> Option<usize> {
+    source
+        .capacity()
+        .checked_add(credential.len())?
+        .checked_add(channel.map_or(0, str::len))?
+        .checked_add(std::mem::size_of::<QueuedLocalCall>())
+}
 fn queue_original(
     state: &mut AppNativeState,
     call: AppPageCall,
@@ -2959,19 +2986,10 @@ fn queue_original(
         .map_err(|_| bridge_error("original call serialization failed"))?;
     let token = serde_json::to_string(&call.document)
         .map_err(|_| bridge_error("private call credential serialization failed"))?;
-    let source = if channel.is_some() {
-        format!(
-            "globalThis.__keldAppRouteState({token},true);globalThis.__keldAppNativeCall({json});"
-        )
-    } else {
-        format!("globalThis.__keldAppNativeCall({json});")
-    };
+    let source = original_call_source(&token, &json, channel.is_some());
+    drop(json);
     let credential = call.document;
-    let bytes = source
-        .capacity()
-        .checked_add(credential.capacity())
-        .and_then(|value| value.checked_add(channel.as_ref().map_or(0, String::capacity)))
-        .and_then(|value| value.checked_add(std::mem::size_of::<QueuedLocalCall>()))
+    let bytes = retained_call_bytes(&source, &credential, channel.as_deref())
         .ok_or_else(|| bridge_error("original call retained-byte count overflow"))?;
     // Native callback facts already carry their owning source-account charge.
     // Do not copy URL/origin strings or invent facts when the queue is serviced.
@@ -3248,7 +3266,7 @@ fn bind_compat_document(
     let token = slot.clone().ok_or_else(|| {
         bridge_error("real committed document has no native-prepared world credential")
     })?;
-    let bound=serde_json::to_string(&serde_json::json!({"v":2,"kind":"bound","document":token,"limits":{"payload_bytes":4096,"channel_utf8_bytes":256,"send_records":1,"event_records":1},"ready":false})).map_err(|_|bridge_error("private binding serialization failed"))?;
+    let bound=serde_json::to_string(&serde_json::json!({"v":2,"kind":"bound","document":token,"limits":{"payload_bytes":crate::wv_link::MAX_COMPAT_PAYLOAD_LEN,"channel_utf8_bytes":256,"send_records":1,"event_records":1},"ready":false})).map_err(|_|bridge_error("private binding serialization failed"))?;
     let script = if ivars.role == HandlerRole::App {
         format!("globalThis.__keldAppNativeBind({bound});")
     } else {
@@ -3567,7 +3585,7 @@ impl LocalCallBudget {
             .bytes
             .checked_add(bytes)
             .filter(|value| *value <= MAX_LOCAL_CALL_BYTES)
-            .ok_or_else(|| bridge_error("post-bind local call byte limit (524288) exhausted"))?;
+            .ok_or_else(|| bridge_error("post-bind local call byte limit (17301504) exhausted"))?;
         self.records = records;
         self.bytes = total;
         Ok(())
@@ -3598,7 +3616,54 @@ struct QueuedLocalCall {
 
 #[cfg(test)]
 mod postbind_queue_limits {
-    use super::{LocalCallBudget, MAX_LOCAL_CALL_BYTES, MAX_LOCAL_CALL_RECORDS};
+    use super::{
+        LocalCallBudget, MAX_LOCAL_CALL_BYTES, MAX_LOCAL_CALL_RECORDS, original_call_source,
+        retained_call_bytes,
+    };
+
+    /// Whatever the page accepts must fit here, or its callbacks never run: the
+    /// page allows 448 KiB beside the doubled document, in one call or in 64.
+    #[test]
+    fn every_call_the_page_accepts_fits_the_native_queue() {
+        const PAGE_TEXT: usize = 2 * crate::wv_link::MAX_COMPAT_PAYLOAD_LEN + 448 * 1024;
+        let token = format!("\"{}\"", "0".repeat(32));
+        for calls in [1, MAX_LOCAL_CALL_RECORDS] {
+            // The app world adds only the credential to the page's own text.
+            let json = "x".repeat(PAGE_TEXT / calls + 64);
+            let mut budget = LocalCallBudget::default();
+            for _ in 0..calls {
+                let source = original_call_source(&token, &json, true);
+                let bytes =
+                    retained_call_bytes(&source, &token, Some("rendererReq")).expect("small count");
+                budget.reserve(bytes).expect("the page accepted this text");
+            }
+        }
+    }
+
+    #[test]
+    fn a_largest_document_of_escapes_survives_native_decoding_and_queueing() {
+        let text = "\"\\\n".repeat((crate::wv_link::MAX_COMPAT_PAYLOAD_LEN - 65_536) / 3);
+        let call = serde_json::json!({
+            "v": 1, "kind": "call", "document": "0".repeat(32), "call": 1,
+            "method": "request",
+            "args": [{"k": "object", "entries": [["data", text]]}],
+        })
+        .to_string();
+        assert!(call.len() > 2 * text.len());
+        let crate::wv_link::AppWvLinkEnvelope::Call(call) =
+            crate::wv_link::decode_app_wv_link(call.as_bytes()).expect("page-legal document")
+        else {
+            panic!("a call decodes as a call");
+        };
+        let json = serde_json::to_string(&call).expect("native serialization");
+        let source = original_call_source("\"\"", &json, true);
+        assert_eq!(source.capacity(), source.len());
+        let bytes =
+            retained_call_bytes(&source, &call.document, Some("rendererReq")).expect("small count");
+        LocalCallBudget::default()
+            .reserve(bytes)
+            .expect("one largest document fits the queue");
+    }
 
     #[test]
     fn postbind_record_max_plus_one_refuses_without_changing_custody() {

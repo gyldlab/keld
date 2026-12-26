@@ -1225,8 +1225,8 @@ mod tests {
     #[test]
     fn compat_read_envelope_admits_exact_header_boundaries() {
         for (kind, maximum) in [
-            (FrameKind::Call, 16_384),
-            (FrameKind::Event, 16_384),
+            (FrameKind::Call, 8_400_896),
+            (FrameKind::Event, 8_400_896),
             (FrameKind::Reply, 4_096),
             (FrameKind::Err, 4_096),
         ] {
