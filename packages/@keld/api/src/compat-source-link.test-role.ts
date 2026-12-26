@@ -99,11 +99,13 @@ async function checkSaturation(link: LifecycleLink): Promise<void> {
   // second phase needs every reservation of the first one back.
   for (const [size, admitted] of [
     [0, 4_096],
-    [4_096, undefined],
+    [1_048_576, undefined],
+    [8_388_608, 4],
   ] as const) {
     // One sequence width, so every frame of a phase has one length.
     const first = send(1_000, size);
-    const bound = admitted ?? Math.floor((8 * 1_048_576) / first.bytes);
+    const bound =
+      admitted ?? Math.floor((4 * 8_388_608 + 65_536) / first.bytes);
     const order: number[] = [];
     const settled = [
       assert.rejects(first.sent, { code: "KELD-COMPAT-103" }).then(() => {

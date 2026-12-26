@@ -79,6 +79,9 @@ file API's 8 MiB content ceiling is in architecture 05.
 - **Rejected.** A larger default ring: every role would pay for it (16 MiB measured as
   16 MiB of resident memory at once). Chunking: it needs reassembly, partial-failure
   and ordering rules that one private transfer does not.
+- **Waiting replies.** The role queues deliveries for the Host's one lane. It refuses
+  past 4,096 deliveries or four documents of the largest size, so a page that stops
+  consuming cannot grow the app main without limit.
 - **Ownership, trust and crash domains:** No boundary change. Admission, Guard checks
   and one retained message per direction are unchanged.
 - **Compatibility fallback:** not required; both ends ship in one SDK.
