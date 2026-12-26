@@ -22,14 +22,15 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 
+import ci_inputs
 import ci_validation_build_inputs as build_inputs
 import ci_validation_execute as executor
-import ci_validation_plan as planner
 import ci_validation_receipt as outcomes
 import ci_validation_run as native
 
 
 SCHEMA = "keld.ci-hosted-fresh-evidence/v1"
+FOCUSED_SCHEMA = "keld.focused-tests/v1"
 TRACKED_SCHEMA = "keld.ci-hosted-tracked-files/v1"
 ORIGIN_KEYS = ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")
 LOG_PREFIX = "KELD_TIA_FRESH_EVIDENCE_V1"
@@ -67,7 +68,7 @@ def selected_packages(lists, native_os):
     for key in ("KELD_CI_PACKAGES", "KELD_CI_UBUNTU_PACKAGES"):
         names = lists[key]
         if (not isinstance(names, list)
-                or any(not isinstance(n, str) or not planner.IDENTIFIER.fullmatch(n) for n in names)
+                or any(not isinstance(n, str) or not executor.IDENTIFIER.fullmatch(n) for n in names)
                 or len(names) != len(set(names))):
             raise ValueError("invalid existing package handoff")
     if not set(lists["KELD_CI_UBUNTU_PACKAGES"]).issubset(lists["KELD_CI_PACKAGES"]):
@@ -163,11 +164,52 @@ def package_commands(package, native_os, config):
     return listed, run
 
 
+def dependency_key(root):
+    try:
+        graph = native.capture(root, ["cargo", "tree", "--locked", "-p", "keld-ipc", "--offline",
+                                      "--target", "aarch64-apple-darwin", "--edges", "normal,build,dev",
+                                      "--prefix", "depth", "--format", "{p}|{f}"])
+    except (OSError, subprocess.CalledProcessError, UnicodeError):
+        return None
+    if not graph.startswith("0keld-ipc v") or "\n1" not in graph:
+        return None
+    return native.json_record_digest(graph)
+
+
 def ipc_dependencies(root, package, platform_name):
     if (package, platform_name) == ("keld-ipc", "macos-latest"):
-        from ci_validation_local_reuse import dependency_key
         return dependency_key(root)
     return None
+
+
+def hosted_decision(record: dict, package: str, inspected: dict) -> dict:
+    """Partition a validated Nextest inventory before the hosted runner starts.
+
+    The current hosted route supplies no authenticated prior execution. Keep
+    every active case fresh. Ignored cases and separately routed GUI suites
+    must never be counted as either passed or reused here.
+    """
+    if (package not in record["packages"] or record["platform"] not in executor.NATIVE_PLATFORMS.values()
+            or record["candidate"]["dirty"] is not False
+            or record["required_check_authority"] is not False
+            or record["reuse"].get("admissible") is not False):
+        raise ValueError("unsupported hosted decision context")
+    fresh, ignored = inspected["selected"], inspected["ignored"]
+    identities = {(row["binary_id"], row["test_name"]) for row in fresh + ignored}
+    if (inspected["filtered"] or len(identities) != len(fresh) + len(ignored)
+            or len(identities) != inspected["discovered_count"]):
+        raise ValueError("hosted inventory is filtered, overlapping or incomplete")
+    deferred = inspected["undiscovered_suites"]
+    if deferred and (package != "keld-host" or record["platform"] != "macos-latest"
+                     or len(deferred) != 1):
+        raise ValueError("unexpected deferred hosted suite")
+    # The adapter validates the exact omitted binary against native metadata.
+    return {"schema": "keld.hosted-case-decision/v1", "candidate": record["candidate"],
+            "platform": record["platform"], "architecture": record["architecture"],
+            "origin": record["origin"], "package": package,
+            "fresh": fresh, "fresh_reason": "no-authenticated-prior-execution",
+            "reused": [], "ignored": ignored, "deferred_suites": deferred,
+            "required_check_authority": False}
 
 
 def prepare(root, directory, environment, package):
@@ -194,8 +236,6 @@ def prepare(root, directory, environment, package):
     dependencies = ipc_dependencies(root, package, record["platform"])
     if dependencies:
         invocation["ipc_dependency_sha256"] = dependencies
-        invocation["adapter_sha256"]["ci_validation_local_reuse.py"] = native.digest(
-            Path(__file__).with_name("ci_validation_local_reuse.py"))
     native.write_json(dest / "invocation.json", invocation)
     started = time.monotonic()
     with (dest / "inventory.json").open("xb") as stream:
@@ -204,12 +244,12 @@ def prepare(root, directory, environment, package):
     if result.returncode:
         return native.preserve_native_failure(dest, "discovery", result.returncode)
     inventory = (dest / "inventory.json").read_bytes()
-    spec = executor.ordinary_invocation(package, record["platform"], hosted_ordinary=True)
+    spec = executor.ordinary_invocation(package, record["platform"])
     raw, inspected = outcomes.inventory_details(inventory)
     actual = executor._package_inventory(raw, inspected, spec["omitted_binary"])
     if set(actual) - {package}:
         raise ValueError("native discovery returned an unexpected package")
-    native.write_json(dest / "decision.json", planner.hosted_decision(record, package, inspected))
+    native.write_json(dest / "decision.json", hosted_decision(record, package, inspected))
     native.write_json(dest / "build-inputs.json",
                       build_inputs._observe_validated(root, raw, inspected, tracked=tracked))
     checked_route(root, directory, environment)
@@ -283,12 +323,12 @@ def complete(root, directory, environment, package):
     before = outcomes._inventory_json(snapshots["build-inputs.json"])
     junit = (dest / "junit.xml").read_bytes()
     raw, normalized, verified = outcomes.reconcile_details(inventory, junit, 0, allow_empty=True)
-    spec = executor.ordinary_invocation(package, record["platform"], hosted_ordinary=True)
+    spec = executor.ordinary_invocation(package, record["platform"])
     if set(executor._package_inventory(raw, normalized, spec["omitted_binary"])) - {package}:
         raise ValueError("native outcomes returned an unexpected package")
     # The decision and its recorded digest are mutable during the native run.
     # Recompute from the reconciled inventory, then require actual case identities.
-    decision = planner.hosted_decision(record, package, normalized)
+    decision = hosted_decision(record, package, normalized)
     if (native.json_record_digest(decision) != prepared["artifacts"]["decision.json"]
             or decision["fresh"] != verified["passed"]
             or decision["ignored"] != verified["ignored"]
@@ -371,13 +411,15 @@ def finish(root, directory, environment):
         raise ValueError("hosted route record digest differs")
     rows = []
     package_records = []
+    readers = ci_inputs.load(Path(__file__).resolve().parents[1])["registry_tests"]
     for package in record["packages"]:
         dest = directory / package
-        spec = executor.ordinary_invocation(package, record["platform"], hosted_ordinary=True)
+        spec = executor.ordinary_invocation(package, record["platform"])
         receipt, inventory, details = executor.completed_details(
             dest, record["candidate"], allow_empty=True, omitted_binary=spec["omitted_binary"])
         if set(inventory) - {package}:
             raise ValueError("receipt differs from the existing package handoff")
+        ci_inputs.check_readers(readers, package, record["platform"], receipt["outcomes"]["passed"])
         compiler = outcomes._inventory_json(details["build_inputs"])
         if native.json_record_digest(receipt) != details["receipt_sha256"]:
             raise ValueError("hosted package receipt digest differs")
@@ -565,7 +607,7 @@ def check_ordinary_package(package, job, invocation, inventory, compiler_suites,
     # Ordinary hosted discovery permits only the existing macOS keld-host
     # split, where Nextest reports no cases for the separately run GUI binary.
     omitted = executor.ordinary_invocation(
-        package, job["platform"], hosted_ordinary=True)["omitted_binary"]
+        package, job["platform"])["omitted_binary"]
     expected_skipped = [] if omitted is None else [(*omitted, "test")]
     actual_skipped = [
         (compiler_suites[row["binary_id"]]["package"],
@@ -673,14 +715,46 @@ def logged_execution(text):
     if len(jobs) != 1:
         raise ValueError("missing or ambiguous complete hosted job record")
     (_, platform_name), job = jobs[0]
-    if (job["schema"] != SCHEMA or job["platform"] != platform_name
+    if (job["schema"] not in (SCHEMA, FOCUSED_SCHEMA) or job["platform"] != platform_name
             or job["reuse"] != {"admissible": False}
             or job["required_check_authority"] is not False):
         raise ValueError("unsupported hosted job observation")
     names = job["packages"]
-    if platform_name not in planner.PLATFORMS:
+    if platform_name not in executor.NATIVE_PLATFORMS.values():
         raise ValueError("unsupported recorded native platform")
     selected = selected_packages(job["existing_route"], platform_name)
+    if job["schema"] == FOCUSED_SCHEMA:
+        # Test-only owners can have no cases on this OS. Do not present
+        # focused evidence as completed packages or authorize reuse from logs.
+        targets = job["targets"]
+        if (names != selected or len(records) != 1 or not isinstance(targets, list) or not targets):
+            raise ValueError("invalid focused job")
+        seen = set()
+        for row in targets:
+            package, target, result = row["package"], row["target"], row["outcomes"]
+            suite = package if target["kind"] == "lib" else package + "::" + target["name"]
+            if (suite in seen or package not in names or result["complete"] is not True
+                    or result["schema"] != outcomes.SCHEMA or not result["passed"]
+                    or result["scope"] != "one-nextest-invocation"
+                    or type(result["native_exit_code"]) is not int or result["native_exit_code"] != 0
+                    or result["undiscovered_suites"]
+                    or check_normalized_dispositions(row["inventory"], result) != {suite}
+                    or any(not isinstance(row.get(key), str) or not re.fullmatch("[0-9a-f]{64}", row[key])
+                           for key in ("inventory_sha256", "junit_sha256"))):
+                raise ValueError("invalid focused target")
+            expected = outcomes.target_digest(row["inventory"], package=package, target=target,
+                                              platform=platform_name, version=native.NEXTEST_VERSION)
+            if expected != row["inventory_sha256"]:
+                raise ValueError("focused inventory digest differs")
+            args = row.get("command")
+            cases = [case["test_name"] for case in result["passed"]] if result["filtered"] else None
+            if (not isinstance(args, list) or len(args) < 8 or not isinstance(args[6], str)
+                    or not args[6].startswith("keld-ci:") or not args[6].endswith("/reporting.toml")
+                    or args != executor.focused_args(package, target, args[6], cases)):
+                raise ValueError("invalid focused command")
+            seen.add(suite)
+        return {"schema": FOCUSED_SCHEMA, "job": job, "origin_authenticated": False,
+                "required_check_authority": False, "reuse": {"admissible": False}}
     if (names != selected
             or [row["package"] for row in job["package_receipts"]] != names
             or set(records) != {("job", platform_name)} | {("package", name) for name in names}):
@@ -723,7 +797,7 @@ def main():
     args = parser.parse_args()
     if args.phase == "read-log":
         if args.package is None:
-            parser.error("read-log requires an exported ordinary job log")
+            parser.error("read-log requires an exported native job log")
         try:
             print(json.dumps(logged_execution(Path(args.package).read_text(encoding="utf-8")), indent=2))
             return 0

@@ -72,9 +72,16 @@ authority, process ownership, permissions, wire bytes, or performance claims.
   package selection. Workflow/router edits select the full workspace, including GTK
   consumers on Ubuntu (#630, landed in #642). Unknown and lockfile inputs retain
   fail-safe GTK coverage. Preserve the native macOS MSRV check without apt.
-  [KEL-313](kel313-tia-validation-units.md) E-2 adds MSRV to the existing Ubuntu Rust
-  job and reuses its dependency setup. The integrated route requires review and hosted
-  CI. Linux GUI smoke retains its apt step when the host graphical contract is affected.
+  The Ubuntu Rust job reuses its dependencies for MSRV. Linux GUI smoke retains its apt step.
+- For a PR, compare the event base with the checked-out merge after verifying its
+  identity and ordered base and source parents. An unverified preview selects all lanes.
+  A push compares the before and after commits.
+  For follow-up builds and tests, [KEL-313](kel313-tia-validation-units.md) permits
+  a verified previous merge on the same base. Security checks keep the whole PR comparison.
+  Reviewed test-only changes select their native test owners and source readers.
+  Other Rust changes retain Cargo reverse dependencies.
+- A test that scans other crates selects its own package. That scan alone does not
+  change its library. Expand actual Cargo changes independently, including dev dependencies.
 - Build graph, workflow, router and unknown inputs fail safe to all affected lanes.
   `gitleaks` is unconditional because secret ownership includes every changed file.
 - A missing comparison commit enables all conditional lanes. If Cargo metadata or `jq`
@@ -100,7 +107,7 @@ authority, process ownership, permissions, wire bytes, or performance claims.
 ## 7. Test plan
 
 `tools/ci_changes_test.sh` exercises empty, runtime-only, docs-only, hygiene-only,
-host-dependency, manifest, workflow, unknown, pull-request base/head, push before/head,
+host-dependency, manifest, workflow, unknown, pull-request merge, branch sync, push before/head,
 and unavailable-comparison-base cases. It checks the runtime-only Ubuntu package set is
 non-empty, and an empty metadata fixture fails before the router can emit an empty
 Ubuntu package set. It also checks the live Cargo metadata closure contains the actual

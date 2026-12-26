@@ -391,6 +391,17 @@ function checkB3RustCacheWritePolicy(stepsByJob: Map<string, Mapping[]>): void {
         typeof step.uses === "string" &&
         actionName(step.uses).startsWith("swatinem/rust-cache"),
     );
+    if (jobName === "macos-gui") {
+      const label = "Mac GUI must use the read-only check cache";
+      if (caches.length !== 1) fail(label);
+      exactKeys(caches[0]!, ["uses", "with"], label);
+      inputsMatch(
+        mapping(caches[0]!.with, label),
+        { "shared-key": "check", "save-if": "false" },
+        label,
+      );
+      continue;
+    }
     if (jobName === "macos-router") {
       const label = "B3 macOS docs-only Cargo cache";
       if (caches.length !== 1) fail(label + " must appear exactly once.");
@@ -604,7 +615,7 @@ export const codeqlLanguages = [
 // Both actions must use the same *reviewed* immutable revision. Merely
 // requiring equal 40-hex SHAs would allow all six init/analyze uses to drift
 // together to an unreviewed action while the security admission stays green.
-const approvedCodeqlActionSha = "819595899d1cfe1cc8699600736abce75d59edb3"; // v4.39.6
+const approvedCodeqlActionSha = "536ab0cf61cdc964bbc218ac93b5274e7c297b2c"; // v4.39.7
 
 /**
  * One language's job condition: its router output (tools/ci_changes.sh), or a
@@ -975,7 +986,7 @@ const rustToolchainInstallerJobs = new Set([
 ]);
 
 // The required-result command consumes these bindings in the documented
-// 35-argument order. Keep the environment and complete shell script bound to
+// 36-argument order. Keep the environment and complete shell script bound to
 // one reviewed contract: injected BASH_ENV/PATH or a prepended exit 0 must fail.
 const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_RESULT_CHANGES: "${{ needs.changes.result }}",
@@ -1017,6 +1028,7 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_ROUTE_MEDIA:
     "${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}",
   KELD_RESULT_ROUTER_CONTRACTS: "${{ needs['router-contracts'].result }}",
+  KELD_ROUTE_RUSTFMT: "${{ needs.changes.outputs.rustfmt }}",
 };
 
 const reviewedRequiredResultNames = Object.keys(reviewedRequiredResultBindings);
@@ -1309,7 +1321,7 @@ export function checkRustToolchainPins(
 // unreviewed mirror, or ambient interpreter. The local pin must agree.
 const approvedPythonAction =
   "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0";
-const approvedPythonVersion = "3.15.2";
+const approvedPythonVersion = "3.15.3";
 const pythonInstallerPositions = new Map([
   ["changes", 2],
   ["router-contracts", 2],
@@ -1375,7 +1387,7 @@ const reviewedWorkflowActionRefs = new Set([
   // ships Node 24. This SHA is the commit actions/setup-node v7.2.0 resolves to
   // (verified against the tag), pinned the same way as setup-bun above.
   "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
-  "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02",
+  "taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112",
   `github/codeql-action/init@${approvedCodeqlActionSha}`,
   `github/codeql-action/analyze@${approvedCodeqlActionSha}`,
   "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec",
@@ -1412,6 +1424,11 @@ export function checkWorkflowSecurity(source: string): void {
   refuseInheritedCustomShell(workflow, "workflow");
   const jobs = mapping(workflow.jobs, "workflow.jobs");
   if (Object.keys(jobs).length === 0) fail("workflow.jobs must not be empty.");
+  if (
+    workflow["run-name"] !==
+    "${{ github.event_name == 'pull_request' && format('CI PR {0} {1}', github.event.number, github.sha) || github.event.head_commit.message }}"
+  )
+    fail("PR impact identity must bind the event number and tested merge");
   const changesJob = mapping(jobs.changes, "jobs.changes");
   const changesContract =
     "change router job must preserve its reviewed executable steps and context";
@@ -1419,7 +1436,10 @@ export function checkWorkflowSecurity(source: string): void {
   // packages, scanners, and required lanes. Freezing consumers is insufficient
   // if a PR can replace the producer bindings with false or Windows-only.
   const routerOutputNames = [
+    "test_focus",
+    "test_proofs",
     "rust",
+    "rustfmt",
     "docs",
     "mermaid",
     "hygiene",
@@ -1599,6 +1619,9 @@ export function checkWorkflowSecurity(source: string): void {
   inputsMatch(
     mapping(classifier.env, "changes classifier env"),
     {
+      KELD_CI_LOOKUP_TOKEN:
+        "${{ github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository && github.token || '' }}",
+      KELD_CI_PR: "${{ github.event.number || '' }}",
       KELD_CI_EVENT_NAME: "${{ github.event_name }}",
       KELD_CI_BASE_SHA: "${{ github.event.pull_request.base.sha || '' }}",
       KELD_CI_HEAD_SHA:
@@ -1777,6 +1800,11 @@ export function checkWorkflowSecurity(source: string): void {
         "# Only this wrapper publishes receipt status, not its child commands.",
         'readonly receipt_output="$GITHUB_OUTPUT"',
         "unset GITHUB_OUTPUT",
+        'if [[ -n "${KELD_CI_FOCUS:-}" ]]; then',
+        '  "$python_command" -B tools/ci_impact.py run "$receipt_output"',
+        '  echo "receipt_ok=true" >> "$receipt_output"',
+        "  exit 0",
+        "fi",
         'KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"',
         "export KELD_TIA_HOSTED_INVOCATION",
         "for package in $packages; do",
@@ -1818,6 +1846,12 @@ export function checkWorkflowSecurity(source: string): void {
     inputsMatch(
       mapping(selected.env, `jobs.check ${name}.env`),
       {
+        ...(name === "test"
+          ? {
+              KELD_CI_FOCUS: "${{ needs.changes.outputs.test_focus }}",
+              KELD_CI_PROOFS: "${{ needs.changes.outputs.test_proofs }}",
+            }
+          : {}),
         KELD_CI_PACKAGES: "${{ needs.changes.outputs.packages }}",
         KELD_CI_UBUNTU_PACKAGES: "${{ needs.changes.outputs.ubuntu_packages }}",
       },
@@ -1919,7 +1953,7 @@ export function checkWorkflowSecurity(source: string): void {
   if (!fmt) fail("rustfmt job must exist.");
   const fmtJob = mapping(jobs.fmt, "jobs.fmt");
   if (
-    fmtJob.if !== "needs.changes.outputs.rust == 'true'" ||
+    fmtJob.if !== "needs.changes.outputs.rustfmt == 'true'" ||
     Object.hasOwn(fmtJob, "continue-on-error")
   ) {
     fail(
@@ -1974,15 +2008,18 @@ export function checkWorkflowSecurity(source: string): void {
   // Perform the B3 cache-owner/write-policy pass after the formatter-specific
   // negative controls, preserving their established fail-closed diagnostics.
   checkB3RustCacheWritePolicy(stepsByJob);
-  // Freeze the routed runner eligibility, matrix count and complete executable
-  // order for both jobs that now own required macOS work.
+  // The hygiene step owns the only Ubuntu workspace run.
+  const hygieneJob = mapping(jobs.hygiene, "jobs.hygiene");
+  if (hygieneJob["runs-on"] !== "ubuntu-latest" || "strategy" in hygieneJob)
+    fail("Ubuntu workspace contracts require a single Ubuntu hygiene job.");
+  // Freeze the routed runner eligibility, matrix count and executable order.
   for (const [name, digest] of Object.entries({
     "macos-gui":
-      "50bdcc88f0c9c09474edc674cf8c87e395f9e6a74dba1ffd19e38bc5cab6c7c7",
+      "8472adb580a5feef4810f651887bf185022b4a68a861c6b81e91212c9787e255",
     "macos-router":
-      "cfca0abde3face5f5aba46be10013bb176ae1fd006427a540be830d4a6c00700",
+      "35d37c96da3e673e511473c5c1a1b613733a4f6d80ecf22904658f16eb2f33cf",
     "workspace-contracts":
-      "c5fe077760130c05d941cbc2424a55f1dd50f9bbbb8fc635e51313b18b8d1961",
+      "fd0a149e9ec4e5eb6b438751e13ec0e161d2cf5f97659a2ed038a303c169951d",
   })) {
     if (
       !jobs[name] ||
@@ -2189,7 +2226,7 @@ export function checkWorkflowSecurity(source: string): void {
     fail(changesContract);
   }
   const routerStepsSha256 =
-    "62a2de599e07633bc64d9f9cabfb24038c0c32428f34062d8195db009e6011ed";
+    "a0faacfebf87d781643e7b78d5236f0fd2fd65ef82365db9fb5be0bc23b33879";
   if (
     createHash("sha256")
       .update(JSON.stringify(classifierSteps))
@@ -2204,16 +2241,14 @@ export function checkWorkflowSecurity(source: string): void {
   const reviewedStepInventories: Record<string, string> = {
     fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
-      "1a6b0907c7a21f265414dac54e8cc9974b888d9dd87f6d17832d45d738203ca9",
-    // Preserve the required full-package loop; the exact TIA fresh-target
-    // diagnostics are additive and cannot authorize package omission or reuse.
-    check: "46a962efe9e6978c0ef159d4e32d95b0fbfcedc2ad2ae43456ed53a3f6e063df",
+      "4d9979d522577c6bd851c79b8cb7e717874cacebe92851fe247e2ab32071c8fb",
+    check: "b5906f81c19d1ee27abfa5a921143388f1f9ec387d4f792034664cf3d8c65629",
     "codeql-rust":
-      "e6518f225869e114423159817d6c6c3734d651bafe083ac320b16abd97805191",
+      "69450afae9f191ffd42488c4fc89d5d6ff9585263b363e47c7ca42d401722ab6",
     "codeql-javascript-typescript":
-      "47558ad8780319f4224bdfaa09d33a1796ad176bbb2afccf77485e5ccd00f212",
+      "24393adaf86b052be252da161bb6ed510e6612a039dcd6247e64de09b315b717",
     "codeql-actions":
-      "d5fbd63f98eb71645db7132ebebf4fc35cb9e4c9321a044071e43bdb6c8f5735",
+      "dfeebfc8b55e306e8d0d0c680c6fe76c8e7c700c6c336fca0423c9d4039d4a4e",
   };
   for (const [jobName, digest] of Object.entries(reviewedStepInventories)) {
     const steps = stepsByJob.get(jobName);

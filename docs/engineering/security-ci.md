@@ -59,7 +59,10 @@ Ubuntu, reusing the already reviewed WebKitGTK setup. The selected doctests
 run on each applicable Rust matrix host, including Windows. A documentation-only
 Rust route retains its native macOS doctests in the shared macOS tooling job.
 The native macOS workspace path/process suite and system-Bash router/formatter
-contracts share that tooling job; Ubuntu and Windows keep their workspace tests.
+contracts share that tooling job. When the router selects workspace contracts,
+Ubuntu runs the suite once in hygiene, Windows runs its dedicated job and the
+required evaluator checks all three results. Other hygiene runs still check the
+live workspace without running the workspace test suite.
 
 The [isolated Ubuntu comparison](https://github.com/gyldlab/keld/actions/runs/46964701088)
 used source revision `c781394c010590f0cb63122837739da204d7dfaa`.
@@ -76,12 +79,13 @@ rejects missing, skipped, failed or cancelled applicable results. No action
 pin, trust policy, native GUI partition or required branch-protection context
 is relaxed.
 
-For a fully selected workflow, the candidate removes four separate runner
-allocations (three macOS, one Windows). This is a projected allocation count,
-not a measured timing improvement. The combined native jobs must pass hosted
-CI on the exact candidate. Measure their total execution time against the
-existing job budgets. The isolated Ubuntu comparison does not establish
-integrated execution time or current-tree acceptance.
+The earlier consolidation removed four separate runner allocations (three
+macOS, one Windows) from a fully selected workflow. Running the Ubuntu workspace
+suite only in hygiene removes one more allocation when workspace contracts are
+selected. These counts do not establish a timing improvement. The combined
+native jobs must pass hosted CI on the exact candidate. Measure their total
+execution time against the existing job budgets. The isolated Ubuntu comparison
+does not establish integrated execution time or current-tree acceptance.
 
 gitleaks runs on every event. Its configuration (`.gitleaks.toml`) and fingerprint
 ignores (`.gitleaksignore`) have no other reader, so a change to either selects no

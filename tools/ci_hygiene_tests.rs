@@ -153,19 +153,19 @@ fn valid_workflow() -> String {
             "        with:",
             "          bun-version: '1.5.0'",
             "      - name: Check keld-ipc fuzz workspace",
-            "        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')",
             "        run: |",
             "          cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml",
             "      - name: Test keld-ipc fuzzing hook",
-            "        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')",
             "        run: |",
             "          cargo test -p keld-ipc --features fuzzing --lib attempt::records",
             "      - name: Check keld-wv fuzz workspace",
-            "        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-wv ')",
             "        run: |",
             "          cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml",
             "      - name: Check keld-update fuzz workspace",
-            "        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-update ')",
             "        run: |",
             "          cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml",
             "      - name: clippy (warnings deny)",
@@ -299,7 +299,11 @@ fn valid_workflow() -> String {
             "          python3 -B tools/test_session_closeout.py",
             "          python3 -B tools/test_session_closeout_hook.py",
             "          python3 -B tools/workspace.py check",
-            "          python3 -B tools/test_workspace.py",
+            "      - name: Native Ubuntu workspace path and process contracts",
+            "        if: needs.changes.outputs.workspace == 'true'",
+            "        timeout-minutes: 10",
+            "        shell: bash",
+            "        run: python3 -B tools/test_workspace.py",
             "      - run: rustc --edition=2024 --test tools/ci_hygiene.rs",
             "      - name: Check this checkout",
             "        if: needs.changes.outputs.hygiene == 'true'",
@@ -319,21 +323,13 @@ fn valid_workflow() -> String {
             "      - run: rustc --edition=2024 tools/llms_docs.rs",
             "      - run: llms-docs check .",
             "  workspace-contracts:",
-            "    runs-on: ${{ matrix.os }}",
+            "    runs-on: windows-latest",
             "    needs: changes",
             "    if: needs.changes.outputs.workspace == 'true'",
-            "    strategy:",
-            "      matrix:",
-            "        os: [ubuntu-latest, windows-latest]",
             "    steps:",
             "      - name: Local workspace path and process contracts",
             "        shell: bash",
-            "        run: |",
-            "          if [ \"${{ matrix.os }}\" = windows-latest ]; then",
-            "            python -B tools/test_workspace.py",
-            "          else",
-            "            python3 -B tools/test_workspace.py",
-            "          fi",
+            "        run: python -B tools/test_workspace.py",
             "  mermaid:",
             "    needs:",
             "      - changes",
@@ -417,6 +413,7 @@ fn valid_workflow() -> String {
             "          KELD_RESULT_CHANGES: ${{ needs.changes.result }}",
             "          KELD_RESULT_ROUTER_CONTRACTS: ${{ needs['router-contracts'].result }}",
             "          KELD_RESULT_FMT: ${{ needs.fmt.result }}",
+            "          KELD_ROUTE_RUSTFMT: ${{ needs.changes.outputs.rustfmt }}",
             "          KELD_RESULT_CHECK: ${{ needs.check.result }}",
             "          KELD_RESULT_BUN: ${{ needs['bun-test'].result }}",
             "          KELD_RESULT_GUI: ${{ needs['linux-gui-smoke'].result }}",
@@ -475,7 +472,7 @@ fn valid_workflow() -> String {
             "            \"$KELD_EVENT_NAME\" \"$KELD_ROUTE_RUST_DOCUMENTATION_ONLY\" \"$KELD_ROUTE_CHECK_OS\" \\",
             "            \"$KELD_RESULT_DOCTEST\" \"$KELD_ROUTE_DOCTEST\" \\",
             "            \"$KELD_RESULT_MEDIA\" \"$KELD_ROUTE_MEDIA\" \\",
-            "            \"$KELD_RESULT_ROUTER_CONTRACTS\"",
+            "            \"$KELD_RESULT_ROUTER_CONTRACTS\" \"$KELD_ROUTE_RUSTFMT\"",
             "          tools/ci_required.sh check-macos \"$KELD_ROUTE_RUST\" \"$KELD_ROUTE_CHECK_OS\" \"$KELD_MACOS_PACKAGES\" \"$KELD_RESULT_MACOS_GUI\" \"$KELD_RESULT_MACOS_ROUTER\" \"$KELD_MACOS_INVENTORY_1\" \"$KELD_MACOS_INVENTORY_2\" \"$KELD_MACOS_INVENTORY_3\" \"$KELD_ROUTE_WORKSPACE\" \"$KELD_ROUTE_DOCTEST\"",
             "",
         ]
@@ -1147,7 +1144,6 @@ fn agent_context_step_is_mandatory_and_failure_preserving() {
         "          python3 -B tools/test_session_closeout.py\n",
         "          python3 -B tools/test_session_closeout_hook.py\n",
         "          python3 -B tools/workspace.py check\n",
-        "          python3 -B tools/test_workspace.py\n",
     );
     temp.write(WORKFLOW, &valid_workflow().replacen(context_step, "", 1));
     let error = check(temp.path()).expect_err("missing context gate must fail");
@@ -1236,7 +1232,7 @@ fn required_result_must_receive_router_applicability() {
         &valid_workflow().replacen("\"$KELD_ROUTE_TS\"", "false", 1),
     );
     let error = check(temp.path()).expect_err("unused router output must fail");
-    assert!(error.contains("35-argument"), "{error}");
+    assert!(error.contains("36-argument"), "{error}");
 }
 
 #[test]
@@ -1295,7 +1291,7 @@ fn required_result_must_receive_security_results_without_spoofing() {
         assert!(error.contains(key), "{error}");
         let workflow = valid_workflow().replacen(&format!("\"${key}\""), "success", 1);
         let error = check_required_job(&workflow).expect_err("unused security result must fail");
-        assert!(error.contains("35-argument"), "{error}");
+        assert!(error.contains("36-argument"), "{error}");
     }
 }
 
@@ -1373,19 +1369,14 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
     check_workspace_contracts_job(&valid_workflow()).expect("fixture workspace job passes");
     for (old, new, label) in [
         (
-            "    if: needs.changes.outputs.workspace == 'true'\n",
-            "    if: needs.changes.outputs.rust == 'true'\n",
+            "    if: needs.changes.outputs.workspace == 'true'\n    steps:",
+            "    if: needs.changes.outputs.rust == 'true'\n    steps:",
             "gated on another output",
         ),
         (
-            "    if: needs.changes.outputs.workspace == 'true'\n",
-            "",
+            "    if: needs.changes.outputs.workspace == 'true'\n    steps:",
+            "    steps:",
             "ungated",
-        ),
-        (
-            "        os: [ubuntu-latest, windows-latest]\n    steps:\n      - name: Local workspace",
-            "        os: [ubuntu-latest]\n    steps:\n      - name: Local workspace",
-            "single OS",
         ),
         (
             "      - name: Local workspace path and process contracts\n        shell: bash\n",
@@ -1393,8 +1384,8 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
             "skipped step",
         ),
         (
-            "            python3 -B tools/test_workspace.py\n",
-            "            echo python3 -B tools/test_workspace.py\n",
+            "        run: python -B tools/test_workspace.py\n",
+            "        run: echo python -B tools/test_workspace.py\n",
             "echoed command",
         ),
         (
@@ -1402,27 +1393,35 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
             "  workspace-contract:\n",
             "renamed job",
         ),
-        // The doctest job precedes this one in the fixture with the same runner and
-        // dependency lines, so each mutation names the workspace job's `if` too.
         (
-            "    runs-on: ${{ matrix.os }}\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
-            "    runs-on: ${{ matrix.os }}\n    if: needs.changes.outputs.workspace == 'true'\n",
+            "    runs-on: windows-latest\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
+            "    runs-on: windows-latest\n    if: needs.changes.outputs.workspace == 'true'\n",
             "missing router dependency",
         ),
         (
-            "    runs-on: ${{ matrix.os }}\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
+            "    runs-on: windows-latest\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
             "    runs-on: ubuntu-latest\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
-            "fixed runner",
+            "missing Windows runner",
         ),
         (
-            "    runs-on: ${{ matrix.os }}\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
+            "    runs-on: windows-latest\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
             "    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
             "missing runner",
         ),
         (
-            "    if: needs.changes.outputs.workspace == 'true'\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n",
-            "    if: needs.changes.outputs.workspace == 'true'\n    env:\n      NOTE: 'os: [ubuntu-latest, windows-latest]'\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n",
-            "single-OS matrix with the two-OS text elsewhere",
+            "  workspace-contracts:\n    runs-on: windows-latest\n",
+            "  workspace-contracts:\n    runs-on: windows-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n",
+            "duplicate matrix execution",
+        ),
+        (
+            "      - name: Native Ubuntu workspace path and process contracts\n",
+            "      - name: missing Ubuntu workspace contracts\n",
+            "missing native Ubuntu workspace step",
+        ),
+        (
+            "      - name: Native Ubuntu workspace path and process contracts\n        if: needs.changes.outputs.workspace == 'true'\n",
+            "      - name: Native Ubuntu workspace path and process contracts\n        if: needs.changes.outputs.hygiene == 'true'\n",
+            "Ubuntu workspace tests run on the wrong route",
         ),
         (
             "      - name: Native macOS workspace path and process contracts\n",
@@ -1963,7 +1962,7 @@ fn check_job_if_must_not_use_matrix() {
 #[test]
 fn missing_fuzz_workspace_step_fails() {
     let temp = complete_fixture();
-    let step = "      - name: Check keld-ipc fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'\n        run: |\n          cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml\n";
+    let step = "      - name: Check keld-ipc fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')\n        run: |\n          cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml\n";
     temp.write(WORKFLOW, &valid_workflow().replace(step, ""));
     let error = check(temp.path()).expect_err("missing fuzz workspace check must fail");
     assert!(error.contains("Check keld-ipc fuzz workspace"), "{error}");
@@ -1973,7 +1972,7 @@ fn missing_fuzz_workspace_step_fails() {
 fn missing_ipc_fuzzing_hook_test_step_fails() {
     let temp = complete_fixture();
     let step = "      - name: Test keld-ipc fuzzing hook
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')
         run: |
           cargo test -p keld-ipc --features fuzzing --lib attempt::records
 ";
@@ -1985,7 +1984,7 @@ fn missing_ipc_fuzzing_hook_test_step_fails() {
 #[test]
 fn missing_wv_fuzz_workspace_step_fails() {
     let temp = complete_fixture();
-    let step = "      - name: Check keld-wv fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'\n        run: |\n          cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml\n";
+    let step = "      - name: Check keld-wv fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-wv ')\n        run: |\n          cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml\n";
     temp.write(WORKFLOW, &valid_workflow().replace(step, ""));
     let error = check(temp.path()).expect_err("missing keld-wv fuzz workspace check must fail");
     assert!(error.contains("Check keld-wv fuzz workspace"), "{error}");
@@ -1994,7 +1993,7 @@ fn missing_wv_fuzz_workspace_step_fails() {
 #[test]
 fn missing_update_fuzz_workspace_step_fails() {
     let temp = complete_fixture();
-    let step = "      - name: Check keld-update fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'\n        run: |\n          cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml\n";
+    let step = "      - name: Check keld-update fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-update ')\n        run: |\n          cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml\n";
     temp.write(WORKFLOW, &valid_workflow().replace(step, ""));
     let error = check(temp.path()).expect_err("missing keld-update fuzz workspace check must fail");
     assert!(
@@ -2004,12 +2003,12 @@ fn missing_update_fuzz_workspace_step_fails() {
 }
 
 #[test]
-fn fuzz_workspace_step_must_be_ubuntu_and_rust_routed() {
+fn fuzz_workspace_step_must_be_ubuntu_and_package_routed() {
     let temp = complete_fixture();
     temp.write(
         WORKFLOW,
         &valid_workflow().replace(
-            "matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')",
             "matrix.os == 'ubuntu-latest'",
         ),
     );
@@ -2774,7 +2773,7 @@ fn parallel_windows_media_job_preserves_required_admission() {
         assert!(
             error.contains("windows-media")
                 || error.contains("MEDIA")
-                || error.contains("35-argument"),
+                || error.contains("36-argument"),
             "{needle}: {error}"
         );
     }
