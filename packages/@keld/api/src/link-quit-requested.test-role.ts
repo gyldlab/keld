@@ -5,6 +5,15 @@ import * as transport from "@keld/kipc";
 
 const appliers = new Map<number, (payload: Uint8Array) => void>();
 const listeners = new Map<number, (payload: Uint8Array) => void>();
+const replayGap = process.argv[2] === "replay-gap";
+const channel = transport.LIFECYCLE_CHANNEL;
+const apply = (bytes: Uint8Array) => appliers.get(channel)?.(bytes);
+const dispatch = (bytes: Uint8Array) => listeners.get(channel)?.(bytes);
+const openFile = Buffer.concat([
+  Uint8Array.of(4),
+  transport.encodePostcardString("/private/tmp/owned.drawio"),
+]);
+const seen: string[] = [];
 let admission = true;
 const worker = {
   stateFactCapacity: 16,
@@ -29,6 +38,35 @@ const worker = {
   setCallHandler() {},
   onEnd() {},
   async call(_channel: number, payload: Uint8Array) {
+    if (
+      replayGap &&
+      payload[0] === 1 &&
+      payload[1] ===
+        (process.platform === "darwin"
+          ? transport.COMPAT_CONTROL_CHANNEL
+          : transport.WINDOW_CHANNEL)
+    ) {
+      // The last Subscribe reply is still withheld. Only authenticated raw
+      // Ready opens the API's retention path, never public Ready itself.
+      for (const bytes of [
+        Uint8Array.of(3),
+        Uint8Array.of(2),
+        openFile,
+        Uint8Array.of(0),
+        Uint8Array.of(3),
+        Uint8Array.of(2),
+        openFile,
+      ]) {
+        apply(bytes);
+        dispatch(bytes);
+      }
+      assert.deepEqual(seen, [
+        "raw-ready",
+        "reopen-requested",
+        "quit-requested",
+        "open-file:/private/tmp/owned.drawio",
+      ]);
+    }
     if (payload[0] === 1) return Uint8Array.of(1);
     throw new Error("no outbound window calls in this lifecycle contract");
   },
@@ -50,9 +88,16 @@ assert.equal(
 );
 const { LifecycleLink } = await import("./link.ts");
 
-const seen: string[] = [];
 let dispatchedSession: unknown;
+let connectedSession: unknown;
 const session = await LifecycleLink.connect("controlled-link", {
+  onConnected(current) {
+    connectedSession = current;
+  },
+  onRawReady(current) {
+    assert.equal(current, connectedSession);
+    if (replayGap) seen.push("raw-ready");
+  },
   onReady() {
     seen.push("ready");
   },
@@ -63,13 +108,34 @@ const session = await LifecycleLink.connect("controlled-link", {
     dispatchedSession = current;
     seen.push("quit-requested");
   },
+  onReopenRequested(current) {
+    assert.equal(current, connectedSession);
+    seen.push("reopen-requested");
+  },
+  onOpenFileRequested(current, path) {
+    assert.equal(current, connectedSession);
+    seen.push("open-file:" + path);
+  },
   onLinkDead() {
     throw new Error("unexpected link death");
   },
 });
-const channel = transport.LIFECYCLE_CHANNEL;
-const apply = (bytes: Uint8Array) => appliers.get(channel)?.(bytes);
-const dispatch = (bytes: Uint8Array) => listeners.get(channel)?.(bytes);
+if (replayGap) {
+  assert.deepEqual(seen, [
+    "raw-ready",
+    "reopen-requested",
+    "quit-requested",
+    "open-file:/private/tmp/owned.drawio",
+    "ready",
+  ]);
+  session.close();
+  console.log("PASS scoped-lifecycle-quit-requested-current-link");
+  process.exit(0);
+}
+apply(Uint8Array.of(3));
+dispatch(Uint8Array.of(3));
+apply(openFile);
+dispatch(openFile);
 apply(Uint8Array.of(2));
 dispatch(Uint8Array.of(2));
 assert.deepEqual(seen, [], "pre-Ready intent cannot invoke an endpoint");
@@ -86,13 +152,31 @@ assert.equal(
 apply(Uint8Array.of(1));
 dispatch(Uint8Array.of(1));
 assert.deepEqual(seen, ["ready", "quit-requested", "last-window"]);
+apply(Uint8Array.of(3));
+dispatch(Uint8Array.of(3));
+apply(openFile);
+dispatch(openFile);
+assert.deepEqual(seen, [
+  "ready",
+  "quit-requested",
+  "last-window",
+  "reopen-requested",
+  "open-file:/private/tmp/owned.drawio",
+]);
 for (const malformed of [
-  Uint8Array.of(3),
+  Uint8Array.of(4),
+  Uint8Array.of(5),
   Uint8Array.of(2, 0),
   Uint8Array.of(0x82, 0),
 ])
   assert.throws(() => apply(malformed), /KELD-IPC-003/);
 admission = false;
+const beforeRetirement = [...seen];
+apply(Uint8Array.of(3));
+dispatch(Uint8Array.of(3));
+apply(openFile);
+dispatch(openFile);
+assert.deepEqual(seen, beforeRetirement);
 apply(Uint8Array.of(2));
 dispatch(Uint8Array.of(2));
 assert.equal(
