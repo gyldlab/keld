@@ -45,7 +45,8 @@ pub(crate) fn wait_for_strict_generation(host: u32, deadline: Instant) -> Strict
         let mut descendant = None;
         for process in descendant_identities(host) {
             let command = fs::read(format!("/proc/{}/cmdline", process.pid)).unwrap_or_default();
-            if command.split(|byte| *byte == 0).next() != Some(b"/runtime/program".as_slice()) {
+            let mut arguments = command.split(|byte| *byte == 0);
+            if arguments.next() != Some(b"/runtime/program".as_slice()) {
                 continue;
             }
             if command
@@ -53,9 +54,8 @@ pub(crate) fn wait_for_strict_generation(host: u32, deadline: Instant) -> Strict
                 .any(|part| part == b"/code/main.ts")
             {
                 bun = Some(process);
-            } else if command
-                .windows(b"await new Promise".len())
-                .any(|part| part == b"await new Promise")
+            } else if arguments.next() == Some(b"-e".as_slice())
+                && arguments.next() == Some(b"setInterval(() => {}, 2 ** 31 - 1)".as_slice())
             {
                 descendant = Some(process);
             }

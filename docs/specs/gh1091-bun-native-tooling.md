@@ -1,18 +1,17 @@
-# Spec: Bun 1.4.4 and native JavaScript tooling
+# Spec: Stable Bun and native JavaScript tooling
 
 Status: implementing
-Linear: KEL-177 · Public: GH-1091 (user-requested combined PR) · Owner: GYLDLAB · Updated: 2026-10-23
+Linear: KEL-177 · Public: GH-1091 (user-requested combined PR) · Owner: GYLDLAB · Updated: 2026-12-19
 
 Approved by the repository owner in this session, 2026-10-23: continue with stable
 Bun 1.4.4 native formatting; track native lint until it is available in stable.
 
 ## 1. Goal & non-goals
 
-Use stable Bun 1.4.4 consistently for active repository runtime pins, CI and current
-setup guidance. Give contributors and newly created Keld applications native Bun
-formatting commands with a non-writing check suitable for CI. The user also requests
-native linting; this remains blocked because the verified stable binary has no native
-`bun lint`, and upstream documents lint as canary-only.
+PR #1674 proposes stable Bun 1.5.0 for active runtime pins, CI and setup guidance.
+Keep native formatting and its non-writing check for contributors and generated apps.
+The [1.5.0 release](https://bun.com/blog/release-notes/bun-v1.5.0) includes `bun lint`.
+PR #1675, not the upgrade, proposes activating it in KELD.
 
 Non-goals: weaken strict TypeScript checks, relabel historical receipts, change
 application runtime ownership or permissions, claim faster builds, add a third-party
@@ -27,7 +26,7 @@ their oracles. Public claims remain independently owned by CONTRIBUTING.md.
 ## 3. Acceptance criteria (binary, each becomes a test)
 
 1. Every active setup-bun step, packageManager field and strict runtime assertion
-   selects 1.4.4; a stale 1.4.2, canary, latest or prefix-lookalike fails pin admission.
+   selects exactly 1.5.0; stale versions, canary, latest or prefix-lookalikes fail pin admission.
 2. The existing package tests and Rust gates pass with the selected stable binary.
    The three package type checks use native Bun on the same strict TypeScript projects.
    A type error fails the check. No build output is written. Identify unrun platforms.
@@ -44,8 +43,8 @@ their oracles. Public claims remain independently owned by CONTRIBUTING.md.
    including scaffold and generator inputs. Removing the command or its required
    admission dependency makes a negative control fail.
 7. No successful lint check, native lint script or shipped-lint claim exists unless
-   the selected, exact upstream tool version actually supports native lint. On the
-   stable choice, the missing capability remains explicitly tracked on GH-1091.
+   the selected, exact upstream tool version actually supports native lint. Upstream
+   support alone is not evidence that KELD runs it.
 
 ## 4. Design
 
@@ -123,15 +122,14 @@ wire parsing, historical compatibility receipts or unrelated public readiness wo
 
 ## 6. Tasks (each ≈ one PR; ordered; no placeholders — vertical slices only)
 
-The user explicitly requests these slices in the same PR as the public-claims fix.
+The original combined request applied to 1.4.4. GH-1673 tracks the 1.5.0 upgrade.
 
 - [ ] T1: update active stable pins and current docs; prove existing pin rejection
-  controls accept only 1.4.4 and execute existing semantic gates with that binary.
+  controls accept only 1.5.0 and execute existing semantic gates with that binary.
 - [ ] T2, approved: integrate native formatting into the repository
   and generated apps, with failure-first check/mutation tests and CI admission.
-- [ ] T3, deferred on GH-1091: when native lint is available in an official stable
-  release, verify its actual command contract and integrate it through a reviewed
-  update. Keep the current runtime/tooling stable; do not install canary for lint.
+- [ ] T3, separate from the pin upgrade: PR #1675 proposes native lint under GH-1167.
+  Verify the stable command before enabling it; do not install canary for lint.
 
 ## 7. Test plan
 
@@ -144,9 +142,9 @@ source directory to verify both checkers refuse it. Record platform results sepa
 AC3–5: real native formatter subprocesses, exact file hashes before/after check,
 idempotent output and real generated app tests; regenerate using current generators.
 AC6: existing CI router/hygiene suites with command-removal negative control.
-AC7: exact stable binary `bun lint --help` exit1 and `Script not found "lint"`;
-recheck upstream capability before any future claim. Tests use isolated temporary
-directories, awaited subprocess exit, no sleep synchronization or external network.
+AC7: the 1.4.4 failure below is historical. Verify actual native lint execution in
+PR #1675, not in the pin upgrade. Tests use isolated temporary directories,
+awaited subprocess exit, no sleep synchronization or external network.
 
 ## 8. Review gates triggered
 
@@ -163,9 +161,8 @@ is claimed from the language or upstream benchmark numbers.
 
 ## 10. Open questions
 
-None for the approved formatter implementation. Native lint is explicitly deferred
-until an official stable release supports it, tracked on GH-1091 and KEL-177. Its
-future update must verify release provenance, actual native execution and CI/app
+None for the approved formatter implementation. GH-1167 tracks native lint in KELD.
+PR #1675 must verify release provenance, actual native execution and CI/app
 acceptance before changing the current stable tooling contract.
 
 Upstream evidence (retrieved 2026-10-23):

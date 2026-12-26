@@ -106,9 +106,9 @@ required Rust compiler automatically. **rustc** is the Rust compiler, and
 1. **Git** — install it from [git-scm.com/downloads](https://git-scm.com/downloads).
 2. **Rust through rustup** — install it from [rustup.rs](https://rustup.rs/).
    Restart your terminal after installation if the `cargo` command is not found.
-3. **Bun** — install it from the [Bun installation guide](https://bun.sh/docs/installation).
-   The source-built demo needs Bun available on `PATH`. The full repository
-   verification gate, `just ci`, currently requires **Bun 1.4.4**.
+3. **Bun** — put [Bun 1.5.0](https://github.com/oven-sh/bun/releases/tag/bun-v1.5.0)
+   on `PATH`. The full repository verification gate, `just ci`, requires that
+   exact version. See the [Bun installation guide](https://bun.com/docs/installation).
 
 Verify the core tools:
 

@@ -47,7 +47,7 @@ assert(
 const documentMode = mode === "document-baseline" || mode === "document-caller";
 const callerMode = mode === "caller" || mode === "document-caller";
 const snapshotComponents = documentMode ? 5 : 4;
-assert.equal(runtime.version, "1.4.4", "unqualified Bun runtime");
+assert.equal(runtime.version, "1.5.0", "unqualified Bun runtime");
 const source = realpathSync(resolve(import.meta.dir, "./window-source.ts"));
 const compiler = process.argv[4]!;
 const sourceDir = dirname(source);
@@ -66,14 +66,14 @@ assert.equal(
 // slots and the current runtime Init closure. These fixed manifests bind the
 // observed bodies; they do not prove release. Descriptor/identity checks and
 // independent WeakRef/caller controls below prove the admitted graph's lifetime.
-// The emitted manifest is from the pinned Bun 1.4.4 build exercised by
+// The emitted manifest is from the pinned Bun 1.5.0 build exercised by
 // package-artifact.test.ts, including its two-CWD reproducibility/provider controls.
 const expected = js
   ? [
       "558375ee20caaf9ae11b700356998574e976969423d0f3c1a48be578016f9b5f",
       "585470d7ff3ceee33113954dd52956b45ab2f1168c10cc0db5eb4194bdcdd402",
       "8429237e7d0f75eef35b0bc5f9739a6b5543ae11f6b02b7f8821d28574d5e454",
-      "07b790d6c320bb3ba69ac5bda9f9232ae15f124b5933255ac6cbbf48877b44e1",
+      "8a8bb7a5c30bcfebf330139a68091a56308795ccf27a2e41868622d178fc5713",
     ]
   : [
       "4f7611c3a3410dfa00019ec9d0512d5bed45e88d6c371adc8af1394a87aec114",

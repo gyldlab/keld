@@ -47,7 +47,7 @@ pub fn macos_local_original_entry_bootstrap_source(
     original_relative: &str,
 ) -> Result<Vec<u8>, HostAppError> {
     super::graph_contract::validate_graph_relative_path(original_relative)?;
-    // Pinned Bun 1.4.4 refuses `bun run <existing-file-with-?>` with
+    // Pinned Bun 1.5.0 refuses `bun run <existing-file-with-?>` with
     // "Module not found" even though the literal path is an ordinary macOS
     // filename. Never sign an original-graph boot that cannot reach Ready.
     // Reject only the affected original main filename class. Graph resources
@@ -56,7 +56,7 @@ pub fn macos_local_original_entry_bootstrap_source(
         return Err(HostAppError::new(
             "KELD-CORE-036",
             "installed original entry path",
-            "Bun 1.4.4 cannot launch an original entry containing '?'",
+            "Bun 1.5.0 cannot launch an original entry containing '?'",
             "Rename the original entry to a literal filename without '?' before building.",
         ));
     }
