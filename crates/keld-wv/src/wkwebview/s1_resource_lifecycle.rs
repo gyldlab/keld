@@ -310,7 +310,8 @@ impl LifecycleProbe {
                                 .ok_or_else(|| failure("fixture operation absent"))?,
                             *view,
                         ),
-                        query: OriginalEntryQuery::new("case=baseline").map_err(failure)?,
+                        query: OriginalEntryQuery::new("case=baseline")
+                            .map_err(|error| failure(error.to_string()))?,
                     })
                     .map_err(|error| failure(error.to_string()))?;
             }

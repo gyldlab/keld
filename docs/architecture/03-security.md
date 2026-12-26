@@ -99,7 +99,7 @@ manifest decoder.
     "fs":      { "read": ["$APPDATA/**", "$DOCUMENTS/MyApp/**"], "write": ["$APPDATA/**"] },
     "net":     { "connect": ["https://api.myapp.com", "wss://sync.myapp.com"] },
     "shell":   { "open": ["https://docs.myapp.com/**"], "spawn": [{ "cmd": "$RESOURCES/bin/ffmpeg", "args": "reviewed" }] },
-    "system":  ["clipboard.read", "clipboard.write", "notifications", "tray", "global-shortcuts"],
+    "system":  ["dialog", "menu"],         // only these two names work today; see below
     "secrets": ["keychain:myapp/**"],
     // T3 macOS implementation: docs/specs/keld-auth.md. Each entry is a declared
     // issuer literal from that spec's closed v0 provider-profile table — the one
@@ -109,13 +109,22 @@ manifest decoder.
                  "token": ["https://login.microsoftonline.com/common"] }
   },
   "windows": {
-    "main":  { "channels": ["notes.*", "el:*"], "web": { "csp": "default" } },
-    "about": { "channels": [], "web": { "csp": "static-only" } }
+    "main":  { "channels": ["el:save-note", "el:open-note"], "web": { "csp": "original-editor-offline" } },
+    "about": { "channels": [] }
   },
   "audit": { "log": "on-deny" }            // or "all" → structured audit trail
 }
 ```
 
+- **`windows` is now checked (GH-1404).** Each `channels` entry is one exact `el:`
+  name; wildcards are refused. `web.csp` accepts only `original-editor-offline` and
+  `original-editor-offline-empty-style`. The wildcard form and the `default` and
+  `static-only` policies below are targets, not values the parser accepts. Earlier
+  versions ignored this whole block, so a manifest that uses those values now stops
+  with `KELD-GUARD005` instead of appearing to grant or restrict something.
+- **`app.system` holds only `"dialog"` and `"menu"` today.** Any other or repeated
+  entry denies both, because a mixed list could hide a grant that does nothing.
+  Clipboard, notifications, tray and global shortcuts are targets.
 - **Path and URL scopes** share one vetted-pattern matcher in the host (no regex
   injection). A `/**` suffix grants the node it names plus the hierarchy below it,
   and two rules stop it handing over an **authority** the operator never named.
@@ -215,7 +224,7 @@ manifest decoder.
   deserialization is not that load path; AC13(d) separately owns its defense.
   The T3 macOS implementation supplies the auth channel, Core admission and
   Native runtime handler. Other OS-broker paths remain targets.
-- **CSP injection** by default on every webview (`default` = self + keld:// + declared
+- **CSP injection (destination)** by default on every webview (`default` = self + keld:// + declared
   net hosts; `static-only` = no script eval, no net). Opt-out is a named, linted grant.
 
 ## 3. Zero-config feel: the manifest is generated, not hand-written

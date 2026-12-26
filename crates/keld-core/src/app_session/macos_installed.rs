@@ -536,24 +536,6 @@ impl MacLocalIntegrityPins {
         ]
     }
 
-    /// Reconstructs parent-selected bytes from the authenticated private role.
-    ///
-    /// Merely holding these three values provides no authority. The Guardian
-    /// must call `verify_parent_integrity` against its own independently
-    /// validated origin before using the selected executable.
-    #[must_use]
-    pub const fn from_parent_bytes(
-        bun_sha256: [u8; 32],
-        boot_sha256: [u8; 32],
-        permissions_sha256: [u8; 32],
-    ) -> Self {
-        Self {
-            bun: bun_sha256,
-            boot: boot_sha256,
-            permissions: permissions_sha256,
-        }
-    }
-
     /// SHA-256 of the opened runtime executable selected by the Host.
     #[must_use]
     pub const fn bun_sha256(&self) -> &[u8; 32] {

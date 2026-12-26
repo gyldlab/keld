@@ -22,6 +22,7 @@ use nix::sys::stat::Mode;
 use sha2::{Digest as _, Sha256};
 
 use super::macos_document::VerifiedSourceId;
+use crate::WvError;
 
 /// Consumed from the ONE GH499 validated retained resource subgraph. These
 /// values are not read from JavaScript or a renderer request.
@@ -235,9 +236,31 @@ impl AdmittedWebAppSource {
     /// entry is an independently admitted path relative to that descriptor.
     ///
     /// # Errors
-    /// Refuses absent CSP, malformed GH471 fixed scheme/authority or an
-    /// incomplete/ambiguous source selection before any native webview load.
+    /// [`WvError::Navigate`] for an absent CSP, malformed GH471 fixed
+    /// scheme/authority or an incomplete/ambiguous source selection, before any
+    /// native webview load.
     pub fn from_admitted_graph(
+        webapp_root: OwnedFd,
+        verified_graph_sha256: [u8; 32],
+        assets: Vec<VerifiedWebAsset>,
+        selected_entry_relative_to_code_root: &Path,
+        policy: VerifiedResourceResponsePolicy,
+        fixed_scheme: String,
+        host_authority: String,
+    ) -> Result<Arc<Self>, WvError> {
+        Self::admit(
+            webapp_root,
+            verified_graph_sha256,
+            assets,
+            selected_entry_relative_to_code_root,
+            policy,
+            fixed_scheme,
+            host_authority,
+        )
+        .map_err(|detail| WvError::Navigate(format!("original source refused: {detail}")))
+    }
+
+    fn admit(
         webapp_root: OwnedFd,
         verified_graph_sha256: [u8; 32],
         assets: Vec<VerifiedWebAsset>,
