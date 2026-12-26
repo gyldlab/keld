@@ -202,7 +202,8 @@ emit() {
 # change; malformed contracts fail before any selection is published. No
 # source-text inference is involved.
 apply_consumer_contract() {
-    local source_root python_command
+    local source_root python_command independent_scans="$FALSE"
+    local prior_mermaid="$mermaid" prior_codeql_js="$codeql_javascript_typescript" prior_codeql_actions="$codeql_actions"
     source_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
     case "$(uname -s)" in
         MINGW* | MSYS*) python_command=python ;;
@@ -215,13 +216,24 @@ apply_consumer_contract() {
     consumer_contract="${consumer_contract//$'\r'/}"
     if grep -Fxq 'input_all=true' <<<"$consumer_contract"; then
         mark_unknown
+        # Reader drift still selects every test and reader. For one verified
+        # existing Rust reader on a PR, the separately owned source scanners
+        # retain their already-classified inputs; uncertain or mixed diffs and
+        # all pushes keep the full fallback.
+        if [[ "${KELD_CI_EVENT_NAME:-${GITHUB_EVENT_NAME:-}}" == pull_request ]] && \
+            grep -Fxq 'input_verified_reader_drift_only=true' <<<"$consumer_contract"; then
+            independent_scans="$TRUE"
+            mermaid="$prior_mermaid"
+            codeql_javascript_typescript="$prior_codeql_js"
+            codeql_actions="$prior_codeql_actions"
+        fi
     elif grep -Fxq 'input_router=true' <<<"$consumer_contract"; then
         mark_all
     fi
     if grep -Fxq 'input_ts=true' <<<"$consumer_contract"; then
         ts="$TRUE"
     fi
-    if grep -Fxq 'input_mermaid=true' <<<"$consumer_contract"; then
+    if [[ "$independent_scans" != "$TRUE" ]] && grep -Fxq 'input_mermaid=true' <<<"$consumer_contract"; then
         mermaid="$TRUE"
     fi
     if grep -Fxq 'input_hygiene=true' <<<"$consumer_contract"; then

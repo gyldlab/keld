@@ -178,6 +178,19 @@ def membership_changed(root: Path, changed: list[str], patterns: list[str], base
                for path in candidates)
 
 
+def regular_file_at_base(root: Path, base: str, path: str) -> bool:
+    """A prior symlink or missing file cannot establish a known reader change."""
+    try:
+        entries = subprocess.check_output(["git", "ls-tree", "-z", base, "--", path], cwd=root).split(b"\0")
+        if len(entries) != 2 or entries[1]:
+            return False
+        metadata, name = entries[0].split(b"\t", 1)
+        mode, kind, _ = metadata.split()
+        return name.decode("utf-8", "strict") == path and kind == b"blob" and mode in (b"100644", b"100755")
+    except (OSError, subprocess.CalledProcessError, UnicodeError, ValueError):
+        return False
+
+
 REVIEW = ("ci-inputs: reader source changed in {sets}; every consumer behind it runs fully for this change. "
           "If the reader gained a new cross-tree read, add that input edge to consumers[].inputs of "
           "tools/ci-inputs.json in the same change; routing records nothing else.")
@@ -201,7 +214,8 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
         contract = load(root)
         census = files(root)
         rust_census = contract.get("rust_source_census")
-        if rust_census and membership_changed(root, changed, rust_census["patterns"], base, census):
+        census_changed = bool(rust_census and membership_changed(root, changed, rust_census["patterns"], base, census))
+        if census_changed:
             # A new crate source can be a new cross-tree reader with no edge
             # registered yet. Its package or platform exclusions are not proven.
             selected["input_all"] = True
@@ -214,6 +228,7 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
                 for path in changed)))
         if any(not matches(path, contract["known_inputs"]) for path in changed):
             uncertain = True
+        mermaid_relevant = False
         for consumer in contract["consumers"]:
             outputs = consumer["outputs"]
             allowed = {"input_rust", "input_ts", "input_all", "input_registry", "input_mermaid", "input_hygiene"}
@@ -231,6 +246,8 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
             tests = patterns_list(consumer.get("test_inputs", []), "test inputs", allow_empty=True)
             other = consumer["inputs"] + reader_set["patterns"]
             relevant = uncertain or drift or any(matches(path, other + documentation + tests) for path in changed)
+            if "input_mermaid" in outputs and relevant:
+                mermaid_relevant = True
             for output in outputs:
                 selected[output] = selected.get(output, False) or relevant
             if "input_registry" in outputs:
@@ -270,6 +287,19 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
         widened = uncertain or selected["input_all"] or "tools/ci-inputs.json" in changed
         for key, value in narrowing.items():
             selected[key] = value and not widened
+        # Preserve all readers and package coverage on drift. Only an already
+        # tracked, regular Rust reader can later use the independent CodeQL and
+        # Mermaid owners; unknown or direct full-fallback inputs never can.
+        rust_readers = contract["reader_sets"].get("rust-readers", {}).get("patterns", [])
+        direct_all = any("input_all" in consumer["outputs"] and any(
+            matches(path, consumer["inputs"] + consumer.get("test_inputs", [])
+                    + consumer.get("documentation_inputs", [])) for path in changed)
+            for consumer in contract["consumers"])
+        selected["input_verified_reader_drift_only"] = bool(
+            len(changed) == 1 and base and not paths_only and not uncertain and not census_changed
+            and not direct_all and not mermaid_relevant
+            and changed[0].startswith("crates/") and changed[0].endswith(".rs")
+            and matches(changed[0], rust_readers) and regular_file_at_base(root, base, changed[0]))
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         raise ValueError(f"input contract unavailable: {error}") from error
     return selected
