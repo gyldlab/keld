@@ -31,16 +31,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut names, mut skips) = (Vec::new(), Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        match arg.as_str() {
+        let (option, inline) = match arg.split_once('=') {
+            Some((option, value)) if arg.starts_with('-') => (option, Some(value.to_owned())),
+            _ => (arg.as_str(), None),
+        };
+        match option {
             "--list" => list = true,
             "--exact" => exact = true,
             "--ignored" => ignored = true,
-            "--nocapture" | "--no-capture" | "--include-ignored" | "--quiet" | "-q" => {}
-            "--skip" => skips.extend(args.next()),
+            "--nocapture" | "--no-capture" | "--show-output" | "--include-ignored" | "--quiet"
+            | "-q" => {}
+            "--skip" => skips.extend(inline.or_else(|| args.next())),
             // Accepted for `cargo test`; the cases always run one at a time.
-            "--format" | "--color" | "--test-threads" => drop(args.next()),
-            other if other.starts_with('-') => {
-                return Err(format!("unsupported option {other}").into());
+            "--format" | "--color" | "--test-threads" => {
+                drop(inline.or_else(|| args.next()));
+            }
+            _ if arg.starts_with('-') => {
+                return Err(format!("unsupported option {arg}").into());
             }
             _ => names.push(arg),
         }
