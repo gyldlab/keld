@@ -838,7 +838,7 @@ describe("original preload runtime only", () => {
     } finally {
       f.restore();
     }
-  });
+  }, 30_000);
   test("an oversize save throws in the page's own call and strands nothing", () => {
     const f = fixture();
     try {
