@@ -10,6 +10,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
+use super::assemble::{create_image, inventory};
 use super::capture::{Capture, ReceiptKind, copy_executable, create_0755_directory, digest_file};
 use super::{
     MacosExecutableInput, MacosGeneratedFile, MacosPackageInput, ProducedMacosLocal,
@@ -675,4 +676,29 @@ fn assert_corrupted_image_rejected(directory: &Path, dmg: &Path) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn disk_image_is_sized_from_file_lengths_not_from_occupied_blocks() {
+    let temp = TempDir::new().expect("image fixture");
+    let root = fs::canonicalize(temp.path()).expect("canonical fixture root");
+    let source = root.join("source");
+    let app = source.join("Fixture.app");
+    fs::create_dir_all(&app).expect("image source");
+    for directory in [&source, &app] {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o755)).expect("directory mode");
+    }
+    let file = File::create(app.join("payload")).expect("payload");
+    file.set_len(64 * 1024 * 1024).expect("payload length");
+    file.set_permissions(fs::Permissions::from_mode(0o644))
+        .expect("payload mode");
+    let metadata = file.metadata().expect("payload metadata");
+    assert!(
+        metadata.blocks() * 512 < metadata.len() / 2,
+        "the payload must occupy fewer blocks than its length"
+    );
+    let members = inventory(&app).expect("exact file lengths");
+    let image = root.join("fixture.dmg");
+    create_image(&source, "Keld Image Size Fixture", &members, &image)
+        .expect("an image that holds every file at its full length");
 }

@@ -114,15 +114,7 @@ where
     let dmg = publish.join(&dmg_name);
     assembly.tools.insert(
         "dmg-create",
-        run(
-            command("/usr/bin/hdiutil")
-                .args(["create", "-srcfolder"])
-                .arg(&dmg_source)
-                .args(["-format", "UDZO", "-volname"])
-                .arg(&input.metadata.name)
-                .arg(&dmg),
-            "DMG creation",
-        )?,
+        create_image(&dmg_source, &input.metadata.name, &assembly.signed, &dmg)?,
     );
     assembly.tools.insert(
         "dmg-verify",
@@ -377,6 +369,43 @@ fn normalize_generated_file_mode(path: &Path) -> Result<(), MacosPackError> {
         ));
     }
     Ok(())
+}
+
+/// Compresses one staged folder into a disk image.
+///
+/// Left alone, `hdiutil` sizes its working volume from the disk blocks the
+/// files occupy at that moment. A file with fewer blocks than its length then
+/// fails with "No space left on device" on a disk that has room.
+pub(super) fn create_image(
+    source: &Path,
+    volume: &str,
+    members: &[FileReceipt],
+    image: &Path,
+) -> Result<ToolOutput, MacosPackError> {
+    run(
+        command("/usr/bin/hdiutil")
+            .args(["create", "-srcfolder"])
+            .arg(source)
+            .args(["-format", "UDZO", "-volname"])
+            .arg(volume)
+            .arg("-size")
+            .arg(format!("{}k", image_kib(members)))
+            .arg(image),
+        "DMG creation",
+    )
+}
+
+/// Working volume size from exact file lengths: whole 4 KiB blocks, one more
+/// per member for its records, then a tenth and 16 MiB for the file system.
+/// Unused space compresses away.
+fn image_kib(members: &[FileReceipt]) -> u64 {
+    let blocks = members.iter().fold(0_u64, |total, member| {
+        total.saturating_add(member.size.unwrap_or(0).div_ceil(4096).saturating_add(1))
+    });
+    let content = blocks.saturating_mul(4);
+    content
+        .saturating_add(content / 10)
+        .saturating_add(16 * 1024)
 }
 
 /// An external evidence record: only the installed Core/Guardian seal and
