@@ -78,7 +78,6 @@ pub fn admit_s1_fixture_source(
         String::from("keld-resource"),
         hex(&nonce),
     )
-    .map_err(failure)
 }
 
 /// Run only in a dedicated debug child with trusted first-party fixture inputs.
@@ -247,7 +246,8 @@ impl<'a> SourceFixture<'a> {
     ) -> Result<Self, WvError> {
         let (events, incoming) = mpsc::channel();
         let deadline = Instant::now() + Duration::from_secs(20);
-        let query = OriginalEntryQuery::new(&format!("case={case}")).map_err(failure)?;
+        let query = OriginalEntryQuery::new(&format!("case={case}"))
+            .map_err(|error| failure(error.to_string()))?;
         Ok(Self {
             bridges: BTreeMap::new(),
             views: BTreeMap::new(),
@@ -556,7 +556,8 @@ impl<'a> SourceFixture<'a> {
                     .map_err(|error| failure(error.to_string()))?;
                 let operation = std::num::NonZeroU64::new(2)
                     .ok_or_else(|| failure("fixture operation absent"))?;
-                let oversize = OriginalEntryQuery::new(&"x".repeat(2048)).map_err(failure)?;
+                let oversize = OriginalEntryQuery::new(&"x".repeat(2048))
+                    .map_err(|error| failure(error.to_string()))?;
                 managed_windows::command(
                     AppWindowCommand::LoadAdmittedOriginal {
                         context: NativeNavigationContext::new(operation, id),

@@ -472,9 +472,7 @@ fn load_admitted_original(
     let Some(owner) = native.resource.as_ref() else {
         return refuse(NativeNavigationRefusal::MissingSource);
     };
-    let Ok(query) = query.as_str() else {
-        return refuse(NativeNavigationRefusal::InvalidQuery);
-    };
+    let query = query.as_str();
     // This command reports operation outcomes through the existing
     // captured-context event. Ok means handled, never Loaded.
     owner

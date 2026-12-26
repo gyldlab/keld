@@ -1596,7 +1596,7 @@ pub fn make_graph_leaf_from_retained_root(
 ///
 /// # Errors
 /// Refuses wrong graph digest, root, boot entry, selected source or preload pin.
-pub fn read_bound_graph_leaf_from_retained_root(
+pub(crate) fn read_bound_graph_leaf_from_retained_root(
     root_path: &Path,
     root_fd: &File,
     expected_graph_sha256: [u8; 32],
@@ -1628,11 +1628,6 @@ pub struct VerifiedResourceAsset {
     pub path: PathBuf,
     pub size: u64,
     pub sha256: [u8; 32],
-}
-
-enum InstalledPreloadMember {
-    Transport,
-    Runtime,
 }
 
 /// One canonical graph recheck supplies source custody and verified assets.
@@ -1833,17 +1828,6 @@ impl AdmittedStageGraph {
         Ok(value)
     }
 
-    /// Select the canonical installed transport from this admitted graph.
-    /// Guardian rechecks the complete graph before each generation; this
-    /// bounded final read also checks the exact preload leaf without resolving
-    /// an application alias or copying a second transport sidecar.
-    ///
-    /// # Errors
-    /// Refuses a missing, replaced or changed canonical transport member.
-    pub fn installed_transport_preload(&self) -> Result<PathBuf, HostAppError> {
-        self.installed_preload_member(&InstalledPreloadMember::Transport)
-    }
-
     /// Select the fixed SDK runtime-facts wrapper from this admitted graph.
     /// The produced API wrapper awaits its own initialization exchange through
     /// the same installed KIPC transport; no application alias selects it.
@@ -1852,38 +1836,24 @@ impl AdmittedStageGraph {
     /// # Errors
     /// Refuses an absent, replaced or changed canonical SDK preload member.
     pub fn installed_runtime_preload(&self) -> Result<PathBuf, HostAppError> {
-        self.installed_preload_member(&InstalledPreloadMember::Runtime)
-    }
-
-    fn installed_preload_member(
-        &self,
-        selected: &InstalledPreloadMember,
-    ) -> Result<PathBuf, HostAppError> {
-        let (member, phase, description) = match selected {
-            InstalledPreloadMember::Transport => (
-                "node_modules/@keld/kipc/transport.js",
-                "transport preload",
-                "canonical installed transport",
-            ),
-            InstalledPreloadMember::Runtime => (
-                "node_modules/@keld/api/runtime-preload.js",
-                "runtime preload",
-                "canonical installed runtime preload",
-            ),
-        };
+        const MEMBER: &str = "node_modules/@keld/api/runtime-preload.js";
+        const PHASE: &str = "runtime preload";
         let row = self
             .graph
             .files
             .iter()
-            .find(|row| row.path == member)
-            .ok_or_else(|| graph_error(phase, format!("{description} is absent")))?;
+            .find(|row| row.path == MEMBER)
+            .ok_or_else(|| graph_error(PHASE, "canonical installed runtime preload is absent"))?;
         root_identity(&self.root, &self.retained_root)?;
-        let file = open_relative_file(&self.retained_root, Path::new(member), phase)?;
+        let file = open_relative_file(&self.retained_root, Path::new(MEMBER), PHASE)?;
         let (digest, size) = read_hash_bounded(file, row.size)?;
         if size != row.size || digest != parse_sha(&row.sha256)? {
-            return Err(graph_error(phase, format!("{description} changed")));
+            return Err(graph_error(
+                PHASE,
+                "canonical installed runtime preload changed",
+            ));
         }
-        Ok(self.root.join(member))
+        Ok(self.root.join(MEMBER))
     }
 
     /// Select native resource custody after one complete graph recheck, using

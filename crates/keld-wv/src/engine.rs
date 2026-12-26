@@ -145,26 +145,19 @@ impl OriginalEntryQuery {
     /// Accept the bounded original query without interpreting or decoding it.
     ///
     /// # Errors
-    /// Rejects overlong, fragment-bearing and control-character input.
-    pub fn new(query: &str) -> Result<Self, &'static str> {
-        Self::validate(query)?;
+    /// [`NativeNavigationRefusal::InvalidQuery`] for overlong,
+    /// fragment-bearing or control-character input.
+    pub fn new(query: &str) -> Result<Self, NativeNavigationRefusal> {
+        if query.len() > 2048 || query.chars().any(|c| c == '#' || c.is_control()) {
+            return Err(NativeNavigationRefusal::InvalidQuery);
+        }
         Ok(Self { text: query.into() })
     }
 
-    fn validate(query: &str) -> Result<(), &'static str> {
-        if query.len() > 2048 || query.chars().any(|c| c == '#' || c.is_control()) {
-            return Err("invalid original source query");
-        }
-        Ok(())
-    }
-
-    /// Borrow the exact originally admitted query without allocation/truncation.
-    ///
-    /// # Errors
-    /// Refuses internally invalid bounded storage; no partial query is returned.
-    pub fn as_str(&self) -> Result<&str, &'static str> {
-        Self::validate(&self.text)?;
-        Ok(&self.text)
+    /// Borrow the exact admitted query; [`Self::new`] is its only constructor.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.text
     }
 }
 
@@ -179,8 +172,7 @@ mod original_entry_query_tests {
         let query = OriginalEntryQuery::new("appLang=é").expect("valid UTF8");
         let owned = query.clone();
         drop(query);
-        assert_eq!(owned.as_str(), Ok("appLang=é"));
-        assert!(OriginalEntryQuery { text: "#".into() }.as_str().is_err());
+        assert_eq!(owned.as_str(), "appLang=é");
     }
 
     #[test]
@@ -188,17 +180,22 @@ mod original_entry_query_tests {
         let max = "x".repeat(2048);
         assert_eq!(
             OriginalEntryQuery::new(&max).unwrap().as_str(),
-            Ok(max.as_str())
+            max.as_str()
         );
         assert!(OriginalEntryQuery::new(&(max + "x")).is_err());
         for denied in ["#", "key=bad\u{0000}value", "line\nfeed"] {
-            assert!(OriginalEntryQuery::new(denied).is_err(), "{denied:?}");
+            let refusal = OriginalEntryQuery::new(denied).expect_err(denied);
+            assert!(
+                refusal
+                    .to_string()
+                    .starts_with("KELD-WV-005: query is malformed")
+            );
         }
         assert_eq!(
             OriginalEntryQuery::new("appLang=fr&queryObj=%257b")
                 .unwrap()
                 .as_str(),
-            Ok("appLang=fr&queryObj=%257b")
+            "appLang=fr&queryObj=%257b"
         );
     }
 }
