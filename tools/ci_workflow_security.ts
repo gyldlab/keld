@@ -986,7 +986,7 @@ const rustToolchainInstallerJobs = new Set([
 ]);
 
 // The required-result command consumes these bindings in the documented
-// 35-argument order. Keep the environment and complete shell script bound to
+// 36-argument order. Keep the environment and complete shell script bound to
 // one reviewed contract: injected BASH_ENV/PATH or a prepended exit 0 must fail.
 const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_RESULT_CHANGES: "${{ needs.changes.result }}",
@@ -1028,6 +1028,7 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_ROUTE_MEDIA:
     "${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}",
   KELD_RESULT_ROUTER_CONTRACTS: "${{ needs['router-contracts'].result }}",
+  KELD_ROUTE_RUSTFMT: "${{ needs.changes.outputs.rustfmt }}",
 };
 
 const reviewedRequiredResultNames = Object.keys(reviewedRequiredResultBindings);
@@ -1438,6 +1439,7 @@ export function checkWorkflowSecurity(source: string): void {
     "test_focus",
     "test_proofs",
     "rust",
+    "rustfmt",
     "docs",
     "mermaid",
     "hygiene",
@@ -1951,7 +1953,7 @@ export function checkWorkflowSecurity(source: string): void {
   if (!fmt) fail("rustfmt job must exist.");
   const fmtJob = mapping(jobs.fmt, "jobs.fmt");
   if (
-    fmtJob.if !== "needs.changes.outputs.rust == 'true'" ||
+    fmtJob.if !== "needs.changes.outputs.rustfmt == 'true'" ||
     Object.hasOwn(fmtJob, "continue-on-error")
   ) {
     fail(
