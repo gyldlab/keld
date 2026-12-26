@@ -367,3 +367,55 @@ fn a_recorded_consumer_result_survives_later_retirement() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_page_refusal_that_the_link_cannot_carry_still_settles_its_event() -> TestResult {
+    let mut fixture = SendFixture::new()?;
+    let valid = ("KELD-COMPAT-103", "listener threw");
+    let replaced = (
+        "KELD-COMPAT-103",
+        "the page refused this event without a valid reason",
+    );
+    let long = "x".repeat(513);
+    for (correlation, (code, message), expected) in [
+        (41, valid, valid),
+        (42, ("KELD-COMPAT-103", long.as_str()), replaced),
+        (43, ("not a code", "listener threw"), replaced),
+    ] {
+        deliver(&fixture, correlation, "rendererReq")?;
+        assert!(matches!(
+            fixture.outcomes.try_recv()?,
+            RendererBridgeOutcome::Event { request, .. } if request == correlation
+        ));
+        for operation in [
+            RendererBridgeOperation::Consumed {
+                disposition: keld_wv::wv_link::WvConsumerDisposition::Refused {
+                    code: code.to_owned(),
+                    message: message.to_owned(),
+                },
+            },
+            RendererBridgeOperation::EventQuiesced { completed: true },
+        ] {
+            let role = RendererRoleWitness::new(Arc::clone(&fixture.caller.reader_stop));
+            let receipt = fixture.native.request(correlation, operation, role)?;
+            fixture.handle.dispatch_renderer_request(receipt)?;
+        }
+        let (_, payload) = read_frame(&mut fixture.peer)?;
+        assert_eq!(
+            decode_response(&payload)?,
+            CompatControlResponse::Deliver {
+                disposition: TerminalDisposition::Refused {
+                    error: keld_ipc::CallError {
+                        code: expected.0.to_owned(),
+                        message: expected.1.to_owned(),
+                    }
+                }
+            }
+        );
+        assert!(matches!(
+            fixture.outcomes.try_recv()?,
+            RendererBridgeOutcome::EventReleased { request, .. } if request == correlation
+        ));
+    }
+    Ok(())
+}

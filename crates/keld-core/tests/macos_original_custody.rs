@@ -1,21 +1,63 @@
-//! Dedicated debug child for bounded real-WK original-preload fixture cases.
+//! The original-preload cases on a real `WKWebView`.
+//!
+//! `AppKit` needs the main thread, which libtest never gives a test. So this
+//! binary has no harness: it answers nextest's listing itself, runs the one case
+//! it is asked for on its main thread, and otherwise runs each case in a child.
 
-#[cfg(all(target_os = "macos", feature = "profile-test-hooks"))]
+#[cfg(target_os = "macos")]
+const CASES: [&str; 13] = [
+    "preload-origin",
+    "preload-preflight-facts",
+    "preload-postbind-burst",
+    "preload-send-backpressure",
+    "preload-event-retired",
+    "preload-event-page-killed",
+    "preload-event-page-stuck",
+    "preload-page-stuck",
+    "preload-call-flood",
+    "preload-call-flood-loading",
+    "preload-resource-budget",
+    "preload-held-quit",
+    "preload-held-destroy",
+];
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}
+
+#[cfg(target_os = "macos")]
 fn main() {
-    if let Err(error) = run() {
-        eprintln!("native custody fixture: {error}");
-        std::process::exit(1);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let flag = |name: &str| args.iter().any(|arg| arg == name);
+    if flag("--ignored") {
+        return;
+    }
+    if flag("--list") {
+        for case in CASES {
+            println!("{case}: test");
+        }
+        return;
+    }
+    let named = args.iter().find(|arg| !arg.starts_with("--"));
+    let chosen = |case: &&str| {
+        named
+            .is_none_or(|name| *name == *case || (!flag("--exact") && case.contains(name.as_str())))
+    };
+    let cases: Vec<&str> = CASES.into_iter().filter(chosen).collect();
+    if let ([case], true) = (cases.as_slice(), flag("--exact")) {
+        run(case).unwrap_or_else(|error| panic!("{case}: {error}"));
+        return;
+    }
+    for case in cases {
+        let status = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args([case, "--exact"])
+            .status()
+            .expect("run one case");
+        assert!(status.success(), "{case}: {status}");
     }
 }
 
-#[cfg(not(all(target_os = "macos", feature = "profile-test-hooks")))]
-fn main() {
-    eprintln!("requires macOS and debug profile-test-hooks; no native proof performed");
-    std::process::exit(2);
-}
-
-#[cfg(all(target_os = "macos", feature = "profile-test-hooks"))]
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+#[cfg(target_os = "macos")]
+fn run(case: &str) -> Result<(), Box<dyn std::error::Error>> {
     use keld_wv::wkwebview::{VerifiedWebAsset, run_s1_resource_fixture_child};
     use sha2::{Digest as _, Sha256};
     use std::fs::{self, File};
@@ -41,30 +83,6 @@ image.src = "missing.png";
 "#;
     const POLICY: &[u8] =
         br#"{"profile":"legacy","windows":{"fixture":{"web":{"csp":"original-editor-offline"}}}}"#;
-    let args: Vec<_> = std::env::args_os().collect();
-    if !(2..=3).contains(&args.len()) {
-        return Err("expected one new absolute fixture directory and optional fixed case".into());
-    }
-    let case = if args.len() == 2 {
-        "preload-held-quit"
-    } else {
-        args[2].to_str().ok_or("fixture case is not UTF-8")?
-    };
-    if !matches!(
-        case,
-        "preload-held-quit"
-            | "preload-origin"
-            | "preload-preflight-facts"
-            | "preload-postbind-burst"
-            | "preload-send-backpressure"
-            | "preload-event-retired"
-            | "preload-event-page-killed"
-            | "preload-call-flood"
-            | "preload-call-flood-loading"
-            | "preload-resource-budget"
-    ) {
-        return Err("unsupported original preload native fixture case".into());
-    }
     // Too large for the budget that the case leaves free while it holds the rest.
     let large_page = [HTML, " ".repeat(128 * 1024).as_bytes()].concat();
     let files: &[(&str, &[u8])] = if case == "preload-call-flood-loading" {
@@ -74,11 +92,8 @@ image.src = "missing.png";
     } else {
         &[("index.html", HTML)]
     };
-    let root = PathBuf::from(&args[1]);
-    if !root.is_absolute() {
-        return Err("fixture directory must be absolute".into());
-    }
-    fs::create_dir(&root)?;
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
     let webapp = root.join("webapp");
     fs::create_dir(&webapp)?;
     let mut assets = Vec::new();

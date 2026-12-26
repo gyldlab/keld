@@ -115,6 +115,8 @@ pub fn run_s1_resource_fixture_child(
             | "preload-send-backpressure"
             | "preload-event-retired"
             | "preload-event-page-killed"
+            | "preload-event-page-stuck"
+            | "preload-page-stuck"
             | "preload-call-flood"
             | "preload-call-flood-loading"
             | "preload-resource-budget"
@@ -147,6 +149,8 @@ pub fn run_s1_resource_fixture_child(
             | "preload-send-backpressure"
             | "preload-event-retired"
             | "preload-event-page-killed"
+            | "preload-event-page-stuck"
+            | "preload-page-stuck"
             | "preload-call-flood"
             | "preload-call-flood-loading"
             | "preload-resource-budget"
@@ -327,6 +331,7 @@ impl<'a> SourceFixture<'a> {
                     .and_then(|view| view.resource.as_ref())
                 {
                     resource.handler.deliver(completion);
+                    resource.handler.dispatch_waiting_read();
                 }
             }
             Event::UserEvent(WkUserEvent::S1FixtureSnapshot { view, stamp, raw }) => {

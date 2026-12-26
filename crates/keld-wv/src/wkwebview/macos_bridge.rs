@@ -1173,6 +1173,7 @@ impl MacRendererBridge {
             pending_event: None,
             evaluations: 0,
             retiring_at: None,
+            page_ended: false,
             control_fault: false,
             revoked_by_bound: None,
             last_message: 0,
@@ -1515,34 +1516,58 @@ impl MacRendererBridge {
         Ok(())
     }
     pub(super) fn retirement_deadline(&self) -> Option<std::time::Instant> {
-        self.app
-            .as_ref()?
-            .borrow()
-            .retiring_at?
-            .checked_add(std::time::Duration::from_secs(5))
+        let state = self.app.as_ref()?.borrow();
+        state.retiring_at?.checked_add(state.retirement_bound())
     }
     pub(super) fn retirement_requested(&self) -> bool {
         self.app
             .as_ref()
             .is_some_and(|app| app.borrow().retiring_at.is_some())
     }
-    pub(super) fn try_finish_retirement(&self) -> Result<bool, WvError> {
+    /// End this document for a closing view. A page whose script never returns
+    /// keeps running after `WebKit` closes its view, so one trivial evaluation
+    /// asks a page with nothing in flight whether it still answers.
+    pub(super) fn retire(&self, webview: &WKWebView) {
+        let asks = self.app.as_ref().filter(|app| {
+            let state = app.borrow();
+            state.retiring_at.is_none() && state.evaluations == 0
+        });
+        self.destroy();
+        if let Some((app, world)) = asks.zip(self.app_world.as_ref()) {
+            let app = std::rc::Rc::clone(app);
+            evaluate_owned(webview, world, "0", app, EvaluationPurpose::Control);
+        }
+    }
+    /// A script that never returns would hold this document for ever. After a
+    /// short wait, end the page's process: `WebKit` then completes every
+    /// evaluation with an error, and only that proves the view may be released.
+    pub(super) fn try_finish_retirement(&self, webview: &WKWebView) -> Result<bool, WvError> {
         let Some(app) = &self.app else {
             return Ok(true);
         };
-        let mut state = app.borrow_mut();
-        state.flush_controls();
-        if state.evaluations_drained() {
-            return Ok(true);
-        }
-        if state.control_fault
-            || state
+        let end_page = {
+            let mut state = app.borrow_mut();
+            state.flush_controls();
+            if state.evaluations_drained() {
+                return Ok(true);
+            }
+            let overdue = state
                 .retiring_at
-                .is_some_and(|started| started.elapsed() >= std::time::Duration::from_secs(5))
-        {
-            return Err(bridge_error(
-                "original preload evaluation/control quiescence unproved; retain native view and image custody",
-            ));
+                .is_some_and(|started| started.elapsed() >= state.retirement_bound());
+            if state.control_fault || (overdue && state.page_ended) {
+                return Err(bridge_error(
+                    "original preload evaluation/control quiescence unproved; retain native view and image custody",
+                ));
+            }
+            if overdue {
+                state.page_ended = true;
+                state.retiring_at = Some(std::time::Instant::now());
+            }
+            overdue
+        };
+        if end_page {
+            // WebKit may complete the evaluations before this returns.
+            end_page_process(webview);
         }
         Ok(false)
     }
@@ -2679,7 +2704,9 @@ struct AppNativeState {
     pending_send: Option<PendingAppSend>,
     pending_event: Option<PendingAppEvent>,
     evaluations: usize,
+    /// Start of the current retirement step; `page_ended` tells which one.
     retiring_at: Option<std::time::Instant>,
+    page_ended: bool,
     control_fault: bool,
     /// Revoked at the evaluation bound; its navigation owner has yet to say so.
     revoked_by_bound: Option<super::macos_document::NativeCommittedStamp>,
@@ -4254,6 +4281,10 @@ impl AppNativeState {
             },
         );
     }
+    /// How long the current retirement step may take.
+    const fn retirement_bound(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(if self.page_ended { 5 } else { 1 })
+    }
     fn evaluations_drained(&self) -> bool {
         let controls = self
             .pending_event
@@ -4480,6 +4511,24 @@ fn complete_evaluation(app: &SharedAppState, receipt: NativeEvaluationReceipt) {
     };
     state.evaluations = remaining;
     settle_evaluation(&mut state, receipt);
+}
+
+/// End the process that runs this view's page. `WebKit` has no public call for
+/// this. A system without the selector keeps the caller's failure deadline.
+/// <https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/API/Cocoa/WKWebViewPrivate.h>
+fn end_page_process(webview: &WKWebView) {
+    use objc2::runtime::NSObjectProtocol as _;
+    let selector = objc2::sel!(_killWebContentProcessAndResetState);
+    if webview.respondsToSelector(selector) {
+        eprintln!(
+            "KELD-WV-011: a closing page did not finish its script; its web process ends now"
+        );
+        // SAFETY: live WKWebView on the AppKit thread that answers this selector,
+        // which takes no argument and returns nothing.
+        unsafe {
+            let () = objc2::msg_send![webview, _killWebContentProcessAndResetState];
+        }
+    }
 }
 
 fn settle_evaluation(state: &mut AppNativeState, receipt: NativeEvaluationReceipt) {

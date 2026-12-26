@@ -121,7 +121,8 @@ impl fmt::Display for MacosPackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}: macOS local packaging failed during {}: {}",
+            "{}: macOS local packaging failed during {}: {}. \
+             Correct this, then run `keld build` again.",
             self.code(),
             self.phase,
             self.detail

@@ -226,13 +226,7 @@ function onWindowFact(fact: WindowEvent): void {
       listener(fact);
     } catch (error) {
       // One application's event callback cannot stop later Host facts.
-      // Even console.error can be replaced by app code: its failure cannot
-      // escape the authenticated WorkerLink drain and kill the Bun role.
-      try {
-        console.error("KELD window listener error:", error);
-      } catch {
-        // Diagnostic delivery has no Host authority or lifecycle effect.
-      }
+      reportListenerError("KELD window listener error:", error);
     }
   }
 }
@@ -319,9 +313,19 @@ function dispatchObservedLifecycle(
     if (current && !current()) return;
     try {
       observed.listener();
-    } catch {
+    } catch (error) {
       // Host events share the app-link read loop; isolate user callbacks.
+      reportListenerError("KELD application listener error:", error);
     }
+  }
+}
+/** Even console.error can be replaced by app code: its failure cannot escape
+ * the authenticated WorkerLink drain and kill the Bun role. */
+function reportListenerError(message: string, error: unknown): void {
+  try {
+    console.error(message, error);
+  } catch {
+    // Diagnostic delivery has no Host authority or lifecycle effect.
   }
 }
 function onLastWindowClosed(): void {

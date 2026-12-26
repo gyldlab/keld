@@ -4,13 +4,24 @@ use super::{
     PreloadFixture, RendererBridgeOperation, RendererBridgeOutcome, WebviewId, WvError, failure,
     load,
 };
+use crate::engine::AppWindowCommand;
 use crate::wv_link::WvDispatchCertainty;
 use serde_json::json;
+use std::sync::Arc;
 use wry::WebViewExtMacOS;
 
 const LOST: u32 = 1;
 const LATE: u32 = 2;
 const NEXT: u32 = 3;
+
+fn process_lives(pid: i32) -> Result<bool, WvError> {
+    std::process::Command::new("/bin/ps")
+        .args(["-p", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .map_err(|error| failure(error.to_string()))
+}
 
 impl PreloadFixture<'_> {
     pub(super) fn advance_event_retired(
@@ -69,26 +80,107 @@ impl PreloadFixture<'_> {
     }
 
     /// `WebKit` fails the evaluation before it reports that the page's process
-    /// died. The runner must end that process while this page is spinning.
+    /// died. That process ends here while this page is spinning.
     pub(super) fn advance_event_page_killed(&mut self, id: WebviewId) -> Result<(), WvError> {
         if self.progress.stage == 0
             && self.navigation.finished
             && self.platform.bridge(id)?.fixture_ready()
         {
-            self.platform
-                .view(id)?
-                .webview
-                .evaluate_script("for(;;);")
+            self.stick_page(id)?;
+            let killed = std::process::Command::new("/bin/kill")
+                .args(["-KILL", &self.stuck_process.to_string()])
+                .status()
                 .map_err(|error| failure(error.to_string()))?;
-            self.navigation.old_lease.clone_from(&self.navigation.lease);
-            self.delivery.id = LOST;
-            self.start_event(id, LOST, "fixture-old", vec![6, 0, 0])?;
-            self.progress.stage = 2;
-            eprintln!("KELD preload fixture: end this page's web process now");
+            if !killed.success() {
+                return Err(failure("the page's own process was not found"));
+            }
         } else if self.progress.stage == 3 {
             self.ending.report = Some(json!({ "lost_event_receipt": "outcome-unknown" }));
             self.ending.terminal = true;
         }
+        Ok(())
+    }
+
+    /// Closing the window of a page that never returns from its script ends
+    /// that window and its web process only. An event the page still held gets
+    /// its one receipt, and another window still gets its own events.
+    pub(super) fn advance_event_page_stuck(
+        &mut self,
+        native: &super::NativeBuild<'_>,
+        id: WebviewId,
+    ) -> Result<(), WvError> {
+        if (2..4).contains(&self.progress.stage) {
+            super::managed_windows::finish_pending_releases(
+                &mut self.platform.views,
+                &mut self.platform.bridges,
+                &self.events,
+            )?;
+        }
+        match self.progress.stage {
+            0 if self.navigation.finished && self.platform.bridge(id)?.fixture_ready() => {
+                self.stick_page(id)?;
+                self.platform.command(
+                    native,
+                    &self.events,
+                    AppWindowCommand::DestroyWindow { view: id },
+                )?;
+                if self.platform.views.is_empty() {
+                    return Err(failure("the window closed without waiting for its page"));
+                }
+            }
+            stage @ (2 | 3)
+                if self.platform.views.is_empty()
+                    && (stage == 3) == (self.case == "preload-event-page-stuck")
+                    && !process_lives(self.stuck_process)? =>
+            {
+                self.navigation = super::NavigationObservation::default();
+                self.platform.command(
+                    native,
+                    &self.events,
+                    AppWindowCommand::CreateWindow {
+                        build: 2,
+                        width: 640,
+                        height: 480,
+                        x: None,
+                        y: None,
+                        original_source: Some(Arc::clone(self.source)),
+                        preload_image: self.image.take(),
+                    },
+                )?;
+                self.progress.stage = 4;
+            }
+            4 if self.navigation.finished && self.platform.bridge(id)?.fixture_ready() => {
+                self.delivery.id = NEXT;
+                self.start_event(id, NEXT, "fixture-old", vec![6, 0, 0])?;
+                self.progress.stage = 5;
+            }
+            5 if self.delivery.consumed && self.delivery.quiesced => {
+                self.ending.report = Some(json!({
+                    "stuck_process_ended": true,
+                    "next_window_event": self.delivery.disposition,
+                }));
+                self.ending.terminal = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn stick_page(&mut self, id: WebviewId) -> Result<(), WvError> {
+        let page = &self.platform.view(id)?.webview;
+        // SAFETY: this live WKWebView answers with its own process id.
+        self.stuck_process = unsafe { objc2::msg_send![&*page.webview(), _webProcessIdentifier] };
+        // Wry's own evaluation; the bridge under test does not know of it.
+        page.evaluate_script("for(;;);")
+            .map_err(|error| failure(error.to_string()))?;
+        if self.case == "preload-page-stuck" {
+            self.progress.stage = 2;
+            return Ok(());
+        }
+        self.navigation.old_lease.clone_from(&self.navigation.lease);
+        self.delivery.id = LOST;
+        self.start_event(id, LOST, "fixture-old", vec![6, 0, 0])?;
+        self.progress.stage = 2;
         Ok(())
     }
 

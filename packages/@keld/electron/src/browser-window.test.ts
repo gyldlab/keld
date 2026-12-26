@@ -275,6 +275,28 @@ describe("options that Keld does not apply", () => {
     ]);
   });
 
+  test("naming them never reads a value twice or fails the constructor", () => {
+    let reads = 0;
+    const options = {
+      frame: undefined,
+      get webPreferences() {
+        reads += 1;
+        if (reads > 1) throw new Error("second read");
+        return { partition: undefined };
+      },
+    };
+    expect(warnings(options)).toEqual([]);
+    expect(reads).toBe(1);
+    const trap = () => {
+      throw new Error("trap");
+    };
+    expect(
+      warnings(
+        new Proxy({}, { ownKeys: trap, getOwnPropertyDescriptor: trap }),
+      ),
+    ).toEqual([]);
+  });
+
   test("options that Keld honours give no warning", () => {
     expect(
       warnings({

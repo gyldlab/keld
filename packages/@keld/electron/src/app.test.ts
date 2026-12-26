@@ -109,7 +109,7 @@ describe("Electron ready event over the shared lifecycle owner", () => {
       },
     });
     const { stdout, stderr, code } = await waitChildOrKill(child, 4_000);
-    expect(stderr).toBe("");
+    expect(stderr).toContain("KELD application listener error:");
     expect(code).toBe(0);
     expect(stdout).toContain("KEL142_READY_LISTENER_ONLY");
     expect(stdout).toContain("KEL72_READY_SECOND");
@@ -188,7 +188,7 @@ describe("window-all-closed Electron default quit", () => {
       },
     });
     const { stdout, stderr, code } = await waitChildOrKill(child, 8_000);
-    expect(stderr).toBe("");
+    expect(stderr).toContain("KELD application listener error:");
     expect(code).toBe(0);
     expect(stdout).toContain("KEL72_DEFAULT_QUIT");
     expect(stdout).toContain("KEL72_WINDOW_ALL_CLOSED_SECOND");
@@ -228,7 +228,10 @@ describe("GH451 D2 local before-quit preflight", () => {
       });
       const { stdout, stderr, code } = await waitChildOrKill(child, 4_000);
       expect(code).toBe(0);
-      expect(stderr).toBe("");
+      // Only this scenario's listener throws.
+      if (scenario === "throw-retry")
+        expect(stderr).toContain("KELD application listener error:");
+      else expect(stderr).toBe("");
       expect(JSON.parse(stdout)).toMatchObject({ scenario, status: "PASS" });
     });
   }

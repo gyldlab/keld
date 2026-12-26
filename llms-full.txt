@@ -2341,7 +2341,9 @@ report. An uncaught exception after the application is ready is handled the same
 through `uncaughtException`. Divergence: Electron shows that exception in a dialog; Keld
 writes it to standard error. A failure in the entry module, or an uncaught exception
 before the application is ready, ends the process, so a broken start is not left
-running without a window.
+running without a window. Divergence: an exception thrown in an `app` or window event
+listener is written to standard error and the other listeners still run; it does not
+reach `uncaughtException`.
 
 `new BrowserWindow()` names the options it does not support in one warning. Those
 options have no effect.
