@@ -95,10 +95,10 @@ export class CompatSource implements MirrorSource<CompatFact> {
         "compat Host fact has no matching committed WindowRef",
       );
     if (event.navigation < document.generation) return;
-    if (
-      event.navigation !== document.generation ||
-      (event.variant === "RendererMessage" && event.url !== document.native_url)
-    )
+    // The generation names the document. `url` is where the page is now: its own
+    // history calls may have changed the fragment or query since the commit, and
+    // the Host has already qualified it against this document's selected source.
+    if (event.navigation !== document.generation)
       throw linkError(
         "KELD-IPC-005",
         "compat Host fact differs from native committed document",
