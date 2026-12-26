@@ -761,6 +761,8 @@ impl WkWebViewEngine {
         let mut terminal_requested = false;
         let mut closing = Vec::new();
         let mut main_owner_failure = None;
+        // Core has at most one native event outstanding, so one slot suffices.
+        let mut undelivered_event: Option<RendererBridgeRequest> = None;
         let mut resource_unproved = false;
         let mut host_init_emitted = false;
         let profile = &self.profile;
@@ -965,19 +967,22 @@ impl WkWebViewEngine {
                         // Untargeted capacity notices have their own service
                         // branch above. Preserve end-of-turn retirement checks
                         // even if a future outcome has no specific view.
-                        let delivered = outcome.webview().and_then(|id| {
-                            renderer_bridges
-                                .get(&id.0)
-                                .zip(views.get(&id.0))
-                                .map(|(bridge, view)| {
-                                    let native = view.webview.webview();
-                                    bridge.deliver(&native, outcome)
-                                })
+                        let target = outcome.webview().and_then(|id| {
+                            renderer_bridges.get(&id.0).zip(views.get(&id.0))
                         });
-                        if delivered.is_some_and(|result| result.is_err()) {
-                            fatal_in_loop.store(true, Ordering::Release);
-                            terminal_requested = true;
-                            destroy_renderer_bridges(&mut renderer_bridges);
+                        let receipt = match target {
+                            Some((bridge, view)) => bridge.deliver(&view.webview.webview(), outcome),
+                            None => Ok(outcome.receipt_when_undelivered()),
+                        };
+                        match receipt {
+                            Ok(Some(receipt)) => undelivered_event = Some(receipt),
+                            Ok(None) => {}
+                            Err(error) => {
+                                main_owner_failure.get_or_insert(error);
+                                fatal_in_loop.store(true, Ordering::Release);
+                                terminal_requested = true;
+                                destroy_renderer_bridges(&mut renderer_bridges);
+                            }
                         }
                     }
                     Event::UserEvent(WkUserEvent::Resource(completion)) => {
@@ -1166,6 +1171,14 @@ impl WkWebViewEngine {
                     resource_unproved = true;
                     *control_flow = ControlFlow::Exit;
                     return;
+            }
+            for bridge in renderer_bridges.values() {
+                bridge.retire_lost_event();
+            }
+            if let Some((requests, _)) = renderer_endpoint.as_ref() {
+                // A full endpoint keeps the receipt here; Core's next dequeue
+                // wakes this loop. An ended endpoint has no charge left to free.
+                macos_bridge::offer_retained(requests, &mut undelivered_event);
             }
             // Real completion drives release; the original absolute deadline
             // supplies only a failure turn when the nudge/outcome is missing.

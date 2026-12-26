@@ -826,6 +826,7 @@ test("change router output bindings cannot forge native OS or selected test inve
     ["check_os", '["windows-latest"]'],
     ["rust_documentation_only", "true"],
     ["rust", "false"],
+    ["rustfmt", "false"],
     ["packages", "keld-wv"],
     ["codeql_rust", "false"],
     ["deny", "false"],
@@ -1052,6 +1053,9 @@ test("rustfmt Cargo command and changed-Rust routing preserve executable failure
   const skipped = fixture();
   skipped.jobs.fmt!.if = false;
   expect(() => check(skipped)).toThrow("rustfmt job must preserve");
+  const oldRoute = fixture();
+  oldRoute.jobs.fmt!.if = "needs.changes.outputs.rust == 'true'";
+  expect(() => check(oldRoute)).toThrow("rustfmt job must preserve");
   const hiddenCache = fixture();
   hiddenCache.jobs.fmt!.steps.splice(2, 0, {
     uses: "sWatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
@@ -1173,7 +1177,7 @@ test("required job must still run when an upstream required lane fails", () => {
   }
 });
 
-test("required evaluator runs exactly the reviewed 35-argument blocking script", () => {
+test("required evaluator runs exactly the reviewed 36-argument blocking script", () => {
   const original = String(
     step(fixture(), "required", "Verify required CI results").run,
   );

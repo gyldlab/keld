@@ -17,7 +17,7 @@ use keld_guard::verified_manifest::VerifiedManifest;
 use keld_guard::{Principal, RendererChannelQuery};
 use keld_ipc::compat_control::{
     self, CompatControlEvent, CompatControlRequest, CompatControlResponse, ConsumerDisposition,
-    TerminalDisposition,
+    DispatchCertainty, TerminalDisposition,
 };
 use keld_ipc::frame::{CorrelationId, FrameKind};
 use keld_ipc::guard_dispatch::{dispatch_privileged_query, preflight_privileged_query};
@@ -28,7 +28,7 @@ use keld_wv::wkwebview::{
     MacNativeDocumentLease, RendererBridgeOperation, RendererBridgeOutcome, RendererBridgeRequest,
     RendererRoleWitness,
 };
-use keld_wv::wv_link::{WvConsumerDisposition, WvTerminalDisposition};
+use keld_wv::wv_link::{WvConsumerDisposition, WvDispatchCertainty, WvTerminalDisposition};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -86,7 +86,7 @@ struct Charge {
     // Opaque native authority is retained, never recreated from the numeric key.
     document: Option<MacNativeDocumentLease>,
     pending_reply: Option<CorrelationId>,
-    terminal: Option<ConsumerDisposition>,
+    terminal: Option<TerminalDisposition>,
 }
 impl Charge {
     fn owned_by(&self, caller: &PrimaryCallerContext) -> bool {
@@ -468,10 +468,9 @@ impl CompatSession {
         let Some(disposition) = charge.terminal.clone() else {
             return Ok(());
         };
-        let payload = compat_control::encode_response(&CompatControlResponse::Deliver {
-            disposition: terminal(disposition),
-        })
-        .map_err(|source| app_ipc("compat response", &source))?;
+        let payload =
+            compat_control::encode_response(&CompatControlResponse::Deliver { disposition })
+                .map_err(|source| app_ipc("compat response", &source))?;
         match write_response_frame(active, correlation, &payload) {
             Ok(()) => {
                 charge.pending_reply = None;
@@ -516,6 +515,22 @@ fn key(request: &RendererBridgeRequest) -> Option<NativeRouteKey> {
 fn exact_document(document: &MacNativeDocumentLease, key: NativeRouteKey) -> bool {
     document.stamp().view().0 == key.webview
         && document.stamp().observed_generation() == key.navigation
+}
+/// A receipt proves its document with the native lease. Only an event that never
+/// reached a document has none; its exact key, matched by the caller, names it.
+fn names_charged_document(request: &RendererBridgeRequest, charge: &Charge) -> bool {
+    match request.document_lease() {
+        Some(lease) => charge
+            .document
+            .as_ref()
+            .is_some_and(|held| held.stamp() == lease.stamp()),
+        None => matches!(
+            request.operation(),
+            RendererBridgeOperation::EventRetired {
+                certainty: WvDispatchCertainty::NotDispatched,
+            }
+        ),
+    }
 }
 fn refused_stale_send(
     request: &RendererBridgeRequest,
@@ -621,7 +636,7 @@ fn write_retirement_response(
 ) -> Result<(), HostAppError> {
     let payload = compat_control::encode_response(&CompatControlResponse::Deliver {
         disposition: TerminalDisposition::RouteRetired {
-            certainty: compat_control::DispatchCertainty::OutcomeUnknown,
+            certainty: DispatchCertainty::OutcomeUnknown,
         },
     })
     .map_err(|source| app_ipc("compat retirement response", &source))?;
@@ -1089,7 +1104,8 @@ impl PrimaryRouterHandle {
                     state.ledger.preflight.as_ref().map(|p| p.caller.clone())
                 }
                 RendererBridgeOperation::Consumed { .. }
-                | RendererBridgeOperation::EventQuiesced { .. } => state.ledger.data
+                | RendererBridgeOperation::EventQuiesced { .. }
+                | RendererBridgeOperation::EventRetired { .. } => state.ledger.data
                     [Direction::MainToRenderer.index()]
                 .as_ref()
                 .map(|c| c.owner.clone()),
@@ -1133,7 +1149,7 @@ impl PrimaryRouterHandle {
                         navigation: request.navigation(),
                         request: request.request(),
                         disposition: WvTerminalDisposition::RouteRetired {
-                            certainty: keld_wv::wv_link::WvDispatchCertainty::NotDispatched,
+                            certainty: WvDispatchCertainty::NotDispatched,
                         },
                     })?;
                 }
@@ -1147,6 +1163,7 @@ impl PrimaryRouterHandle {
             request.operation(),
             RendererBridgeOperation::Consumed { .. }
                 | RendererBridgeOperation::EventQuiesced { .. }
+                | RendererBridgeOperation::EventRetired { .. }
         ) {
             self.complete_native_event(compat, &caller, key, request)?;
             return Ok(NamedDispatch::Settled);
@@ -1440,7 +1457,7 @@ impl PrimaryRouterHandle {
                         navigation: request.navigation(),
                         request: request.request(),
                         disposition: WvTerminalDisposition::RouteRetired {
-                            certainty: keld_wv::wv_link::WvDispatchCertainty::NotDispatched,
+                            certainty: WvDispatchCertainty::NotDispatched,
                         },
                     })?;
                 }
@@ -1691,12 +1708,7 @@ impl PrimaryRouterHandle {
             };
             if charge.key != key
                 || !charge.owned_by(caller)
-                || !request.document_lease().is_some_and(|lease| {
-                    charge
-                        .document
-                        .as_ref()
-                        .is_some_and(|held| held.stamp() == lease.stamp())
-                })
+                || !names_charged_document(request, charge)
             {
                 return Ok(());
             }
@@ -1706,7 +1718,7 @@ impl PrimaryRouterHandle {
                         return Ok(());
                     }
                     charge.consumer_done = true;
-                    charge.terminal = Some(consumer(disposition));
+                    charge.terminal = Some(terminal(consumer(disposition)));
                 }
                 RendererBridgeOperation::EventQuiesced { completed } => {
                     if charge.native_done {
@@ -1722,6 +1734,24 @@ impl PrimaryRouterHandle {
                         ));
                     }
                     charge.native_done = true; // actual successful WK evaluation completion only
+                }
+                RendererBridgeOperation::EventRetired { certainty } => {
+                    // The native owner's last word: this document is gone, so
+                    // neither remaining receipt can follow.
+                    if !charge.consumer_done {
+                        charge.consumer_done = true;
+                        charge.terminal = Some(TerminalDisposition::RouteRetired {
+                            certainty: match certainty {
+                                WvDispatchCertainty::NotDispatched => {
+                                    DispatchCertainty::NotDispatched
+                                }
+                                WvDispatchCertainty::OutcomeUnknown => {
+                                    DispatchCertainty::OutcomeUnknown
+                                }
+                            },
+                        });
+                    }
+                    charge.native_done = true;
                 }
                 _ => return Ok(()),
             }
@@ -1902,7 +1932,7 @@ impl PrimaryRouterHandle {
                             navigation: u64::from(key.navigation),
                             request: key.message,
                             disposition: WvTerminalDisposition::RouteRetired {
-                                certainty: keld_wv::wv_link::WvDispatchCertainty::OutcomeUnknown,
+                                certainty: WvDispatchCertainty::OutcomeUnknown,
                             },
                         })?;
                     }

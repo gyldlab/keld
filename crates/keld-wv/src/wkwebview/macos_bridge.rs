@@ -27,8 +27,8 @@ use crate::WebviewId;
 use crate::error::WvError;
 use crate::wv_link::{AppPageCall, AppWvLinkEnvelope, decode_app_wv_link};
 use crate::wv_link::{
-    WvConsumerDisposition, WvLinkEnvelope, WvLinkMode, WvLinkRejectReason, decode_wv_link,
-    decode_wv_link_for_mode,
+    WvConsumerDisposition, WvDispatchCertainty, WvLinkEnvelope, WvLinkMode, WvLinkRejectReason,
+    decode_wv_link, decode_wv_link_for_mode,
 };
 
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -405,6 +405,12 @@ pub enum RendererBridgeOperation {
         /// True only when `WebKit` reported no evaluation error.
         completed: bool,
     },
+    /// The addressed document is gone. This is the only receipt still owed for
+    /// the event: no consumer result can follow, and no evaluation is running.
+    EventRetired {
+        /// Whether the document could already have seen the event.
+        certainty: WvDispatchCertainty,
+    },
     /// Core's own wake for its dispatcher: the DATA lane became free while a
     /// preflight waited for it. Never minted from a page or native callback.
     LaneReleased,
@@ -464,6 +470,29 @@ impl RendererBridgeRequest {
             channel: 0,
             payload: Vec::new(),
             operation: RendererBridgeOperation::LaneReleased,
+            document_lease: None,
+            native_facts: None,
+            role_witness: None,
+        }
+    }
+    /// Receipt for an event that never reached a document. The UI thread sends
+    /// it instead of evaluating, so it carries the stamp Core addressed and no
+    /// lease: there is no living native binding to name.
+    #[must_use]
+    pub(super) const fn event_not_dispatched(
+        webview: WebviewId,
+        navigation: u64,
+        request: u32,
+    ) -> Self {
+        Self {
+            webview,
+            navigation,
+            request,
+            channel: 0,
+            payload: Vec::new(),
+            operation: RendererBridgeOperation::EventRetired {
+                certainty: WvDispatchCertainty::NotDispatched,
+            },
             document_lease: None,
             native_facts: None,
             role_witness: None,
@@ -647,6 +676,25 @@ pub enum RendererBridgeOutcome {
 }
 
 impl RendererBridgeOutcome {
+    /// What Core is still owed when nothing can receive this outcome. Only an
+    /// event holds a Core charge until the native side answers.
+    #[must_use]
+    pub const fn receipt_when_undelivered(&self) -> Option<RendererBridgeRequest> {
+        match self {
+            Self::Event {
+                webview,
+                navigation,
+                request,
+                ..
+            } => Some(RendererBridgeRequest::event_not_dispatched(
+                *webview,
+                *navigation,
+                *request,
+            )),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub(super) const fn webview(&self) -> Option<WebviewId> {
         match self {
@@ -1440,6 +1488,12 @@ impl MacRendererBridge {
             app.borrow_mut().flush_controls();
         }
     }
+    /// A lease can be revoked without any script or capacity wake following it.
+    pub(super) fn retire_lost_event(&self) {
+        if let Some(app) = &self.app {
+            app.borrow_mut().retire_lost_event();
+        }
+    }
     pub(super) fn service_original_calls(&self, webview: &wry::WryWebView) -> Result<(), WvError> {
         if let Some(app) = &self.app {
             let world = self
@@ -1483,22 +1537,29 @@ impl MacRendererBridge {
         Ok(false)
     }
 
+    /// Returns the receipt the caller must hand to Core when the outcome's
+    /// document was replaced on the way here. That race is ordinary, so it is
+    /// not an error; an error means this bridge's own state is inconsistent.
     pub(super) fn deliver(
         &self,
         webview: &wry::WryWebView,
         outcome: RendererBridgeOutcome,
-    ) -> Result<(), WvError> {
+    ) -> Result<Option<RendererBridgeRequest>, WvError> {
         if matches!(outcome, RendererBridgeOutcome::ControlCapacity) {
-            return self.service_original_calls(webview);
+            self.service_original_calls(webview)?;
+            return Ok(None);
         }
         let Some(app) = &self.app else {
-            return self.deliver_numeric(webview, outcome);
+            self.deliver_numeric(webview, outcome)?;
+            return Ok(None);
         };
         let Some(world) = &self.app_world else {
             return Err(bridge_error("original bridge lacks app world"));
         };
         app.borrow_mut().flush_controls();
         let navigation = outcome.navigation();
+        let undelivered = outcome.receipt_when_undelivered();
+        let mut receipt = None;
         match outcome {
             RendererBridgeOutcome::Preflight {
                 request, accepted, ..
@@ -1508,10 +1569,18 @@ impl MacRendererBridge {
                 channel,
                 payload,
                 ..
-            } => Self::deliver_event(webview, world, app, navigation, request, &channel, &payload),
+            } => {
+                if !Self::deliver_event(
+                    webview, world, app, navigation, request, &channel, &payload,
+                )? {
+                    receipt = undelivered;
+                }
+                Ok(())
+            }
             other => self.deliver_app_other(webview, world, app, other),
         }?;
-        self.service_original_calls(webview)
+        self.service_original_calls(webview)?;
+        Ok(receipt)
     }
 
     fn deliver_preflight(
@@ -1558,6 +1627,7 @@ impl MacRendererBridge {
         Ok(())
     }
 
+    /// Returns false when the addressed document is no longer the living one.
     fn deliver_event(
         webview: &wry::WryWebView,
         world: &WKContentWorld,
@@ -1566,35 +1636,45 @@ impl MacRendererBridge {
         request: u32,
         channel: &str,
         payload: &[u8],
-    ) -> Result<(), WvError> {
+    ) -> Result<bool, WvError> {
         let mut state = app.borrow_mut();
-        if state.retiring_at.is_some()
-            || state.control_fault
+        if state.control_fault
             || state.pending_event.is_some()
             || request == 0
             || channel.len() > 256
             || payload.len() > crate::wv_link::MAX_COMPAT_PAYLOAD_LEN
-            || !state.registered
         {
             return Err(bridge_error(
                 "addressed event cannot enter bounded native delivery",
             ));
         }
-        let stamp = state
-            .current()
-            .filter(|stamp| u64::from(stamp.generation.get()) == navigation)
-            .ok_or_else(|| bridge_error("addressed event targets an old native document"))?;
         let lease = state
-            .document
-            .borrow()
-            .lease_for(stamp)
-            .map(super::MacNativeDocumentLease)
-            .ok_or_else(|| bridge_error("addressed event native lease revoked"))?;
+            .current()
+            .filter(|stamp| {
+                state.retiring_at.is_none() && u64::from(stamp.generation.get()) == navigation
+            })
+            .and_then(|stamp| state.document.borrow().lease_for(stamp))
+            .map(super::MacNativeDocumentLease);
+        let Some(lease) = lease else {
+            return Ok(false);
+        };
+        // Core routes only to a document whose registration it has accepted.
+        if !state.registered {
+            return Err(bridge_error("addressed event precedes its registration"));
+        }
         let token = state
             .app_credential
             .clone()
             .ok_or_else(|| bridge_error("addressed event has no current app binding"))?;
-        let json=serde_json::to_string(&serde_json::json!({"v":2,"kind":"event","document":token,"delivery":request,"channel":channel,"payload":BASE64.encode(payload)})).map_err(|_|bridge_error("addressed event serialization failed"))?;
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let addressed = if std::mem::take(&mut state.fixture.address_next_event_elsewhere) {
+            credential()?
+        } else {
+            token.clone()
+        };
+        #[cfg(not(all(feature = "profile-test-hooks", debug_assertions)))]
+        let addressed = &token;
+        let json=serde_json::to_string(&serde_json::json!({"v":2,"kind":"event","document":addressed,"delivery":request,"channel":channel,"payload":BASE64.encode(payload)})).map_err(|_|bridge_error("addressed event serialization failed"))?;
         state.pending_event = Some(PendingAppEvent {
             id: request,
             lease: lease.clone(),
@@ -1612,7 +1692,7 @@ impl MacRendererBridge {
             app.clone(),
             EvaluationPurpose::Event { id: request, lease },
         );
-        Ok(())
+        Ok(true)
     }
 
     fn deliver_app_other(
@@ -2379,7 +2459,7 @@ mod tests {
 
         let mut unsent = Some(request(2));
         for _ in 0..3 {
-            assert!(offer_send(&requests, &mut unsent));
+            assert!(offer_retained(&requests, &mut unsent));
             assert_eq!(
                 unsent.as_ref().map(RendererBridgeRequest::request),
                 Some(2),
@@ -2387,16 +2467,16 @@ mod tests {
             );
         }
         assert_eq!(endpoint.try_recv().expect("occupant").request(), 1);
-        assert!(offer_send(&requests, &mut unsent));
+        assert!(offer_retained(&requests, &mut unsent));
         assert!(unsent.is_none());
-        assert!(offer_send(&requests, &mut unsent));
+        assert!(offer_retained(&requests, &mut unsent));
         assert_eq!(endpoint.try_recv().expect("retained Send").request(), 2);
         assert!(endpoint.try_recv().is_err(), "handed over exactly once");
 
         drop(endpoint);
         let mut unsent = Some(request(3));
         assert!(
-            !offer_send(&requests, &mut unsent),
+            !offer_retained(&requests, &mut unsent),
             "a lost endpoint is terminal"
         );
         assert!(unsent.is_none());
@@ -3339,7 +3419,7 @@ fn send_compat_message(
     // A full endpoint is backpressure, never a refusal: Core has admitted this
     // call, so its one Send keeps the pending slot until the capacity wake.
     let mut unsent = Some(request);
-    if !offer_send(&state.requests, &mut unsent) {
+    if !offer_retained(&state.requests, &mut unsent) {
         // Core is gone and no request reached it. Return the private local
         // refusal on the same authenticated document, without taking a slot.
         return refuse(
@@ -3650,9 +3730,9 @@ struct PendingAppSend {
     /// Still ours only while the shared endpoint is full; `None` once handed over.
     unsent: Option<RendererBridgeRequest>,
 }
-/// Hand the retained Send to the endpoint at most once. A full endpoint returns
+/// Hand one retained record to the endpoint at most once. A full endpoint returns
 /// the same record to its slot. Returns false only when the endpoint is gone.
-fn offer_send(
+pub(super) fn offer_retained(
     requests: &SyncSender<RendererBridgeRequest>,
     unsent: &mut Option<RendererBridgeRequest>,
 ) -> bool {
@@ -4066,12 +4146,39 @@ impl AppNativeState {
             pending.admission = AppCallAdmission::Cancelled;
         }
     }
+    /// `WebKit` can finish an evaluation in the successor document, which ignores
+    /// an event that is not its own. Once the evaluation has ended and the lease
+    /// is gone, no consumer result can arrive, so one receipt settles the event.
+    fn retire_lost_event(&mut self) {
+        let Some(event) = self.pending_event.as_ref().filter(|event| {
+            !event.lease.is_current()
+                && event.quiesced.is_some()
+                && (event.disposition.is_none() || event.consumed_sent)
+                && !(event.consumed_sent && event.quiesced_sent)
+        }) else {
+            return;
+        };
+        let request = request_for_lease(
+            event.lease.clone(),
+            event.id,
+            RendererBridgeOperation::EventRetired {
+                certainty: WvDispatchCertainty::OutcomeUnknown,
+            },
+            Vec::new(),
+        );
+        if self.enqueue_control(request)
+            && let Some(event) = self.pending_event.as_mut()
+        {
+            event.consumed_sent = true;
+            event.quiesced_sent = true;
+        }
+    }
     fn flush_controls(&mut self) {
         self.reconcile_queued_originals();
         // Deliver even after document retirement: Core refuses the stale Send
         // and frees the exact preflight it still holds for this call.
         if let Some(send) = self.pending_send.as_mut()
-            && !offer_send(&self.requests, &mut send.unsent)
+            && !offer_retained(&self.requests, &mut send.unsent)
         {
             self.control_fault = true;
         }
@@ -4094,6 +4201,9 @@ impl AppNativeState {
         if let Some(event) = self.pending_event.as_ref()
             && !event.quiesced_sent
             && let Some(completed) = event.quiesced
+            // WebKit also reports failure when the document it ran in is gone.
+            // That is retirement, below, and not a fault in this bridge.
+            && (completed || event.lease.is_current())
         {
             let request = request_for_lease(
                 event.lease.clone(),
@@ -4107,6 +4217,7 @@ impl AppNativeState {
                 event.quiesced_sent = true;
             }
         }
+        self.retire_lost_event();
         if let Some(call) = self.active_call.as_ref()
             && call.function_finished
             && call.evaluation_finished
@@ -4167,9 +4278,10 @@ impl AppNativeState {
         }
     }
     fn evaluations_drained(&self) -> bool {
-        let controls = self.pending_event.as_ref().is_none_or(|event| {
-            event.quiesced_sent && (event.consumed_sent || !event.lease.is_current())
-        });
+        let controls = self
+            .pending_event
+            .as_ref()
+            .is_none_or(|event| event.quiesced_sent && event.consumed_sent);
         self.evaluations == 0
             && self.pending_call.is_none()
             && self.active_call.is_none()
@@ -4345,6 +4457,7 @@ fn evaluate_owned(
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 #[derive(Default)]
 struct PreloadFixtureState {
+    address_next_event_elsewhere: bool,
     send_terminals: u32,
     local_refusal_releases: u32,
     terminals_without_local_release: u32,
@@ -4572,6 +4685,11 @@ impl MacRendererBridge {
     pub(super) fn fixture_attempt_hook_fault(&self, mode: u8) {
         if let Some(app) = &self.app {
             app.borrow_mut().fixture.attempt_hook_fault = mode;
+        }
+    }
+    pub(super) fn fixture_address_next_event_elsewhere(&self) {
+        if let Some(app) = &self.app {
+            app.borrow_mut().fixture.address_next_event_elsewhere = true;
         }
     }
     pub(super) fn fixture_hold_bindings(&self) {
