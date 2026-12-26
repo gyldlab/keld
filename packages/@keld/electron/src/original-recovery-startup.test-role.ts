@@ -106,6 +106,8 @@ export function makeFixture() {
         window_id: window.id,
         window_incarnation: window.incarnation,
       },
+      disposition: undefined,
+      released: false,
     });
   }
   function commit(
@@ -146,6 +148,8 @@ export function makeFixture() {
       console,
       stateDefineProperty: Object.defineProperty,
       stateFreeze: Object.freeze,
+      stateOwnData: (value: object | undefined, name: string) =>
+        value && Object.getOwnPropertyDescriptor(value, name)?.value,
       stateMap: () => new Map(),
       stateMapGet: (map: Map<unknown, unknown>, key: unknown) => map.get(key),
       stateMapSet: (map: Map<unknown, unknown>, key: unknown, value: unknown) =>
