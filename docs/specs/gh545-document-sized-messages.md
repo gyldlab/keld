@@ -133,3 +133,11 @@ A role that never receives a document pays nothing new. No budget bench was run.
 
 How often real users exceed it is unknown. The refusal names the limit, so a report will
 show it; the bulk plane is the route if it matters.
+
+### U-2: A send the app main refuses keeps its page budget
+
+If the app main's listener throws, or no listener exists, no answer can follow, and the
+page keeps counting that call until it reloads. After about two such 8 MiB saves the
+next one is refused by name; small calls still work. An app that always answers, as
+draw.io does, does not reach this. Separately, a reply whose object key or Error text
+exceeds 65,535 bytes throws in the sender's own call without naming that number.
