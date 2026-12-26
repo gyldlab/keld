@@ -376,7 +376,8 @@ publish success from a partial output. No global shell interpolation of metadata
 
 Use a new task-owned DMG staging directory with the final app and an `Applications`
 symlink to `/Applications`. That external symlink is outside the signed app.
-Use native `hdiutil create -srcfolder ... -format UDZO`, verify with
+Use native `hdiutil create -srcfolder ... -format UDZO` with an explicit `-size` taken
+from the exact file lengths (its own estimate counts occupied disk blocks), verify with
 `hdiutil verify -nocache`, attach read-only with plist output and verify, copy with
 `ditto`, and detach the exact observed device. Never guess a disk number, use
 `-ov` to overwrite user artifacts, or delete a caller-chosen existing directory.
