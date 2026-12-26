@@ -404,6 +404,16 @@ impl DenyReason {
                 format!("Add a grant at `{json_pointer}` in keld.permissions.jsonc.")
             }
             Self::NotGranted {
+                capability,
+                json_pointer,
+                ..
+            } if matches!(capability.as_str(), capability::DIALOG | capability::MENU) => {
+                let literal = system_literal(capability);
+                format!(
+                    "Set `{json_pointer}` in keld.permissions.jsonc to a list that contains \"{literal}\" once and nothing except \"dialog\" and \"menu\"; any other entry denies both."
+                )
+            }
+            Self::NotGranted {
                 json_pointer,
                 requested,
                 ..
@@ -721,6 +731,15 @@ pub fn json_pointer_for(capability: &str) -> String {
     pointer
 }
 
+/// The one `app.system` literal that grants the native dialog or menu capability.
+fn system_literal(capability: &str) -> &'static str {
+    if capability == capability::DIALOG {
+        "dialog"
+    } else {
+        "menu"
+    }
+}
+
 /// Parses a `keld.permissions.jsonc` document (JSON with `//` and `/* */`).
 ///
 /// # Errors
@@ -911,11 +930,7 @@ pub fn evaluate(
         return Decision::Deny(DenyReason::NotAppProcess { principal });
     }
     if matches!(operation, capability::DIALOG | capability::MENU) {
-        let literal = if operation == capability::DIALOG {
-            "dialog"
-        } else {
-            "menu"
-        };
+        let literal = system_literal(operation);
         let Some(items) = manifest.app.get("system").and_then(Value::as_array) else {
             return deny_not_granted(operation, path);
         };

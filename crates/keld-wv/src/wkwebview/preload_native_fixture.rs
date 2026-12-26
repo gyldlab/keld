@@ -302,7 +302,8 @@ impl<'a> PreloadFixture<'a> {
             image_bytes: Some(1657),
         };
         let deadline = Instant::now() + Duration::from_secs(25);
-        let query = OriginalEntryQuery::new("inert-preload-native=1").map_err(failure)?;
+        let query = OriginalEntryQuery::new("inert-preload-native=1")
+            .map_err(|error| failure(error.to_string()))?;
         Ok(Self {
             platform: FixtureViews {
                 bridges: BTreeMap::new(),
