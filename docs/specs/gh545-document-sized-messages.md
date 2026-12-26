@@ -136,8 +136,9 @@ show it; the bulk plane is the route if it matters.
 
 ### U-2: A send the app main refuses keeps its page budget
 
-If the app main's listener throws, or no listener exists, no answer can follow, and the
-page keeps counting that call until it reloads. After about two such 8 MiB saves the
-next one is refused by name; small calls still work. An app that always answers, as
+If no answer ever arrives (the listener throws or never replies, no listener exists, or
+the app main restarts), the page keeps counting that call until it reloads. Once such
+calls total 17,235,968 bytes of escaped text, for example two 8 MiB saves, the next large
+one is refused by name; small calls still work. An app that always answers, as
 draw.io does, does not reach this. Separately, a reply whose object key or Error text
 exceeds 65,535 bytes throws in the sender's own call without naming that number.
