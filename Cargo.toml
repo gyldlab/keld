@@ -257,6 +257,11 @@ unimplemented = "warn"
 dbg_macro = "warn"
 
 # The shipped host binary: optimize for size and startup, keep panics abortive.
+# Debug builds hash whole applications and Bun itself. Unoptimized SHA-256 made
+# that the longest part of `keld build` and of a packaged Host's launch.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

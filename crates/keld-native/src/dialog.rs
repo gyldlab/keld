@@ -404,7 +404,8 @@ pub fn validate_save_options(options: &SaveDialogOptions) -> Result<(), IpcError
 fn selected_path(path: &str) -> bool {
     path.len() <= 4096
         && path.starts_with('/')
-        && !path.contains(['\0', '\\'])
+        // A backslash is an ordinary character in a macOS file name.
+        && !path.contains('\0')
         && !path.split('/').any(|part| part == "..")
 }
 

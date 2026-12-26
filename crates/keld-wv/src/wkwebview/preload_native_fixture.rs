@@ -21,6 +21,7 @@ use wry::WebViewExtMacOS;
 
 mod call_flood;
 mod event_retired;
+mod resource_budget;
 mod send_backpressure;
 
 fn failure(detail: impl Into<String>) -> WvError {
@@ -117,6 +118,7 @@ pub(super) fn run(source: &Arc<AdmittedWebAppSource>, case: &str) -> Result<Valu
             | "preload-event-page-killed"
             | "preload-call-flood"
             | "preload-call-flood-loading"
+            | "preload-resource-budget"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -277,6 +279,7 @@ struct PreloadFixture<'a> {
     progress: ScenarioProgress,
     retirement: RetirementObservation,
     ending: FixtureEnding,
+    held_budget: Option<resource_budget::HeldBudget>,
 }
 impl<'a> PreloadFixture<'a> {
     fn new(
@@ -345,6 +348,9 @@ impl<'a> PreloadFixture<'a> {
             },
             retirement: RetirementObservation::default(),
             ending: FixtureEnding::default(),
+            held_budget: (case == "preload-resource-budget")
+                .then(|| resource_budget::HeldBudget::new(source.retained_credit_account()))
+                .transpose()?,
         })
     }
     fn image(budget: &AppPreloadBudget) -> Result<Arc<super::AppPreloadImage>, WvError> {
@@ -403,6 +409,7 @@ impl<'a> PreloadFixture<'a> {
         for (id, bridge) in &self.platform.bridges {
             bridge.settle_event_after_turn(self.platform.views.get(id));
         }
+        super::managed_windows::dispatch_waiting_reads(&self.platform.views);
         let Some(id) = self.selected else {
             return Ok(());
         };
@@ -423,6 +430,7 @@ impl<'a> PreloadFixture<'a> {
             "preload-call-flood" | "preload-call-flood-loading" => {
                 self.advance_call_flood(native, id)?;
             }
+            "preload-resource-budget" => self.advance_resource_budget(id)?,
             "preload-postbind-burst"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
@@ -618,6 +626,9 @@ impl<'a> PreloadFixture<'a> {
             if request.webview() != id {
                 return Err(failure("foreign native request view"));
             }
+            let Some(request) = self.accept_budget_request(id, request)? else {
+                continue;
+            };
             match request.operation() {
                 RendererBridgeOperation::Preflight { .. }
                     if self.case == "preload-send-backpressure" =>

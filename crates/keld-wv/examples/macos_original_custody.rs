@@ -61,11 +61,16 @@ image.src = "missing.png";
             | "preload-event-page-killed"
             | "preload-call-flood"
             | "preload-call-flood-loading"
+            | "preload-resource-budget"
     ) {
         return Err("unsupported original preload native fixture case".into());
     }
+    // Too large for the budget that the case leaves free while it holds the rest.
+    let large_page = [HTML, " ".repeat(128 * 1024).as_bytes()].concat();
     let files: &[(&str, &[u8])] = if case == "preload-call-flood-loading" {
         &[("index.html", FLOOD_PAGE), ("flood.js", FLOOD_SCRIPT)]
+    } else if case == "preload-resource-budget" {
+        &[("index.html", &large_page)]
     } else {
         &[("index.html", HTML)]
     };

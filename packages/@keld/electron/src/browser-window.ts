@@ -183,6 +183,28 @@ function checkOptions(options: BrowserWindowOptions): void {
   }
 }
 
+const WINDOW_OPTIONS = [
+  "width",
+  "height",
+  "x",
+  "y",
+  "backgroundColor",
+  "icon",
+] as const;
+const WEB_PREFERENCES = [
+  "preload",
+  "webviewTag",
+  "contextIsolation",
+  "nodeIntegration",
+  "nodeIntegrationInWorker",
+  "nodeIntegrationInSubFrames",
+  "webSecurity",
+  "allowRunningInsecureContent",
+  "disableBlinkFeatures",
+  "spellcheck",
+  "sandbox",
+] as const;
+
 /** Capture every used getter before Create; validation never rereads app objects. */
 function captureWindowOptions(
   source: BrowserWindowOptions,
@@ -190,14 +212,7 @@ function captureWindowOptions(
   if (source === null || typeof source !== "object" || Array.isArray(source))
     throw diagnostic("BrowserWindow options must be an object");
   const captured: Record<string, unknown> = {};
-  for (const name of [
-    "width",
-    "height",
-    "x",
-    "y",
-    "backgroundColor",
-    "icon",
-  ] as const)
+  for (const name of WINDOW_OPTIONS)
     stateDefineProperty(captured, name, {
       __proto__: null,
       value: source[name],
@@ -212,18 +227,7 @@ function captureWindowOptions(
     )
       throw diagnostic("webPreferences must be an object");
     const prefs: Record<string, unknown> = {};
-    for (const name of [
-      "preload",
-      "webviewTag",
-      "contextIsolation",
-      "nodeIntegration",
-      "nodeIntegrationInWorker",
-      "nodeIntegrationInSubFrames",
-      "webSecurity",
-      "allowRunningInsecureContent",
-      "disableBlinkFeatures",
-      "spellcheck",
-    ] as const) {
+    for (const name of WEB_PREFERENCES) {
       stateDefineProperty(prefs, name, {
         __proto__: null,
         value: original[name],
@@ -274,7 +278,10 @@ function captureWindowOptions(
   return captured as BrowserWindowOptions;
 }
 
-function ignoredOptionDiagnostics(options: BrowserWindowOptions): void {
+function ignoredOptionDiagnostics(
+  options: BrowserWindowOptions,
+  source: BrowserWindowOptions,
+): void {
   // Warnings are advisory only. Application code can replace console.warn
   // with a throwing function; it must never invalidate a committed native
   // Create or strand a live window without returning its constructor value.
@@ -299,6 +306,27 @@ function ignoredOptionDiagnostics(options: BrowserWindowOptions): void {
       );
     }
   }
+  // A page never gets Node, so `sandbox: true` is what the window already does.
+  const sandbox = options.webPreferences?.sandbox;
+  const unknown = (names: object, known: readonly string[], prefix = "") =>
+    Object.keys(names)
+      .filter((name) => !known.includes(name))
+      .map((name) => prefix + name);
+  const unsupported = [
+    ...unknown(source, [...WINDOW_OPTIONS, "webPreferences"]),
+    ...unknown(
+      source.webPreferences ?? {},
+      [...WEB_PREFERENCES, "additionalArguments"],
+      "webPreferences.",
+    ),
+    ...(sandbox === undefined || sandbox === true
+      ? []
+      : ["webPreferences.sandbox"]),
+  ];
+  if (unsupported.length !== 0)
+    warn(
+      `KELD window: these options are not supported and have no effect: ${unsupported.join(", ")}`,
+    );
 }
 
 /** The first-proof content lifetime; loading and preload APIs are not faked. */
@@ -588,12 +616,13 @@ export class BrowserWindow extends EventEmitter {
       if (replayed !== undefined) {
         ref = replayed;
       } else {
-        options = captureWindowOptions(options);
+        const source = options;
+        options = captureWindowOptions(source);
         checkOptions(options);
         // Read *all* caller-controlled diagnostic getters before the irreversible
         // authenticated Host Create. A hostile getter cannot throw after the
         // Host returned Created and strand an unreturned native window.
-        ignoredOptionDiagnostics(options);
+        ignoredOptionDiagnostics(options, source);
         const geometry = {
           width: options.width ?? 800,
           height: options.height ?? 600,

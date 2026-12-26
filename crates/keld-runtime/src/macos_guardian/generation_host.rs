@@ -1,5 +1,5 @@
 //! One owner for host-side primary generation control and recovery transitions.
-use super::generation_wire::initial_generation_record_timeout;
+use super::generation_wire::{bound_generation_control, initial_generation_record_timeout};
 use super::process_group::{
     require_attested_group_absence_after_signal, terminate_attested_group,
     validate_guardian_child_group,
@@ -7,13 +7,12 @@ use super::process_group::{
 use super::{
     BoundRoleGeneration, CONTROL_CLEAR, CONTROL_CLEARED, CONTROL_PREPARE, CONTROL_PREPARED,
     CONTROL_REGISTERED, CONTROL_REVOKE, CONTROL_REVOKED, CONTROL_SPAWNED,
-    DEFAULT_ADMISSION_TIMEOUT, GENERATION_CONTROL_POLL, GUARDIAN_SHUTDOWN_DEADLINE,
-    GenerationControlReader, GenerationControlRecord, GenerationLease, GuardedPrimaryUpdate,
-    Instant, Mutex, Receiver, RecoveryState, RegisteredPrimaryGeneration, RevocationCause,
-    RoleEvent, RoleGenerationLease, RoleGenerationOwner, RoleOwner, RolePrincipal,
-    RoleProcessDrained, RuntimeError, SUPERVISED_QUIT_ACK_DEADLINE, Sender, collapse_failures,
-    decode_revocation_cause, io, lifecycle_error, lock_generation, lock_recovery, mpsc, thread,
-    write_generation_control,
+    DEFAULT_ADMISSION_TIMEOUT, GUARDIAN_SHUTDOWN_DEADLINE, GenerationControlReader,
+    GenerationControlRecord, GenerationLease, GuardedPrimaryUpdate, Instant, Mutex, Receiver,
+    RecoveryState, RegisteredPrimaryGeneration, RevocationCause, RoleEvent, RoleGenerationLease,
+    RoleGenerationOwner, RoleOwner, RolePrincipal, RoleProcessDrained, RuntimeError,
+    SUPERVISED_QUIT_ACK_DEADLINE, Sender, collapse_failures, decode_revocation_cause, io,
+    lifecycle_error, lock_generation, lock_recovery, mpsc, thread, write_generation_control,
 };
 
 #[cfg(test)]
@@ -80,11 +79,7 @@ pub(super) fn run_generation_host(
     #[cfg(test)] provision_fence: Option<&GenerationProvisionFence>,
     #[cfg(test)] registration_fence: Option<&GenerationRegistrationFence>,
 ) -> Result<(), RuntimeError> {
-    control
-        .set_read_timeout(Some(GENERATION_CONTROL_POLL))
-        .map_err(|source| lifecycle_error("macOS guardian generation host deadline", source))?;
-    control
-        .set_write_timeout(Some(GENERATION_CONTROL_POLL))
+    bound_generation_control(&control)
         .map_err(|source| lifecycle_error("macOS guardian generation host deadline", source))?;
     let (events_tx, events_rx) = mpsc::channel();
     let (bound_tx, bound_rx) = mpsc::channel();
