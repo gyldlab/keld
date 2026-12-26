@@ -124,6 +124,10 @@ const LIFECYCLE_RECEIVE: WorkerReceiveTable = {
   callReceivers: [{ policy: "echoReceiver" }],
 };
 
+/** Main-to-renderer deliveries one link retains; past either bound it refuses. */
+const MAX_RETAINED_DELIVERIES = 4_096;
+const MAX_RETAINED_DELIVERY_BYTES = 8 * 1_048_576;
+
 /**
  * The role's one app-link, owned by the GH-527 transport Worker: lifecycle
  * EVENTs, host Echo CALLs, and the role's Quit. Pings are answered by the
@@ -135,6 +139,9 @@ export class LifecycleLink {
   #compatSource: CompatSource | undefined;
   /** Settles when the newest admitted or waiting delivery releases the Host lane. */
   #lastDelivery: Promise<void> | undefined;
+  /** Admitted deliveries that have not ended, the one on the lane included. */
+  #retainedDeliveries = 0;
+  #retainedDeliveryBytes = 0;
   #closed = false;
   /** The error that ended the link without a local close: later quits rethrow it. */
   #dead: Error | undefined;
@@ -400,7 +407,8 @@ export class LifecycleLink {
   /** Existing single-link carriage; native/role/Guard admission remains Host-owned.
    * The Host owns one main-to-renderer lane for all windows and this link is its
    * only producer. Each delivery therefore waits, in order, for the previous
-   * terminal: a busy lane is backpressure, never a lost reply. */
+   * terminal: a busy lane is backpressure, never a lost reply. A page that stops
+   * consuming cannot grow the wait: work past the bound is refused, not queued. */
   async callCompat(
     request: CompatControlRequest,
     current: () => boolean,
@@ -409,6 +417,17 @@ export class LifecycleLink {
     const operation = request.variant;
     if (operation === "ReleaseConsumed")
       return this.#callCompatNow(operation, current, payload);
+    const bytes = payload.byteLength;
+    if (
+      this.#retainedDeliveries >= MAX_RETAINED_DELIVERIES ||
+      this.#retainedDeliveryBytes + bytes > MAX_RETAINED_DELIVERY_BYTES
+    )
+      throw linkError(
+        "KELD-IPC-005",
+        `delivery was not queued: ${this.#retainedDeliveries} deliveries (${this.#retainedDeliveryBytes} bytes) already wait for a page to consume them. Send less, or wait for the page.`,
+      );
+    this.#retainedDeliveries += 1;
+    this.#retainedDeliveryBytes += bytes;
     const previous = this.#lastDelivery;
     let release!: () => void;
     const turn = new Promise<void>((resolve) => {
@@ -419,6 +438,8 @@ export class LifecycleLink {
       if (previous !== undefined) await previous;
       return await this.#callCompatNow(operation, current, payload);
     } finally {
+      this.#retainedDeliveries -= 1;
+      this.#retainedDeliveryBytes -= bytes;
       if (this.#lastDelivery === turn) this.#lastDelivery = undefined;
       release();
     }
