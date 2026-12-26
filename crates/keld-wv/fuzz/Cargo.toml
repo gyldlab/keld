@@ -27,5 +27,13 @@ test = false
 doc = false
 bench = false
 
+# GH-1404: the v2 page link and the isolated preload world's messages.
+[[bin]]
+name = "app_wv_link"
+path = "fuzz_targets/app_wv_link.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
 members = ["."]

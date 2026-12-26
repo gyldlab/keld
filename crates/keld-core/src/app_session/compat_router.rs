@@ -591,11 +591,24 @@ fn consumer(disposition: &WvConsumerDisposition) -> ConsumerDisposition {
         },
     }
 }
+/// A page writes its own refusal. One that the application link would refuse to
+/// encode must not end the session, so a fixed refusal takes its place.
 fn terminal(disposition: ConsumerDisposition) -> TerminalDisposition {
-    match disposition {
+    let disposition = match disposition {
         ConsumerDisposition::Consumed => TerminalDisposition::Consumed,
         ConsumerDisposition::NoListener => TerminalDisposition::NoListener,
         ConsumerDisposition::Refused { error } => TerminalDisposition::Refused { error },
+    };
+    let response = CompatControlResponse::Deliver { disposition };
+    let valid = compat_control::validate_response(&response).is_ok();
+    match response {
+        CompatControlResponse::Deliver { disposition } if valid => disposition,
+        _ => TerminalDisposition::Refused {
+            error: CallError {
+                code: String::from("KELD-COMPAT-103"),
+                message: String::from("the page refused this event without a valid reason"),
+            },
+        },
     }
 }
 fn write_response(

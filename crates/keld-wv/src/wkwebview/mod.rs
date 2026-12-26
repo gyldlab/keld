@@ -763,6 +763,7 @@ impl WkWebViewEngine {
         let mut main_owner_failure = None;
         // Core has at most one native event outstanding, so one slot suffices.
         let mut undelivered_event: Option<RendererBridgeRequest> = None;
+        let mut first_reader = 0;
         let mut resource_unproved = false;
         let mut host_init_emitted = false;
         let profile = &self.profile;
@@ -1175,7 +1176,7 @@ impl WkWebViewEngine {
             for (id, bridge) in &renderer_bridges {
                 bridge.settle_event_after_turn(views.get(id));
             }
-            managed_windows::dispatch_waiting_reads(&views);
+            managed_windows::dispatch_waiting_reads(&views, &mut first_reader);
             if let Some((requests, _)) = renderer_endpoint.as_ref() {
                 // A full endpoint keeps the receipt here; Core's next dequeue
                 // wakes this loop. An ended endpoint has no charge left to free.

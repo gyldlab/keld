@@ -73,3 +73,8 @@ name = "native_renderer_joint_main"
 path = "src/native_renderer_joint_main.rs"
 harness = false
 required-features = ["native-renderer-acceptance"]
+
+# AppKit needs the process main thread, so this one runs its cases itself.
+[[test]]
+name = "macos_original_custody"
+harness = false

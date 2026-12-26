@@ -7,6 +7,7 @@ function run(
   ready = false,
 ): { code: number; out: string; err: string } {
   const entry = fileURLToPath(new URL("./index.ts", import.meta.url));
+  const app = fileURLToPath(new URL("./app.ts", import.meta.url));
   const host = fileURLToPath(new URL("../../api/src/app.ts", import.meta.url));
   const child = Bun.spawnSync({
     cmd: [
@@ -16,7 +17,8 @@ function run(
       "-e",
       `import { app } from ${JSON.stringify(entry)};
        import { app as host } from ${JSON.stringify(host)};
-       void app; ${ready ? "host.isReady = () => true;" : ""}\n${body}`,
+       import { emitNativeAppEvent } from ${JSON.stringify(app)};
+       void app; void emitNativeAppEvent; ${ready ? "host.isReady = () => true;" : ""}\n${body}`,
     ],
     stdout: "pipe",
     stderr: "pipe",
@@ -94,4 +96,20 @@ test("an uncaught exception before the application is ready ends it", () => {
   expect(code).toBe(1);
   expect(out).toBe("");
   expect(err).toContain("too early");
+});
+
+test("an exception in an application listener is reported and stops nothing", () => {
+  for (const ready of [false, true]) {
+    const { code, out, err } = run(
+      `${ALIVE}
+       app.on("activate", () => { throw new Error("listener failed"); });
+       app.on("activate", () => console.log("next listener"));
+       emitNativeAppEvent("activate");`,
+      ready,
+    );
+    expect(code, err).toBe(0);
+    expect(out).toBe("next listener\nALIVE\n");
+    expect(err).toContain("KELD application listener error:");
+    expect(err).toContain("listener failed");
+  }
 });

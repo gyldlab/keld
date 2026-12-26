@@ -679,20 +679,21 @@ impl KeldAppSchemeHandler {
                 _metadata_credit: metadata_credit,
             },
         );
-        self.dispatch_waiting_read();
+        // The end of this turn starts the read, in turn with other windows.
     }
 
     /// Start the oldest waiting read. While other windows hold the shared byte
     /// budget the read stays queued: the event loop offers it again each turn,
-    /// and every owner of that budget ends in a turn of the same loop.
-    pub(super) fn dispatch_waiting_read(&self) {
+    /// and every owner of that budget ends in a turn of the same loop. Returns
+    /// whether the read is still waiting for that budget.
+    pub(super) fn dispatch_waiting_read(&self) -> bool {
         if self.ivars().reader.borrow().is_shutdown_requested() {
-            return;
+            return false;
         }
         loop {
             let next = self.ivars().ledger.borrow().next_queued_read();
             let Some(ticket) = next else {
-                return;
+                return false;
             };
             let key = ticket.native_identity();
             let waiting = {
@@ -725,10 +726,10 @@ impl KeldAppSchemeHandler {
                 if let Some(pending) = self.ivars().tasks.borrow_mut().get_mut(&key) {
                     pending.waiting_read = Some((selected, charge));
                 }
-                return;
+                return true;
             };
             if self.submit_selected(ticket, lease, selected, charge, credit) {
-                return;
+                return false;
             }
         }
     }
@@ -909,7 +910,6 @@ impl KeldAppSchemeHandler {
                 drop(pending);
                 self.complete_without_delivery(ticket);
             }
-            self.dispatch_waiting_read();
         }
     }
 
@@ -926,7 +926,7 @@ impl KeldAppSchemeHandler {
         // Response credit and every local native reference have now dropped.
         let _ = self.ivars().ledger.borrow_mut().delivery_quiesced(ticket);
         self.complete_without_delivery(ticket);
-        self.dispatch_waiting_read();
+        // The end of this turn starts the next read, in turn with other windows.
     }
 
     fn deliver_response(&self, response: ResourceCompleted) {
