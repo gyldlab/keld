@@ -459,10 +459,27 @@ enum MacBootOrigin {
     LocalDevelopment(Box<macos_installed::ValidatedMacLocalBundle>),
 }
 
+/// Whether `root` has the name `keld dev` gives a stage:
+/// `<project>/.keld/dev/<32 lowercase hex>`. A name grants no authority.
+#[must_use]
+pub fn is_dev_stage_root(root: &Path) -> bool {
+    let nonce = root.file_name().and_then(std::ffi::OsStr::to_str);
+    let dev = root.parent();
+    let keld = dev.and_then(Path::parent);
+    nonce.is_some_and(|nonce| {
+        nonce.len() == 32
+            && nonce
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }) && dev.and_then(Path::file_name) == Some(std::ffi::OsStr::new("dev"))
+        && keld.and_then(Path::file_name) == Some(std::ffi::OsStr::new(".keld"))
+}
+
 /// Side-effect-free lexical discriminator for macOS installed-app cleanup.
 ///
 /// This conservatively includes malformed executable layouts under any `.app`
-/// ancestor. It provides no admission or deletion right; callers must refuse
+/// ancestor, except the exact stage of a project below a directory with that
+/// name. It provides no admission or deletion right; callers must refuse
 /// an invalid candidate instead of falling back to developer stage handling.
 ///
 /// # Errors
@@ -1781,27 +1798,7 @@ fn remove_windows_dev_stage_with(
 
 #[cfg(windows)]
 fn validate_windows_cleanup_root(root: &Path) -> Result<(), HostAppError> {
-    let nonce = root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| app_detail("Windows dev-stage cleanup root", "nonce is not UTF-8"))?;
-    let exact_nonce = nonce.len() == 32
-        && nonce
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-    if !exact_nonce
-        || root
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
-            != Some("dev")
-        || root
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
-            != Some(".keld")
-    {
+    if !is_dev_stage_root(root) {
         return Err(app_detail(
             "Windows dev-stage cleanup root",
             "expected canonical .keld/dev/<32-lowerhex> nonce layout",

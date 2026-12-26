@@ -140,7 +140,7 @@ fn file_result_paths_reject_nonabsolute_or_unsafe_native_values_and_cancel_with_
     use keld_native::dialog::validate_dialog_reply;
     let positive = DialogReplyV1::Open {
         canceled: false,
-        file_paths: vec!["/tmp/one.drawio".into(), "/tmp/two.xml".into()],
+        file_paths: vec!["/tmp/one.drawio".into(), "/tmp/two\\b.xml".into()],
     };
     validate_dialog_reply(&positive).expect("two real absolute POSIX paths");
     for path in [
@@ -149,7 +149,7 @@ fn file_result_paths_reject_nonabsolute_or_unsafe_native_values_and_cancel_with_
         "C:\\Windows",
         "../escape",
         "/tmp/x\0y",
-        "/tmp/dir\\file",
+        "/tmp/../file",
     ] {
         assert!(
             validate_dialog_reply(&DialogReplyV1::Open {

@@ -134,19 +134,21 @@ test("native Open/Save replies reject empty successes, leaking canceled paths an
     return Uint8Array.from([data.byteLength, ...data]);
   };
   const path = "/tmp/diagram.drawio";
-  expect(
-    decodeDialogReply(Uint8Array.from([2, 0, 1, ...postcardString(path)])),
-  ).toEqual({ variant: "Open", canceled: false, file_paths: [path] });
-  expect(
-    decodeDialogReply(Uint8Array.from([3, 0, ...postcardString(path)])),
-  ).toEqual({ variant: "Save", canceled: false, file_path: path });
+  // macOS allows a backslash in a file name.
+  for (const chosen of [path, "/tmp/a\\b.drawio"]) {
+    expect(
+      decodeDialogReply(Uint8Array.from([2, 0, 1, ...postcardString(chosen)])),
+    ).toEqual({ variant: "Open", canceled: false, file_paths: [chosen] });
+    expect(
+      decodeDialogReply(Uint8Array.from([3, 0, ...postcardString(chosen)])),
+    ).toEqual({ variant: "Save", canceled: false, file_path: chosen });
+  }
   for (const invalid of [
     "",
     "./relative",
     "../escape",
     "C:\\Windows",
     "/tmp/a\0b",
-    "/tmp/a\\b",
     "/a/../b",
   ]) {
     expect(() =>

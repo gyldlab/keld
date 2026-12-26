@@ -5,7 +5,10 @@ use std::io::{self, Read, Write};
 use std::thread;
 use std::time::Instant;
 
-use super::{GUARDIAN_SHUTDOWN_DEADLINE, RevocationCause, RuntimeError, lifecycle_error};
+use super::{
+    GENERATION_CONTROL_POLL, GUARDIAN_SHUTDOWN_DEADLINE, RevocationCause, RuntimeError,
+    lifecycle_error,
+};
 
 const GENERATION_CONTROL_MAGIC: [u8; 4] = *b"KGC1";
 const GENERATION_CONTROL_PAYLOAD_MAX: usize = 384;
@@ -238,6 +241,19 @@ impl GenerationControlReader {
                 }
             }
         }
+    }
+}
+
+/// Bound each read and write on the control stream. Darwin refuses the option
+/// with `EINVAL` once the peer has closed. That stream cannot block any more:
+/// it still gives its buffered records and then its end of file.
+pub(super) fn bound_generation_control(control: &std::os::unix::net::UnixStream) -> io::Result<()> {
+    let set = control
+        .set_read_timeout(Some(GENERATION_CONTROL_POLL))
+        .and_then(|()| control.set_write_timeout(Some(GENERATION_CONTROL_POLL)));
+    match set {
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        set => set,
     }
 }
 

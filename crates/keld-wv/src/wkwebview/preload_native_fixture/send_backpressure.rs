@@ -128,7 +128,7 @@ impl PreloadFixture<'_> {
         )
     }
 
-    fn send_page_request(&self, id: WebviewId, name: &str) -> Result<(), WvError> {
+    pub(super) fn send_page_request(&self, id: WebviewId, name: &str) -> Result<(), WvError> {
         self.platform
             .view(id)?
             .webview

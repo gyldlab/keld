@@ -19,7 +19,8 @@ use std::time::Instant;
 
 #[test]
 fn no_flag_host_recovers_a_fresh_generation_in_the_same_native_window() {
-    let fixture = ProductFixture::new("t3-generation-recovery");
+    // A project below a directory named `*.app` is not an installed bundle.
+    let fixture = ProductFixture::new("t3-generation-recovery.app");
     let mut recovery = RecoveryCycle::launch(&fixture, "recovery-quit");
     let first = recovery.crash_and_recover();
     let second = recovery.current_evidence();

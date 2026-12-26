@@ -64,11 +64,19 @@ fn path_is_local_app_candidate(executable: &Path) -> bool {
     // Treat any executable inside an enclosing .app as a candidate. Even a
     // malformed local installation must not be routed to dev-stage cleanup.
     // This broad test grants no capability; the exact layout is checked below.
+    // The one exception is the exact stage `keld dev` writes in a project whose
+    // own path has a directory named *.app. Nothing inside a bundle qualifies.
     executable.is_absolute()
         && executable
             .ancestors()
             .skip(1)
             .any(|ancestor| ancestor.extension() == Some(OsStr::new("app")))
+        && (!(executable.file_name() == Some(OsStr::new(MACOS_HOST_EXECUTABLE))
+            && executable.parent().is_some_and(super::is_dev_stage_root))
+            || executable.ancestors().any(|ancestor| {
+                ancestor.file_name() == Some(OsStr::new("Contents"))
+                    && ancestor.parent().and_then(Path::extension) == Some(OsStr::new("app"))
+            }))
 }
 
 fn path_has_exact_local_host_layout(executable: &Path) -> bool {
@@ -1140,6 +1148,23 @@ mod tests {
             "App.app/Contents/MacOS/keld-host",
         ] {
             assert!(!path_is_local_app_candidate(std::path::Path::new(rejected)));
+        }
+        let nonce = "0123456789abcdef0123456789abcdef";
+        assert!(!path_is_local_app_candidate(std::path::Path::new(
+            &format!("/tmp/My.app/.keld/dev/{nonce}/keld-host")
+        )));
+        for bundled in [
+            format!("/tmp/App.app/Contents/MacOS/.keld/dev/{nonce}/keld-host"),
+            format!("/tmp/App.app/Contents/Resources/My.app/.keld/dev/{nonce}/keld-host"),
+            format!("/tmp/App.app/.keld/dev/{nonce}/other"),
+            format!("/tmp/App.app/.keld/dev/{}/keld-host", &nonce[1..]),
+            format!("/tmp/App.app/dev/{nonce}/keld-host"),
+            String::from("/tmp/App.app/keld-host"),
+        ] {
+            assert!(
+                path_is_local_app_candidate(std::path::Path::new(&bundled)),
+                "{bundled}"
+            );
         }
         for malformed in [
             "/tmp/App.app/Contents/MacOS/other",

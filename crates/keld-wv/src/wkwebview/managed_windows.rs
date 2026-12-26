@@ -973,6 +973,14 @@ pub(super) fn finish_pending_releases(
     Ok(drained)
 }
 
+/// Offer every waiting page read the source-wide byte budget again. Any window
+/// may have released part of it in this turn.
+pub(super) fn dispatch_waiting_reads(views: &BTreeMap<u32, View>) {
+    for resource in views.values().filter_map(|view| view.resource.as_ref()) {
+        resource.handler.dispatch_waiting_read();
+    }
+}
+
 /// The earliest original reader deadline is a failure guard, never progress.
 pub(super) fn resource_shutdown_deadline(
     views: &BTreeMap<u32, View>,

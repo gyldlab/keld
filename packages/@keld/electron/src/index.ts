@@ -32,6 +32,7 @@ import {
   destroyOriginalIpcWindowDocument,
 } from "./browser-window.ts";
 import {
+  app as hostApp,
   registerCompatMainConsumer,
   sendCompatRequest,
 } from "@keld/api/internal/app";
@@ -67,6 +68,20 @@ process.on("unhandledRejection", (reason) => {
   } catch {
     /* diagnostic only */
   }
+});
+// Electron also outlives an uncaught exception: it shows the error in a dialog.
+// Keld reports it. An application that fails before it is ready still ends. So
+// does one whose entry module fails later: Bun gives that failure the origin
+// "unhandledRejection", and an ordinary rejection goes to the listener above.
+process.on("uncaughtException", (error, origin) => {
+  if (process.listenerCount("uncaughtException") > 1) return;
+  const running = hostApp.isReady() && origin !== "unhandledRejection";
+  try {
+    console.error("KELD uncaught exception:", error);
+  } catch {
+    /* diagnostic only */
+  }
+  if (!running) process.exit(1);
 });
 import {
   ClipboardItem,

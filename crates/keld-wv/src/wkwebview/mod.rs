@@ -1135,6 +1135,7 @@ impl WkWebViewEngine {
             for (id, bridge) in &renderer_bridges {
                 bridge.settle_event_after_turn(views.get(id));
             }
+            managed_windows::dispatch_waiting_reads(&views);
             if let Some((requests, _)) = renderer_endpoint.as_ref() {
                 // A full endpoint keeps the receipt here; Core's next dequeue
                 // wakes this loop. An ended endpoint has no charge left to free.

@@ -191,7 +191,6 @@ function selectedFilePath(value: string): boolean {
     Buffer.byteLength(value, "utf8") <= 4096 &&
     value.startsWith("/") &&
     !value.includes("\0") &&
-    !value.includes("\\") &&
     !value.split("/").includes("..")
   );
 }

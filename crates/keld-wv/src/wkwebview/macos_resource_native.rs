@@ -268,17 +268,41 @@ pub(super) struct RetainedByteCredit {
     bytes: usize,
 }
 
+/// Room that response bodies leave in the source-wide account, so request
+/// metadata and navigation URLs still fit while large bodies are in flight.
+const BODY_CREDIT_HEADROOM: usize = 16 * 1024 * 1024;
+// One largest body, held in its four copies, always fits an otherwise idle
+// account. A waiting read therefore needs only other owners to finish.
+const _: () = assert!(
+    ORIGINAL_WEBAPP_LIMITS.max_asset_bytes * 4
+        <= ORIGINAL_WEBAPP_LIMITS.max_retained_bytes - BODY_CREDIT_HEADROOM
+);
+
 impl RetainedByteCredit {
     pub(super) fn reserve_more(&self, bytes: usize) -> Result<Self, IntakeReject> {
         Self::reserve(&self.account, bytes)
     }
 
     pub(super) fn reserve(account: &Arc<AtomicUsize>, bytes: usize) -> Result<Self, IntakeReject> {
+        Self::reserve_within(account, bytes, ORIGINAL_WEBAPP_LIMITS.max_retained_bytes)
+    }
+
+    fn reserve_body(account: &Arc<AtomicUsize>, bytes: usize) -> Result<Self, IntakeReject> {
+        Self::reserve_within(
+            account,
+            bytes,
+            ORIGINAL_WEBAPP_LIMITS.max_retained_bytes - BODY_CREDIT_HEADROOM,
+        )
+    }
+
+    fn reserve_within(
+        account: &Arc<AtomicUsize>,
+        bytes: usize,
+        limit: usize,
+    ) -> Result<Self, IntakeReject> {
         account
             .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                current
-                    .checked_add(bytes)
-                    .filter(|next| *next <= ORIGINAL_WEBAPP_LIMITS.max_retained_bytes)
+                current.checked_add(bytes).filter(|next| *next <= limit)
             })
             .map_err(|_| IntakeReject::RetainedByteLimit)?;
         Ok(Self {
@@ -658,7 +682,10 @@ impl KeldAppSchemeHandler {
         self.dispatch_waiting_read();
     }
 
-    fn dispatch_waiting_read(&self) {
+    /// Start the oldest waiting read. While other windows hold the shared byte
+    /// budget the read stays queued: the event loop offers it again each turn,
+    /// and every owner of that budget ends in a turn of the same loop.
+    pub(super) fn dispatch_waiting_read(&self) {
         if self.ivars().reader.borrow().is_shutdown_requested() {
             return;
         }
@@ -693,7 +720,14 @@ impl KeldAppSchemeHandler {
                 self.complete_without_delivery(ticket);
                 continue;
             }
-            if self.submit_selected(ticket, lease, selected, charge) {
+            let Ok(credit) = RetainedByteCredit::reserve_body(&self.ivars().retained_bytes, charge)
+            else {
+                if let Some(pending) = self.ivars().tasks.borrow_mut().get_mut(&key) {
+                    pending.waiting_read = Some((selected, charge));
+                }
+                return;
+            };
+            if self.submit_selected(ticket, lease, selected, charge, credit) {
                 return;
             }
         }
@@ -705,12 +739,8 @@ impl KeldAppSchemeHandler {
         lease: ResourceLease,
         selected: SelectedRead,
         charge: usize,
+        credit: RetainedByteCredit,
     ) -> bool {
-        let Ok(credit) = RetainedByteCredit::reserve(&self.ivars().retained_bytes, charge) else {
-            drop(selected);
-            self.reject_pending(ticket);
-            return false;
-        };
         let admitted = self
             .ivars()
             .ledger

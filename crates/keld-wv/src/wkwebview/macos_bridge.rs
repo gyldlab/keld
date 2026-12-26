@@ -2001,6 +2001,9 @@ enum CompatIngress<F> {
     RetainedConsumer(WvLinkEnvelope),
     RetainedCall(AppWvLinkEnvelope),
     SourceBound(Result<AppWvLinkEnvelope, WvLinkRejectReason>, Option<F>),
+    /// The page waits for this answer. Without its source facts the request is
+    /// refused to its own document, never dropped without a word.
+    Answered(AppWvLinkEnvelope, Result<Option<F>, WvError>),
 }
 
 fn route_compat_ingress<F>(
@@ -2025,6 +2028,13 @@ fn route_compat_ingress<F>(
         Ok(control @ AppWvLinkEnvelope::CallFinished { .. }) => {
             check_frame()?;
             Ok(CompatIngress::RetainedCall(control))
+        }
+        Ok(
+            request @ (AppWvLinkEnvelope::Transport(WvLinkEnvelope::Send { .. })
+            | AppWvLinkEnvelope::Call(_)),
+        ) => {
+            check_frame()?;
+            Ok(CompatIngress::Answered(request, capture_facts()))
         }
         input => Ok(CompatIngress::SourceBound(input, capture_facts()?)),
     }
@@ -2124,6 +2134,32 @@ mod compat_ingress_tests {
     }
 
     #[test]
+    fn a_send_or_call_without_source_facts_keeps_its_answer() {
+        const SEND: &str = r#"{"v":2,"kind":"send","document":"0123456789abcdef0123456789abcdef","message":1,"channel":"topic","payload":[]}"#;
+        const CALL: &str = r#"{"v":1,"kind":"call","document":"0123456789abcdef0123456789abcdef","call":1,"method":"sendMessage","args":[]}"#;
+        for input in [SEND, CALL] {
+            let refused = || Err(bridge_error("source budget is full"));
+            assert!(matches!(
+                route_compat_ingress::<()>(HandlerRole::App, input, refused, || Ok(())),
+                Ok(CompatIngress::Answered(
+                    AppWvLinkEnvelope::Transport(WvLinkEnvelope::Send { .. })
+                        | AppWvLinkEnvelope::Call(_),
+                    Err(_)
+                ))
+            ));
+            assert!(
+                route_compat_ingress(
+                    HandlerRole::App,
+                    input,
+                    || Ok(Some(())),
+                    || Err(bridge_error("native frame refused")),
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn trusted_nonterminal_and_malformed_messages_keep_source_gate() {
         let malformed = FINISHED.replace(r#""call":2"#, r#""call":0"#);
         let release = FINISHED.replace("call-finished", "release-call");
@@ -2184,18 +2220,19 @@ fn handle_compat_message(
         check_native_message_frame(frame, webview)
     })? {
         CompatIngress::Trusted(envelope, facts) => {
-            return handle_compat_envelope(handler, webview, envelope, facts);
+            return handle_compat_envelope(handler, webview, envelope, Ok(facts));
         }
         CompatIngress::RetainedConsumer(envelope) => {
-            return handle_compat_envelope(handler, webview, envelope, None);
+            return handle_compat_envelope(handler, webview, envelope, Ok(None));
         }
         CompatIngress::RetainedCall(control) => {
             return handle_app_control(handler, webview, control);
         }
-        CompatIngress::SourceBound(input, facts) => (input, facts),
+        CompatIngress::SourceBound(input, facts) => (input, Ok(facts)),
+        CompatIngress::Answered(input, facts) => (Ok(input), facts),
     };
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-    if let Some(facts) = &facts
+    if let Ok(Some(facts)) = &facts
         && fixture_origin_probe(handler, text, facts)?
     {
         return Ok(());
@@ -2758,7 +2795,7 @@ fn handle_app_call(
     handler: &KeldScriptMessageHandler,
     webview: &WKWebView,
     call: AppPageCall,
-    facts: Option<NativeMessageFacts>,
+    facts: Result<Option<NativeMessageFacts>, WvError>,
 ) -> Result<(), WvError> {
     let ivars = handler.ivars();
     let app = ivars
@@ -2826,8 +2863,9 @@ fn queue_current_app_call(
     ivars: &HandlerIvars,
     state: &mut AppNativeState,
     call: AppPageCall,
-    facts: Option<NativeMessageFacts>,
+    facts: Result<Option<NativeMessageFacts>, WvError>,
 ) -> Result<bool, WvError> {
+    let facts = facts?;
     let channel = original_call_channel(&call)?;
     if state.control_fault || (channel.is_some() && lock_state(&ivars.state).pending.is_some()) {
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -3102,7 +3140,7 @@ fn handle_compat_envelope(
     handler: &KeldScriptMessageHandler,
     webview: &WKWebView,
     envelope: WvLinkEnvelope,
-    facts: Option<NativeMessageFacts>,
+    facts: Result<Option<NativeMessageFacts>, WvError>,
 ) -> Result<(), WvError> {
     let ivars = handler.ivars();
     let app = ivars
@@ -3328,7 +3366,7 @@ fn send_compat_message(
     message: std::num::NonZeroU32,
     channel: String,
     payload: Vec<u8>,
-    facts: Option<NativeMessageFacts>,
+    facts: Result<Option<NativeMessageFacts>, WvError>,
 ) -> Result<Option<String>, WvError> {
     let ivars = handler.ivars();
     if ivars.role != HandlerRole::App {
@@ -3352,6 +3390,18 @@ fn send_compat_message(
         return Err(bridge_error("duplicate, skipped or replayed app message"));
     }
     state.last_message = message.get();
+    let facts = match facts {
+        Ok(facts) => facts,
+        // The number is used up, so the caller's next Send stays in sequence.
+        Err(error) => {
+            report_detail_rejection(&error.to_string());
+            return local_send_refusal(
+                document,
+                message.get(),
+                "original send was not dispatched: page source facts are unavailable",
+            );
+        }
+    };
     let active = state
         .active_call
         .as_ref()
