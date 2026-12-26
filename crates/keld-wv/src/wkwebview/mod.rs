@@ -1132,8 +1132,8 @@ impl WkWebViewEngine {
                     *control_flow = ControlFlow::Exit;
                     return;
             }
-            for bridge in renderer_bridges.values() {
-                bridge.settle_event_after_turn();
+            for (id, bridge) in &renderer_bridges {
+                bridge.settle_event_after_turn(views.get(id));
             }
             if let Some((requests, _)) = renderer_endpoint.as_ref() {
                 // A full endpoint keeps the receipt here; Core's next dequeue

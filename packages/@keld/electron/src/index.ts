@@ -58,7 +58,8 @@ installIpcMainDelivery({
 });
 // Electron keeps the main process alive when a promise nobody awaits rejects,
 // and prints a warning; Bun ends the process. An application's own listener
-// replaces this one. Errors during startup never reach it.
+// replaces this one. A throw or awaited rejection in the entry module never
+// reaches it, so that still ends the process.
 process.on("unhandledRejection", (reason) => {
   if (process.listenerCount("unhandledRejection") > 1) return;
   try {

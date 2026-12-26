@@ -117,7 +117,8 @@ function removeAppListener(event: string, listener: AppListener): void {
 // Keld profile handover (an in-session update), where the host closes the window,
 // delivers this event and ends the application session 10 s later if it has not
 // requested quit by then (KEL-53 §4 "Profile handover", the quit deadline D).
-/** A quit is closing the only window. Ends with that window, or its veto. */
+/** A quit asked the only window to close. As in Electron, it stays in force until
+ * a window refuses, and the last window to close then ends the application. */
 let quitAfterClose = false;
 
 /** @internal The window's `close` listener kept it open, so the quit is over. */

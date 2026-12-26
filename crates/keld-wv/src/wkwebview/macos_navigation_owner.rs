@@ -894,6 +894,27 @@ impl KeldNavigationOwner {
         // Host load failure; GH542 current committed B stays usable.
     }
 
+    /// The bridge revoked this exact document. `WebKit` still finishes its page,
+    /// so only this owner can settle the load and tell Core the document ended.
+    pub(super) fn fail_revoked(&self, stamp: NativeCommittedStamp) {
+        let load = self
+            .ivars()
+            .actual_load
+            .borrow_mut()
+            .take_if(|load| load.witness.attempt == stamp.attempt);
+        let Some(load) = load else {
+            return;
+        };
+        self.ivars().finished.set(None);
+        self.publish(
+            load.context,
+            MacOriginalNavigationFact::Failed {
+                attempt: MacNativeAttempt(stamp.attempt),
+                revoked: Some(MacNativeDocumentStamp(stamp)),
+            },
+        );
+    }
+
     pub(super) fn current_committed(&self) -> Option<NativeCommittedStamp> {
         self.ivars().document.borrow().current_stamp()
     }

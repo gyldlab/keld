@@ -116,6 +116,7 @@ pub(super) fn run(source: &Arc<AdmittedWebAppSource>, case: &str) -> Result<Valu
             | "preload-event-retired"
             | "preload-event-page-killed"
             | "preload-call-flood"
+            | "preload-call-flood-loading"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -170,6 +171,7 @@ struct NavigationObservation {
     first_url: Option<String>,
     commits: u32,
     started: u32,
+    failed: u32,
     last_fact: Value,
     finished: bool,
 }
@@ -398,8 +400,8 @@ impl<'a> PreloadFixture<'a> {
         }
         self.consume_platform_event(event)?;
         self.consume_app_observations(native)?;
-        for bridge in self.platform.bridges.values() {
-            bridge.settle_event_after_turn();
+        for (id, bridge) in &self.platform.bridges {
+            bridge.settle_event_after_turn(self.platform.views.get(id));
         }
         let Some(id) = self.selected else {
             return Ok(());
@@ -418,7 +420,9 @@ impl<'a> PreloadFixture<'a> {
             "preload-send-backpressure" => self.advance_send_backpressure(id)?,
             "preload-event-retired" => self.advance_event_retired(native, id)?,
             "preload-event-page-killed" => self.advance_event_page_killed(id)?,
-            "preload-call-flood" => self.advance_call_flood(id)?,
+            "preload-call-flood" | "preload-call-flood-loading" => {
+                self.advance_call_flood(native, id)?;
+            }
             "preload-postbind-burst"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
@@ -581,6 +585,9 @@ impl<'a> PreloadFixture<'a> {
                 );
                 self.ending.terminal = true;
             }
+            crate::engine::MacOriginalNavigationFact::Failed {
+                revoked: Some(_), ..
+            } if self.case.starts_with("preload-call-flood") => self.navigation.failed += 1,
             crate::engine::MacOriginalNavigationFact::Failed { .. }
                 if self.case == "preload-event-page-killed" && self.progress.stage >= 2 => {}
             crate::engine::MacOriginalNavigationFact::Failed { attempt, revoked } => {

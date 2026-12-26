@@ -111,8 +111,8 @@ that quit.
 
 Match: a promise rejection nobody handles is reported on standard error and the main
 process keeps running. An application's own `unhandledRejection` listener replaces the
-report. A rejection or throw during startup still ends the process. Divergence: an
-uncaught exception after startup also ends it, where Electron shows a dialog.
+report. A throw or an awaited rejection in the entry module still ends the process. Divergence:
+an uncaught exception after startup also ends it, where Electron shows a dialog.
 
 `webContents.send()` and `event.reply()` return nothing, as in Electron. When Keld cannot
 encode or deliver a message it reports the failure on standard error. `send()` throws

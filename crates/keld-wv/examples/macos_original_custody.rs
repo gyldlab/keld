@@ -22,6 +22,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     use std::path::PathBuf;
 
     const HTML: &[u8] = b"<!doctype html><html><head><meta charset=\"utf-8\"></head><body>Native custody fixture</body></html>\n";
+    // Its first document floods the bridge before the page has finished loading:
+    // each failed image starts the next, which holds the load open meanwhile.
+    const FLOOD_PAGE: &[u8] =
+        b"<!doctype html><html><body><script src=\"flood.js\"></script></body></html>\n";
+    const FLOOD_SCRIPT: &[u8] = br#"const image = new Image();
+image.onerror = () => {
+  if (performance.now() < 500) image.src = "missing.png?" + performance.now();
+  else if (!sessionStorage.getItem("flooded")) {
+    sessionStorage.setItem("flooded", "1");
+    for (let call = 1; call <= 200; call += 1)
+      document.dispatchEvent(new CustomEvent("__keld_page_call_data_v1", {
+        detail: JSON.stringify({ v: 1, kind: "call", call, method: "sendMessage", args: [] }),
+      }));
+  }
+};
+image.src = "missing.png";
+"#;
     const POLICY: &[u8] =
         br#"{"profile":"legacy","windows":{"fixture":{"web":{"csp":"original-editor-offline"}}}}"#;
     let args: Vec<_> = std::env::args_os().collect();
@@ -43,9 +60,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             | "preload-event-retired"
             | "preload-event-page-killed"
             | "preload-call-flood"
+            | "preload-call-flood-loading"
     ) {
         return Err("unsupported original preload native fixture case".into());
     }
+    let files: &[(&str, &[u8])] = if case == "preload-call-flood-loading" {
+        &[("index.html", FLOOD_PAGE), ("flood.js", FLOOD_SCRIPT)]
+    } else {
+        &[("index.html", HTML)]
+    };
     let root = PathBuf::from(&args[1]);
     if !root.is_absolute() {
         return Err("fixture directory must be absolute".into());
@@ -53,7 +76,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir(&root)?;
     let webapp = root.join("webapp");
     fs::create_dir(&webapp)?;
-    fs::write(webapp.join("index.html"), HTML)?;
+    let mut assets = Vec::new();
+    for (name, bytes) in files {
+        fs::write(webapp.join(name), bytes)?;
+        assets.push(VerifiedWebAsset {
+            path: PathBuf::from(name),
+            size: bytes.len() as u64,
+            sha256: Sha256::digest(bytes).into(),
+        });
+    }
     let policy_path = root.join("keld.permissions.jsonc");
     fs::write(&policy_path, POLICY)?;
     let manifest = keld_guard::verified_manifest::load_verified_manifest(
@@ -63,11 +94,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let report = run_s1_resource_fixture_child(
         &webapp,
-        vec![VerifiedWebAsset {
-            path: PathBuf::from("index.html"),
-            size: HTML.len() as u64,
-            sha256: Sha256::digest(HTML).into(),
-        }],
+        assets,
         Sha256::digest(b"gh1404-held-native-quit-fixture-v1").into(),
         manifest.resolve_window_csp("fixture")?,
         case,

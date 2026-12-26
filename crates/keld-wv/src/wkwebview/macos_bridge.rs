@@ -1174,6 +1174,7 @@ impl MacRendererBridge {
             evaluations: 0,
             retiring_at: None,
             control_fault: false,
+            revoked_by_bound: None,
             last_message: 0,
             wake,
             requests,
@@ -1489,11 +1490,18 @@ impl MacRendererBridge {
     /// Run on every UI-loop turn, never inside a `WebKit` callback. A lease can
     /// be revoked with no script or capacity wake, and a failed evaluation can
     /// be judged only after `WebKit` has said whether its page died.
-    pub(super) fn settle_event_after_turn(&self) {
+    pub(super) fn settle_event_after_turn(&self, view: Option<&super::View>) {
         if let Some(app) = &self.app {
             let mut state = app.borrow_mut();
             state.retire_lost_event();
             state.report_failed_event();
+            let revoked = state.revoked_by_bound.take();
+            drop(state);
+            if let Some(stamp) = revoked
+                && let Some(resource) = view.and_then(|view| view.resource.as_ref())
+            {
+                resource.navigation.fail_revoked(stamp);
+            }
         }
     }
     pub(super) fn service_original_calls(&self, webview: &wry::WryWebView) -> Result<(), WvError> {
@@ -2636,6 +2644,8 @@ struct AppNativeState {
     evaluations: usize,
     retiring_at: Option<std::time::Instant>,
     control_fault: bool,
+    /// Revoked at the evaluation bound; its navigation owner has yet to say so.
+    revoked_by_bound: Option<super::macos_document::NativeCommittedStamp>,
     last_message: u32,
     wake: tao::event_loop::EventLoopProxy<super::WkUserEvent>,
     requests: SyncSender<RendererBridgeRequest>,
@@ -4180,8 +4190,11 @@ impl AppNativeState {
         eprintln!(
             "KELD-WV-011: native evaluation bound exhausted by one page; its document is revoked. Load the window again."
         );
-        if let Some(stamp) = self.current() {
-            self.document.borrow_mut().fail_attempt(stamp.attempt);
+        if let Some(stamp) = self.current()
+            && self.document.borrow_mut().fail_attempt(stamp.attempt)
+        {
+            self.revoked_by_bound = Some(stamp);
+            let _ = self.wake.send_event(super::WkUserEvent::RendererCustody);
         }
         settle_evaluation(
             self,

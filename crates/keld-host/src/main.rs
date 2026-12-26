@@ -605,8 +605,9 @@ fn local_guardian_bun_command(
     facts
         .verify_parent_entry(root, entry, expected_entry.0, expected_entry.1)
         .and_then(|()| facts.verify_parent_integrity(handoff.pins))
-        // The admission above has just made these exact checks. They cost time
-        // in proportion to the bundle, inside Bun's own start deadline.
+        // The admission above has just checked the seal, contents and graph. A
+        // second pass costs time in proportion to the bundle, inside Bun's
+        // own start deadline.
         .and_then(|()| {
             if first_generation {
                 Ok(())
