@@ -9,9 +9,9 @@
 mod production_wv_link;
 
 use production_wv_link::{
-    AppWvLinkEnvelope, MAX_APP_WV_LINK_ENVELOPE_LEN, MAX_RENDERER_PAYLOAD_LEN,
-    MAX_WV_LINK_ENVELOPE_LEN, WvLinkEnvelope, WvLinkMode, decode_app_wv_link,
-    decode_wv_link_for_mode,
+    AppWvLinkEnvelope, MAX_APP_WV_LINK_ENVELOPE_LEN, MAX_COMPAT_PAYLOAD_LEN,
+    MAX_RENDERER_PAYLOAD_LEN, MAX_WV_LINK_ENVELOPE_LEN, WvLinkEnvelope, WvLinkMode,
+    decode_app_wv_link, decode_wv_link_for_mode,
 };
 
 fn document(value: &str) {
@@ -30,7 +30,7 @@ fn transport(envelope: &WvLinkEnvelope) {
             ..
         } => {
             document(named);
-            assert!(payload.len() <= MAX_RENDERER_PAYLOAD_LEN);
+            assert!(payload.len() <= MAX_COMPAT_PAYLOAD_LEN);
         }
         WvLinkEnvelope::Consumed {
             document: named, ..
