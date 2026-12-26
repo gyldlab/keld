@@ -19,7 +19,9 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import secrets
 import select
+import signal
 import stat
 import subprocess
 import sys
@@ -305,8 +307,7 @@ def compile_existing_watcher(evidence, source):
     # implementation or change stock three-leaf launch-facts acceptance.
     owner = source / "crates/keld-host/tests/no_flag/macos/support/admission.rs"
     text = owner.read_text(encoding="utf-8")
-    tail = text.split("impl NativeAbsenceWatcher {", 1)[1]
-    match = re.search(r'const SOURCE: &str = r#"(.*?)"#;', tail, re.S)
+    match = re.search(r'^const NATIVE_ABSENCE_SOURCE: &str = r#"(.*?)"#;$', text, re.S | re.M)
     require(match is not None, "existing native absence watcher source not found")
     swift = evidence.root / "native-absence.swift"
     swift.write_text(match.group(1), encoding="utf-8")
@@ -328,6 +329,86 @@ def wait_stopped(child):
             return smoke.native_process_birth(child.pid)
     raise RuntimeError("wrapper did not stop before exec")
 
+class SessionCensus:
+    """The `kb-*` session directories that existed before the Host's process.
+
+    Python twin of the Rust `SessionDirCensus`: a directory with the Host's PID
+    prefix is evidence of a started session unless it is one of these objects.
+    """
+    def __init__(self, roots):
+        self.roots = [str(root) for root in roots]
+        paths = []
+        for index, root in enumerate(self.roots):
+            try:
+                names = os.listdir(root)
+            except FileNotFoundError:
+                require(index > 0, f"session root is absent: {root}")
+                continue
+            # An unlisted name is no exemption, so the watcher reports it.
+            paths += [f"{root}/{name}" for name in names
+                      if name.startswith("kb-") and name.isprintable()]
+        # stat(1) prints whole nanoseconds; Python rounds a birth time.
+        listed = "" if not paths else subprocess.run(
+            ["/usr/bin/stat", "-f", "%HT|%d %i %Fc %FB|%N", *paths], capture_output=True,
+            text=True, errors="surrogateescape", timeout=10).stdout
+        self.existing = set()
+        for line in listed.splitlines():
+            kind, key, path = line.split("|", 2)
+            if kind == "Directory":
+                numbers = " ".join(str(int(part)) for part in re.split("[ .]", key))
+                self.existing.add(f"{numbers} {path.rsplit('/', 1)[1]}")
+
+    def watcher_arguments(self, pid):
+        """Roots, then the prelaunch objects named for this reused PID."""
+        baseline = sorted(key for key in self.existing
+                          if key.split(" ", 6)[6].startswith(f"kb-{pid:x}-"))
+        return [str(len(self.roots)), *self.roots, *baseline]
+
+def session_roots():
+    # The Host receives no TMPDIR, so its first root is the per-user one.
+    user = os.confstr(65537)  # _CS_DARWIN_USER_TEMP_DIR
+    require(bool(user), "per-user temporary directory is unavailable")
+    return [user, "/tmp", "/var/tmp"]
+
+def observe_stopped_child(child, watcher, watcher_output, timeout):
+    """Python twin of the Rust `observe_owned_stopped_child`.
+
+    The child resumes only after the watcher's READY. It is not reaped, so its
+    PID cannot be reused, until the watcher acknowledges the final sample by
+    echoing this run's token. Returns the child's exit code and what was seen.
+    """
+    deadline = time.monotonic() + timeout
+
+    def tick(waiting_for):
+        code = watcher.poll()
+        require(code is None, f"watcher retired before final sample: exit {code}")
+        require(time.monotonic() < deadline, f"deadline passed: {waiting_for}")
+
+    exits = select.kqueue()
+    try:
+        exits.control([select.kevent(child.pid, filter=select.KQ_FILTER_PROC,
+            flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT)], 0, 0)
+        while (seen := watcher_output.read_bytes()) != b"READY\n":
+            require(b"READY\n".startswith(seen), f"invalid watcher READY: {seen!r}")
+            tick("watcher READY")
+            require(not exits.control(None, 1, 0.01), "child exited before READY")
+        # The kernel queue reports the exit without reaping: never poll() here.
+        child.send_signal(signal.SIGCONT)
+        while not exits.control(None, 1, 0.05):
+            tick("owned child exit")
+        tick("final sample request")
+        token = secrets.token_hex(8)
+        watcher.stdin.write(f"F{token}\n".encode())
+        watcher.stdin.close()
+        code = watcher.wait(timeout=max(deadline - time.monotonic(), 0.001))
+    finally:
+        exits.close()
+    lines = watcher_output.read_text(encoding="utf-8").split("\n")
+    require(code == 0 and lines[0] == "READY" and lines[-2:] == [f"DONE {token}", ""]
+            and not any(line == "DONE" or line.startswith("DONE ") for line in lines[1:-2]),
+            f"watcher did not complete this run's final sample: exit {code}, {lines!r}")
+    return child.wait(timeout=5), lines[1:-2]
+
 def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostile_path,
                     positive_snapshot):
     require(not security.exact_census(app), "candidate already has live or unknown processes")
@@ -347,8 +428,9 @@ def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostil
         with paths[0].open("xb") as out, paths[1].open("xb") as err, \
              paths[2].open("xb") as native_out, paths[3].open("xb") as native_err:
             # Same existing boot_admission.rs stop/exec pattern. The watcher
-            # samples the stopped PID before sending SIGCONT. exec preserves
+            # samples the stopped PID before this runner resumes it. exec keeps
             # PID/birth; no Keld flag or private environment is supplied.
+            census = SessionCensus(session_roots())
             wrapper = ["/bin/sh", "-c", 'kill -STOP $$; exec "$1"',
                        "gh1404-fourth-leaf", str(app / HOST)]
             child = subprocess.Popen(wrapper, cwd="/", env=env, stdin=subprocess.DEVNULL,
@@ -357,14 +439,14 @@ def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostil
             evidence.record(step=case + "-stopped-before-exec", pid=child.pid,
                             birth=birth, host_argv=[str(app / HOST)], env=env)
             require(smoke.native_process_birth(child.pid) == birth, "stopped PID birth changed")
-            watcher = subprocess.Popen([str(watcher_exe), str(child.pid)],
-                stdin=subprocess.DEVNULL, stdout=native_out, stderr=native_err, close_fds=True)
-            code = child.wait(timeout=30)
-            watch_code = watcher.wait(timeout=15)
-        stdout, stderr, native_stdout, native_stderr = [
+            watcher = subprocess.Popen(
+                [str(watcher_exe), str(child.pid), *census.watcher_arguments(child.pid)],
+                stdin=subprocess.PIPE, stdout=native_out, stderr=native_err, close_fds=True)
+            code, observed = observe_stopped_child(child, watcher, paths[2], timeout=45)
+        stdout, stderr, _, native_stderr = [
             facts.bounded_logs((path,)) for path in paths]
         evidence.record(step=case + "-no-flag-refusal", pid=child.pid, birth=birth,
-                        host_exit=code, observer_exit=watch_code,
+                        host_exit=code, observer_exit=watcher.returncode, observed=observed,
                         logs={path.name: smoke.file_hash(path) for path in paths})
         require(code > 0, "Host did not return an ordinary nonzero refusal")
         security.refusal_scope(case, code, stdout, stderr)
@@ -381,15 +463,15 @@ def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostil
             require("installed launch bootstrap" in stderr and
                     "generated owner bytes differ or changed: keld-installed-runtime-entry.mjs" in stderr,
                     "tamper did not reach exact compiled-owner byte comparison")
-        require(watch_code == 0 and native_stdout == "READY\nDONE\n" and not native_stderr,
-                f"native observer failed or saw a resource: {native_stdout!r} {native_stderr!r}")
+        require(not observed and not native_stderr,
+                f"native observer failed or saw a resource: {observed!r} {native_stderr!r}")
         require(not any(marker in stdout + stderr for marker in markers),
                 "positive dependency/entry/Ready marker appeared in refusal logs")
         witness.assert_quiet()
         remaining = security.exact_census(app)
         require(not remaining, f"owned or unknown process survived: {remaining}")
         return {"case": case, "exit_code": code, "stderr": stderr,
-                "native_observation": native_stdout.splitlines(), "startup_resource_attempts": [0, 0, 0],
+                "native_observation": observed, "startup_resource_attempts": [0, 0, 0],
                 "witness_unchanged": True, "owned_processes_after": remaining,
                 "observer_scope": "prearmed sampled all-window/direct-child/session census plus vnode and Host ledger"}
     except BaseException as error:
