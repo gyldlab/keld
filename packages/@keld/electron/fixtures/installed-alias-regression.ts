@@ -35,7 +35,7 @@ assert(
   "Provide source root, receipt directory, exact Node26/npm paths and reserved duplicate code",
 );
 assert.match(duplicateCode, /^KELD-COMPAT-\d{3}$/);
-assert.equal(Bun.version, "1.4.4");
+assert.equal(Bun.version, "1.5.0");
 const source = realpathSync(sourceArg);
 const receipts = resolve(receiptsArg);
 mkdirSync(receipts, { recursive: true });

@@ -17,8 +17,8 @@ const digest = (path: string) =>
 const mode = process.argv[2];
 if (mode !== "generate" && mode !== "check")
   throw new Error("use generate or check");
-if (Bun.version !== "1.4.4")
-  throw new Error("preload runtime generator requires pinned Bun 1.4.4");
+if (Bun.version !== "1.5.0")
+  throw new Error("preload runtime generator requires pinned Bun 1.5.0");
 const result = await Bun.build({
   entrypoints: [entry],
   target: "browser",
