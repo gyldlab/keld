@@ -2,7 +2,7 @@
 
 #![allow(clippy::expect_used, clippy::needless_pass_by_value)] // extra test crate: expect is the assertion oracle; listen_and_serve owns PathBuf for the worker
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -159,6 +159,9 @@ fn handshake_protocol_version_mismatch_is_ipc_002() {
 #[test]
 fn call_on_unknown_channel_is_ipc_005() {
     let (mut client, server) = connected_pair();
+    client
+        .set_read_timeout(Some(keld_ipc::APP_LINK_IO_DEADLINE))
+        .expect("bound the peer close wait");
     let handle = spawn_echo_server(server);
     handshake_client(&mut client, &test_token()).expect("hello");
     write_frame(
@@ -170,11 +173,22 @@ fn call_on_unknown_channel_is_ipc_005() {
         &[],
     )
     .expect("wrong channel");
-    drop(client);
+    // Keep the peer live until the server rejects the call. On macOS,
+    // closing it first can race the server's post-HELLO socket timeout setup.
+    assert_eq!(client.read(&mut [0]).expect("server closes the link"), 0);
     let err = handle
         .join()
         .expect("server thread")
         .expect_err("unknown channel must fail the session");
+    assert!(
+        matches!(
+            err,
+            IpcError::Protocol {
+                detail: "wrong channel for the session policy"
+            }
+        ),
+        "expected the typed channel rejection, got {err}"
+    );
     assert!(err.to_string().contains("KELD-IPC-005"), "{err}");
 }
 

@@ -1,59 +1,81 @@
 /**
- * GH-464 slice 1: main-process listener baselines at Electron v44.4.5.
- * Target path: packages/@keld/electron/src/ipc.test.ts.
- *
- * The mapped tests assert today's missing methods and PASS. Their corpus cells
- * remain expected_verdict: fail with implementing_ticket: GH-466 (gh532 rule 3).
- * GH-466 must replace each missing-method observation with the cited delivery
- * contract, flip its cell, remove implementing_ticket and regenerate the digest.
- * No renderer, transport, native WebKit or Electron runtime proof is claimed.
+ * GH-464 listener cells now exercise the composed GH-466 source registry.
+ * Local EventEmitter delivery is not authenticated native renderer delivery.
+ * The native corpus verdicts remain fail pending independent OS acceptance.
  */
 import { describe, expect, test } from "bun:test";
+import { ipcMain, default as electron } from "./index";
 
-import * as electron from "./index";
-
-/** Read the same public member an application can read, including inherited methods. */
-function member(target: unknown, name: string): unknown {
-  if (
-    (typeof target !== "object" && typeof target !== "function") ||
-    target === null
-  ) {
-    return undefined;
-  }
-  return Reflect.get(target, name);
-}
-
-/** Observe the real module's missing method and the resulting ordinary application call. */
-function expectMissingListenerMethod(
-  name: "on" | "once" | "removeListener",
-): void {
-  // Check both public shapes; an empty named export must not mask a callable default.
-  for (const ipcMain of [
-    member(electron, "ipcMain"),
-    member(electron.default, "ipcMain"),
-  ]) {
-    const method = member(ipcMain, name);
-    expect(typeof method).toBe("undefined");
-    const listener = (): void => {};
-    expect(() =>
-      Reflect.apply(method as (...args: unknown[]) => unknown, ipcMain, [
-        "rendererReq",
-        listener,
-      ]),
-    ).toThrow(TypeError);
-  }
-}
-
-describe("GH-466 IPC listener cells, red until implemented", () => {
-  test("ipc-main.on today: ipcMain.on is absent and a listener cannot be registered", () => {
-    expectMissingListenerMethod("on");
+describe("GH-466 source listener registry; native acceptance remains pending", () => {
+  test("ipc-main.on source: persistent listener preserves event and arguments", () => {
+    const channel = "gh464-source-on";
+    const event = Object.freeze({ sourceOnly: true });
+    const seen: unknown[][] = [];
+    const listener = (...args: unknown[]) => {
+      seen.push(args);
+    };
+    try {
+      expect(electron.ipcMain).toBe(ipcMain);
+      expect(ipcMain.on(channel, listener)).toBe(ipcMain);
+      expect(ipcMain.listeners(channel)).toEqual([listener]);
+      ipcMain.emit(channel, event, "first", 1);
+      ipcMain.emit(channel, event, "second", 2);
+      expect(seen).toEqual([
+        [event, "first", 1],
+        [event, "second", 2],
+      ]);
+      expect(seen[0]![0]).toBe(event);
+      expect(seen[1]![0]).toBe(event);
+    } finally {
+      ipcMain.removeAllListeners(channel);
+    }
   });
 
-  test("ipc-main.once today: ipcMain.once is absent and a one-time listener cannot be registered", () => {
-    expectMissingListenerMethod("once");
+  test("ipc-main.once source: one-shot listener is removed before reentrant emission", () => {
+    const channel = "gh464-source-once";
+    const event = Object.freeze({ sourceOnly: true });
+    const seen: unknown[][] = [];
+    try {
+      expect(electron.ipcMain).toBe(ipcMain);
+      expect(
+        ipcMain.once(channel, (...args: unknown[]) => {
+          seen.push(args);
+          expect(ipcMain.listenerCount(channel)).toBe(0);
+          ipcMain.emit(channel, event, "reentrant");
+        }),
+      ).toBe(ipcMain);
+      ipcMain.emit(channel, event, "first");
+      ipcMain.emit(channel, event, "second");
+      expect(seen).toEqual([[event, "first"]]);
+      expect(seen[0]![0]).toBe(event);
+    } finally {
+      ipcMain.removeAllListeners(channel);
+    }
   });
 
-  test("ipc-main.remove-listener today: ipcMain.removeListener is absent and a listener cannot be removed", () => {
-    expectMissingListenerMethod("removeListener");
+  test("ipc-main.remove-listener source: removes only the named listener", () => {
+    const channel = "gh464-source-remove-listener";
+    const event = Object.freeze({ sourceOnly: true });
+    const removed: unknown[][] = [];
+    const retained: unknown[][] = [];
+    const first = (...args: unknown[]) => {
+      removed.push(args);
+    };
+    const second = (...args: unknown[]) => {
+      retained.push(args);
+    };
+    try {
+      expect(electron.ipcMain).toBe(ipcMain);
+      ipcMain.on(channel, first);
+      ipcMain.on(channel, second);
+      expect(ipcMain.removeListener(channel, first)).toBe(ipcMain);
+      expect(ipcMain.listeners(channel)).toEqual([second]);
+      ipcMain.emit(channel, event, "kept");
+      expect(removed).toEqual([]);
+      expect(retained).toEqual([[event, "kept"]]);
+      expect(retained[0]![0]).toBe(event);
+    } finally {
+      ipcMain.removeAllListeners(channel);
+    }
   });
 });
