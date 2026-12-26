@@ -116,6 +116,45 @@ fn generation_host_rejects_out_of_order_revoke_before_prepare() {
 }
 
 #[test]
+fn a_guardian_that_already_closed_is_read_to_its_end_of_file() {
+    for record in [None, Some(CONTROL_REVOKE)] {
+        let (host, mut guardian) = std::os::unix::net::UnixStream::pair().expect("KGC1 pair");
+        if let Some(kind) = record {
+            write_generation_control(
+                &mut guardian,
+                &GenerationControlRecord::new(kind, 1).with_cause(RevocationCause::ChildExited),
+            )
+            .expect("write a record before closing");
+        }
+        drop(guardian);
+        let error = run_generation_host(
+            super::super::generation_host::GenerationHostAdmission::new(
+                std::process::id(),
+                Instant::now() + super::super::GUARDIAN_SHUTDOWN_DEADLINE,
+            ),
+            host,
+            &mpsc::channel().0,
+            &Mutex::new(None),
+            &Mutex::new(RecoveryState::new()),
+            None,
+            None,
+        )
+        .expect_err("neither case is an orderly shutdown");
+        if record.is_some() {
+            assert!(
+                error.to_string().contains("invalid revoke transition"),
+                "{error}"
+            );
+        } else {
+            assert_eq!(
+                super::super::generation_host::runtime_io_kind(&error),
+                Some(io::ErrorKind::UnexpectedEof)
+            );
+        }
+    }
+}
+
+#[test]
 fn generation_host_revokes_and_clears_before_preparing_successor() {
     use std::os::unix::net::UnixStream;
 

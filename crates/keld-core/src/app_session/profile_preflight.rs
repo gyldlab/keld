@@ -104,11 +104,17 @@ pub(super) fn validate_profile(
 
 #[cfg(target_os = "macos")]
 pub(super) fn disclose_profile(profile: ProfileState, bound: bool) -> Result<(), HostAppError> {
-    use std::io::Write as _;
+    disclose_profile_to(&mut std::io::stderr().lock(), profile, bound)
+}
 
+#[cfg(target_os = "macos")]
+fn disclose_profile_to(
+    output: &mut impl std::io::Write,
+    profile: ProfileState,
+    bound: bool,
+) -> Result<(), HostAppError> {
     let phase = if bound { "bound primary" } else { "requested" };
-    let mut output = std::io::stderr().lock();
-    writeln!(
+    let written = writeln!(
         output,
         "Keld security profile ({phase}; source keld.permissions.jsonc /profile): {}",
         profile.as_report_str()
@@ -119,16 +125,34 @@ pub(super) fn disclose_profile(profile: ProfileState, bound: bool) -> Result<(),
         } else {
             Ok(())
         }
-    })
-    // Only a forfeit must be seen. Without one, a closed sink is no reason to
-    // refuse an application that asked for no profile.
-    .or_else(|source| if profile == ProfileState::Legacy { Err(source) } else { Ok(()) })
-    .map_err(|source| {
-        HostAppError::io(
+    });
+    match written {
+        Err(source) if profile == ProfileState::Legacy => Err(HostAppError::io(
             "KELD-CORE-037",
             "security profile disclosure",
             &source,
             "Restore the host diagnostic sink before launching; the Legacy forfeit must be visible.",
-        )
-    })
+        )),
+        // Only a forfeit must be seen. Without one, a closed sink is no reason
+        // to refuse an application that asked for no profile.
+        _ => Ok(()),
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_log_refuses_only_a_launch_that_must_show_its_forfeit() {
+        for bound in [false, true] {
+            let mut no_room = [0_u8; 0];
+            let mut closed = &mut no_room[..];
+            disclose_profile_to(&mut closed, ProfileState::Unverified, bound)
+                .expect("nothing had to be shown");
+            let error = disclose_profile_to(&mut closed, ProfileState::Legacy, bound)
+                .expect_err("the forfeit was not shown");
+            assert!(error.to_string().contains("KELD-CORE-037"), "{error}");
+        }
+    }
 }

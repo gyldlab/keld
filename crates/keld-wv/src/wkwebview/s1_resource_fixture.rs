@@ -115,8 +115,11 @@ pub fn run_s1_resource_fixture_child(
             | "preload-send-backpressure"
             | "preload-event-retired"
             | "preload-event-page-killed"
+            | "preload-event-page-stuck"
+            | "preload-page-stuck"
             | "preload-call-flood"
             | "preload-call-flood-loading"
+            | "preload-resource-budget"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -146,8 +149,11 @@ pub fn run_s1_resource_fixture_child(
             | "preload-send-backpressure"
             | "preload-event-retired"
             | "preload-event-page-killed"
+            | "preload-event-page-stuck"
+            | "preload-page-stuck"
             | "preload-call-flood"
             | "preload-call-flood-loading"
+            | "preload-resource-budget"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -294,6 +300,7 @@ impl<'a> SourceFixture<'a> {
             )?;
         }
         self.consume_platform_event(event)?;
+        managed_windows::dispatch_waiting_reads(&self.views, &mut 0);
         self.consume_application_events(native)?;
         self.advance_observation(native)
     }

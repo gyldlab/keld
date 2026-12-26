@@ -4,12 +4,11 @@ use super::host_liveness::{
     observe_failed_initial_preparation_shutdown, observe_pre_generation_shutdown,
 };
 use super::{
-    AsFd, CapturedOutput, Command, CrashLedger, Duration, GENERATION_CONTROL_POLL,
-    GenerationControlPeer, GenerationControlReader, GuardedPrimaryPreparer, REGISTRATION_ENV,
-    REGISTRATION_LEN, REGISTRATION_MAGIC, Read, RestartPolicy, RuntimeError,
-    SupervisedGuardianPreparer, Supervisor, SupervisorOutcome, Write,
-    await_guarded_primary_liveness, collapse_failures, handshake_client, io, lifecycle_error,
-    observe_supervised_liveness, parse_app_link, set_liveness_nonblocking,
+    AsFd, CapturedOutput, Command, CrashLedger, Duration, GenerationControlPeer,
+    GenerationControlReader, GuardedPrimaryPreparer, REGISTRATION_ENV, REGISTRATION_LEN,
+    REGISTRATION_MAGIC, Read, RestartPolicy, RuntimeError, SupervisedGuardianPreparer, Supervisor,
+    SupervisorOutcome, Write, await_guarded_primary_liveness, collapse_failures, handshake_client,
+    io, lifecycle_error, observe_supervised_liveness, parse_app_link, set_liveness_nonblocking,
     validate_liveness_bootstrap,
 };
 #[cfg(test)]
@@ -323,11 +322,7 @@ where
     let control = connect_guardian_registration()?;
     #[cfg(test)]
     super::tests::bootstrap_shutdown_race::hold_guardian_after_authenticated_control()?;
-    control
-        .set_read_timeout(Some(GENERATION_CONTROL_POLL))
-        .map_err(|source| lifecycle_error("macOS guardian generation control deadline", source))?;
-    control
-        .set_write_timeout(Some(GENERATION_CONTROL_POLL))
+    super::generation_wire::bound_generation_control(&control)
         .map_err(|source| lifecycle_error("macOS guardian generation control deadline", source))?;
     if observe_pre_generation_shutdown(&mut liveness, &mut quit_ack)? {
         // The authenticated Host requested shutdown before any generation

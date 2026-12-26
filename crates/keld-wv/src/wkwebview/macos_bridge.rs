@@ -1175,6 +1175,7 @@ impl MacRendererBridge {
             pending_event: None,
             evaluations: 0,
             retiring_at: None,
+            page_ended: false,
             control_fault: false,
             revoked_by_bound: None,
             last_message: 0,
@@ -1517,34 +1518,61 @@ impl MacRendererBridge {
         Ok(())
     }
     pub(super) fn retirement_deadline(&self) -> Option<std::time::Instant> {
-        self.app
-            .as_ref()?
-            .borrow()
-            .retiring_at?
-            .checked_add(std::time::Duration::from_secs(5))
+        let state = self.app.as_ref()?.borrow();
+        state.retiring_at?.checked_add(state.retirement_bound())
     }
     pub(super) fn retirement_requested(&self) -> bool {
         self.app
             .as_ref()
             .is_some_and(|app| app.borrow().retiring_at.is_some())
     }
-    pub(super) fn try_finish_retirement(&self) -> Result<bool, WvError> {
+    /// End this document for a closing view. A page whose script never returns
+    /// keeps running after `WebKit` closes its view, so one trivial evaluation
+    /// asks a page with nothing in flight whether it still answers.
+    pub(super) fn retire(&self, webview: &WKWebView) {
+        let asks = self.app.as_ref().filter(|app| {
+            let state = app.borrow();
+            // A view that never loaded has no page, and asking would start one.
+            let has_page = state.stamp.is_some() || state.prepared.is_some();
+            has_page && state.retiring_at.is_none() && state.evaluations == 0
+        });
+        self.destroy();
+        if let Some((app, world)) = asks.zip(self.app_world.as_ref()) {
+            let app = std::rc::Rc::clone(app);
+            evaluate_owned(webview, world, "0", app, EvaluationPurpose::Control);
+        }
+    }
+    /// A script that never returns would hold this document for ever. After a
+    /// short wait, end the page's process: `WebKit` then completes every
+    /// evaluation with an error, and only that proves the view may be released.
+    pub(super) fn try_finish_retirement(&self, webview: &WKWebView) -> Result<bool, WvError> {
         let Some(app) = &self.app else {
             return Ok(true);
         };
-        let mut state = app.borrow_mut();
-        state.flush_controls();
-        if state.evaluations_drained() {
-            return Ok(true);
-        }
-        if state.control_fault
-            || state
+        let end_page = {
+            let mut state = app.borrow_mut();
+            state.flush_controls();
+            if state.evaluations_drained() {
+                return Ok(true);
+            }
+            let overdue = state
                 .retiring_at
-                .is_some_and(|started| started.elapsed() >= std::time::Duration::from_secs(5))
-        {
-            return Err(bridge_error(
-                "original preload evaluation/control quiescence unproved; retain native view and image custody",
-            ));
+                .is_some_and(|started| started.elapsed() >= state.retirement_bound());
+            let page_blocks = state.evaluations > 0 && !state.page_ended;
+            if state.control_fault || (overdue && !page_blocks) {
+                return Err(bridge_error(
+                    "original preload evaluation/control quiescence unproved; retain native view and image custody",
+                ));
+            }
+            if overdue {
+                state.page_ended = true;
+                state.retiring_at = Some(std::time::Instant::now());
+            }
+            overdue
+        };
+        if end_page {
+            // WebKit may complete the evaluations before this returns.
+            end_page_process(webview);
         }
         Ok(false)
     }
@@ -2012,6 +2040,9 @@ enum CompatIngress<F> {
     RetainedConsumer(WvLinkEnvelope),
     RetainedCall(AppWvLinkEnvelope),
     SourceBound(Result<AppWvLinkEnvelope, WvLinkRejectReason>, Option<F>),
+    /// The page waits for this answer. Without its source facts the request is
+    /// refused to its own document, never dropped without a word.
+    Answered(AppWvLinkEnvelope, Result<Option<F>, WvError>),
 }
 
 fn route_compat_ingress<F>(
@@ -2036,6 +2067,13 @@ fn route_compat_ingress<F>(
         Ok(control @ AppWvLinkEnvelope::CallFinished { .. }) => {
             check_frame()?;
             Ok(CompatIngress::RetainedCall(control))
+        }
+        Ok(
+            request @ (AppWvLinkEnvelope::Transport(WvLinkEnvelope::Send { .. })
+            | AppWvLinkEnvelope::Call(_)),
+        ) => {
+            check_frame()?;
+            Ok(CompatIngress::Answered(request, capture_facts()))
         }
         input => Ok(CompatIngress::SourceBound(input, capture_facts()?)),
     }
@@ -2135,6 +2173,32 @@ mod compat_ingress_tests {
     }
 
     #[test]
+    fn a_send_or_call_without_source_facts_keeps_its_answer() {
+        const SEND: &str = r#"{"v":2,"kind":"send","document":"0123456789abcdef0123456789abcdef","message":1,"channel":"topic","payload":[]}"#;
+        const CALL: &str = r#"{"v":1,"kind":"call","document":"0123456789abcdef0123456789abcdef","call":1,"method":"sendMessage","args":[]}"#;
+        for input in [SEND, CALL] {
+            let refused = || Err(bridge_error("source budget is full"));
+            assert!(matches!(
+                route_compat_ingress::<()>(HandlerRole::App, input, refused, || Ok(())),
+                Ok(CompatIngress::Answered(
+                    AppWvLinkEnvelope::Transport(WvLinkEnvelope::Send { .. })
+                        | AppWvLinkEnvelope::Call(_),
+                    Err(_)
+                ))
+            ));
+            assert!(
+                route_compat_ingress(
+                    HandlerRole::App,
+                    input,
+                    || Ok(Some(())),
+                    || Err(bridge_error("native frame refused")),
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn trusted_nonterminal_and_malformed_messages_keep_source_gate() {
         let malformed = FINISHED.replace(r#""call":2"#, r#""call":0"#);
         let release = FINISHED.replace("call-finished", "release-call");
@@ -2195,18 +2259,19 @@ fn handle_compat_message(
         check_native_message_frame(frame, webview)
     })? {
         CompatIngress::Trusted(envelope, facts) => {
-            return handle_compat_envelope(handler, webview, envelope, facts);
+            return handle_compat_envelope(handler, webview, envelope, Ok(facts));
         }
         CompatIngress::RetainedConsumer(envelope) => {
-            return handle_compat_envelope(handler, webview, envelope, None);
+            return handle_compat_envelope(handler, webview, envelope, Ok(None));
         }
         CompatIngress::RetainedCall(control) => {
             return handle_app_control(handler, webview, control);
         }
-        CompatIngress::SourceBound(input, facts) => (input, facts),
+        CompatIngress::SourceBound(input, facts) => (input, Ok(facts)),
+        CompatIngress::Answered(input, facts) => (Ok(input), facts),
     };
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-    if let Some(facts) = &facts
+    if let Ok(Some(facts)) = &facts
         && fixture_origin_probe(handler, text, facts)?
     {
         return Ok(());
@@ -2655,7 +2720,9 @@ struct AppNativeState {
     pending_send: Option<PendingAppSend>,
     pending_event: Option<PendingAppEvent>,
     evaluations: usize,
+    /// Start of the current retirement step; `page_ended` tells which one.
     retiring_at: Option<std::time::Instant>,
+    page_ended: bool,
     control_fault: bool,
     /// Revoked at the evaluation bound; its navigation owner has yet to say so.
     revoked_by_bound: Option<super::macos_document::NativeCommittedStamp>,
@@ -2771,7 +2838,7 @@ fn handle_app_call(
     handler: &KeldScriptMessageHandler,
     webview: &WKWebView,
     call: AppPageCall,
-    facts: Option<NativeMessageFacts>,
+    facts: Result<Option<NativeMessageFacts>, WvError>,
 ) -> Result<(), WvError> {
     let ivars = handler.ivars();
     let app = ivars
@@ -2839,8 +2906,9 @@ fn queue_current_app_call(
     ivars: &HandlerIvars,
     state: &mut AppNativeState,
     call: AppPageCall,
-    facts: Option<NativeMessageFacts>,
+    facts: Result<Option<NativeMessageFacts>, WvError>,
 ) -> Result<bool, WvError> {
+    let facts = facts?;
     let channel = original_call_channel(&call)?;
     if state.control_fault || (channel.is_some() && lock_state(&ivars.state).pending.is_some()) {
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -3129,7 +3197,7 @@ fn handle_compat_envelope(
     handler: &KeldScriptMessageHandler,
     webview: &WKWebView,
     envelope: WvLinkEnvelope,
-    facts: Option<NativeMessageFacts>,
+    facts: Result<Option<NativeMessageFacts>, WvError>,
 ) -> Result<(), WvError> {
     let ivars = handler.ivars();
     let app = ivars
@@ -3355,7 +3423,7 @@ fn send_compat_message(
     message: std::num::NonZeroU32,
     channel: String,
     payload: Vec<u8>,
-    facts: Option<NativeMessageFacts>,
+    facts: Result<Option<NativeMessageFacts>, WvError>,
 ) -> Result<Option<(String, SendTrace, SendOutcome)>, WvError> {
     let ivars = handler.ivars();
     if ivars.role != HandlerRole::App {
@@ -3403,6 +3471,17 @@ fn send_compat_message(
     let refuse = |outcome, reason| {
         local_send_refusal(document, message.get(), reason)
             .map(|script| script.map(|script| (script, trace, outcome)))
+    };
+    let facts = match facts {
+        Ok(facts) => facts,
+        // The number is used up, so the caller's next Send stays in sequence.
+        Err(error) => {
+            report_detail_rejection(&error.to_string());
+            return refuse(
+                SendOutcome::NoSourceFacts,
+                "original send was not dispatched: page source facts are unavailable",
+            );
+        }
     };
     if state.pending_send.is_some() {
         // A forwarded first Send must not make the same currently admitted
@@ -3775,6 +3854,7 @@ struct SendTrace {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SendOutcome {
     Disconnected,
+    NoSourceFacts,
     Occupied,
     AlreadyForwarded,
     Consumed,
@@ -4326,6 +4406,12 @@ impl AppNativeState {
             },
         );
     }
+    /// How long the current retirement step may take. Only an open evaluation
+    /// blames the page; a receipt that Core has not taken is not its fault.
+    const fn retirement_bound(&self) -> std::time::Duration {
+        let page_blocks = self.evaluations > 0 && !self.page_ended;
+        std::time::Duration::from_secs(if page_blocks { 1 } else { 5 })
+    }
     fn evaluations_drained(&self) -> bool {
         let controls = self
             .pending_event
@@ -4587,6 +4673,25 @@ fn complete_evaluation(app: &SharedAppState, receipt: NativeEvaluationReceipt) {
     };
     state.evaluations = remaining;
     settle_evaluation(&mut state, receipt);
+}
+
+/// End the process that runs this view's page. `WebKit` has no public call for
+/// this. A system without the selector keeps the caller's failure deadline.
+/// Measured on macOS 26.7.3: closing the view alone leaves the script running.
+/// <https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/API/Cocoa/WKWebViewPrivate.h>
+fn end_page_process(webview: &WKWebView) {
+    use objc2::runtime::NSObjectProtocol as _;
+    let selector = objc2::sel!(_killWebContentProcessAndResetState);
+    if webview.respondsToSelector(selector) {
+        eprintln!(
+            "KELD-WV-011: a closing page did not finish its script; its web process ends now"
+        );
+        // SAFETY: live WKWebView on the AppKit thread that answers this selector,
+        // which takes no argument and returns nothing.
+        unsafe {
+            let () = objc2::msg_send![webview, _killWebContentProcessAndResetState];
+        }
+    }
 }
 
 fn settle_evaluation(state: &mut AppNativeState, receipt: NativeEvaluationReceipt) {

@@ -34,6 +34,7 @@ import {
   readSessionPath,
 } from "./app-session-facts.ts";
 
+import { reportNativeCallbackError } from "./callback-error.ts";
 import { UnsupportedMemberError } from "./unsupported.ts";
 import type { WindowRef } from "@keld/api/internal/window-codec";
 
@@ -55,9 +56,10 @@ function emit(event: string, ...args: unknown[]): boolean {
   for (const listener of snapshot.slice()) {
     try {
       Reflect.apply(listener, undefined, args);
-    } catch {
+    } catch (error) {
       listenerFailed = true;
       // A user callback must not break lifecycle delivery.
+      reportNativeCallbackError("KELD application listener error:", error);
     }
   }
   return listenerFailed;

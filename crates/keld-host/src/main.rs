@@ -369,15 +369,7 @@ fn dev_stage_cleanup_root_for(
     }
     let executable = executable.canonicalize().ok()?;
     let root = executable.parent()?;
-    let nonce = root.file_name()?.to_str()?;
-    if nonce.len() != 32
-        || !nonce
-            .as_bytes()
-            .iter()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
-        || root.parent()?.file_name()? != "dev"
-        || root.parent()?.parent()?.file_name()? != ".keld"
-    {
+    if !keld_core::app_session::is_dev_stage_root(root) {
         return None;
     }
     let metadata = fs::symlink_metadata(root).ok()?;

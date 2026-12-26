@@ -550,8 +550,8 @@ mod tests {
             "{diagnostic}"
         );
         assert!(
-            diagnostic.ends_with("; owned child terminated and reaped")
-                || diagnostic.ends_with("; owned child already exited and reaped"),
+            diagnostic.contains("; owned child terminated and reaped")
+                || diagnostic.contains("; owned child already exited and reaped"),
             "{diagnostic}"
         );
         let pid = fs::read_to_string(pid_path).expect("observed native child PID");

@@ -41,6 +41,7 @@ import {
   emitNativeAppEvent,
   joinOriginalQuitBeforeClose,
 } from "./app.ts";
+import { reportNativeCallbackError } from "./callback-error.ts";
 import { encodeEndpointArguments } from "@keld/kipc/endpoint-value-codec";
 
 /** Known draw.io preferences; other fields are reported, never made authoritative. */
@@ -141,16 +142,6 @@ function diagnostic(message: string): Error {
   );
 }
 
-function reportNativeCallbackError(message: string, error: unknown): void {
-  // Application code can replace even console.error. A failed diagnostic may
-  // never stop a Host close verdict or crash the deferred Destroy lifecycle.
-  try {
-    console.error(message, error);
-  } catch {
-    // Logging has no native authority.
-  }
-}
-
 function checkOptions(options: BrowserWindowOptions): void {
   if (
     options === null ||
@@ -183,26 +174,65 @@ function checkOptions(options: BrowserWindowOptions): void {
   }
 }
 
+const WINDOW_OPTIONS = [
+  "width",
+  "height",
+  "x",
+  "y",
+  "backgroundColor",
+  "icon",
+] as const;
+const WEB_PREFERENCES = [
+  "preload",
+  "webviewTag",
+  "contextIsolation",
+  "nodeIntegration",
+  "nodeIntegrationInWorker",
+  "nodeIntegrationInSubFrames",
+  "webSecurity",
+  "allowRunningInsecureContent",
+  "disableBlinkFeatures",
+  "spellcheck",
+  "sandbox",
+] as const;
+
+/** Names the application set that no known list holds. Values are not read, and
+ * an object that refuses to list its names only loses this advice. */
+function unsupportedNames(
+  source: object,
+  known: readonly string[],
+  prefix = "",
+): string[] {
+  try {
+    return Object.entries(Object.getOwnPropertyDescriptors(source))
+      .filter(
+        ([name, { enumerable, get, value }]) =>
+          enumerable && (get || value !== undefined) && !known.includes(name),
+      )
+      .map(([name]) => prefix + name);
+  } catch {
+    return [];
+  }
+}
+
 /** Capture every used getter before Create; validation never rereads app objects. */
-function captureWindowOptions(
-  source: BrowserWindowOptions,
-): BrowserWindowOptions {
+function captureWindowOptions(source: BrowserWindowOptions): {
+  options: BrowserWindowOptions;
+  unsupported: string[];
+} {
   if (source === null || typeof source !== "object" || Array.isArray(source))
     throw diagnostic("BrowserWindow options must be an object");
   const captured: Record<string, unknown> = {};
-  for (const name of [
-    "width",
-    "height",
-    "x",
-    "y",
-    "backgroundColor",
-    "icon",
-  ] as const)
+  for (const name of WINDOW_OPTIONS)
     stateDefineProperty(captured, name, {
       __proto__: null,
       value: source[name],
       enumerable: true,
     } as PropertyDescriptor);
+  const unsupported = unsupportedNames(source, [
+    ...WINDOW_OPTIONS,
+    "webPreferences",
+  ]);
   const original = source.webPreferences;
   if (original !== undefined) {
     if (
@@ -212,24 +242,23 @@ function captureWindowOptions(
     )
       throw diagnostic("webPreferences must be an object");
     const prefs: Record<string, unknown> = {};
-    for (const name of [
-      "preload",
-      "webviewTag",
-      "contextIsolation",
-      "nodeIntegration",
-      "nodeIntegrationInWorker",
-      "nodeIntegrationInSubFrames",
-      "webSecurity",
-      "allowRunningInsecureContent",
-      "disableBlinkFeatures",
-      "spellcheck",
-    ] as const) {
+    for (const name of WEB_PREFERENCES) {
       stateDefineProperty(prefs, name, {
         __proto__: null,
         value: original[name],
         enumerable: true,
       } as PropertyDescriptor);
     }
+    unsupported.push(
+      ...unsupportedNames(
+        original,
+        [...WEB_PREFERENCES, "additionalArguments"],
+        "webPreferences.",
+      ),
+    );
+    // A page never gets Node, so `sandbox: true` is what the window already does.
+    if (prefs.sandbox !== undefined && prefs.sandbox !== true)
+      unsupported.push("webPreferences.sandbox");
     const args = original.additionalArguments;
     if (args !== undefined) {
       if (!Array.isArray(args))
@@ -271,10 +300,13 @@ function captureWindowOptions(
       enumerable: true,
     } as PropertyDescriptor);
   }
-  return captured as BrowserWindowOptions;
+  return { options: captured as BrowserWindowOptions, unsupported };
 }
 
-function ignoredOptionDiagnostics(options: BrowserWindowOptions): void {
+function ignoredOptionDiagnostics(
+  options: BrowserWindowOptions,
+  unsupported: readonly string[],
+): void {
   // Warnings are advisory only. Application code can replace console.warn
   // with a throwing function; it must never invalidate a committed native
   // Create or strand a live window without returning its constructor value.
@@ -299,6 +331,10 @@ function ignoredOptionDiagnostics(options: BrowserWindowOptions): void {
       );
     }
   }
+  if (unsupported.length !== 0)
+    warn(
+      `KELD window: these options are not supported and have no effect: ${unsupported.join(", ")}`,
+    );
 }
 
 /** The first-proof content lifetime; loading and preload APIs are not faked. */
@@ -588,12 +624,13 @@ export class BrowserWindow extends EventEmitter {
       if (replayed !== undefined) {
         ref = replayed;
       } else {
-        options = captureWindowOptions(options);
+        const captured = captureWindowOptions(options);
+        options = captured.options;
         checkOptions(options);
         // Read *all* caller-controlled diagnostic getters before the irreversible
         // authenticated Host Create. A hostile getter cannot throw after the
         // Host returned Created and strand an unreturned native window.
-        ignoredOptionDiagnostics(options);
+        ignoredOptionDiagnostics(options, captured.unsupported);
         const geometry = {
           width: options.width ?? 800,
           height: options.height ?? 600,

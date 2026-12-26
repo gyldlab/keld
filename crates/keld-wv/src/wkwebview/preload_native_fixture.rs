@@ -21,6 +21,7 @@ use wry::WebViewExtMacOS;
 
 mod call_flood;
 mod event_retired;
+mod resource_budget;
 mod send_backpressure;
 
 fn failure(detail: impl Into<String>) -> WvError {
@@ -115,8 +116,11 @@ pub(super) fn run(source: &Arc<AdmittedWebAppSource>, case: &str) -> Result<Valu
             | "preload-send-backpressure"
             | "preload-event-retired"
             | "preload-event-page-killed"
+            | "preload-event-page-stuck"
+            | "preload-page-stuck"
             | "preload-call-flood"
             | "preload-call-flood-loading"
+            | "preload-resource-budget"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -147,7 +151,12 @@ pub(super) fn run(source: &Arc<AdmittedWebAppSource>, case: &str) -> Result<Valu
         if matches!(&event, Event::LoopDestroyed) {
             return;
         }
-        *control = ControlFlow::WaitUntil(fixture.deadline);
+        *control = ControlFlow::WaitUntil(if case.ends_with("page-stuck") {
+            // The product loop wakes for its own retirement deadline.
+            Instant::now() + Duration::from_millis(50)
+        } else {
+            fixture.deadline
+        });
         let native = NativeBuild {
             target,
             profile: &engine.profile,
@@ -277,6 +286,8 @@ struct PreloadFixture<'a> {
     progress: ScenarioProgress,
     retirement: RetirementObservation,
     ending: FixtureEnding,
+    held_budget: Option<resource_budget::HeldBudget>,
+    stuck_process: i32,
 }
 impl<'a> PreloadFixture<'a> {
     fn new(
@@ -345,6 +356,10 @@ impl<'a> PreloadFixture<'a> {
             },
             retirement: RetirementObservation::default(),
             ending: FixtureEnding::default(),
+            held_budget: (case == "preload-resource-budget")
+                .then(|| resource_budget::HeldBudget::new(source.retained_credit_account()))
+                .transpose()?,
+            stuck_process: 0,
         })
     }
     fn image(budget: &AppPreloadBudget) -> Result<Arc<super::AppPreloadImage>, WvError> {
@@ -394,7 +409,11 @@ impl<'a> PreloadFixture<'a> {
                     x: None,
                     y: None,
                     original_source: Some(Arc::clone(self.source)),
-                    preload_image: self.image.take(),
+                    preload_image: if self.case.ends_with("page-stuck") {
+                        self.image.clone()
+                    } else {
+                        self.image.take()
+                    },
                 },
             )?;
         }
@@ -403,6 +422,7 @@ impl<'a> PreloadFixture<'a> {
         for (id, bridge) in &self.platform.bridges {
             bridge.settle_event_after_turn(self.platform.views.get(id));
         }
+        super::managed_windows::dispatch_waiting_reads(&self.platform.views, &mut 0);
         let Some(id) = self.selected else {
             return Ok(());
         };
@@ -420,9 +440,13 @@ impl<'a> PreloadFixture<'a> {
             "preload-send-backpressure" => self.advance_send_backpressure(id)?,
             "preload-event-retired" => self.advance_event_retired(native, id)?,
             "preload-event-page-killed" => self.advance_event_page_killed(id)?,
+            "preload-event-page-stuck" | "preload-page-stuck" => {
+                self.advance_event_page_stuck(native, id)?;
+            }
             "preload-call-flood" | "preload-call-flood-loading" => {
                 self.advance_call_flood(native, id)?;
             }
+            "preload-resource-budget" => self.advance_resource_budget(id)?,
             "preload-postbind-burst"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
@@ -618,6 +642,9 @@ impl<'a> PreloadFixture<'a> {
             if request.webview() != id {
                 return Err(failure("foreign native request view"));
             }
+            let Some(request) = self.accept_budget_request(id, request)? else {
+                continue;
+            };
             match request.operation() {
                 RendererBridgeOperation::Preflight { .. }
                     if self.case == "preload-send-backpressure" =>
