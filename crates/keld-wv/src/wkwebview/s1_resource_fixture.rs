@@ -300,6 +300,7 @@ impl<'a> SourceFixture<'a> {
             )?;
         }
         self.consume_platform_event(event)?;
+        managed_windows::dispatch_waiting_reads(&self.views, &mut 0);
         self.consume_application_events(native)?;
         self.advance_observation(native)
     }
@@ -331,7 +332,6 @@ impl<'a> SourceFixture<'a> {
                     .and_then(|view| view.resource.as_ref())
                 {
                     resource.handler.deliver(completion);
-                    resource.handler.dispatch_waiting_read();
                 }
             }
             Event::UserEvent(WkUserEvent::S1FixtureSnapshot { view, stamp, raw }) => {

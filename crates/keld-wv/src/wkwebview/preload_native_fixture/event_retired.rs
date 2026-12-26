@@ -170,6 +170,9 @@ impl PreloadFixture<'_> {
         let page = &self.platform.view(id)?.webview;
         // SAFETY: this live WKWebView answers with its own process id.
         self.stuck_process = unsafe { objc2::msg_send![&*page.webview(), _webProcessIdentifier] };
+        if self.stuck_process <= 0 {
+            return Err(failure("the page has no process of its own"));
+        }
         // Wry's own evaluation; the bridge under test does not know of it.
         page.evaluate_script("for(;;);")
             .map_err(|error| failure(error.to_string()))?;

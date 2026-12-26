@@ -1530,7 +1530,9 @@ impl MacRendererBridge {
     pub(super) fn retire(&self, webview: &WKWebView) {
         let asks = self.app.as_ref().filter(|app| {
             let state = app.borrow();
-            state.retiring_at.is_none() && state.evaluations == 0
+            // A view that never loaded has no page, and asking would start one.
+            let has_page = state.stamp.is_some() || state.prepared.is_some();
+            has_page && state.retiring_at.is_none() && state.evaluations == 0
         });
         self.destroy();
         if let Some((app, world)) = asks.zip(self.app_world.as_ref()) {
@@ -1554,7 +1556,8 @@ impl MacRendererBridge {
             let overdue = state
                 .retiring_at
                 .is_some_and(|started| started.elapsed() >= state.retirement_bound());
-            if state.control_fault || (overdue && state.page_ended) {
+            let page_blocks = state.evaluations > 0 && !state.page_ended;
+            if state.control_fault || (overdue && !page_blocks) {
                 return Err(bridge_error(
                     "original preload evaluation/control quiescence unproved; retain native view and image custody",
                 ));
@@ -4281,9 +4284,11 @@ impl AppNativeState {
             },
         );
     }
-    /// How long the current retirement step may take.
+    /// How long the current retirement step may take. Only an open evaluation
+    /// blames the page; a receipt that Core has not taken is not its fault.
     const fn retirement_bound(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(if self.page_ended { 5 } else { 1 })
+        let page_blocks = self.evaluations > 0 && !self.page_ended;
+        std::time::Duration::from_secs(if page_blocks { 1 } else { 5 })
     }
     fn evaluations_drained(&self) -> bool {
         let controls = self
@@ -4515,6 +4520,7 @@ fn complete_evaluation(app: &SharedAppState, receipt: NativeEvaluationReceipt) {
 
 /// End the process that runs this view's page. `WebKit` has no public call for
 /// this. A system without the selector keeps the caller's failure deadline.
+/// Measured on macOS 26.7.3: closing the view alone leaves the script running.
 /// <https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/API/Cocoa/WKWebViewPrivate.h>
 fn end_page_process(webview: &WKWebView) {
     use objc2::runtime::NSObjectProtocol as _;

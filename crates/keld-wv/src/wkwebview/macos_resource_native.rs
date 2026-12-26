@@ -679,7 +679,7 @@ impl KeldAppSchemeHandler {
                 _metadata_credit: metadata_credit,
             },
         );
-        self.dispatch_waiting_read();
+        // The end of this turn starts the read, in turn with other windows.
     }
 
     /// Start the oldest waiting read. While other windows hold the shared byte
@@ -910,7 +910,6 @@ impl KeldAppSchemeHandler {
                 drop(pending);
                 self.complete_without_delivery(ticket);
             }
-            self.dispatch_waiting_read();
         }
     }
 

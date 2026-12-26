@@ -4,7 +4,7 @@
 //! binary has no harness: it answers nextest's listing itself, runs the one case
 //! it is asked for on its main thread, and otherwise runs each case in a child.
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", debug_assertions))]
 const CASES: [&str; 13] = [
     "preload-origin",
     "preload-preflight-facts",
@@ -21,42 +21,60 @@ const CASES: [&str; 13] = [
     "preload-held-destroy",
 ];
 
-#[cfg(not(target_os = "macos"))]
+// The native fixture these cases drive exists in debug builds only.
+#[cfg(not(all(target_os = "macos", debug_assertions)))]
 fn main() {}
 
-#[cfg(target_os = "macos")]
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let flag = |name: &str| args.iter().any(|arg| arg == name);
-    if flag("--ignored") {
-        return;
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let (mut list, mut exact, mut ignored) = (false, false, false);
+    let (mut names, mut skips) = (Vec::new(), Vec::new());
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--list" => list = true,
+            "--exact" => exact = true,
+            "--ignored" => ignored = true,
+            "--nocapture" | "--no-capture" | "--include-ignored" | "--quiet" | "-q" => {}
+            "--skip" => skips.extend(args.next()),
+            // Accepted for `cargo test`; the cases always run one at a time.
+            "--format" | "--color" | "--test-threads" => drop(args.next()),
+            other if other.starts_with('-') => {
+                return Err(format!("unsupported option {other}").into());
+            }
+            _ => names.push(arg),
+        }
     }
-    if flag("--list") {
-        for case in CASES {
+    let matches = |case: &str, name: &String| case == name || (!exact && case.contains(name));
+    let cases: Vec<&str> = CASES
+        .into_iter()
+        .filter(|case| {
+            !ignored && (names.is_empty() || names.iter().any(|name| matches(case, name)))
+        })
+        .filter(|case| !skips.iter().any(|name| matches(case, name)))
+        .collect();
+    if list {
+        for case in cases {
             println!("{case}: test");
         }
-        return;
+        return Ok(());
     }
-    let named = args.iter().find(|arg| !arg.starts_with("--"));
-    let chosen = |case: &&str| {
-        named
-            .is_none_or(|name| *name == *case || (!flag("--exact") && case.contains(name.as_str())))
-    };
-    let cases: Vec<&str> = CASES.into_iter().filter(chosen).collect();
-    if let ([case], true) = (cases.as_slice(), flag("--exact")) {
-        run(case).unwrap_or_else(|error| panic!("{case}: {error}"));
-        return;
+    println!("running {} tests", cases.len());
+    if let ([case], true) = (cases.as_slice(), exact) {
+        return run(case);
     }
     for case in cases {
-        let status = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        let status = std::process::Command::new(std::env::current_exe()?)
             .args([case, "--exact"])
-            .status()
-            .expect("run one case");
-        assert!(status.success(), "{case}: {status}");
+            .status()?;
+        if !status.success() {
+            return Err(format!("{case}: {status}").into());
+        }
     }
+    Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", debug_assertions))]
 fn run(case: &str) -> Result<(), Box<dyn std::error::Error>> {
     use keld_wv::wkwebview::{VerifiedWebAsset, run_s1_resource_fixture_child};
     use sha2::{Digest as _, Sha256};
