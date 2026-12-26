@@ -1,5 +1,4 @@
 use std::io;
-use std::os::unix::process::CommandExt as _;
 use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -8,9 +7,9 @@ use super::super::{
     CONTROL_CLEAR, CONTROL_CLEARED, CONTROL_PREPARE, CONTROL_PREPARED, CONTROL_REGISTERED,
     CONTROL_REVOKE, CONTROL_REVOKED, CONTROL_SPAWNED, GenerationControlRecord,
     GuardedPrimaryUpdate, RecoveryState, RestartPolicy, RevocationCause, RoleEvent, RuntimeError,
-    Supervisor, SupervisorOutcome, handshake_client, interrupted_successor_preparation,
-    is_owned_preparation_interruption, lock_recovery, parse_app_link, read_generation_control,
-    run_generation_host, terminate_registered_group, write_generation_control,
+    Supervisor, SupervisorOutcome, interrupted_successor_preparation,
+    is_owned_preparation_interruption, lock_recovery, read_generation_control, run_generation_host,
+    terminate_registered_group, write_generation_control,
 };
 use super::preparation_fixture::GatedUnmarkedFailurePreparer;
 use super::test_support::long_running_command;
@@ -111,19 +110,18 @@ fn generation_host_revokes_and_clears_before_preparing_successor() {
         &GenerationControlRecord::new(CONTROL_PREPARE, 1),
         CONTROL_PREPARED,
     );
-    let app_link = String::from_utf8(prepared_one.payload).expect("g1 app link UTF-8");
-    let mut child_command = long_running_command();
-    child_command.process_group(0);
-    let mut child = child_command.spawn().expect("g1 group leader");
-    let child_pid = child.id();
+    let app_link = String::from_utf8(prepared_one.payload)
+        .unwrap_or_else(|_| panic!("g1 app link must be UTF-8"));
+    let fixture_root = tempfile::tempdir().expect("owned g1 app fixture root");
+    let mut child = clear_authority::start_real_bun_group(fixture_root.path(), None);
+    let child_pid = child.leader.id();
     guardian_exchange(
         &mut guardian,
         &GenerationControlRecord::new(CONTROL_SPAWNED, 1).with_pid(child_pid),
         CONTROL_REGISTERED,
     );
-    let (endpoint, token) = parse_app_link(&app_link).expect("parse g1 app link");
-    let mut app = UnixStream::connect(endpoint).expect("connect g1 app link");
-    handshake_client(&mut app, &token).expect("authenticate g1 app link");
+    clear_authority::provide_fixture_app_link(&mut child, &app_link);
+    drop(app_link);
     let bound = loop {
         let update = updates_rx
             .recv_timeout(Duration::from_secs(5))
@@ -140,7 +138,7 @@ fn generation_host_revokes_and_clears_before_preparing_successor() {
         CONTROL_REVOKED,
     );
     terminate_registered_group(child_pid).expect("signal g1 group");
-    let _ = child.wait().expect("wait g1 group leader");
+    let _ = child.leader.wait().expect("wait g1 group leader");
     guardian_exchange(
         &mut guardian,
         &GenerationControlRecord::new(CONTROL_CLEAR, 1).with_pid(child_pid),

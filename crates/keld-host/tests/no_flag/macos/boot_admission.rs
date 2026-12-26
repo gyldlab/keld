@@ -262,7 +262,7 @@ pub(crate) fn assert_invalid_stage_is_resource_free(
     let roots = sessions
         .watcher_roots()
         .expect("represent exact census roots in watcher arguments");
-    let mut child = ReapOnDrop(command.spawn().expect("start suspended invalid host"));
+    let mut child = ReapOnDrop::new(command.spawn().expect("start suspended invalid host"));
     // Retain the valid lease writer until the real host has exited. Legacy
     // callers still select the lease-less invalid-stage path above.
     let _dev_lease = child.0.stdin.take();

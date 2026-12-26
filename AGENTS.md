@@ -160,9 +160,8 @@ Crate invariants in `AGENTS.md`: `wv`, `ipc`, `guard`, `compat`, `runtime`,
 - Hot kipc/event-loop/guard paths use callbacks/state machines: no async runtime or
   steady-state allocation. Async is cold-tooling only.
 - Dependencies are std-first, minimal, workspace-pinned and always a review gate.
-- Public Rust items are documented. TypeScript is strict; public APIs MUST NOT use
-  `any`; generated packages are never hand-edited; `@keld/electron` never imports
-  Electron at runtime.
+- Document public Rust. Strict TS: [Bun check](docs/specs/gh1091-bun-native-tooling.md#4-design).
+  No public `any` or generated-package hand edits. `@keld/electron`: no runtime Electron.
 - Names: crates `keld-*`, libs `keld_*`, npm `@keld/*`, protocol `KI*`. Config names are
   only `keld.config.ts`, `keld.permissions.jsonc`, `keld.build.ts`, `keld.compat.ts`.
 

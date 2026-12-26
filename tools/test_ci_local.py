@@ -359,6 +359,71 @@ class InputContractTests(unittest.TestCase):
         # read still narrows.
         self.assertTrue(result["documentation_only_package_keld-reader"])
 
+    def test_verified_rust_reader_drift_separates_independent_lanes(self):
+        reader = "crates/keld-fixture/tests/reader.rs"
+        core = "crates/keld-fixture/tests/core.rs"
+        self.write(reader, "// baseline reader\n")
+        self.write(core, "// uncertain Core input\n")
+        self.contract["known_inputs"].append("crates/*")
+        self.contract["rust_source_census"] = {"patterns": ["crates/*"]}
+        self.contract["reader_sets"]["rust-readers"] = {"patterns": [reader, core, "crates/keld-fixture/tests/new*.rs"]}
+        self.contract["consumers"].extend([
+            {"owner": "fixture Rust reader", "outputs": ["input_rust"],
+             "inputs": ["crates/*"], "reader_set": "rust-readers"},
+            {"owner": "uncertain Core reader", "outputs": ["input_all"],
+             "inputs": [core], "reader_set": "rust-readers"},
+        ])
+        self.save_contract()
+        self.git("add", ".")
+        self.git("commit", "-qm", "tracked reader baseline")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write(reader, "// changed reader\n")
+
+        selected = ci_inputs.classify(self.root, [reader], base=base)
+        self.assertTrue(selected["input_all"], "all Rust and external readers remain selected")
+        self.assertTrue(selected["input_verified_reader_drift_only"])
+        for paths, options in (([reader], {"base": base, "comparison_unknown": True}),
+                               ([reader], {"paths_only": True}),
+                               ([core], {"base": base}),
+                               ([reader, core], {"base": base}),
+                               ([reader, "README.md"], {"base": base})):
+            with self.subTest(paths=paths, options=options):
+                self.assertFalse(ci_inputs.classify(self.root, paths, **options)
+                                 ["input_verified_reader_drift_only"])
+
+        new = "crates/keld-fixture/tests/new_reader.rs"
+        self.write(new, "// new reader\n")
+        self.assertFalse(ci_inputs.classify(self.root, [new], base=base)["input_verified_reader_drift_only"])
+        (self.root / new).unlink()
+        (self.root / reader).unlink()
+        self.assertFalse(ci_inputs.classify(self.root, [reader], base=base)["input_verified_reader_drift_only"])
+        if hasattr(os, "symlink"):
+            try:
+                (self.root / reader).symlink_to("core.rs")
+            except OSError:
+                pass  # Native Windows may not have symlink privileges.
+            else:
+                self.assertFalse(ci_inputs.classify(self.root, [reader], base=base)
+                                 ["input_verified_reader_drift_only"])
+                self.git("add", reader)
+                self.git("commit", "-qm", "symlink reader baseline")
+                symlink_base = self.git("rev-parse", "HEAD").strip()
+                (self.root / reader).unlink()
+                self.write(reader, "// replacement regular reader\n")
+                self.assertFalse(ci_inputs.classify(self.root, [reader], base=symlink_base)
+                                 ["input_verified_reader_drift_only"])
+
+        # The independent Mermaid owner remains authoritative if it ever
+        # gains this reader as an input, even though the file is still Rust.
+        self.write(reader, "// changed reader\n")
+        self.contract["consumers"].append({
+            "owner": "Mermaid fixture", "outputs": ["input_mermaid"],
+            "inputs": [reader], "reader_set": "fixture",
+        })
+        self.save_contract()
+        self.assertFalse(ci_inputs.classify(self.root, [reader], base=base)
+                         ["input_verified_reader_drift_only"])
+
     def test_malformed_documentation_inputs_fail_before_selection(self):
         self.documentation_contract()
         for field, invalid in (("consumer", "docs/input.md"), ("consumer", [""]), ("consumer", [None]),
@@ -377,6 +442,12 @@ class InputContractTests(unittest.TestCase):
     def documentation_contract_reset(self):
         self.contract["consumers"][1]["documentation_inputs"] = ["docs/input.md"]
         self.contract["rust_package_documentation_inputs"] = {"keld-reader": ["docs/input.md"]}
+
+    def test_duplicate_nested_registry_member_is_rejected(self):
+        raw = json.dumps(self.contract).replace('"patterns":', '"patterns": [], "patterns":', 1)
+        self.write("tools/ci-inputs.json", raw)
+        with self.assertRaisesRegex(ValueError, "duplicate JSON member 'patterns'"):
+            ci_inputs.load(self.root)
 
     def test_missing_or_malformed_contract_fails_before_selection(self):
         for text in ("invalid", '{}', '[]', 'null', '42', '{"schema":"wrong","consumers":[]}'):
@@ -656,29 +727,192 @@ class ExecutorTests(SelectionTests):
                     ci_local.validate_inventory(ci_local.inventory(root), "ci-inventory")
 
 
+def checkout_fixture_pr_preview(root, base, head, environment):
+    """Put the fixture's source tree in an exact ordered two-parent checkout."""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, env=environment,
+                                       text=True).strip()
+
+    tested = git("-c", "commit.gpgsign=false", "commit-tree", git("rev-parse", f"{head}^{{tree}}"),
+                 "-p", base, "-p", head, "-m", "hosted router fixture preview")
+    git("checkout", "-q", "--detach", tested)
+    return tested
+
+
 class RouterFailureBoundaryTests(unittest.TestCase):
+    def real_router_fixture(self):
+        temporary = tempfile.TemporaryDirectory(prefix="keld-ci-real-router-")
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve() / "repo"
+        root.mkdir()
+        environment = {key: value for key, value in os.environ.items()
+                       if not key.upper().startswith("GIT_")}
+        environment.pop("GITHUB_OUTPUT", None)
+        environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                           CARGO_NET_OFFLINE="true")
+        source = Path(__file__).resolve().parent
+        (root / "tools").mkdir()
+        for name in ("ci_changes.sh", "ci_inputs.py", "ci_validation_receipt.py"):
+            shutil.copyfile(source / name, root / "tools" / name)
+
+        def write(path, text):
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=root, env=environment,
+                                           text=True).strip()
+
+        write("Cargo.toml", '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n')
+        for name, library in (
+            ("probe", '["lib"]'), ("linked", '["rlib", "dylib"]'),
+            ("ffi", '["cdylib", "staticlib"]'), ("macro", '["proc-macro"]'),
+            ("extra", None),
+        ):
+            manifest = f'[package]\nname = "keld-{name}"\nversion = "0.1.0"\nedition = "2021"\n'
+            if library:
+                manifest += f'\n[lib]\ncrate-type = {library}\n'
+                write(f"crates/{name}/src/lib.rs", "pub fn fixture() {}\n")
+            else:
+                write(f"crates/{name}/src/main.rs", "fn main() {}\n")
+            write(f"crates/{name}/Cargo.toml", manifest)
+        for path in ("src/main.rs", "examples/example.rs", "tests/integration.rs",
+                     "benches/benchmark.rs", "build.rs"):
+            write(f"crates/probe/{path}", "fn main() {}\n")
+        write("packages/fixture/package.json", '{"name":"router-fixture"}\n')
+        write("packages/fixture/fixture.test.ts", 'test("fixture", () => {});\n')
+        write(".gitignore", "/target/\n")
+        write("tools/ci-inputs.json", json.dumps({
+            "schema": ci_inputs.SCHEMA, "known_inputs": ["*"],
+            "reader_sets": {}, "consumers": [],
+        }))
+        git("init", "-q")
+        git("config", "maintenance.auto", "false")
+        git("config", "commit.gpgsign", "false")
+        git("config", "user.name", "CI router fixture")
+        git("config", "user.email", "ci-router@example.invalid")
+        subprocess.check_call(["cargo", "generate-lockfile", "--offline"], cwd=root,
+                              env=environment)
+        git("add", ".")
+        git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD")
+        write("crates/probe/src/lib.rs", "pub fn changed() {}\n")
+        git("commit", "-qam", "changed source")
+        head = git("rev-parse", "HEAD")
+        tested = checkout_fixture_pr_preview(root, base, head, environment)
+        environment.update(KELD_CI_EVENT_NAME="pull_request", KELD_CI_BASE_SHA=base,
+                           KELD_CI_HEAD_SHA=head, KELD_CI_BASE_REF=base, GITHUB_SHA=tested)
+        return root, environment, git, base, head
+
+    @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
+                         "real Cargo router control requires POSIX Bash, jq and Cargo")
+    def test_direct_router_ignores_real_git_replacement_refs(self):
+        root, environment, git, base, head = self.real_router_fixture()
+
+        def route(mode, **overrides):
+            result = subprocess.run(["bash", "tools/ci_changes.sh", mode], cwd=root,
+                                    env={**environment, **overrides}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        ordinary = {mode: route(mode) for mode in ("github", "local")}
+        for selection in ordinary.values():
+            self.assertIn("packages=keld-probe\n", selection)
+        # Replacing the base with the current tree conceals the changed source
+        # under ambient semantics while leaving the real commit identities intact.
+        replacement = git("commit-tree", git("rev-parse", head + "^{tree}"),
+                          "-m", "replacement base tree")
+        git("replace", base, replacement)
+        self.assertEqual(git("diff", "--name-only", base, head), "")
+        self.assertEqual(git("--no-replace-objects", "diff", "--name-only", base, head),
+                         "crates/probe/src/lib.rs")
+        for mode, expected in ordinary.items():
+            with self.subTest(mode=mode):
+                self.assertEqual(route(mode, GIT_NO_REPLACE_OBJECTS="1"), expected)
+                self.assertEqual(route(mode), expected)
+        self.assertEqual(git("rev-parse", f"refs/replace/{base}"), replacement)
+
+    @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
+                         "real Cargo metadata fault control requires POSIX Bash, jq and Cargo")
+    def test_real_metadata_membership_and_target_kinds_fail_before_publication(self):
+        root, environment, _, _, _ = self.real_router_fixture()
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=root, env=environment))
+        self.assertEqual({kind for package in metadata["packages"] for target in package["targets"]
+                          for kind in target["kind"]},
+                         {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro",
+                          "bin", "example", "test", "bench", "custom-build"})
+        positive = subprocess.run(["bash", "tools/ci_changes.sh", "github"], cwd=root,
+                                  env=environment, capture_output=True, text=True)
+        self.assertEqual(positive.returncode, 0, positive.stderr)
+        self.assertIn("packages=keld-probe\n", positive.stdout)
+        self.assertIn("doctest_packages=keld-probe\n", positive.stdout)
+
+        # Filter a real Cargo response, keeping the original member IDs and
+        # all other fields unless the named fault changes them.
+        helpers = root.parent / "bin"
+        helpers.mkdir()
+        cargo = helpers / "cargo"
+        cargo.write_text('#!/usr/bin/env bash\nset -euo pipefail\n'
+                         '"$KELD_TEST_REAL_CARGO" "$@" | jq -c "$KELD_TEST_METADATA_FILTER"\n',
+                         encoding="utf-8")
+        cargo.chmod(0o755)
+        environment.update(KELD_TEST_REAL_CARGO=shutil.which("cargo"),
+                           PATH=str(helpers) + os.pathsep + environment["PATH"])
+        for label, fault in (
+            ("missing package", 'del(.packages[] | select(.name == "keld-extra"))'),
+            ("missing member", '.workspace_members |= .[1:]'),
+            ("extra member", '.workspace_members += ["foreign-id"]'),
+            ("duplicate member", '.workspace_members += [.workspace_members[0]]'),
+            ("duplicate package ID", '.packages[1].id = .packages[0].id'),
+            ("duplicate package name", '.packages[1].name = .packages[0].name'),
+            ("missing package ID", 'del(.packages[0].id)'),
+            ("unsupported target kind", '(.packages[] | select(.name == "keld-probe")'
+             ' | .targets[] | select(.kind == ["lib"]) | .kind) = ["invented-kind"]'),
+        ):
+            with self.subTest(fault=label):
+                output = root.parent / ("output-" + label.replace(" ", "-"))
+                result = subprocess.run(["bash", "tools/ci_changes.sh", "github"], cwd=root,
+                                        env={**environment, "KELD_TEST_METADATA_FILTER": fault,
+                                             "GITHUB_OUTPUT": str(output)},
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("ci router: cannot load workspace metadata", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(output.exists())
+
     def test_real_github_and_local_entrypoints_never_publish_after_helper_failure(self):
         source = Path(__file__).resolve().parent
         bash = shutil.which("bash")
         self.assertIsNotNone(bash, "router tests require the same Bash used by CI")
-        for fault in ("helper-exit", "[]", "null", "42", "invalid"):
+        for fault, expected_diagnostic in (
+            ("helper-exit", "fixture input helper exited 37"),
+            ("[]", "invalid consumer input contract"),
+            ("null", "invalid consumer input contract"),
+            ("42", "invalid consumer input contract"),
+            ("invalid", "input contract unavailable: Expecting value:"),
+        ):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix="keld-ci-boundary-") as temporary:
                 root = Path(temporary)
                 repo = root / "repo"
                 (repo / "tools").mkdir(parents=True)
                 (repo / ".github").mkdir()
                 (root / "bin").mkdir()
-                for name in ("ci_changes.sh", "ci_inputs.py"):
+                for name in ("ci_changes.sh", "ci_inputs.py", "ci_validation_receipt.py"):
                     shutil.copyfile(source / name, repo / "tools" / name)
                 (repo / "tools/ci-inputs.json").write_text("{}" if fault == "helper-exit" else fault, encoding="utf-8")
                 if fault == "helper-exit":
-                    (repo / "tools/ci_inputs.py").write_text("raise SystemExit(37)\n", encoding="utf-8")
+                    (repo / "tools/ci_inputs.py").write_text(
+                        "import sys\nprint('fixture input helper exited 37', file=sys.stderr)\n"
+                        "raise SystemExit(37)\n", encoding="utf-8")
                 owners = repo / ".github/CODEOWNERS"
                 owners.write_text("* @before\n", encoding="utf-8")
                 cargo = root / "bin/cargo"
-                cargo.write_text('#!/usr/bin/env bash\nprintf \'%s\\n\' \'{"packages":[]}\'\n', encoding="utf-8")
+                cargo.write_text('#!/usr/bin/env bash\nprintf \'%s\\n\' \'{"packages":[],"workspace_members":[]}\'\n', encoding="utf-8")
                 cargo.chmod(0o755)
                 environment = os.environ.copy()
+                environment.pop("PYTHONPATH", None)
                 environment["PATH"] = str(root / "bin") + os.pathsep + environment["PATH"]
                 for args in (("init", "-q"), ("config", "maintenance.auto", "false"),
                              ("config", "user.name", "CI boundary"),
@@ -689,19 +923,182 @@ class RouterFailureBoundaryTests(unittest.TestCase):
                 owners.write_text("* @after\n", encoding="utf-8")
                 subprocess.run(["git", "commit", "-qam", "CODEOWNERS only"], cwd=repo, check=True, capture_output=True)
                 head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+                tested = checkout_fixture_pr_preview(repo, base, head, environment)
                 environment.update(KELD_CI_EVENT_NAME="pull_request", KELD_CI_BASE_SHA=base,
-                                   KELD_CI_HEAD_SHA=head, KELD_CI_BASE_REF=base)
+                                   KELD_CI_HEAD_SHA=head, KELD_CI_BASE_REF=base, GITHUB_SHA=tested)
                 for mode in ("github", "local"):
                     output = root / (mode + "-output")
                     environment["GITHUB_OUTPUT"] = str(output)
                     result = subprocess.run([bash, "tools/ci_changes.sh", mode], cwd=repo,
                                             env=environment, capture_output=True, text=True, encoding="utf-8")
-                    self.assertNotEqual(result.returncode, 0, (fault, mode, result.stdout, result.stderr))
-                    self.assertEqual(result.stdout, "", (fault, mode))
-                    self.assertFalse(output.exists(), (fault, mode))
+                    # The router intentionally normalizes a helper failure to 1.
+                    with self.subTest(mode=mode):
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn(expected_diagnostic, result.stderr)
+                        self.assertEqual(result.stdout, "")
+                        self.assertFalse(output.exists())
 
 
 class ProductionConsumerTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
+                         "verified PR routing requires POSIX Bash, jq and Cargo")
+    def test_core_handover_change_keeps_unregistered_guard_reader_selected(self):
+        source = Path(__file__).resolve().parent.parent
+        handover = "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"
+        reader = "crates/keld-guard/tests/manifest_parser.rs"
+        echo = "crates/keld-ipc/tests/echo_unicode.rs"
+        with tempfile.TemporaryDirectory(prefix="keld-ci-handover-reader-") as temporary:
+            root = Path(temporary).resolve()
+            tracked_snapshot(source, root)
+            environment = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+            environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", CARGO_NET_OFFLINE="true")
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, env=environment, text=True).strip()
+
+            with (root / reader).open("a", encoding="utf-8") as fixture:
+                fixture.write(
+                    '\n#[test]\nfn unregistered_handover_reader() {\n'
+                    '    let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))\n'
+                    f'        .join("../{handover.removeprefix("crates/")}");\n'
+                    '    let text = std::fs::read_to_string(input).expect("handover input");\n'
+                    '    assert!(!text.contains("// handover reader input changed"));\n'
+                    '}\n'
+                )
+            git("commit", "-qm", "existing Guard test gains an unregistered runtime read", "--", reader)
+            base = git("rev-parse", "HEAD")
+            metadata = json.loads(subprocess.check_output(
+                ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=root, env=environment))
+            members = set(metadata["workspace_members"])
+            packages = {item["name"] for item in metadata["packages"] if item["id"] in members}
+            self.assertIn("keld-guard", packages)
+
+            for paths in ((handover,), (handover, echo), (echo,)):
+                with self.subTest(paths=paths):
+                    git("checkout", "-q", "--detach", base)
+                    for path in paths:
+                        with (root / path).open("a", encoding="utf-8") as edited:
+                            edited.write("\n// handover reader input changed\n")
+                    git("commit", "-qm", "candidate source edit", "--", *paths)
+                    head = git("rev-parse", "HEAD")
+                    tested = checkout_fixture_pr_preview(root, base, head, environment)
+                    output = subprocess.check_output(
+                        ["bash", "tools/ci_changes.sh", "github"], cwd=root, text=True,
+                        env={**environment, "KELD_CI_EVENT_NAME": "pull_request", "KELD_CI_BASE_SHA": base,
+                             "KELD_CI_HEAD_SHA": head, "GITHUB_SHA": tested, "KELD_CI_PR": "12",
+                             "GITHUB_EVENT_PATH": "", "GITHUB_OUTPUT": ""})
+                    selected = dict(line.split("=", 1) for line in output.splitlines())
+                    if handover in paths:
+                        self.assertNotIn("test_focus", selected)
+                        self.assertEqual(set(selected["packages"].split()), packages)
+                        self.assertEqual(set(selected["ubuntu_packages"].split()), packages)
+                        self.assertEqual(json.loads(selected["check_os"]),
+                                         ["ubuntu-latest", "macos-latest", "windows-latest"])
+                    else:
+                        self.assertEqual(selected["test_focus"], "echo")
+                        self.assertEqual(set(selected["packages"].split()), {"keld-cli", "keld-ipc"})
+
+    @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
+                         "verified routing requires POSIX Bash, jq and Cargo")
+    def test_core_runtime_cross_tree_readers_keep_the_review_boundary(self):
+        source = Path(__file__).resolve().parent.parent
+        readers = (
+            "crates/keld-core/src/app_session/tests/accepted_primary_identity.rs",
+            "crates/keld-core/src/app_session/tests/native_deadline_e2e.rs",
+            "crates/keld-core/src/app_session/tests/public_fs_ring_e2e.rs",
+            "crates/keld-core/src/app_session/tests/fixtures/accepted_primary_identity_role.ts",
+            "crates/keld-core/src/app_session/tests/fixtures/public_fs_deadline_role.ts",
+            "crates/keld-core/src/app_session/tests/fixtures/public_fs_role.ts",
+            "crates/keld-core/src/echo_link/ac9_macos_tests.rs",
+            "crates/keld-runtime/src/macos_guardian/tests/generation_host/clear_authority.rs",
+        )
+        # The owning Rust invocations and Bun roles read canonical TS/IPC
+        # files from outside their crate. These are existing cross-tree reads,
+        # not newly added paths whose membership would widen the route anyway.
+        inputs = (
+            ("packages/@keld/kipc/src/transport.ts", {"keld-core", "keld-runtime"}),
+            ("packages/@keld/api/src/index.ts", {"keld-core"}),
+            ("crates/keld-cli/templates/hello/src/kipc.ts", {"keld-core"}),
+            ("crates/keld-ipc/tests/support/receiver_corpus.rs", {"keld-core"}),
+            ("crates/keld-ipc/tests/support/macos_child.rs", {"keld-core"}),
+            ("crates/keld-ipc/tests/support/socket_probe.rs", {"keld-core"}),
+        )
+        with tempfile.TemporaryDirectory(prefix="keld-ci-core-runtime-readers-") as temporary:
+            root = Path(temporary).resolve()
+            tracked_snapshot(source, root)
+            registry = root / "tools/ci-inputs.json"
+            original = registry.read_bytes()
+            environment = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+            environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", CARGO_NET_OFFLINE="true")
+
+            def route(paths):
+                result = subprocess.check_output(
+                    ["bash", "tools/ci_changes.sh", "classify"], cwd=root, env=environment,
+                    input="".join(path + "\0" for path in paths).encode())
+                return dict(line.split("=", 1) for line in result.decode().splitlines())
+
+            metadata = json.loads(subprocess.check_output(
+                ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+                cwd=root, env=environment))
+            members = set(metadata["workspace_members"])
+            all_packages = {item["name"] for item in metadata["packages"] if item["id"] in members}
+            echo = "crates/keld-ipc/tests/echo_unicode.rs"
+            for reader in readers:
+                with self.subTest(reader=reader):
+                    self.assertTrue((root / reader).is_file(), reader)
+                    contract = ci_inputs.load(root)
+                    self.assertIn(reader, contract["reader_sets"]["rust-readers"]["patterns"])
+                    self.assertTrue(ci_inputs.classify(root, [reader], paths_only=True)["input_all"])
+                    self.assertIn("rust-readers", ci_inputs.changed_reader_sets(contract, [reader]))
+                    selected = route([reader, echo])
+                    self.assertEqual(set(selected["packages"].split()), all_packages)
+                    self.assertEqual(set(selected["ubuntu_packages"].split()), all_packages)
+                    self.assertEqual(json.loads(selected["check_os"]),
+                                     ["ubuntu-latest", "macos-latest", "windows-latest"])
+                    # Removing only this declaration loses review widening,
+                    # despite the existing path and its already-known crate.
+                    contract["reader_sets"]["rust-readers"]["patterns"].remove(reader)
+                    registry.write_text(json.dumps(contract), encoding="utf-8")
+                    try:
+                        self.assertFalse(ci_inputs.classify(root, [reader], paths_only=True)["input_all"])
+                    finally:
+                        registry.write_bytes(original)
+
+            for path, consumers in inputs:
+                with self.subTest(input=path):
+                    self.assertTrue((root / path).is_file(), path)
+                    edges = ci_inputs.classify(root, [path], paths_only=True)
+                    self.assertFalse(edges["input_all"], edges)
+                    selected = route([path])
+                    self.assertEqual(selected["workspace"], "false")
+                    self.assertTrue(consumers <= set(selected["packages"].split()), selected)
+
+    def test_host_and_compat_package_reader_coverage(self):
+        source = Path(__file__).resolve().parent.parent
+        for path in (
+            "packages/@keld/electron/src/index.ts",
+            "packages/@keld/kipc/src/test-hooks.ts",
+        ):
+            with self.subTest(package_source=path):
+                self.assertTrue((source / path).is_file())
+                selected = ci_inputs.classify(source, [path], paths_only=True)
+                self.assertTrue(selected["input_package_keld-host"], selected)
+                self.assertFalse(selected["input_all"], selected)
+
+        for path in (
+            "crates/keld-host/tests/no_flag_linux.rs",
+            "crates/keld-host/tests/no_flag_windows.rs",
+            "crates/keld-host/tests/no_flag/windows/support/facade_fixture.rs",
+            "crates/keld-host/tests/no_flag/macos/public_fs/actual_auth_app.rs",
+            "crates/keld-compat/tests/session_web_request.rs",
+            "crates/keld-compat/tests/corpus_registry/main.rs",
+            "crates/keld-compat/tests/corpus_registry/registry.rs",
+        ):
+            with self.subTest(reader=path):
+                self.assertTrue((source / path).is_file())
+                selected = ci_inputs.classify(source, [path], paths_only=True)
+                self.assertTrue(selected["input_all"], selected)
+
     def test_gh569_shipping_host_observer_inputs_select_compat_without_fallback(self):
         source = Path(__file__).resolve().parent.parent
         host_inputs = [
@@ -938,8 +1335,9 @@ class ProductionConsumerTests(unittest.TestCase):
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
             environment = os.environ.copy()
             environment.pop("GITHUB_OUTPUT", None)
+            tested = checkout_fixture_pr_preview(root, base, head, environment)
             environment.update(KELD_CI_EVENT_NAME="pull_request", KELD_CI_BASE_SHA=base,
-                               KELD_CI_HEAD_SHA=head)
+                               KELD_CI_HEAD_SHA=head, GITHUB_SHA=tested)
             result = subprocess.run([shutil.which("bash"), "tools/ci_changes.sh", "github"],
                                     cwd=root, env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -947,11 +1345,14 @@ class ProductionConsumerTests(unittest.TestCase):
             packages = set(selection["packages"].split())
             self.assertTrue({"keld-cli", "keld-host", "keld-runtime"} <= packages, selection)
             self.assertNotIn("keld-pack", packages, "external-reader edges must retain selectivity")
+            subprocess.run(["git", "checkout", "-q", "--detach", head], cwd=root, check=True,
+                           capture_output=True)
             manifest = root / "Cargo.toml"
             manifest.write_text(manifest.read_text(encoding="utf-8") + "\n# shared graph mutation\n", encoding="utf-8")
             subprocess.run(["git", "commit", "-qam", "shared and owned edit"], cwd=root, check=True, capture_output=True)
-            environment["KELD_CI_HEAD_SHA"] = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            tested = checkout_fixture_pr_preview(root, base, head, environment)
+            environment.update(KELD_CI_HEAD_SHA=head, GITHUB_SHA=tested)
             result = subprocess.run([shutil.which("bash"), "tools/ci_changes.sh", "github"],
                                     cwd=root, env=environment, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -1075,7 +1476,11 @@ class ProductionConsumerTests(unittest.TestCase):
             subprocess.run(["git", "add", added], cwd=root, check=True, capture_output=True)
             unknown = ci_inputs.classify(root, [added])
             self.assertTrue(unknown["input_all"])
-            narrowing = {key: value for key, value in unknown.items() if key.startswith("documentation_only_")}
+            self.assertTrue(result["test_only_registry"])
+            self.assertFalse(unknown["test_only_registry"])
+            narrowing = {key: value for key, value in unknown.items()
+                         if key.startswith("documentation_only_") or key in (
+                             "test_only_registry", "input_verified_reader_drift_only")}
             self.assertTrue(narrowing, "the production contract declares documentation-only edges")
             self.assertTrue(all(value for key, value in unknown.items() if key not in narrowing),
                             "new unbound membership must never omit a consumer")

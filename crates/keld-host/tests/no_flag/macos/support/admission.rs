@@ -269,7 +269,7 @@ impl NativeAbsenceWatcher {
     }
 
     pub(crate) fn spawn(&self, pid: u32, roots: &[String], baseline: Vec<&str>) -> ReapOnDrop {
-        ReapOnDrop(
+        ReapOnDrop::new(
             Command::new(&self.executable)
                 .arg(pid.to_string())
                 .args(roots)
@@ -292,7 +292,7 @@ fn native_absence_watcher_reports_only_post_census_session_directories() {
     let watcher = NativeAbsenceWatcher::compile(fixture.path());
     let mut shell = Command::new("/bin/sh");
     shell.args(["-c", "kill -STOP $$; exit 0"]);
-    let child = ReapOnDrop(shell.spawn().expect("start inert fixture process"));
+    let child = ReapOnDrop::new(shell.spawn().expect("start inert fixture process"));
     let pid = child.0.id();
     await_process_state(pid, 'T');
 
@@ -347,7 +347,7 @@ fn native_absence_watcher_rejects_incomplete_process_census() {
     let watcher = NativeAbsenceWatcher::compile_source(fixture.path(), &source);
     // The synthetic ps fixture never controls a process. An owned stopped
     // shell supplies the real PID for independent window/directory sampling.
-    let target = ReapOnDrop(
+    let target = ReapOnDrop::new(
         Command::new("/bin/sh")
             .args(["-c", "kill -STOP $$"])
             .spawn()
@@ -438,7 +438,7 @@ fn native_absence_watcher_requires_a_complete_final_process_census() {
             r#"task.arguments = ["-c", "set -eu; if [ ! -e \"$1/initial-read\" ]; then : > \"$1/initial-read\"; exec /bin/cat \"$1/initial\"; fi; /bin/cat \"$1/final\"; exit \"$(/bin/cat \"$1/status\")\"", "terminal-census-fixture", roots.first!]"#,
         );
     let watcher = NativeAbsenceWatcher::compile_source(fixture.path(), &source);
-    let target = ReapOnDrop(
+    let target = ReapOnDrop::new(
         Command::new("/bin/sh")
             .args(["-c", "kill -STOP $$"])
             .spawn()
@@ -514,7 +514,7 @@ fn native_absence_samples_do_not_claim_between_sample_directory_coverage() {
     let watcher = NativeAbsenceWatcher::compile_source(fixture.path(), &source);
     let census = SessionDirCensus::before_launch_in(vec![observed.clone()]);
     let roots = census.watcher_roots().expect("encode owned root");
-    let mut child = ReapOnDrop(
+    let mut child = ReapOnDrop::new(
         Command::new("/bin/sh")
             .args([
                 "-c",

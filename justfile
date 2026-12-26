@@ -131,6 +131,12 @@ work-status *args:
     set -euo pipefail
     {{python_command}} -B tools/workspace.py status "$@"
 
+# Preview or restore an absent original registered checkout after owner reconciliation.
+work-recover *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/workspace.py recover "$@"
+
 # Execute a command inside a task worktree (usage: just work-run <task-name> --session <id> -- <cmd>).
 work-run *args:
     #!/usr/bin/env bash
@@ -310,6 +316,10 @@ ci-router-test:
     tools/ci_changes_test.sh
     {{python_command}} -B tools/test_ci_local.py ExecutorTests
     {{python_command}} -B tools/test_ci_macos_shard_inventory.py
+
+# Opt-in real native adapter qualification; not a replacement for product tests.
+ci-validation-native-test:
+    {{python_command}} -B tools/test_ci_validation_native.py
 
 # KEL-159: checkout hooks must never execute code from the incoming revision.
 hooks-test:

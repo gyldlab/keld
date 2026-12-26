@@ -38,6 +38,16 @@ function nextJob<T>(run: () => T): Promise<T> {
     }),
   );
 }
+async function observeAfterOneCollection<T>(observe: () => T): Promise<T> {
+  // Cross one completed idle scheduler job after the graph-changing job has
+  // returned. The collector's own job neither receives a graph nor observes
+  // WeakRefs before the one explicit collection.
+  await nextJob(() => undefined);
+  return nextJob(() => {
+    Bun.gc(true);
+    return observe();
+  });
+}
 function track(snapshot: WindowSnapshot): readonly WeakRef<object>[] {
   return [
     new WeakRef(snapshot),
@@ -95,8 +105,7 @@ if (historyMode) {
       roots.source.dispatch(terminal);
     }
   });
-  const settled = await nextJob(() => {
-    Bun.gc(true);
+  const settled = await observeAfterOneCollection(() => {
     const stats = heapStats();
     return {
       objectsLive: tracked.reduce((sum, refs) => sum + live(refs), 0),
@@ -227,6 +236,22 @@ const anchors: {
   externalSnapshot: WindowSnapshot | undefined;
 } = { source, externalSnapshot: undefined };
 const window = { id: 7, incarnation: 300n };
+// Exercise the codec on an independent source before measuring snapshot
+// ownership. Keep codec startup out of the 32 measured replacements. The
+// measured source still decodes every event and gets one later-job GC.
+await nextJob(() => {
+  const setup = new WindowSource(() => {});
+  setup.apply(
+    setup.decode(Uint8Array.from(Buffer.from(process.argv[2]!, "hex"))),
+  );
+  for (let index = 0; index < 64; index += 1) {
+    setup.decode(
+      encodeWindowEvent({ variant: "Focus", window, focused: index % 2 !== 0 }),
+    );
+  }
+  setup.end(linkError("KELD-IPC-022", "codec setup complete"));
+});
+
 const refs: Array<readonly WeakRef<object>[]> = [];
 await nextJob(() => {
   // The parent supplies the Rust-owned event-created vector, without a second
@@ -272,8 +297,7 @@ await nextJob(() => {
   );
 });
 
-const replacement = await nextJob(() => {
-  Bun.gc(true);
+const replacement = await observeAfterOneCollection(() => {
   const observation = {
     trackedGraphs: refs.length,
     oldObjectsLive: refs
@@ -307,8 +331,7 @@ const terminal = linkError(
   "standalone source release regression ended",
 );
 await nextJob(() => source.end(terminal));
-const end = await nextJob(() => {
-  Bun.gc(true);
+const end = await observeAfterOneCollection(() => {
   let readsDenied = false;
   try {
     source.all();

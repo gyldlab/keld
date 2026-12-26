@@ -35,7 +35,7 @@ jobs:
     steps:
       - name: Mint restricted repository-scoped VeriSentry App token
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # pinned v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # pinned v3
         with:
           app-id: "5550363"
           private-key: ${{ secrets.VERISENTRY_APP_PRIVATE_KEY }}
