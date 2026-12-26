@@ -499,7 +499,7 @@ function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
     inputsMatch(
       mapping(bunSetup.with, `jobs.${jobName} Bun setup inputs`),
       {
-        "bun-version": "1.4.4",
+        "bun-version": "1.5.0",
         "no-cache":
           jobName === "macos-gui" || jobName === "macos-router"
             ? "true"
@@ -592,7 +592,7 @@ function checkGH502NodeOracle(
     fail(`${label} must run its complete reviewed three-platform matrix.`);
   }
   const reviewedBunTestStepsSha256 =
-    "29aec1a983d657b877625a1ba8b4f3159dffe6953ba517c39d23b8894afeb66b";
+    "499ceb55a2173e3f74a6f547f01ea5e7f592a8bc73788699d88b67be7596bdb8";
   const bunSteps = stepsByJob.get("bun-test");
   if (
     !bunSteps ||
@@ -2015,9 +2015,9 @@ export function checkWorkflowSecurity(source: string): void {
   // Freeze the routed runner eligibility, matrix count and executable order.
   for (const [name, digest] of Object.entries({
     "macos-gui":
-      "262e27fcf47cdada204489eccfaeb015b85a165d5d9ad18a9ea1f963816eb614",
+      "8472adb580a5feef4810f651887bf185022b4a68a861c6b81e91212c9787e255",
     "macos-router":
-      "e4c8c911c58d6a4e1fdb2f0442bd1c509aebaa2ac9acbb9552fe5dcacda07862",
+      "35d37c96da3e673e511473c5c1a1b613733a4f6d80ecf22904658f16eb2f33cf",
     "workspace-contracts":
       "fd0a149e9ec4e5eb6b438751e13ec0e161d2cf5f97659a2ed038a303c169951d",
   })) {
@@ -2242,7 +2242,7 @@ export function checkWorkflowSecurity(source: string): void {
     fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
       "4d9979d522577c6bd851c79b8cb7e717874cacebe92851fe247e2ab32071c8fb",
-    check: "bee639e5376bde211b2f5732f2c25ddbffd3825872d25693310e387243faa6f7",
+    check: "b5906f81c19d1ee27abfa5a921143388f1f9ec387d4f792034664cf3d8c65629",
     "codeql-rust":
       "69450afae9f191ffd42488c4fc89d5d6ff9585263b363e47c7ca42d401722ab6",
     "codeql-javascript-typescript":
