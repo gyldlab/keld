@@ -305,6 +305,11 @@ pub enum MacDialogUiOutcome {
     Failed,
 }
 
+/// Files that macOS asks for before the app can hear about them. With the path limit
+/// of 4 KiB they take at most half of the app's 1 MiB ring when they are delivered.
+#[cfg(target_os = "macos")]
+pub const MAX_STARTUP_OPEN_FILES: usize = 128;
+
 /// Observable UI-owned milestone delivered to the host session coordinator.
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(target_os = "macos"), derive(Clone, Copy, Eq))]
