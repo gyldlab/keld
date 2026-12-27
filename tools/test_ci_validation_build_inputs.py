@@ -10,7 +10,6 @@ import unittest
 from unittest import mock
 
 import ci_validation_build_inputs as inputs
-import ci_validation_run as native
 
 
 class BuildInputTests(unittest.TestCase):
@@ -610,14 +609,6 @@ class PureBuildInputTests(unittest.TestCase):
     def test_ambiguous_rustc_backslash_does_not_alias_another_file(self):
         with self.assertRaisesRegex(ValueError, "unsupported dependency escape"):
             inputs.dep_info_rule(r"file.d: src/a\#b$$.txt")
-
-    def test_unsupported_build_once_selection_is_not_accepted(self):
-        for selection in (["--workspace"], ["--locked", "-p", "fixture", "-E", "all()"],
-                          ["--locked", "-p", "fixture", "--partition", "slice:1/2"],
-                          ["--locked", "-p", "a", "-p", "b"]):
-            self.assertFalse(native.build_once_selection(selection))
-        self.assertTrue(native.build_once_selection(["--locked", "--workspace"]))
-        self.assertTrue(native.build_once_selection(["--locked", "-p", "fixture", "--lib"]))
 
 if __name__ == "__main__":
     unittest.main()

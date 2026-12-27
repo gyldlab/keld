@@ -355,6 +355,31 @@ pub const MAIN_BINDINGS_V1: Registration = Registration {
     }],
 };
 
+/// Main-process IPC listener absence baseline (GH-464; implementation GH-466).
+pub const IPC_V1: Registration = Registration {
+    corpus_id: "electron-ipc-v1",
+    fixture_dir: "fixtures/ipc-corpus",
+    shape: Shape::V1,
+    platforms: &[Platform::Macos],
+    targets: &[TestTarget {
+        path: "packages/@keld/electron/src/ipc.test.ts",
+        runner: Runner::Bun,
+    }],
+};
+
+/// GH-567 initial F07 renderer/preload conformance baseline. Pending macOS cells
+/// observe a geometry-only Create request, not native renderer preload or argv.
+pub const RENDERER_PRELOAD_V1: Registration = Registration {
+    corpus_id: "electron-renderer-preload-v1",
+    fixture_dir: "fixtures/renderer-preload-corpus",
+    shape: Shape::V1,
+    platforms: &[Platform::Macos],
+    targets: &[TestTarget {
+        path: "packages/@keld/electron/src/renderer-preload.test.ts",
+        runner: Runner::Bun,
+    }],
+};
+
 /// Every committed corpus. A consumer appends one entry (gh566 §4.4).
 pub const REGISTRY: &[Registration] = &[
     LIFECYCLE_V0,
@@ -363,6 +388,8 @@ pub const REGISTRY: &[Registration] = &[
     NATIVE_V1,
     SESSION_V1,
     MAIN_BINDINGS_V1,
+    IPC_V1,
+    RENDERER_PRELOAD_V1,
 ];
 
 /// Parent of the one doc-snapshot store, relative to `crates/keld-compat`. Every v1

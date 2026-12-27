@@ -32,7 +32,7 @@ use keld_runtime::windows_lpac::{
     WindowsLpacPathAccess, WindowsLpacProfile, WindowsLpacStdio, WindowsSuspendedChild,
 };
 use sha2::{Digest as _, Sha256};
-use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT,
@@ -740,10 +740,59 @@ fn observe_bun_hello(bun_source: &Path, digest: &str, repetition: u32) {
     assert!(server.finish(), "bootstrap completed after consumed HELLO");
     drop(listener);
     drop(profile);
-    root.close().expect("Bun resource cleanup after reap");
+    let fixture = root.keep();
+    remove_reaped_bun_fixture(Duration::from_secs(2), || fs::remove_dir_all(&fixture))
+        .map_err(|err| (fixture.as_path(), err))
+        .expect("Bun resource cleanup after reap");
     println!(
         "KEL210_BUN repetition={repetition} sha256={digest} wrong_token=rejected intended=authenticated echoes=2 descriptor={descriptor}"
     );
+}
+
+// Windows can briefly retain a current-directory handle after process exit.
+// Retry only deletion of the owned fixture, never the client or its assertions.
+fn remove_reaped_bun_fixture(
+    budget: Duration,
+    mut remove: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let started = Instant::now();
+    loop {
+        match remove() {
+            Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed()) => {
+                thread::yield_now();
+                if started.elapsed() >= budget {
+                    return Err(err);
+                }
+            }
+            result => return result,
+        }
+    }
+}
+
+#[test]
+fn bun_cleanup_retries_only_transient_sharing_violations() {
+    let mut calls = 0;
+    remove_reaped_bun_fixture(Duration::from_secs(2), || {
+        calls += 1;
+        if calls == 1 {
+            Err(std::io::Error::from_raw_os_error(32))
+        } else {
+            Ok(())
+        }
+    })
+    .expect("released sharing violation");
+    assert_eq!(calls, 2);
+
+    for (code, budget) in [(5, Duration::from_secs(2)), (32, Duration::ZERO)] {
+        let mut attempts = 0;
+        let err = remove_reaped_bun_fixture(budget, || {
+            attempts += 1;
+            Err(std::io::Error::from_raw_os_error(code))
+        })
+        .expect_err("permanent or expired failure must surface");
+        assert_eq!(err.raw_os_error(), Some(code));
+        assert_eq!(attempts, 1);
+    }
 }
 
 fn write_bun_client(runtime: &Path) -> PathBuf {

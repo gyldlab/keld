@@ -11,7 +11,7 @@ use std::sync::mpsc;
 
 use keld_cli::create::{CreateError, create_project};
 use keld_cli::dev::{find_project_root, run_dev};
-use keld_cli::doctor::{all_ok, findings_all_ok, findings_json, run_checks, run_findings};
+use keld_cli::doctor::{all_ok, findings_all_ok, run_checks, run_findings};
 use keld_cli::echo_link::{EchoServer, echo_roundtrip};
 use keld_cli::flags::{parse_create_args, parse_dev_flags, parse_doctor_flags, parse_hello_flags};
 use keld_cli::mcp::run_mcp_serve;
@@ -158,10 +158,11 @@ fn run_doctor_cmd(project_root: Option<&Path>, args: &[String]) {
         }
     };
     if json {
-        match findings_json(project_root) {
+        let findings = run_findings(project_root);
+        match serde_json::to_string_pretty(&findings) {
             Ok(payload) => {
                 println!("{payload}");
-                if !findings_all_ok(&run_findings(project_root)) {
+                if !findings_all_ok(&findings) {
                     process::exit(1);
                 }
             }
