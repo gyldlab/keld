@@ -44,6 +44,7 @@ sort-imports = ["error", { ignoreCase = true, ignoreDeclarationSort = true }]
 "import/no-cycle" = "error"
 
 # A shared type has one home, so nobody has to search for it or declare it twice.
+# BrowserWindow stays beside its class, because TypeScript merges the two.
 [[lint.overrides]]
 files = ["packages/@keld/*/src/**/*.{ts,tsx}"]
 excludeFiles = [
@@ -56,7 +57,7 @@ excludeFiles = [
   "packages/@keld/kipc/src/transport.ts",
 ]
 [lint.overrides.rules]
-no-restricted-syntax = ["error", { selector = ":matches(ExportNamedDeclaration, ExportDefaultDeclaration) > :matches(TSInterfaceDeclaration, TSTypeAliasDeclaration), ExportNamedDeclaration[source=null][exportKind='type'], ExportNamedDeclaration[source=null] > ExportSpecifier[exportKind='type']", message = "Declare exported types in this package's src/types/ folder and import them from there." }]
+no-restricted-syntax = ["error", { selector = ":matches(ExportNamedDeclaration, ExportDefaultDeclaration) > :matches(TSInterfaceDeclaration, TSTypeAliasDeclaration):not([id.name='BrowserWindow']), ExportNamedDeclaration[source=null][declaration=null][exportKind='type'], ExportNamedDeclaration[source=null] > ExportSpecifier[exportKind='type']", message = "Declare exported types in this package's src/types/ folder and import them from there." }]
 
 # Members are alphabetical there. wire.ts is exempt: it keeps the Rust field order.
 [[lint.overrides]]

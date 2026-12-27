@@ -712,22 +712,18 @@ clone's Git common directory. Git does not enable them on clone. Rerun installat
 only when intending to trust updated hook bytes. Checkout and merge hooks only print
 sync instructions. They do not run code from the checked-out branch.
 
-The installed hook uses the reviewed copies of its configuration, not your worktree
-copies. It checks the staged version of a file and never stages or
-changes it. Staged Rust must match rustfmt. Staged JS/TS must pass lint and format.
-Changes to a TypeScript package or its shared inputs also run native type checks for
-the three core packages and for other first-party packages with a `typecheck` script.
-Use the pinned Bun and install package dependencies with the staged manifest and
-frozen lockfile before committing package changes. The hook does not install
-dependencies or replace CI, and it does not run clippy.
+The pre-commit hook runs Bun's own staged lint and format check. It also runs
+`cargo fmt --check` when Rust is staged, and the package type checks when `packages/`
+is staged. The last two read your working files, not the staged version. The hook
+changes nothing and does not replace CI. Use the pinned Bun, and install the package
+dependencies once before committing package changes.
 Run `just js-lint-check` for a full local lint pass. Both local CI modes run it
 as a separate gate; `just js-fmt-check` remains format and codegen only.
 
 ### Lint policy
 
 `Cargo.toml` (`[workspace.lints]`) and `clippy.toml` own the Rust rules. `bunfig.toml`
-owns the JS/TS rules, and `tools/lint_config_guard.sh` refuses any other JS/TS lint
-configuration. A finding fails CI. Fix the cause; a suppression needs a reason
+owns the JS/TS rules. A finding fails CI. Fix the cause; a suppression needs a reason
 in the code, and Rust refuses one without it.
 
 | You write | Do this |

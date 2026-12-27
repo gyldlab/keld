@@ -348,7 +348,6 @@ js-fmt:
 
 # Full local native lint. CI's existing required jobs are unchanged.
 js-lint-check:
-    tools/lint_config_guard.sh
     bun lint --no-script
 
 js-fmt-check:

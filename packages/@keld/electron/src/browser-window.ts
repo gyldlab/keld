@@ -40,7 +40,6 @@ import type {
 } from "./types/browser-window";
 
 /** Strict public listener signatures over the existing runtime EventEmitter. */
-// oxlint-disable-next-line no-restricted-syntax -- TypeScript merges this into the class below, so it must sit beside it.
 export interface BrowserWindow {
   on<K extends keyof BrowserWindowEventMap>(
     event: K,

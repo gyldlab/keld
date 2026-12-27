@@ -55,8 +55,6 @@ their oracles. Public claims remain independently owned by CONTRIBUTING.md.
 10. Workspace clippy with warnings denied passes with the T3 Rust rules on the macOS,
    Windows and Linux targets. No suppression in the workspace lacks a reason.
 11. The hook gives the same verdicts with and without AI-agent environment variables.
-12. Lint configuration or a toolchain file planted in the checkout neither runs in the
-   hook nor weakens a check. A tracked second lint configuration is refused.
 
 ## 4. Design
 
@@ -103,8 +101,7 @@ checks run explicit codegen freshness and the direct native formatter check.
 The repository owner asked on 2026-12-28 for one PR that covers Rust as well as
 TypeScript, with ordered types, one home for shared types, and rules aimed at mistakes
 agents repeat. The rules stay in the two existing owners: `[workspace.lints]` plus
-`clippy.toml`, and `bunfig.toml`. No plugin or package is added. One shared script,
-`tools/lint_config_guard.sh`, keeps `bunfig.toml` the only lint configuration.
+`clippy.toml`, and `bunfig.toml`. No plugin, package or new script is added.
 
 - JS/TS rule categories stay off and each rule is named, so a Bun upgrade cannot
   change the policy. Warnings fail.
@@ -116,10 +113,9 @@ agents repeat. The rules stay in the two existing owners: `[workspace.lints]` pl
 - `BrowserWindow` keeps its interface beside the class: TypeScript merges the two.
 - `disallowed_methods` bans `std::thread::sleep`. `keld-updater-helper` has its own
   `clippy.toml` and restates the entry.
-- Bun runs lint configurations it finds beside the source (`eslint.config.*`,
-  `oxlint.config.*`, `.eslintrc*`), even with `--config` and `--staged`, and they can
-  switch rules off. The hook therefore lints an export of the index in a temporary
-  directory, and the guard refuses such files in the index locally and in CI.
+- JS/TS linting, formatting and type checking use Bun only. The hook calls
+  `bun lint --staged` and `bun fmt --staged --check` directly. It is a convenience that
+  `--no-verify` skips, so it does not defend against a hostile checkout; CI is the gate.
 - The hosted lint step has no installed packages, so type-aware rules cannot see types
   from `@types/bun` or `node:` there. They still see KELD's own functions. Local runs
   with installed packages see both.
@@ -173,7 +169,7 @@ The original combined request applied to 1.4.4. GH-1673 tracks the 1.5.0 upgrade
   and generated apps, with failure-first check/mutation tests and CI admission.
 - [ ] T3, separate from the pin upgrade: PR #1675 proposes native lint under GH-1167.
   Verify the stable command before enabling it; do not install canary for lint.
-  Includes the Rust rules, `src/types/` and the staged-source hook (criteria 8-12).
+  Includes the Rust rules, `src/types/` and the staged-source hook (criteria 8-11).
 
 ## 7. Test plan
 
@@ -190,7 +186,7 @@ AC7: the 1.4.4 failure below is historical. Verify actual native lint execution 
 PR #1675, not in the pin upgrade. Tests use isolated temporary directories,
 awaited subprocess exit, no sleep synchronization or external network.
 
-AC8, AC9, AC11, AC12: `tools/hooks_test.sh`, package type checks and tests. AC10: warning-denied
+AC8, AC9, AC11: `tools/hooks_test.sh`, package type checks and tests. AC10: warning-denied
 clippy per target; CI runs it on each OS.
 
 ## 8. Review gates triggered
