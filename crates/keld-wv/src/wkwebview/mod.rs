@@ -1048,15 +1048,14 @@ impl WkWebViewEngine {
                     Event::UserEvent(WkUserEvent::NativeQuitRequested) => {
                         if route_native_quit_to_original {
                             native_quit.consume_intent();
-                            // Preserve the AppKit veto. The existing app Quit
-                            // owner decides how to close or settle; no native
-                            // window receives performClose from this branch.
+                            // The existing app Quit owner decides how to close or
+                            // settle; no native window receives performClose here.
                             if events.send(AppWindowEvent::MacNativeQuitRequested).is_err() {
                                 eprintln!("KELD-WV-004: native Quit retained; the app lifecycle coordinator is unavailable");
                             }
                         } else if views.is_empty() {
-                            // No window is left to ask, and AppKit's own
-                            // answer to this Quit is to end the application.
+                            // No window is left to ask, so this Quit ends the
+                            // application.
                             native_quit.consume_intent();
                             terminal_requested = true;
                         } else if let Err(error) = native_quit

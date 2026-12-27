@@ -1,25 +1,27 @@
 //! macOS native Quit admission for the existing renderer-window close owner.
 //!
-//! Tao 0.35.3 installs `TaoAppDelegateParent` and observes will-terminate, but has
-//! no should-terminate hook. Its dock API reads that same delegate's auxState.
-//! Keep the delegate and ivars intact; add only the absent selector.
-//! Source: <https://github.com/tauri-apps/tao/tree/5a14e624c81b7a799728129417e9218be25f17d9/src/platform_impl/macos>
+//! Tao 0.37.2 runs the app as `TaoApp`, an `NSApplication` subclass that overrides
+//! only `sendEvent:`. The Dock, Command-Q, scripts, logout and shutdown all reach
+//! `terminate:`, so Keld overrides that one inherited selector, as Electron does.
+//! Returning from it accepts the request; the app then quits through its own owner.
+//! `applicationShouldTerminate:` cannot do this: its only answer that leaves the
+//! process to that owner is "cancel", and macOS then abandons a logout or shutdown.
+//! Source: <https://github.com/tauri-apps/tao/blob/tao-v0.37.2/src/platform_impl/macos/app.rs>
+//! Electron: <https://github.com/electron/electron/blob/main/shell/browser/mac/electron_application.mm>
 //! Apple: <https://developer.apple.com/documentation/objectivec/class_addmethod(_:_:_:_:)>
 //! Apple: <https://developer.apple.com/documentation/appkit/nsapplication/terminate(_:)>
 //!
-//! Verified on Darwin 25.5.0 arm64: native cancellation keeps the same delegate,
-//! event loop and CoreGraphics window; duplicate registration preserves the IMP.
-//! The owning GH-1404 handoff retains the baseline/bridge/conflict native probe.
+//! Verified on Darwin 25.6.0 arm64 by the Host's system Quit test: the Quit reply is
+//! "accepted", a window may still refuse, and the app ends through its own Quit.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 
-use objc2::encode::Encode;
 use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{MainThreadMarker, class, ffi, msg_send, sel};
 use tao::event_loop::EventLoopProxy;
@@ -30,7 +32,6 @@ use crate::error::WvError;
 
 struct Owner {
     application: usize,
-    delegate: usize,
     proxy: EventLoopProxy<WkUserEvent>,
     pending: Cell<bool>,
     delivery_failed: Cell<bool>,
@@ -47,7 +48,7 @@ static HOOK_CLASS: OnceLock<Result<usize, &'static str>> = OnceLock::new();
 
 /// Owns the callback's admission for exactly this main-thread event-loop session.
 /// Rc prevents moving this guard to an I/O thread. Drop retires the only strong
-/// owner; later callbacks cancel without dispatch, even if the weak slot remains.
+/// owner; later callbacks return without dispatch, even if the weak slot remains.
 pub(super) struct NativeQuitBridge {
     owner: Rc<Owner>,
     main_thread: MainThreadMarker,
@@ -62,16 +63,15 @@ impl NativeQuitBridge {
         main_thread: MainThreadMarker,
         proxy: EventLoopProxy<WkUserEvent>,
     ) -> Result<Self, WvError> {
-        let (application, delegate, class) = native_scope(main_thread)?;
+        let (application, class) = native_scope(main_thread)?;
         let registered = HOOK_CLASS.get_or_init(|| install_method(class));
         match registered {
             Ok(registered) if *registered == class => verify_method(class).map_err(error)?,
-            Ok(_) => return Err(error("delegate class changed after native registration")),
+            Ok(_) => return Err(error("application class changed after native registration")),
             Err(detail) => return Err(error(detail)),
         }
         let owner = Rc::new(Owner {
             application,
-            delegate,
             proxy,
             pending: Cell::new(false),
             delivery_failed: Cell::new(false),
@@ -128,62 +128,55 @@ impl NativeQuitBridge {
 }
 
 #[allow(unsafe_code)]
-fn native_scope(_: MainThreadMarker) -> Result<(usize, usize, usize), WvError> {
-    // SAFETY: Tao has already constructed NSApplication on this proven main
-    // thread and owns its live delegate for the surrounding EventLoop. Objective-C
-    // getters use their exact signatures; no delegate or ivar is changed.
+fn native_scope(_: MainThreadMarker) -> Result<(usize, usize), WvError> {
+    // SAFETY: Tao has already constructed NSApplication on this proven main thread
+    // for the surrounding EventLoop. Both getters use their exact signatures.
+    // `class` names the declared class even while key-value observing has swapped
+    // in a hidden subclass, which inherits the override.
     unsafe {
         let application: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         if application.is_null() {
             return Err(error("NSApplication is unavailable"));
         }
-        let delegate: *mut AnyObject = msg_send![application, delegate];
-        if delegate.is_null() {
-            return Err(error("NSApplication has no delegate"));
+        let class: *const AnyClass = msg_send![application, class];
+        if class.is_null() || CStr::from_ptr(ffi::class_getName(class)) != c"TaoApp" {
+            return Err(error("the application is not the qualified Tao class"));
         }
-        let class = ffi::object_getClass(delegate);
-        if class.is_null() || CStr::from_ptr(ffi::class_getName(class)) != c"TaoAppDelegateParent" {
-            return Err(error("the current delegate is not the qualified Tao owner"));
-        }
-        Ok((application as usize, delegate as usize, class as usize))
+        Ok((application as usize, class as usize))
     }
 }
 
-fn encoding() -> Result<CString, &'static str> {
-    // Apple's NSApplicationTerminateReply is NSUInteger; objc2 maps it to usize.
-    CString::new(format!("{}@:@", <usize as Encode>::ENCODING))
-        .map_err(|_| "native callback encoding is invalid")
-}
+/// `-[NSApplication terminate:]`: returns void and takes one object, the sender.
+const TERMINATE_TYPES: &CStr = c"v@:@";
 
 #[allow(unsafe_code)]
 fn callback_imp() -> Imp {
     // SAFETY: The runtime stores an erased IMP, never called directly here.
-    // class_addMethod receives the exact self/_cmd/NSApplication* -> NSUInteger
-    // encoding of should_terminate, including its C-unwind calling convention.
+    // class_addMethod receives the exact self/_cmd/sender -> void encoding of
+    // request_quit, including its C-unwind calling convention.
     unsafe {
-        std::mem::transmute::<
-            unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> usize,
-            Imp,
-        >(should_terminate)
+        std::mem::transmute::<unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject), Imp>(
+            request_quit,
+        )
     }
 }
 
 #[allow(unsafe_code)]
 fn install_method(class: usize) -> Result<usize, &'static str> {
-    let types = encoding()?;
     // SAFETY: class comes only from native_scope on the main thread. The
-    // registered class outlives this process. Never replace or shadow an existing
-    // method, change its superclass, touch ivars, or replace the delegate object.
-    unsafe {
-        let class_pointer = class as *mut AnyClass;
-        let selector = sel!(applicationShouldTerminate:);
-        if !ffi::class_getInstanceMethod(class_pointer, selector).is_null() {
-            return Err("the native Quit selector already has an owner");
-        }
-        if !ffi::class_addMethod(class_pointer, selector, callback_imp(), types.as_ptr()).as_bool()
-        {
-            return Err("the native Quit selector could not be added");
-        }
+    // registered class outlives this process. class_addMethod overrides the
+    // inherited NSApplication method and refuses if TaoApp already has its own;
+    // no existing method, superclass, ivar or object is changed.
+    let added = unsafe {
+        ffi::class_addMethod(
+            class as *mut AnyClass,
+            sel!(terminate:),
+            callback_imp(),
+            TERMINATE_TYPES.as_ptr(),
+        )
+    };
+    if !added.as_bool() {
+        return Err("the native Quit selector already has an owner");
     }
     verify_method(class)?;
     Ok(class)
@@ -191,20 +184,16 @@ fn install_method(class: usize) -> Result<usize, &'static str> {
 
 #[allow(unsafe_code)]
 fn verify_method(class: usize) -> Result<(), &'static str> {
-    let types = encoding()?;
     // SAFETY: The exact process-lifetime class was obtained on the UI thread.
     // Runtime method metadata is read only; the erased implementation is compared,
     // never called. The runtime owns its non-null type-encoding C string.
     unsafe {
-        let method = ffi::class_getInstanceMethod(
-            class as *const AnyClass,
-            sel!(applicationShouldTerminate:),
-        );
+        let method = ffi::class_getInstanceMethod(class as *const AnyClass, sel!(terminate:));
         if method.is_null() {
             return Err("the native Quit selector disappeared");
         }
         let actual_types = ffi::method_getTypeEncoding(method);
-        if actual_types.is_null() || CStr::from_ptr(actual_types) != types.as_c_str() {
+        if actual_types.is_null() || CStr::from_ptr(actual_types) != TERMINATE_TYPES {
             return Err("the native Quit selector encoding changed");
         }
         let implementation = ffi::method_getImplementation(method);
@@ -216,14 +205,10 @@ fn verify_method(class: usize) -> Result<(), &'static str> {
 }
 
 #[allow(unsafe_code)]
-unsafe extern "C-unwind" fn should_terminate(
-    delegate: *mut AnyObject,
-    _: Sel,
-    application: *mut AnyObject,
-) -> usize {
-    // SAFETY: These opaque callback arguments are compared only, never
-    // dereferenced. No AppKit API is called. Fallible TLS/borrow/weak operations
-    // keep the C callback non-panicking and reject absent or retired owners.
+unsafe extern "C-unwind" fn request_quit(application: *mut AnyObject, _: Sel, _: *mut AnyObject) {
+    // SAFETY: The opaque receiver is compared only, never dereferenced. No AppKit
+    // API is called. Fallible TLS/borrow/weak operations keep the C callback
+    // non-panicking and ignore absent or retired owners.
     let owner = OWNER
         .try_with(|slot| {
             slot.try_borrow()
@@ -234,7 +219,6 @@ unsafe extern "C-unwind" fn should_terminate(
         .flatten();
     if let Some(owner) = owner
         && owner.application == application as usize
-        && owner.delegate == delegate as usize
         && !owner.pending.replace(true)
         && owner
             .proxy
@@ -243,7 +227,7 @@ unsafe extern "C-unwind" fn should_terminate(
     {
         owner.delivery_failed.set(true);
     }
-    0 // NSTerminateCancel: only the existing application Quit call may terminate.
+    // No super call: only the existing application Quit owner ends the process.
 }
 
 #[allow(unsafe_code)]

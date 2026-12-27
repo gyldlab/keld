@@ -903,17 +903,32 @@ fn recovered_native_window_survives_late_package_pre_ready_quit() {
     assert_late_package_boot_mode(true, true);
 }
 
-/// The Dock's Quit, the app switcher and scripts all send this request.
+/// Sends the Quit that the Dock, scripts, logout and shutdown all send, and checks
+/// the reply. macOS abandons a logout or shutdown when an app answers "canceled"
+/// (-128), so accepting the request must not say that, even if a window objects.
 fn request_system_quit(pid: u32) {
     let script = format!(
-        "ObjC.import('AppKit'); \
-         $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid}).terminate"
+        "ObjC.import('Foundation'); \
+         const target = $.NSAppleEventDescriptor.descriptorWithProcessIdentifier({pid}); \
+         const quit = $.NSAppleEventDescriptor\
+           .appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(\
+             0x61657674, 0x71756974, target, -1, 0); \
+         const failure = Ref(); \
+         const reply = quit.sendEventWithOptionsTimeoutError(3, 10, failure); \
+         reply.isNil() ? 'unsent ' + failure[0].code \
+           : 'reply ' + reply.paramDescriptorForKeyword(0x6572726e).int32Value;"
     );
     let output = Command::new("/usr/bin/osascript")
         .args(["-l", "JavaScript", "-e", &script])
         .output()
         .expect("system Quit request");
     assert!(output.status.success(), "{output:?}");
+    // An absent error parameter also reads as 0: both mean "accepted".
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "reply 0",
+        "{output:?}"
+    );
 }
 
 const SYSTEM_QUIT_ROLE: &str = r#"
