@@ -1725,6 +1725,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tao",
+ "url",
  "webview2-com",
  "windows 0.61.3",
  "windows-permissions",

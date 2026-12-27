@@ -3194,16 +3194,10 @@ fn handle_compat_envelope(
             channel,
             payload,
         } => {
-            if let Some((script, trace, outcome)) =
+            if let Some((script, purpose)) =
                 send_compat_message(handler, app, &document, message, channel, payload, facts)?
             {
-                evaluate_owned(
-                    webview,
-                    &ivars.world,
-                    &script,
-                    app.clone(),
-                    EvaluationPurpose::Send { trace, outcome },
-                );
+                evaluate_owned(webview, &ivars.world, &script, app.clone(), purpose);
             }
         }
         WvLinkEnvelope::Consumed {
@@ -3406,7 +3400,7 @@ fn send_compat_message(
     channel: String,
     payload: Vec<u8>,
     facts: Result<Option<NativeMessageFacts>, WvError>,
-) -> Result<Option<(String, SendTrace, SendOutcome)>, WvError> {
+) -> Result<Option<(String, EvaluationPurpose)>, WvError> {
     let ivars = handler.ivars();
     if ivars.role != HandlerRole::App {
         return Err(bridge_error("trusted world cannot send app topics"));
@@ -3429,19 +3423,23 @@ fn send_compat_message(
         return Err(bridge_error("duplicate, skipped or replayed app message"));
     }
     state.last_message = message.get();
-    let active = state
-        .active_call
-        .as_ref()
-        .filter(|active| {
-            active.credential == document
-                && active.channel.as_deref() == Some(&channel)
-                && active.lease.is_current()
-                && active
-                    .role_witness
-                    .as_ref()
-                    .is_some_and(|role| state.role_current(role))
-        })
-        .ok_or_else(|| bridge_error("app send lacks its current original-function admission"))?;
+    let Some(active) = state.active_call.as_ref().filter(|active| {
+        active.credential == document
+            && active.channel.as_deref() == Some(&channel)
+            && active.lease.is_current()
+            && active
+                .role_witness
+                .as_ref()
+                .is_some_and(|role| state.role_current(role))
+    }) else {
+        // The page already counted this Send as posted, so it must hear back.
+        return local_send_refusal(
+            document,
+            message.get(),
+            "original send has no current original-function admission",
+        )
+        .map(|script| script.map(|script| (script, EvaluationPurpose::Control)));
+    };
     let stamp = active.lease.stamp();
     let trace = SendTrace {
         view: stamp.view(),
@@ -3452,7 +3450,7 @@ fn send_compat_message(
     };
     let refuse = |outcome, reason| {
         local_send_refusal(document, message.get(), reason)
-            .map(|script| script.map(|script| (script, trace, outcome)))
+            .map(|script| script.map(|script| (script, EvaluationPurpose::Send { trace, outcome })))
     };
     let facts = match facts {
         Ok(facts) => facts,

@@ -33,6 +33,8 @@ type DocumentObservation = {
   incarnation: bigint;
   navigation: number;
   lastDispatchedMessage: number;
+  /** Where the page is now, from its newest Host-qualified message. */
+  url: string | undefined;
 };
 /** One bounded decoded ring fact, including its endpoint-only consumer outcome. */
 export interface CompatFact {
@@ -108,6 +110,7 @@ export class CompatSource implements MirrorSource<CompatFact> {
         "KELD-IPC-005",
         "compat Host fact differs from native committed document",
       );
+    const url = event.variant === "RendererMessage" ? event.url : undefined;
     if (previous) {
       if (
         previous.windowId !== event.window_id ||
@@ -118,8 +121,13 @@ export class CompatSource implements MirrorSource<CompatFact> {
           "compat native view changed its WindowRef",
         );
       // These are comparisons of native-owned values, never a JS epoch mint.
-      if (event.navigation <= previous.navigation) return;
+      if (event.navigation <= previous.navigation) {
+        if (event.navigation === previous.navigation && url !== undefined)
+          previous.url = url;
+        return;
+      }
       previous.navigation = event.navigation;
+      previous.url = url;
       previous.lastDispatchedMessage = 0;
     } else {
       if (stateMapSize(this.#documents) >= PROPOSED_MAX_CUMULATIVE_WINDOW_IDS)
@@ -133,6 +141,7 @@ export class CompatSource implements MirrorSource<CompatFact> {
         incarnation: event.window_incarnation,
         navigation: event.navigation,
         lastDispatchedMessage: 0,
+        url,
       });
     }
   }
@@ -161,10 +170,13 @@ export class CompatSource implements MirrorSource<CompatFact> {
    * The same bounded native-view ledger is the sole owner of this lookup.
    * A missing or ambiguous binding cannot authorize main-to-renderer delivery.
    */
-  captureForWindow(
-    ref: Readonly<WindowRef>,
-  ):
-    | Readonly<{ webview: number; navigation: number; current(): boolean }>
+  captureForWindow(ref: Readonly<WindowRef>):
+    | Readonly<{
+        webview: number;
+        navigation: number;
+        url: string | undefined;
+        current(): boolean;
+      }>
     | undefined {
     if (this.#ended) return undefined;
     let selected: DocumentObservation | undefined;
@@ -183,14 +195,14 @@ export class CompatSource implements MirrorSource<CompatFact> {
       selected = record;
     }
     if (!selected) return undefined;
-    const { webview, navigation, windowId, incarnation } = selected;
+    const { webview, navigation, url, windowId, incarnation } = selected;
     const current = (): boolean => {
       // Recheck unique ownership after async handoff. A second current native
       // view for this window cannot inherit the already-captured delivery.
       const unique = this.captureForWindow({ id: windowId, incarnation });
       return unique?.webview === webview && unique.navigation === navigation;
     };
-    return stateFreeze({ webview, navigation, current });
+    return stateFreeze({ webview, navigation, url, current });
   }
   dispatch(fact: CompatFact): void {
     const event = fact.event;

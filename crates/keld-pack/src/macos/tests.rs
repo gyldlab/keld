@@ -702,3 +702,35 @@ fn disk_image_is_sized_from_file_lengths_not_from_occupied_blocks() {
     create_image(&source, "Keld Image Size Fixture", &members, &image)
         .expect("an image that holds every file at its full length");
 }
+
+#[test]
+fn a_failed_image_creation_detaches_the_volume_it_leaves() {
+    let directory = tempfile::tempdir().expect("owned image fixture");
+    let root = fs::canonicalize(directory.path()).expect("canonical fixture root");
+    let source = root.join("image-source");
+    fs::create_dir(&source).expect("image folder");
+    fs::write(source.join("member"), b"member").expect("image member");
+    let image = root.join("fixture.dmg");
+    let create = || create_image(&source, "Keld Image Recovery Fixture", &[], &image);
+    create().expect("first image");
+    // A killed `hdiutil create` leaves its image attached at this same path.
+    // Attaching the finished image gives that state without a timed kill.
+    let attached = Command::new("/usr/bin/hdiutil")
+        .args(["attach", "-nomount", "-readonly"])
+        .arg(&image)
+        .output()
+        .expect("attach fixture image");
+    assert!(attached.status.success(), "{attached:?}");
+    let listed = || {
+        let info = Command::new("/usr/bin/hdiutil")
+            .arg("info")
+            .output()
+            .expect("attached images");
+        String::from_utf8_lossy(&info.stdout).contains(image.to_str().expect("UTF-8 image path"))
+    };
+    assert!(listed(), "the fixture image must be attached first");
+
+    let failure = create().expect_err("the image already exists");
+
+    assert!(!listed(), "{failure:?}");
+}

@@ -21,7 +21,7 @@ use super::dialog_custody::{CancelResult, DialogCustody, DialogOwner, ReserveErr
 use super::window_registry::WindowOwner;
 use super::{
     ActivePrimaryGeneration, CorrelationId, FrameKind, HostAppError, PrimaryCallerContext,
-    PrimaryLinkIdentity, PrimaryRouterHandle, app_detail, app_ipc, encode,
+    PrimaryLinkIdentity, PrimaryRouterHandle, app_detail, app_ipc, app_reply_write, encode,
     with_primary_caller_locked, write_frame,
 };
 

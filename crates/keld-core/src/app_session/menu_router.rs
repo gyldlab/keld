@@ -21,7 +21,7 @@ use objc2::MainThreadMarker;
 use super::window_registry::WindowOwner;
 use super::{
     ActivePrimaryGeneration, HostAppError, PrimaryCallerContext, PrimaryRouterHandle, app_detail,
-    app_ipc, encode, with_primary_caller_locked, write_frame,
+    app_ipc, app_reply_write, encode, with_primary_caller_locked, write_frame,
 };
 
 const GUARD_FIX: &str = "Add the exact menu literal to app.system in the verified permissions source and rebuild the app.";
@@ -331,7 +331,7 @@ fn install_error(
     fix: &'static str,
 ) -> Result<(), HostAppError> {
     write_install_error(active, correlation, error, result, fix)
-        .map_err(|source| app_ipc("menu correlated ERR", &source))
+        .map_err(|source| app_reply_write("menu correlated ERR", &source))
 }
 
 fn write_install_error(

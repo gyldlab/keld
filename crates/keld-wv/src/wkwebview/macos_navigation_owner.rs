@@ -18,7 +18,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
     WKDownload, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
-    WKNavigationResponse, WKNavigationResponsePolicy, WKWebView,
+    WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKWebView,
 };
 use sha2::{Digest, Sha256};
 
@@ -124,6 +124,18 @@ struct NativeLoad {
     committed_url: Option<(NativeCommittedStamp, [u8; 32])>,
 }
 
+/// Whether `WebKit` keeps the document for this navigation: a fragment change or a
+/// history step between two fragments of the same page.
+fn stays_in_document(kind: WKNavigationType, current: &str, target: &str) -> bool {
+    let page = |url: &str| url.split('#').next().map(str::to_owned);
+    page(current) == page(target)
+        && match kind {
+            WKNavigationType::BackForward => true,
+            WKNavigationType::LinkActivated | WKNavigationType::Other => target.contains('#'),
+            _ => false,
+        }
+}
+
 // A missing/changed URL or a non-current commit stays on the normal
 // capture and qualification path. The supplied predicate checks the native
 // observations against the original stamp, not just the document's URL.
@@ -192,6 +204,13 @@ define_class!(
             action: &WKNavigationAction,
             handler: &block2::Block<dyn Fn(WKNavigationActionPolicy)>,
         ) {
+            if self.replaces_live_document(view, action) {
+                eprintln!(
+                    "KELD-WV-005: a page tried to reload or leave its own document; the document stays open, and only the application can load it again"
+                );
+                handler.call((WKNavigationActionPolicy::Cancel,));
+                return;
+            }
             // SAFETY: original Wry delegate implements this exact selector,
             // still retained on the UI thread by this proxy and Wry's webview.
             unsafe {
@@ -412,6 +431,35 @@ impl KeldNavigationOwner {
             return false;
         }
         true
+    }
+
+    /// Only a Host load may replace the document. `WebKit` would commit a page's
+    /// own reload or navigation without a Host witness, and the window would then
+    /// be dead for good. While a Host load is pending there is no live document.
+    #[allow(unsafe_code)] // Getters of the callback's own action and view.
+    fn replaces_live_document(&self, view: &WKWebView, action: &WKNavigationAction) -> bool {
+        if !self.owns(view) || self.ivars().document.borrow().current_stamp().is_none() {
+            return false;
+        }
+        // SAFETY: WebKit lends this live action to the main-thread callback of the
+        // checked view. The getters retain nothing beyond this function.
+        let (main_frame, download, kind, target, current) = unsafe {
+            (
+                action
+                    .targetFrame()
+                    .is_some_and(|frame| frame.isMainFrame()),
+                action.shouldPerformDownload(),
+                action.navigationType(),
+                action.request().URL().and_then(|url| url.absoluteString()),
+                view.URL().and_then(|url| url.absoluteString()),
+            )
+        };
+        let (Some(target), Some(current)) = (target, current) else {
+            return main_frame;
+        };
+        main_frame
+            && !download
+            && !stays_in_document(kind, &current.to_string(), &target.to_string())
     }
 
     fn revoke_unexpected(&self) {

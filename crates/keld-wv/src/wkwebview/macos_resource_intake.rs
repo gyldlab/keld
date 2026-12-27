@@ -27,7 +27,10 @@ pub(super) const ORIGINAL_WEBAPP_LIMITS: IntakeLimits = IntakeLimits {
     max_header_fields: 32,
     max_header_utf16_units: 4_096,
     max_asset_bytes: 32 * 1024 * 1024,
-    task_slots: 64,
+    // WebKit starts every request of a page at once and never retries a refused
+    // one, so this only stops a runaway page. The byte budget bounds the memory:
+    // waiting tasks hold metadata alone, and reads run one at a time.
+    task_slots: 4_096,
     max_retained_bytes: 256 * 1024 * 1024,
 };
 
@@ -579,11 +582,11 @@ mod tests {
         let b = ledger.begin(2).expect("second native asset");
         ledger.reserve_bytes(a, charge).expect("source charge");
         ledger.reserve_bytes(b, charge).expect("two source copies");
-        assert_eq!(ORIGINAL_WEBAPP_LIMITS.task_slots, 64);
-        let pending: Vec<_> = (3..=64)
+        let slots = ORIGINAL_WEBAPP_LIMITS.task_slots;
+        let pending: Vec<_> = (3..=slots)
             .map(|identity| ledger.begin(identity).expect("bounded pending metadata"))
             .collect();
-        assert_eq!(ledger.begin(65), Err(IntakeReject::NoTaskCapacity));
+        assert_eq!(ledger.begin(slots + 1), Err(IntakeReject::NoTaskCapacity));
         for ticket in pending {
             assert!(ledger.begin_terminal_callback(ticket));
             ledger.release(ticket).expect("metadata retired");

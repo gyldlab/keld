@@ -9,6 +9,7 @@ import {
   captureOriginalWindowRecoveryDocument,
   flushAppliedLastWindowClosedAfterDestroy,
   getDispatchedPendingWindowCloses,
+  getWindowPageUrl,
   getWindowSnapshot,
   getWindowSnapshots,
   invokeWindow,
@@ -385,10 +386,13 @@ class BrowserWindowWebContents extends EventEmitter {
   getURL(): string {
     if (this.#destroyed)
       throw new Error("KELD-COMPAT-011: Object has been destroyed");
-    const snapshot = getWindowSnapshot(this.#windowRef());
+    const ref = this.#windowRef();
+    const snapshot = getWindowSnapshot(ref);
     if (!snapshot || snapshot.host_destroyed)
       throw new Error("KELD-COMPAT-011: Object has been destroyed");
-    return stateOwnData(snapshot, "document")?.native_url ?? "";
+    const document = stateOwnData(snapshot, "document");
+    if (!document) return "";
+    return getWindowPageUrl(ref, document.generation) ?? document.native_url;
   }
 
   /** Only the module-private Host release capability can flip this bit. */

@@ -2525,6 +2525,11 @@ impl PrimaryRouterHandle {
                 current.as_mut().map_or(Ok(()), |active| {
                     let admission = self.cancel_window_native_admissions(owner(active));
                     let compat = self.retire_compat_locked(active);
+                    // With no reader left, only retirement lets a closed panel
+                    // leave custody; the main loop waits for exactly that.
+                    if let Some(dialog) = &self.dialog {
+                        dialog.retire(active.identity, active.attempt);
+                    }
                     collapse_app_results([admission, compat])
                 })
             });

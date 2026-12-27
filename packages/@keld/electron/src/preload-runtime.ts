@@ -453,6 +453,23 @@ export function installApp(
     charged -= bytes;
     releaseCall(call);
   }
+  /** No response can reach this request any more, so its call's callbacks and
+   * bytes go back to the page. Returns the call once nothing holds it. The original preload's own maps stay untouched. */
+  function retireRequest(id: number): number | undefined {
+    const request = requests.get(id);
+    if (!request) return undefined;
+    request.active = false;
+    requests.delete(id);
+    charged -= request.bytes;
+    const owned = callProxies.has(request.call);
+    if (request.watchPath !== undefined) {
+      retireIdleWatchRoute(request.watchPath);
+      retireUnownedWatch(request.call);
+    } else {
+      releaseCall(request.call);
+    }
+    return owned && !callProxies.has(request.call) ? request.call : undefined;
+  }
   const post = (value: unknown) => native.postMessage(stringify(value));
   function reserve(bytes: number): void {
     if (bytes > MAX_RETAINED - charged)
@@ -800,7 +817,7 @@ export function installApp(
     ready = value === true;
     if (!ready) {
       activeWatches.clear();
-      for (const record of requests.values()) record.active = false;
+      for (const id of [...requests.keys()]) retireRequest(id);
     }
   };
   w.__keldAppNativeTerminal = (value) => {
@@ -810,32 +827,10 @@ export function installApp(
     if (value.disposition.status === "route-retired")
       w.__keldAppRouteState?.(value.document, false);
     else if (value.disposition.status !== "consumed") {
-      const localRefusal =
-        value.disposition.status === "refused" &&
-        value.localBeforeEnqueue === true;
       for (const [id, record] of requests) {
-        if (
-          record.message !== value.message ||
-          (!record.active && !localRefusal)
-        )
-          continue;
+        if (record.message !== value.message) continue;
         matchedLiveRequest = true;
-        record.active = false;
-        // No response can retire this wrapper-owned copy, even if route
-        // deactivation already marked it inactive. Leave original maps alone.
-        if (localRefusal) {
-          requests.delete(id);
-          charged -= record.bytes;
-          const owned = callProxies.has(record.call);
-          if (record.watchPath !== undefined) {
-            retireIdleWatchRoute(record.watchPath);
-            retireUnownedWatch(record.call);
-          } else {
-            releaseCall(record.call);
-          }
-          if (owned && !callProxies.has(record.call))
-            releasedCall = record.call;
-        }
+        releasedCall = retireRequest(id);
         break;
       }
     }
@@ -1064,15 +1059,7 @@ export function installApp(
           // Settle this wrapper's request even if the original callback
           // throws, without touching the original preload's private map.
           settleTerminalResponse = () => {
-            if (requests.get(id) !== request) return;
-            requests.delete(id);
-            charged -= request.bytes;
-            if (request.watchPath) {
-              retireIdleWatchRoute(request.watchPath);
-              retireUnownedWatch(request.call);
-            } else {
-              releaseCall(request.call);
-            }
+            if (requests.get(id) === request) retireRequest(id);
           };
         }
       }

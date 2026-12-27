@@ -10,8 +10,8 @@
 use super::PrimaryCallerContext;
 use super::window_registry::{RendererRoute, WindowOwner};
 use super::{
-    ActivePrimaryGeneration, HostAppError, PrimaryRouterHandle, app_detail, app_ipc, encode,
-    with_primary_caller_locked, write_frame,
+    ActivePrimaryGeneration, HostAppError, PrimaryRouterHandle, app_detail, app_ipc,
+    app_reply_write, encode, with_primary_caller_locked, write_frame,
 };
 use keld_guard::verified_manifest::VerifiedManifest;
 use keld_guard::{Principal, RendererChannelQuery};
@@ -619,7 +619,7 @@ fn write_response(
     let payload = compat_control::encode_response(response)
         .map_err(|source| app_ipc("compat response", &source))?;
     write_response_frame(active, correlation, &payload)
-        .map_err(|source| app_ipc("compat response writer", &source))
+        .map_err(|source| app_reply_write("compat response writer", &source))
 }
 
 fn write_response_frame(
@@ -673,7 +673,7 @@ fn write_error(
         correlation,
         error,
     )
-    .map_err(|source| app_ipc("compat call refusal", &source))
+    .map_err(|source| app_reply_write("compat call refusal", &source))
 }
 
 // Record only an actual ordered app-link transport failure. Encoding,
@@ -1874,7 +1874,7 @@ impl PrimaryRouterHandle {
                 correlation,
                 &payload,
             )
-            .map_err(|source| app_ipc("compat Subscribe writer", &source))?;
+            .map_err(|source| app_reply_write("compat Subscribe writer", &source))?;
             if accepted {
                 if let Some(compat) = &self.compat {
                     compat

@@ -798,6 +798,16 @@ export function getWindowSnapshot(ref: WindowRef): WindowSnapshot | undefined {
   return connectedLink?.windowSource?.get(ref);
 }
 
+/** Where this document's page last said it is, in a Host-qualified message. The
+ * commit's URL goes stale when the page itself moves to a fragment. */
+export function getWindowPageUrl(
+  ref: WindowRef,
+  generation: number,
+): string | undefined {
+  const seen = connectedLink?.captureCurrentWindowDocument(ref);
+  return seen?.navigation === generation ? seen.url : undefined;
+}
+
 /** Returns host identities, never locally allocated BrowserWindow ids. */
 export function getWindowSnapshots(): readonly WindowSnapshot[] {
   if (!hostReady) return [];

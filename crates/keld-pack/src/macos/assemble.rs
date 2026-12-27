@@ -112,10 +112,11 @@ where
     symlink("/Applications", dmg_source.join("Applications"))
         .map_err(|error| MacosPackError::new("Applications shortcut", error))?;
     let dmg = publish.join(&dmg_name);
-    assembly.tools.insert(
-        "dmg-create",
-        create_image(&dmg_source, &input.metadata.name, &assembly.signed, &dmg)?,
-    );
+    let created = match create_image(&dmg_source, &input.metadata.name, &assembly.signed, &dmg) {
+        Ok(output) => output,
+        Err(failure) => return Err(failure.finish(staging)),
+    };
+    assembly.tools.insert("dmg-create", created);
     assembly.tools.insert(
         "dmg-verify",
         run(
@@ -376,12 +377,15 @@ fn normalize_generated_file_mode(path: &Path) -> Result<(), MacosPackError> {
 /// Left alone, `hdiutil` sizes its working volume from the disk blocks the
 /// files occupy at that moment. A file with fewer blocks than its length then
 /// fails with "No space left on device" on a disk that has room.
+///
+/// A failed or killed `hdiutil create` can leave its working volume attached,
+/// so a failure recovers that exact image before the caller drops the staging.
 pub(super) fn create_image(
     source: &Path,
     volume: &str,
     members: &[FileReceipt],
     image: &Path,
-) -> Result<ToolOutput, MacosPackError> {
+) -> Result<ToolOutput, DmgCopyFailure> {
     run(
         command("/usr/bin/hdiutil")
             .args(["create", "-srcfolder"])
@@ -393,6 +397,7 @@ pub(super) fn create_image(
             .arg(image),
         "DMG creation",
     )
+    .map_err(|error| cleanup_early_attachment(error, image, image))
 }
 
 /// Working volume size from exact file lengths: whole 4 KiB blocks, one more
@@ -969,7 +974,8 @@ fn recover_observed_attachment(dmg: &Path) -> Result<Option<String>, MacosPackEr
     Ok(observed)
 }
 
-enum DmgCopyFailure {
+#[derive(Debug)]
+pub(super) enum DmgCopyFailure {
     Clean(MacosPackError),
     Unconfirmed(MacosPackError),
 }

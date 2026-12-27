@@ -425,6 +425,24 @@ fn retained_graph_binding_rejects_wrong_graph_main_and_selected_preload() {
 }
 
 #[test]
+fn a_finder_folder_settings_file_does_not_change_the_graph() {
+    let fixture = Fixture::new();
+    let graph = fixture.admitted();
+    let before = fixture.compile().expect("graph without Finder files");
+    fs::write(fixture.root.join(".DS_Store"), b"finder").expect("root settings");
+    fs::write(fixture.root.join("client/assets/.DS_Store"), b"finder").expect("nested settings");
+    graph
+        .recheck()
+        .expect("Finder settings are not app members");
+    assert_eq!(before, fixture.compile().expect("same producer graph"));
+
+    // Only a regular file with that exact name is ignored.
+    fs::remove_file(fixture.root.join(".DS_Store")).expect("remove settings");
+    symlink(fixture.root.join(MAIN), fixture.root.join(".DS_Store")).expect("alias");
+    assert!(graph.recheck().is_err());
+}
+
+#[test]
 fn retained_graph_refuses_unlisted_files_empty_directories_and_symlinks() {
     for mutation in [
         "file",
