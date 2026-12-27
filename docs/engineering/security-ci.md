@@ -145,11 +145,19 @@ The upstream dependency-review action otherwise reports snapshot warnings withou
 failing. The metadata probe and action are separate reads of the same immutable refs;
 they do not prove that GitHub indexes every package ecosystem or dependency.
 
-The workflows use `pull_request` with ephemeral hosted runners, no user secrets,
-read-only repository contents and disabled checkout credential persistence. Only
-CodeQL receives `security-events: write` to upload results. This is not an assertion
-that Rust extraction is execution-free or that a writable PR workflow independently
-authenticates its own check; that trust boundary remains tracked in KEL-169.
+The workflows use `pull_request` with ephemeral runners, no user secrets, read-only
+repository contents and disabled checkout credential persistence. The macOS Bun lane
+uses Offstage for main pushes and same-repository PRs; its standard fork-PR route uses
+GitHub-hosted macOS. A PR-controlled workflow is not an admission boundary: a fork can
+change that route. [Offstage](https://offstage.cloud/docs/github-actions) is a third-party
+runner provider and can observe that job's code and runtime. Its per-job environments
+are not asserted to be isolated virtual machines. Runner-group admission and untrusted
+workflows remain a separate [security concern](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners);
+the routing expression does not enforce that boundary.
+Only CodeQL receives
+`security-events: write` to upload results. This is not an assertion that Rust extraction
+is execution-free or that a writable PR workflow independently authenticates its own
+check; that trust boundary remains tracked in KEL-169.
 
 CodeQL's analysis/upload job result and its alert result are different checks.
 Maintainers must verify live scan results and configure GitHub's **Require code

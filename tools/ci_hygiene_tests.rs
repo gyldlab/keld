@@ -36,6 +36,8 @@ impl Drop for TempDir {
 const PINNED_CHECKOUT: &str =
     "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n";
 
+const BUN_RUNNER_FIXTURE_LINE: &str = "    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'offstage-macos' || matrix.os }}";
+
 fn windows_media_step() -> String {
     let commands = WINDOWS_MEDIA_ACCEPTANCE_COMMANDS
         .iter()
@@ -215,7 +217,7 @@ fn valid_workflow() -> String {
             "    steps:",
             windows_media_step.as_str(),
             "  bun-test:",
-            "    runs-on: ${{ matrix.os }}",
+            BUN_RUNNER_FIXTURE_LINE,
             "    if: needs.changes.outputs.ts == 'true'",
             "    strategy:",
             "      fail-fast: false",
@@ -2096,7 +2098,7 @@ fn bun_lane_runs_on_every_os() {
             "no Windows",
         ),
         (
-            String::from("  bun-test:\n    runs-on: ${{ matrix.os }}\n"),
+            format!("  bun-test:\n{BUN_RUNNER_FIXTURE_LINE}\n"),
             String::from("  bun-test:\n    runs-on: ubuntu-latest\n"),
             "fixed runner",
         ),
@@ -2114,8 +2116,10 @@ fn bun_lane_runs_on_every_os() {
 #[test]
 fn bun_lane_rejects_matrix_exclusions_and_includes() {
     let workflow = valid_workflow();
-    let lane = "  bun-test:\n    runs-on: ${{ matrix.os }}\n    if: needs.changes.outputs.ts == 'true'\n    strategy:\n      fail-fast: false\n      matrix:\n        os: [ubuntu-latest, macos-latest, windows-latest]\n";
-    assert!(workflow.contains(lane), "fixture lacks the Bun matrix");
+    let lane = format!(
+        "  bun-test:\n{BUN_RUNNER_FIXTURE_LINE}\n    if: needs.changes.outputs.ts == 'true'\n    strategy:\n      fail-fast: false\n      matrix:\n        os: [ubuntu-latest, macos-latest, windows-latest]\n"
+    );
+    assert!(workflow.contains(&lane), "fixture lacks the Bun matrix");
     for (extra, label) in [
         (
             "        exclude:\n          - os: windows-latest\n",
@@ -2138,10 +2142,61 @@ fn bun_lane_rejects_matrix_exclusions_and_includes() {
             "duplicate os key",
         ),
     ] {
-        let changed = workflow.replacen(lane, &format!("{lane}{extra}"), 1);
+        let changed = workflow.replacen(&lane, &format!("{lane}{extra}"), 1);
         let error = check_bun_test_job(&changed).expect_err(label);
         assert!(error.contains("bun-test"), "{label}: {error}");
     }
+}
+
+#[test]
+fn bun_lane_rejects_unreviewed_offstage_runner_routing() {
+    let workflow = valid_workflow();
+    check_bun_test_job(&workflow).expect("the reviewed Offstage runner route passes");
+    for (old, new, label) in [
+        (
+            "'offstage-macos'",
+            "'offstage-macos-gui'",
+            "wrong provider label",
+        ),
+        (
+            "matrix.os == 'macos-latest'",
+            "matrix.os != 'macos-latest'",
+            "wrong OS",
+        ),
+        (
+            "github.event.pull_request.head.repo.full_name == github.repository",
+            "github.event.pull_request.head.repo.full_name != github.repository",
+            "fork admission inverted",
+        ),
+        (
+            " && github.event.pull_request.head.repo.full_name == github.repository",
+            "",
+            "fork admission removed",
+        ),
+        (
+            "|| matrix.os }}",
+            "|| 'offstage-macos' }}",
+            "hosted fallback removed",
+        ),
+        (
+            "github.event_name == 'push'",
+            "github.event_name != 'pull_request'",
+            "unreviewed event",
+        ),
+    ] {
+        assert!(BUN_RUNNER_FIXTURE_LINE.contains(old), "{label}");
+        let replacement = BUN_RUNNER_FIXTURE_LINE.replacen(old, new, 1);
+        let changed = workflow.replacen(BUN_RUNNER_FIXTURE_LINE, &replacement, 1);
+        let error = check_bun_test_job(&changed).expect_err(label);
+        assert!(error.contains("bun-test"), "{label}: {error}");
+    }
+    let duplicate = workflow.replacen(
+        BUN_RUNNER_FIXTURE_LINE,
+        &format!("{BUN_RUNNER_FIXTURE_LINE}\n    runs-on: self-hosted"),
+        1,
+    );
+    let error = check_bun_test_job(&duplicate).expect_err("duplicate runner mapping");
+    assert!(error.contains("bun-test"), "{error}");
 }
 
 #[test]

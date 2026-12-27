@@ -734,7 +734,7 @@ jobs:
 
   bun-test:
     name: bun test (TypeScript, ${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'offstage-macos' || matrix.os }}
     timeout-minutes: 10
     needs: changes
     # Every OS that runs a Bun role runs its package suites (GH-1095 AT-B1,

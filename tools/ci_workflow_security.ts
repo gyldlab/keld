@@ -572,7 +572,8 @@ function checkGH502NodeOracle(
   );
   if (
     bunJob.name !== "bun test (TypeScript, ${{ matrix.os }})" ||
-    bunJob["runs-on"] !== "${{ matrix.os }}" ||
+    bunJob["runs-on"] !==
+      "${{ matrix.os == 'macos-latest' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'offstage-macos' || matrix.os }}" ||
     scalar(bunJob["timeout-minutes"]) !== "10" ||
     bunJob.needs !== "changes" ||
     bunJob.if !== "needs.changes.outputs.ts == 'true'"

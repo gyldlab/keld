@@ -2529,6 +2529,27 @@ test("GH502 Node oracle rejects test-step replacement and unreviewed prelude eff
   }
 });
 
+test("Bun macOS runner routes standard fork events to GitHub-hosted macOS", () => {
+  const expected =
+    "${{ matrix.os == 'macos-latest' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'offstage-macos' || matrix.os }}";
+  const f = fixture();
+  expect(f.jobs["bun-test"]!["runs-on"]).toBe(expected);
+  for (const changed of [
+    expected.replace("offstage-macos", "offstage-macos-gui"),
+    expected.replace("matrix.os == 'macos-latest' && ", ""),
+    expected.replace(
+      "github.event.pull_request.head.repo.full_name == github.repository",
+      "true",
+    ),
+    "offstage-macos",
+  ]) {
+    expect(changed).not.toBe(expected);
+    const mutated = fixture();
+    mutated.jobs["bun-test"]!["runs-on"] = changed;
+    expect(() => check(mutated)).toThrow("GH502 Node oracle");
+  }
+});
+
 test("GH502 Node oracle freezes Bun lane routing and inherited environment", () => {
   const mutations: Array<[string, (f: Fixture) => void]> = [
     [

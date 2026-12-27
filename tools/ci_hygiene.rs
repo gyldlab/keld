@@ -1519,6 +1519,11 @@ fn bun_job_has_static_three_os_matrix(block: &str) -> bool {
     strategies == 1 && matrices == 1 && os_entries == 1
 }
 
+/// The macOS matrix identity stays stable; protected pushes and same-repository
+/// pull requests select Offstage. Standard fork events retain hosted macOS;
+/// the PR-controlled expression is not an independent admission boundary.
+const BUN_RUNNER_ROUTE: &str = "${{ matrix.os == 'macos-latest' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'offstage-macos' || matrix.os }}";
+
 /// Asserts the `bun-test` lane's decidable properties and the exact Bun pin for
 /// every current Bun consumer: `check`, `bun-test`, and `hygiene`. The `bun-test`
 /// lane must exist, be gated on the router's own output, and avoid a second live
@@ -1572,11 +1577,19 @@ fn check_bun_test_job(text: &str) -> Result<(), String> {
             "CI-HYGIENE: `{WORKFLOW}` `bun-test` must be gated on `if: needs.changes.outputs.ts == 'true'`. The router owns which diffs reach this lane; an ungated job wastes runners and a gate on another output silently never runs (contexts: needs, github, vars, inputs only — never `matrix`)."
         ));
     }
-    if workflow_job_level_property(&block, "runs-on").as_deref() != Some("${{ matrix.os }}")
+    let runner_count = block
+        .lines()
+        .filter_map(yaml_content)
+        .filter(|(indent, content)| {
+            *indent == 4 && yaml_mapping_key(content).is_some_and(|(key, _)| key == "runs-on")
+        })
+        .count();
+    if runner_count != 1
+        || workflow_job_level_property(&block, "runs-on").as_deref() != Some(BUN_RUNNER_ROUTE)
         || !bun_job_has_static_three_os_matrix(&block)
     {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `bun-test` must use `runs-on: ${{{{ matrix.os }}}}` over `{THREE_OS_MATRIX}`. Bun roles run on every OS, and the GH-1095 three-OS rows (AT-B1, AT-B2, AT-API2a) are proven only there (#1111)."
+            "CI-HYGIENE: `{WORKFLOW}` `bun-test` must use `runs-on: {BUN_RUNNER_ROUTE}` over `{THREE_OS_MATRIX}`. The standard route selects Offstage for macOS pushes and same-repository pull requests, and hosted macOS for fork pull requests. Every OS retains its matrix identity."
         ));
     }
     for job in ["bun-test", "check", "hygiene"] {
