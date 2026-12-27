@@ -390,13 +390,23 @@ pub(super) fn create_image(
     members: &[FileReceipt],
     image: &Path,
 ) -> Result<ToolOutput, DmgCopyFailure> {
-    let mut attempts = 1;
+    let mut attempt = 1;
     loop {
         match create_image_once(source, volume, members, image) {
-            Err(DmgCopyFailure::Clean(error))
-                if attempts < 3 && error.detail.ends_with("Resource busy") && !image.exists() =>
+            Err(DmgCopyFailure::Clean(mut error))
+                if error.detail.ends_with("Resource busy") && !image.exists() =>
             {
-                attempts += 1;
+                if attempt == 3 {
+                    error.detail.push_str(" on each of 3 attempts");
+                    return Err(DmgCopyFailure::Clean(error));
+                }
+                attempt += 1;
+            }
+            Ok(mut output) if attempt > 1 => {
+                // The build receipt keeps this line.
+                let note = format!("keld: created on attempt {attempt}\n");
+                output.stderr.push_str(&note);
+                return Ok(output);
             }
             settled => return settled,
         }

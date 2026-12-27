@@ -6,8 +6,8 @@
 //! Returning from it accepts the request and hands it to the app's own Quit owner,
 //! which may still refuse; the app then stays, as in Electron.
 //! `applicationShouldTerminate:` answers do not fit: "cancel" makes macOS abandon a
-//! logout or shutdown, "now" skips that owner, and "later" holds `AppKit` in a modal
-//! run loop while the owner's windows still need Tao's event loop.
+//! logout or shutdown, "now" skips that owner, and "later" keeps `AppKit` waiting for
+//! a reply, so Tao's normal stop could not end the application.
 //! Source: <https://github.com/tauri-apps/tao/blob/tao-v0.37.2/src/platform_impl/macos/app.rs>
 //! Electron: <https://github.com/electron/electron/blob/main/shell/browser/mac/electron_application.mm>
 //! Apple: <https://developer.apple.com/documentation/objectivec/class_addmethod(_:_:_:_:)>
