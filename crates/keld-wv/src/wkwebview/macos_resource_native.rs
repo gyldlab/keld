@@ -345,9 +345,12 @@ impl Drop for RetainedByteCredit {
 }
 
 fn report_refused_request(reason: IntakeReject) {
-    eprintln!(
-        "KELD-WV-005: a page resource was refused before its read ({reason:?}); request fewer files at once, or open the window again"
-    );
+    let fix = if reason == IntakeReject::AssetLimit {
+        "the file is larger than 32 MiB; split it, or keep it outside the page's own files"
+    } else {
+        "request fewer files at once, or open the window again"
+    };
+    eprintln!("KELD-WV-005: a page resource was refused before its read ({reason:?}); {fix}");
 }
 
 struct BoundedNativeRequest {
@@ -671,9 +674,13 @@ impl KeldAppSchemeHandler {
         units: usize,
         selected: SelectedRead,
     ) {
-        let Ok(body_charge) = worst_case_charge(selected.size, 0, 0, ORIGINAL_WEBAPP_LIMITS) else {
-            self.reject_ticket(task, ticket);
-            return;
+        let body_charge = match worst_case_charge(selected.size, 0, 0, ORIGINAL_WEBAPP_LIMITS) {
+            Ok(charge) => charge,
+            Err(reason) => {
+                report_refused_request(reason);
+                self.reject_ticket(task, ticket);
+                return;
+            }
         };
         // No body credit or read is admitted while only metadata is pending.
         // Include the owned selected path and the native-task map record.
