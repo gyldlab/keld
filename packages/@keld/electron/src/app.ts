@@ -85,12 +85,13 @@ function observeReady(): Promise<void> {
   const ready = apiApp.whenReady();
   readyObservation = ready;
   ignoreIfUnawaited(ready);
-  if (hostWasReady) {
-    readyEventEmitted = true;
-    return ready;
-  }
+  // Electron announces this once, before `ready`, and apps enroll `open-file` in
+  // it. An app that is already ready when it asks has missed it there too.
+  const launching = !apiApp.isReady();
+  if (hostWasReady) readyEventEmitted = true;
   void ready.then(
     () => {
+      if (launching) emit("will-finish-launching");
       if (readyEventEmitted) return;
       readyEventEmitted = true;
       emit("ready");
@@ -397,7 +398,8 @@ export const app = defineSessionFactAccessors({
     list.push(listener);
     stateMapSet(listeners, event, list);
     enrollNativeDataListener(event);
-    if (event === "ready") ignoreIfUnawaited(observeReady());
+    if (event === "ready" || event === "will-finish-launching")
+      ignoreIfUnawaited(observeReady());
   },
 
   removeListener: removeAppListener,

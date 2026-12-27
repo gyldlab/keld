@@ -282,6 +282,12 @@ match the crate that already emits the code. Do not invent a third spelling.
 - message: Original preload source was refused
 - fix: Restore the independently pinned package image and create the window again; inspect the reported source-refusal detail rather than substituting another preload.
 
+## KELD-WV-015
+
+- crate: keld-wv
+- message: A file that macOS asked the app to open, or a Dock click, did not reach the app
+- fix: Open the file again once the app window is running. The app must listen for `open-file` and `activate` from its main module or `will-finish-launching`. Each item must be a local file whose path is valid UTF-8 and at most 4096 bytes; web addresses and other URL schemes are not files.
+
 ## KELD-CLI-010
 
 - crate: keld-cli

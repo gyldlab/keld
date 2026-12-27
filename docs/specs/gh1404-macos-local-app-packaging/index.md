@@ -40,9 +40,10 @@ Implement macOS now. Design Windows/Linux now; implement them later.
 Non-goals: Windows/Linux code, installers, adapters, traits, dependencies or pipelines;
 universal or Intel Mac qualification; public Developer ID/notarized distribution;
 an updater; a new policy engine, supervisor or trust service; arbitrary Electron
-build-config translation; a general TypeScript evaluator; file associations or
-Launch Services open-document delivery; a test harness as the application launcher;
-automatic merges. No paid Apple membership is required for this local artifact.
+build-config translation; a general TypeScript evaluator; declaring file associations
+in the bundle; a test harness as the application launcher; automatic merges.
+Open-document delivery was a non-goal until the original draw.io app needed it;
+[design.md](design.md) section 4.9 now defines it. No paid Apple membership is required for this local artifact.
 
 The first native cell is `macos-arm64`, the existing target vocabulary. A second Mac
 and all other platform cells remain unverified until actually exercised.

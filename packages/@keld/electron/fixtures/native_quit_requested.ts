@@ -218,12 +218,24 @@ function registerIntentListeners() {
     sameDrainEffects.push(["open-file", path]);
   });
 }
+const launchOrder: string[] = [];
+if (mode === "same-drain-intents-will-finish-launching")
+  // draw.io enrolls its only `open-file` listener here.
+  app.on("will-finish-launching", () => {
+    launchOrder.push("will-finish-launching");
+    app.on("open-file", (_event: unknown, path: unknown) => {
+      launchOrder.push(String(path));
+    });
+  });
+if (mode === "same-drain-intents-will-finish-launching")
+  app.on("ready", () => launchOrder.push("ready"));
 const ready = app.whenReady();
 if (mode?.startsWith("same-drain-intents")) {
   if (mode === "same-drain-intents-late-listener")
     void ready.then(registerIntentListeners);
   else if (
     mode === "same-drain-intents-quit-veto" ||
+    mode === "same-drain-intents-will-finish-launching" ||
     mode === "same-drain-intents-overflow"
   ) {
     // Hold actual enrollment beyond Ready.
@@ -314,25 +326,47 @@ if (mode === "same-drain-intents-quit-veto") {
   registerIntentListeners();
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
+if (mode === "same-drain-intents-will-finish-launching") {
+  handlers.onOpenFileRequested?.(
+    session as unknown as LifecycleLink,
+    "/private/tmp/warm.drawio",
+  );
+  app.on("will-finish-launching", () => launchOrder.push("late"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(launchOrder, [
+    "will-finish-launching",
+    "ready",
+    "/private/tmp/first.drawio",
+    "/private/tmp/second.drawio",
+    "/private/tmp/warm.drawio",
+  ]);
+}
 if (mode === "same-drain-intents-overflow") {
   assert.deepEqual(sameDrainEffects, []);
   const path = "/" + "a".repeat(4095);
+  const consoleError = console.error;
+  let reported = 0;
+  console.error = () => void (reported += 1);
   for (let index = 0; index < 100; index += 1)
     handlers.onOpenFileRequested?.(session as unknown as LifecycleLink, path);
-  assert.equal(
-    admitted,
-    false,
-    "startup enrollment byte budget must retire the link",
-  );
+  console.error = consoleError;
+  assert.equal(admitted, true, "unheard notices must not end the session");
+  assert.ok(reported > 0, "a dropped notice is reported");
   registerIntentListeners();
   await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.deepEqual(sameDrainEffects, []);
+  assert.equal(
+    sameDrainEffects.length,
+    4 + 100 - reported,
+    "every notice that was kept is delivered",
+  );
 }
 if (
   mode === "listener-enroll-during-flush" ||
   mode === "listener-reenroll-during-flush" ||
   mode === "listener-continuous-during-flush" ||
-  mode === "full-data-quit-before-live-activate"
+  mode === "full-data-quit-before-live-activate" ||
+  mode === "same-drain-intents-will-finish-launching" ||
+  mode === "same-drain-intents-overflow"
 ) {
   // Assertions for these dedicated scheduler regressions run above.
 } else if (lateObserver) {

@@ -569,13 +569,12 @@ function receiveNativeIntent(
       count >= DEFAULT_RING_RECORDS ||
       pendingNativeBytes + bytes > DEFAULT_RING_BYTES
     ) {
-      failReadyWaiters(
-        linkError(
-          "KELD-IPC-026",
-          "native lifecycle intents exceeded the startup enrollment budget",
-        ),
+      // These are optional notices. An app that never listens for them must not
+      // lose its session, and any open document, because they piled up.
+      reportListenerError(
+        "KELD-WV-015: a native notice was dropped because the app has not listened for the earlier ones:",
+        intent.kind,
       );
-      session.close();
       return;
     }
     pendingNativeSession = session;

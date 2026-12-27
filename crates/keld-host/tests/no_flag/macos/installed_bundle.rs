@@ -5,7 +5,7 @@ use crate::support::recovery_cycle::RecoveryCycle;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// `keld build` works on its current directory, so it needs a process of its own.
 #[test]
@@ -106,4 +106,31 @@ fn a_replacement_generation_refuses_a_bundle_changed_since_launch() {
         "the changed bundle ran"
     );
     cycle.assert_current_group_gone();
+}
+
+/// The Python helpers that inspect signed bundles have tests of their own, which no
+/// other gate runs. Each module is separate, so they run side by side.
+#[test]
+fn the_python_bundle_helpers_pass_their_own_tests() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let running = [
+        "identity",
+        "launch_facts",
+        "original_graph_refusal",
+        "security",
+    ]
+    .map(|name| {
+        Command::new("/usr/bin/python3")
+            .args(["-B", "-m", "unittest"])
+            .arg(format!("macos_local_package_{name}_tests"))
+            .current_dir(&fixtures)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run a Python helper's tests")
+    });
+    for child in running {
+        let output = child.wait_with_output().expect("Python test result");
+        assert!(output.status.success(), "{output:?}");
+    }
 }

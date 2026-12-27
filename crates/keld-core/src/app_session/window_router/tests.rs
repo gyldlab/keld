@@ -1455,18 +1455,21 @@ fn native_original_reopen_uses_current_ready_owner_without_terminal_command() ->
         .peer
         .set_app_link_read_deadline(Some(Duration::from_secs(3)))?;
     fixture.ready()?;
-    // Only the initial file is retained. Reopen remains a post-Ready intent.
-    let (header, bytes) = read_frame(&mut fixture.peer)?;
-    assert_eq!(
-        (header.kind, header.channel, header.corr),
-        (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
-    );
-    assert_eq!(
-        decode::<LifecycleEvent>(&bytes)?,
-        LifecycleEvent::OpenFileRequested {
-            path: "/private/tmp/a.drawio".into(),
-        }
-    );
+    // The files of the two earlier opens of the selected app are retained. Reopen
+    // remains a post-Ready intent.
+    for _ in 0..2 {
+        let (header, bytes) = read_frame(&mut fixture.peer)?;
+        assert_eq!(
+            (header.kind, header.channel, header.corr),
+            (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+        );
+        assert_eq!(
+            decode::<LifecycleEvent>(&bytes)?,
+            LifecycleEvent::OpenFileRequested {
+                path: "/private/tmp/a.drawio".into(),
+            }
+        );
+    }
     for (event, expected) in [
         (
             AppWindowEvent::NativeOriginalReopenRequested,
@@ -1509,7 +1512,7 @@ fn native_original_reopen_uses_current_ready_owner_without_terminal_command() ->
 
 #[cfg(target_os = "macos")]
 #[test]
-fn initial_native_file_is_delivered_after_both_ready_and_subscription() -> TestResult {
+fn initial_native_files_are_delivered_after_both_ready_and_subscription() -> TestResult {
     use std::io::{ErrorKind, Read as _};
     for ready_first in [false, true] {
         let mut fixture = Fixture::new(Some(true))?;
@@ -1557,18 +1560,18 @@ fn initial_native_file_is_delivered_after_both_ready_and_subscription() -> TestR
         } else {
             fixture.ready()?;
         }
-        let (header, bytes) = read_frame(&mut fixture.peer)?;
-        assert_eq!(
-            (header.kind, header.channel, header.corr),
-            (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
-        );
-        assert_eq!(
-            decode::<LifecycleEvent>(&bytes)?,
-            LifecycleEvent::OpenFileRequested {
-                path: "/private/tmp/initial.drawio".into()
-            }
-        );
-        // Re-subscribing must not replay the initial document.
+        for path in ["/private/tmp/initial.drawio", "/private/tmp/later.drawio"] {
+            let (header, bytes) = read_frame(&mut fixture.peer)?;
+            assert_eq!(
+                (header.kind, header.channel, header.corr),
+                (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+            );
+            assert_eq!(
+                decode::<LifecycleEvent>(&bytes)?,
+                LifecycleEvent::OpenFileRequested { path: path.into() }
+            );
+        }
+        // Re-subscribing must not replay the initial documents.
         fixture.subscribe()?;
         fixture
             .peer
@@ -1608,10 +1611,7 @@ fn initial_native_file_is_discarded_on_initial_role_retirement() -> TestResult {
         fixture.handle.retire_window_owner(owner)?;
     }
     let session = windows.lock().unwrap();
-    assert!(matches!(
-        session.startup_open,
-        super::StartupOpenIntent::Closed
-    ));
+    assert!(session.startup_open.is_none());
     Ok(())
 }
 

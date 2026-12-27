@@ -335,7 +335,7 @@ pub enum AppWindowEvent {
     /// Actual Tao reopen with no visible windows in the selected original app.
     #[cfg(target_os = "macos")]
     NativeOriginalReopenRequested,
-    /// One actual local file URL received from Tao's `AppKit` `openURLs` callback.
+    /// One local file URL of an open request received from Tao's `AppKit` `openURLs` callback.
     #[cfg(target_os = "macos")]
     NativeOriginalOpenFileRequested {
         /// Bounded local POSIX path from the native URL.
