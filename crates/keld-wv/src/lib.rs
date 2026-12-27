@@ -109,7 +109,7 @@ pub mod wkwebview;
 pub mod wv_link;
 
 #[cfg(target_os = "macos")]
-pub use engine::{AppDesktopDisplay, AppDesktopFacts, AppDesktopRect};
+pub use engine::{AppDesktopDisplay, AppDesktopFacts, AppDesktopRect, MAX_STARTUP_OPEN_FILES};
 pub use engine::{
     AppWindowCommand, AppWindowEvent, ApplicationNameForUserAgent, BuildStage, DevtoolsAction,
     LogicalSize, NavTarget, Rect, WebEngine, WebKitGtkEngineExt, WebView2EngineExt, WebviewSpec,

@@ -147,11 +147,6 @@ fn original_refusal_detail(error: keld_wv::NativeNavigationRefusal) -> &'static 
     }
 }
 
-/// Files that macOS asks for before the app can hear about them. With the path limit
-/// of 4 KiB they take at most half of the app's 1 MiB ring when they are delivered.
-#[cfg(target_os = "macos")]
-const MAX_STARTUP_OPEN_FILES: usize = 128;
-
 /// The paths are the user's: say how many files were not opened, not which.
 #[cfg(target_os = "macos")]
 fn report_unopened_files(count: usize) {
@@ -2306,7 +2301,7 @@ impl PrimaryRouterHandle {
                 active.attempt == 1 && !active.reader_stop.load(Ordering::Acquire)
             })
             && let Some(files) = &mut session.startup_open
-            && files.len() < MAX_STARTUP_OPEN_FILES
+            && files.len() < keld_wv::MAX_STARTUP_OPEN_FILES
         {
             files.push(path.clone());
         } else {

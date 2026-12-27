@@ -1052,8 +1052,12 @@ impl WkWebViewEngine {
                         if native_original_open_file_selected(ready_trigger, original_lifecycle_admitted) =>
                     {
                         let (paths, refused) = local_open_paths(&urls);
-                        early_opens.extend(paths);
-                        if !send_opens(&events, host_init_emitted, &mut early_opens) {
+                        let (sent, excess) =
+                            queue_opens(&events, host_init_emitted, &mut early_opens, paths);
+                        if excess != 0 {
+                            eprintln!("KELD-WV-015: {excess} file(s) were not opened because too many were opened before the app started; open them again once the app is running");
+                        }
+                        if !sent {
                             fatal_in_loop.store(true, Ordering::Release);
                             terminal_requested = true;
                         }
@@ -1694,18 +1698,30 @@ fn local_open_paths(urls: &[url::Url]) -> (Vec<String>, usize) {
 
 /// `AppKit` hands over a cold file-open before Init. Core ends the launch when anything
 /// but the Init pair is first in its queue after the Init deadline, so files wait for it.
-/// Core bounds them, and publishes them only after genuine Ready and subscription.
-fn send_opens(
+/// Returns whether Core still listens, and how many files were over the startup limit.
+/// Core publishes files only after genuine Ready and subscription.
+fn queue_opens(
     events: &Sender<AppWindowEvent>,
     host_init_emitted: bool,
-    opens: &mut Vec<String>,
-) -> bool {
-    !host_init_emitted
-        || opens.drain(..).all(|path| {
-            events
-                .send(AppWindowEvent::NativeOriginalOpenFileRequested { path })
-                .is_ok()
-        })
+    early_opens: &mut Vec<String>,
+    mut paths: Vec<String>,
+) -> (bool, usize) {
+    if host_init_emitted {
+        return (send_opens(events, &mut paths), 0);
+    }
+    let room = crate::MAX_STARTUP_OPEN_FILES - early_opens.len();
+    let excess = paths.len().saturating_sub(room);
+    paths.truncate(room);
+    early_opens.append(&mut paths);
+    (true, excess)
+}
+
+fn send_opens(events: &Sender<AppWindowEvent>, opens: &mut Vec<String>) -> bool {
+    opens.drain(..).all(|path| {
+        events
+            .send(AppWindowEvent::NativeOriginalOpenFileRequested { path })
+            .is_ok()
+    })
 }
 
 fn send_first_init(
@@ -1720,7 +1736,7 @@ fn send_first_init(
         && events
             .send(AppWindowEvent::HostInitialized { observed_at })
             .is_ok()
-        && send_opens(events, true, early_opens)
+        && send_opens(events, early_opens)
 }
 
 fn native_original_lifecycle_ready(
@@ -1866,25 +1882,39 @@ mod startup_tests {
     }
 
     #[test]
-    fn files_opened_before_init_follow_the_init_pair_in_order() {
+    fn files_opened_before_init_are_bounded_and_follow_the_init_pair_in_order() {
+        use super::{queue_opens, send_first_init};
         use crate::AppWindowEvent::{
             DesktopObserved, HostInitialized, NativeOriginalOpenFileRequested,
         };
+        let files = |ids: std::ops::Range<usize>| -> Vec<String> {
+            ids.map(|id| format!("/tmp/{id}.drawio")).collect()
+        };
         let (events, queue) = std::sync::mpsc::channel();
-        let mut early = vec![String::from("/tmp/a.drawio"), String::from("/tmp/b.drawio")];
-        assert!(super::send_opens(&events, false, &mut early));
+        let mut early = Vec::new();
+        for (batch, excess) in [(0..100, 0), (100..128, 0), (128..129, 1), (129..329, 200)] {
+            let result = queue_opens(&events, false, &mut early, files(batch));
+            assert_eq!(result, (true, excess));
+        }
         assert!(queue.try_recv().is_err(), "nothing may precede the Init");
-        assert!(super::send_first_init(&events, None, &mut early));
+        assert!(send_first_init(&events, None, &mut early));
         assert!(early.is_empty(), "no file is delivered twice");
         assert!(matches!(
-            queue.try_iter().collect::<Vec<_>>().as_slice(),
-            [
-                DesktopObserved { facts: None },
-                HostInitialized { .. },
-                NativeOriginalOpenFileRequested { path: a },
-                NativeOriginalOpenFileRequested { path: b },
-            ] if a == "/tmp/a.drawio" && b == "/tmp/b.drawio"
+            queue.try_recv(),
+            Ok(DesktopObserved { facts: None })
         ));
+        assert!(matches!(queue.try_recv(), Ok(HostInitialized { .. })));
+        // The limit is for the wait only: a running app gets every file.
+        let live = queue_opens(&events, true, &mut early, files(400..600));
+        assert_eq!(live, (true, 0));
+        let opened: Vec<String> = queue
+            .try_iter()
+            .map(|event| match event {
+                NativeOriginalOpenFileRequested { path } => path,
+                other => panic!("unexpected event {other:?}"),
+            })
+            .collect();
+        assert_eq!(opened, [files(0..128), files(400..600)].concat());
     }
 
     #[test]
