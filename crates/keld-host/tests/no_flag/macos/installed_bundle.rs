@@ -121,8 +121,8 @@ fn the_python_bundle_helpers_pass_their_own_tests() {
     ]
     .map(|name| {
         Command::new("/usr/bin/python3")
-            .args(["-B", "-m", "unittest"])
-            .arg(format!("macos_local_package_{name}_tests"))
+            .arg("-B")
+            .arg(format!("macos_local_package_{name}_tests.py"))
             .current_dir(&fixtures)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

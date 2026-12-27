@@ -105,13 +105,13 @@ function observeReady(): Promise<void> {
   const ready = apiApp.whenReady();
   readyObservation = ready;
   ignoreIfUnawaited(ready);
-  // Electron announces this once, before `ready`, and apps enroll `open-file` in
-  // it. An app that is already ready when it asks has missed it there too.
-  const launching = !apiApp.isReady();
+  // Electron announces the launch once, before `ready`, and apps enroll `open-file`
+  // in it. The Host may be ready before the main module runs, always so after a
+  // restart, so the first observation announces it once that module has run.
   if (hostWasReady) readyEventEmitted = true;
   void ready.then(
     () => {
-      if (launching) emit("will-finish-launching");
+      emit("will-finish-launching");
       if (readyEventEmitted) return;
       readyEventEmitted = true;
       emit("ready");

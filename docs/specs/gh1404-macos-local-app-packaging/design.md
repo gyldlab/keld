@@ -461,12 +461,13 @@ original app, and only to its current, authenticated role
   part, NUL or backslash. Web addresses and other schemes are refused.
 - Opening several files sends one notice for each file, in order. A refused item does
   not stop the others.
-- Files opened during the first start wait in the Host, at most 256 of them, until the
-  app is ready and subscribed. They are discarded if that first
-  role ends.
+- Files opened during the first start wait in the Host, at most 128 of them, until the
+  app is ready and subscribed. They are reported and dropped if that first role ends.
 - A file that cannot be delivered or kept, for example while a crashed app process is
   being replaced, is reported as `KELD-WV-015` and dropped. The user opens it again.
 - `@keld/electron` turns the notices into `open-file` and `activate`. It announces
   `will-finish-launching` once, before `ready`, because Electron apps add their
-  `open-file` listener there. It keeps early notices until a listener exists, within
+  `open-file` listener there. It does so after a restart too. Unlike Electron, a file
+  that starts the app arrives after `ready`, because no notice may reach an app process
+  that the Host has not admitted. It keeps early notices until a listener exists, within
   the ring budget; further ones are reported and dropped. They never end the session.

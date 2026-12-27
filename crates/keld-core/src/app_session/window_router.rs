@@ -148,9 +148,20 @@ fn original_refusal_detail(error: keld_wv::NativeNavigationRefusal) -> &'static 
 }
 
 /// Files that macOS asks for before the app can hear about them. With the path limit
-/// of 4 KiB this holds at most 1 MiB, the same as one app-link ring.
+/// of 4 KiB they take at most half of the app's 1 MiB ring when they are delivered.
 #[cfg(target_os = "macos")]
-const MAX_STARTUP_OPEN_FILES: usize = 256;
+const MAX_STARTUP_OPEN_FILES: usize = 128;
+
+/// The paths are the user's: say how many files were not opened, not which.
+#[cfg(target_os = "macos")]
+fn report_unopened_files(count: usize) {
+    if count != 0 {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "KELD-WV-015: {count} file(s) were not opened because the app process cannot receive them now; open them again once the app is running"
+        );
+    }
+}
 
 /// One optional facade service for the whole app session. None in the parent is
 /// the permanent renderer mode; current production boot constructors pass None.
@@ -978,7 +989,7 @@ impl PrimaryRouterHandle {
             #[cfg(target_os = "macos")]
             {
                 // An initial OS intent cannot become a successor's intent.
-                session.startup_open = None;
+                report_unopened_files(session.startup_open.take().unwrap_or_default().len());
             }
             #[cfg(target_os = "macos")]
             if session
@@ -2225,12 +2236,12 @@ impl PrimaryRouterHandle {
         {
             let retained = session.startup_open.take().unwrap_or_default();
             if active.attempt == 1 {
+                let mut left = retained.len();
                 for path in retained {
-                    Self::write_original_lifecycle(
-                        active,
-                        &LifecycleEvent::OpenFileRequested { path },
-                        failed,
-                    )?;
+                    let event = LifecycleEvent::OpenFileRequested { path };
+                    Self::write_original_lifecycle(active, &event, failed)
+                        .inspect_err(|_| report_unopened_files(left))?;
+                    left -= 1;
                 }
             }
         }
@@ -2299,11 +2310,7 @@ impl PrimaryRouterHandle {
         {
             files.push(path.clone());
         } else {
-            // The path is the user's: say that a file was not opened, not which.
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "KELD-WV-015: a file was not opened because the app process cannot receive it now; open it again once the app is running"
-            );
+            report_unopened_files(1);
         }
         Ok(())
     }

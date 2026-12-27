@@ -153,6 +153,11 @@ if (lateObserver) {
     await apiApp.quit();
   }
 }
+if (mode === "same-drain-intents-will-finish-launching-after-ready") {
+  // After a restart the Host is ready before the app's main module runs.
+  const { app: apiApp } = await import("../../api/src/app.ts");
+  await apiApp.whenReady();
+}
 const { app, cancelQuitAfterClose, joinOriginalQuitBeforeClose } =
   await import("../src/app.ts");
 const { captureOriginalWindowQuitScope } = await import("../../api/src/app.ts");
@@ -219,7 +224,7 @@ function registerIntentListeners() {
   });
 }
 const launchOrder: string[] = [];
-if (mode === "same-drain-intents-will-finish-launching")
+if (mode?.startsWith("same-drain-intents-will-finish-launching"))
   // draw.io enrolls its only `open-file` listener here.
   app.on("will-finish-launching", () => {
     launchOrder.push("will-finish-launching");
@@ -227,7 +232,7 @@ if (mode === "same-drain-intents-will-finish-launching")
       launchOrder.push(String(path));
     });
   });
-if (mode === "same-drain-intents-will-finish-launching")
+if (mode?.startsWith("same-drain-intents-will-finish-launching"))
   app.on("ready", () => launchOrder.push("ready"));
 const ready = app.whenReady();
 if (mode?.startsWith("same-drain-intents")) {
@@ -235,7 +240,7 @@ if (mode?.startsWith("same-drain-intents")) {
     void ready.then(registerIntentListeners);
   else if (
     mode === "same-drain-intents-quit-veto" ||
-    mode === "same-drain-intents-will-finish-launching" ||
+    mode?.startsWith("same-drain-intents-will-finish-launching") ||
     mode === "same-drain-intents-overflow"
   ) {
     // Hold actual enrollment beyond Ready.
@@ -326,7 +331,7 @@ if (mode === "same-drain-intents-quit-veto") {
   registerIntentListeners();
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
-if (mode === "same-drain-intents-will-finish-launching") {
+if (mode?.startsWith("same-drain-intents-will-finish-launching")) {
   handlers.onOpenFileRequested?.(
     session as unknown as LifecycleLink,
     "/private/tmp/warm.drawio",
@@ -335,7 +340,7 @@ if (mode === "same-drain-intents-will-finish-launching") {
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(launchOrder, [
     "will-finish-launching",
-    "ready",
+    ...(mode.endsWith("-after-ready") ? [] : ["ready"]),
     "/private/tmp/first.drawio",
     "/private/tmp/second.drawio",
     "/private/tmp/warm.drawio",
@@ -365,7 +370,7 @@ if (
   mode === "listener-reenroll-during-flush" ||
   mode === "listener-continuous-during-flush" ||
   mode === "full-data-quit-before-live-activate" ||
-  mode === "same-drain-intents-will-finish-launching" ||
+  mode?.startsWith("same-drain-intents-will-finish-launching") ||
   mode === "same-drain-intents-overflow"
 ) {
   // Assertions for these dedicated scheduler regressions run above.
