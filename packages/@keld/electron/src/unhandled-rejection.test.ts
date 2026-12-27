@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 function run(
   body: string,
   ready = false,
+  before = "",
 ): { code: number; out: string; err: string } {
   const entry = fileURLToPath(new URL("./index.ts", import.meta.url));
   const app = fileURLToPath(new URL("./app.ts", import.meta.url));
@@ -15,7 +16,9 @@ function run(
       "--no-install",
       "--no-env-file",
       "-e",
-      `import { app } from ${JSON.stringify(entry)};
+      before
+        ? `${before}\nawait import(${JSON.stringify(entry)});\n${body}`
+        : `import { app } from ${JSON.stringify(entry)};
        import { app as host } from ${JSON.stringify(host)};
        import { emitNativeAppEvent } from ${JSON.stringify(app)};
        void app; void emitNativeAppEvent; ${ready ? "host.isReady = () => true;" : ""}\n${body}`,
@@ -87,6 +90,26 @@ test("the application's own exception listener replaces the default report", () 
   expect(code, err).toBe(0);
   expect(out).toBe("own listener failed\nALIVE\n");
   expect(err).toBe("");
+});
+
+test("a one-time listener replaces the default report wherever it was added", () => {
+  for (const [event, failure] of [
+    [
+      "uncaughtException",
+      `setTimeout(() => { throw new Error("early"); }, 1);`,
+    ],
+    ["unhandledRejection", `(async () => { throw new Error("early"); })();`],
+  ] as const) {
+    const listen = `process.once("${event}", (e) => console.log("own", e.message));`;
+    for (const { code, out, err } of [
+      run(`${ALIVE} ${failure}`, false, listen),
+      run(`${ALIVE} ${listen} ${failure}`),
+    ]) {
+      expect(code, `${event} ${err}`).toBe(0);
+      expect(out).toBe("own early\nALIVE\n");
+      expect(err).toBe("");
+    }
+  }
 });
 
 test("an uncaught exception before the application is ready ends it", () => {

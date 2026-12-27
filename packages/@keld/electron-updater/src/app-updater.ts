@@ -37,10 +37,10 @@ export class NoOpLogger implements Logger {
 
 const REFUSAL_DETAIL =
   "the Keld host has no updater path for a migrated app, so no feed was " +
-  "contacted and update availability was not checked. Keep updates disabled " +
-  "in the migrated app " +
-  "(draw.io: DRAWIO_DISABLE_UPDATE=true in the declared role environment) until " +
-  "the host update channel exists (F09-T5, KEL-53).";
+  "contacted and update availability was not checked. Remove or disable the " +
+  "update check in the app's own code before packaging it, until the host " +
+  "update channel exists (F09-T5, KEL-53). An installed app does not receive " +
+  "environment settings such as draw.io's DRAWIO_DISABLE_UPDATE.";
 
 export class AppUpdater extends EventEmitter<AppUpdaterEventMap> {
   /** Whether to automatically download an update when it is found (`:109`). */

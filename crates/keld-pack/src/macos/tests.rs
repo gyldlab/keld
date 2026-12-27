@@ -56,10 +56,16 @@ fn fixture(root: &Path) -> MacosPackageInput {
     }
 }
 
-fn must_fail_before_publication(input: &MacosPackageInput) {
+/// The fixture has no Host or Bun file, so packaging it always fails in the end. Only the
+/// phase shows that it failed for the reason under test.
+fn must_fail_before_publication(input: &MacosPackageInput, phase: &str) {
     let output = input.project_root.join("output");
     let error = produce_macos_local(input).expect_err("invalid build must refuse");
-    assert_eq!(error.code(), "KELD-PACK-014", "{error}");
+    assert_eq!(
+        (error.code(), error.phase),
+        ("KELD-PACK-014", phase),
+        "{error}"
+    );
     assert!(!output.exists(), "failed build must not publish: {error}");
 }
 
@@ -73,7 +79,7 @@ fn rejects_project_symlinks_escaping_paths_and_generated_collisions() {
         Capture::plan(&request).is_err(),
         "symlink traversal must refuse"
     );
-    must_fail_before_publication(&request);
+    must_fail_before_publication(&request, "no-follow resource open");
 
     let dir = TempDir::new().expect("temporary project");
     request = fixture(dir.path());
@@ -91,7 +97,7 @@ fn rejects_project_symlinks_escaping_paths_and_generated_collisions() {
         Capture::plan(&request).is_err(),
         "a generated file cannot also be a parent directory"
     );
-    must_fail_before_publication(&request);
+    must_fail_before_publication(&request, "resource plan");
 
     let dir = TempDir::new().expect("temporary project");
     request = fixture(dir.path());
@@ -99,12 +105,12 @@ fn rejects_project_symlinks_escaping_paths_and_generated_collisions() {
         path: "keld.permissions.jsonc".into(),
         bytes: vec![1],
     });
-    must_fail_before_publication(&request);
+    must_fail_before_publication(&request, "resource plan");
 
     let dir = TempDir::new().expect("temporary project");
     request = fixture(dir.path());
     request.resources.push("../outside".to_owned());
-    must_fail_before_publication(&request);
+    must_fail_before_publication(&request, "resource plan");
 }
 
 #[test]
@@ -118,7 +124,7 @@ fn qualified_stage_graph_leaf_is_generated_only() {
         Capture::plan(&request).is_err(),
         "a selected authoring resource must not own the generated graph destination"
     );
-    must_fail_before_publication(&request);
+    must_fail_before_publication(&request, "resource plan");
 
     request.resources = vec!["assets".to_owned()];
     request.generated.push(MacosGeneratedFile {
@@ -321,7 +327,7 @@ fn rejects_modified_source_native_resource_and_overlapping_output() {
         b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01",
     )
     .expect("native resource");
-    must_fail_before_publication(&request);
+    must_fail_before_publication(&request, "resource native code");
 
     let dir = TempDir::new().expect("temporary project");
     request = fixture(dir.path());
