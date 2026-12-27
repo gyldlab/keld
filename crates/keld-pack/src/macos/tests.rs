@@ -776,7 +776,11 @@ fn an_image_whose_working_volume_was_busy_is_created_again() {
             holder.join().expect("volume holder"),
             "the working volume must be held open"
         );
-        created.expect("the image is created once the volume is free");
+        let output = created.expect("the image is created once the volume is free");
+        assert!(
+            output.stderr.contains("created on attempt 2"),
+            "the first attempt must have found the volume busy: {output:?}"
+        );
     });
     assert!(image.is_file());
 }
