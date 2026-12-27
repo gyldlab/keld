@@ -818,6 +818,15 @@ export function installApp(
     if (!ready) {
       activeWatches.clear();
       for (const id of [...requests.keys()]) retireRequest(id);
+      // The app process that watched these files is gone, so no event can reach
+      // their callbacks. The page watches again through the next process.
+      for (const [path, call] of [...watches]) {
+        watches.delete(path);
+        const route = watchRoutes.get(path);
+        if (route) route.accepted = undefined;
+        retireIdleWatchRoute(path);
+        retireUnownedWatch(call);
+      }
     }
   };
   w.__keldAppNativeTerminal = (value) => {

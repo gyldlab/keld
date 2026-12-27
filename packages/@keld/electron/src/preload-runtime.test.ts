@@ -1236,6 +1236,55 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("losing the app process releases every acknowledged file watch", () => {
+    const f = fixture();
+    try {
+      const released: number[] = [];
+      f.page.document.addEventListener("__keld_page_refusal_data_v1", (event) =>
+        released.push((event as CustomEvent<number>).detail),
+      );
+      let delivery = 0;
+      let events = 0;
+      const watch = (path: string) => {
+        const sent = f.sends().length;
+        const call = f.call(
+          "request",
+          { action: "watchFile", path, listener: () => events++ },
+          () => {},
+          () => {},
+        ).call as number;
+        expect(f.sends()).toHaveLength(sent + 1);
+        const { reqId } = decodeEndpointArguments(
+          new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        )[0] as { reqId: number };
+        f.event("mainResp", [{ reqId, data: true }], ++delivery);
+        return call;
+      };
+      const route = f.app.__keldAppRouteState as (
+        document: string,
+        ready: boolean,
+      ) => void;
+      // Far more watches than one document may hold at once, spread over
+      // successive app processes that never answered an unwatch.
+      for (let process = 0; process < 8; process++) {
+        const calls = Array.from({ length: 20 }, (_, i) =>
+          watch(`/test/${process}-${i}.xml`),
+        );
+        route(token, false);
+        for (const call of calls)
+          expect(released.filter((id) => id === call)).toHaveLength(1);
+        route(token, true);
+      }
+      const path = "/test/7-0.xml";
+      f.event("fileChanged", [{ path, curr: 1, prev: 0 }], ++delivery);
+      expect(events).toBe(0);
+      watch(path);
+      f.event("fileChanged", [{ path, curr: 1, prev: 0 }], ++delivery);
+      expect(events).toBe(1);
+    } finally {
+      f.restore();
+    }
+  });
   test("old private call and route controls cannot enter a successor original function", () => {
     const f = fixture();
     try {
