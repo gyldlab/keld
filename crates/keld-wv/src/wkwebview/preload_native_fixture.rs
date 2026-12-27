@@ -618,7 +618,7 @@ impl<'a> PreloadFixture<'a> {
                 revoked: Some(_), ..
             } if self.case.starts_with("preload-call-flood") => self.navigation.failed += 1,
             crate::engine::MacOriginalNavigationFact::Failed { revoked: None, .. }
-                if self.case == "preload-page-reload" && self.progress.stage == 4 =>
+                if self.case == "preload-page-reload" && matches!(self.progress.stage, 4 | 6) =>
             {
                 self.navigation.failed += 1;
             }
