@@ -15,6 +15,7 @@ type Local =
   | { k: "object"; entries: [string, Local][] };
 type Method = "request" | "registerMsgListener" | "sendMessage" | "listenOnce";
 type Listener = (...args: unknown[]) => void;
+type Row = { fn: Listener; once: boolean; call?: number };
 interface IpcRendererFacade {
   send(topic: string, ...args: unknown[]): void;
   on(topic: string, fn: Listener): IpcRendererFacade;
@@ -359,10 +360,7 @@ export function installApp(
   let registry: Record<Method, Listener> | undefined;
   let processPublished = false,
     nativeRegistered = false;
-  const listeners = new Map<
-    string,
-    { fn: Listener; once: boolean; call?: number }[]
-  >();
+  const listeners = new Map<string, Row[]>();
   const callbackProxies = new Map<number, Listener>();
   const callProxies = new Map<number, Set<number>>();
   const localCharges = new Map<number, number>();
@@ -543,11 +541,11 @@ export function installApp(
       return ipcRenderer;
     },
     off(topic: string, fn: Listener) {
-      remove(topic, fn);
+      remove(topic, (row) => row.fn === fn);
       return ipcRenderer;
     },
     removeListener(topic: string, fn: Listener) {
-      remove(topic, fn);
+      remove(topic, (row) => row.fn === fn);
       return ipcRenderer;
     },
     removeAllListeners(topic?: string) {
@@ -567,11 +565,11 @@ export function installApp(
     rows.push({ fn, once, call: invoking?.call });
     listeners.set(topic, rows);
   }
-  function remove(topic: string, fn: Listener): void {
+  function remove(topic: string, matches: (row: Row) => boolean): void {
     const rows = listeners.get(topic);
     if (!rows) return;
     for (let i = rows.length - 1; i >= 0; i--)
-      if (rows[i]?.fn === fn) {
+      if (matches(rows[i]!)) {
         rows.splice(i, 1);
         break;
       }
@@ -1083,7 +1081,7 @@ export function installApp(
       const rows = [...(listeners.get(topic) ?? [])];
       if (rows.length) {
         for (const row of rows) {
-          if (row.once) remove(topic, row.fn);
+          if (row.once) remove(topic, (other) => other === row);
           try {
             apply(row.fn, undefined, [
               freeze({ sender: ipcRenderer, ports: freeze([]) }),
