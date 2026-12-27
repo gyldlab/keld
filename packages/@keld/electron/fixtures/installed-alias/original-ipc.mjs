@@ -66,6 +66,8 @@ function current() {
 
 const session = {
   windowSource: source,
+  captureCurrentWindowDocument: () =>
+    current() ? { webview: 1, navigation: 2, url, current } : undefined,
   get windowAdmissionOpen() {
     return open;
   },
