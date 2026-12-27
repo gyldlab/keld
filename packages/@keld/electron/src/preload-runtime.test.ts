@@ -29,7 +29,12 @@ type Message = Record<string, unknown>;
 /** Node's decoder is the independent oracle for the runtime's own base64. */
 const wireBytes = (payload: unknown) =>
   new Uint8Array(Buffer.from(payload as string, "base64"));
-function fixture(seed?: string, bound = true, routeReady = true) {
+function fixture(
+  seed?: string,
+  bound = true,
+  routeReady = true,
+  beforePreload?: (load: (name: string) => unknown) => void,
+) {
   const dom = new EventTarget();
   const appMessages: Message[] = [];
   const pageMessages: Message[] = [];
@@ -94,7 +99,10 @@ function fixture(seed?: string, bound = true, routeReady = true) {
     writable: false,
     configurable: false,
   });
-  installApp(facts, original);
+  installApp(facts, (load, ...rest) => {
+    beforePreload?.(load);
+    original(load, ...rest);
+  });
   if (bound) {
     (app.__keldAppNativeBind as (v: unknown) => void)({
       document: token,
@@ -1027,6 +1035,35 @@ describe("original preload runtime only", () => {
       expect(f.appMessages.at(-1)!.disposition).toEqual({
         status: "no-listener",
       });
+    } finally {
+      f.restore();
+    }
+  });
+  test("once removes its own registration, not a later on with the same callback", () => {
+    type Registry = Record<"on" | "once" | "off", (...args: unknown[]) => void>;
+    let ipc: Registry | undefined;
+    const f = fixture(undefined, true, true, (load) => {
+      ipc = (load("electron") as { ipcRenderer: Registry }).ipcRenderer;
+    });
+    try {
+      let calls = 0;
+      const refresh = () => calls++;
+      ipc!.once("refresh", refresh);
+      ipc!.on("refresh", refresh);
+      const counts = [1, 2, 3, 4].map((delivery) => {
+        expect(f.event("refresh", [], delivery).disposition).toEqual({
+          status: "consumed",
+        });
+        return calls;
+      });
+      expect(counts).toEqual([2, 3, 4, 5]);
+
+      // The public removal still takes the newest match, which is the once here.
+      ipc!.once("refresh", refresh);
+      ipc!.off("refresh", refresh);
+      f.event("refresh", [], 5);
+      f.event("refresh", [], 6);
+      expect(calls).toBe(7);
     } finally {
       f.restore();
     }

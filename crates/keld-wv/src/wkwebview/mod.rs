@@ -766,6 +766,7 @@ impl WkWebViewEngine {
         let mut first_reader = 0;
         let mut resource_unproved = false;
         let mut host_init_emitted = false;
+        let mut early_opens = Vec::new();
         let profile = &self.profile;
         let selected_resource = self.original_resource.as_ref();
         let next_id = &mut self.next_id;
@@ -846,10 +847,7 @@ impl WkWebViewEngine {
                         None
                     }
                 };
-                let observed_at = Instant::now();
-                if events.send(AppWindowEvent::DesktopObserved { facts }).is_err()
-                    || events.send(AppWindowEvent::HostInitialized { observed_at }).is_err()
-                {
+                if !send_first_init(&events, facts, &mut early_opens) {
                     fatal_in_loop.store(true, Ordering::Release);
                     terminal_requested = true;
                     destroy_renderer_bridges(&mut renderer_bridges);
@@ -1053,16 +1051,12 @@ impl WkWebViewEngine {
                     Event::Opened { urls }
                         if native_original_open_file_selected(ready_trigger, original_lifecycle_admitted) =>
                     {
-                        // AppKit may deliver the cold file-open before Init, and
-                        // several files at once. Core retains them and publishes
-                        // only after genuine Ready and current subscription.
-                        let (paths, refused) = local_open_paths(&urls);
-                        for path in paths {
-                            if events.send(AppWindowEvent::NativeOriginalOpenFileRequested { path }).is_err() {
-                                fatal_in_loop.store(true, Ordering::Release);
-                                terminal_requested = true;
-                                break;
-                            }
+                        let (mut paths, refused) = local_open_paths(&urls);
+                        if !host_init_emitted {
+                            early_opens.append(&mut paths);
+                        } else if !send_opens(&events, &mut paths) {
+                            fatal_in_loop.store(true, Ordering::Release);
+                            terminal_requested = true;
                         }
                         if refused != 0 {
                             eprintln!("KELD-WV-015: {refused} item(s) were not opened because each must be a local file with a bounded UTF-8 path");
@@ -1693,6 +1687,32 @@ fn local_open_paths(urls: &[url::Url]) -> (Vec<String>, usize) {
     (paths, refused)
 }
 
+/// Core bounds these, and publishes them only after genuine Ready and subscription.
+fn send_opens(events: &Sender<AppWindowEvent>, paths: &mut Vec<String>) -> bool {
+    paths.drain(..).all(|path| {
+        events
+            .send(AppWindowEvent::NativeOriginalOpenFileRequested { path })
+            .is_ok()
+    })
+}
+
+/// `AppKit` hands over a cold file-open before Init. Core ends the launch when anything
+/// but the Init pair is first in its queue after the Init deadline, so files follow it.
+fn send_first_init(
+    events: &Sender<AppWindowEvent>,
+    facts: Option<crate::AppDesktopFacts>,
+    early_opens: &mut Vec<String>,
+) -> bool {
+    let observed_at = Instant::now();
+    events
+        .send(AppWindowEvent::DesktopObserved { facts })
+        .is_ok()
+        && events
+            .send(AppWindowEvent::HostInitialized { observed_at })
+            .is_ok()
+        && send_opens(events, early_opens)
+}
+
 fn native_original_lifecycle_ready(
     ready_trigger: AppReadyTrigger,
     host_init_emitted: bool,
@@ -1833,6 +1853,26 @@ mod startup_tests {
         ];
         let expected = ["/tmp/a.drawio", "/tmp/b c.drawio"].map(str::to_owned);
         assert_eq!(super::local_open_paths(&urls), (expected.to_vec(), 2));
+    }
+
+    #[test]
+    fn files_opened_before_init_follow_the_init_pair_in_order() {
+        use crate::AppWindowEvent::{
+            DesktopObserved, HostInitialized, NativeOriginalOpenFileRequested,
+        };
+        let (events, queue) = std::sync::mpsc::channel();
+        let mut early = vec![String::from("/tmp/a.drawio"), String::from("/tmp/b.drawio")];
+        assert!(super::send_first_init(&events, None, &mut early));
+        assert!(early.is_empty(), "no file is delivered twice");
+        assert!(matches!(
+            queue.try_iter().collect::<Vec<_>>().as_slice(),
+            [
+                DesktopObserved { facts: None },
+                HostInitialized { .. },
+                NativeOriginalOpenFileRequested { path: a },
+                NativeOriginalOpenFileRequested { path: b },
+            ] if a == "/tmp/a.drawio" && b == "/tmp/b.drawio"
+        ));
     }
 
     #[test]
