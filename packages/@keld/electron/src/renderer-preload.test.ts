@@ -16,14 +16,14 @@ import { freshWin32AppLinkPipe } from "../../kipc/test/app-link-host.ts";
 import {
   APP_LINK_IO_DEADLINE_MS,
   DrainSignal,
+  encodeVarint,
   FrameKind,
   FrameReader,
   HEADER_LEN,
   LIFECYCLE_CHANNEL,
   WINDOW_CHANNEL,
-  WriteQueue,
-  encodeVarint,
   withIoDeadline,
+  WriteQueue,
 } from "../../kipc/src/transport.ts";
 import {
   encodeWindowEvent,

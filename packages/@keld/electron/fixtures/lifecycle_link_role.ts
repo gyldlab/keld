@@ -13,8 +13,8 @@ import { writeSync } from "node:fs";
 
 import {
   isCallError,
-  LifecycleLink,
   type LifecycleHandler,
+  LifecycleLink,
 } from "../src/link.ts";
 
 function report(key: string, value: string | number | boolean): void {

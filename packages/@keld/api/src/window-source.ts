@@ -1,35 +1,26 @@
 /** Internal host-fact mirror (GH-531 §4.d); attached to the native facade link. */
 import {
-  WINDOW_CHANNEL,
+  type KeldCallError,
+  linkError,
   stateFreeze,
   stateMap,
+  stateMapClear,
   stateMapGet,
   stateMapHas,
   stateMapSet,
   stateMapSize,
   stateMapValues,
-  stateMapClear,
-  linkError,
-  type KeldCallError,
+  WINDOW_CHANNEL,
 } from "../../kipc/src/transport.ts";
-import type { MirrorSource } from "./mirror.ts";
-import {
-  decodeWindowEvent,
-  type Rect,
-  type WindowEvent,
-  type WindowRef,
-  type WindowState,
-} from "./window-codec.ts";
-
-/** Source-owned immutable host facts; Electron-facing tombstones are separate. */
-export interface WindowSnapshot {
-  readonly window: Readonly<WindowRef>;
-  readonly state: Readonly<Omit<WindowState, "bounds">> & {
-    readonly bounds: Readonly<Rect>;
-  };
-  readonly pending_close: bigint | null;
-  readonly host_destroyed: boolean;
-}
+import { decodeWindowEvent } from "./window-codec.ts";
+import type { MirrorSource } from "./types/link.ts";
+import type { WindowSnapshot } from "./types/window.ts";
+import type {
+  Rect,
+  WindowEvent,
+  WindowRef,
+  WindowState,
+} from "./types/wire.ts";
 
 /**
  * GH1149 review-only cumulative HOST-session admission proposal.

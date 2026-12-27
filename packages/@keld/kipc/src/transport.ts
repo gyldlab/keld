@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:d1f0451824ad6fabc614f299224f52970cdb650d33fd1b56ecc0869c8de85dd0
+// @keld/kipc-transport sha256:741dd8d7d88f62290290d31d7b125ec74835c5d492e04beab21e83ddc29f89a0
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -18,13 +18,13 @@
  */
 
 import {
-  MessageChannel,
-  Worker,
   isMainThread,
+  MessageChannel,
+  MessagePort,
   parentPort,
   receiveMessageOnPort,
+  Worker,
   workerData,
-  MessagePort,
 } from "node:worker_threads";
 import { isProxy } from "node:util/types";
 
@@ -966,7 +966,6 @@ export class FrameReader {
       const avail = chunk.byteLength - this.#head;
       if (left < avail) {
         this.#head += left;
-        left = 0;
         break;
       }
       left -= avail;
