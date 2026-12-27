@@ -203,6 +203,7 @@ emit() {
 # source-text inference is involved.
 apply_consumer_contract() {
     local source_root python_command independent_scans="$FALSE"
+    local prior_workspace="$workspace"
     local prior_mermaid="$mermaid" prior_codeql_js="$codeql_javascript_typescript" prior_codeql_actions="$codeql_actions"
     source_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
     case "$(uname -s)" in
@@ -216,13 +217,14 @@ apply_consumer_contract() {
     consumer_contract="${consumer_contract//$'\r'/}"
     if grep -Fxq 'input_all=true' <<<"$consumer_contract"; then
         mark_unknown
-        # Reader drift still selects every test and reader. For one verified
-        # existing Rust reader on a PR, the separately owned source scanners
-        # retain their already-classified inputs; uncertain or mixed diffs and
-        # all pushes keep the full fallback.
+        # Keep every Rust and Bun reader. For one verified existing Rust
+        # reader on a PR, preserve the independent source scans and workspace
+        # contracts. The latter run Python tools in disposable Git repositories.
+        # Uncertain or mixed diffs and all pushes keep the full fallback.
         if [[ "${KELD_CI_EVENT_NAME:-${GITHUB_EVENT_NAME:-}}" == pull_request ]] && \
             grep -Fxq 'input_verified_reader_drift_only=true' <<<"$consumer_contract"; then
             independent_scans="$TRUE"
+            workspace="$prior_workspace"
             mermaid="$prior_mermaid"
             codeql_javascript_typescript="$prior_codeql_js"
             codeql_actions="$prior_codeql_actions"
