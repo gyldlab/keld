@@ -168,6 +168,13 @@ export function cancelQuitAfterClose(): void {
 }
 
 function onLastWindowClosed(): void {
+  const attempt = activeQuitAttempt;
+  if (attempt?.handoff && !attempt.settled) {
+    // The answer to this quit's close request decides what the last window means. It
+    // was sent first, but whatever waits for it runs only after this event.
+    void attempt.promise.then(onLastWindowClosed, onLastWindowClosed);
+    return;
+  }
   const finishingQuit = quitAfterClose;
   quitAfterClose = false;
   // GH531's Host wrote LastWindowClosed when the registry reached zero, but
@@ -334,13 +341,9 @@ function quit(): Promise<void> {
                 "KELD-IPC-003",
                 "original single-window Quit handoff received an invalid close response",
               );
-            if (reply.variant !== "AlreadyClosing") return;
             // This window is past its close decision, so no further `close` event will
-            // join the quit. Its last-window-closed event ends the application, unless
-            // that event was delivered ahead of this continuation.
-            quitAfterClose = true;
-            if (getWindowSnapshots().every((window) => window.host_destroyed))
-              return apiApp.quit();
+            // join the quit. Its last-window-closed event ends the application.
+            if (reply.variant === "AlreadyClosing") quitAfterClose = true;
           });
         }
       }

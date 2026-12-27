@@ -38,7 +38,14 @@ if (mutation === "premature-detach")
     "void terminal(attempt).then(",
     "activeQuitAttempt = undefined;\n    void terminal(attempt).then(",
   );
-const js = new Bun.Transpiler({ loader: "ts" }).transformSync(code);
+const transpiler = new Bun.Transpiler({ loader: "ts" });
+const js = transpiler.transformSync(code);
+const lastWindowClosed = transpiler.transformSync(
+  app.slice(
+    app.indexOf("function onLastWindowClosed()"),
+    app.indexOf("\n// One facade attempt owns"),
+  ),
+);
 
 function setup() {
   const ctx = vm.createContext(Object.create(null), {
@@ -120,20 +127,39 @@ for (const [variant, quits] of [
     expect(f.read("quitAfterClose")).toBe(quits);
   });
 
-test("a quit answered AlreadyClosing ends the app when its window is already gone", async () => {
-  const f = setup();
-  f.run(`var quitAfterClose=false, nativeFacadeBootSelected=true, ended=0;
-    var apiApp={isReady:()=>true,quit:()=>{ended++;return Promise.resolve();}};
-    var destroyed=false;
-    var getWindowSnapshots=()=>[{window:selectedWindow,host_destroyed:destroyed}];
-    scope.dispatchedPendingClose=()=>null;
-    scope.requestClose=()=>Promise.resolve({variant:"AlreadyClosing"});
-    var captureOriginalWindowQuitScope=()=>scope;`);
-  const quitting = f.run("quit()");
-  f.run("destroyed=true");
-  await quitting;
-  expect(f.read("ended")).toBe(1);
-});
+for (const [order, replaced] of [
+  ["before", false],
+  ["after", false],
+  ["before", true],
+] as const)
+  test(`the last window ${replaced ? "is replaced and" : ""} ends ${order} its AlreadyClosing answer`, async () => {
+    const f = setup();
+    f.run(`${lastWindowClosed}
+      emit=(name)=>{trace.push(name);return false;};
+      var quitAfterClose=false, nativeFacadeBootSelected=true, windows=[selectedWindow], answer;
+      var apiApp={isReady:()=>true,quit:()=>{trace.push('quit');return Promise.resolve();}};
+      var hasListeners=()=>true, ignoreIfUnawaited=()=>{};
+      var getWindowSnapshots=()=>windows.map((window)=>({window,host_destroyed:false}));
+      scope.dispatchedPendingClose=()=>null;
+      scope.requestClose=()=>new Promise((resolve)=>{answer=resolve;});
+      var captureOriginalWindowQuitScope=()=>scope;`);
+    const quitting = f.run("quit()");
+    const close = () =>
+      f.run(
+        `windows=${replaced ? "[{id:8,incarnation:259n}]" : "[]"}; onLastWindowClosed()`,
+      );
+    // One read of the link can carry the answer and the event, and then the event is
+    // handled before anything that waits for the answer.
+    f.run('answer({variant:"AlreadyClosing"})');
+    if (order === "before") close();
+    await quitting;
+    if (order === "after") close();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.read("trace")).toEqual(
+      replaced ? ["before-quit"] : ["before-quit", "quit"],
+    );
+    expect(f.read("quitAfterClose")).toBe(false);
+  });
 
 test("unrelated WindowRef, incarnation or close sequence cannot settle an attempt", async () => {
   const f = setup();
