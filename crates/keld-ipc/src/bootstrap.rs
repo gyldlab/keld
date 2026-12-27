@@ -47,7 +47,7 @@ use crate::windows_named_pipe::{
 };
 
 #[cfg(unix)]
-const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(2);
 #[cfg(unix)]
 static UNIQUE_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
