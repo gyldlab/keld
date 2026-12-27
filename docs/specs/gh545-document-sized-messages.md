@@ -58,8 +58,11 @@ file API's 8 MiB content ceiling is in architecture 05.
   throws. The same error callback ends a request that can no longer be answered, because
   the app process ended, refused it or has no listener, and says that it may or may not
   have run. In the main, `event.reply` and `webContents.send` throw, so that the listener
-  can still answer the page. The same holds for the depth and node limits. A value
-  that no message can carry is reported and not thrown, as in Electron.
+  can still answer the page. The same holds for the depth and node limits, and for a
+  type that Electron carries and Keld does not, such as a `Buffer`. A value that
+  Electron cannot carry either is reported and not thrown, as in Electron. A page call
+  before the page is connected ends the same way: a request in its error callback, any
+  other call with a throw.
 - **Negative control:**
   - **Single fault:** remove the page-side bound.
   - **At-risk precondition:** the text is above the page limit.

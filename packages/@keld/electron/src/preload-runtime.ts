@@ -90,7 +90,12 @@ const MAX_CALLBACK_TEXT = 2 * ENDPOINT_VALUE_LIMIT;
 const MAX_KEYS = 256;
 const MAX_KEY_TEXT = 65_535; // The endpoint codec writes a key length as u16.
 const MAX_LOCAL_ARGUMENTS = 16; // Matches the native BoundedLocalArguments limit.
-const MAX_CALLBACKS = 60; // Four fixed method proxies share the 64 endpoint cap.
+// draw.io keeps one unused `listenOnce` listener after every export, so kept listeners
+// must not use up the room for requests. MAX_RETAINED bounds their memory.
+const MAX_CALLBACKS = 4_096;
+const MAX_OPEN_CALLS = 64; // Matches the native queue's record limit.
+// The endpoint value nests every argument inside its argument array, which is level 1.
+const MAX_LOCAL_DEPTH = 15;
 const apply = Reflect.apply;
 const ownKeys = Reflect.ownKeys;
 const descriptor = Object.getOwnPropertyDescriptor;
@@ -172,6 +177,7 @@ export function installPage(facts: PreloadFacts): void {
     number,
     { ids: number[]; bytes: number; failed?: Listener }
   >();
+  const registrations = new Set<number>();
   let openText = 0,
     serial = 0,
     callbackSerial = 0,
@@ -186,6 +192,7 @@ export function installPage(facts: PreloadFacts): void {
     const released = calls.get(call);
     if (!released) return;
     calls.delete(call);
+    registrations.delete(call);
     openText -= released.bytes;
     for (const id of released.ids)
       if (![...calls.values()].some((owned) => owned.ids.includes(id)))
@@ -212,8 +219,12 @@ export function installPage(facts: PreloadFacts): void {
     let keys = 0,
       bytes = 0;
     const seen = new WeakSet<object>();
-    if (calls.size >= 64)
+    const registers =
+      method === "registerMsgListener" || method === "listenOnce";
+    if (registers && registrations.size >= MAX_CALLBACKS)
       refuse("document callback-registration limit exhausted");
+    if (!registers && calls.size - registrations.size >= MAX_OPEN_CALLS)
+      refuse("document unanswered-call limit exhausted");
     const owned: number[] = [];
     const newlyOwned: number[] = [];
     const chargeText = (value: string): number => {
@@ -224,7 +235,7 @@ export function installPage(facts: PreloadFacts): void {
       return size;
     };
     function copy(value: unknown, depth: number): Local {
-      if (depth > 16 || ++keys > MAX_KEYS)
+      if (depth > MAX_LOCAL_DEPTH || ++keys > MAX_KEYS)
         refuse("local crossing depth/key bound exceeded");
       if (value === undefined) return { k: "undefined" };
       if (value === null || typeof value === "boolean") return value;
@@ -333,6 +344,7 @@ export function installPage(facts: PreloadFacts): void {
         );
       calls.set(call, { ids: owned, bytes: size });
       openText += size;
+      if (registers) registrations.add(call);
       return text;
     } catch (error) {
       for (const id of newlyOwned) callbacks.delete(id);
@@ -352,14 +364,21 @@ export function installPage(facts: PreloadFacts): void {
         if (serial === 0xffffffff) refuse("local call sequence exhausted");
         const call = ++serial;
         // Early calls create no persistent Function slots or owned argument queue.
-        if (!ready) {
-          post(stringify({ v: 1, kind: "call", call, method: name, args: [] }));
-          return;
-        }
         const failed =
           name === "request" && typeof args[2] === "function"
             ? (args[2] as Listener)
             : undefined;
+        if (!ready) {
+          post(stringify({ v: 1, kind: "call", call, method: name, args: [] }));
+          const error = new Error(
+            "KELD-COMPAT-103: the page is not connected yet, so " +
+              name +
+              " did nothing; call it again after the page has loaded",
+          );
+          if (!failed) throw error;
+          fail(failed, error);
+          return;
+        }
         let text: string;
         try {
           text = snapshot(args, call, name);
@@ -650,7 +669,7 @@ export function installApp(
     if (
       typeof topic !== "string" ||
       typeof fn !== "function" ||
-      listenerCount() >= 64
+      listenerCount() >= MAX_CALLBACKS
     )
       refuse("bounded renderer listener registration refused");
     const rows = listeners.get(topic) ?? [];
@@ -1000,7 +1019,7 @@ export function installApp(
       extra = watch ? 1_024 : 0;
       reserve(bytes + extra);
       reserved = bytes + extra;
-      if (callProxies.size >= 64)
+      if (callProxies.size >= MAX_CALLBACKS + MAX_OPEN_CALLS)
         refuse("document registration limit exhausted");
       callProxies.set(call.call, new Set());
       copyingCall = call.call;

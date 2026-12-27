@@ -278,7 +278,7 @@ export function installIpcMainDelivery(owner: IpcMainDeliveryOwner): void {
             )
             .catch(failed);
         } catch (error) {
-          settleUnsentMessage(error, failed);
+          settleUnsentMessage(error, values, failed);
         }
       },
     };

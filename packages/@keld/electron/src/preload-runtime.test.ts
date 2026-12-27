@@ -1286,6 +1286,46 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("listeners an export leaves behind never use up the room for a save", () => {
+    const f = fixture();
+    try {
+      // draw.io registers both outcomes of every export and only one ever fires.
+      for (let round = 0; round < 1_000; round++) {
+        f.call("listenOnce", "export-success", () => {});
+        f.call("listenOnce", "export-error", () => {});
+        f.call("sendMessage", "export", {});
+        f.event("export-success", [round], round + 1);
+      }
+      const saved: unknown[] = [];
+      f.call(
+        "request",
+        { action: "saveFile", data: "x".repeat(4_000_000) },
+        (value: unknown) => saved.push(value),
+        (message: string) => saved.push(message),
+      );
+      const sent = decodeEndpointArguments(
+        wireBytes(f.sends().at(-1)!.payload),
+      )[0] as { reqId: number };
+      f.event("mainResp", [{ success: true, data: "ok", reqId: sent.reqId }]);
+      expect(saved).toEqual(["ok"]);
+    } finally {
+      f.restore();
+    }
+  });
+  test("a page value nested deeper than a message carries is refused at the page", () => {
+    const nested = (depth: number): unknown =>
+      depth === 0 ? "leaf" : [nested(depth - 1)];
+    const f = fixture();
+    try {
+      f.call("sendMessage", "topic", nested(14));
+      expect(f.sends()).toHaveLength(1);
+      expect(() => f.call("sendMessage", "topic", nested(15))).toThrow(
+        "depth/key bound",
+      );
+    } finally {
+      f.restore();
+    }
+  });
   test("sync original request failures release each call without retiring pending replies or acknowledged watches", () => {
     const f = fixture();
     const refused: number[] = [];
@@ -1458,23 +1498,29 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
-  test("early page invocation is void and creates no retained callback registration", () => {
+  test("a page call before the bridge is ready ends with an error and keeps nothing", async () => {
     const f = fixture(undefined, false);
     try {
       (f.page.__keldPageReady as (v: boolean) => void)(false);
-      const fn = () => {
-        throw new Error("early callback must not run");
-      };
-      expect(
-        (f.page.electron as { request: (...args: unknown[]) => void }).request(
-          { action: "isFullscreen" },
-          fn,
-          fn,
-        ),
-      ).toBeUndefined();
+      const api = f.page.electron as Record<
+        string,
+        (...args: unknown[]) => void
+      >;
+      const errors: string[] = [];
+      api.request!(
+        { action: "isFullscreen" },
+        () => errors.push("answered"),
+        (message: string) => errors.push(message),
+      );
+      expect(errors).toEqual([]);
+      for (const name of ["registerMsgListener", "listenOnce", "sendMessage"])
+        expect(() => api[name]!("export", () => {})).toThrow("KELD-COMPAT-103");
       const call = f.pageMessages.at(-1);
       expect(call?.args ?? []).toEqual([]);
       expect(f.sends()).toHaveLength(0);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("is not connected yet");
     } finally {
       f.restore();
     }

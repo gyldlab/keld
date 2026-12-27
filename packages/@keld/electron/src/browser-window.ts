@@ -381,7 +381,7 @@ class BrowserWindowWebContents extends EventEmitter {
         encodeEndpointArguments(args),
       ).catch(failed);
     } catch (error) {
-      settleUnsentMessage(error, failed);
+      settleUnsentMessage(error, args, failed);
     }
   }
   getURL(): string {
