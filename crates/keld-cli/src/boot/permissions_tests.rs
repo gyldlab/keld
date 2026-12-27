@@ -63,7 +63,7 @@ fn project_policy_bytes_and_digest_are_staged_verbatim() {
     assert_eq!(descriptor["permissions"]["file"], PERMISSIONS_FILE);
     assert_eq!(
         descriptor["permissions"]["content_sha256"],
-        format!("sha256:{:x}", Sha256::digest(bytes))
+        format!("sha256:{}", crate::template::hex(&Sha256::digest(bytes)))
     );
     fs::write(project.join(PERMISSIONS_FILE), b"{}\n").expect("later project change");
     assert_eq!(
@@ -112,7 +112,7 @@ fn valid_exact_ceiling_policy_keeps_raw_bytes_and_digest_after_profile_selection
             .expect("descriptor JSON");
     assert_eq!(
         descriptor["permissions"]["content_sha256"],
-        format!("sha256:{:x}", Sha256::digest(&bytes))
+        format!("sha256:{}", crate::template::hex(&Sha256::digest(&bytes)))
     );
 }
 

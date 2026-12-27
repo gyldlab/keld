@@ -1199,7 +1199,9 @@ fn print_strict_evidence() {
     let profile_material = format!(
         "keld-linux-strict/v1|bwrap={bwrap_sha}|launcher={launcher_sha}|seccompiler=0.5.0|landlock=0.4.7|max-abi=9|net-abi=4|namespaces=user,mount,pid,net|seccomp=two-filter|mount=empty-root|fd=stdio+3+4-preexec"
     );
-    let profile_sha = format!("{:x}", Sha256::digest(profile_material.as_bytes()));
+    let profile_sha = Sha256::digest(profile_material.as_bytes())
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     eprintln!(
         "KELD_LINUX_T4_STRICT kernel={kernel} bwrap={bwrap_version} bwrap_sha256={bwrap_sha} launcher_sha256={launcher_sha} artifact_sha256={artifact_sha} profile_sha256={profile_sha} landlock_net_abi=4 layers=mount,landlock,seccomp cleanup=pid-namespace"
     );
@@ -1207,7 +1209,9 @@ fn print_strict_evidence() {
 
 fn file_sha256(path: &Path) -> String {
     let bytes = fs::read(path).expect("evidence artifact read");
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"))
 }
 
 fn host_namespace(name: &str) -> OsString {

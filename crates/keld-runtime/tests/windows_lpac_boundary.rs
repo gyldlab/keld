@@ -483,7 +483,9 @@ fn prove_bun_artifact_starts_under_lpac(
         .trim()
         .to_owned();
     let artifact_bytes = std::fs::read(&bun_source).expect("read Bun artifact for digest");
-    let artifact_digest = format!("{:x}", Sha256::digest(&artifact_bytes));
+    let artifact_digest = Sha256::digest(&artifact_bytes)
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     let bun = runtime_dir.join("bun.exe");
     std::fs::copy(&bun_source, &bun).expect("copy pinned Bun artifact into reviewed runtime ACL");
 
@@ -572,7 +574,9 @@ fn print_bun_evidence(
         "keld.windows-lpac/v1\0sid={sid}\0capabilities=0\0all_application_packages=opt_out\0\
          acl=root:traverse,runtime:read_execute,role:private\0handles=stdin,stdout,stderr"
     );
-    let profile_digest = format!("{:x}", Sha256::digest(profile_material.as_bytes()));
+    let profile_digest = Sha256::digest(profile_material.as_bytes())
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     println!(
         "KELD_WINDOWS_T3_BUN revision={revision} artifact_sha256={artifact_digest} \
          profile_sha256={profile_digest} package_sid={sid} raw_handle_count={raw_handle_count} \

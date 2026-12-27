@@ -237,7 +237,7 @@ pub fn compile_boot_descriptor_bytes(
         keld_core::auth_configuration_from_config_ts(config_source).map_err(|source| {
             BootCompileError::new("project auth configuration", source.to_string())
         })?;
-    let digest = Sha256::digest(permissions_bytes);
+    let digest = crate::template::hex(&Sha256::digest(permissions_bytes));
     let mut descriptor = serde_json::json!({
         "schema": schema,
         "name": name,
@@ -245,7 +245,7 @@ pub fn compile_boot_descriptor_bytes(
         "renderer": renderer,
         "permissions": {
             "file": PERMISSIONS_FILE,
-            "content_sha256": format!("sha256:{digest:x}"),
+            "content_sha256": format!("sha256:{digest}"),
         }
     });
     if facade {
@@ -503,8 +503,8 @@ pub fn compile_installed_graph_boot_descriptor_bytes(
     let (source_root, source_entry, preload_path) =
         require_installed_graph_renderer_source(&root, selected)?;
     require_installed_graph_legacy_permissions(permissions_bytes)?;
-    let permissions_sha256 = Sha256::digest(permissions_bytes);
-    let graph_sha256 = Sha256::digest(graph_bytes);
+    let permissions_sha256 = crate::template::hex(&Sha256::digest(permissions_bytes));
+    let graph_sha256 = crate::template::hex(&Sha256::digest(graph_bytes));
     let preload_sha256 = encode_installed_graph_preload_sha256(selected);
     let mut descriptor = serde_json::json!({
         "schema": 6,
@@ -512,11 +512,11 @@ pub fn compile_installed_graph_boot_descriptor_bytes(
         "entry": main_entry,
         "permissions": {
             "file": PERMISSIONS_FILE,
-            "content_sha256": format!("sha256:{permissions_sha256:x}"),
+            "content_sha256": format!("sha256:{permissions_sha256}"),
         },
         "graph": {
             "file": keld_core::app_session::GRAPH_FILE,
-            "content_sha256": format!("sha256:{graph_sha256:x}"),
+            "content_sha256": format!("sha256:{graph_sha256}"),
         },
         "rendererSource": {
             "root": source_root,
@@ -1899,10 +1899,10 @@ mod tests {
             "empty auth preserves legacy shape"
         );
         assert_eq!(descriptor["permissions"]["file"], "keld.permissions.jsonc");
-        let digest = Sha256::digest(b"{}\n");
+        let digest = crate::template::hex(&Sha256::digest(b"{}\n"));
         assert_eq!(
             descriptor["permissions"]["content_sha256"],
-            format!("sha256:{digest:x}")
+            format!("sha256:{digest}")
         );
         // Contract regression: the shipping renderer-declared descriptor is
         // byte-identical, including the existing JSON map key order.
@@ -1913,7 +1913,7 @@ mod tests {
             "renderer": "index.html",
             "permissions": {
                 "file": "keld.permissions.jsonc",
-                "content_sha256": format!("sha256:{digest:x}"),
+                "content_sha256": format!("sha256:{digest}"),
             }
         }))
         .expect("expected schema-one bytes");
@@ -1983,7 +1983,10 @@ mod tests {
             );
             assert_eq!(
                 descriptor["permissions"]["content_sha256"],
-                format!("sha256:{:x}", Sha256::digest(permissions.as_bytes()))
+                format!(
+                    "sha256:{}",
+                    crate::template::hex(&Sha256::digest(permissions.as_bytes()))
+                )
             );
         }
     }
