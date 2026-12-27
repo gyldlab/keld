@@ -156,7 +156,9 @@ def verify_positive_binding(app, artifact, artifact_sha256, positive, positive_s
             and set(positive_logs) == {directory / name for name in names},
             "positive logs and dedicated witnesses must be the same three pinned files")
     observed = []
-    for phase, marker in zip(phases, markers, strict=True):
+    # The Python that ships with macOS is 3.9, whose zip has no `strict`.
+    require(len(markers) == len(phases), "positive marker count differs")
+    for phase, marker in zip(phases, markers):
         row = records[phase]
         path = directory / f'{bun["pid"]}-{phase}.json'
         require(exact_path(row["path"]) == path and row["marker"] == marker,
