@@ -1028,6 +1028,34 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("a late result for the previous main process keeps the next one connected", () => {
+    const f = fixture();
+    try {
+      const observed: unknown[] = [];
+      f.call("registerMsgListener", "action", (value: unknown) =>
+        observed.push(value),
+      );
+      const terminal = f.app.__keldAppNativeTerminal as (v: unknown) => void;
+      const setRoute = f.app.__keldAppRouteState as (
+        document: string,
+        ready: boolean,
+      ) => void;
+      f.call("request", { action: "isFullscreen" }, observed.push, () => {});
+      const message = f.sends().at(-1)!.message;
+      setRoute(token, false);
+      setRoute(token, true);
+      f.event("action", ["before"], 1);
+      terminal({
+        document: token,
+        message,
+        disposition: { status: "route-retired", certainty: "not-dispatched" },
+      });
+      f.event("action", ["after"], 2);
+      expect(observed).toEqual(["before", "after"]);
+    } finally {
+      f.restore();
+    }
+  });
   test("prequeue refusal frees only the current document's copied callbacks", () => {
     const f = fixture();
     try {
