@@ -915,15 +915,14 @@ fn request_system_quit(pid: u32) {
              0x61657674, 0x71756974, target, -1, 0); \
          const failure = Ref(); \
          const reply = quit.sendEventWithOptionsTimeoutError(3, 10, failure); \
-         reply.isNil() ? 'unsent ' + failure[0].code \
-           : 'reply ' + reply.paramDescriptorForKeyword(0x6572726e).int32Value;"
+         const code = reply.isNil() ? reply : reply.paramDescriptorForKeyword(0x6572726e); \
+         reply.isNil() ? 'no reply' : 'reply ' + (code.isNil() ? 0 : code.int32Value);"
     );
     let output = Command::new("/usr/bin/osascript")
         .args(["-l", "JavaScript", "-e", &script])
         .output()
         .expect("system Quit request");
     assert!(output.status.success(), "{output:?}");
-    // An absent error parameter also reads as 0: both mean "accepted".
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
         "reply 0",
