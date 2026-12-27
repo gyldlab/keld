@@ -3,6 +3,7 @@
 //! `AppKit` needs the main thread, which libtest never gives a test. So this
 //! binary has no harness and answers nextest's listing itself.
 
+#[cfg(target_os = "macos")]
 const CASES: [&str; 6] = [
     "message-parent-closed",
     "open-parent-closed",
