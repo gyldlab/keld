@@ -471,13 +471,19 @@ ts_package_consumer_packages() {
     [[ -d "$repo_root/crates" ]] || return 0
     local hit
     local consumer
+    local matches="" scan_status=0
+    matches="$(grep -rlF --exclude-dir=target -- "$package_dir" "$repo_root/crates" 2>/dev/null)" || scan_status=$?
+    if [[ "$scan_status" -gt 1 ]]; then
+        echo "ci router: TypeScript consumer scan failed; selecting all lanes" >&2
+        return 1
+    fi
     while IFS= read -r hit; do
         [[ -z "$hit" ]] && continue
         if ! consumer="$(package_for_path "${hit#"$repo_root"/}")"; then
             return 1
         fi
         printf '%s\n' "$consumer"
-    done < <(grep -rlF --exclude-dir=target -- "$package_dir" "$repo_root/crates" 2>/dev/null || true)
+    done <<<"$matches"
 }
 
 # Print every file below a package directory that `bun test` would actually
@@ -523,14 +529,20 @@ ts_test_package_dirs() {
     [[ -d "$repo_root/packages" ]] || return 0
     local manifest
     local dir
-    local test_file
-    while IFS= read -r manifest; do
+    local test_file_bytes
+    find "$repo_root/packages" -name package.json -not -path '*/node_modules/*' -print0 |
+    while IFS= read -r -d '' manifest; do
         [[ -z "$manifest" ]] && continue
         dir="${manifest%/package.json}"
-        if IFS= read -r -d '' test_file < <(ts_test_files_in_dir "$dir"); then
+        # Drain the complete NUL stream: a later find error must not be
+        # mistaken for a successful suite census after the first match.
+        if ! test_file_bytes="$(ts_test_files_in_dir "$dir" | wc -c)"; then
+            exit 1
+        fi
+        if [[ "$test_file_bytes" -gt 0 ]]; then
             printf '%s\n' "${dir#"$repo_root"/}"
         fi
-    done < <(find "$repo_root/packages" -name package.json -not -path '*/node_modules/*' -print)
+    done
 }
 
 # A crate fixture can also be an input to Bun tests. Cargo metadata cannot
@@ -544,20 +556,25 @@ ts_fixture_consumer_package_dirs() {
     local package_dir
     local test_file
     local grep_status
-    while IFS= read -r package_dir; do
+    local found
+    ts_test_package_dirs | while IFS= read -r package_dir; do
         [[ -z "$package_dir" ]] && continue
-        while IFS= read -r -d '' test_file; do
+        found="$FALSE"
+        if ! ts_test_files_in_dir "$repo_root/$package_dir" | while IFS= read -r -d '' test_file; do
+            [[ "$found" == "$TRUE" ]] && continue
             if grep -Fq -- "$changed_file" "$test_file"; then
                 printf '%s\n' "$package_dir"
-                break
+                found="$TRUE"
             else
                 grep_status=$?
                 if [[ "$grep_status" -gt 1 ]]; then
-                    return 1
+                    exit 1
                 fi
             fi
-        done < <(ts_test_files_in_dir "$repo_root/$package_dir")
-    done < <(ts_test_package_dirs)
+        done; then
+            exit 1
+        fi
+    done
 }
 
 resolve_crate_fixture_consumers() {
@@ -738,7 +755,10 @@ finalize_ts_packages() {
     if [[ "$ts" != "$TRUE" ]]; then
         return
     fi
-    ts_packages="$(ts_test_package_dirs | sort -u | paste -sd ' ' -)"
+    if ! ts_packages="$(ts_test_package_dirs | sort -u | paste -sd ' ' -)"; then
+        echo "ci router: TypeScript suite discovery failed; refusing to emit an incomplete selection" >&2
+        exit 1
+    fi
     if [[ -z "$ts_packages" ]]; then
         echo "ci router: the TypeScript lane is selected but no packages/ Bun suite was found; refusing to emit a skipped-green success" >&2
         exit 1
