@@ -69,7 +69,7 @@ for playbook in testing.md research.md dependencies.md; do
     fi
 done
 # A suppression may list other lints or a reason, and rustfmt may split it over lines.
-matcher='(allow|expect)\([^)]*unsafe_code|^[[:space:]]*unsafe_code[[:space:]]*(,|$)|unsafe[[:space:]]*(extern|fn|impl|trait|\{)'
+matcher='(allow|expect)\(.*unsafe_code|^[[:space:]a-z_:,]*unsafe_code[[:space:]]*(,|$)|unsafe[[:space:]]*(extern|fn|impl|trait|\{)'
 # String fixtures — do not plant unsafe in crates/ just to exercise the matcher.
 # Arrays (not heredocs): just 1.58+ still lexes heredoc bodies as justfile syntax.
 must_match=(
@@ -79,6 +79,8 @@ must_match=(
     '#[allow(clippy::panic, unsafe_code)]'
     '#[expect(unsafe_code)]'
     '    unsafe_code,'
+    '    clippy::panic, unsafe_code,'
+    '#[allow(clippy::panic, reason = "f() is fine", unsafe_code)]'
     'unsafe extern "C" fn f()'
     'unsafe fn f()'
     'unsafe impl Foo {}'

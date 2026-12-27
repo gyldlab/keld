@@ -45,7 +45,7 @@ sort-imports = ["error", { ignoreCase = true, ignoreDeclarationSort = true }]
 
 # A shared type has one home, so nobody has to search for it or declare it twice.
 [[lint.overrides]]
-files = ["packages/@keld/*/src/**/*.ts"]
+files = ["packages/@keld/*/src/**/*.{ts,tsx}"]
 excludeFiles = [
   "packages/@keld/*/src/types/**",
   "**/*.generated.ts",
@@ -56,7 +56,7 @@ excludeFiles = [
   "packages/@keld/kipc/src/transport.ts",
 ]
 [lint.overrides.rules]
-no-restricted-syntax = ["error", { selector = "ExportNamedDeclaration > :matches(TSInterfaceDeclaration, TSTypeAliasDeclaration)", message = "Declare exported types in this package's src/types/ folder and import them from there." }]
+no-restricted-syntax = ["error", { selector = ":matches(ExportNamedDeclaration, ExportDefaultDeclaration) > :matches(TSInterfaceDeclaration, TSTypeAliasDeclaration), ExportNamedDeclaration[source=null][exportKind='type'], ExportNamedDeclaration[source=null] > ExportSpecifier[exportKind='type']", message = "Declare exported types in this package's src/types/ folder and import them from there." }]
 
 # Members are alphabetical there. wire.ts is exempt: it keeps the Rust field order.
 [[lint.overrides]]

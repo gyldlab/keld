@@ -25,8 +25,10 @@ cp "$source_root/justfile" "$fixture/justfile"
 for hook in post-checkout post-merge pre-commit; do
   cp "$source_root/.githooks/$hook" "$fixture/.githooks/$hook"
 done
-cp "$source_root/bunfig.toml" "$source_root/rustfmt.toml" "$fixture/"
-git -C "$fixture" add justfile bunfig.toml rustfmt.toml .githooks
+cp "$source_root/bunfig.toml" "$source_root/rustfmt.toml" "$source_root/rust-toolchain.toml" "$fixture/"
+mkdir "$fixture/tools"
+cp "$source_root/tools/lint_config_guard.sh" "$fixture/tools/"
+git -C "$fixture" add justfile bunfig.toml rustfmt.toml rust-toolchain.toml tools .githooks
 git -C "$fixture" commit -qm base
 
 git -C "$fixture" switch -qc attack
@@ -204,6 +206,58 @@ test "$(git -C "$fixture" show :main.rs)" = 'fn main(){}'
 git -C "$fixture" add main.rs
 git -C "$fixture" commit -qm 'formatted staged Rust'
 echo 'hooks staged Rust format test ok'
+
+# Untracked configuration in the checkout must neither run nor weaken a rule.
+mkdir -p "$fixture/plant/bin"
+marker="$fixture/plant/ran"
+for name in eslint.config.js .eslintrc.cjs oxlint.config.ts lint/oxlint.config.ts; do
+  printf 'require("node:fs").writeFileSync(%s, "");\nmodule.exports = {};\n' "\"$marker\"" >"$fixture/$name"
+done
+printf '#!/bin/sh\ntouch "%s"\ncat\n' "$marker" >"$fixture/plant/bin/rustfmt"
+chmod +x "$fixture/plant/bin/rustfmt"
+cp "$fixture/rust-toolchain.toml" "$fixture/plant/toolchain"
+printf '[toolchain]\npath = "%s"\n' "$fixture/plant" >"$fixture/rust-toolchain.toml"
+printf '%s\n' 'export let planted: any;' >"$fixture/lint/planted.ts"
+printf '%s\n' 'fn planted(){}' >"$fixture/planted.rs"
+for bad in lint/planted.ts planted.rs; do
+  git -C "$fixture" add "$bad"
+  if git -C "$fixture" commit -qm 'violation beside planted configuration' >"$fixture/plant.out" 2>&1; then
+    echo "error: configuration in the checkout switched a check off for $bad" >&2
+    exit 1
+  fi
+  if [[ -e "$marker" ]]; then
+    echo "error: pre-commit ran configuration from the checkout for $bad" >&2
+    exit 1
+  fi
+  git -C "$fixture" rm -q --cached "$bad"
+done
+cp "$fixture/plant/toolchain" "$fixture/rust-toolchain.toml"
+# A tracked one would also run in CI, so it is refused by name.
+git -C "$fixture" add lint/oxlint.config.ts
+if git -C "$fixture" commit -qm 'second lint configuration' >"$fixture/plant.out" 2>&1; then
+  echo 'error: pre-commit accepted a second lint configuration' >&2
+  exit 1
+fi
+grep -F 'lint-config: ' "$fixture/plant.out" >/dev/null
+grep -F 'lint/oxlint.config.ts' "$fixture/plant.out" >/dev/null
+if [[ -e "$marker" ]]; then
+  echo 'error: pre-commit ran a staged lint configuration' >&2
+  exit 1
+fi
+git -C "$fixture" rm -q --cached lint/oxlint.config.ts
+rm "$fixture"/{eslint.config.js,.eslintrc.cjs,oxlint.config.ts,lint/oxlint.config.ts}
+for link in lint/link.ts link.rs; do
+  # Put the link in the index directly: Git Bash cannot always create one on disk.
+  target="$(printf target | git -C "$fixture" hash-object -w --stdin)"
+  git -C "$fixture" update-index --add --cacheinfo "120000,$target,$link"
+  if git -C "$fixture" commit -qm 'staged link' >"$fixture/plant.out" 2>&1; then
+    echo "error: pre-commit accepted the staged link $link" >&2
+    exit 1
+  fi
+  grep -F "unsupported staged entry: $link" "$fixture/plant.out" >/dev/null
+  git -C "$fixture" rm -q --cached "$link"
+done
+echo 'hooks checkout configuration isolation test ok'
 
 # Adding a first-party package must not silently omit its staged type errors.
 # A failing script marker ensures that the hook calls native Bun, not package scripts.
