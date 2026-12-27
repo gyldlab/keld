@@ -123,10 +123,10 @@ pub(crate) fn post_close(hwnd: u64) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
     let hwnd = usize::try_from(hwnd).expect("observed HWND fits native pointer");
     assert_ne!(hwnd, 0, "no close to a null HWND");
-    // SAFETY: the test retained the live Host and just observed this HWND. This
-    // posts the pointer-free caption-close message, never destroys a foreign window.
-    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-postmessagew
     assert_ne!(
+        // SAFETY: the test retained the live Host and just observed this HWND. This
+        // posts the pointer-free caption-close message, never destroys a foreign window.
+        // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-postmessagew
         unsafe { PostMessageW(hwnd as _, WM_CLOSE, 0, 0) },
         0,
         "post WM_CLOSE: {}",

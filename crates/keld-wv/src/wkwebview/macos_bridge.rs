@@ -728,7 +728,7 @@ fn handle_message(
     let Ok(body) = body.downcast::<NSString>() else {
         return;
     };
-    // SAFETY: NSString exposes a NUL-terminated UTF-8 pointer while retained.
+    // NSString exposes a NUL-terminated UTF-8 pointer while retained.
     let raw = body.UTF8String();
     if raw.is_null() {
         return;

@@ -4,7 +4,10 @@
 //! validates the running code object. The profile identity is derived by the
 //! caller from these returned facts.
 
-#![allow(unsafe_code)] // Core AGENTS.md KEL-135/T3 exact SecCode owner only.
+#![allow(
+    unsafe_code,
+    reason = "Core AGENTS.md KEL-135/T3 exact SecCode owner only"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use core::ffi::c_void;
@@ -187,7 +190,10 @@ pub(crate) fn verified_current_process_signing_info() -> Result<MacSigningInfo, 
     })
 }
 
-#[allow(unsafe_code)] // Core AGENTS.md KEL-135/T3 permits retained CF key/value reads only.
+#[allow(
+    unsafe_code,
+    reason = "Core AGENTS.md KEL-135/T3 permits retained CF key/value reads only"
+)]
 fn verified_signing_string(
     information: &CFDictionary,
     raw_key: CFStringRef,

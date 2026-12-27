@@ -9,3 +9,9 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-dbg-in-tests = true
+
+# AGENTS.md: no sleep-sync. Wait on the event itself (channel, condvar, process
+# handle) with a deadline. A deliberate bounded poll states its reason in place.
+disallowed-methods = [
+    { path = "std::thread::sleep", reason = "wait on the event with a deadline, not on elapsed time" },
+]

@@ -54,7 +54,11 @@
 //! - Making the fixture's `rawKillErrno` anything but `ESRCH` makes
 //!   `comparator_requires_proof_the_child_is_gone` fail.
 
-#![allow(clippy::expect_used, clippy::panic)] // test crate: expect/panic are the assertion oracle
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test crate: expect/panic are the assertion oracle"
+)]
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};

@@ -59,7 +59,10 @@ pub(super) struct HostGenerationState {
     pub(super) initial_decision_deadline: Option<Instant>,
 }
 
-#[allow(clippy::too_many_lines)] // one owner keeps every private protocol transition contiguous
+#[allow(
+    clippy::too_many_lines,
+    reason = "one owner keeps every private protocol transition contiguous"
+)]
 pub(super) fn run_generation_host(
     admission: GenerationHostAdmission,
     mut control: std::os::unix::net::UnixStream,
