@@ -9,7 +9,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 use std::sync::{
@@ -345,12 +345,10 @@ impl Drop for RetainedByteCredit {
 }
 
 fn report_refused_request(reason: IntakeReject) {
-    let fix = if reason == IntakeReject::AssetLimit {
-        "the file is larger than 32 MiB; split it, or keep it outside the page's own files"
-    } else {
-        "request fewer files at once, or open the window again"
-    };
-    eprintln!("KELD-WV-005: a page resource was refused before its read ({reason:?}); {fix}");
+    eprintln!(
+        "KELD-WV-005: a page resource was refused before its read ({reason:?}); \
+         request fewer files at once, or open the window again"
+    );
 }
 
 struct BoundedNativeRequest {
@@ -383,6 +381,8 @@ pub(super) struct HandlerIvars {
     retained_bytes: Arc<AtomicUsize>,
     waiting_request_bytes: Arc<AtomicUsize>,
     tasks: RefCell<BTreeMap<usize, PendingNativeTask>>,
+    /// Files already reported as too large, so a page cannot flood the log.
+    reported_oversized: RefCell<BTreeSet<String>>,
     reader: RefCell<ReaderCustody<ReadWork>>,
     wake: EventLoopProxy<WkUserEvent>,
 }
@@ -444,6 +444,7 @@ impl KeldAppSchemeHandler {
             retained_bytes,
             waiting_request_bytes,
             tasks: RefCell::new(BTreeMap::new()),
+            reported_oversized: RefCell::new(BTreeSet::new()),
             reader: RefCell::new(ReaderCustody::new()),
             wake,
         });
@@ -677,7 +678,20 @@ impl KeldAppSchemeHandler {
         let body_charge = match worst_case_charge(selected.size, 0, 0, ORIGINAL_WEBAPP_LIMITS) {
             Ok(charge) => charge,
             Err(reason) => {
-                report_refused_request(reason);
+                if reason != IntakeReject::AssetLimit {
+                    report_refused_request(reason);
+                } else if self
+                    .ivars()
+                    .reported_oversized
+                    .borrow_mut()
+                    .insert(selected.path.clone())
+                {
+                    eprintln!(
+                        "KELD-WV-005: the page file {:?} was refused because it is larger than \
+                         32 MiB; split it, or keep it outside the page's own files",
+                        selected.path
+                    );
+                }
                 self.reject_ticket(task, ticket);
                 return;
             }

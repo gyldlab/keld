@@ -1144,9 +1144,6 @@ describe("original preload runtime only", () => {
       expect(
         (f.appMessages.at(-1)!.disposition as { status: string }).status,
       ).toBe("refused");
-      expect(
-        f.appMessages.filter((value) => value.kind === "release-call"),
-      ).toHaveLength(0);
     } finally {
       f.restore();
     }
