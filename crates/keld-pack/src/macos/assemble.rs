@@ -380,7 +380,30 @@ fn normalize_generated_file_mode(path: &Path) -> Result<(), MacosPackError> {
 ///
 /// A failed or killed `hdiutil create` can leave its working volume attached,
 /// so a failure recovers that exact image before the caller drops the staging.
+///
+/// Another process, such as Spotlight or a malware scan, can hold that volume for
+/// longer than `hdiutil` waits to detach it. That "Resource busy" is not about the
+/// input and leaves no image, so the whole step runs again, three times at most.
 pub(super) fn create_image(
+    source: &Path,
+    volume: &str,
+    members: &[FileReceipt],
+    image: &Path,
+) -> Result<ToolOutput, DmgCopyFailure> {
+    let mut attempts = 1;
+    loop {
+        match create_image_once(source, volume, members, image) {
+            Err(DmgCopyFailure::Clean(error))
+                if attempts < 3 && error.detail.ends_with("Resource busy") && !image.exists() =>
+            {
+                attempts += 1;
+            }
+            settled => return settled,
+        }
+    }
+}
+
+fn create_image_once(
     source: &Path,
     volume: &str,
     members: &[FileReceipt],

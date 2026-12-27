@@ -3,9 +3,11 @@
 //! Tao 0.37.2 runs the app as `TaoApp`, an `NSApplication` subclass that overrides
 //! only `sendEvent:`. The Dock, Command-Q, scripts, logout and shutdown all reach
 //! `terminate:`, so Keld overrides that one inherited selector, as Electron does.
-//! Returning from it accepts the request; the app then quits through its own owner.
-//! `applicationShouldTerminate:` cannot do this: its only answer that leaves the
-//! process to that owner is "cancel", and macOS then abandons a logout or shutdown.
+//! Returning from it accepts the request and hands it to the app's own Quit owner,
+//! which may still refuse; the app then stays, as in Electron.
+//! `applicationShouldTerminate:` answers do not fit: "cancel" makes macOS abandon a
+//! logout or shutdown, "now" skips that owner, and "later" holds `AppKit` in a modal
+//! run loop while the owner's windows still need Tao's event loop.
 //! Source: <https://github.com/tauri-apps/tao/blob/tao-v0.37.2/src/platform_impl/macos/app.rs>
 //! Electron: <https://github.com/electron/electron/blob/main/shell/browser/mac/electron_application.mm>
 //! Apple: <https://developer.apple.com/documentation/objectivec/class_addmethod(_:_:_:_:)>
@@ -234,7 +236,7 @@ unsafe extern "C-unwind" fn request_quit(application: *mut AnyObject, _: Sel, _:
 fn request_close(window: &objc2_app_kit::NSWindow, _: MainThreadMarker) {
     // SAFETY: This retained, currently owned NSWindow is used on the UI thread.
     // performClose: takes a nullable object sender and returns void. Apple's
-    // delegate veto remains intact. Tao 0.35.3 window_should_close enqueues a real
+    // delegate veto remains intact. Tao 0.37.2 window_should_close enqueues a real
     // CloseRequested and returns NO; no recursive Keld callback or direct drop.
     // <https://developer.apple.com/documentation/appkit/nswindow/performclose(_:)>
     // Pinned Tao window_delegate.rs and app_state.rs: emit_event -> queue_event.
