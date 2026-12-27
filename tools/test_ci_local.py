@@ -680,7 +680,7 @@ class ExecutorTests(SelectionTests):
             self.assertEqual((root / "src/included.rs").read_bytes(), b"pub fn included() {}\n")
             self.assertEqual((root / "src/path.rs").read_bytes(), b"pub fn path() {}\n")
             for command in (["bun", "packages/@keld/kipc/scripts/echo-codegen.ts", "check"],
-                            ["bun", "fmt", "--no-script", "--check", "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"]):
+                            ["bun", "fmt", "--no-script", "--no-config", "--no-editorconfig", "--ignore-path=.gitignore", "--check", "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"]):
                 checked = subprocess.run(command, cwd=root, capture_output=True)
                 self.assertEqual(checked.returncode, 0, checked.stderr.decode("utf-8", errors="replace"))
 
@@ -1264,39 +1264,8 @@ class ProductionConsumerTests(unittest.TestCase):
 
     def test_native_format_configuration_changes_select_both_format_gates(self):
         source = Path(__file__).resolve().parent.parent
-        # These are Bun 1.4.4's exact supported config basenames, not a copy of
-        # the production input globs. A known path must not need all-gate fallback.
-        names = [
-            '.oxfmtrc.json',
-            '.oxfmtrc.jsonc',
-            'oxfmt.config.ts',
-            'oxfmt.config.mts',
-            'package.json',
-            'package.yaml',
-            '.prettierrc',
-            '.prettierrc.json',
-            '.prettierrc.yml',
-            '.prettierrc.yaml',
-            '.prettierrc.json5',
-            '.prettierrc.js',
-            'prettier.config.js',
-            '.prettierrc.ts',
-            'prettier.config.ts',
-            '.prettierrc.mjs',
-            'prettier.config.mjs',
-            '.prettierrc.mts',
-            'prettier.config.mts',
-            '.prettierrc.cjs',
-            'prettier.config.cjs',
-            '.prettierrc.cts',
-            'prettier.config.cts',
-            '.prettierrc.toml',
-            '.editorconfig',
-        ]
-        paths = ["crates/keld-cli/templates/hello/" + name for name in names]
-        paths += ["packages/@keld/api/package.json",
-                  "crates/keld-cli/templates/hello/.PRETTIERRC",
-                  "crates/keld-ipc/fuzz/.prettierrc", ".gitignore",
+        paths = ["packages/@keld/api/package.json",
+                  "crates/keld-cli/templates/hello/package.json", ".gitignore",
                   "crates/keld-cli/templates/hello/.GITIGNORE",
                   "crates/keld-cli/templates/hello/.GitIgnore"]
         with tempfile.TemporaryDirectory(prefix="keld-native-config-route-") as temporary:

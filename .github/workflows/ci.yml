@@ -978,7 +978,7 @@ jobs:
       - name: Native JavaScript formatting
         run: |
           bun packages/@keld/kipc/scripts/echo-codegen.ts check
-          bun fmt --no-script --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+          bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
       - name: Native JavaScript lint
         run: |
           bun lint --no-script

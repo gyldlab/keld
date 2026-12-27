@@ -163,7 +163,16 @@ options = { semi = false, printWidth = 120 }
     );
     for (const path of generationOutputs.slice(0, 4)) {
       const check = Bun.spawnSync(
-        [process.execPath, "fmt", "--no-script", "--check", path],
+        [
+          process.execPath,
+          "fmt",
+          "--no-script",
+          "--no-config",
+          "--no-editorconfig",
+          "--ignore-path=.gitignore",
+          "--check",
+          path,
+        ],
         { cwd: root },
       );
       expect(
