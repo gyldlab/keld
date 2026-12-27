@@ -207,8 +207,21 @@ export function installPage(facts: PreloadFacts): void {
   // A request ends in one of its callbacks. draw.io, for example, holds a save lock
   // that only they release, so a silent end or a throw would stop saving for good.
   // It runs after the page's own call returns.
-  const fail = (failed: Listener, error: unknown): void =>
-    later(() => apply(failed, undefined, [(error as Error).message, error]));
+  // The page's own data can throw anything, even a value that cannot be read.
+  const fail = (failed: Listener, thrown: unknown): void => {
+    let error = thrown;
+    let message: unknown;
+    try {
+      message = (thrown as Error).message;
+    } catch {
+      /* Answered below. */
+    }
+    if (typeof message !== "string") {
+      message = "KELD-COMPAT-103: the request's data could not be read";
+      error = new Error(message as string);
+    }
+    later(() => apply(failed, undefined, [message, error]));
+  };
   dom.addEventListener(PAGE_UNANSWERED_EVENT, (event: Event) => {
     const call = calls.get((event as CustomEvent<number>).detail);
     if (!call?.failed) return;

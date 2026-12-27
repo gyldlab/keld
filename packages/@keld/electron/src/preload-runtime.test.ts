@@ -877,6 +877,50 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("a request whose data throws anything still ends once in its error callback", async () => {
+    const f = fixture();
+    try {
+      const { request } = f.page.electron as {
+        request: (...args: unknown[]) => void;
+      };
+      const unreadable = Object.defineProperty({}, "message", {
+        get() {
+          throw new Error("message getter");
+        },
+      });
+      for (const thrown of [null, undefined, "text", unreadable]) {
+        const failures: unknown[][] = [];
+        const data = new Proxy(
+          {},
+          {
+            ownKeys() {
+              throw thrown;
+            },
+          },
+        );
+        request(
+          data,
+          () => failures.push(["answered"]),
+          (...values: unknown[]) => failures.push(values),
+        );
+        expect(failures).toEqual([]);
+        await Promise.resolve();
+        expect(failures).toHaveLength(1);
+        expect(failures[0]![0]).toContain("KELD-COMPAT-103");
+        expect(failures[0]![1]).toBeInstanceOf(Error);
+      }
+      expect(f.pageMessages).toHaveLength(0);
+      f.call(
+        "request",
+        { action: "saveFile", data: "x" },
+        () => {},
+        () => {},
+      );
+      expect(f.sends()).toHaveLength(1);
+    } finally {
+      f.restore();
+    }
+  });
   test("a request that can never be answered ends once in its error callback", async () => {
     const f = fixture();
     const previousError = console.error;
