@@ -256,7 +256,8 @@ export function installIpcMainDelivery(owner: IpcMainDeliveryOwner): void {
         return refuse("property", "IpcMainEvent.frameId", "GH-466");
       },
       get senderFrame(): WebFrameMain | null {
-        return eligible() ? { url, origin } : null;
+        // Electron's frame url is live too, and apps compare it with sender.getURL().
+        return eligible() ? { url: sender.getURL() || url, origin } : null;
       },
       reply(topic: string, ...values: unknown[]): void {
         if (!eligible()) return;

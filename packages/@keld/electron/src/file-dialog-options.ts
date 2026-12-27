@@ -11,6 +11,7 @@ import {
   type OpenProperty,
   type SaveDialogOptions,
 } from "@keld/api/internal/dialog-codec";
+import { optionName } from "./unsupported.ts";
 
 const MAX_TEXT = 4096;
 const MAX_GROUPS = 32;
@@ -70,7 +71,7 @@ function objectFields(
       PropertyDescriptor | undefined;
     if (!descriptor?.enumerable) continue;
     if (typeof name !== "string" || !supported.has(name)) {
-      return invalid("unknown own option key");
+      return invalid(`unsupported option ${optionName(name)}`);
     }
     if (!("value" in descriptor))
       return invalid(`accessor ${name} is unsupported`);
@@ -271,7 +272,7 @@ export function normalizeOpenDialogOptions(input: unknown): OpenDialogOptions {
             ? "OpenDirectory"
             : value === "multiSelections"
               ? "MultiSelections"
-              : invalid("unknown Open selection property");
+              : invalid(`unsupported Open property ${optionName(value)}`);
       if (seen.has(flag)) invalid("duplicate Open selection property");
       seen.add(flag);
       selected.push(flag);

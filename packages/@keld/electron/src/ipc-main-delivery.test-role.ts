@@ -42,7 +42,11 @@ const vetoWaits: {
 let closeSeq = 3n;
 let vetoResult: Promise<void> = Promise.resolve();
 let destroyResult: Promise<void> = Promise.resolve();
-const sender = { isDestroyed: () => false } as WebContents;
+let pageUrl = "keld-app://actual/index.html";
+const sender = {
+  isDestroyed: () => false,
+  getURL: () => pageUrl,
+} as WebContents;
 installIpcMainDelivery({
   register(consumer) {
     consume = consumer;
@@ -116,6 +120,11 @@ test("actual shared registry receives decoded values and replies to captured ori
     expect(decodeEndpointValue(response.payload)).toEqual([
       { success: true, data: false, reqId: 73 },
     ]);
+  // A held event must still agree with `sender.getURL()` after the page changes its
+  // own fragment: draw.io drops a message when the two differ.
+  pageUrl = "keld-app://actual/index.html#moved";
+  expect(seen!.senderFrame!.url).toBe(seen!.sender.getURL());
+  pageUrl = "keld-app://actual/index.html";
   live = false;
   expect(seen!.senderFrame).toBeNull();
   seen!.reply("mainResp", { reqId: 73 });
