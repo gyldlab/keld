@@ -61,6 +61,23 @@ function emit(event: string, ...args: unknown[]): boolean {
   return listenerFailed;
 }
 
+// Every event this facade emits. A listener for any other name can never run, so
+// registering one says so once instead of leaving the app waiting for it.
+const announcedEvents = new Set([
+  "ready",
+  "window-all-closed",
+  "before-quit",
+  "web-contents-created",
+  "browser-window-created",
+]);
+function warnUndeliveredEvent(event: string): void {
+  if (announcedEvents.has(event)) return;
+  announcedEvents.add(event);
+  console.warn(
+    `KELD-COMPAT-013: @keld/electron does not deliver the app event "${event}" yet, so its listener will not run.`,
+  );
+}
+
 /** Electron event names and application listeners have this single owner. */
 export function emitNativeAppEvent(event: string, ...args: unknown[]): void {
   emit(event, ...args);
@@ -354,6 +371,7 @@ export const app = defineSessionFactAccessors({
     // if the underlying API already observed the Host event. Pre-Ready
     // listeners remain enrolled in the existing one-shot observer.
     if (event === "ready" && hasObservedHostReady()) return;
+    warnUndeliveredEvent(event);
     const list = stateMapGet(listeners, event) ?? [];
     list.push(listener);
     stateMapSet(listeners, event, list);

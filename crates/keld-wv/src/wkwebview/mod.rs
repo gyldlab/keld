@@ -1054,23 +1054,18 @@ impl WkWebViewEngine {
                             if events.send(AppWindowEvent::MacNativeQuitRequested).is_err() {
                                 eprintln!("KELD-WV-004: native Quit retained; the app lifecycle coordinator is unavailable");
                             }
-                        } else {
-                            match native_quit.request_renderer_close(
-                            ready_trigger,
-                            navigation_finished(&startup_in_loop),
-                            &views,
-                            &closing,
-                        ) {
-                            Ok(true) => {}
-                            Ok(false) => eprintln!(
-                                "KELD-WV-004: native Quit retained; this window composition has no admitted renderer close route"
-                            ),
-                            Err(error) => {
-                                main_owner_failure.get_or_insert(error);
-                                fatal_in_loop.store(true, Ordering::Release);
-                                terminal_requested = true;
-                            }
-                            }
+                        } else if views.is_empty() {
+                            // No window is left to ask, and AppKit's own
+                            // answer to this Quit is to end the application.
+                            native_quit.consume_intent();
+                            terminal_requested = true;
+                        } else if let Err(error) = native_quit
+                            .request_renderer_closes(&views, &closing)
+                            .and_then(|()| managed_windows::request_closes(&views, &events))
+                        {
+                            main_owner_failure.get_or_insert(error);
+                            fatal_in_loop.store(true, Ordering::Release);
+                            terminal_requested = true;
                         }
                     }
                     Event::WindowEvent {

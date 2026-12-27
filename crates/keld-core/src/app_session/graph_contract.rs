@@ -578,6 +578,9 @@ fn sorted_census_children(
     Ok(children)
 }
 
+/// Finder writes a `.DS_Store` file into any folder a person opens. Apple's
+/// signature check ignores it, and so does this census: the graph never lists
+/// one, so nothing can load one. Any other extra member still refuses.
 fn census(root: &Path, retained: &OwnedFd) -> Result<Vec<ObservedFile>, HostAppError> {
     let root_meta = census_directory(retained, "")?
         .metadata()
@@ -620,7 +623,7 @@ fn census(root: &Path, retained: &OwnedFd) -> Result<Vec<ObservedFile>, HostAppE
                 directories.push(relative.clone());
                 pending.push((child.path(), relative, metadata));
             } else if ty.is_file() {
-                if !excluded(&relative) {
+                if !excluded(&relative) && child.file_name() != ".DS_Store" {
                     files.push(ObservedFile {
                         path: relative,
                         metadata,

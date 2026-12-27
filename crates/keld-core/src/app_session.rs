@@ -8564,6 +8564,39 @@ impl PrimaryRouterHandle {
         self.guardian.fail_generation(attempt)
     }
 
+    /// Hands a generation whose link is gone to its recovery owner. `false` means
+    /// that no owner takes it, so the caller's own error stands.
+    fn recover_lost_link(&self, attempt: u32) -> Result<bool, HostAppError> {
+        if !self.is_current(attempt) {
+            return Ok(true);
+        }
+        if !self.shutdown.is_running()
+            || !(PRE_READY_LINK_EOF_DEFERS_TO_OWNER || self.window_ready.load(Ordering::Acquire))
+        {
+            return Ok(false);
+        }
+        // Before the owner hears of it: the owner answers asynchronously, and a
+        // `Ready` published meanwhile would arm recovery for this failed
+        // generation.
+        if PRE_READY_LINK_EOF_DEFERS_TO_OWNER {
+            self.latch_pre_ready_link_failure();
+        }
+        self.fail_pending_echo_for_attempt(
+            attempt,
+            "application call ended because the app link disconnected",
+        )?;
+        // The KEL-75/KEL-78 owner decides whether this generation is
+        // recoverable. Its Revoked update retires this writer before a successor
+        // is installed; only its terminal outcome may close the already-ready
+        // window. Before Ready (Linux and Windows) the latch above refuses a
+        // later Ready, so the same update meets the closed recovery gate and
+        // startup fails with the gate's typed cause whether this end or the
+        // process exit is observed first; a late owner acknowledgment can only
+        // add a cleanup detail (GH-1182).
+        self.link_failed(attempt)?;
+        Ok(true)
+    }
+
     /// Records that the current generation's app link ended before the
     /// initial `Ready`, under the transition guard [`Self::signal_ready`]
     /// publishes `Ready` under. A `Ready` already published keeps the
@@ -9338,9 +9371,27 @@ impl Drop for PrimaryRouter {
     }
 }
 
+/// Reads and dispatches one generation's frames. A child that dies after sending a
+/// CALL can fail the reply before the reader sees the end of file: the same crash,
+/// so the same recovery owner.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn read_primary_frames(
+    reader: &mut BootstrapStream,
+    handle: &PrimaryRouterHandle,
+    caller: &PrimaryCallerContext,
+) -> Result<(), HostAppError> {
+    match dispatch_primary_frames(reader, handle, caller) {
+        Err(lost) if lost.link_lost && handle.recover_lost_link(caller.attempt)? => {
+            let _ = io::Write::write_fmt(&mut io::stderr().lock(), format_args!("{lost}\n"));
+            Ok(())
+        }
+        result => result,
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[allow(clippy::too_many_lines)] // one reader owns the complete echo/lifecycle frame dispatch
-fn read_primary_frames(
+fn dispatch_primary_frames(
     reader: &mut BootstrapStream,
     handle: &PrimaryRouterHandle,
     caller: &PrimaryCallerContext,
@@ -9428,34 +9479,7 @@ fn read_primary_frames(
                         | io::ErrorKind::ConnectionAborted
                 ) =>
             {
-                if !handle.is_current(attempt) {
-                    return Ok(());
-                }
-                if handle.shutdown.is_running()
-                    && (PRE_READY_LINK_EOF_DEFERS_TO_OWNER
-                        || handle.window_ready.load(Ordering::Acquire))
-                {
-                    // Before the owner hears of it: the owner answers
-                    // asynchronously, and a `Ready` published meanwhile would
-                    // arm recovery for this failed generation.
-                    if PRE_READY_LINK_EOF_DEFERS_TO_OWNER {
-                        handle.latch_pre_ready_link_failure();
-                    }
-                    handle.fail_pending_echo_for_attempt(
-                        attempt,
-                        "application call ended because the app link disconnected",
-                    )?;
-                    // The KEL-75/KEL-78 owner decides whether this generation
-                    // is recoverable. Its Revoked update retires this writer
-                    // before a successor is installed; only its terminal
-                    // outcome may close the already-ready window. Before
-                    // Ready (Linux and Windows) the latch above refuses a
-                    // later Ready, so the same update meets the closed
-                    // recovery gate and startup fails with the gate's typed
-                    // cause whether this EOF or the process exit is observed
-                    // first; a late owner acknowledgment can only add a
-                    // cleanup detail (GH-1182).
-                    handle.link_failed(attempt)?;
+                if handle.recover_lost_link(attempt)? {
                     return Ok(());
                 }
                 return Err(app_detail(
@@ -9484,7 +9508,7 @@ fn read_primary_frames(
                     header.corr(),
                     &CallError::admission_capacity(),
                 )
-                .map_err(|source| app_ipc("guarded call capacity refusal", &source))
+                .map_err(|source| app_reply_write("guarded call capacity refusal", &source))
             })?;
             continue;
         }
@@ -9631,7 +9655,7 @@ fn read_primary_frames(
                     header.corr(),
                     &[],
                 )
-                .map_err(|source| app_ipc("primary session Ping", &source))?;
+                .map_err(|source| app_reply_write("primary session Ping", &source))?;
             }
             (FrameKind::Call, _) if !handle.shutdown.is_running() => {
                 return Err(app_detail(
@@ -9763,7 +9787,7 @@ fn dispatch_primary_echo(
             correlation,
             &reply,
         )
-        .map_err(|source| app_ipc("primary session reply", &source))
+        .map_err(|source| app_reply_write("primary session reply", &source))
     })
 }
 
@@ -9883,6 +9907,15 @@ fn app_self_termination(record: keld_runtime::SelfTerminationRecord) -> HostAppE
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn app_ipc(phase: &'static str, source: &IpcError) -> HostAppError {
     app_detail(phase, source.to_string())
+}
+
+/// A failed reply write. A dead or silent peer is a lost link, which the primary
+/// reader recovers like an end of file; every other cause stays a session fault.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn app_reply_write(phase: &'static str, source: &IpcError) -> HostAppError {
+    let mut error = app_ipc(phase, source);
+    error.link_lost = matches!(source, IpcError::Io(_) | IpcError::Timeout);
+    error
 }
 
 #[cfg(test)]

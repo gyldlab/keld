@@ -224,7 +224,9 @@ inert app resources); capture those and the existing **three**
 `keld-launch-facts` generated bootstrap files into Pack's owned staging
 app root without symlinks/special files; GH-499 preflight and graph-v1
 census the *copied* bytes, including generated bootstraps, excluding Host,
-Bun, boot/policy/graph authority leaves under their existing rules; compile
+Bun, boot/policy/graph authority leaves under their existing rules and
+regular files named `.DS_Store` (Finder writes them and Apple's signature
+check ignores them; the graph never lists one); compile
 the closed boot with the generated graph SHA and exact captured policy
 digest; seal the two leaves; recheck same physical inventory, provider
 pins and identity; sign inside-out, verify copied .app and DMG, and publish

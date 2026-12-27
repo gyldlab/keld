@@ -3432,19 +3432,22 @@ fn send_compat_message(
             );
         }
     };
-    let active = state
-        .active_call
-        .as_ref()
-        .filter(|active| {
-            active.credential == document
-                && active.channel.as_deref() == Some(&channel)
-                && active.lease.is_current()
-                && active
-                    .role_witness
-                    .as_ref()
-                    .is_some_and(|role| state.role_current(role))
-        })
-        .ok_or_else(|| bridge_error("app send lacks its current original-function admission"))?;
+    let Some(active) = state.active_call.as_ref().filter(|active| {
+        active.credential == document
+            && active.channel.as_deref() == Some(&channel)
+            && active.lease.is_current()
+            && active
+                .role_witness
+                .as_ref()
+                .is_some_and(|role| state.role_current(role))
+    }) else {
+        // The page already counted this Send as posted, so it must hear back.
+        return local_send_refusal(
+            document,
+            message.get(),
+            "original send has no current original-function admission",
+        );
+    };
     if state.pending_send.is_some() {
         // A forwarded first Send must not make the same currently admitted
         // caller lose its private terminal on a second Send. The earlier

@@ -928,12 +928,11 @@ describe("original preload runtime only", () => {
         disposition,
       };
       terminal({ ...receipt, message: otherMessage });
-      expect(released).toEqual([]);
+      expect(released).toEqual([other.call]);
       const setRoute = f.app.__keldAppRouteState as (
         document: string,
         ready: boolean,
       ) => void;
-      setRoute(token, false);
       const local = {
         ...receipt,
         message: first.message,
@@ -945,14 +944,14 @@ describe("original preload runtime only", () => {
         "KELD-WV-011: original send was not dispatched: renderer endpoint unavailable",
       ]);
       expect(observed).toEqual([]);
-      expect(released).toEqual([refused.call]);
-      expect(released).not.toContain(other.call);
+      expect(released).toEqual([other.call, refused.call]);
       terminal(local);
-      expect(released).toEqual([refused.call]);
+      expect(released).toEqual([other.call, refused.call]);
       // A duplicate private terminal is neither a second callback cleanup
       // nor a second observable refusal. The original response map is intact.
       expect(errors).toHaveLength(2);
 
+      setRoute(token, false);
       setRoute(token, true);
       request();
       const second = f.sends().at(-1)!;
@@ -962,6 +961,38 @@ describe("original preload runtime only", () => {
         decodeEndpointArguments(new Uint8Array(second.payload as number[]))[0],
       ).toMatchObject({ action: "isFullscreen" });
       expect(observed).toEqual([]);
+    } finally {
+      console.error = previousError;
+      f.restore();
+    }
+  });
+  test("a request that ends without a response gives its callbacks back", () => {
+    const f = fixture();
+    const previousError = console.error;
+    console.error = () => {};
+    try {
+      const callback = () => {};
+      const request = () =>
+        f.call("request", { action: "isFullscreen" }, callback, callback);
+      const terminal = f.app.__keldAppNativeTerminal as (v: unknown) => void;
+      // Far more requests than the page may hold open at one time.
+      for (const status of ["no-listener", "refused", "stale"])
+        for (let count = 0; count < 70; count += 1) {
+          request();
+          const message = f.sends().at(-1)!.message;
+          terminal({ document: token, message, disposition: { status } });
+        }
+      // A main process that restarts can never answer what it left open.
+      const setRoute = f.app.__keldAppRouteState as (
+        document: string,
+        ready: boolean,
+      ) => void;
+      for (let count = 0; count < 70; count += 1) {
+        request();
+        setRoute(token, false);
+        setRoute(token, true);
+      }
+      expect(f.sends()).toHaveLength(280);
     } finally {
       console.error = previousError;
       f.restore();

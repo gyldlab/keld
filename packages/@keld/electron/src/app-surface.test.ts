@@ -210,3 +210,20 @@ describe("single-instance verdict (red until GH-453)", () => {
     expectNoMethod("hasSingleInstanceLock");
   });
 });
+
+test("an app event that Keld cannot deliver yet says so once", () => {
+  const original = console.warn;
+  const warnings: string[] = [];
+  console.warn = (...values: unknown[]) => warnings.push(values.join(" "));
+  const listener = () => {};
+  try {
+    for (const event of ["second-instance", "second-instance", "before-quit"]) {
+      app.on(event, listener);
+      app.off(event, listener);
+    }
+  } finally {
+    console.warn = original;
+  }
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain('app event "second-instance"');
+});

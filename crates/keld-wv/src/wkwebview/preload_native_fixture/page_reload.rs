@@ -1,0 +1,73 @@
+//! A page cannot replace its own document: a reload or a link away would commit
+//! without a Host load and leave the window dead. Moving inside the page works.
+use super::{PreloadFixture, WebviewId, WvError, failure};
+use serde_json::json;
+use wry::WebViewExtMacOS;
+
+/// Each step follows the previous one by a turn, so `WebKit` decides them in order.
+/// The marker and the history steps survive only in the same document.
+const LEAVE: &str = r##"(async () => {
+  const turn = () => new Promise((resolve) => setTimeout(resolve, 100));
+  globalThis.keptDocument = true;
+  location.reload(); await turn();
+  location.href = "index.html?other"; await turn();
+  location.href = "about:blank"; await turn();
+  location.hash = "#one"; await turn();
+  location.hash = "#two"; await turn();
+  history.back(); await turn();
+  if (globalThis.keptDocument) location.hash = "#kept-after" + location.hash.slice(1);
+})();"##;
+
+impl PreloadFixture<'_> {
+    pub(super) fn advance_page_reload(&mut self, id: WebviewId) -> Result<(), WvError> {
+        let bridge = self.platform.bridge(id)?;
+        let ready = self.navigation.finished && bridge.fixture_ready();
+        match self.progress.stage {
+            0 if ready => {
+                self.platform
+                    .view(id)?
+                    .webview
+                    .evaluate_script(LEAVE)
+                    .map_err(|error| failure(error.to_string()))?;
+                self.progress.stage = 1;
+            }
+            1 => {
+                let url = self.page_url(id)?;
+                if !url.ends_with("#kept-afterone") {
+                    return Ok(());
+                }
+                if self.navigation.commits != 1 || self.navigation.failed != 0 || !ready {
+                    return Err(failure("the page replaced its own document"));
+                }
+                self.ending.report = Some(json!({ "document_kept": true }));
+                self.ending.terminal = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The page reports by moving to a fragment, which keeps its document.
+    fn page_url(&self, id: WebviewId) -> Result<String, WvError> {
+        let view = self.platform.view(id)?.webview.webview();
+        #[allow(unsafe_code)]
+        // SAFETY: a getter on this window's live view, on the UI thread.
+        let url = unsafe { view.URL() }.and_then(|url| url.absoluteString());
+        Ok(url.map(|url| url.to_string()).unwrap_or_default())
+    }
+
+    /// `WebKit` starts all of a page's requests at once and never repeats one, so
+    /// every file of a page with hundreds of them must arrive.
+    pub(super) fn advance_resource_fanout(&mut self, id: WebviewId) -> Result<(), WvError> {
+        let url = self.page_url(id)?;
+        let Some((_, counts)) = url.split_once("#loaded-") else {
+            return Ok(());
+        };
+        if counts != "300-failed-0" {
+            return Err(failure(format!("the page's 300 images ended as {counts}")));
+        }
+        self.ending.report = Some(json!({ "loaded": 300, "failed": 0 }));
+        self.ending.terminal = true;
+        Ok(())
+    }
+}

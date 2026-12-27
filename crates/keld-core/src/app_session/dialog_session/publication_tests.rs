@@ -308,3 +308,96 @@ fn dialog_terminal_write_loss_preserves_failed_guardian_ack() {
 fn dialog_terminal_write_loss_preserves_failed_retirement() {
     terminal_write_loss(Fault::Retirement, selected());
 }
+
+/// A child that dies after sending a CALL leaves a frame to read and no peer to
+/// answer. That is the same crash as an end of file.
+#[test]
+fn reader_reply_write_loss_recovers_the_generation() {
+    let (mut handle, mut peer, guardian, ui) = app::tests::initial_ready_router_with_window_loop();
+    handle.window_ready.store(true, Ordering::Release);
+    let (session, _wake, _temp) = with_manifest(r#"{"app":{"system":[]}}"#);
+    handle.dialog = Some(Arc::new(session));
+    let (mut link, caller) = {
+        let current = handle.current.lock().expect("current writer");
+        let active = current.as_ref().expect("generation one");
+        (
+            active.writer.try_clone().expect("reader half"),
+            app::PrimaryCallerContext {
+                attempt: active.attempt,
+                identity: active.identity,
+                reader_stop: Arc::clone(&active.reader_stop),
+            },
+        )
+    };
+    link.set_app_link_read_deadline(Some(app::APP_LINK_READER_POLL))
+        .expect("reader poll");
+    // Fail only the outbound half, so the buffered CALL is read first.
+    link.shutdown(std::net::Shutdown::Write)
+        .expect("fail outbound write only");
+    write_frame(
+        &mut peer,
+        FrameKind::Call,
+        0,
+        keld_ipc::channel_table::DIALOG.id(),
+        CorrelationId(9),
+        &[255],
+    )
+    .expect("last CALL of the dying child");
+    let router = handle.clone();
+    let reader = std::thread::spawn(move || app::read_primary_frames(&mut link, &router, &caller));
+    let Ok(app::GuardianOwnerCommand::FailGeneration(1, reply)) =
+        guardian.recv_timeout(Duration::from_secs(5))
+    else {
+        panic!(
+            "write loss bypassed recovery: {:?}",
+            reader.join().expect("reader thread")
+        );
+    };
+    reply.send(Ok(())).expect("guardian acknowledgement");
+    reader
+        .join()
+        .expect("reader thread")
+        .expect("a lost reply is recovery, not a session fault");
+    assert!(ui.try_recv().is_err(), "recovery must not end the windows");
+}
+
+/// The main loop waits for dialog custody to drain before it ends the session.
+#[test]
+fn fatal_stop_with_an_open_dialog_still_drains() {
+    let (mut handle, _peer, _guardian, _ui) = app::tests::initial_ready_router_with_window_loop();
+    let (session, _wake, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+    let session = Arc::new(session);
+    handle.dialog = Some(Arc::clone(&session));
+    handle.windows = Some(Arc::new(Mutex::new(
+        app::window_router::WindowSession::new(true),
+    )));
+    // A real generation's reader stops with the session.
+    handle
+        .current
+        .lock()
+        .expect("current writer")
+        .as_mut()
+        .expect("generation one")
+        .reader_stop = handle.shutdown.register_generation_reader();
+    let owner = DialogOwner {
+        parent: None,
+        ..original(711)
+    };
+    session
+        .reserve(owner, options(), WebviewId(1))
+        .expect("one dialog");
+    session
+        .take_work()
+        .expect("queued work")
+        .expect("dialog work");
+    handle
+        .window_main_owner_stopping(true)
+        .expect("terminal owner stop");
+    session
+        .record_native_outcome(owner, MacDialogUiOutcome::Dismissed, None)
+        .expect("native dismissal");
+    handle
+        .dialog_native_finished(1, owner.nonce, MacDialogUiOutcome::Dismissed)
+        .expect("native completion");
+    assert!(session.fully_drained(), "the main loop would wait forever");
+}

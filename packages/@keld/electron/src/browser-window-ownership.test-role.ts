@@ -87,6 +87,8 @@ mock.module("../../api/src/app.ts", () => ({
   },
   flushAppliedLastWindowClosedAfterDestroy: () => {},
   getDispatchedPendingWindowCloses: () => [],
+  // This fixture has no compat source, so no page has reported where it is.
+  getWindowPageUrl: (): undefined => undefined,
   getWindowSnapshots: () => source.all(),
   getWindowSnapshot: (window: WindowRef) => {
     if (failConfirmation) {

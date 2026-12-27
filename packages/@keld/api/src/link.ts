@@ -516,10 +516,13 @@ export class LifecycleLink {
 
   /** @internal Observe the existing unique, authenticated document association.
    * This reads the compat owner; it grants no delivery or filesystem authority. */
-  captureCurrentWindowDocument(
-    ref: Readonly<WindowRef>,
-  ):
-    | Readonly<{ webview: number; navigation: number; current(): boolean }>
+  captureCurrentWindowDocument(ref: Readonly<WindowRef>):
+    | Readonly<{
+        webview: number;
+        navigation: number;
+        url: string | undefined;
+        current(): boolean;
+      }>
     | undefined {
     const source = this.#compatSource;
     if (!this.windowAdmissionOpen || !source) return undefined;
@@ -528,6 +531,7 @@ export class LifecycleLink {
     return stateFreeze({
       webview: selected.webview,
       navigation: selected.navigation,
+      url: selected.url,
       current: (): boolean =>
         this.windowAdmissionOpen &&
         this.#compatSource === source &&

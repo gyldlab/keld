@@ -562,7 +562,9 @@ impl KeldAppSchemeHandler {
                     };
                     Self::trace_resource(category, None, None, None, None, None);
                 }
-                let _ = reason;
+                eprintln!(
+                    "KELD-WV-005: a page resource was refused before its read ({reason:?}); the page requested more files at once than one window may hold"
+                );
                 Self::send_error(
                     task,
                     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]

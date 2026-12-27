@@ -108,7 +108,6 @@ pub fn run_s1_resource_fixture_child(
             | "blocked-destroy"
             | "blocked-quit"
             | "native-task-stop"
-            | "resource-fanout"
             | "preload-origin"
             | "preload-preflight-facts"
             | "preload-postbind-burst"
@@ -120,6 +119,8 @@ pub fn run_s1_resource_fixture_child(
             | "preload-call-flood"
             | "preload-call-flood-loading"
             | "preload-resource-budget"
+            | "preload-page-reload"
+            | "preload-resource-fanout"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -154,6 +155,8 @@ pub fn run_s1_resource_fixture_child(
             | "preload-call-flood"
             | "preload-call-flood-loading"
             | "preload-resource-budget"
+            | "preload-page-reload"
+            | "preload-resource-fanout"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -171,7 +174,7 @@ pub fn run_s1_resource_fixture_child(
     }
     if matches!(
         case,
-        "blocked-destroy" | "blocked-quit" | "native-task-stop" | "resource-fanout"
+        "blocked-destroy" | "blocked-quit" | "native-task-stop"
     ) {
         return super::s1_resource_lifecycle::run(source, case);
     }

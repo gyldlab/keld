@@ -5,7 +5,10 @@
 //! it is asked for on its main thread, and otherwise runs each case in a child.
 
 #[cfg(all(target_os = "macos", debug_assertions))]
-const CASES: [&str; 13] = [
+const CASES: [&str; 28] = [
+    "blocked-destroy",
+    "blocked-quit",
+    "native-task-stop",
     "preload-origin",
     "preload-preflight-facts",
     "preload-postbind-burst",
@@ -19,6 +22,18 @@ const CASES: [&str; 13] = [
     "preload-resource-budget",
     "preload-held-quit",
     "preload-held-destroy",
+    "preload-page-reload",
+    "preload-resource-fanout",
+    "preload-postbind-effect-burst",
+    "preload-postbind-refusal-order",
+    "preload-postbind-retire-order",
+    "preload-control-error",
+    "preload-replay",
+    "preload-stale-close-cut",
+    "preload-held-conditional-destroy",
+    "preload-held-bootstrap",
+    "preload-attempt-hook-denied",
+    "preload-attempt-hook-reentrant",
 ];
 
 // The native fixture these cases drive exists in debug builds only.
@@ -68,7 +83,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("running {} tests", cases.len());
     if let ([case], true) = (cases.as_slice(), exact) {
-        return run(case);
+        // These hold a real file read open, so they take commands as they go.
+        return if case.starts_with("preload-") || std::env::var_os(DRIVEN).is_some() {
+            run(case)
+        } else {
+            drive(case)
+        };
     }
     for case in cases {
         let status = std::process::Command::new(std::env::current_exe()?)
@@ -77,6 +97,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !status.success() {
             return Err(format!("{case}: {status}").into());
         }
+    }
+    Ok(())
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+const DRIVEN: &str = "KELD_CUSTODY_CASE_DRIVEN";
+
+/// Answers each reported phase of one held-read case with its next command.
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn drive(case: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(std::env::current_exe()?)
+        .args([case, "--exact"])
+        .env(DRIVEN, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut commands = child.stdin.take().ok_or("no command pipe")?;
+    let phases = BufReader::new(child.stdout.take().ok_or("no phase pipe")?);
+    for line in phases.lines() {
+        let line = line?;
+        println!("{line}");
+        let Ok(report) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        let command = match report["phase"].as_str() {
+            Some("held") => "cancel",
+            Some("cancel-pending" | "task-stopped") => "release",
+            Some("stopped-drained") => "finish",
+            Some("released") if case == "blocked-destroy" => "finish",
+            Some("owners-dropped") => "exit",
+            _ => continue,
+        };
+        writeln!(commands, "{command}")?;
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(format!("{case}: {status}").into());
     }
     Ok(())
 }
@@ -106,6 +166,21 @@ image.onerror = () => {
 };
 image.src = "missing.png";
 "#;
+    // All requests start in one turn, far more than one window can read at once.
+    const FANOUT_PAGE: &[u8] =
+        b"<!doctype html><html><body><script src=\"fanout.js\"></script></body></html>\n";
+    const FANOUT_SCRIPT: &[u8] = br"let loaded = 0, failed = 0;
+const settled = () => {
+  if (loaded + failed === 300) location.hash = `#loaded-${loaded}-failed-${failed}`;
+};
+for (let index = 0; index < 300; index += 1) {
+  const image = new Image();
+  image.onload = () => { loaded += 1; settled(); };
+  image.onerror = () => { failed += 1; settled(); };
+  image.src = `leak.svg?${index}`;
+}
+";
+    const IMAGE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>"#;
     const POLICY: &[u8] =
         br#"{"profile":"legacy","windows":{"fixture":{"web":{"csp":"original-editor-offline"}}}}"#;
     // Too large for the budget that the case leaves free while it holds the rest.
@@ -114,6 +189,14 @@ image.src = "missing.png";
         &[("index.html", FLOOD_PAGE), ("flood.js", FLOOD_SCRIPT)]
     } else if case == "preload-resource-budget" {
         &[("index.html", &large_page)]
+    } else if case == "preload-resource-fanout" {
+        &[
+            ("fanout.js", FANOUT_SCRIPT),
+            ("index.html", FANOUT_PAGE),
+            ("leak.svg", IMAGE),
+        ]
+    } else if !case.starts_with("preload-") {
+        &[("index.html", HTML), ("leak.svg", IMAGE)]
     } else {
         &[("index.html", HTML)]
     };

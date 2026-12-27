@@ -26,7 +26,6 @@ use tao::event_loop::EventLoopProxy;
 use wry::WebViewExtMacOS;
 
 use super::{View, WkUserEvent};
-use crate::engine::AppReadyTrigger;
 use crate::error::WvError;
 
 struct Owner {
@@ -104,37 +103,27 @@ impl NativeQuitBridge {
         self.owner.pending.set(false);
     }
 
-    /// Request the actual native close path only for the admitted renderer slice.
-    /// The existing `CloseRequested` handler still owns release and anchor draining.
-    pub(super) fn request_renderer_close(
+    /// Ask each renderer window to close, exactly as its close button does. The
+    /// existing `CloseRequested` handler still owns release and anchor draining.
+    /// Registry windows have a Core close owner and are never closed here.
+    pub(super) fn request_renderer_closes(
         &self,
-        ready_trigger: AppReadyTrigger,
-        navigation_ready: bool,
         views: &BTreeMap<u32, View>,
         closing: &[u32],
-    ) -> Result<bool, WvError> {
+    ) -> Result<(), WvError> {
         self.consume_intent();
-        if ready_trigger != AppReadyTrigger::NavigationReady
-            || !navigation_ready
-            || views.len() != 1
-        {
-            return Ok(false);
+        for (id, view) in views {
+            if view.registry_managed || closing.contains(id) {
+                continue;
+            }
+            let window = view
+                .webview
+                .webview()
+                .window()
+                .ok_or_else(|| error("a renderer no longer owns its native window"))?;
+            request_close(&window, self.main_thread);
         }
-        let Some((id, view)) = views.first_key_value() else {
-            return Ok(false);
-        };
-        // Registry/original/mixed apps require their existing app Quit intent and
-        // veto owner. Never broaden this renderer close path to those modes.
-        if view.registry_managed || closing.contains(id) {
-            return Ok(false);
-        }
-        let window = view
-            .webview
-            .webview()
-            .window()
-            .ok_or_else(|| error("the admitted renderer no longer owns its native window"))?;
-        request_close(&window, self.main_thread);
-        Ok(true)
+        Ok(())
     }
 }
 
