@@ -618,7 +618,7 @@ impl<'a> PreloadFixture<'a> {
                 revoked: Some(_), ..
             } if self.case.starts_with("preload-call-flood") => self.navigation.failed += 1,
             crate::engine::MacOriginalNavigationFact::Failed { revoked: None, .. }
-                if self.case == "preload-page-reload" && self.progress.stage == 4 =>
+                if self.case == "preload-page-reload" && matches!(self.progress.stage, 4 | 6) =>
             {
                 self.navigation.failed += 1;
             }
@@ -1361,7 +1361,8 @@ impl<'a> PreloadFixture<'a> {
             );
             if page["order"] != json!([1, 2, 3])
                 || page["responses"].as_u64() != Some(u64::from(!refused))
-                || page["errors"].as_u64() != Some(0)
+                // A refused or retired request ends in the page's own error callback.
+                || page["errors"].as_u64() != Some(u64::from(refused))
                 || if refused {
                     page["response"] != serde_json::Value::Null || page["refusals"] != json!([4])
                 } else {

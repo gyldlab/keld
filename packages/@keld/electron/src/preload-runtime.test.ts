@@ -1286,7 +1286,7 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
-  test("listeners an export leaves behind never use up the room for a save", () => {
+  test("listeners an export leaves behind do not use up the slots for a save", () => {
     const f = fixture();
     try {
       // draw.io registers both outcomes of every export and only one ever fires.
@@ -1308,6 +1308,27 @@ describe("original preload runtime only", () => {
       )[0] as { reqId: number };
       f.event("mainResp", [{ success: true, data: "ok", reqId: sent.reqId }]);
       expect(saved).toEqual(["ok"]);
+    } finally {
+      f.restore();
+    }
+  });
+  test("a page adding listeners faster than the Host takes them is refused, then goes on", () => {
+    const f = fixture();
+    try {
+      const { listenOnce } = f.page.electron as {
+        listenOnce: (topic: string, listener: () => void) => void;
+      };
+      const handled = f.pageMessages.length;
+      for (let i = 0; i < 64; i++) listenOnce("burst", () => {});
+      expect(() => listenOnce("burst", () => {})).toThrow(
+        "unanswered-call limit",
+      );
+      for (const call of f.pageMessages.slice(handled))
+        (f.app.__keldAppNativeCall as (v: unknown) => void)(call);
+      for (let i = 0; i < 64; i++) listenOnce("burst", () => {});
+      expect(() => listenOnce("burst", () => {})).toThrow(
+        "unanswered-call limit",
+      );
     } finally {
       f.restore();
     }
@@ -1456,6 +1477,55 @@ describe("original preload runtime only", () => {
         wireBytes(f.sends()[0]!.payload),
       )[0] as { reqId: number };
       expect(sent.reqId).toBe(1);
+    } finally {
+      f.restore();
+    }
+  });
+  test("losing the app process releases every acknowledged file watch", () => {
+    const f = fixture();
+    try {
+      const released: number[] = [];
+      f.page.document.addEventListener("__keld_page_refusal_data_v1", (event) =>
+        released.push((event as CustomEvent<number>).detail),
+      );
+      let delivery = 0;
+      let events = 0;
+      const watch = (path: string) => {
+        const sent = f.sends().length;
+        const call = f.call(
+          "request",
+          { action: "watchFile", path, listener: () => events++ },
+          () => {},
+          () => {},
+        ).call as number;
+        expect(f.sends()).toHaveLength(sent + 1);
+        const { reqId } = decodeEndpointArguments(
+          wireBytes(f.sends().at(-1)!.payload),
+        )[0] as { reqId: number };
+        f.event("mainResp", [{ reqId, data: true }], ++delivery);
+        return call;
+      };
+      const route = f.app.__keldAppRouteState as (
+        document: string,
+        ready: boolean,
+      ) => void;
+      // Far more watches than one document may hold at once, spread over
+      // successive app processes that never answered an unwatch.
+      for (let process = 0; process < 8; process++) {
+        const calls = Array.from({ length: 20 }, (_, i) =>
+          watch(`/test/${process}-${i}.xml`),
+        );
+        route(token, false);
+        for (const call of calls)
+          expect(released.filter((id) => id === call)).toHaveLength(1);
+        route(token, true);
+      }
+      const path = "/test/7-0.xml";
+      f.event("fileChanged", [{ path, curr: 1, prev: 0 }], ++delivery);
+      expect(events).toBe(0);
+      watch(path);
+      f.event("fileChanged", [{ path, curr: 1, prev: 0 }], ++delivery);
+      expect(events).toBe(1);
     } finally {
       f.restore();
     }

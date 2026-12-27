@@ -126,8 +126,8 @@ options have no effect.
 `webContents.send()` and `event.reply()` return nothing, as in Electron. When Keld cannot
 deliver a message it reports the failure on standard error. Divergence: both throw for a
 value that Electron would have delivered and Keld cannot: one over Keld's byte, depth or
-node limits (`KELD-COMPAT-102`), or of a type Keld does not carry, such as a `Buffer` or
-a `Map` (`KELD-COMPAT-100`). The application can then answer its waiting page. `send()`
+node limits (`KELD-COMPAT-102`), of a type Keld does not carry, such as a `Buffer` or a
+`Map` (`KELD-COMPAT-100`), or a number that is not finite (`KELD-COMPAT-101`). The application can then answer its waiting page. `send()`
 also throws for a destroyed window or a channel that is not a string.
 
 Divergence (scoreboard ▲, not a §5 quirks-flag toggle): Electron

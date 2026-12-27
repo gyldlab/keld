@@ -271,12 +271,38 @@ pub(super) struct RetainedByteCredit {
 /// Room that response bodies leave in the source-wide account, so request
 /// metadata and navigation URLs still fit while large bodies are in flight.
 const BODY_CREDIT_HEADROOM: usize = 16 * 1024 * 1024;
-// One largest body, held in its four copies, always fits an otherwise idle
-// account. A waiting read therefore needs only other owners to finish.
+/// The part of the source-wide account that requests still waiting for their
+/// read may hold together, across all windows. Without this share a page could
+/// fill the account with waiting requests, and the read at the head of the queue
+/// would then wait for room that only its own followers could give back.
+const WAITING_REQUEST_BYTES: usize = 64 * 1024 * 1024;
+// One largest body, held in its four copies, always fits beside a full share of
+// waiting requests. A waiting read therefore needs only other bodies to finish.
 const _: () = assert!(
-    ORIGINAL_WEBAPP_LIMITS.max_asset_bytes * 4
+    ORIGINAL_WEBAPP_LIMITS.max_asset_bytes * 4 + WAITING_REQUEST_BYTES
         <= ORIGINAL_WEBAPP_LIMITS.max_retained_bytes - BODY_CREDIT_HEADROOM
 );
+
+/// One waiting request, charged to the source-wide account and to the share of
+/// it that waiting requests may use. Both charges end with the native task.
+#[derive(Debug)]
+struct WaitingRequestCredit {
+    _share: RetainedByteCredit,
+    _retained: RetainedByteCredit,
+}
+
+impl WaitingRequestCredit {
+    fn reserve(
+        retained: &Arc<AtomicUsize>,
+        share: &Arc<AtomicUsize>,
+        bytes: usize,
+    ) -> Result<Self, IntakeReject> {
+        Ok(Self {
+            _share: RetainedByteCredit::reserve_within(share, bytes, WAITING_REQUEST_BYTES)?,
+            _retained: RetainedByteCredit::reserve(retained, bytes)?,
+        })
+    }
+}
 
 impl RetainedByteCredit {
     pub(super) fn reserve_more(&self, bytes: usize) -> Result<Self, IntakeReject> {
@@ -318,6 +344,12 @@ impl Drop for RetainedByteCredit {
     }
 }
 
+fn report_refused_request(reason: IntakeReject) {
+    eprintln!(
+        "KELD-WV-005: a page resource was refused before its read ({reason:?}); request fewer files at once, or open the window again"
+    );
+}
+
 struct BoundedNativeRequest {
     url: Retained<NSURL>,
     raw_url: Retained<NSString>,
@@ -332,7 +364,7 @@ struct PendingNativeTask {
     response_url: Retained<NSURL>,
     // Metadata remains in the ONE native task map while the reader is busy.
     waiting_read: Option<(SelectedRead, usize)>,
-    _metadata_credit: RetainedByteCredit,
+    _metadata_credit: WaitingRequestCredit,
 }
 
 /// Only `MainThreadOnly` code owns WK objects. The worker owns neither the
@@ -346,6 +378,7 @@ pub(super) struct HandlerIvars {
     document: Rc<RefCell<NativeDocumentOwner>>,
     ledger: RefCell<TaskLedger>,
     retained_bytes: Arc<AtomicUsize>,
+    waiting_request_bytes: Arc<AtomicUsize>,
     tasks: RefCell<BTreeMap<usize, PendingNativeTask>>,
     reader: RefCell<ReaderCustody<ReadWork>>,
     wake: EventLoopProxy<WkUserEvent>,
@@ -396,6 +429,7 @@ impl KeldAppSchemeHandler {
         // No worker exists during a partially built native WebView. The one
         // reader starts on the first authenticated WK task after binding.
         let retained_bytes = source.retained_credit_account();
+        let waiting_request_bytes = source.waiting_request_account();
         let fresh = mtm.alloc::<Self>().set_ivars(HandlerIvars {
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             lifecycle_census: RefCell::new(None),
@@ -405,6 +439,7 @@ impl KeldAppSchemeHandler {
             document,
             ledger: RefCell::new(TaskLedger::new(ORIGINAL_WEBAPP_LIMITS)),
             retained_bytes,
+            waiting_request_bytes,
             tasks: RefCell::new(BTreeMap::new()),
             reader: RefCell::new(ReaderCustody::new()),
             wake,
@@ -562,9 +597,7 @@ impl KeldAppSchemeHandler {
                     };
                     Self::trace_resource(category, None, None, None, None, None);
                 }
-                eprintln!(
-                    "KELD-WV-005: a page resource was refused before its read ({reason:?}); request fewer files at once, or open the window again"
-                );
+                report_refused_request(reason);
                 Self::send_error(
                     task,
                     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -654,11 +687,17 @@ impl KeldAppSchemeHandler {
             self.reject_ticket(task, ticket);
             return;
         };
-        let Ok(metadata_credit) =
-            RetainedByteCredit::reserve(&self.ivars().retained_bytes, metadata_charge)
-        else {
-            self.reject_ticket(task, ticket);
-            return;
+        let metadata_credit = match WaitingRequestCredit::reserve(
+            &self.ivars().retained_bytes,
+            &self.ivars().waiting_request_bytes,
+            metadata_charge,
+        ) {
+            Ok(credit) => credit,
+            Err(reason) => {
+                report_refused_request(reason);
+                self.reject_ticket(task, ticket);
+                return;
+            }
         };
         let admitted = {
             let mut ledger = self.ivars().ledger.borrow_mut();
@@ -1342,6 +1381,29 @@ mod shutdown_tests {
             .recv_timeout(Duration::from_secs(3))
             .expect("actual post-join wake");
         custody.observe_termination(&event);
+    }
+
+    // Two windows, each with every task slot taken by a request of the largest
+    // size, leave the oldest read the room that its largest body needs.
+    #[test]
+    fn waiting_requests_never_take_the_room_of_the_largest_read() {
+        let retained = Arc::new(AtomicUsize::new(0));
+        let share = Arc::new(AtomicUsize::new(0));
+        let largest = super::super::macos_resource_intake::MAX_PENDING_METADATA_BYTES;
+        let mut waiting = Vec::new();
+        for _ in 0..2 * ORIGINAL_WEBAPP_LIMITS.task_slots {
+            waiting.extend(WaitingRequestCredit::reserve(&retained, &share, largest));
+        }
+        assert_eq!(waiting.len(), WAITING_REQUEST_BYTES / largest);
+        let body =
+            RetainedByteCredit::reserve_body(&retained, ORIGINAL_WEBAPP_LIMITS.max_asset_bytes * 4)
+                .expect("the oldest read starts");
+        assert!(WaitingRequestCredit::reserve(&retained, &share, largest).is_err());
+        waiting.pop();
+        assert!(WaitingRequestCredit::reserve(&retained, &share, largest).is_ok());
+        drop((waiting, body));
+        assert_eq!(retained.load(Ordering::Acquire), 0);
+        assert_eq!(share.load(Ordering::Acquire), 0);
     }
 
     // The deterministic gate models a regular-file read that ignores

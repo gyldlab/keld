@@ -60,6 +60,8 @@ pub struct AdmittedWebAppSource {
     /// One owner-wide account prevents two successive windows from each
     /// admitting a full 256 MiB while old pending results are retained.
     retained_bytes: Arc<AtomicUsize>,
+    /// The part of `retained_bytes` that requests waiting for a read hold.
+    waiting_request_bytes: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for AdmittedWebAppSource {
@@ -323,6 +325,7 @@ impl AdmittedWebAppSource {
             fixture_response_override: std::sync::OnceLock::new(),
             assets: selected,
             retained_bytes: Arc::new(AtomicUsize::new(0)),
+            waiting_request_bytes: Arc::new(AtomicUsize::new(0)),
         }))
     }
 
@@ -395,6 +398,10 @@ impl AdmittedWebAppSource {
 
     pub(super) fn retained_credit_account(&self) -> Arc<AtomicUsize> {
         Arc::clone(&self.retained_bytes)
+    }
+
+    pub(super) fn waiting_request_account(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.waiting_request_bytes)
     }
 
     /// Only the admitted first main document may carry arbitrary original

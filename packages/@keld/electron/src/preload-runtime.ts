@@ -76,6 +76,7 @@ const READY_QUERY = "__keld_page_ready_query_v1";
 const PAGE_CALL_EVENT = "__keld_page_call_data_v1";
 const PAGE_REFUSAL_EVENT = "__keld_page_refusal_data_v1";
 const PAGE_UNANSWERED_EVENT = "__keld_page_unanswered_data_v1";
+const PAGE_LISTENING_EVENT = "__keld_page_listening_data_v1";
 const CALLBACK_EVENT = "__keld_app_callback_data_v1";
 const CALLBACK_RESULT = "__keld_page_callback_result_v1";
 // The page is refused, before its message leaves, before the endpoint
@@ -91,9 +92,11 @@ const MAX_KEYS = 256;
 const MAX_KEY_TEXT = 65_535; // The endpoint codec writes a key length as u16.
 const MAX_LOCAL_ARGUMENTS = 16; // Matches the native BoundedLocalArguments limit.
 // draw.io keeps one unused `listenOnce` listener after every export, so kept listeners
-// must not use up the room for requests. MAX_RETAINED bounds their memory.
+// must not use up the slots for requests. They still share MAX_RETAINED with them.
 const MAX_CALLBACKS = 4_096;
-const MAX_OPEN_CALLS = 64; // Matches the native queue's record limit.
+// Matches the native queue's record limit. A listener counts until it is in place, so
+// that a page adding hundreds in one turn is refused here and not by the Host.
+const MAX_OPEN_CALLS = 64;
 // The endpoint value nests every argument inside its argument array, which is level 1.
 const MAX_LOCAL_DEPTH = 15;
 const apply = Reflect.apply;
@@ -175,9 +178,9 @@ export function installPage(facts: PreloadFacts): void {
   const functionIds = new WeakMap<Listener, number>();
   const calls = new Map<
     number,
-    { ids: number[]; bytes: number; failed?: Listener }
+    { ids: number[]; bytes: number; registers: boolean; failed?: Listener }
   >();
-  const registrations = new Set<number>();
+  const registrations = new Set<number>(); // Listeners that are in place.
   let openText = 0,
     serial = 0,
     callbackSerial = 0,
@@ -215,6 +218,10 @@ export function installPage(facts: PreloadFacts): void {
     );
     call.failed = undefined;
   });
+  dom.addEventListener(PAGE_LISTENING_EVENT, (event: Event) => {
+    const call = (event as CustomEvent<number>).detail;
+    if (calls.get(call)?.registers) registrations.add(call);
+  });
   function snapshot(values: unknown[], call: number, method: Method): string {
     let keys = 0,
       bytes = 0;
@@ -223,7 +230,7 @@ export function installPage(facts: PreloadFacts): void {
       method === "registerMsgListener" || method === "listenOnce";
     if (registers && registrations.size >= MAX_CALLBACKS)
       refuse("document callback-registration limit exhausted");
-    if (!registers && calls.size - registrations.size >= MAX_OPEN_CALLS)
+    if (calls.size - registrations.size >= MAX_OPEN_CALLS)
       refuse("document unanswered-call limit exhausted");
     const owned: number[] = [];
     const newlyOwned: number[] = [];
@@ -342,9 +349,8 @@ export function installPage(facts: PreloadFacts): void {
             MAX_PAGE_CALL_TEXT +
             " bytes",
         );
-      calls.set(call, { ids: owned, bytes: size });
+      calls.set(call, { ids: owned, bytes: size, registers });
       openText += size;
-      if (registers) registrations.add(call);
       return text;
     } catch (error) {
       for (const id of newlyOwned) callbacks.delete(id);
@@ -932,6 +938,15 @@ export function installApp(
         endUnanswered(request.call);
         retireRequest(id);
       }
+      // The app process that watched these files is gone, so no event can reach
+      // their callbacks. The page watches again through the next process.
+      for (const [path, call] of [...watches]) {
+        watches.delete(path);
+        const route = watchRoutes.get(path);
+        if (route) route.accepted = undefined;
+        retireIdleWatchRoute(path);
+        retireUnownedWatch(call);
+      }
     }
   };
   w.__keldAppNativeTerminal = (value) => {
@@ -1089,6 +1104,10 @@ export function installApp(
         document: credential,
         call: call.call,
       });
+      // After the Host has the end of this call, so the page cannot overrun its queue.
+      dom.dispatchEvent(
+        new CustomEvent(PAGE_LISTENING_EVENT, { detail: call.call }),
+      );
     }
   };
   w.__keldAppNativeEvent = (event) => {

@@ -60,7 +60,8 @@ file API's 8 MiB content ceiling is in architecture 05.
   have run. In the main, `event.reply` and `webContents.send` throw, so that the listener
   can still answer the page. The same holds for the depth and node limits, and for a
   type that Electron carries and Keld does not, such as a `Buffer`. A value that
-  Electron cannot carry either is reported and not thrown, as in Electron. A page call
+  Electron cannot carry either is reported and not thrown, as Electron 44's own
+  `WebFrameMain.send` does. A page call
   before the page is connected ends the same way: a request in its error callback, any
   other call with a throw.
 - **Negative control:**

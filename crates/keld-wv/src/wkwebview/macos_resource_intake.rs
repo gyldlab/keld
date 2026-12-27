@@ -119,7 +119,7 @@ pub(super) fn worst_case_charge(
 
 /// Checked pending metadata ceiling under the approved source-owner policy.
 /// Opaque native allocator memory still requires separate OS qualification.
-const MAX_PENDING_METADATA_BYTES: usize = 40 * 1024;
+pub(super) const MAX_PENDING_METADATA_BYTES: usize = 40 * 1024;
 
 pub(super) fn pending_metadata_charge(
     native_units: usize,
